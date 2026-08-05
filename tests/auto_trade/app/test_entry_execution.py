@@ -353,6 +353,9 @@ def _build(
     # Calibration edge passthrough (SHORT-side lane tests need a SHORT edge; 06 refuses a
     # side-mismatched one). ``None`` = the LONG fixture edge every existing caller already got.
     edge=None,
+    # maker E restart-parity harness: False = 재조립(기존 sqlite 위 새 프로세스 상태)이라
+    # intent 를 다시 시드하지 않는다. 기존 전 호출자는 True 로 byte-identical.
+    seed_intent=True,
 ):
     path = tmp_path / "entry-exec.sqlite3"
     intent = _intent() if intent is None else intent
@@ -361,7 +364,8 @@ def _build(
     effect_store = effect_store_cls(path, **(effect_store_kwargs or {}))
     real_scenario_store = SqliteScenarioStore(path)
     ownership_store = SqliteOwnershipStore(path)
-    _seed_ready_intent(path, intent)
+    if seed_intent:
+        _seed_ready_intent(path, intent)
 
     # Prime the durable authority to the versions the approval will carry so claim's
     # durable re-read clears (unless the test explicitly trips the kill).

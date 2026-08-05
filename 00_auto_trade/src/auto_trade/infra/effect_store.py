@@ -866,7 +866,10 @@ class SqliteEffectStore:
                     notional REAL NOT NULL,
                     initial_margin REAL NOT NULL,
                     state TEXT NOT NULL,
-                    expires_at TEXT
+                    expires_at TEXT,
+                    residual_risk_cash REAL,
+                    residual_notional REAL,
+                    residual_initial_margin REAL
                 );
                 CREATE TABLE IF NOT EXISTS effect_approvals (
                     approval_id TEXT PRIMARY KEY,
@@ -1113,6 +1116,19 @@ class SqliteEffectStore:
                     connection.execute(
                         "ALTER TABLE risk_reservations ADD COLUMN expires_at TEXT"
                     )
+                if "residual_risk_cash" not in reservation_columns:
+                    # maker E (C2): PARTIALLY_CONSUMED 의 잔여 cap 회계 3축. NULL = 전액
+                    # (RESERVED 등 비-partial 상태의 기존/신규 행 전부) — cap SUM 은
+                    # COALESCE(residual_*, 전액) 을 집계하므로 기존 거동 byte-identical.
+                    for residual_column in (
+                        "residual_risk_cash",
+                        "residual_notional",
+                        "residual_initial_margin",
+                    ):
+                        connection.execute(
+                            "ALTER TABLE risk_reservations "
+                            f"ADD COLUMN {residual_column} REAL"
+                        )
                 columns = {
                     row["name"]
                     for row in connection.execute(
@@ -2224,7 +2240,8 @@ class SqliteEffectStore:
 
             group_row = connection.execute(
                 """
-                SELECT COALESCE(SUM(risk_cash), 0) AS reserved_risk_cash,
+                SELECT COALESCE(SUM(COALESCE(residual_risk_cash, risk_cash)), 0)
+                           AS reserved_risk_cash,
                        MIN(group_risk_cap_cash) AS existing_group_cap
                 FROM risk_reservations
                 WHERE group_id = ? AND state NOT IN (?, ?)
@@ -2250,10 +2267,12 @@ class SqliteEffectStore:
             inactive = self._active_reservation_filter()
             portfolio_row = connection.execute(
                 """
-                SELECT COALESCE(SUM(risk_cash), 0) AS reserved_risk_cash,
+                SELECT COALESCE(SUM(COALESCE(residual_risk_cash, risk_cash)), 0)
+                           AS reserved_risk_cash,
                        MIN(portfolio_risk_cap_cash) AS existing_risk_cap,
                        MIN(portfolio_margin_cap_cash) AS existing_margin_cap,
-                       COALESCE(SUM(initial_margin), 0) AS reserved_margin_cash
+                       COALESCE(SUM(COALESCE(residual_initial_margin, initial_margin)), 0)
+                           AS reserved_margin_cash
                 FROM risk_reservations
                 WHERE state NOT IN (?, ?)
                 """,
@@ -2285,7 +2304,8 @@ class SqliteEffectStore:
 
             cluster_row = connection.execute(
                 """
-                SELECT COALESCE(SUM(risk_cash), 0) AS reserved_risk_cash,
+                SELECT COALESCE(SUM(COALESCE(residual_risk_cash, risk_cash)), 0)
+                           AS reserved_risk_cash,
                        MIN(cluster_risk_cap_cash) AS existing_cluster_cap
                 FROM risk_reservations
                 WHERE correlation_cluster = ? AND state NOT IN (?, ?)
@@ -2909,6 +2929,221 @@ class SqliteEffectStore:
         finally:
             connection.close()
 
+    def reverify_working_entry(self, client_order_id: str, now: datetime) -> str | None:
+        """working(NEW/PARTIALLY_FILLED) passive 진입의 read-only durable 재검증 (maker E).
+
+        ``resume_entry_or_abandon`` 의 판정축(라이브 authority·claim-시점 epoch·reservation
+        상태/만료)을 그대로 재사용하되 **무변이**다 — working maker 는 zero-fill 과 partial
+        의 종결 경로가 달라(전자=전체 release, 후자=residual 만 settle) 판정과 집행을 분리
+        해야 한다. 사유 반환 시 집행(취소·release·settle)은 호출측(entry lane drive)이
+        각 국면의 전용 API 로 수행한다.
+
+        reservation 은 RESERVED **또는 PARTIALLY_CONSUMED** 를 live 로 본다(C2 — partial
+        working 의 잔여 cap 이 그 상태로 산다).
+        """
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT o.state AS outbox_state, o.action AS outbox_action,
+                       o.kill_epoch AS approved_kill_epoch,
+                       r.state AS reservation_state,
+                       r.expires_at AS reservation_expires_at
+                FROM effect_approvals a
+                JOIN effect_outbox o ON o.approval_id = a.approval_id
+                LEFT JOIN risk_reservations r ON r.reservation_id = a.reservation_id
+                WHERE a.client_order_id = ?
+                """,
+                (client_order_id,),
+            ).fetchone()
+            if row is None:
+                raise ApprovalConflict("effect was not prepared")
+            if EffectState(row["outbox_state"]) is not EffectState.CLAIMED:
+                raise ApprovalConflict("working entry requires a live CLAIMED outbox")
+            if row["outbox_action"] not in (
+                OrderAction.ENTRY.value,
+                OrderAction.ADD.value,
+            ):
+                raise ApprovalConflict("reverify requires a risk-increasing effect")
+            authority = AuthorityVersionStore.read_from_connection(connection)
+        reservation_live = row["reservation_state"] in (
+            ReservationState.RESERVED.value,
+            ReservationState.PARTIALLY_CONSUMED.value,
+        )
+        reservation_expires_at = (
+            None
+            if row["reservation_expires_at"] is None
+            else datetime.fromisoformat(row["reservation_expires_at"])
+        )
+        approved_kill_epoch = row["approved_kill_epoch"]
+        if authority.kill_entries:
+            return "kill_entries"
+        if (
+            approved_kill_epoch is not None
+            and authority.kill_epoch != approved_kill_epoch
+        ):
+            return "kill_epoch_changed"
+        if not reservation_live:
+            return "reservation_released"
+        if reservation_expires_at is None:
+            return "reservation_expiry_missing"
+        if reservation_expires_at < now:
+            return "reservation_expired"
+        return None
+
+    def abandon_working_passive_entry(
+        self,
+        cancel_event: ExecutionEvent,
+        now: datetime,
+        lease: OwnerLease,
+        *,
+        reason: str,
+    ) -> ExecutionProjection:
+        """zero-fill working(NEW) passive 진입의 원자 종결 (maker E — 설계 §③ kill/invalidation).
+
+        한 트랜잭션에서: NEW→CANCELED 실행 이벤트 기록(→ 예약 전이 기계가 cum==0 terminal
+        을 RELEASE_PENDING 으로) → outbox CLAIMED→DENIED → 예약 →RELEASED → deny 텔레메트리.
+        ``resume_entry_or_abandon`` 이 NEW 를 hard-raise 하는 것(경제 효과 보호)과 달리 이
+        API 는 **cum==0 인 NEW 만** 받는다 — partial 은 position 이 실존하므로 여기로 오면
+        ApprovalConflict(잔여는 ``settle_passive_residual``)."""
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        reason = reason.strip()
+        if not reason:
+            raise ValueError("reason must be non-empty")
+        if cancel_event.status is not ExecutionStatus.CANCELED:
+            raise ValueError("abandon requires a CANCELED execution event")
+        if lease.aggregate_key != "effect-outbox":
+            raise OwnershipConflict("effect-outbox lease is required")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            self._assert_effect_fence(connection, lease, now)
+            row = connection.execute(
+                """
+                SELECT a.approval_id, a.reservation_id,
+                       o.state AS outbox_state, o.action AS outbox_action,
+                       p.status AS projection_status,
+                       p.cumulative_filled_quantity AS cumulative_filled_quantity,
+                       r.state AS reservation_state,
+                       bt.cell_key AS binding_cell_key,
+                       bt.arming_state AS binding_arming_state
+                FROM effect_approvals a
+                JOIN effect_outbox o ON o.approval_id = a.approval_id
+                JOIN execution_projections p ON p.client_order_id = a.client_order_id
+                LEFT JOIN risk_reservations r ON r.reservation_id = a.reservation_id
+                LEFT JOIN binding_telemetry_effects bte ON bte.approval_id = a.approval_id
+                LEFT JOIN binding_telemetry bt ON bt.id = bte.telemetry_id
+                WHERE a.client_order_id = ?
+                """,
+                (cancel_event.client_order_id,),
+            ).fetchone()
+            if row is None:
+                raise ApprovalConflict("effect was not prepared")
+            if EffectState(row["outbox_state"]) is not EffectState.CLAIMED:
+                raise ApprovalConflict("abandon requires a live CLAIMED outbox")
+            if row["outbox_action"] != OrderAction.ENTRY.value:
+                raise ApprovalConflict("abandon requires an ENTRY effect")
+            if (
+                ExecutionStatus(row["projection_status"]) is not ExecutionStatus.NEW
+                or float(row["cumulative_filled_quantity"]) != 0.0
+            ):
+                raise ApprovalConflict(
+                    "abandon requires a zero-fill working entry — a partial settles its "
+                    "residual instead"
+                )
+            updated = self._record_lifecycle_event_in_transaction(
+                connection, cancel_event, protection=False
+            )
+            connection.execute(
+                """
+                UPDATE effect_outbox
+                SET state = ?, reason = ?
+                WHERE approval_id = ? AND state = ?
+                """,
+                (
+                    EffectState.DENIED.value,
+                    reason,
+                    row["approval_id"],
+                    EffectState.CLAIMED.value,
+                ),
+            )
+            connection.execute(
+                "UPDATE effect_approvals SET state = ?, reason = ? WHERE approval_id = ?",
+                (EffectState.DENIED.value, reason, row["approval_id"]),
+            )
+            if row["reservation_id"] is not None:
+                connection.execute(
+                    """
+                    UPDATE risk_reservations
+                    SET state = ?
+                    WHERE reservation_id = ? AND state IN (?, ?)
+                    """,
+                    (
+                        ReservationState.RELEASED.value,
+                        row["reservation_id"],
+                        ReservationState.RESERVED.value,
+                        ReservationState.RELEASE_PENDING.value,
+                    ),
+                )
+            if row["binding_cell_key"] is not None:
+                raw_key = json.loads(row["binding_cell_key"])
+                self._append_binding_telemetry(
+                    connection,
+                    BindingTelemetryRecord(
+                        cell_key=CellKey(
+                            strategy_id=raw_key["strategy_id"],
+                            regime=raw_key["regime"],
+                            side=Side(raw_key["side"]),
+                            style=raw_key["style"],
+                        ),
+                        decision="deny",
+                        reasons=(reason,),
+                        arming_state=row["binding_arming_state"],
+                        observed_at=now,
+                    ),
+                )
+            connection.execute("COMMIT")
+            return updated
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    def settle_passive_residual(self, client_order_id: str) -> bool:
+        """partial working maker 의 잔여 종결 회계 (maker E — 설계 §③ partial→cancel/expire).
+
+        체결분은 position(heat)이 계상하므로 reservation 을 PARTIALLY_CONSUMED→CONSUMED 로
+        은퇴시키면 잔여 cap 이 정확히 풀린다(CONSUMED 는 모든 cap SUM 에서 제외). projection
+        은 PARTIALLY_FILLED 로 남는다 — X6 단발 partial 과 동일한 "부분 포지션 개설" 종결
+        형이다. 멱등: 이미 CONSUMED 면 False."""
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            updated = connection.execute(
+                """
+                UPDATE risk_reservations
+                SET state = ?,
+                    residual_risk_cash = NULL,
+                    residual_notional = NULL,
+                    residual_initial_margin = NULL
+                WHERE reservation_id = (
+                    SELECT reservation_id FROM effect_approvals
+                    WHERE client_order_id = ?
+                )
+                  AND state = ?
+                """,
+                (
+                    ReservationState.CONSUMED.value,
+                    client_order_id.strip(),
+                    ReservationState.PARTIALLY_CONSUMED.value,
+                ),
+            ).rowcount
+            connection.execute("COMMIT")
+        return updated == 1
+
     def abandon_stale_management_exit(
         self,
         client_order_id: str,
@@ -3232,6 +3467,25 @@ class SqliteEffectStore:
                      f.scenario_id || ':' || f.leg_id || ':' || f.symbol || ':'
                      || f.position_side
                 WHERE p.cumulative_filled_quantity > p.protected_quantity
+                """
+            ).fetchall()
+        return frozenset(row["intent_id"] for row in rows)
+
+    def intent_ids_with_working_passive(self) -> frozenset[str]:
+        """working passive(maker) 진입의 intent id 전수 — intent reaper 보존집합 (maker E).
+
+        fill 0 인 resting maker 는 protection debt 가 없어 기존 보존집합에 안 걸리는데,
+        intent 는 drive 의 유일한 복구 재료(밴드·무효화·payoff 좌표)다 — TTL(15분) reap 이
+        working 주문의 잔여 체결·취소·폴백 구동을 고아로 만든다. 링크는 protection-debt
+        보존집합과 동일한 ``risk_reservations.intent_id`` 사슬."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT r.intent_id
+                FROM risk_reservations r
+                JOIN effect_approvals a ON a.reservation_id = r.reservation_id
+                JOIN passive_order_projections pp ON pp.client_order_id = a.client_order_id
+                WHERE pp.working = 1
                 """
             ).fetchall()
         return frozenset(row["intent_id"] for row in rows)
@@ -4229,6 +4483,19 @@ class SqliteEffectStore:
         value = float(row["stop_price"])
         return value if math.isfinite(value) and value > 0 else None
 
+    def read_approved_order_kind(self, client_order_id: str) -> Optional[str]:
+        """06 이 승인한 주문 종류(``OrderKind.value``) — durable fact row 에서 (maker E).
+
+        crash-resume 의 경로 분기 SSOT: CLAIMED+PREPARED 재개가 X6 taker 재시뮬인지, passive
+        claim 의 accept-소실 창인지(→ fail-closed 포기)는 이 durable 사실만으로 판정한다 —
+        in-memory plan 은 재구성 불가(승인 시각 시계)라 여기 말고는 근거가 없다."""
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT order_kind FROM execution_order_facts WHERE client_order_id = ?",
+                (client_order_id,),
+            ).fetchone()
+        return None if row is None else row["order_kind"]
+
     def read_approved_unit_risk(self, client_order_id: str) -> Optional[float]:
         """The PER-UNIT risk 06 approved for an order (``initial_risk_cash / order_quantity``).
 
@@ -4666,9 +4933,24 @@ class SqliteEffectStore:
             symbol=row["symbol"],
             side=Side(row["side"]),
             correlation_cluster=row["correlation_cluster"],
-            risk_cash=float(row["risk_cash"]),
-            notional=float(row["notional"]),
-            initial_margin=float(row["initial_margin"]),
+            # maker E (C2): PARTIALLY_CONSUMED 행은 잔여 금액이 회계 진실이다 — 체결분은
+            # position(heat)이 이미 계상하므로 전액을 그대로 내보내면 이중계상. NULL(비-
+            # partial)은 전액 = 기존 거동 byte-identical.
+            risk_cash=float(
+                row["risk_cash"]
+                if row["residual_risk_cash"] is None
+                else row["residual_risk_cash"]
+            ),
+            notional=float(
+                row["notional"]
+                if row["residual_notional"] is None
+                else row["residual_notional"]
+            ),
+            initial_margin=float(
+                row["initial_margin"]
+                if row["residual_initial_margin"] is None
+                else row["residual_initial_margin"]
+            ),
             state=ReservationState(row["state"]),
             created_at=expires_at - _RECONSTRUCTED_RESERVATION_LIFETIME,
             expires_at=expires_at,
@@ -5048,13 +5330,32 @@ class SqliteEffectStore:
         # (partial) shadow position — the reservation converted to that position, exactly
         # like a full FILL, so it retires to CONSUMED. Leaving it RESERVED/PARTIALLY_CONSUMED
         # (an active cap) would double-count risk (position + reservation) against the caps.
-        # (X7 remainder repetition is deferred; when laddering is wired a multi-leg partial
-        # would instead move to PARTIALLY_CONSUMED — this single-shot lane never does.)
+        #
+        # maker E (C2 — 설계 §③ 부분체결과 reservation): X7 잔여 반복이 배선되어 위 계약에
+        # 두 번째 팔이 생겼다. **working passive row 가 남아 있는 PARTIALLY_FILLED** 는
+        # 단발 X6 잔여-포기가 아니라 계속 체결될 resting maker 다 — CONSUMED 로 전액
+        # 은퇴시키면 잔여 수량의 cap 이 풀려 같은 심볼에 이중 리스크가 승인된다. 그래서
+        # PARTIALLY_CONSUMED + 잔여 3축(risk/notional/margin = 전액 × 미체결 비율) 을
+        # 기록한다: 체결분은 position(heat)이, 잔여분은 residual 이 cap 을 문다. row 가
+        # 없거나 이미 terminal 인 partial(X6 단발·passive 잔여 종결)은 기존 그대로 CONSUMED.
+        residual_fraction: float | None = None
         if projection.status in (
             ExecutionStatus.FILLED,
             ExecutionStatus.PARTIALLY_FILLED,
         ):
             next_state = ReservationState.CONSUMED
+            if projection.status is ExecutionStatus.PARTIALLY_FILLED:
+                working_passive = connection.execute(
+                    "SELECT 1 FROM passive_order_projections "
+                    "WHERE client_order_id = ? AND working = 1",
+                    (projection.client_order_id,),
+                ).fetchone()
+                if working_passive is not None:
+                    next_state = ReservationState.PARTIALLY_CONSUMED
+                    residual_fraction = 1.0 - (
+                        projection.cumulative_filled_quantity
+                        / projection.requested_quantity
+                    )
             previous_states = (
                 ReservationState.RESERVED,
                 ReservationState.PARTIALLY_CONSUMED,
@@ -5066,10 +5367,38 @@ class SqliteEffectStore:
         else:
             return
         placeholders = ", ".join("?" for _ in previous_states)
+        if residual_fraction is not None:
+            connection.execute(
+                f"""
+                UPDATE risk_reservations
+                SET state = ?,
+                    residual_risk_cash = risk_cash * ?,
+                    residual_notional = notional * ?,
+                    residual_initial_margin = initial_margin * ?
+                WHERE reservation_id = (
+                    SELECT reservation_id
+                    FROM effect_approvals
+                    WHERE client_order_id = ?
+                )
+                  AND state IN ({placeholders})
+                """,
+                (
+                    next_state.value,
+                    residual_fraction,
+                    residual_fraction,
+                    residual_fraction,
+                    projection.client_order_id,
+                    *(state.value for state in previous_states),
+                ),
+            )
+            return
         connection.execute(
             f"""
             UPDATE risk_reservations
-            SET state = ?
+            SET state = ?,
+                residual_risk_cash = NULL,
+                residual_notional = NULL,
+                residual_initial_margin = NULL
             WHERE reservation_id = (
                 SELECT reservation_id
                 FROM effect_approvals

@@ -74,6 +74,7 @@ from auto_trade.entry.execution_policy import (
 from auto_trade.entry.watcher import ENTRY_QUARTER_COOLOFF_SECONDS_KEY
 from auto_trade.infra.config import (
     APP_SCAN_INTERVAL_KEY,
+    EXECUTION_PASSIVE_CANCELLATION_CREDIT_RATIO_KEY,
     EXECUTION_PASSIVE_MAX_WAIT_KEY,
     EXECUTION_PASSIVE_MIN_SPREAD_BPS_KEY,
     RuntimeConfig,
@@ -796,6 +797,14 @@ def build_runtime(
         passive_min_spread_bps=float(
             config.numeric_tuning.get(
                 EXECUTION_PASSIVE_MIN_SPREAD_BPS_KEY, DEFAULT_PASSIVE_MIN_SPREAD_BPS
+            )
+        ),
+        # maker E: passive delta fill 의 명시 수수료(단일 resolve — fee_stores 와 동일 원천,
+        # 이원화 금지) + X7 취소크레딧 다이얼(0.0 = 보수 기본).
+        maker_fee_rate=fee_stores.maker_fee_rate,
+        passive_cancellation_credit_ratio=float(
+            config.numeric_tuning.get(
+                EXECUTION_PASSIVE_CANCELLATION_CREDIT_RATIO_KEY, 0.0
             )
         ),
         # 위험 국면 사이징 축소 3축 배선 (2026-07-26 — 배선 갭 봉합). ``_event_scaled_limits`` 가

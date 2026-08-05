@@ -87,6 +87,7 @@ from auto_trade.entry.execution_policy import (
     DEFAULT_PASSIVE_MAX_WAIT_SECONDS,
     DEFAULT_PASSIVE_MIN_SPREAD_BPS,
     EntryExecutionPlan,
+    EntryExecutionRoute,
     resolve_entry_execution,
 )
 from auto_trade.entry.models import EntryIntent
@@ -104,6 +105,7 @@ from auto_trade.execute.models import (
     build_protective_order,
 )
 from auto_trade.execute.protection import plan_protection, protection_ack_event
+from auto_trade.execute.queue_model import open_passive_state
 from auto_trade.execute.shadow import (
     ShadowBook,
     ShadowLevel,
@@ -112,7 +114,9 @@ from auto_trade.execute.shadow import (
 from auto_trade.infra.effect_store import (
     EffectState,
     KillReTripConflict,
+    PassiveOrderRow,
     PositionMarker,
+    ReleasedReservationConflict,
     SqliteEffectStore,
     position_identity,
 )
@@ -150,6 +154,11 @@ logger = logging.getLogger(__name__)
 _FILL_COMPLETE_TOLERANCE = 1e-9
 _FEE_EVENT_MODEL_VERSION = "entry-fill-v1"
 _PROTECT_EVENT_MODEL_VERSION = "entry-protect-v1"
+# maker E: passive(resting) 진입 lane 의 이벤트 축 — X6 의 3필드 스킴("entry-fill-v1|coid|
+# status")은 반복 partial 에서 같은 id·다른 digest 로 충돌한다(깨지는 계약 6). passive 는
+# source_sequence 를 id 에 편입한 4필드 스킴을 쓴다(durable seq 에서 결정론 재구성 —
+# crash-replay converge). taker X6 스킴은 그대로 둔다(기본 경로 byte-identical).
+_PASSIVE_EVENT_MODEL_VERSION = "entry-passive-v1"
 _EFFECT_OUTBOX_KEY = "effect-outbox"
 # 매크로 컨텍스트 신선도 상한 — manage 레인의 macro 소비자와 동일(600s). 이벤트 축의 상한과 같은
 # 상수를 공유한다(observe/event_window SSOT): 두 축이 서로 다른 "현재"를 쓰면 같은 tick 에서 한 축은
@@ -201,6 +210,11 @@ class EntryExecutionOutcome(str, Enum):
     # leg is alive; if it does not, invalidation/TTL owns the death (the same "delay, never skip"
     # stance as the watcher's cooloff).
     BAND_DRIFTED = "band_drifted"
+    # RESTING (maker E) — a passive maker entry is durably accepted (NEW / partial working) and
+    # keeps observing the tape. NOT consumed: the intent is the drive's only recovery material
+    # (band/invalidation/payoff coordinates) and is preserved from the reaper by the
+    # working-passive preserve-set until the order reaches a terminal disposition.
+    RESTING = "resting"
 
 
 _CONSUMING_OUTCOMES = frozenset(
@@ -230,6 +244,9 @@ class EntryExecutionReport:
     intent_errors: Tuple[Tuple[str, str], ...] = ()
     # 05-4/07-4 밴드 재확인 가드 카운터 — additive default 0(기존 생성자·테스트 무영향).
     band_drifted: int = 0
+    # maker E: 이번 tick 종료 시점에 resting(NEW/partial working) 상태로 남은 passive 진입 수
+    # — additive default 0(기존 생성자·테스트 무영향).
+    resting: int = 0
 
     def __post_init__(self) -> None:
         for name in (
@@ -280,6 +297,14 @@ class EntryExecutionPipeline:
         # 생기기 전까지 어떤 판정에도 닿지 않는다(byte-identical).
         passive_max_wait_seconds: float = DEFAULT_PASSIVE_MAX_WAIT_SECONDS,
         passive_min_spread_bps: float = DEFAULT_PASSIVE_MIN_SPREAD_BPS,
+        # maker E: passive delta fill 의 수수료율. 미명시 시 store 폴백이 taker 요율로 조용히
+        # 과금하므로(app/fees — silent fee 왜곡) passive lane 은 fee_quote 를 항상 명시 계산
+        # 한다. 기본값은 fees.py 의 문서화된 VIP0 maker 요율(consumer-side default 규약) —
+        # bootstrap 은 config-resolve 값으로 덮는다.
+        maker_fee_rate: float = 0.0002,
+        # X7 취소크레딧 비율(open_passive_state 입력) — 0.0 = 보수 기본(앞선 큐 전량 실존
+        # 가정). 다이얼 = execution.passive_cancellation_credit_ratio.
+        passive_cancellation_credit_ratio: float = 0.0,
         depth_limit: int = 100,
         lease_ttl: timedelta = timedelta(seconds=60),
         feasibility_ttl: timedelta = timedelta(seconds=30),
@@ -297,6 +322,13 @@ class EntryExecutionPipeline:
             raise ValueError("passive_max_wait_seconds must be finite and positive")
         if not math.isfinite(passive_min_spread_bps) or passive_min_spread_bps < 0:
             raise ValueError("passive_min_spread_bps must be finite and non-negative")
+        if not math.isfinite(maker_fee_rate) or not 0 <= maker_fee_rate < 1:
+            raise ValueError("maker_fee_rate must be in [0, 1)")
+        if (
+            not math.isfinite(passive_cancellation_credit_ratio)
+            or not 0 <= passive_cancellation_credit_ratio < 1
+        ):
+            raise ValueError("passive_cancellation_credit_ratio must be in [0, 1)")
         if depth_limit < 1:
             raise ValueError("depth_limit must be positive")
         for name, value in (
@@ -327,6 +359,8 @@ class EntryExecutionPipeline:
         self._latency_adverse_move_bps = latency_adverse_move_bps
         self._passive_max_wait_seconds = passive_max_wait_seconds
         self._passive_min_spread_bps = passive_min_spread_bps
+        self._maker_fee_rate = maker_fee_rate
+        self._passive_cancellation_credit_ratio = passive_cancellation_credit_ratio
         self._depth_limit = depth_limit
         self._lease_ttl = lease_ttl
         self._feasibility_ttl = feasibility_ttl
@@ -345,7 +379,12 @@ class EntryExecutionPipeline:
         # intent past TTL so this or a later tick can place the deferred stop — pruning it
         # would strand an unprotected shadow position. Compute that preserve-set before the
         # reaper runs.
-        protected_intent_ids = self._effect_store.intent_ids_with_protection_debt()
+        # maker E: fill 0 인 resting maker 는 protection debt 가 없어 원 보존집합에 안 걸린다
+        # — intent 는 drive 의 유일한 복구 재료이므로 working passive 의 intent 도 보존한다.
+        protected_intent_ids = (
+            self._effect_store.intent_ids_with_protection_debt()
+            | self._effect_store.intent_ids_with_working_passive()
+        )
         reaped = self._scenario_store.reap_intents(
             now, protected_intent_ids=protected_intent_ids
         )
@@ -398,6 +437,7 @@ class EntryExecutionPipeline:
             consumed=sum(tally[outcome] for outcome in _CONSUMING_OUTCOMES),
             intent_errors=tuple(errors),
             band_drifted=tally[EntryExecutionOutcome.BAND_DRIFTED],
+            resting=tally[EntryExecutionOutcome.RESTING],
         )
 
     def _process_intent(
@@ -422,6 +462,15 @@ class EntryExecutionPipeline:
                 return outcome
             outbox = EffectState.CLAIMED
             freshly_claimed = True
+            if (
+                plan is not None
+                and plan.route is EntryExecutionRoute.PASSIVE_THEN_TAKER
+            ):
+                # maker E: claim 성공 직후가 accept 지점이다(설계 §③ — 05 watch 가 아니라
+                # entry tick 의 claim 성공 seam). taker 경로는 아래 기존 흐름 그대로.
+                return self._accept_passive_entry(
+                    intent, client_order_id, plan, lease, now
+                )
 
         # From here the tick drives off the intent + the durable projection only — never the
         # possibly-stale-clock order — so a crash-retry at a later ``now`` resumes
@@ -443,6 +492,16 @@ class EntryExecutionPipeline:
                 self._scenario_store.mark_consumed(intent.intent_id)
                 return EntryExecutionOutcome.CLAIM_DENIED
             if not freshly_claimed:
+                # maker E: crash-resume 의 경로 분기 SSOT = durable order_kind. LIMIT 승인은
+                # X6 재시뮬 대상이 아니다(post-only limit 경제를 market 으로 채우면 06 이
+                # 승인한 집행 의미가 아니다) — passive 재개 경로가 소유한다.
+                if (
+                    self._effect_store.read_approved_order_kind(client_order_id)
+                    == "limit"
+                ):
+                    return self._resume_passive_claim(
+                        intent, client_order_id, lease, now
+                    )
                 # Genuine crash-resume (CLAIMED on a prior tick): a resume fill is a fresh
                 # public-book simulation, not an in-flight order, so re-check the durable
                 # authority before it — 정책3 (kill blocks every new entry, no exception)
@@ -485,6 +544,19 @@ class EntryExecutionPipeline:
                     raise
                 self._scenario_store.mark_consumed(intent.intent_id)
                 return EntryExecutionOutcome.CLAIM_DENIED
+
+        # maker E: working/settled passive 진입은 전용 drive 가 소유한다 — durable passive
+        # row 의 존재가 경로 사실이다(X6 단발 partial/fill 은 row 가 없어 아래 기존 분기).
+        if projection.status in (
+            ExecutionStatus.NEW,
+            ExecutionStatus.PARTIALLY_FILLED,
+            ExecutionStatus.FILLED,
+        ):
+            passive_row = self._effect_store.read_passive_order(client_order_id)
+            if passive_row is not None:
+                return self._drive_passive_entry(
+                    intent, projection, passive_row, lease, now
+                )
 
         if projection.status in (
             ExecutionStatus.FILLED,
@@ -667,152 +739,21 @@ class EntryExecutionPipeline:
         )
         if reason is not None:
             return None
-        if intent.payoff.targets:
-            target = intent.payoff.targets[0].band
-            target_near_edge = target.low if intent.side is Side.LONG else target.high
-            policy = StructuralTargetPolicy(
-                round_trip_fee_fraction=self._limits.round_trip_fee_fraction,
-                max_cost_to_reward=self._limits.max_entry_cost_r,
-            )
-            if target_reward_fraction(
-                entry_price=fill.average_fill_price,
-                target_near_edge=target_near_edge,
-                side=intent.side,
-            ) < policy.min_target_reward_fraction:
-                reason = self._effect_store.resume_entry_or_abandon(
-                    client_order_id,
-                    accepted_at,
-                    lease,
-                    forced_reason="target_reward_under_fee_floor_at_fill",
-                )
-                if reason is None:
-                    raise RuntimeError("claimed entry fill economics deny did not abandon")
-                return None
-        # ENTRY RISK GUARDS AT FILL TIME (2026-07-28 원장 분해) — two checks over ONE pair of durable
-        # approval facts. 06 sized this order against the APPROVED geometry and ``_place_protection``
-        # arms the stop at the SAME approved price, but the fill lands wherever the confirming bar
-        # took it — a ``close_reclaims_anchor``/confirmation trigger is adverse BY CONSTRUCTION.
-        # Nothing recomputes the quantity, so the position's real loss at the armed stop is
-        # ``fill_risk_drift`` times the R the engine budgeted: the ledger's five worst stop-outs
-        # booked -1.30R..-1.85R with 0.00R of stop 관통, entirely from this.
-        # Both facts are read from the durable order row — the SAME row ``_place_protection`` arms
-        # from and 06 wrote atomically with the approval — so this can never judge the fill against a
-        # geometry the position will not actually be protected by.
-        # The pair is placed LAST among the fill-time re-checks so the more specific economic causes
-        # (reservation liveness, target fee floor) keep owning their own denial reasons.
-        approved_stop = self._effect_store.read_approved_stop_price(client_order_id)
-        budgeted_risk_per_unit = self._effect_store.read_approved_unit_risk(client_order_id)
-        if approved_stop is None or budgeted_risk_per_unit is None:
-            # Unmeasurable, so fail closed. This is NOT a silent fallback to "allow": without those
-            # facts the fill transaction itself refuses a risk increase ("initial strategy risk facts
-            # are unavailable") and ``_place_protection`` raises AFTER the fill — which would leave a
-            # filled, unprotected position on an unconsumed intent (a permanent retry loop).
-            # Abandoning here makes that state terminal and diagnosable instead.
-            reason = self._effect_store.resume_entry_or_abandon(
-                client_order_id,
-                accepted_at,
-                lease,
-                forced_reason="entry_risk_budget_unreadable_at_fill",
-            )
-            if reason is None:
-                raise RuntimeError("claimed entry risk-budget deny did not abandon")
-            return None
-        # WRONG-SIDE FILL (P3, the ADD lane's ``add_fill_crosses_current_stop`` symmetry). Checked
-        # BEFORE the drift ratio because it is the more specific cause and the ratio CANNOT express
-        # it: ``fill_risk_drift`` is a magnitude, so it is V-shaped around the stop — a fill that
-        # punched THROUGH the approved stop measures a SMALL ratio and would sail through a ceiling
-        # meant to catch excess risk. A shallow crossing is the realistic shape (an observation gap
-        # or a gap-reopen moving the book past the stop between the decision read and the execution
-        # read), and the position it opens is born already stopped out: the protective arm would
-        # place a self-firing level, and the reducer classifies it ``forced_unprotected`` (the
-        # 2026-07-21 recovery family). Refuse it as its own cause instead.
-        crossed_stop = (
-            fill.average_fill_price <= approved_stop
-            if intent.side is Side.LONG
-            else fill.average_fill_price >= approved_stop
+        gate_reason = self._fill_time_gate_reason(
+            intent,
+            client_order_id,
+            average_price=fill.average_fill_price,
+            book=book,
         )
-        if crossed_stop:
+        if gate_reason is not None:
             reason = self._effect_store.resume_entry_or_abandon(
                 client_order_id,
                 accepted_at,
                 lease,
-                forced_reason="entry_fill_crosses_approved_stop",
+                forced_reason=gate_reason,
             )
             if reason is None:
-                raise RuntimeError("claimed entry wrong-side fill deny did not abandon")
-            logger.info(
-                "entry fill abandoned on a wrong-side fill intent=%s symbol=%s side=%s "
-                "fill=%s approved_stop=%s",
-                intent.intent_id,
-                intent.symbol,
-                intent.side.value,
-                fill.average_fill_price,
-                approved_stop,
-            )
-            return None
-        # BAND FENCE AT THE EXECUTING BOOK (codex T4 S1, 2026-08-04): the decision-time mid check
-        # (``_prepare_and_claim``'s BAND_DRIFTED hold) covers only the FRESH path and only the
-        # decision book — a CLAIMED+PREPARED crash-resume re-enters here without it, and the
-        # execution depth is a separate later read the drift ratio alone cannot police (a fill
-        # above the zone with a far stop measures a small drift and sails through). Same predicate,
-        # same operand discipline as the decision check: the market's location (executing book mid)
-        # must still be inside the zone the strategy priced. Post-claim, the refusal is terminal
-        # (abandon) like its sibling fill-time re-checks — the leg's next qualifying closed bar
-        # mints the retry, not this claimed order.
-        exec_mid = (book.bids[0].price + book.asks[0].price) / 2.0
-        if not intent.entry_band.low <= exec_mid <= intent.entry_band.high:
-            reason = self._effect_store.resume_entry_or_abandon(
-                client_order_id,
-                accepted_at,
-                lease,
-                forced_reason="entry_band_departed_at_fill",
-            )
-            if reason is None:
-                raise RuntimeError("claimed entry band-departure deny did not abandon")
-            logger.info(
-                "entry fill abandoned: %s %s executing-book mid %.8g outside band [%.8g, %.8g] "
-                "(band_departed_at_fill)",
-                intent.symbol,
-                intent.side.value,
-                exec_mid,
-                intent.entry_band.low,
-                intent.entry_band.high,
-            )
-            return None
-        drift = fill_risk_drift(
-            fill_price=fill.average_fill_price,
-            stop_price=approved_stop,
-            budgeted_risk_per_unit=budgeted_risk_per_unit,
-        )
-        if drift > self._limits.max_fill_risk_drift:
-            # Refuse, never resize: a fill-time quantity would forge a size 06 never approved, and
-            # every cap in the min-combine was evaluated against the approved one.
-            # RECOVERY, stated precisely (quant 선결 2 — the earlier "re-materializes on the next
-            # scan" was wrong): the intent is CONSUMED by the caller on this path
-            # (``scenario_store.mark_consumed`` CAS READY->CONSUMED), and the leg's trigger is a
-            # CLOSED-BAR confirmation on its declared timeframe (``entry/trigger`` keys the evidence
-            # on ``candle.close_time``). So the SAME bar cannot mint another attempt — the earliest
-            # retry is a NEW qualifying closed bar on that leg's timeframe (minutes, not the next
-            # scan tick). Refusing here costs that wait, which is the trade this ceiling is making.
-            reason = self._effect_store.resume_entry_or_abandon(
-                client_order_id,
-                accepted_at,
-                lease,
-                forced_reason="entry_risk_drift_exceeded_at_fill",
-            )
-            if reason is None:
-                raise RuntimeError("claimed entry risk drift deny did not abandon")
-            logger.info(
-                "entry fill abandoned on risk drift intent=%s symbol=%s drift=%.3f cap=%.3f "
-                "fill=%s stop=%s budgeted_risk_per_unit=%s",
-                intent.intent_id,
-                intent.symbol,
-                drift,
-                self._limits.max_fill_risk_drift,
-                fill.average_fill_price,
-                approved_stop,
-                budgeted_risk_per_unit,
-            )
+                raise RuntimeError("claimed entry fill-time deny did not abandon")
             return None
         # simulate_aggressive_fill never returns a zero fill (it raises on an empty book),
         # so any residual is a genuine PARTIAL. Record the executed units + their taker fee
@@ -856,6 +797,690 @@ class EntryExecutionPipeline:
             lease,
             position_markers=markers,
         )
+
+    def _fill_time_gate_reason(
+        self,
+        intent: EntryIntent,
+        client_order_id: str,
+        *,
+        average_price: float,
+        book: ShadowBook,
+    ) -> Optional[str]:
+        """fill-time 경제/기하 재검증 4종 — 거부 사유 토큰 또는 None (판정 SSOT).
+
+        X6 단발 fill 과 passive taker fallback(maker E)이 같은 판정을 공유한다 — 두 사본이
+        갈라지면 fallback 이 X6 이 거부할 체결을 통과시키는 이원화가 된다. 순서·사유 토큰·
+        로그는 종전 인라인 구현 그대로다(관측 가능 거동 불변):
+
+        1. 타깃 fee-floor — ``target_reward_under_fee_floor_at_fill``
+        2. 승인 stop/unit-risk 판독 불가(fail closed) — ``entry_risk_budget_unreadable_at_fill``
+        3. wrong-side fill(승인 stop 관통 — drift 비율은 V-형이라 표현 불가, 별도 사유 선행)
+           — ``entry_fill_crosses_approved_stop``
+        4. 집행 호가 band fence(집행 book mid 가 밴드 밖) — ``entry_band_departed_at_fill``
+        5. fill risk drift 상한(리사이즈 금지 — 06 미승인 수량 위조 방지)
+           — ``entry_risk_drift_exceeded_at_fill``
+
+        두 durable 사실(승인 stop·unit risk)은 ``_place_protection`` 이 무장하는 바로 그
+        행에서 읽는다 — 판정 기하와 보호 기하가 갈라질 수 없다(2026-07-28 원장 분해).
+        """
+        if intent.payoff.targets:
+            target = intent.payoff.targets[0].band
+            target_near_edge = target.low if intent.side is Side.LONG else target.high
+            policy = StructuralTargetPolicy(
+                round_trip_fee_fraction=self._limits.round_trip_fee_fraction,
+                max_cost_to_reward=self._limits.max_entry_cost_r,
+            )
+            if target_reward_fraction(
+                entry_price=average_price,
+                target_near_edge=target_near_edge,
+                side=intent.side,
+            ) < policy.min_target_reward_fraction:
+                return "target_reward_under_fee_floor_at_fill"
+        approved_stop = self._effect_store.read_approved_stop_price(client_order_id)
+        budgeted_risk_per_unit = self._effect_store.read_approved_unit_risk(client_order_id)
+        if approved_stop is None or budgeted_risk_per_unit is None:
+            # Unmeasurable, so fail closed — without those facts the fill transaction itself
+            # refuses a risk increase and ``_place_protection`` would raise AFTER the fill,
+            # stranding a filled unprotected position on an unconsumed intent.
+            return "entry_risk_budget_unreadable_at_fill"
+        crossed_stop = (
+            average_price <= approved_stop
+            if intent.side is Side.LONG
+            else average_price >= approved_stop
+        )
+        if crossed_stop:
+            logger.info(
+                "entry fill abandoned on a wrong-side fill intent=%s symbol=%s side=%s "
+                "fill=%s approved_stop=%s",
+                intent.intent_id, intent.symbol, intent.side.value,
+                average_price, approved_stop,
+            )
+            return "entry_fill_crosses_approved_stop"
+        exec_mid = (book.bids[0].price + book.asks[0].price) / 2.0
+        if not intent.entry_band.low <= exec_mid <= intent.entry_band.high:
+            logger.info(
+                "entry fill abandoned: %s %s executing-book mid %.8g outside band "
+                "[%.8g, %.8g] (band_departed_at_fill)",
+                intent.symbol, intent.side.value, exec_mid,
+                intent.entry_band.low, intent.entry_band.high,
+            )
+            return "entry_band_departed_at_fill"
+        drift = fill_risk_drift(
+            fill_price=average_price,
+            stop_price=approved_stop,
+            budgeted_risk_per_unit=budgeted_risk_per_unit,
+        )
+        if drift > self._limits.max_fill_risk_drift:
+            logger.info(
+                "entry fill abandoned on risk drift intent=%s symbol=%s drift=%.3f cap=%.3f "
+                "fill=%s stop=%s budgeted_risk_per_unit=%s",
+                intent.intent_id, intent.symbol, drift,
+                self._limits.max_fill_risk_drift, average_price,
+                approved_stop, budgeted_risk_per_unit,
+            )
+            return "entry_risk_drift_exceeded_at_fill"
+        return None
+
+    # -- maker E: passive(resting) 진입 lane -------------------------------------------------
+    # 설계 SSOT = 01_flow_V3/07_execute/MAKER_WIRING_DESIGN.md §③⑤. 수명주기:
+    #   claim 성공 → _accept_passive_entry (durable 큐 상태 + NEW, 수렴형 2-txn)
+    #   → collector 가 tape 를 전진 → _drive_passive_entry 가 매 tick:
+    #     delta 기록(누적→delta 변환·maker fee 명시) → 동결/재검증/무효화 → interim 보호
+    #     (STOP generation) → terminal(fill/expire/cancel) 정산 → 만료 시 taker fallback
+    #     (같은 logical plan — 새 client id·새 reservation 금지).
+    # 모든 판정 재료는 durable(passive row·projection·order facts)이라 crash-retry 는 어느
+    # 지점에서든 같은 상태로 수렴한다.
+
+    @staticmethod
+    def _passive_fill_event_id(
+        client_order_id: str,
+        status: ExecutionStatus,
+        source_sequence: int,
+        cursor: object,
+    ) -> str:
+        # seq 와 tape cursor 를 함께 편입 — "기록 전 크래시 후 tape 만 전진" 재시도가 같은
+        # seq 에 다른 누적치를 실어도 id 가 갈라져 digest 충돌이 없다(미커밋 id 는 잔존하지
+        # 않으므로 안전). fallback 은 cursor 대신 'fb' 토큰.
+        return "|".join(
+            (
+                _PASSIVE_EVENT_MODEL_VERSION,
+                client_order_id,
+                status.value,
+                str(source_sequence),
+                f"a{cursor}",
+            )
+        )
+
+    def _record_passive_new(
+        self, client_order_id: str, accepted_at: datetime, lease: OwnerLease
+    ) -> None:
+        """NEW(working, fill 0) 기록 — accepted_at 이 durable 이라 crash-replay byte-identical."""
+        self._effect_store.record_execution(
+            ExecutionEvent(
+                event_id=self._event_id(
+                    _PASSIVE_EVENT_MODEL_VERSION, client_order_id, ExecutionStatus.NEW
+                ),
+                client_order_id=client_order_id,
+                exchange_order_id=self._exchange_order_id(client_order_id),
+                status=ExecutionStatus.NEW,
+                cumulative_filled_quantity=0.0,
+                average_fill_price=None,
+                source_sequence=1,
+                observed_at=accepted_at,
+            ),
+            lease,
+        )
+
+    def _accept_passive_entry(
+        self,
+        intent: EntryIntent,
+        client_order_id: str,
+        plan: EntryExecutionPlan,
+        lease: OwnerLease,
+        now: datetime,
+    ) -> EntryExecutionOutcome:
+        """claim 성공 직후 resting maker 안착 — accept(큐 상태)와 NEW 를 수렴형 순서로.
+
+        원자 트랜잭션이 아니라 **결정론 수렴**이 계약이다: ①accept_passive_order(멱등,
+        divergent 거부) ②NEW 기록(id/digest 가 durable accepted_at 에서 재구성) — 어느
+        사이에서 죽어도 ``_resume_passive_claim`` 이 같은 상태로 재도달한다. accept 가
+        durable 화되기 **전** 크래시만이 복구 불가(acceptance book 소실)라 fail-closed
+        방면된다."""
+        depth = self._book_source.depth(intent.symbol, self._depth_limit)
+        book = self._shadow_book(intent.symbol, depth)
+        accepted_at = book.as_of
+        try:
+            state = open_passive_state(
+                side=intent.side,
+                limit_price=plan.limit_price,
+                book=book,
+                cancellation_credit_ratio=self._passive_cancellation_credit_ratio,
+            )
+        except ValueError:
+            # resolver 는 결정 시점 quote 로 비교차를 보장했지만 accept book 은 그 뒤의 독립
+            # read 다 — 그 사이 이동으로 limit 이 교차하면 post-only 는 안착 자체가 불가.
+            # claim 이 이미 durable 이므로 hold 가 아니라 fail-closed 방면이 정직하다(재시도
+            # 는 다음 qualifying closed bar 가 새 intent 로 mint).
+            logger.info(
+                "passive accept refused: %s %s limit %.8g crossed the accept book — "
+                "releasing the claim (passive_limit_crossed_at_accept)",
+                intent.symbol, intent.side.value, plan.limit_price,
+            )
+            reason = self._effect_store.resume_entry_or_abandon(
+                client_order_id,
+                accepted_at,
+                lease,
+                forced_reason="passive_limit_crossed_at_accept",
+            )
+            if reason is None:
+                raise RuntimeError("passive accept crossing deny did not abandon")
+            self._scenario_store.mark_consumed(intent.intent_id)
+            return EntryExecutionOutcome.CLAIM_DENIED
+        projection = self._effect_store.read_projection(client_order_id)
+        deadline = accepted_at + timedelta(seconds=plan.max_wait_seconds)
+        self._effect_store.accept_passive_order(
+            client_order_id=client_order_id,
+            symbol=intent.symbol,
+            side=intent.side,
+            requested_quantity=projection.requested_quantity,
+            limit_price=plan.limit_price,
+            accepted_at=accepted_at,
+            deadline=deadline,
+            book_frame_id=book.source_frame_id,
+            state=state,
+        )
+        self._record_passive_new(client_order_id, accepted_at, lease)
+        logger.info(
+            "passive maker accepted %s %s limit=%.8g qty=%.10g queue_ahead=%.10g "
+            "deadline=%s (%s)",
+            intent.symbol, intent.side.value, plan.limit_price,
+            projection.requested_quantity, state.effective_queue_remaining,
+            deadline.isoformat(), ",".join(plan.reasons),
+        )
+        return EntryExecutionOutcome.RESTING
+
+    def _resume_passive_claim(
+        self,
+        intent: EntryIntent,
+        client_order_id: str,
+        lease: OwnerLease,
+        now: datetime,
+    ) -> EntryExecutionOutcome:
+        """PREPARED 로 남은 LIMIT claim 의 crash-resume — accept 유무가 durable 분기다."""
+        row = self._effect_store.read_passive_order(client_order_id)
+        if row is None:
+            # claim 은 durable 인데 acceptance(큐 상태)가 기록되기 전 크래시 — 그때의
+            # 호가는 사라졌고 지금 book 으로 대체하면 "언제부터 쉬었나"가 조작된다(큐
+            # 위치 위조). fail-closed 방면이 정직하다(자본 격리 해제·기회는 재도출).
+            reason = self._effect_store.resume_entry_or_abandon(
+                client_order_id, now, lease, forced_reason="passive_accept_lost"
+            )
+            if reason is None:
+                raise RuntimeError("passive accept-lost deny did not abandon")
+            self._scenario_store.mark_consumed(intent.intent_id)
+            return EntryExecutionOutcome.CLAIM_DENIED
+        self._record_passive_new(client_order_id, row.accepted_at, lease)
+        projection = self._effect_store.read_projection(client_order_id)
+        return self._drive_passive_entry(intent, projection, row, lease, now)
+
+    def _drive_passive_entry(
+        self,
+        intent: EntryIntent,
+        projection: ExecutionProjection,
+        row: PassiveOrderRow,
+        lease: OwnerLease,
+        now: datetime,
+    ) -> EntryExecutionOutcome:
+        client_order_id = projection.client_order_id
+        # A. tape 가 관측한 체결을 먼저 기록한다 — 사실이 판정에 앞선다. claim 이후 kill 이
+        # 전진했거나(authority 가드) reservation 이 이미 방면됐다면(released-cap 가드) fill
+        # 트랜잭션이 기록을 거부한다: 그 체결들은 더 이상 승인된 리스크 증가가 아니라 우리
+        # 것이 아니다(정책 3 — 기록된 것까지가 포지션 진실). 거부 자체가 취소 판정이 된다
+        # (아래 C) — 여기서 삼키지 않으면 매 tick 같은 예외로 도는 무한 재시도가 된다.
+        refused_reason: Optional[str] = None
+        delta = row.state.filled_quantity - projection.cumulative_filled_quantity
+        if delta > _FILL_COMPLETE_TOLERANCE:
+            try:
+                projection = self._record_passive_delta(intent, projection, row, lease)
+            except KillReTripConflict:
+                refused_reason = "kill_entries"
+            except ReleasedReservationConflict:
+                refused_reason = "reservation_released"
+        # B. coverage conflict 동결: 전진도 취소도 추정하지 않는다(UNKNOWN_DATA — 설계 §②).
+        # 신규 same-symbol risk-increase 는 claim 게이트가 이미 차단 중이고, 해소는 운영
+        # 판단이다(침묵 복구 금지).
+        if row.coverage_state != "ok":
+            logger.error(
+                "passive maker frozen on tape conflict %s %s (%s) — no advance, no cancel; "
+                "operator resolution required",
+                row.symbol, client_order_id, row.coverage_state,
+            )
+            return EntryExecutionOutcome.RESTING
+        if row.working:
+            # C. 라이브 재검증(authority·reservation) + 무효화 mark-감시. 기록 거부가
+            # 있었다면 그 사유 자체가 판정이다.
+            reason = refused_reason or self._effect_store.reverify_working_entry(
+                client_order_id, now
+            )
+            if reason is None:
+                reason = self._passive_invalidation_reason(intent)
+            if reason is not None:
+                return self._cancel_working_passive(
+                    intent, projection, row, lease, now, reason=reason
+                )
+            # D. 계속 resting — partial 이면 interim 보호(STOP generation)만 최신화.
+            if projection.status is ExecutionStatus.PARTIALLY_FILLED:
+                self._arm_interim_passive_protection(intent, projection, lease, now)
+            return EntryExecutionOutcome.RESTING
+        return self._settle_terminal_passive(
+            intent, projection, row, lease, now, refused_reason=refused_reason
+        )
+
+    def _record_passive_delta(
+        self,
+        intent: EntryIntent,
+        projection: ExecutionProjection,
+        row: PassiveOrderRow,
+        lease: OwnerLease,
+    ) -> ExecutionProjection:
+        """durable 누적(tape) → delta 이벤트 변환 — maker fee 명시(폴백 taker 과금 차단)."""
+        client_order_id = projection.client_order_id
+        cumulative = row.state.filled_quantity
+        complete = (
+            projection.requested_quantity - cumulative <= _FILL_COMPLETE_TOLERANCE
+        )
+        status = (
+            ExecutionStatus.FILLED if complete else ExecutionStatus.PARTIALLY_FILLED
+        )
+        sequence = projection.last_source_sequence + 1
+        observed_at = row.state.last_event_time
+        if observed_at is None:
+            raise RuntimeError("filled passive tape state must carry an event time")
+        delta = cumulative - projection.cumulative_filled_quantity
+        # fee_quote 는 이 이벤트 delta 의 수수료다(누적 금지 — lifecycle 계약). passive
+        # 체결은 전량 limit 가격이므로 누적 평균가도 limit 그 자체다.
+        fee_quote = delta * row.limit_price * self._maker_fee_rate
+        markers = (
+            ()
+            if intent.leg_role is LegRole.ADD
+            else self._charter_markers(intent, projection, row.limit_price)
+        )
+        return self._effect_store.record_execution(
+            ExecutionEvent(
+                event_id=self._passive_fill_event_id(
+                    client_order_id, status, sequence, row.state.last_aggregate_id
+                ),
+                client_order_id=client_order_id,
+                exchange_order_id=self._exchange_order_id(client_order_id),
+                status=status,
+                cumulative_filled_quantity=cumulative,
+                average_fill_price=row.limit_price,
+                source_sequence=sequence,
+                observed_at=observed_at,
+                fee_quote=fee_quote,
+                liquidity_role="maker",
+            ),
+            lease,
+            position_markers=markers,
+        )
+
+    def _passive_invalidation_reason(self, intent: EntryIntent) -> Optional[str]:
+        """resting 중 논지 무효화의 mark-감시 (설계 §③ post-intent invalidation producer).
+
+        watcher 의 닫힌봉 확인식보다 이른 mark 기준 취소는 resting 주문에 **보수 방향**이다
+        — 포지션 손실 없이 cap 만 방면하고, 재도출은 다음 qualifying 트리거가 소유한다.
+        관측 실패는 fail-soft(None): 호가 조회 불가가 취소를 유발하면 안 된다 — kill·
+        reservation expiry 축이 안전망으로 남는다."""
+        try:
+            quote = self._book_source.book_ticker(intent.symbol)
+        except Exception:  # noqa: BLE001 — 관측 실패는 무효화 판정이 아니다
+            logger.debug("passive invalidation quote read failed", exc_info=True)
+            return None
+        mid = (float(quote.bid_price) + float(quote.ask_price)) / 2.0
+        boundary = intent.invalidation.boundary
+        if intent.side is Side.LONG and mid < boundary:
+            return "intent_invalidated"
+        if intent.side is Side.SHORT and mid > boundary:
+            return "intent_invalidated"
+        return None
+
+    def _cancel_working_passive(
+        self,
+        intent: EntryIntent,
+        projection: ExecutionProjection,
+        row: PassiveOrderRow,
+        lease: OwnerLease,
+        now: datetime,
+        *,
+        reason: str,
+    ) -> EntryExecutionOutcome:
+        """working maker 의 명시 취소 — zero-fill 은 전체 방면, partial 은 잔여만 정산.
+
+        cancel/fill race 보수 계약: 이 시점까지 durable 로 기록된 체결은 전부 유효하다
+        (drive A 단계가 tape 를 먼저 반영) — 취소가 그것을 되돌리지 않는다."""
+        client_order_id = projection.client_order_id
+        if not self._effect_store.cancel_passive_order(
+            client_order_id, reason=reason, expected_version=row.version
+        ):
+            # collector 와의 CAS 경합 — 물러난다. 사유가 라이브인 한 다음 tick 이 재도출.
+            return EntryExecutionOutcome.RESTING
+        logger.info(
+            "passive maker canceled %s %s (%s) filled=%.10g/%.10g",
+            row.symbol, client_order_id, reason,
+            projection.cumulative_filled_quantity, projection.requested_quantity,
+        )
+        if projection.cumulative_filled_quantity == 0.0:
+            self._abandon_zero_fill_passive(
+                intent, projection, row, lease, now, reason=reason
+            )
+            return EntryExecutionOutcome.CLAIM_DENIED
+        self._arm_interim_passive_protection(intent, projection, lease, now)
+        self._effect_store.settle_passive_residual(client_order_id)
+        self._scenario_store.mark_consumed(intent.intent_id)
+        return EntryExecutionOutcome.PARTIALLY_FILLED
+
+    def _abandon_zero_fill_passive(
+        self,
+        intent: EntryIntent,
+        projection: ExecutionProjection,
+        row: PassiveOrderRow,
+        lease: OwnerLease,
+        now: datetime,
+        *,
+        reason: str,
+    ) -> None:
+        cancel_event = ExecutionEvent(
+            event_id=self._passive_fill_event_id(
+                projection.client_order_id,
+                ExecutionStatus.CANCELED,
+                projection.last_source_sequence + 1,
+                row.state.last_aggregate_id,
+            ),
+            client_order_id=projection.client_order_id,
+            exchange_order_id=self._exchange_order_id(projection.client_order_id),
+            status=ExecutionStatus.CANCELED,
+            cumulative_filled_quantity=0.0,
+            average_fill_price=None,
+            source_sequence=projection.last_source_sequence + 1,
+            observed_at=now,
+        )
+        self._effect_store.abandon_working_passive_entry(
+            cancel_event, now, lease, reason=reason
+        )
+        self._scenario_store.mark_consumed(intent.intent_id)
+
+    def _settle_terminal_passive(
+        self,
+        intent: EntryIntent,
+        projection: ExecutionProjection,
+        row: PassiveOrderRow,
+        lease: OwnerLease,
+        now: datetime,
+        *,
+        refused_reason: Optional[str],
+    ) -> EntryExecutionOutcome:
+        """collector/취소가 terminal 로 닫은 passive row 의 정산 — 소비자 종결점."""
+        client_order_id = projection.client_order_id
+        reason = row.terminal_reason or "unknown"
+        if projection.status is ExecutionStatus.FILLED:
+            # 최종 체결 — full 보호(STOP+TP, X6 기계 그대로) 후 interim 세대 STOP 은퇴.
+            self._place_protection(intent, projection, lease, now)
+            refreshed = self._effect_store.read_projection(client_order_id)
+            self._retire_stale_passive_protections(
+                refreshed, lease, now, keep=f"protect:{client_order_id}"
+            )
+            self._scenario_store.mark_consumed(intent.intent_id)
+            return EntryExecutionOutcome.FILLED
+        if reason == "filled" and refused_reason is None:
+            # tape 는 filled 인데 delta 기록이 이번 tick 에 못 붙었다(일시 store 오류 등) —
+            # 소비하지 않고 재시도(수렴 재료는 전부 durable).
+            raise RuntimeError(
+                "terminal filled passive row without a recorded final fill"
+            )
+        if projection.cumulative_filled_quantity == 0.0:
+            if reason == "expired" and refused_reason is None:
+                outcome = self._attempt_taker_fallback(
+                    intent, projection, row, lease, now
+                )
+                if outcome is not None:
+                    return outcome
+            self._abandon_zero_fill_passive(
+                intent,
+                projection,
+                row,
+                lease,
+                now,
+                reason=refused_reason or f"passive_{reason}",
+            )
+            return (
+                EntryExecutionOutcome.ZERO_FILL
+                if reason == "expired" and refused_reason is None
+                else EntryExecutionOutcome.CLAIM_DENIED
+            )
+        # partial terminal — 잔여 fallback(만료·1회 한정) 또는 잔여 정산.
+        if (
+            reason == "expired"
+            and refused_reason is None
+            and abs(projection.cumulative_filled_quantity - row.state.filled_quantity)
+            <= _FILL_COMPLETE_TOLERANCE
+        ):
+            outcome = self._attempt_taker_fallback(intent, projection, row, lease, now)
+            if outcome is not None:
+                return outcome
+        self._arm_interim_passive_protection(intent, projection, lease, now)
+        self._effect_store.settle_passive_residual(client_order_id)
+        self._scenario_store.mark_consumed(intent.intent_id)
+        return EntryExecutionOutcome.PARTIALLY_FILLED
+
+    def _attempt_taker_fallback(
+        self,
+        intent: EntryIntent,
+        projection: ExecutionProjection,
+        row: PassiveOrderRow,
+        lease: OwnerLease,
+        now: datetime,
+    ) -> Optional[EntryExecutionOutcome]:
+        """PASSIVE_THEN_TAKER 의 잔여 taker 채움 — 같은 logical plan(새 id·새 reservation 0).
+
+        fresh 재검증 게이트 전수(설계 §③ Taker fallback): intent 미만료 → 라이브 authority/
+        reservation → 무효화 미발화 → X6 fill-time 게이트 4종(fee floor·stop 관통·band·
+        drift — ``_fill_time_gate_reason`` 공유 SSOT). 하나라도 거부면 None(호출자가 방면/
+        정산). 1회 제한은 구조로 강제된다 — fallback 기록 후 projection 누적이 tape 누적을
+        앞서므로 재진입 조건(cum == tape)이 다시는 참이 되지 않는다."""
+        client_order_id = projection.client_order_id
+        if now > intent.expires_at:
+            return None
+        if self._effect_store.reverify_working_entry(client_order_id, now) is not None:
+            return None
+        if self._passive_invalidation_reason(intent) is not None:
+            return None
+        residual = (
+            projection.requested_quantity - projection.cumulative_filled_quantity
+        )
+        if residual <= _FILL_COMPLETE_TOLERANCE:
+            return None
+        depth = self._book_source.depth(intent.symbol, self._depth_limit)
+        book = self._shadow_book(intent.symbol, depth)
+        accepted_at = book.as_of
+        fill = simulate_aggressive_fill(
+            side=intent.side,
+            requested_quantity=residual,
+            reference_price=intent.entry_band.reference,
+            book=book,
+            accepted_at=accepted_at,
+            taker_fee_rate=self._taker_fee_rate,
+            latency_adverse_move_bps=self._latency_adverse_move_bps,
+        )
+        # 게이트는 taker 체결분 자체의 가격으로 판정한다(새로 얹는 리스크의 경제) — 기록은
+        # 아래에서 blended 누적 평균으로 남긴다(설계 "weighted average 정확").
+        gate_reason = self._fill_time_gate_reason(
+            intent, client_order_id, average_price=fill.average_fill_price, book=book
+        )
+        if gate_reason is not None:
+            logger.info(
+                "passive fallback refused (%s) %s %s — residual released",
+                gate_reason, intent.symbol, client_order_id,
+            )
+            return None
+        maker_quantity = projection.cumulative_filled_quantity
+        cumulative = maker_quantity + fill.filled_quantity
+        maker_average = projection.average_fill_price
+        blended_average = (
+            fill.average_fill_price
+            if maker_quantity <= 0.0 or maker_average is None
+            else (
+                maker_quantity * maker_average
+                + fill.filled_quantity * fill.average_fill_price
+            )
+            / cumulative
+        )
+        complete = (
+            projection.requested_quantity - cumulative <= _FILL_COMPLETE_TOLERANCE
+        )
+        status = (
+            ExecutionStatus.FILLED if complete else ExecutionStatus.PARTIALLY_FILLED
+        )
+        sequence = projection.last_source_sequence + 1
+        markers = (
+            ()
+            if intent.leg_role is LegRole.ADD or maker_quantity > 0.0
+            else self._charter_markers(intent, projection, fill.average_fill_price)
+        )
+        try:
+            updated = self._effect_store.record_execution(
+                ExecutionEvent(
+                    event_id=self._passive_fill_event_id(
+                        client_order_id, status, sequence, "fb"
+                    ),
+                    client_order_id=client_order_id,
+                    exchange_order_id=self._exchange_order_id(client_order_id),
+                    status=status,
+                    cumulative_filled_quantity=cumulative,
+                    average_fill_price=blended_average,
+                    source_sequence=sequence,
+                    observed_at=accepted_at,
+                    # delta 수수료: X6 시뮬이 잔여 수량만 채웠으므로 fee_quote 가 곧 delta.
+                    fee_quote=fill.fee_quote,
+                    liquidity_role="taker",
+                ),
+                lease,
+                position_markers=markers,
+            )
+        except KillReTripConflict:
+            return None
+        logger.info(
+            "passive fallback filled %s %s taker=%.10g blended_avg=%.8g status=%s",
+            intent.symbol, client_order_id, fill.filled_quantity,
+            blended_average, status.value,
+        )
+        self._place_protection(intent, updated, lease, now)
+        refreshed = self._effect_store.read_projection(client_order_id)
+        self._retire_stale_passive_protections(
+            refreshed, lease, now, keep=f"protect:{client_order_id}"
+        )
+        self._scenario_store.mark_consumed(intent.intent_id)
+        return (
+            EntryExecutionOutcome.FILLED
+            if updated.status is ExecutionStatus.FILLED
+            else EntryExecutionOutcome.PARTIALLY_FILLED
+        )
+
+    def _arm_interim_passive_protection(
+        self,
+        intent: EntryIntent,
+        projection: ExecutionProjection,
+        lease: OwnerLease,
+        now: datetime,
+    ) -> None:
+        """partial 누적분의 즉시 보호 — STOP generation(설계 §③ 보호주문 시점).
+
+        고정 ID ``protect:<coid>`` 는 반복 partial 에서 same-key/different-payload 충돌이라
+        (깨지는 계약 5) 세대 ID ``protect:<coid>:g<seq>`` 를 쓴다(seq = 마지막 fill 이벤트의
+        durable source_sequence — 재시도 결정론). 순서 = 신주 arm→credit→구주 은퇴: 교체
+        창에도 무방비 구간이 없다. TP 는 여기서 arm 하지 않는다 — passive 의 TP 정책은
+        "최종 FILLED 후만"(interim TP 는 잔여 체결마다 수량이 낡는다)."""
+        client_order_id = projection.client_order_id
+        if not self._effect_store.has_open_shadow_position(client_order_id):
+            return
+        if (
+            projection.cumulative_filled_quantity
+            <= projection.protected_quantity
+        ):
+            return
+        approved_stop = self._effect_store.read_approved_stop_price(client_order_id)
+        if approved_stop is None:
+            raise RuntimeError(
+                "partially filled passive entry has no durable approved stop"
+            )
+        order_base = projection.last_observed_at
+        if order_base is None:
+            raise RuntimeError("filled projection must carry an observation time")
+        generation = projection.last_source_sequence
+        protect_id = f"protect:{client_order_id}:g{generation}"
+        stop_approval = self._protective_approval(
+            intent,
+            order_base,
+            management_approval_id=f"mgmt-protect:{client_order_id}:g{generation}",
+            stop_price=approved_stop,
+            take_profit_price=None,
+        )
+        stop_order = plan_protection(
+            projection, stop_approval, client_order_id=protect_id
+        )
+        if stop_order is None:
+            return
+        self._arm_protective_order(stop_order, lease, now)
+        self._effect_store.record_protection(
+            protection_ack_event(
+                projection,
+                stop_order,
+                source_sequence=2,
+                observed_at=self._protection_event_time(protect_id, now),
+            ),
+            lease,
+        )
+        refreshed = self._effect_store.read_projection(client_order_id)
+        self._retire_stale_passive_protections(refreshed, lease, now, keep=protect_id)
+
+    def _retire_stale_passive_protections(
+        self,
+        projection: ExecutionProjection,
+        lease: OwnerLease,
+        now: datetime,
+        *,
+        keep: str,
+    ) -> None:
+        """교체된 세대 STOP 의 은퇴 — 신주가 이미 live 라 무방비 창이 없다.
+
+        protective coid 의 CANCELED 기록이 같은 트랜잭션에서 LOST 크레딧 은퇴를 자동
+        동반한다(``_automatic_protection_retirement``). TP(``take-profit:*``)는 대상 아님."""
+        client_order_id = projection.client_order_id
+        generation_prefix = f"protect:{client_order_id}:g"
+        final_id = f"protect:{client_order_id}"
+        for protective_id, _quantity in projection.active_protection_quantities:
+            if protective_id == keep:
+                continue
+            if protective_id != final_id and not protective_id.startswith(
+                generation_prefix
+            ):
+                continue
+            self._effect_store.record_execution(
+                ExecutionEvent(
+                    event_id=self._event_id(
+                        _PROTECT_EVENT_MODEL_VERSION,
+                        protective_id,
+                        ExecutionStatus.CANCELED,
+                    ),
+                    client_order_id=protective_id,
+                    exchange_order_id=self._exchange_order_id(protective_id),
+                    status=ExecutionStatus.CANCELED,
+                    cumulative_filled_quantity=0.0,
+                    average_fill_price=None,
+                    source_sequence=2,
+                    observed_at=now,
+                ),
+                lease,
+            )
 
     def _charter_markers(
         self,

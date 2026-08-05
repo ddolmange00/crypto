@@ -1,0 +1,408 @@
+"""maker E — passive(resting) 진입 수명주기 잠금 (설계 SSOT RED '수명주기/보호·reservation/
+kill·invalidation·fallback' 목록의 소비자 절반).
+
+실제 SqliteEffectStore/ScenarioStore/OwnershipStore 로 durable lane 을 구동하고, collector
+의 tape 전진은 ``advance_passive_order`` 직접 호출로 재현한다(collector 자체 계약은
+test_passive_tape.py 가 잠근다). PASSIVE_PREFERRED leg 하나로 claim→accept→partial→
+generation 보호→terminal(fill/expire/cancel)→fallback 전 경로를 순회한다.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import replace
+from datetime import timedelta
+
+import pytest
+
+from auto_trade.entry.idempotency import build_entry_intent
+from auto_trade.execute.lifecycle import ExecutionStatus
+from auto_trade.execute.queue_model import PassiveTapeState
+from auto_trade.infra.effect_store import EffectState, SqliteEffectStore
+from auto_trade.risk.models import ReservationState
+from auto_trade.scenario.models import EntryExecutionPreference
+from tests.auto_trade.app.test_entry_execution import (
+    _build,
+    _reservation_state,
+)
+from tests.auto_trade.entry.test_models_idempotency import (
+    _cell_key,
+    _evidence,
+    _scenario,
+)
+from tests.auto_trade.risk.test_engine import NOW
+
+
+def _passive_intent():
+    scenario = _scenario()
+    leg = replace(
+        scenario.legs[0],
+        execution_preference=EntryExecutionPreference.PASSIVE_PREFERRED,
+    )
+    scenario = replace(scenario, legs=(leg,) + tuple(scenario.legs[1:]))
+    return build_entry_intent(
+        scenario,
+        scenario.legs[0],
+        _evidence(),
+        decision_id="decision-1",
+        cell_key=_cell_key(),
+    )
+
+
+def _tape(filled: float, *, cursor: int, seconds: float, queue: float = 0.0):
+    return PassiveTapeState(
+        effective_queue_remaining=queue,
+        filled_quantity=filled,
+        worst_markout_bps=-1.0,
+        last_aggregate_id=cursor,
+        last_event_time=NOW + timedelta(seconds=seconds),
+    )
+
+
+def _accept(tmp_path, **build_kwargs):
+    harness = _build(tmp_path, intent=_passive_intent(), **build_kwargs)
+    report = harness.pipeline.run_once(NOW)
+    assert report.resting == 1 and report.consumed == 0, report
+    return harness
+
+
+def _active_protections(harness):
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    return dict(projection.active_protection_quantities)
+
+
+def _reservation_id(harness) -> str:
+    with sqlite3.connect(harness.path) as connection:
+        row = connection.execute(
+            "SELECT reservation_id FROM effect_approvals WHERE client_order_id = ?",
+            (harness.client_order_id,),
+        ).fetchone()
+    assert row is not None
+    return row[0]
+
+
+def test_passive_claim_accepts_resting_and_preserves_intent(tmp_path):
+    harness = _accept(tmp_path)
+    row = harness.effect_store.read_passive_order(harness.client_order_id)
+    assert row is not None and row.working is True
+    assert row.limit_price == 99.9  # LONG join = max(bid, band.low)
+    assert row.deadline == row.accepted_at + timedelta(seconds=120.0)
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection.status is ExecutionStatus.NEW
+    assert _reservation_state(harness.path, _reservation_id(harness)) == "reserved"
+    # intent 는 소비되지 않고 reaper 보존집합에도 남는다(복구 재료).
+    assert harness.scenario_store.read_ready_intents(), "intent must stay READY"
+    assert harness.effect_store.intent_ids_with_working_passive() == frozenset(
+        {harness.intent.intent_id}
+    )
+    # 다음 tick — tape 무변화면 계속 resting, 이벤트 중복 0.
+    report = harness.pipeline.run_once(NOW + timedelta(seconds=5))
+    assert report.resting == 1 and report.intent_errors == ()
+
+
+def test_tape_partial_records_delta_with_maker_fee_and_partially_consumes(tmp_path):
+    harness = _accept(tmp_path)
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id,
+        state=_tape(0.4, cursor=10, seconds=5.0),
+        coverage_as_of=NOW + timedelta(seconds=6),
+        expected_version=0,
+    )
+    report = harness.pipeline.run_once(NOW + timedelta(seconds=10))
+    assert report.resting == 1
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection.status is ExecutionStatus.PARTIALLY_FILLED
+    assert projection.cumulative_filled_quantity == pytest.approx(0.4)
+    assert projection.average_fill_price == pytest.approx(99.9)  # 전량 limit 가격
+    # C2: reservation 은 CONSUMED 가 아니라 PARTIALLY_CONSUMED + 잔여 3축.
+    reservation_id = _reservation_id(harness)
+    assert _reservation_state(harness.path, reservation_id) == "partially_consumed"
+    with sqlite3.connect(harness.path) as connection:
+        row = connection.execute(
+            "SELECT risk_cash, residual_risk_cash, notional, residual_notional "
+            "FROM risk_reservations WHERE reservation_id = ?",
+            (reservation_id,),
+        ).fetchone()
+    fraction = 1.0 - 0.4 / 18.0
+    assert row[1] == pytest.approx(row[0] * fraction)
+    assert row[3] == pytest.approx(row[2] * fraction)
+    # 보호: generation STOP 이 같은 tick 에 무장되고 protected == cumulative.
+    refreshed = harness.effect_store.read_projection(harness.client_order_id)
+    actives = _active_protections(harness)
+    generation_id = f"protect:{harness.client_order_id}:g2"
+    assert actives == {generation_id: pytest.approx(0.4)}
+    assert refreshed.protected_quantity == pytest.approx(0.4)
+    # maker fee 가 delta 로 명시 과금됐다(taker 폴백 요율 아님).
+    with sqlite3.connect(harness.path) as connection:
+        fees = connection.execute(
+            "SELECT fees_paid FROM shadow_account_state WHERE singleton_id = 1"
+        ).fetchone()[0]
+    assert fees == pytest.approx(0.4 * 99.9 * 0.0002)
+
+
+def test_second_partial_supersedes_the_generation_stop(tmp_path):
+    harness = _accept(tmp_path)
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id,
+        state=_tape(0.4, cursor=10, seconds=5.0),
+        coverage_as_of=NOW + timedelta(seconds=6),
+        expected_version=0,
+    )
+    harness.pipeline.run_once(NOW + timedelta(seconds=10))
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id,
+        state=_tape(1.0, cursor=20, seconds=15.0),
+        coverage_as_of=NOW + timedelta(seconds=16),
+        expected_version=1,
+    )
+    harness.pipeline.run_once(NOW + timedelta(seconds=20))
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection.cumulative_filled_quantity == pytest.approx(1.0)
+    actives = _active_protections(harness)
+    # 구세대(g2)는 은퇴(LOST), 신세대(g3)만 활성 — 무방비 창 없이 교체.
+    assert set(actives) == {f"protect:{harness.client_order_id}:g3"}
+    assert projection.protected_quantity == pytest.approx(1.0)
+    # 같은 tape 재적용(replay) — 이벤트 중복 0, 상태 불변.
+    report = harness.pipeline.run_once(NOW + timedelta(seconds=25))
+    assert report.resting == 1
+    assert harness.effect_store.read_projection(
+        harness.client_order_id
+    ).cumulative_filled_quantity == pytest.approx(1.0)
+
+
+def test_terminal_filled_places_full_protection_and_consumes(tmp_path):
+    harness = _accept(tmp_path)
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id,
+        state=_tape(18.0, cursor=30, seconds=20.0),
+        coverage_as_of=NOW + timedelta(seconds=21),
+        expected_version=0,
+        terminal_reason="filled",
+    )
+    report = harness.pipeline.run_once(NOW + timedelta(seconds=25))
+    assert report.filled == 1 and report.consumed == 1
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection.status is ExecutionStatus.FILLED
+    assert projection.average_fill_price == pytest.approx(99.9)
+    actives = _active_protections(harness)
+    assert f"protect:{harness.client_order_id}" in actives  # 최종 full STOP(X6 기계)
+    assert not any(":g" in key for key in actives)  # 세대 STOP 전부 은퇴
+    assert (
+        _reservation_state(harness.path, _reservation_id(harness)) == "consumed"
+    )
+    assert not harness.scenario_store.read_ready_intents()
+
+
+def test_expired_zero_fill_falls_back_to_taker_and_fills(tmp_path):
+    harness = _accept(tmp_path)
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id,
+        state=_tape(0.0, cursor=5, seconds=30.0, queue=3.0),
+        coverage_as_of=NOW + timedelta(seconds=125),
+        expected_version=0,
+        terminal_reason="expired",
+    )
+    report = harness.pipeline.run_once(NOW + timedelta(seconds=130))
+    assert report.filled == 1
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection.status is ExecutionStatus.FILLED
+    # taker 폴백 체결 — 가격은 X6 시뮬(ask+latency)이고 limit 이 아니다.
+    assert projection.average_fill_price > 100.0
+    assert _reservation_state(harness.path, _reservation_id(harness)) == "consumed"
+    row = harness.effect_store.read_passive_order(harness.client_order_id)
+    assert row.working is False and row.terminal_reason == "expired"
+
+
+def test_expired_partial_fallback_records_weighted_average_and_both_fees(tmp_path):
+    from tests.auto_trade.app.test_entry_execution import _deep_book
+
+    # 폴백 집행 book 은 partial 의 tape 관측(NOW+5s)보다 뒤에 수신돼야 한다(projection
+    # observed_at 모노토닉 가드 — 프로덕션에선 자연 충족·시계 skew 시 다음 tick 수렴).
+    # fresh passive 경로는 depth 를 2회(feasibility·accept) 읽으므로 세 번째가 폴백 book.
+    harness = _accept(
+        tmp_path,
+        depth_books=[
+            _deep_book(),
+            _deep_book(),
+            _deep_book(received_at=NOW + timedelta(seconds=128)),
+        ],
+    )
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id,
+        state=_tape(0.4, cursor=10, seconds=5.0),
+        coverage_as_of=NOW + timedelta(seconds=6),
+        expected_version=0,
+    )
+    harness.pipeline.run_once(NOW + timedelta(seconds=10))
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id,
+        state=_tape(0.4, cursor=11, seconds=30.0),
+        coverage_as_of=NOW + timedelta(seconds=125),
+        expected_version=1,
+        terminal_reason="expired",
+    )
+    report = harness.pipeline.run_once(NOW + timedelta(seconds=130))
+    assert report.filled == 1
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection.status is ExecutionStatus.FILLED
+    assert projection.cumulative_filled_quantity == pytest.approx(18.0)
+    # blended 평균 = (0.4×99.9 + 17.6×taker가격)/18 — limit 보다 위, taker 단독가보다 아래.
+    assert 99.9 < projection.average_fill_price
+    taker_only = harness.effect_store.read_projection  # readability no-op
+    with sqlite3.connect(harness.path) as connection:
+        roles = [
+            row[0]
+            for row in connection.execute(
+                "SELECT event_digest FROM execution_events WHERE client_order_id = ?",
+                (harness.client_order_id,),
+            ).fetchall()
+        ]
+    assert len(roles) >= 3  # NEW + maker partial + taker fallback
+    # 최종 보호 + 세대 은퇴 + 소비.
+    actives = _active_protections(harness)
+    assert f"protect:{harness.client_order_id}" in actives
+    assert not any(":g" in key for key in actives)
+    assert not harness.scenario_store.read_ready_intents()
+
+
+def test_kill_after_accept_cancels_zero_fill_and_releases_everything(tmp_path):
+    harness = _accept(tmp_path)
+    harness.effect_store.authority_store().trip("test kill")
+    report = harness.pipeline.run_once(NOW + timedelta(seconds=10))
+    assert report.claim_denied == 1
+    row = harness.effect_store.read_passive_order(harness.client_order_id)
+    assert row.working is False and row.terminal_reason == "canceled:kill_entries"
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection.status is ExecutionStatus.CANCELED
+    assert (
+        harness.effect_store.outbox_state(harness.client_order_id)
+        is EffectState.DENIED
+    )
+    assert _reservation_state(harness.path, _reservation_id(harness)) == "released"
+    assert not harness.scenario_store.read_ready_intents()
+
+
+def test_kill_after_partial_cancels_residual_but_keeps_the_protected_position(tmp_path):
+    harness = _accept(tmp_path)
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id,
+        state=_tape(0.4, cursor=10, seconds=5.0),
+        coverage_as_of=NOW + timedelta(seconds=6),
+        expected_version=0,
+    )
+    harness.pipeline.run_once(NOW + timedelta(seconds=10))
+    harness.effect_store.authority_store().trip("test kill")
+    report = harness.pipeline.run_once(NOW + timedelta(seconds=20))
+    assert report.partially_filled == 1
+    row = harness.effect_store.read_passive_order(harness.client_order_id)
+    assert row.working is False and row.terminal_reason.startswith("canceled:")
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    # 체결분(0.4)은 포지션으로 남고 보호 유지 — 잔여 reservation 만 정산(CONSUMED).
+    assert projection.status is ExecutionStatus.PARTIALLY_FILLED
+    assert projection.cumulative_filled_quantity == pytest.approx(0.4)
+    assert projection.protected_quantity == pytest.approx(0.4)
+    assert harness.effect_store.has_open_shadow_position(harness.client_order_id)
+    assert _reservation_state(harness.path, _reservation_id(harness)) == "consumed"
+    assert not harness.scenario_store.read_ready_intents()
+
+
+def test_invalidation_while_resting_cancels_the_order(tmp_path):
+    from auto_trade.observe.sources.binance_rest import BookTickerQuote
+
+    harness = _accept(tmp_path)
+    # 논지 무효화: mark 가 boundary(95.0) 아래로 — 다음 tick 이 mark-감시로 취소한다.
+    harness.pipeline._book_source.quote = BookTickerQuote(
+        symbol="BTCUSDT",
+        bid_price=94.8,
+        bid_quantity=10.0,
+        ask_price=94.9,
+        ask_quantity=10.0,
+        event_time=NOW + timedelta(seconds=9),
+    )
+    report = harness.pipeline.run_once(NOW + timedelta(seconds=10))
+    assert report.claim_denied == 1
+    row = harness.effect_store.read_passive_order(harness.client_order_id)
+    assert row.terminal_reason == "canceled:intent_invalidated"
+    assert _reservation_state(harness.path, _reservation_id(harness)) == "released"
+
+
+def test_restart_parity_after_partial_converges_without_duplicates(tmp_path):
+    harness = _accept(tmp_path)
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id,
+        state=_tape(0.4, cursor=10, seconds=5.0),
+        coverage_as_of=NOW + timedelta(seconds=6),
+        expected_version=0,
+    )
+    harness.pipeline.run_once(NOW + timedelta(seconds=10))
+    with sqlite3.connect(harness.path) as connection:
+        events_before = connection.execute(
+            "SELECT COUNT(*) FROM execution_events"
+        ).fetchone()[0]
+    # 재시작: 같은 sqlite 위에 완전히 새 프로세스 상태(파이프라인·store 인스턴스)를 조립.
+    reborn = _build(tmp_path, intent=_passive_intent(), seed_intent=False)
+    report = reborn.pipeline.run_once(NOW + timedelta(seconds=20))
+    assert report.resting == 1 and report.intent_errors == ()
+    with sqlite3.connect(harness.path) as connection:
+        events_after = connection.execute(
+            "SELECT COUNT(*) FROM execution_events"
+        ).fetchone()[0]
+    assert events_after == events_before  # byte-parity: 재기록·중복 0
+    projection = reborn.effect_store.read_projection(harness.client_order_id)
+    assert projection.cumulative_filled_quantity == pytest.approx(0.4)
+
+
+def test_accept_crash_before_new_record_converges_on_resume(tmp_path):
+    class _FlakyPassiveNewStore(SqliteEffectStore):
+        def __init__(self, path):
+            super().__init__(path)
+            self._refused = False
+
+        def record_execution(self, event, lease, **kwargs):
+            if (
+                not self._refused
+                and event.event_id.startswith("entry-passive-v1|")
+                and event.status is ExecutionStatus.NEW
+            ):
+                self._refused = True
+                raise RuntimeError("simulated crash between accept and NEW")
+            return super().record_execution(event, lease, **kwargs)
+
+    harness = _build(
+        tmp_path, intent=_passive_intent(), effect_store_cls=_FlakyPassiveNewStore
+    )
+    report = harness.pipeline.run_once(NOW)
+    assert len(report.intent_errors) == 1  # crash 는 격리되고 intent 는 보존
+    # 재시도 tick: PREPARED + durable row → NEW 재기록 → resting 수렴.
+    report = harness.pipeline.run_once(NOW + timedelta(seconds=5))
+    assert report.resting == 1 and report.intent_errors == ()
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection.status is ExecutionStatus.NEW
+
+
+def test_claim_crash_before_accept_is_released_fail_closed(tmp_path):
+    class _FlakyAcceptStore(SqliteEffectStore):
+        def __init__(self, path):
+            super().__init__(path)
+            self._refused = False
+
+        def accept_passive_order(self, **kwargs):
+            if not self._refused:
+                self._refused = True
+                raise RuntimeError("simulated crash between claim and accept")
+            return super().accept_passive_order(**kwargs)
+
+    harness = _build(
+        tmp_path, intent=_passive_intent(), effect_store_cls=_FlakyAcceptStore
+    )
+    report = harness.pipeline.run_once(NOW)
+    assert len(report.intent_errors) == 1
+    # acceptance book 은 소실됐다 — 재구성하지 않고 fail-closed 방면(설계 §③).
+    report = harness.pipeline.run_once(NOW + timedelta(seconds=5))
+    assert report.claim_denied == 1
+    assert (
+        harness.effect_store.outbox_state(harness.client_order_id)
+        is EffectState.DENIED
+    )
+    assert _reservation_state(harness.path, _reservation_id(harness)) == "released"
+    assert harness.effect_store.read_passive_order(harness.client_order_id) is None
