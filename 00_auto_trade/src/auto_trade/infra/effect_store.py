@@ -38,6 +38,7 @@ from auto_trade.execute.protection import (
     protection_consumed_from_fill,
     protection_lost_from_cancellation,
 )
+from auto_trade.execute.queue_model import PassiveTapeState
 from auto_trade.infra.kill import AuthorityVersionSnapshot, AuthorityVersionStore
 from auto_trade.infra.ownership import OwnerLease, OwnershipConflict
 # S7: the SignalFlow plane's row + aggregate VALUE types. Same direction as the ``execute`` /
@@ -73,6 +74,30 @@ class EffectState(str, Enum):
     DENIED = "denied"
     UNKNOWN_RECONCILE = "unknown_reconcile"
     TERMINAL = "terminal"
+
+
+@dataclass(frozen=True)
+class PassiveOrderRow:
+    """``passive_order_projections`` 한 행의 typed 뷰 (maker 캠페인 슬라이스 C).
+
+    ``state`` 는 X7 incremental reducer 가 그대로 이어받는 순수 tape 상태 —
+    row ↔ :class:`~auto_trade.execute.queue_model.PassiveTapeState` 왕복이 무손실이라
+    crash-restart 후에도 같은 cursor 에서 전진한다."""
+
+    client_order_id: str
+    symbol: str
+    side: Side
+    requested_quantity: float
+    limit_price: float
+    accepted_at: datetime
+    deadline: datetime
+    book_frame_id: str
+    queue_ahead_quantity: float
+    state: PassiveTapeState
+    coverage_as_of: datetime
+    working: bool
+    terminal_reason: str | None
+    version: int
 
 
 #: Effect-outbox states that PROVE an order was actually CLAIMED at the venue (as opposed to merely
@@ -1042,6 +1067,31 @@ class SqliteEffectStore:
                     timeframe TEXT NOT NULL,
                     evaluated_through TEXT NOT NULL
                 );
+                -- maker 캠페인 슬라이스 C (2026-08-05, 설계 SSOT = 01_flow_V3/07_execute/
+                -- MAKER_WIRING_DESIGN.md §③): resting maker 진입의 tape-누적 상태.
+                -- execution_projections(체결 사실 축)와 별개인 이유 — queue cursor·acceptance
+                -- book·잔여 큐는 어떤 기존 축에도 없고, 체결 사실은 계속 execution_events/
+                -- projections 가 소유한다(이중화 금지: 이 테이블은 큐 상태만).
+                CREATE TABLE IF NOT EXISTS passive_order_projections (
+                    client_order_id TEXT PRIMARY KEY,
+                    symbol TEXT NOT NULL,
+                    side TEXT NOT NULL,
+                    requested_quantity REAL NOT NULL,
+                    limit_price REAL NOT NULL,
+                    accepted_at TEXT NOT NULL,
+                    deadline TEXT NOT NULL,
+                    book_frame_id TEXT NOT NULL,
+                    queue_ahead_quantity REAL NOT NULL,
+                    effective_queue_remaining REAL NOT NULL,
+                    cumulative_filled_quantity REAL NOT NULL,
+                    worst_markout_bps REAL,
+                    last_aggregate_id INTEGER,
+                    last_event_time TEXT,
+                    coverage_as_of TEXT NOT NULL,
+                    working INTEGER NOT NULL,
+                    terminal_reason TEXT,
+                    version INTEGER NOT NULL
+                );
                 """
             )
             connection.execute("BEGIN IMMEDIATE")
@@ -1548,6 +1598,274 @@ class SqliteEffectStore:
             # Only roll back a transaction that actually began — if BEGIN IMMEDIATE itself failed
             # (SQLITE_BUSY), no transaction is active and an unconditional ROLLBACK would raise
             # "cannot rollback - no transaction is active", masking the real "database is locked".
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    # -- maker 캠페인 슬라이스 C: durable passive(maker) 주문 projection ----------------------
+    # 설계 SSOT = 01_flow_V3/07_execute/MAKER_WIRING_DESIGN.md §③. 이 store 는 큐 상태의
+    # 진실만 소유한다 — 체결 사실(delta fill)은 소비자(슬라이스 E)가 기존 record_execution
+    # 계약으로 execution_events/projections 에 기록한다(사실 축 이중화 금지).
+
+    def accept_passive_order(
+        self,
+        *,
+        client_order_id: str,
+        symbol: str,
+        side: Side,
+        requested_quantity: float,
+        limit_price: float,
+        accepted_at: datetime,
+        deadline: datetime,
+        book_frame_id: str,
+        state: "PassiveTapeState",
+    ) -> bool:
+        """Resting maker 진입의 durable accept — 멱등(같은 payload 재시도 = no-op False).
+
+        같은 ``client_order_id`` 에 **다른** payload 는 crash-replay 분기라 ValueError
+        (outbox 의 payload_digest 충돌 계약과 같은 도리). 최초 삽입만 True."""
+        client_order_id = client_order_id.strip()
+        if not client_order_id:
+            raise ValueError("client_order_id must be non-empty")
+        if not isinstance(side, Side):
+            raise ValueError("side must be a Side")
+        if not math.isfinite(requested_quantity) or requested_quantity <= 0:
+            raise ValueError("requested_quantity must be finite and positive")
+        if not math.isfinite(limit_price) or limit_price <= 0:
+            raise ValueError("limit_price must be finite and positive")
+        for name, value in (("accepted_at", accepted_at), ("deadline", deadline)):
+            if value.tzinfo is None or value.utcoffset() is None:
+                raise ValueError(f"{name} must be timezone-aware")
+        if deadline <= accepted_at:
+            raise ValueError("deadline must follow accepted_at")
+        book_frame_id = book_frame_id.strip()
+        if not book_frame_id:
+            raise ValueError("book_frame_id must be non-empty")
+        if state.filled_quantity != 0.0 or state.last_aggregate_id is not None:
+            raise ValueError("accept requires a fresh (pre-tape) passive state")
+        values = (
+            client_order_id,
+            symbol.strip().upper(),
+            side.value,
+            requested_quantity,
+            limit_price,
+            accepted_at.astimezone(timezone.utc).isoformat(),
+            deadline.astimezone(timezone.utc).isoformat(),
+            book_frame_id,
+            state.effective_queue_remaining,
+            state.effective_queue_remaining,
+            0.0,
+            None,
+            None,
+            None,
+            accepted_at.astimezone(timezone.utc).isoformat(),
+            1,
+            None,
+            0,
+        )
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            existing = connection.execute(
+                "SELECT * FROM passive_order_projections WHERE client_order_id = ?",
+                (client_order_id,),
+            ).fetchone()
+            if existing is not None:
+                same = (
+                    existing["symbol"] == values[1]
+                    and existing["side"] == values[2]
+                    and float(existing["requested_quantity"]) == values[3]
+                    and float(existing["limit_price"]) == values[4]
+                    and existing["accepted_at"] == values[5]
+                    and existing["deadline"] == values[6]
+                    and existing["book_frame_id"] == values[7]
+                )
+                connection.execute("COMMIT")
+                if not same:
+                    raise ValueError(
+                        "passive accept replay diverges from the stored acceptance "
+                        f"for {client_order_id}"
+                    )
+                return False
+            connection.execute(
+                """
+                INSERT INTO passive_order_projections (
+                    client_order_id, symbol, side, requested_quantity, limit_price,
+                    accepted_at, deadline, book_frame_id,
+                    queue_ahead_quantity, effective_queue_remaining,
+                    cumulative_filled_quantity, worst_markout_bps,
+                    last_aggregate_id, last_event_time, coverage_as_of,
+                    working, terminal_reason, version
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                values,
+            )
+            connection.execute("COMMIT")
+            return True
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    def read_passive_order(self, client_order_id: str) -> "PassiveOrderRow | None":
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM passive_order_projections WHERE client_order_id = ?",
+                (client_order_id.strip(),),
+            ).fetchone()
+        if row is None:
+            return None
+        return PassiveOrderRow(
+            client_order_id=row["client_order_id"],
+            symbol=row["symbol"],
+            side=Side(row["side"]),
+            requested_quantity=float(row["requested_quantity"]),
+            limit_price=float(row["limit_price"]),
+            accepted_at=datetime.fromisoformat(row["accepted_at"]),
+            deadline=datetime.fromisoformat(row["deadline"]),
+            book_frame_id=row["book_frame_id"],
+            queue_ahead_quantity=float(row["queue_ahead_quantity"]),
+            state=PassiveTapeState(
+                effective_queue_remaining=float(row["effective_queue_remaining"]),
+                filled_quantity=float(row["cumulative_filled_quantity"]),
+                worst_markout_bps=(
+                    None
+                    if row["worst_markout_bps"] is None
+                    else float(row["worst_markout_bps"])
+                ),
+                last_aggregate_id=row["last_aggregate_id"],
+                last_event_time=(
+                    None
+                    if row["last_event_time"] is None
+                    else datetime.fromisoformat(row["last_event_time"])
+                ),
+            ),
+            coverage_as_of=datetime.fromisoformat(row["coverage_as_of"]),
+            working=bool(row["working"]),
+            terminal_reason=row["terminal_reason"],
+            version=int(row["version"]),
+        )
+
+    def working_passive_symbols(self) -> frozenset[str]:
+        """tape collector 의 poll 대상 — working maker 가 있는 심볼만 (설계 §② 수집 방식)."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT DISTINCT symbol FROM passive_order_projections WHERE working = 1"
+            ).fetchall()
+        return frozenset(row["symbol"] for row in rows)
+
+    def advance_passive_order(
+        self,
+        client_order_id: str,
+        *,
+        state: "PassiveTapeState",
+        coverage_as_of: datetime,
+        expected_version: int,
+        terminal_reason: str | None = None,
+    ) -> bool:
+        """tape 전진 결과의 CAS 반영 — 단조 가드(체결 역행·cursor 역행·coverage 역행 거부).
+
+        ``terminal_reason`` 이 있으면 working→0 로 닫는다(filled/expired/canceled:<사유>/
+        fallback). CAS 불일치(동시 writer)는 False — 호출측이 재읽기 후 재시도."""
+        if coverage_as_of.tzinfo is None or coverage_as_of.utcoffset() is None:
+            raise ValueError("coverage_as_of must be timezone-aware")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            existing = connection.execute(
+                "SELECT * FROM passive_order_projections WHERE client_order_id = ?",
+                (client_order_id.strip(),),
+            ).fetchone()
+            if existing is None:
+                connection.execute("COMMIT")
+                raise ValueError(f"no passive order accepted for {client_order_id}")
+            if not existing["working"]:
+                connection.execute("COMMIT")
+                raise ValueError("passive order is already terminal — no further advance")
+            if state.filled_quantity < float(existing["cumulative_filled_quantity"]):
+                connection.execute("COMMIT")
+                raise ValueError("passive fill quantity cannot regress")
+            if (
+                existing["last_aggregate_id"] is not None
+                and state.last_aggregate_id is not None
+                and state.last_aggregate_id < existing["last_aggregate_id"]
+            ):
+                connection.execute("COMMIT")
+                raise ValueError("passive tape cursor cannot regress")
+            if coverage_as_of.astimezone(timezone.utc).isoformat() < existing["coverage_as_of"]:
+                connection.execute("COMMIT")
+                raise ValueError("passive coverage watermark cannot regress")
+            updated = connection.execute(
+                """
+                UPDATE passive_order_projections SET
+                    effective_queue_remaining = ?,
+                    cumulative_filled_quantity = ?,
+                    worst_markout_bps = ?,
+                    last_aggregate_id = ?,
+                    last_event_time = ?,
+                    coverage_as_of = ?,
+                    working = ?,
+                    terminal_reason = ?,
+                    version = version + 1
+                WHERE client_order_id = ? AND version = ?
+                """,
+                (
+                    state.effective_queue_remaining,
+                    state.filled_quantity,
+                    state.worst_markout_bps,
+                    state.last_aggregate_id,
+                    (
+                        None
+                        if state.last_event_time is None
+                        else state.last_event_time.astimezone(timezone.utc).isoformat()
+                    ),
+                    coverage_as_of.astimezone(timezone.utc).isoformat(),
+                    0 if terminal_reason is not None else 1,
+                    terminal_reason,
+                    client_order_id.strip(),
+                    expected_version,
+                ),
+            ).rowcount
+            connection.execute("COMMIT")
+            return updated == 1
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    def cancel_passive_order(
+        self, client_order_id: str, *, reason: str, expected_version: int
+    ) -> bool:
+        """working maker 의 명시 취소 — CAS(working=1 에서만), 사유 필수.
+
+        cancel/fill race 보수 계약(설계 §③): 이 취소는 **이미 durable 로 반영된 체결을
+        되돌리지 않는다** — 호출측(슬라이스 E)이 cancel 순간까지 tape 를 먼저 전진시킨 뒤
+        불러야 하며, 그때까지의 체결은 전부 유효하다(우리에게 불리한 방향 유지)."""
+        reason = reason.strip()
+        if not reason:
+            raise ValueError("cancel reason must be non-empty")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            updated = connection.execute(
+                """
+                UPDATE passive_order_projections SET
+                    working = 0,
+                    terminal_reason = ?,
+                    version = version + 1
+                WHERE client_order_id = ? AND version = ? AND working = 1
+                """,
+                (f"canceled:{reason}", client_order_id.strip(), expected_version),
+            ).rowcount
+            connection.execute("COMMIT")
+            return updated == 1
+        except Exception:
             if connection.in_transaction:
                 connection.execute("ROLLBACK")
             raise
