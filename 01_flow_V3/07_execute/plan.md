@@ -209,6 +209,7 @@ rg -n 'fapi\.binance\.com|api\.binance\.com|MAINNET|LIVE|REAL|PROD' \
 
 - [x] stop/TP 트리거 결정론 시뮬 신설 — `execute/shadow.py:425-520` + `test_protective_trigger.py`(16 테스트) (실물감사 2026-08-01)
 - [x] X7 passive/maker fill 명시 승격 — `execute/queue_model.py` + `test_passive_fill.py` (실물감사 2026-08-01)
+- [ ] **X7 maker 프로덕션 배선 = 전용 캠페인 (2026-08-05 설계 확정 — 착수 대기)**: codex 설계조사 완료, SSOT = [MAKER_WIRING_DESIGN.md](MAKER_WIRING_DESIGN.md). 핵심 판정: aggTrades aggregate 를 PublicTrade 1개로 포장 금지(신규 `PublicAggregateTrade` 계약 + X7 durable incremental reducer 확장), accept=07 claim 직후, PASSIVE_THEN_TAKER 단일 logical plan(reservation 재사용), 부분체결 protection generation 정책, 깨지는 기존 계약 15개 전수. 좁은 슬라이스 금지(§3-O).
 - [x] 테스트: 진입→stop→net-R 음수 / TP→양수, seed 결정론 — `test_shadow_e2e_smoke.py:399`·`test_protective_trigger.py:278,523` (실물감사 2026-08-01)
 
 ### 동시성 (codex S1 잔여 착지)
