@@ -604,6 +604,63 @@ def test_mark_consumed_is_an_exactly_once_cas(tmp_path) -> None:
     assert store.mark_consumed("entry-does-not-exist") is False
 
 
+def test_unreadable_ready_intent_is_quarantined_without_blocking_valid_work(tmp_path) -> None:
+    store = _store(tmp_path)
+    candidate = _candidate()
+    store.write_candidate(candidate)
+    intent = _intent_for(candidate)
+    leg = store.read_leg("scn-1", "leg-1")
+    advanced = reduce_leg(leg.runtime, _approach())
+    store.apply_leg_event("scn-1", "leg-1", advanced, expected_revision=0, intent=intent)
+    with sqlite3.connect(store._path) as connection:
+        connection.execute(
+            "INSERT INTO intents (intent_id, intent_json, state, created_at) "
+            "VALUES ('intent-poison', 'NOT-JSON', 'ready', ?)",
+            (NOW.isoformat(),),
+        )
+
+    # Production order is reap_intents -> read_ready_intents. The first call must quarantine
+    # poison itself, otherwise read_ready_intents is never reached by the entry tick.
+    assert store.reap_intents(NOW) == 0
+    assert store.read_ready_intents() == (intent,)
+    with sqlite3.connect(store._path) as connection:
+        state = connection.execute(
+            "SELECT state FROM intents WHERE intent_id='intent-poison'"
+        ).fetchone()[0]
+    assert state == "quarantined"
+    assert store.read_ready_intents() == (intent,)  # restart/tick retry never re-parses poison
+
+
+def test_resolve_intent_atomically_consumes_and_terminalizes_owning_leg(tmp_path) -> None:
+    store = _store(tmp_path)
+    candidate = _reap_candidate("scn-resolve")
+    store.write_candidate(candidate)
+    intent = _intent_for(candidate, "leg-0")
+    _force_leg(
+        store,
+        candidate,
+        "leg-0",
+        LegState.INTENT_EMITTED,
+        occurred_at=NOW,
+        intent=intent,
+    )
+
+    assert store.resolve_intent(
+        intent.intent_id,
+        event_kind=EntryEventType.INVALIDATED,
+        occurred_at=NOW + timedelta(seconds=1),
+    ) is True
+    assert store.read_ready_intents() == ()
+    resolved = store.read_leg(candidate.scenario_id, "leg-0")
+    assert resolved.runtime.state is LegState.INVALIDATED
+    assert resolved.runtime.revision == 2
+    assert store.resolve_intent(
+        intent.intent_id,
+        event_kind=EntryEventType.INVALIDATED,
+        occurred_at=NOW + timedelta(seconds=2),
+    ) is False
+
+
 def test_reap_intents_prunes_expired_ready_but_keeps_live_ones(tmp_path) -> None:
     store = _store(tmp_path)
     candidate = _candidate()
@@ -620,6 +677,7 @@ def test_reap_intents_prunes_expired_ready_but_keeps_live_ones(tmp_path) -> None
     # Past its expiry, an unconsumed READY intent is pruned (the order lane never took it).
     assert store.reap_intents(intent.expires_at + timedelta(seconds=1)) == 1
     assert store.read_ready_intents() == ()
+    assert store.read_leg("scn-1", "leg-1").runtime.state is LegState.EXPIRED
 
 
 def test_reap_intents_preserves_a_protected_ready_intent_past_expiry(tmp_path) -> None:
@@ -644,6 +702,7 @@ def test_reap_intents_preserves_a_protected_ready_intent_past_expiry(tmp_path) -
     # Once protection is credited (no longer in the preserve set), the reaper prunes it.
     assert store.reap_intents(intent.expires_at + timedelta(seconds=1)) == 1
     assert store.read_ready_intents() == ()
+    assert store.read_leg("scn-1", "leg-1").runtime.state is LegState.EXPIRED
 
 
 def test_reap_intents_prunes_a_consumed_intent_regardless_of_expiry(tmp_path) -> None:
@@ -980,11 +1039,21 @@ def test_reap_keeps_watchable_scenario(tmp_path) -> None:
     store = _store(tmp_path)
     cand = _reap_candidate("scn-live")
     store.write_candidate(cand)  # leg seeded WAITING
-    assert store.reap_dead_scenarios(_REAP_LATER) == 0
+    before_deadline = NOW + timedelta(minutes=10)
+    assert store.reap_dead_scenarios(before_deadline) == 0
     for state in (LegState.APPROACHING, LegState.ARMED):
         _force_leg(store, cand, "leg-0", state, occurred_at=NOW)
-        assert store.reap_dead_scenarios(_REAP_LATER) == 0
-    assert {s.candidate.scenario_id for s in store.active_scenarios(_REAP_LATER)} == {"scn-live"}
+        assert store.reap_dead_scenarios(before_deadline) == 0
+    assert {s.candidate.scenario_id for s in store.active_scenarios(before_deadline)} == {"scn-live"}
+
+
+def test_reap_removes_watchable_state_after_its_trigger_deadline(tmp_path) -> None:
+    """A missing market snapshot must not leave a WAITING row immortal past max_wait."""
+    store = _store(tmp_path)
+    store.write_candidate(_reap_candidate("scn-deadline"))
+
+    assert store.reap_dead_scenarios(_REAP_LATER) == 1
+    assert store.read_leg("scn-deadline", "leg-0") is None
 
 
 def test_reap_keeps_intent_emitted_scenario_while_intent_is_ready(tmp_path) -> None:
@@ -1045,7 +1114,8 @@ def test_reap_keeps_scenario_while_any_entry_leg_is_watchable(tmp_path) -> None:
     store.write_candidate(cand)
     _force_leg(store, cand, "leg-0", LegState.EXPIRED, occurred_at=NOW)  # LEG1 terminal
     # leg-1 (LEG2) still WAITING → watchable → kept.
-    assert store.reap_dead_scenarios(_REAP_LATER) == 0
+    before_deadline = NOW + timedelta(minutes=10)
+    assert store.reap_dead_scenarios(before_deadline) == 0
     _force_leg(store, cand, "leg-1", LegState.INVALIDATED, occurred_at=NOW)  # now both terminal
     assert store.reap_dead_scenarios(_REAP_LATER) == 1
 
@@ -1064,7 +1134,7 @@ def test_reap_batches_large_doomed_set(tmp_path) -> None:
 def test_reap_returns_zero_when_nothing_is_doomed(tmp_path) -> None:
     store = _store(tmp_path)
     store.write_candidate(_reap_candidate("scn-live"))  # WAITING → kept
-    assert store.reap_dead_scenarios(_REAP_LATER) == 0
+    assert store.reap_dead_scenarios(NOW + timedelta(minutes=10)) == 0
 
 
 def test_reap_max_delete_caps_per_call_and_drains_over_calls(tmp_path) -> None:
@@ -1142,7 +1212,7 @@ def test_reap_keeps_a_scenario_with_a_naive_timestamp_and_does_not_abort(tmp_pat
 def test_reap_mixed_population_keeps_live_reaps_dead(tmp_path) -> None:
     # One pass over a mixed table: live/in-flight/protected survive, resolved-dead are reaped.
     store = _store(tmp_path)
-    store.write_candidate(_reap_candidate("scn-live"))  # WAITING (B)
+    store.write_candidate(_reap_candidate("scn-dead-wait"))  # WAITING but deadline elapsed
     d1 = _reap_candidate("scn-d1")
     store.write_candidate(d1)
     _force_leg(store, d1, "leg-0", LegState.INTENT_EMITTED, occurred_at=NOW)  # resolved, dead
@@ -1162,14 +1232,14 @@ def test_reap_mixed_population_keeps_live_reaps_dead(tmp_path) -> None:
     reaped = store.reap_dead_scenarios(
         _REAP_LATER, protected_scenario_ids=frozenset({"scn-open"})
     )
-    assert reaped == 2  # scn-d1, scn-d2
+    assert reaped == 3  # scn-dead-wait, scn-d1, scn-d2
     survivors = {
         s.candidate.scenario_id
         for s in store.active_scenarios(
             _REAP_LATER, include_scenario_ids=frozenset({"scn-open"})
         )
     }
-    assert survivors == {"scn-live", "scn-if", "scn-open"}
+    assert survivors == {"scn-if", "scn-open"}
 
 
 # ── 04-6 setup dedup (2026-08-05 — codex 설계조사 전이 규칙 잠금) ──
@@ -1235,6 +1305,132 @@ def test_same_setup_progressed_row_is_preserved_and_new_skipped(tmp_path) -> Non
     assert ids == ["scn-p1"]  # 진행 row 만 생존 — 임의 collapse 없음
 
 
+def test_same_setup_terminal_sibling_does_not_starve_fresh_candidate(tmp_path) -> None:
+    """Resolved legs without READY intent/open position are dead, not progressed blockers."""
+    store = _store(tmp_path)
+    terminal = _setup_pair("scn-dead", boundary=61000.0)
+    assert store.write_candidate(terminal) == WRITE_INSERTED
+    for leg in terminal.legs:
+        _force_leg(store, terminal, leg.leg_id, LegState.EXPIRED)
+
+    assert (
+        store.write_candidate(_setup_pair("scn-fresh", boundary=60500.0))
+        == WRITE_SUPERSEDED
+    )
+    rows = store.active_scenarios(NOW)
+    assert [row.candidate.scenario_id for row in rows] == ["scn-fresh"]
+
+
+def test_same_geometry_terminal_sibling_is_replaced_not_replayed(tmp_path) -> None:
+    """A renewed identical setup is fresh work once every prior leg is terminal."""
+    store = _store(tmp_path)
+    terminal = _setup_pair("scn-dead-same", boundary=61000.0)
+    assert store.write_candidate(terminal) == WRITE_INSERTED
+    for leg in terminal.legs:
+        _force_leg(store, terminal, leg.leg_id, LegState.EXPIRED)
+
+    fresh = _setup_pair("scn-fresh-same", boundary=61000.0)
+    assert store.write_candidate(fresh) == WRITE_SUPERSEDED
+    rows = store.active_scenarios(NOW)
+    assert [row.candidate.scenario_id for row in rows] == ["scn-fresh-same"]
+
+
+def test_same_geometry_past_deadline_waiting_sibling_is_replaced_immediately(
+    tmp_path,
+) -> None:
+    """The reaper grace preserves evidence; it must not extend an expired entry window."""
+    store = _store(tmp_path)
+    stale = _setup_pair("scn-deadline-same")
+    assert store.write_candidate(stale) == WRITE_INSERTED
+
+    fresh = _setup_pair("scn-fresh-after-deadline")
+    fresh = replace(
+        fresh,
+        created_at=NOW + timedelta(seconds=3601),
+        expires_at=NOW + timedelta(seconds=7201),
+        legs=tuple(
+            replace(
+                leg,
+                trigger=replace(
+                    leg.trigger,
+                    not_before=(
+                        None
+                        if leg.trigger.not_before is None
+                        else leg.trigger.not_before + timedelta(seconds=3601)
+                    ),
+                ),
+            )
+            for leg in fresh.legs
+        ),
+    )
+    assert store.write_candidate(fresh) == WRITE_SUPERSEDED
+    assert [
+        row.candidate.scenario_id
+        for row in store.active_scenarios(NOW + timedelta(seconds=3601))
+    ] == ["scn-fresh-after-deadline"]
+
+
+def test_created_at_index_column_is_normalized_to_utc(tmp_path) -> None:
+    store = _store(tmp_path)
+    offset_now = NOW.astimezone(timezone(timedelta(hours=9)))
+    store.write_candidate(_candidate(scenario_id="scn-offset", created_at=offset_now))
+    with sqlite3.connect(store._path) as connection:
+        stored = connection.execute(
+            "SELECT created_at FROM scenarios WHERE scenario_id='scn-offset'"
+        ).fetchone()[0]
+    assert stored == NOW.isoformat()
+
+
+def test_legacy_offset_created_at_is_backfilled_to_utc_on_reopen(tmp_path) -> None:
+    store = _store(tmp_path)
+    store.write_candidate(_candidate(scenario_id="scn-legacy-offset"))
+    legacy = NOW.astimezone(timezone(timedelta(hours=9))).isoformat()
+    with sqlite3.connect(store._path) as connection:
+        connection.execute(
+            "UPDATE scenarios SET created_at=? WHERE scenario_id='scn-legacy-offset'",
+            (legacy,),
+        )
+    SqliteScenarioStore(store._path)
+    with sqlite3.connect(store._path) as connection:
+        stored = connection.execute(
+            "SELECT created_at FROM scenarios WHERE scenario_id='scn-legacy-offset'"
+        ).fetchone()[0]
+    assert stored == NOW.isoformat()
+
+
+@pytest.mark.parametrize("corruption", ["missing_row", "runtime_identity"])
+def test_setup_write_preserves_corrupt_sibling_instead_of_mutating_around_it(
+    tmp_path, corruption
+) -> None:
+    store = _store(tmp_path)
+    original = _setup_pair("scn-corrupt-write")
+    store.write_candidate(original)
+    with sqlite3.connect(store._path) as connection:
+        if corruption == "missing_row":
+            connection.execute(
+                "DELETE FROM scenario_legs WHERE scenario_id=? AND leg_id='leg-2'",
+                (original.scenario_id,),
+            )
+        else:
+            row = connection.execute(
+                "SELECT runtime_json FROM scenario_legs WHERE scenario_id=? AND leg_id='leg-1'",
+                (original.scenario_id,),
+            ).fetchone()
+            payload = json.loads(row[0])
+            payload["scenario_id"] = "wrong-owner"
+            connection.execute(
+                "UPDATE scenario_legs SET runtime_json=? WHERE scenario_id=? AND leg_id='leg-1'",
+                (json.dumps(payload, sort_keys=True, separators=(",", ":")), original.scenario_id),
+            )
+    assert (
+        store.write_candidate(_setup_pair("scn-fresh-corrupt", boundary=60500.0))
+        == WRITE_SKIPPED_PROGRESS
+    )
+    with sqlite3.connect(store._path) as connection:
+        ids = [row[0] for row in connection.execute("SELECT scenario_id FROM scenarios")]
+    assert ids == [original.scenario_id]
+
+
 def test_legacy_rows_are_backfilled_and_join_the_dedup(tmp_path) -> None:
     """구세대 row(컬럼 NULL — 12k backlog 재현)가 마이그레이션 백필로 setup 조회에 걸린다."""
     import sqlite3 as _sq
@@ -1294,12 +1490,14 @@ def test_ready_intent_protects_a_pristine_legged_sibling_from_prune(tmp_path) ->
     출처이므로 intents row 를 직접 심어 재현한다(가드가 읽는 것도 이 row 뿐이다).
     """
     store = _store(tmp_path)
-    assert store.write_candidate(_setup_pair("scn-r1", boundary=61000.0)) == WRITE_INSERTED
+    protected = _setup_pair("scn-r1", boundary=61000.0)
+    assert store.write_candidate(protected) == WRITE_INSERTED
+    intent = _intent_for(protected, protected.legs[0].leg_id)
     with sqlite3.connect(store._path) as connection:
         connection.execute(
             "INSERT INTO intents (intent_id, intent_json, state, created_at) "
-            "VALUES ('it-r1', ?, 'ready', ?)",
-            (json.dumps({"scenario_id": "scn-r1"}), NOW.isoformat()),
+            "VALUES (?, ?, 'ready', ?)",
+            (intent.intent_id, serialize_intent(intent), NOW.isoformat()),
         )
     # 기하 드리프트 후보 — 보호 대상이므로 교체가 아니라 SKIPPED, row 생존
     assert store.write_candidate(_setup_pair("scn-r2", boundary=60500.0)) == (
@@ -1435,6 +1633,95 @@ def test_poison_ready_intent_row_does_not_halt_setup_writes(tmp_path) -> None:
         store.write_candidate(_setup_pair("scn-alive2", boundary=60500.0))
         == WRITE_SUPERSEDED
     )
+    with sqlite3.connect(store._path) as connection:
+        assert connection.execute(
+            "SELECT state FROM intents WHERE intent_id='it-poison'"
+        ).fetchone()[0] == "quarantined"
+
+
+def test_poison_ready_intent_row_does_not_halt_dead_scenario_reaper(tmp_path) -> None:
+    """A malformed READY row is quarantined per row; unrelated dead state still drains."""
+    store = _store(tmp_path)
+    dead = _reap_candidate("scn-dead-poison")
+    store.write_candidate(dead)
+    _force_leg(store, dead, "leg-0", LegState.EXPIRED, occurred_at=NOW)
+    with sqlite3.connect(store._path) as connection:
+        connection.execute(
+            "INSERT INTO intents (intent_id, intent_json, state, created_at) "
+            "VALUES ('it-poison-reap', 'NOT-JSON', 'ready', ?)",
+            (NOW.isoformat(),),
+        )
+
+    assert store.reap_dead_scenarios(_REAP_LATER) == 1
+    with sqlite3.connect(store._path) as connection:
+        assert connection.execute(
+            "SELECT state FROM intents WHERE intent_id='it-poison-reap'"
+        ).fetchone()[0] == "quarantined"
+
+
+def test_reaper_isolates_candidate_leg_identity_mismatch_and_reaps_other_rows(
+    tmp_path,
+) -> None:
+    store = _store(tmp_path)
+    mismatched = _reap_candidate("scn-mismatch")
+    store.write_candidate(mismatched)
+    ghost = LegRuntime(
+        scenario_id=mismatched.scenario_id,
+        leg_id="leg-ghost",
+        state=LegState.WAITING,
+        revision=0,
+        last_occurred_at=NOW,
+        seen_event_ids=frozenset(),
+    )
+    with sqlite3.connect(store._path) as connection:
+        connection.execute(
+            "INSERT INTO scenario_legs (scenario_id, leg_id, runtime_json, revision) "
+            "VALUES (?, ?, ?, 0)",
+            (mismatched.scenario_id, ghost.leg_id, serialize_runtime(ghost)),
+        )
+    dead = _reap_candidate("scn-valid-dead")
+    store.write_candidate(dead)
+    _force_leg(store, dead, "leg-0", LegState.EXPIRED, occurred_at=NOW)
+
+    assert store.reap_dead_scenarios(_REAP_LATER) == 1
+    assert store.read_leg("scn-mismatch", "leg-ghost") is not None
+    assert store.read_leg("scn-valid-dead", "leg-0") is None
+
+
+@pytest.mark.parametrize("corruption", ["missing_row", "runtime_identity"])
+def test_reaper_preserves_scenario_when_leg_coverage_or_runtime_identity_is_corrupt(
+    tmp_path, corruption
+) -> None:
+    store = _store(tmp_path)
+    candidate = _reap_candidate(
+        "scn-corrupt-coverage", roles=(LegRole.LEG1, LegRole.LEG2)
+    )
+    store.write_candidate(candidate)
+    _force_leg(store, candidate, "leg-0", LegState.EXPIRED, occurred_at=NOW)
+    with sqlite3.connect(store._path) as connection:
+        if corruption == "missing_row":
+            connection.execute(
+                "DELETE FROM scenario_legs WHERE scenario_id=? AND leg_id='leg-1'",
+                (candidate.scenario_id,),
+            )
+        else:
+            row = connection.execute(
+                "SELECT runtime_json FROM scenario_legs WHERE scenario_id=? AND leg_id='leg-1'",
+                (candidate.scenario_id,),
+            ).fetchone()
+            payload = json.loads(row[0])
+            payload["leg_id"] = "wrong-inside-runtime"
+            connection.execute(
+                "UPDATE scenario_legs SET runtime_json=? WHERE scenario_id=? AND leg_id='leg-1'",
+                (json.dumps(payload), candidate.scenario_id),
+            )
+
+    assert store.reap_dead_scenarios(_REAP_LATER) == 0
+    with sqlite3.connect(store._path) as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM scenarios WHERE scenario_id=?",
+            (candidate.scenario_id,),
+        ).fetchone()[0] == 1
 
 
 def test_execution_preference_change_is_not_the_same_trade(tmp_path):

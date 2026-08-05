@@ -628,6 +628,113 @@ def test_a_claimed_reduce_records_a_durable_instant(tmp_path) -> None:
     assert pending is not None and pending.since == context.now
 
 
+@pytest.mark.parametrize("close_position", [False, True])
+def test_orphan_reduce_sweep_seals_prepared_claim_when_position_is_gone(
+    tmp_path, close_position
+) -> None:
+    """A REDUCE with no economic target cannot remain resumable forever."""
+    path = tmp_path / f"orphan-reduce-{int(close_position)}.sqlite3"
+    store = SqliteEffectStore(path, shadow_fee_rate=0.0)
+    entry_order, entry_projection, _decision, lease = _open_position(store, path)
+    quantity = entry_order.quantity if close_position else entry_order.quantity * 0.5
+    reduce_order = (
+        _flatten_order(entry_order, entry_projection, client_order_id="mng-reduce:orphan")
+        if close_position
+        else _reduce(
+            entry_order,
+            entry_projection,
+            quantity=quantity,
+            client_order_id="mng-reduce:orphan",
+        )
+    )
+    store.prepare_management(reduce_order)
+    assert store.claim(reduce_order, _reduce_context(reduce_order), lease).acquired
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "DELETE FROM shadow_account_positions WHERE position_id = ?",
+            (_position_id(entry_order),),
+        )
+
+    assert store.terminalize_orphaned_management_exits() == 1
+    assert store.outbox_state(reduce_order.client_order_id) is EffectState.DENIED
+    assert store.terminalize_orphaned_management_exits() == 0
+
+
+def test_orphan_reduce_sweep_never_touches_a_live_position(tmp_path) -> None:
+    path = tmp_path / "live-reduce.sqlite3"
+    store = SqliteEffectStore(path, shadow_fee_rate=0.0)
+    entry_order, entry_projection, _decision, lease = _open_position(store, path)
+    reduce_order = _reduce(
+        entry_order,
+        entry_projection,
+        quantity=entry_order.quantity * 0.5,
+        client_order_id="mng-reduce:live",
+    )
+    store.prepare_management(reduce_order)
+    assert store.claim(reduce_order, _reduce_context(reduce_order), lease).acquired
+
+    assert store.terminalize_orphaned_management_exits() == 0
+    assert store.outbox_state(reduce_order.client_order_id) is EffectState.CLAIMED
+
+
+def test_orphan_reduce_sweep_covers_ready_and_preserves_economic_ledger(tmp_path) -> None:
+    path = tmp_path / "ready-orphan-reduce.sqlite3"
+    store = SqliteEffectStore(path, shadow_fee_rate=0.0)
+    entry_order, entry_projection, _decision, _lease = _open_position(store, path)
+    reduce_order = _reduce(
+        entry_order,
+        entry_projection,
+        quantity=entry_order.quantity * 0.5,
+        client_order_id="mng-reduce:ready-orphan",
+    )
+    store.prepare_management(reduce_order)  # READY, never claimed
+    projection_before = store.read_projection(reduce_order.client_order_id)
+    with sqlite3.connect(path) as connection:
+        fills_before = connection.execute(
+            "SELECT COUNT(*), COALESCE(SUM(fee_quote), 0) FROM shadow_account_fills"
+        ).fetchone()
+        connection.execute(
+            "DELETE FROM shadow_account_positions WHERE position_id = ?",
+            (_position_id(entry_order),),
+        )
+
+    assert store.terminalize_orphaned_management_exits() == 1
+    assert store.outbox_state(reduce_order.client_order_id) is EffectState.DENIED
+    assert store.read_projection(reduce_order.client_order_id) == projection_before
+    with sqlite3.connect(path) as connection:
+        fills_after = connection.execute(
+            "SELECT COUNT(*), COALESCE(SUM(fee_quote), 0) FROM shadow_account_fills"
+        ).fetchone()
+    assert fills_after == fills_before
+
+
+def test_orphan_reduce_sweep_rolls_back_if_approval_row_is_missing(tmp_path) -> None:
+    path = tmp_path / "orphan-reduce-integrity.sqlite3"
+    store = SqliteEffectStore(path, shadow_fee_rate=0.0)
+    entry_order, entry_projection, _decision, lease = _open_position(store, path)
+    reduce_order = _reduce(
+        entry_order,
+        entry_projection,
+        quantity=entry_order.quantity * 0.5,
+        client_order_id="mng-reduce:broken-approval",
+    )
+    store.prepare_management(reduce_order)
+    assert store.claim(reduce_order, _reduce_context(reduce_order), lease).acquired
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "DELETE FROM shadow_account_positions WHERE position_id = ?",
+            (_position_id(entry_order),),
+        )
+        connection.execute(
+            "DELETE FROM effect_approvals WHERE approval_id = ?",
+            (reduce_order.approval_id,),
+        )
+
+    with pytest.raises(RuntimeError, match="approval"):
+        store.terminalize_orphaned_management_exits()
+    assert store.outbox_state(reduce_order.client_order_id) is EffectState.CLAIMED
+
+
 def test_the_position_lookup_index_exists(tmp_path) -> None:
     # S2-e: ``execution_order_facts`` / ``effect_outbox`` are append-only and unbounded, and every
     # per-position read (pending exit on EVERY manage tick, unknown-order count, funded parents,

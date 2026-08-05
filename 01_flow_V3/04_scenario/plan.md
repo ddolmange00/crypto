@@ -173,7 +173,7 @@ rg -n "qty|notional|leverage|broker|submit|filled_legs|remaining_budget|os.geten
 - [x] C5 ThesisPlan schema
 - [x] C6 Feasibility/EdgeEstimate contracts (PIT + current execution tail-cost LCB 통합)
 - [x] C7 Arbiter (portfolio/cluster heat + shared liquidity capacity)
-- [~] C8 lifecycle/replay — digest 결정론·byte-identical round trip·leg revision CAS·빈 scan 무해 전부 실재+테스트; 잔여: 7-state 문서 상태기계는 설계상 삭제 방식으로 대체(`status`='active' 단일 — 문구 재정의 필요, 2026-08-01 실물감사)
+- [~] C8 lifecycle/replay — digest 결정론·byte-identical round trip·leg revision CAS·빈 scan 무해 전부 실재+테스트. **2026-08-05 보강:** 동일 setup 형제는 pristine 동일-geometry만 replay NOOP, RISK_DENIED/INVALIDATED/EXPIRED 종결 형제는 새 candidate로 교체; CANCELLED/REJECTED는 late-fill 계약 때문에 즉시 prune 제외. state reaper는 trigger `not_before|created_at + max_wait_seconds`(시나리오 expiry로 cap)를 같이 봐 snapshot 누락 시 WAITING 영구잔존을 제거. 손상 READY intent는 원문 보존 `quarantined`로 격리해 정상 주문 틱을 계속한다. 잠금=`test_same_geometry_terminal_sibling_is_replaced_not_replayed`·`test_reap_removes_watchable_state_after_its_trigger_deadline`·`test_unreadable_ready_intent_is_quarantined_without_blocking_valid_work`. 잔여: 7-state 문서 상태기계는 설계상 삭제 방식으로 대체(`status`='active' 단일 — 문구 재정의 필요).
 - [x] 05 handoff — `entry/{watcher,invalidation,idempotency,models,trigger}.py`가 ScenarioCandidate/LegSpec/CellKey 소비 + `test_watcher.py`·`test_entry_execution.py:424` (실물감사 2026-08-01)
 - [x] legacy caller 0/state migration/delete — V2 `5dbc104` purge, `zone_scenario|strategy_builder_map` .py 0건 (실물감사 2026-08-01)
 

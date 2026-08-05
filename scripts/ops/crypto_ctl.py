@@ -34,6 +34,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import os
 import re
 import signal
@@ -212,6 +213,28 @@ def lock_pid() -> Optional[int]:
         return int(raw)
     except ValueError:
         return None
+
+
+def lock_is_held(path: Path = BOT_LOCK) -> bool:
+    """Return the actual flock state without trusting the persistent PID text.
+
+    ``ProcessLease`` deliberately keeps one stable inode; a clean stop releases flock but leaves
+    the last PID as forensic text. Treating that text as a stale-lock fault produced a permanent
+    false alarm while the bot was correctly off.
+    """
+    try:
+        fd = os.open(str(path), os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
 
 
 def _ps_lines() -> List[tuple]:
@@ -422,7 +445,12 @@ def status_bot(log_lines: int) -> int:
     lock = lock_pid()
     if lock is not None:
         alive = pid_alive(lock)
-        say(f"  runtime.lock PID: {lock} ({'생존' if alive else '⚠️ 사망 — stale lock'})")
+        held = lock_is_held()
+        if held:
+            note = "flock 점유 중" + (" · PID 생존" if alive else " · PID 표시 불일치")
+        else:
+            note = "flock 해제됨 · 마지막 PID 기록만 보존"
+        say(f"  runtime.lock PID 기록: {lock} ({note})")
     else:
         say("  runtime.lock PID: 미확인")
 

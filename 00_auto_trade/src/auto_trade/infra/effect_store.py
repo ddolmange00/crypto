@@ -184,6 +184,8 @@ class PassiveOrderRow:
     conflict_expected_aggregate_id: int | None = None
     conflict_observed_aggregate_id: int | None = None
     conflict_target_aggregate_id: int | None = None
+    cancel_requested_at: datetime | None = None
+    cancel_reason: str | None = None
 
 
 #: Effect-outbox states that PROVE an order was actually CLAIMED at the venue (as opposed to merely
@@ -1195,7 +1197,9 @@ class SqliteEffectStore:
                     conflict_kind TEXT,
                     conflict_expected_aggregate_id INTEGER,
                     conflict_observed_aggregate_id INTEGER,
-                    conflict_target_aggregate_id INTEGER
+                    conflict_target_aggregate_id INTEGER,
+                    cancel_requested_at TEXT,
+                    cancel_reason TEXT
                 );
                 -- Operator requests are immutable commands. Runtime lanes apply them only while
                 -- holding the normal effect-outbox fence; the outcome is committed with the
@@ -1337,6 +1341,8 @@ class SqliteEffectStore:
                     ("conflict_expected_aggregate_id", "INTEGER"),
                     ("conflict_observed_aggregate_id", "INTEGER"),
                     ("conflict_target_aggregate_id", "INTEGER"),
+                    ("cancel_requested_at", "TEXT"),
+                    ("cancel_reason", "TEXT"),
                 ):
                     if column not in passive_columns:
                         connection.execute(
@@ -1952,6 +1958,12 @@ class SqliteEffectStore:
             conflict_expected_aggregate_id=row["conflict_expected_aggregate_id"],
             conflict_observed_aggregate_id=row["conflict_observed_aggregate_id"],
             conflict_target_aggregate_id=row["conflict_target_aggregate_id"],
+            cancel_requested_at=(
+                None
+                if row["cancel_requested_at"] is None
+                else datetime.fromisoformat(row["cancel_requested_at"])
+            ),
+            cancel_reason=row["cancel_reason"],
         )
 
     def read_passive_order(self, client_order_id: str) -> "PassiveOrderRow | None":
@@ -2277,6 +2289,100 @@ class SqliteEffectStore:
             ).fetchall()
         return tuple(self._passive_row(row) for row in rows)
 
+    def supersede_passive_recovery_with_conflict(
+        self,
+        command_id: str,
+        *,
+        detail: str,
+        expected_version: int,
+        conflict_kind: str,
+        expected_aggregate_id: int | None,
+        observed_aggregate_id: int | None,
+        target_aggregate_id: int | None,
+        observed_at: datetime,
+    ) -> bool:
+        """Atomically retire a proof-bearing recovery when its continuation finds a new gap.
+
+        The old proof remains immutable audit evidence, but it no longer owns the live conflict.
+        The passive row returns to an explicit conflict snapshot so an operator can stage a fresh
+        RECOVER/ABANDON command instead of being trapped behind an un-cancelable old request.
+        """
+        if observed_at.tzinfo is None or observed_at.utcoffset() is None:
+            raise ValueError("observed_at must be timezone-aware")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT rr.*, pp.version, pp.coverage_state, pp.client_order_id "
+                "FROM passive_conflict_resolution_requests rr "
+                "JOIN passive_order_projections pp USING (client_order_id) "
+                "WHERE rr.command_id = ?",
+                (command_id.strip(),),
+            ).fetchone()
+            expected_state = f"recovering:{command_id.strip()}"
+            if (
+                row is None
+                or row["state"] != "pending"
+                or row["action"] != PassiveConflictResolutionAction.RECOVER.value
+                or row["proof_digest"] is None
+                or row["coverage_state"] != expected_state
+                or int(row["version"]) != expected_version
+            ):
+                connection.execute("COMMIT")
+                return False
+            conflict_state = f"conflict:{detail[:200]}"
+            next_version = expected_version + 1
+            updated = connection.execute(
+                "UPDATE passive_order_projections SET coverage_state = ?, "
+                "conflict_kind = ?, conflict_expected_aggregate_id = ?, "
+                "conflict_observed_aggregate_id = ?, conflict_target_aggregate_id = ?, "
+                "version = ? WHERE client_order_id = ? AND version = ? "
+                "AND coverage_state = ? AND working = 1",
+                (
+                    conflict_state,
+                    conflict_kind,
+                    expected_aggregate_id,
+                    observed_aggregate_id,
+                    target_aggregate_id,
+                    next_version,
+                    row["client_order_id"],
+                    expected_version,
+                    expected_state,
+                ),
+            ).rowcount
+            if updated != 1:
+                connection.execute("ROLLBACK")
+                return False
+            request_updated = connection.execute(
+                "UPDATE passive_conflict_resolution_requests SET state = 'superseded' "
+                "WHERE command_id = ? AND state = 'pending'",
+                (command_id.strip(),),
+            ).rowcount
+            if request_updated != 1:
+                raise RuntimeError("follow-up conflict lost recovery request CAS")
+            connection.execute(
+                "INSERT INTO passive_conflict_resolution_outcomes VALUES "
+                "(?, ?, ?, 'superseded', ?, ?, ?, ?, ?, 0)",
+                (
+                    command_id.strip(),
+                    row["client_order_id"],
+                    row["action"],
+                    expected_version,
+                    next_version,
+                    row["proof_digest"],
+                    observed_at.astimezone(timezone.utc).isoformat(),
+                    f"superseded_by_followup_conflict:{detail[:200]}",
+                ),
+            )
+            connection.execute("COMMIT")
+            return True
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
     def passive_conflict_resolution_outcome(
         self, command_id: str
     ) -> PassiveConflictResolutionOutcome | None:
@@ -2451,6 +2557,22 @@ class SqliteEffectStore:
             ).fetchone()
         if row is None:
             return None
+        return self._passive_recovery_proof_from_row(row)
+
+    def passive_recovery_proof_audit(
+        self, command_id: str
+    ) -> PassiveRecoveryProof | None:
+        """Read immutable recovery proof evidence regardless of request terminal state."""
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM passive_conflict_resolution_requests WHERE command_id = ? "
+                "AND action = ? AND proof_digest IS NOT NULL",
+                (command_id.strip(), PassiveConflictResolutionAction.RECOVER.value),
+            ).fetchone()
+        return None if row is None else self._passive_recovery_proof_from_row(row)
+
+    @staticmethod
+    def _passive_recovery_proof_from_row(row) -> PassiveRecoveryProof:
         raw = json.loads(row["proof_state_json"])
         raw_aggregates = json.loads(row["proof_aggregates_json"])
         return PassiveRecoveryProof(
@@ -3052,6 +3174,55 @@ class SqliteEffectStore:
             # paired with a READY intent that can be re-driven.
             if row["intent_id"] is None:
                 raise ApprovalConflict("passive abandon has no durable intent identity")
+            if tape_fill == 0.0:
+                # Zero exposure must close the scenario lifecycle together with the economic
+                # rows. Local imports avoid making the two infrastructure modules initialize
+                # each other while keeping this one SQLite transaction.
+                from auto_trade.entry.lifecycle import EntryEvent, EntryEventType, reduce_leg
+                from auto_trade.infra.scenario_store import (
+                    deserialize_intent,
+                    deserialize_runtime,
+                    serialize_runtime,
+                )
+
+                intent_row = connection.execute(
+                    "SELECT intent_json FROM intents WHERE intent_id = ? AND state = 'ready'",
+                    (row["intent_id"],),
+                ).fetchone()
+                if intent_row is not None:
+                    intent = deserialize_intent(intent_row["intent_json"])
+                    leg_row = connection.execute(
+                        "SELECT runtime_json, revision FROM scenario_legs "
+                        "WHERE scenario_id = ? AND leg_id = ?",
+                        (intent.scenario_id, intent.leg_id),
+                    ).fetchone()
+                    if leg_row is not None:
+                        runtime = deserialize_runtime(leg_row["runtime_json"])
+                        revision = int(leg_row["revision"])
+                        denied = reduce_leg(
+                            runtime,
+                            EntryEvent(
+                                event_id=f"passive-abandon:{command_id.strip()}",
+                                scenario_id=intent.scenario_id,
+                                leg_id=intent.leg_id,
+                                kind=EntryEventType.RISK_DENIED,
+                                revision=revision + 1,
+                                occurred_at=now,
+                            ),
+                        )
+                        leg_updated = connection.execute(
+                            "UPDATE scenario_legs SET runtime_json = ?, revision = ? "
+                            "WHERE scenario_id = ? AND leg_id = ? AND revision = ?",
+                            (
+                                serialize_runtime(denied),
+                                denied.revision,
+                                intent.scenario_id,
+                                intent.leg_id,
+                                revision,
+                            ),
+                        ).rowcount
+                        if leg_updated != 1:
+                            raise RuntimeError("passive abandon lost owning-leg CAS")
             consumed = connection.execute(
                 "UPDATE intents SET state = 'consumed' WHERE intent_id = ? AND state = 'ready'",
                 (row["intent_id"],),
@@ -3174,19 +3345,65 @@ class SqliteEffectStore:
             connection.close()
 
     def cancel_passive_order(
-        self, client_order_id: str, *, reason: str, expected_version: int
+        self,
+        client_order_id: str,
+        *,
+        reason: str,
+        expected_version: int,
+        requested_at: datetime,
     ) -> bool:
-        """working maker 의 명시 취소 — CAS(working=1 에서만), 사유 필수.
+        """Request/finalize a maker cancel only after tape covers the request instant.
 
-        cancel/fill race 보수 계약(설계 §③): 이 취소는 **이미 durable 로 반영된 체결을
-        되돌리지 않는다** — 호출측(슬라이스 E)이 cancel 순간까지 tape 를 먼저 전진시킨 뒤
-        불러야 하며, 그때까지의 체결은 전부 유효하다(우리에게 불리한 방향 유지)."""
+        First call durably latches ``requested_at`` and leaves ``working=1`` so the independent
+        collector keeps polling. A later call can close the row only when ``coverage_as_of`` is at
+        or beyond that latched instant. This removes the 5s entry / 10s collector race that could
+        otherwise censor a fill occurring after the last poll but before cancellation.
+        """
         reason = reason.strip()
         if not reason:
             raise ValueError("cancel reason must be non-empty")
+        if requested_at.tzinfo is None or requested_at.utcoffset() is None:
+            raise ValueError("requested_at must be timezone-aware")
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM passive_order_projections WHERE client_order_id = ?",
+                (client_order_id.strip(),),
+            ).fetchone()
+            if row is None:
+                connection.execute("COMMIT")
+                raise ValueError(f"no passive order accepted for {client_order_id}")
+            if not row["working"] or int(row["version"]) != expected_version:
+                connection.execute("COMMIT")
+                return False
+            latched_at = (
+                datetime.fromisoformat(row["cancel_requested_at"])
+                if row["cancel_requested_at"] is not None
+                else requested_at
+            )
+            latched_reason = row["cancel_reason"] or reason
+            if row["cancel_requested_at"] is None:
+                current_coverage = datetime.fromisoformat(row["coverage_as_of"])
+                if current_coverage < latched_at:
+                    connection.execute(
+                        "UPDATE passive_order_projections SET cancel_requested_at = ?, "
+                        "cancel_reason = ?, version = version + 1 "
+                        "WHERE client_order_id = ? AND version = ? AND working = 1 "
+                        "AND cancel_requested_at IS NULL",
+                        (
+                            latched_at.astimezone(timezone.utc).isoformat(),
+                            latched_reason,
+                            client_order_id.strip(),
+                            expected_version,
+                        ),
+                    )
+                    connection.execute("COMMIT")
+                    return False
+            coverage_as_of = datetime.fromisoformat(row["coverage_as_of"])
+            if coverage_as_of < latched_at:
+                connection.execute("COMMIT")
+                return False
             updated = connection.execute(
                 """
                 UPDATE passive_order_projections SET
@@ -3195,7 +3412,11 @@ class SqliteEffectStore:
                     version = version + 1
                 WHERE client_order_id = ? AND version = ? AND working = 1
                 """,
-                (f"canceled:{reason}", client_order_id.strip(), expected_version),
+                (
+                    f"canceled:{latched_reason}",
+                    client_order_id.strip(),
+                    expected_version,
+                ),
             ).rowcount
             connection.execute("COMMIT")
             return updated == 1
@@ -3989,7 +4210,7 @@ class SqliteEffectStore:
         *,
         forced_reason: str | None = None,
     ) -> str | None:
-        """Resume-time durable gate for a CLAIMED-but-unfilled entry.
+        """Durable abandon gate for an unfilled READY/CLAIMED risk-increasing effect.
 
         A crash between the claim commit and the entry fill leaves a CLAIMED effect that a
         later tick resumes at the fill (driven off the durable projection, since the rebuilt
@@ -4006,12 +4227,13 @@ class SqliteEffectStore:
           * ``reservation_expiry_missing`` / ``reservation_expired`` — the risk increase cannot
             prove a live bounded capacity approval at ``now``; this gate owns the check even when
             the periodic reaper has not run.
-          * ``forced_reason`` — the caller's post-claim/pre-commit execution check rejected the
-            simulated fill (for example the actual fill moved a fixed target below its fee floor).
+          * ``forced_reason`` — the caller's post-intent execution check rejected the risk
+            increase. This explicit veto may also seal an unclaimed READY prepare; without it,
+            READY remains owned by the reservation/intent TTL reapers.
 
         Returns ``None`` when the risk increase may still fill (CLAIMED, reservation live,
-        no kill). Idempotent (guarded RESERVED -> RELEASED, CLAIMED -> DENIED CAS), fenced
-        by the effect-outbox lease like ``claim``.
+        no kill), or when READY has no explicit forced veto. Idempotent (guarded RESERVED ->
+        RELEASED, READY|CLAIMED -> DENIED CAS), fenced by the effect-outbox lease like ``claim``.
         """
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("now must be timezone-aware")
@@ -4059,9 +4281,14 @@ class SqliteEffectStore:
             ).fetchone()
             if row is None:
                 raise ApprovalConflict("effect was not prepared")
-            if EffectState(row["outbox_state"]) is not EffectState.CLAIMED:
-                # Only a live claim can be abandoned here; any other state is a terminal
-                # disposition the resume caller already handles.
+            outbox_state = EffectState(row["outbox_state"])
+            if outbox_state not in (EffectState.READY, EffectState.CLAIMED):
+                # Any terminal disposition is already converged.
+                connection.execute("COMMIT")
+                return None
+            if outbox_state is EffectState.READY and forced_reason is None:
+                # An unclaimed prepare is not a resume. It may only be sealed by an explicit
+                # post-intent execution veto (e.g. invalidation); otherwise its TTL reaper owns it.
                 connection.execute("COMMIT")
                 return None
             if row["outbox_action"] not in (
@@ -4127,7 +4354,7 @@ class SqliteEffectStore:
                     EffectState.DENIED.value,
                     reason,
                     row["approval_id"],
-                    EffectState.CLAIMED.value,
+                    outbox_state.value,
                 ),
             )
             connection.execute(
@@ -4628,10 +4855,14 @@ class SqliteEffectStore:
         lease: OwnerLease,
         *,
         position_markers: tuple["PositionMarker", ...] = (),
+        passive_cancel_cutoff_at: datetime | None = None,
     ) -> ExecutionProjection:
         """Record ONE execution event (+ any durable position markers) in one transaction."""
         return self.record_execution_batch(
-            (event,), lease, position_markers=position_markers
+            (event,),
+            lease,
+            position_markers=position_markers,
+            passive_cancel_cutoff_at=passive_cancel_cutoff_at,
         )[0]
 
     def record_execution_batch(
@@ -4640,6 +4871,7 @@ class SqliteEffectStore:
         lease: OwnerLease,
         *,
         position_markers: tuple["PositionMarker", ...] = (),
+        passive_cancel_cutoff_at: datetime | None = None,
     ) -> tuple[ExecutionProjection, ...]:
         normalized = tuple(events)
         if not normalized:
@@ -4694,6 +4926,7 @@ class SqliteEffectStore:
                     event,
                     protection=False,
                     notify_sink=notify_sink,
+                    passive_cancel_cutoff_at=passive_cancel_cutoff_at,
                 )
                 for event in normalized
             )
@@ -5913,6 +6146,85 @@ class SqliteEffectStore:
         finally:
             connection.close()
 
+    def terminalize_orphaned_management_exits(self) -> int:
+        """Seal zero-fill REDUCE effects whose referenced position no longer exists.
+
+        A crash can leave ``READY|CLAIMED + PREPARED`` after another protective/full-close path
+        has already removed the position. Per-position manage recovery can no longer see that row,
+        so without this global reconciliation it remains resumable forever. The shared projection
+        proves zero economic fill and the missing live position proves there is no reduction target;
+        atomically DENYing outbox+approval is therefore a state-only terminal disposition.
+
+        Both partial and ``close_position`` REDUCE rows are covered. The latter's duplicate-fill
+        exemption only applies while a position still exists; with no position, preserving a
+        resumable flatten has no safety value. Live positions, any filled projection, and every
+        non-REDUCE action are untouched. Idempotent and safe at boot/cadence.
+        """
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute(
+                """
+                SELECT o.client_order_id, o.approval_id
+                FROM effect_outbox o
+                JOIN execution_projections p
+                  ON p.client_order_id = o.client_order_id
+                JOIN execution_order_facts f
+                  ON f.client_order_id = o.client_order_id
+                LEFT JOIN shadow_account_positions sp
+                  ON sp.position_id =
+                     f.scenario_id || ':' || f.leg_id || ':' || f.symbol || ':'
+                     || f.position_side
+                WHERE o.action = ?
+                  AND o.state IN (?, ?)
+                  AND p.status = ?
+                  AND p.cumulative_filled_quantity = 0.0
+                  AND sp.position_id IS NULL
+                """,
+                (
+                    OrderAction.REDUCE.value,
+                    EffectState.READY.value,
+                    EffectState.CLAIMED.value,
+                    ExecutionStatus.PREPARED.value,
+                ),
+            ).fetchall()
+            for row in rows:
+                updated = connection.execute(
+                    "UPDATE effect_outbox SET state = ?, reason = ? "
+                    "WHERE client_order_id = ? AND state IN (?, ?)",
+                    (
+                        EffectState.DENIED.value,
+                        "position_absent_orphan_reconciled",
+                        row["client_order_id"],
+                        EffectState.READY.value,
+                        EffectState.CLAIMED.value,
+                    ),
+                ).rowcount
+                if updated != 1:
+                    raise RuntimeError(
+                        "orphan management-exit reconcile did not update exactly one outbox row"
+                    )
+                approval_updated = connection.execute(
+                    "UPDATE effect_approvals SET state = ?, reason = ? WHERE approval_id = ?",
+                    (
+                        EffectState.DENIED.value,
+                        "position_absent_orphan_reconciled",
+                        row["approval_id"],
+                    ),
+                ).rowcount
+                if approval_updated != 1:
+                    raise RuntimeError(
+                        "orphan management-exit reconcile did not update exactly one approval row"
+                    )
+            connection.execute("COMMIT")
+            return len(rows)
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
     def filled_add_rung_ids(
         self, scenario_id: str, leg_id: str, symbol: str, side: Side
     ) -> frozenset[str]:
@@ -6528,6 +6840,7 @@ class SqliteEffectStore:
         *,
         protection: bool,
         notify_sink: "Optional[list]" = None,  # raw fill facts staged for post-commit emit
+        passive_cancel_cutoff_at: datetime | None = None,
     ) -> ExecutionProjection:
         row = connection.execute(
             "SELECT * FROM execution_projections WHERE client_order_id = ?",
@@ -6551,7 +6864,12 @@ class SqliteEffectStore:
             self._assert_protection_event_binding(connection, event)
         elif isinstance(event, ExecutionEvent):
             self._assert_execution_event_binding(connection, projection, event)
-            self._assert_entry_authority_unchanged(connection, event)
+            if passive_cancel_cutoff_at is None:
+                self._assert_entry_authority_unchanged(connection, event)
+            else:
+                self._assert_historical_passive_fill_cutoff(
+                    connection, event, passive_cancel_cutoff_at
+                )
         updated = (
             apply_protection_event(projection, event)
             if protection
@@ -6882,6 +7200,45 @@ class SqliteEffectStore:
             raise ApprovalConflict(
                 "protective bracket events cannot predate the filled market fact"
             )
+
+    @staticmethod
+    def _assert_historical_passive_fill_cutoff(
+        connection: sqlite3.Connection,
+        event: ExecutionEvent,
+        cutoff_at: datetime,
+    ) -> None:
+        """Narrow kill-epoch exception for tape-proven fills before a latched cancel.
+
+        This is not a general authority bypass: the durable passive row must carry the exact
+        cutoff, its collector coverage must have reached that instant, and the tape cumulative
+        fill must cover the economic event. Post-cutoff aggregates cannot increase that tape
+        quantity because the collector reducer uses the same cutoff as its effective deadline.
+        """
+        if cutoff_at.tzinfo is None or cutoff_at.utcoffset() is None:
+            raise ValueError("passive cancel cutoff must be timezone-aware")
+        if event.status not in (
+            ExecutionStatus.FILLED,
+            ExecutionStatus.PARTIALLY_FILLED,
+        ):
+            raise ApprovalConflict("historical passive cutoff accepts fill events only")
+        row = connection.execute(
+            "SELECT cancel_requested_at, coverage_as_of, cumulative_filled_quantity "
+            "FROM passive_order_projections WHERE client_order_id = ?",
+            (event.client_order_id,),
+        ).fetchone()
+        if row is None or row["cancel_requested_at"] is None:
+            raise ApprovalConflict("historical passive fill lacks a durable cancel latch")
+        durable_cutoff = datetime.fromisoformat(row["cancel_requested_at"])
+        coverage_as_of = datetime.fromisoformat(row["coverage_as_of"])
+        if durable_cutoff != cutoff_at or coverage_as_of < cutoff_at:
+            raise ApprovalConflict("historical passive fill cutoff is not fully covered")
+        if event.observed_at > cutoff_at:
+            raise ApprovalConflict("historical passive fill is stamped after cancel cutoff")
+        if (
+            event.cumulative_filled_quantity
+            > float(row["cumulative_filled_quantity"]) + 1e-9
+        ):
+            raise ApprovalConflict("historical passive fill exceeds cutoff-bounded tape")
 
     @staticmethod
     def _assert_entry_authority_unchanged(

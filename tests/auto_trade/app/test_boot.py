@@ -51,11 +51,20 @@ def test_fresh_first_boot_clears_uninitialized_kill(tmp_path) -> None:
     # publish seeds is cleared on a clean account and entries can arm.
     config = _config()
     boot, effect_store = _boot(tmp_path, config)
+    orphan_sweeps = []
+    real_sweep = effect_store.terminalize_orphaned_management_exits
+
+    def _tracked_sweep():
+        orphan_sweeps.append(True)
+        return real_sweep()
+
+    effect_store.terminalize_orphaned_management_exits = _tracked_sweep
 
     report = _open_and_reconcile(boot)
 
     assert report.baseline_ready is True
     assert effect_store.authority_store().read().kill_entries is False
+    assert orphan_sweeps == [True]
 
 
 def test_durable_trip_survives_a_clean_restart(tmp_path) -> None:

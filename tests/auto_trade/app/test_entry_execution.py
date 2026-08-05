@@ -20,6 +20,7 @@ from auto_trade.app.entry_execution import EntryExecutionPipeline
 from auto_trade.app.entry_service import EntryPreparationService, _client_order_id
 from auto_trade.entry.idempotency import build_entry_intent
 from auto_trade.entry.idempotency import expected_entry_intent_payload_digest
+from auto_trade.entry.lifecycle import EntryEvent, EntryEventType, reduce_leg
 from auto_trade.execute.lifecycle import ExecutionStatus
 from auto_trade.infra.effect_store import EffectState, SqliteEffectStore
 from auto_trade.infra.ownership import SqliteOwnershipStore
@@ -123,6 +124,14 @@ class _FlakyConsumeStore:
         if self.fail_first and self.consume_calls == 1:
             raise RuntimeError("simulated crash before consume commit")
         return self.inner.mark_consumed(intent_id)
+
+    def resolve_intent(self, intent_id, *, event_kind, occurred_at):
+        self.consume_calls += 1
+        if self.fail_first and self.consume_calls == 1:
+            raise RuntimeError("simulated crash before consume commit")
+        return self.inner.resolve_intent(
+            intent_id, event_kind=event_kind, occurred_at=occurred_at
+        )
 
 
 class _FlakyFillStore(SqliteEffectStore):
@@ -312,6 +321,36 @@ def _seed_ready_intent(path, intent) -> None:
         )
 
 
+def _seed_scenario_handoff(store, candidate, intent) -> None:
+    assert candidate.scenario_id == intent.scenario_id
+    store.write_candidate(candidate)
+    for revision, kind in enumerate(
+        (
+            EntryEventType.APPROACHED,
+            EntryEventType.ARMED,
+            EntryEventType.INTENT_EMITTED,
+        ),
+        start=1,
+    ):
+        current = store.read_leg(intent.scenario_id, intent.leg_id)
+        event = EntryEvent(
+            event_id=f"seed-{intent.intent_id}-{kind.value}",
+            scenario_id=intent.scenario_id,
+            leg_id=intent.leg_id,
+            kind=kind,
+            revision=revision,
+            occurred_at=intent.created_at,
+        )
+        advanced = reduce_leg(current.runtime, event)
+        assert store.apply_leg_event(
+            intent.scenario_id,
+            intent.leg_id,
+            advanced,
+            expected_revision=current.revision,
+            intent=intent if kind is EntryEventType.INTENT_EMITTED else None,
+        )
+
+
 def _prime_authority(store, order) -> None:
     authority = store.authority_store()
     authority.initialize(
@@ -353,6 +392,7 @@ def _build(
     # Calibration edge passthrough (SHORT-side lane tests need a SHORT edge; 06 refuses a
     # side-mismatched one). ``None`` = the LONG fixture edge every existing caller already got.
     edge=None,
+    seed_via_scenario=False,
     # maker E restart-parity harness: False = 재조립(기존 sqlite 위 새 프로세스 상태)이라
     # intent 를 다시 시드하지 않는다. 기존 전 호출자는 True 로 byte-identical.
     seed_intent=True,
@@ -365,8 +405,10 @@ def _build(
     effect_store = effect_store_cls(path, **(effect_store_kwargs or {}))
     real_scenario_store = SqliteScenarioStore(path)
     ownership_store = SqliteOwnershipStore(path)
-    if seed_intent:
+    if seed_intent and not seed_via_scenario:
         _seed_ready_intent(path, intent)
+    elif seed_intent:
+        _seed_scenario_handoff(real_scenario_store, _scenario(), intent)
 
     # Prime the durable authority to the versions the approval will carry so claim's
     # durable re-read clears (unless the test explicitly trips the kill).
@@ -428,7 +470,7 @@ def _reservation_state(path, reservation_id: str) -> str:
 
 
 def test_ready_intent_flows_to_filled_protected_and_consumed(tmp_path) -> None:
-    harness = _build(tmp_path)
+    harness = _build(tmp_path, seed_via_scenario=True)
 
     report = harness.pipeline.run_once(NOW)
 
@@ -891,7 +933,9 @@ def test_crash_after_fill_economics_deny_resumes_at_durable_deny(tmp_path) -> No
 
 
 def test_risk_denied_intent_is_consumed_without_effect_record(tmp_path) -> None:
-    harness = _build(tmp_path, portfolio=_portfolio(kill=True))
+    harness = _build(
+        tmp_path, portfolio=_portfolio(kill=True), seed_via_scenario=True
+    )
 
     report = harness.pipeline.run_once(NOW)
 
@@ -907,10 +951,16 @@ def test_risk_denied_intent_is_consumed_without_effect_record(tmp_path) -> None:
     denials = harness.effect_store.read_binding_telemetry()
     assert tuple(record.decision for record in denials) == ("deny",)
     assert harness.scenario_store.read_ready_intents() == ()
+    assert (
+        harness.scenario_store.read_leg(
+            harness.intent.scenario_id, harness.intent.leg_id
+        ).runtime.state.value
+        == "risk_denied"
+    )
 
 
 def test_claim_kill_trip_denies_releases_reservation_and_consumes(tmp_path) -> None:
-    harness = _build(tmp_path, trip_kill=True)
+    harness = _build(tmp_path, trip_kill=True, seed_via_scenario=True)
 
     report = harness.pipeline.run_once(NOW)
 
@@ -927,6 +977,12 @@ def test_claim_kill_trip_denies_releases_reservation_and_consumes(tmp_path) -> N
     assert projection.status is ExecutionStatus.PREPARED
     assert projection.cumulative_filled_quantity == 0
     assert harness.scenario_store.read_ready_intents() == ()
+    assert (
+        harness.scenario_store.read_leg(
+            harness.intent.scenario_id, harness.intent.leg_id
+        ).runtime.state.value
+        == "risk_denied"
+    )
 
 
 def test_incomplete_fill_records_partial_position_honestly(tmp_path) -> None:
@@ -1089,8 +1145,17 @@ def test_two_same_symbol_leg1_in_one_tick_fills_one_and_denies_the_second(
     effect_store = SqliteEffectStore(path)
     scenario_store = SqliteScenarioStore(path)
     ownership_store = SqliteOwnershipStore(path)
-    _seed_ready_intent(path, first)
-    _seed_ready_intent(path, second)
+    _seed_scenario_handoff(scenario_store, _scenario(), first)
+    _seed_scenario_handoff(
+        scenario_store,
+        replace(
+            _scenario(),
+            scenario_id="scenario-2",
+            input_digest="scenario-2-digest",
+            strategy_id="strategy-2",
+        ),
+        second,
+    )
 
     authority = effect_store.authority_store()
     authority.initialize(
@@ -1444,6 +1509,29 @@ def test_band_drift_holds_the_intent_without_consuming(tmp_path):
     harness.pipeline._book_source.quote = _quote()  # 시장 복귀
     resumed = harness.pipeline.run_once(NOW)
     assert resumed.filled == 1  # 같은 intent 그대로 체결
+
+
+def test_post_intent_boundary_invalidation_consumes_without_preparing_or_filling(tmp_path):
+    """A READY intent cannot survive after the market has crossed its loss boundary."""
+    from dataclasses import replace as _replace
+
+    harness = _build(tmp_path, seed_via_scenario=True)
+    harness.pipeline._book_source.quote = _replace(
+        _quote(), bid_price=93.9, ask_price=94.1  # LONG invalidation boundary is 95
+    )
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.claim_denied == 1
+    assert report.filled == 0 and report.consumed == 1
+    assert harness.effect_store.outbox_state(harness.client_order_id) is None
+    assert harness.scenario_store.read_ready_intents() == ()
+    assert (
+        harness.scenario_store.read_leg(
+            harness.intent.scenario_id, harness.intent.leg_id
+        ).runtime.state.value
+        == "invalidated"
+    )
 
 
 def test_band_recheck_is_mid_semantics_not_far_touch(tmp_path):

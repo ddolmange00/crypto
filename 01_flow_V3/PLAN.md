@@ -84,7 +84,7 @@ V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 
 2. [ ] **P2-O6 EVENT_WINDOW:** credential-free 일정 producer와 versioned `EventWindowFact`를
    snapshot→scenario→risk→manage→journal의 한 revision으로 연결. 소유=[01 plan](01_observe/plan.md#o6-현행-감사와-구현-계약-2026-07-26).
 3. [ ] **P2-M10 lifecycle/stress:** pending lifecycle 영속화·복원, 실 CAS 경합, 합법 pending-state restart,
-   NaN/inf/stale/future와 byte-stable replay matrix. 소유=[08 plan](08_manage/plan.md#phase-2-이월-계약-실행-슬라이스-2026-07-26)+[10 plan](10_infra/plan.md#i10a-phase-2-evidence-durability--recovery-matrix-2026-07-26).
+   NaN/inf/stale/future와 byte-stable replay matrix. 소유=[08 plan](08_manage/plan.md#phase-2-이월-계약-실행-슬라이스-2026-07-26)+[10 plan](10_infra/plan.md#i10a-phase-2-evidence-durability--recovery-matrix-2026-07-26). **부분 착지(2026-08-05):** scenario deadline/replacement·poison-intent quarantine·post-intent INVALIDATED 원자 종결·position-부재 REDUCE boot/cadence 복구는 [세션 증거](../pipeline/results/session_20260805_scenario_lifecycle_truth_and_residue_cleanup.md)로 잠금; P2-M10 전체는 아직 미완료.
 4. [ ] **P2-M6 secondary/reverse:** SAME/OPPOSITE/CORRELATED producer, secondary add geometry,
    terminal-proof `ReverseProposal`; 청산 종단 후 fresh 03→06→07만 허용. 소유=[08 plan](08_manage/plan.md#phase-2-이월-계약-실행-슬라이스-2026-07-26).
 5. [ ] **P2-KX drawdown counterfactual:** 실행가능 가격·비용을 반영한 would-flatten outcome join.

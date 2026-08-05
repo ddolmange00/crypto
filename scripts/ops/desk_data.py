@@ -21,7 +21,7 @@ import threading
 import time
 import urllib.request
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -963,53 +963,138 @@ def logs_tail(reader, name: str, lines: int, level: str | None, query: str | Non
 _RUNTIME_DB = PROJECT_ROOT / "data" / "auto_trade_runtime" / "runtime.sqlite3"
 
 
-def _active_plans_from_store() -> dict:
-    """심볼별 최신 활성 도면 — 원장(runtime.sqlite3 scenarios) 직독, reader 40캡 비의존.
+def _active_plans_from_store(*, now: datetime | None = None) -> dict:
+    """심볼별 최신 *실제 대기 중인 진입 leg* 도면.
 
     실사고(2026-08-01 대표님 "왜 BTC는 노리는 자리 빼버린거야"): reader v3_status는 최근 40건
     캡이라 봇 재가동 직후 DOGE 187건이 캡을 잠식 → BTC 활성 도면 25건이 원장에 실존하는데
     화면에서 '없음'이 됐다. 도면 조회는 캡 구조와 무관해야 하므로 여기서 직독한다.
     구조 실측(2026-08-01): 진입=legs[0].band{low,high} · 손절=invalidation.boundary ·
-    익절=payoff.targets[0].band{reference,low,high} · expires_at None/9999=무기한."""
+    익절=payoff.targets[0].band{reference,low,high}.
+
+    ``scenarios.status='active'``는 04 문서가 보존 중이라는 뜻이지 05 진입 leg가 대기 중이라는
+    뜻이 아니다. terminal leg도 state reaper가 돌기 전까지 이 row 아래 남는다. 따라서 반드시
+    ``scenario_legs.runtime_json.state``와 leg 자체의 ``not_before + max_wait_seconds``를 함께
+    확인한다. 이 투영은 cleanup/reaper 실행 여부에 의존하지 않으며 ADD rung은 열린 포지션의
+    08 관리 경로 소유라 초기 진입 도면에서 제외한다.
+    """
     if not _RUNTIME_DB.exists():
         return {}
-    now = datetime.now(timezone.utc)
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
     plans: dict[str, dict] = {}
     try:
         conn = sqlite3.connect(f"file:{_RUNTIME_DB}?mode=ro", uri=True, timeout=2.0)
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
-            "SELECT candidate_json, expires_at FROM scenarios WHERE status='active' "
-            "ORDER BY created_at DESC LIMIT 800"
+            "SELECT s.scenario_id, s.candidate_json, s.created_at, s.expires_at, "
+            "l.leg_id, l.runtime_json, l.revision "
+            "FROM scenarios s JOIN scenario_legs l ON l.scenario_id=s.scenario_id "
+            "WHERE s.status='active' ORDER BY s.created_at DESC, l.leg_id"
         ).fetchall()
         conn.close()
     except sqlite3.Error:
         return {}
+
+    rows_by_scenario: dict[str, list] = {}
     for row in rows:
+        rows_by_scenario.setdefault(row["scenario_id"], []).append(row)
+
+    watchable_states = {"waiting", "approaching", "armed"}
+    for scenario_rows in rows_by_scenario.values():
+        row = scenario_rows[0]
         try:
             cand = json.loads(row["candidate_json"] or "{}")
-        except Exception:
-            continue
-        symbol = cand.get("symbol")
-        if not symbol or symbol in plans:
-            continue   # created_at 내림차순 — 심볼별 최신 1건만
-        ttl_min = None
-        expires_raw = row["expires_at"] or cand.get("expires_at")
-        if expires_raw and not str(expires_raw).startswith("9999"):
-            try:
+            symbol = cand.get("symbol")
+            if not symbol or symbol in plans:
+                continue  # created_at 내림차순 — 심볼별 최신 유효 도면 1건만
+
+            scenario_expires = None
+            expires_raw = row["expires_at"] or cand.get("expires_at")
+            if expires_raw and not str(expires_raw).startswith("9999"):
                 exp = datetime.fromisoformat(str(expires_raw).replace("Z", "+00:00"))
                 if exp.tzinfo is None:
-                    exp = exp.replace(tzinfo=timezone.utc)
-                ttl_min = (exp - now).total_seconds() / 60.0
-                if ttl_min < 0:
-                    continue   # 만료 도면은 '노리는 자리'가 아니다
-            except Exception:
-                ttl_min = None
-        leg = (cand.get("legs") or [{}])[0]
+                    raise ValueError("stored scenario expiry must be timezone-aware")
+                scenario_expires = exp
+                if now >= exp:
+                    continue
+
+            created_at = datetime.fromisoformat(
+                str(cand.get("created_at") or row["created_at"]).replace("Z", "+00:00")
+            )
+            if created_at.tzinfo is None:
+                raise ValueError("stored scenario creation must be timezone-aware")
+            specs = {leg["leg_id"]: leg for leg in cand.get("legs", ())}
+            pending_legs = []
+            for leg_row in scenario_rows:
+                try:
+                    runtime = json.loads(leg_row["runtime_json"] or "{}")
+                    state = runtime.get("state")
+                    leg = specs.get(leg_row["leg_id"])
+                    if (
+                        runtime.get("scenario_id") != row["scenario_id"]
+                        or runtime.get("leg_id") != leg_row["leg_id"]
+                        or runtime.get("revision") != int(leg_row["revision"])
+                        or state not in watchable_states
+                        or not leg
+                        or leg.get("role") == "add"
+                    ):
+                        continue
+                    trigger = leg.get("trigger") or {}
+                    reference_raw = trigger.get("not_before")
+                    reference = (
+                        datetime.fromisoformat(str(reference_raw).replace("Z", "+00:00"))
+                        if reference_raw
+                        else created_at
+                    )
+                    if reference.tzinfo is None:
+                        raise ValueError("stored leg trigger reference must be timezone-aware")
+                    max_wait = float(trigger["max_wait_seconds"])
+                    if not math.isfinite(max_wait) or max_wait <= 0.0:
+                        raise ValueError(
+                            "stored leg max_wait_seconds must be finite and positive"
+                        )
+                    deadline_at = reference + timedelta(seconds=max_wait)
+                    if scenario_expires is not None and scenario_expires < deadline_at:
+                        deadline_at = scenario_expires
+                    if now >= deadline_at:
+                        continue
+                except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+                    # Per-leg isolation: one malformed sibling cannot erase another valid armed
+                    # leg in the same scenario from the operator projection.
+                    continue
+                pending_legs.append(
+                    {"spec": leg, "state": state, "deadline": deadline_at}
+                )
+            if not pending_legs:
+                continue
+        except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+            continue  # 손상 row 하나가 다른 심볼의 정직한 도면까지 숨기면 안 된다
+
+        selected = pending_legs[0]
+        leg = selected["spec"]
         band = leg.get("band") or {}
         target = ((cand.get("payoff") or {}).get("targets") or [{}])[0]
         tband = target.get("band") or {}
         plans[symbol] = {
+            "scenario_id": row["scenario_id"],
+            "leg_id": leg.get("leg_id"),
+            "leg_state": selected["state"],
+            "pending_leg_count": len(pending_legs),
+            "pending_legs": [
+                {
+                    "leg_id": item["spec"].get("leg_id"),
+                    "role": item["spec"].get("role"),
+                    "state": item["state"],
+                    "entry_low": (item["spec"].get("band") or {}).get("low"),
+                    "entry_high": (item["spec"].get("band") or {}).get("high"),
+                    "ttl_min": max(
+                        0.0, (item["deadline"] - now).total_seconds() / 60.0
+                    ),
+                }
+                for item in pending_legs
+            ],
             "strategy": cand.get("strategy_id"),
             "side": "롱" if cand.get("side") == "long" else "숏",
             "entry_low": band.get("low"),
@@ -1019,7 +1104,9 @@ def _active_plans_from_store() -> dict:
             "tp1_zone": ({"price": tband.get("reference"), "low": tband.get("low"),
                           "high": tband.get("high")} if tband.get("reference") is not None else None),
             "waiting": True,
-            "ttl_min": ttl_min,
+            "ttl_min": max(
+                0.0, (selected["deadline"] - now).total_seconds() / 60.0
+            ),
         }
     return plans
 

@@ -241,9 +241,14 @@ def test_the_calibration_tick_reaps_the_arrival_plane() -> None:
     # Consumer wiring (§3-O①): the reaper must have a live caller, or the table grows unbounded exactly
     # as ``scenarios`` did before its Layer-0 sweep.
     calls: list[datetime] = []
+    orphan_sweeps: list[bool] = []
 
     class _EffectStore:
         def terminalize_settled_orders(self):
+            return 0
+
+        def terminalize_orphaned_management_exits(self):
+            orphan_sweeps.append(True)
             return 0
 
         def open_position_scenario_ids(self):
@@ -271,6 +276,7 @@ def test_the_calibration_tick_reaps_the_arrival_plane() -> None:
     RuntimeTicks._run_calibration_sync(lane, NOW)
 
     assert calls == [NOW]
+    assert orphan_sweeps == [True]
 
 
 # ─────────────────────────── S8 — the excess read (λ̂ expectation judge) ───────────────────────────

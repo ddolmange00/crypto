@@ -142,10 +142,15 @@ class PassiveTapeCollector:
                 request = self._effect_store.pending_passive_conflict_resolution(
                     row.client_order_id
                 )
+                proof = (
+                    None
+                    if request is None
+                    else self._effect_store.passive_recovery_proof(request.command_id)
+                )
                 if (
                     request is not None
                     and request.action is PassiveConflictResolutionAction.RECOVER
-                    and self._effect_store.passive_recovery_proof(request.command_id) is None
+                    and proof is None
                 ):
                     try:
                         proof_pages = self._prove_recovery(
@@ -156,6 +161,35 @@ class PassiveTapeCollector:
                         errors.append(
                             (row.client_order_id, f"{type(exc).__name__}: {exc}")
                         )
+                elif (
+                    request is not None
+                    and request.action is PassiveConflictResolutionAction.RECOVER
+                    and proof is not None
+                    and row.cancel_requested_at is not None
+                    and row.coverage_as_of < row.cancel_requested_at
+                ):
+                    # Recovery proof may end before a later kill/invalidation cancel request.
+                    # Keep the row in the explicit recovery state, but extend tape completeness
+                    # only through that latched cutoff. Without this narrow continuation both the
+                    # entry lane (needs coverage>=cutoff for historical settlement) and collector
+                    # (formerly froze every proof-bearing conflict) wait forever.
+                    try:
+                        outcome = self._drive_order(
+                            row,
+                            now,
+                            deadline_monotonic,
+                            recovery_command_id=request.command_id,
+                        )
+                    except Exception as exc:  # noqa: BLE001 — same per-order isolation
+                        errors.append(
+                            (row.client_order_id, f"{type(exc).__name__}: {exc}")
+                        )
+                    else:
+                        pages += outcome.pages
+                        advanced += outcome.advanced
+                        terminals += 1 if outcome.terminal else 0
+                        conflicts += 1 if outcome.conflict else 0
+                        cas_misses += 1 if outcome.cas_miss else 0
                 else:
                     # 동결된 conflict 행: 전진 재시도는 명시 request+완전 증명 없이는 불가.
                     frozen += 1
@@ -208,10 +242,17 @@ class PassiveTapeCollector:
         row: PassiveOrderRow,
         now: datetime,
         deadline_monotonic: Optional[float],
+        *,
+        recovery_command_id: str | None = None,
     ) -> "_OrderOutcome":
         state = row.state
         version = row.version
         durable_coverage_as_of = row.coverage_as_of
+        effective_deadline = (
+            min(row.deadline, row.cancel_requested_at)
+            if row.cancel_requested_at is not None
+            else row.deadline
+        )
         pages = advanced = 0
         for _ in range(self._max_pages):
             if not self._request_fits(deadline_monotonic):
@@ -247,7 +288,7 @@ class PassiveTapeCollector:
                     state=state,
                     aggregates=batch,
                     accepted_at=row.accepted_at,
-                    deadline=row.deadline,
+                    deadline=effective_deadline,
                     as_of=as_of,
                 )
             except ValueError as exc:
@@ -263,15 +304,27 @@ class PassiveTapeCollector:
                 kind, expected_id, observed_id, target_id = self._conflict_metadata(
                     state, batch
                 )
-                frozen = self._effect_store.mark_passive_coverage_conflict(
-                    row.client_order_id,
-                    detail=str(exc)[:200],
-                    expected_version=version,
-                    conflict_kind=kind,
-                    expected_aggregate_id=expected_id,
-                    observed_aggregate_id=observed_id,
-                    target_aggregate_id=target_id,
-                )
+                if recovery_command_id is None:
+                    frozen = self._effect_store.mark_passive_coverage_conflict(
+                        row.client_order_id,
+                        detail=str(exc)[:200],
+                        expected_version=version,
+                        conflict_kind=kind,
+                        expected_aggregate_id=expected_id,
+                        observed_aggregate_id=observed_id,
+                        target_aggregate_id=target_id,
+                    )
+                else:
+                    frozen = self._effect_store.supersede_passive_recovery_with_conflict(
+                        recovery_command_id,
+                        detail=str(exc)[:200],
+                        expected_version=version,
+                        conflict_kind=kind,
+                        expected_aggregate_id=expected_id,
+                        observed_aggregate_id=observed_id,
+                        target_aggregate_id=target_id,
+                        observed_at=now,
+                    )
                 if not frozen:
                     logger.warning(
                         "passive tape coverage conflict CAS lost %s %s version=%d — "
@@ -287,6 +340,12 @@ class PassiveTapeCollector:
             terminal_reason = (
                 advance.outcome.value if advance.outcome is not None else None
             )
+            if (
+                advance.outcome is PassiveOutcome.EXPIRED
+                and row.cancel_requested_at is not None
+                and row.cancel_requested_at <= row.deadline
+            ):
+                terminal_reason = f"canceled:{row.cancel_reason or 'requested'}"
             applied = self._effect_store.advance_passive_order(
                 row.client_order_id,
                 state=advance.state,
@@ -347,6 +406,11 @@ class PassiveTapeCollector:
             raise ValueError("conflict has no stored aggregate target; recovery is unprovable")
         state = row.state
         coverage_as_of = row.coverage_as_of
+        effective_deadline = (
+            min(row.deadline, row.cancel_requested_at)
+            if row.cancel_requested_at is not None
+            else row.deadline
+        )
         proof_aggregates: list[PublicAggregateTrade] = []
         terminal_reason: str | None = None
         pages = 0
@@ -373,13 +437,19 @@ class PassiveTapeCollector:
                 state=state,
                 aggregates=batch,
                 accepted_at=row.accepted_at,
-                deadline=row.deadline,
+                deadline=effective_deadline,
                 as_of=as_of,
             )
             proof_aggregates.extend(batch)
             state = advance.state
             coverage_as_of = max(coverage_as_of, as_of)
             terminal_reason = None if advance.outcome is None else advance.outcome.value
+            if (
+                advance.outcome is PassiveOutcome.EXPIRED
+                and row.cancel_requested_at is not None
+                and row.cancel_requested_at <= row.deadline
+            ):
+                terminal_reason = f"canceled:{row.cancel_reason or 'requested'}"
             if state.last_aggregate_id is not None and state.last_aggregate_id >= target:
                 digest = passive_recovery_proof_digest(
                     client_order_id=row.client_order_id,

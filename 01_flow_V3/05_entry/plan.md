@@ -185,7 +185,7 @@ rg -n "os\.getenv|submit_order|broker|quantity|notional|leverage|risk_cash" \
 
 ### E4b watcher precedence 재배치 (R8: intent 후 invalidation 소실)
 - [ ] invalidation+expiry 평가를 상태게이트(watcher.py:144) **위로** — `_INVALIDATABLE` 전 상태(INTENT_EMITTED…CANCEL_PENDING)에 INVALIDATED/EXPIRED 생산(FSM은 수신 가능한데 생산자 부재였음). trigger 평가만 {WAITING,APPROACHING,ARMED} 게이트.
-- [ ] post-intent INVALIDATED = 리스크-감소 보호경로(08→07, 구조확정 2)로 resting 취소 — leg2 셋업 재판정(feedback_scale_in_conditional) 정합.
+- [~] post-intent INVALIDATED 실행 경로 — **미체결 노출 차단은 2026-08-05 배선**: fresh NONE·READY·CLAIMED zero-fill을 일반 mark 무효화로 DENY/방면하고, passive NEW/PARTIAL은 취소 후 실체결분만 정산한다(`app/entry_execution.py::_process_intent,_cancel_working_passive`). NONE/READY 의 intent CONSUMED + owning leg INVALIDATED는 `SqliteScenarioStore.resolve_intent` 한 트랜잭션으로 종결해 새 sibling 기아를 막았다. 잠금=`test_post_intent_boundary_invalidation_consumes_without_preparing_or_filling`·`test_resolve_intent_atomically_consumes_and_terminalizes_owning_leg`. **잔여**: 위 첫 항목의 watcher closed-bar/FSM 생산자 재배치와 leg2 전략 재판정은 아직 미완료.
 
 ### E2b FSM cancel/partial 경합
 - [ ] `(CANCEL_PENDING, PARTIAL_FILL) → CANCEL_PENDING`(sticky — 체결이 취소 사실을 되돌리지 않음) → 후속 CANCELLED illegal transition 소멸. 수량=projection 소관(reducer는 state-only).

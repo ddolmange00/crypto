@@ -102,6 +102,8 @@ tags: [crypto, flow_v3, owner, command, verification]
 
 | 21 | "reverse 철거·dedup 그 둘부터 — 새 컴퓨터 전에 최적화·코드작업 완결, 에러·미흡 0. codex 와 같이 진행" (2026-08-05) | 🟡 | **reverse 전면 철거** ✅(`22045260`) · **04-6 setup dedup** ✅(`ea733d29`·`3ac56cb5`·`69965f58`) · **Phase 2 아비터 배선** ✅(`47c3edbc`·`92e8107c`·`6827ff18`) · **셀 졸업 루프** ✅(`dbe126c2`·`22f0adbf`·`7f356ed5`) · **X7 maker A~E 프로덕션 배선** ✅(`bf19b080`) + **coverage conflict 운영 API/CLI** ✅(raw aggregate proof 재검증·fenced RECOVER/ABANDON·durable ack/audit·crash 수렴 — Grok+safety/QA S0=0·accepted S1=0). 선행 밤 작업=stale REDUCE·re-arm gap·replay kill·타일 말줄임 봉합. 행 전체는 새 컴퓨터 전 잔여 일소가 계속되어 🟡 유지 | [maker E](../pipeline/results/session_20260805_maker_campaign_slice_e.md) · [conflict 운영 종결](../pipeline/results/session_20260805_passive_conflict_resolution.md) · [시스템 투어 원장](../pipeline/results/session_20260804_system_tour_review.md) |
 
+| 22 | "관망 차트의 대기 손절·익절 잔존 근본수정 + 유사 잔존 전수 최적화" (2026-08-05) | ✅ | 화면 필터만이 아니라 scenario→intent→effect 수명주기를 수술: 실제 watchable·deadline-live·identity-valid entry leg만 도면에 투영, multi-leg 전수 표시, zero-exposure intent+leg 원자 종결, deadline 지난 동일 setup 즉시 교체, poison READY quarantine, position-부재 REDUCE 자동 봉합, maker cancel 양방향 경합을 단일 cutoff로 봉합. 운영 DB inert scenario 12,057행 정리·고아 REDUCE 2건 DENIED, 현재 scenario/leg/READY/open position/orphan REDUCE 전부 0. 봇 OFF·manual kill 유지 | [세션 증거](../pipeline/results/session_20260805_scenario_lifecycle_truth_and_residue_cleanup.md) |
+
 ## 갱신 규칙
 
 1. 대표님이 새 구조·기능·정리 지시를 내리면 이 표에 **의도 단위 한 줄**을 추가한다.

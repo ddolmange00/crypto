@@ -34,6 +34,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import sqlite3
 import time
 from dataclasses import dataclass
@@ -41,7 +42,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional, Tuple
 
-from auto_trade.entry.lifecycle import LegRuntime, LegState
+from auto_trade.entry.lifecycle import (
+    EntryEvent,
+    EntryEventType,
+    LegRuntime,
+    LegState,
+    reduce_leg,
+)
 from auto_trade.entry.models import EntryIntent, TriggerEvidence
 from auto_trade.scenario.edge import CellKey
 from auto_trade.scenario.models import (
@@ -69,6 +76,7 @@ _LOG = logging.getLogger(__name__)
 STATUS_ACTIVE = "active"
 INTENT_READY = "ready"
 INTENT_CONSUMED = "consumed"
+INTENT_QUARANTINED = "quarantined"
 
 
 # ── frozen-contract codec (JSON, deterministic ordering for byte-stable round-trip) ──
@@ -99,6 +107,17 @@ _NO_CLOCK_EXPIRY_SENTINEL = datetime(9999, 12, 31, tzinfo=timezone.utc)
 # a frozen leg state. Stored as string VALUES to compare directly against the serialized runtime.
 _WATCHABLE_LEG_STATE_VALUES = frozenset(
     {LegState.WAITING.value, LegState.APPROACHING.value, LegState.ARMED.value}
+)
+# Resolved zero-exposure states that cannot produce a fill once no READY intent references the
+# scenario. They must not block a fresh same-setup candidate until the maintenance reaper's grace
+# elapses. CANCELLED/REJECTED are deliberately absent because the lifecycle still admits LATE_FILL
+# from those states; pruning them requires effect-store proof this transaction does not own.
+_REPLACEABLE_TERMINAL_LEG_STATES = frozenset(
+    {
+        LegState.RISK_DENIED,
+        LegState.INVALIDATED,
+        LegState.EXPIRED,
+    }
 )
 # An ADD-role rung sits WAITING until the 08 manage lane fires it and is only reachable while the
 # parent position is open (protected). A WAITING ADD on an otherwise-dead scenario must therefore
@@ -774,6 +793,24 @@ class SqliteScenarioStore:
         for column in ("symbol", "strategy_id", "side", "geometry_digest"):
             if column not in columns:
                 connection.execute(f"ALTER TABLE scenarios ADD COLUMN {column} TEXT")
+        # ``created_at`` is a lexical SQL ordering key in setup selection and bounded oldest-first
+        # cleanup. Normalize legacy aware offsets in place; otherwise equal/near instants encoded
+        # as +09:00 and +00:00 can sort in the wrong chronological order. Naive/corrupt values are
+        # preserved fail-closed for the per-row readers to quarantine/keep rather than guessed.
+        for row in connection.execute(
+            "SELECT scenario_id, created_at FROM scenarios"
+        ).fetchall():
+            try:
+                created_at = datetime.fromisoformat(row[1])
+                _require_aware(created_at, "legacy scenario created_at")
+            except (TypeError, ValueError):
+                continue
+            normalized = created_at.astimezone(timezone.utc).isoformat()
+            if normalized != row[1]:
+                connection.execute(
+                    "UPDATE scenarios SET created_at = ? WHERE scenario_id = ?",
+                    (normalized, row[0]),
+                )
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_scenarios_setup "
             "ON scenarios(symbol, strategy_id, side, status)"
@@ -847,7 +884,9 @@ class SqliteScenarioStore:
         * 진행 레그(WAITING 아님 또는 rev>0)를 가진 형제 **또는 READY intent 가 참조하는 형제**
           실재 → 진행 보존, **모든 pristine 형제 정리**(same-geometry 포함 — progressed 가
           있으면 pristine 은 어느 것도 대표가 아니다), 신규는 :data:`WRITE_SKIPPED_PROGRESS`.
-        * 그 외: pristine 형제 전부 물리 삭제 + 신규 삽입 —
+        * 전 레그가 종료 상태인 형제는 geometry 가 같아도 replay가 아니다. 기존 종료 row를
+          물리 삭제하고 새 candidate를 삽입해 새 대기창을 연다.
+        * 그 외: pristine/종료 형제 전부 물리 삭제 + 신규 삽입 —
           :data:`WRITE_SUPERSEDED`(형제 있었음) / :data:`WRITE_INSERTED`(신규).
 
         보호 권위 (codex 검수 S1 반영, 2026-08-05): pristine 판정은 레그 상태만이 아니라
@@ -879,7 +918,7 @@ class SqliteScenarioStore:
 
             siblings = connection.execute(
                 """
-                SELECT scenario_id, geometry_digest, created_at FROM scenarios
+                SELECT scenario_id, candidate_json, geometry_digest, created_at FROM scenarios
                 WHERE symbol = ? AND strategy_id = ? AND side = ? AND status = ?
                 ORDER BY created_at DESC, scenario_id DESC
                 """,
@@ -899,36 +938,116 @@ class SqliteScenarioStore:
             # 자체가 out-of-band 상태 전용이다.
             ready_scenario_ids = set()
             for intent_row in connection.execute(
-                "SELECT intent_json FROM intents WHERE state = ?", (INTENT_READY,)
+                "SELECT intent_id, intent_json FROM intents WHERE state = ?", (INTENT_READY,)
             ).fetchall():
                 try:
                     ready_scenario_ids.add(
-                        json.loads(intent_row["intent_json"]).get("scenario_id")
+                        deserialize_intent(intent_row["intent_json"]).scenario_id
                     )
-                except (json.JSONDecodeError, TypeError, AttributeError):
-                    _LOG.warning(
-                        "scenario_store: unreadable READY intent row skipped in "
-                        "write_candidate protection scan"
+                except (json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
+                    quarantined = connection.execute(
+                        "UPDATE intents SET state = ? WHERE intent_id = ? AND state = ?",
+                        (INTENT_QUARANTINED, intent_row["intent_id"], INTENT_READY),
+                    ).rowcount
+                    if quarantined != 1:
+                        raise RuntimeError("READY intent quarantine lost CAS in setup write")
+                    _LOG.error(
+                        "scenario_store: quarantined unreadable READY intent %s during "
+                        "write_candidate protection scan (%s)",
+                        intent_row["intent_id"],
+                        error,
                     )
             progressed = False
-            pristine_rows: list[tuple[str, Optional[str]]] = []  # (scenario_id, digest)
+            # (id, geometry, pristine). Same-geometry replay is valid only for a still-pristine
+            # sibling. A fully terminal sibling represents completed prior work, so a renewed
+            # candidate must replace it even when its geometry is byte-identical.
+            replaceable_rows: list[tuple[str, Optional[str], bool]] = []
             for sibling in siblings:
                 if sibling["scenario_id"] in ready_scenario_ids:
                     progressed = True
                     continue
                 leg_rows = connection.execute(
-                    "SELECT runtime_json, revision FROM scenario_legs WHERE scenario_id = ?",
+                    "SELECT leg_id, runtime_json, revision FROM scenario_legs WHERE scenario_id = ?",
                     (sibling["scenario_id"],),
                 ).fetchall()
-                pristine = bool(leg_rows) and all(
-                    int(leg["revision"]) == 0
-                    and deserialize_runtime(leg["runtime_json"]).state is LegState.WAITING
-                    for leg in leg_rows
+                try:
+                    sibling_payload = json.loads(sibling["candidate_json"])
+                    roles = {
+                        leg["leg_id"]: leg["role"]
+                        for leg in sibling_payload.get("legs", ())
+                    }
+                    sibling_created = datetime.fromisoformat(sibling["created_at"])
+                    _require_aware(sibling_created, "stored sibling created_at")
+                    sibling_expiry_raw = sibling_payload.get("expires_at")
+                    sibling_expiry = (
+                        None
+                        if sibling_expiry_raw is None
+                        else datetime.fromisoformat(sibling_expiry_raw)
+                    )
+                    if sibling_expiry is not None:
+                        _require_aware(sibling_expiry, "stored sibling expires_at")
+                    deadlines = {}
+                    for leg in sibling_payload.get("legs", ()):
+                        trigger = leg["trigger"]
+                        reference = (
+                            sibling_created
+                            if trigger.get("not_before") is None
+                            else datetime.fromisoformat(trigger["not_before"])
+                        )
+                        _require_aware(reference, "stored sibling trigger not_before")
+                        max_wait = float(trigger["max_wait_seconds"])
+                        if not math.isfinite(max_wait) or max_wait <= 0.0:
+                            raise ValueError("max_wait_seconds must be finite and positive")
+                        deadline = reference + timedelta(seconds=max_wait)
+                        if sibling_expiry is not None:
+                            deadline = min(deadline, sibling_expiry)
+                        deadlines[leg["leg_id"]] = deadline
+                    runtimes = [
+                        (
+                            leg["leg_id"],
+                            int(leg["revision"]),
+                            deserialize_runtime(leg["runtime_json"]),
+                        )
+                        for leg in leg_rows
+                    ]
+                    if set(roles) != {leg_id for leg_id, _, _ in runtimes}:
+                        raise ValueError("candidate/runtime leg coverage mismatch")
+                    if any(
+                        runtime.scenario_id != sibling["scenario_id"]
+                        or runtime.leg_id != leg_id
+                        or runtime.revision != revision
+                        for leg_id, revision, runtime in runtimes
+                    ):
+                        raise ValueError("candidate/runtime leg identity mismatch")
+                except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+                    progressed = True  # unreadable sibling is preserved fail-closed
+                    continue
+                pristine = bool(runtimes) and all(
+                    revision == 0
+                    and runtime.state is LegState.WAITING
+                    and candidate.created_at < deadlines[leg_id]
+                    for leg_id, revision, runtime in runtimes
+                )
+                resolved_terminal = bool(runtimes) and all(
+                    runtime.state in _REPLACEABLE_TERMINAL_LEG_STATES
+                    or (
+                        roles.get(leg_id) == _ADD_ROLE_VALUE
+                        and runtime.state is LegState.WAITING
+                    )
+                    or (
+                        roles.get(leg_id) != _ADD_ROLE_VALUE
+                        and runtime.state.value in _WATCHABLE_LEG_STATE_VALUES
+                        and candidate.created_at >= deadlines[leg_id]
+                    )
+                    for leg_id, _, runtime in runtimes
                 )
                 if not pristine:
-                    progressed = True
-                    continue
-                pristine_rows.append((sibling["scenario_id"], sibling["geometry_digest"]))
+                    if not resolved_terminal:
+                        progressed = True
+                        continue
+                replaceable_rows.append(
+                    (sibling["scenario_id"], sibling["geometry_digest"], pristine)
+                )
 
             def _prune(scenario_ids: list[str]) -> None:
                 for stale_id in scenario_ids:
@@ -943,21 +1062,21 @@ class SqliteScenarioStore:
                 # 진행이 있으면 pristine 은 same-geometry 라도 대표가 아니다 — 전부 정리하고
                 # 신규도 받지 않는다 (codex 검수 S2: 종전엔 same-geometry pristine 이 NOOP 로
                 # 살아남아 진행/pristine 이중 잔존했다).
-                _prune([scenario_id for scenario_id, _ in pristine_rows])
+                _prune([scenario_id for scenario_id, _, _ in replaceable_rows])
                 connection.execute("COMMIT")
                 return WRITE_SKIPPED_PROGRESS
 
             same_geometry_kept = next(
                 (
                     scenario_id
-                    for scenario_id, sibling_digest in pristine_rows
-                    if sibling_digest == digest
+                    for scenario_id, sibling_digest, pristine in replaceable_rows
+                    if pristine and sibling_digest == digest
                 ),
                 None,
             )  # DESC 첫 = 최신 하나만 유지
             pruned = [
                 scenario_id
-                for scenario_id, _ in pristine_rows
+                for scenario_id, _, _ in replaceable_rows
                 if scenario_id != same_geometry_kept
             ]
             _prune(pruned)
@@ -975,7 +1094,7 @@ class SqliteScenarioStore:
                 (
                     candidate.scenario_id,
                     payload_text,
-                    candidate.created_at.isoformat(),
+                    candidate.created_at.astimezone(timezone.utc).isoformat(),
                     (
                         _NO_CLOCK_EXPIRY_SENTINEL.isoformat()  # already UTC
                         if candidate.expires_at is None
@@ -1240,19 +1359,48 @@ class SqliteScenarioStore:
         """Return the durable outbox intents still awaiting consumption (READY).
 
         Ordered by ``created_at`` then ``intent_id`` so the order lane consumes emitted
-        intents in a stable, oldest-first sequence.
+        intents in a stable, oldest-first sequence. A malformed row is atomically moved to
+        ``QUARANTINED`` and retained verbatim for audit; it is never retried on every tick and it
+        cannot prevent unrelated valid intents from reaching the order lane.
         """
-        with self._connect() as connection:
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
             rows = connection.execute(
                 """
-                SELECT intent_json
+                SELECT intent_id, intent_json
                 FROM intents
                 WHERE state = ?
                 ORDER BY created_at, intent_id
                 """,
                 (INTENT_READY,),
             ).fetchall()
-        return tuple(deserialize_intent(row["intent_json"]) for row in rows)
+            ready: list[EntryIntent] = []
+            for row in rows:
+                try:
+                    ready.append(deserialize_intent(row["intent_json"]))
+                except (json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
+                    updated = connection.execute(
+                        "UPDATE intents SET state = ? WHERE intent_id = ? AND state = ?",
+                        (INTENT_QUARANTINED, row["intent_id"], INTENT_READY),
+                    ).rowcount
+                    if updated != 1:
+                        raise RuntimeError(
+                            "READY intent quarantine lost CAS for " + row["intent_id"]
+                        )
+                    _LOG.error(
+                        "scenario_store: quarantined unreadable READY intent %s (%s)",
+                        row["intent_id"],
+                        error,
+                    )
+            connection.execute("COMMIT")
+            return tuple(ready)
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
 
     def mark_consumed(self, intent_id: str) -> bool:
         """Compare-and-swap one outbox intent READY → CONSUMED.
@@ -1278,6 +1426,111 @@ class SqliteScenarioStore:
             # failed (SQLITE_BUSY — another writer held the lock past ``timeout``), no transaction
             # is active, and an unconditional ROLLBACK raises "cannot rollback - no transaction is
             # active", masking the real "database is locked" cause the caller needs to see.
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    def resolve_intent(
+        self,
+        intent_id: str,
+        *,
+        event_kind: EntryEventType,
+        occurred_at: datetime,
+    ) -> bool:
+        """Atomically consume a zero-exposure intent and terminalize its owning leg.
+
+        The watch handoff writes ``INTENT_EMITTED + READY`` atomically; its zero-exposure order
+        outcomes must close that same pair atomically. Otherwise a consumed intent leaves an
+        ``INTENT_EMITTED`` sibling that blocks a renewed setup until maintenance reaps it.
+
+        Only reducer-supported zero-exposure outcomes are accepted. Filled/partial outcomes keep
+        using ``mark_consumed`` because their open shadow position is the durable liveness owner.
+        """
+        _require_aware(occurred_at, "occurred_at")
+        allowed = {
+            EntryEventType.RISK_DENIED: LegState.RISK_DENIED,
+            EntryEventType.INVALIDATED: LegState.INVALIDATED,
+            EntryEventType.EXPIRED: LegState.EXPIRED,
+        }
+        if event_kind not in allowed:
+            raise ValueError("intent resolution event must be a zero-exposure terminal event")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            intent_row = connection.execute(
+                "SELECT intent_json, state FROM intents WHERE intent_id = ?",
+                (intent_id,),
+            ).fetchone()
+            if intent_row is None or intent_row["state"] != INTENT_READY:
+                connection.execute("COMMIT")
+                return False
+            intent = deserialize_intent(intent_row["intent_json"])
+            leg_row = connection.execute(
+                "SELECT runtime_json, revision FROM scenario_legs "
+                "WHERE scenario_id = ? AND leg_id = ?",
+                (intent.scenario_id, intent.leg_id),
+            ).fetchone()
+            if leg_row is None:
+                # Legacy/out-of-band orphan: there is no lifecycle row left to strand. Do not
+                # let one stale READY row stop the global entry lane; consume the proven
+                # zero-exposure disposition and retain an explicit error log.
+                updated_intent = connection.execute(
+                    "UPDATE intents SET state = ? WHERE intent_id = ? AND state = ?",
+                    (INTENT_CONSUMED, intent_id, INTENT_READY),
+                ).rowcount
+                if updated_intent != 1:
+                    raise RuntimeError("orphan intent resolution lost READY consume CAS")
+                _LOG.error(
+                    "scenario_store: consumed zero-exposure orphan READY intent %s "
+                    "(%s/%s)",
+                    intent_id,
+                    intent.scenario_id,
+                    intent.leg_id,
+                )
+                connection.execute("COMMIT")
+                return True
+            runtime = deserialize_runtime(leg_row["runtime_json"])
+            revision = int(leg_row["revision"])
+            if runtime.revision != revision:
+                raise LegRevisionMismatch(
+                    f"leg revision mismatch: column={revision} runtime={runtime.revision} "
+                    f"(scenario={intent.scenario_id} leg={intent.leg_id})"
+                )
+            target_state = allowed[event_kind]
+            if runtime.state is not target_state:
+                event = EntryEvent(
+                    event_id=f"intent-resolution:{intent_id}:{event_kind.value}",
+                    scenario_id=intent.scenario_id,
+                    leg_id=intent.leg_id,
+                    kind=event_kind,
+                    revision=revision + 1,
+                    occurred_at=occurred_at,
+                )
+                resolved = reduce_leg(runtime, event)
+                updated_leg = connection.execute(
+                    "UPDATE scenario_legs SET runtime_json = ?, revision = ? "
+                    "WHERE scenario_id = ? AND leg_id = ? AND revision = ?",
+                    (
+                        serialize_runtime(resolved),
+                        resolved.revision,
+                        intent.scenario_id,
+                        intent.leg_id,
+                        revision,
+                    ),
+                ).rowcount
+                if updated_leg != 1:
+                    raise RuntimeError("intent resolution lost owning-leg CAS")
+            updated_intent = connection.execute(
+                "UPDATE intents SET state = ? WHERE intent_id = ? AND state = ?",
+                (INTENT_CONSUMED, intent_id, INTENT_READY),
+            ).rowcount
+            if updated_intent != 1:
+                raise RuntimeError("intent resolution lost READY consume CAS")
+            connection.execute("COMMIT")
+            return True
+        except Exception:
             if connection.in_transaction:
                 connection.execute("ROLLBACK")
             raise
@@ -1328,14 +1581,86 @@ class SqliteScenarioStore:
                     doomed.append(row["intent_id"])
                     continue
                 if row["state"] == INTENT_READY:
+                    try:
+                        intent = deserialize_intent(row["intent_json"])
+                    except (json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
+                        updated = connection.execute(
+                            "UPDATE intents SET state = ? WHERE intent_id = ? AND state = ?",
+                            (INTENT_QUARANTINED, row["intent_id"], INTENT_READY),
+                        ).rowcount
+                        if updated != 1:
+                            raise RuntimeError(
+                                "READY intent quarantine lost CAS in intent reap"
+                            )
+                        _LOG.error(
+                            "scenario_store: quarantined unreadable READY intent %s during "
+                            "intent reap (%s)",
+                            row["intent_id"],
+                            error,
+                        )
+                        continue
                     if row["intent_id"] in protected:
                         # A filled-but-unprotected entry: keep it so a later tick can place
                         # the deferred stop (an unprotected shadow position must never be
                         # stranded by the TTL reaper).
                         continue
-                    expires_at = deserialize_intent(row["intent_json"]).expires_at
+                    expires_at = intent.expires_at
                     _require_aware(expires_at, "stored intent expires_at")
                     if expires_at <= now:
+                        leg_row = connection.execute(
+                            "SELECT runtime_json, revision FROM scenario_legs "
+                            "WHERE scenario_id = ? AND leg_id = ?",
+                            (intent.scenario_id, intent.leg_id),
+                        ).fetchone()
+                        if leg_row is not None:
+                            try:
+                                runtime = deserialize_runtime(leg_row["runtime_json"])
+                                revision = int(leg_row["revision"])
+                                if (
+                                    runtime.scenario_id != intent.scenario_id
+                                    or runtime.leg_id != intent.leg_id
+                                    or runtime.revision != revision
+                                ):
+                                    raise ValueError("expired intent owning-leg identity mismatch")
+                                if runtime.state is not LegState.EXPIRED:
+                                    expired = reduce_leg(
+                                        runtime,
+                                        EntryEvent(
+                                            event_id=f"intent-expiry:{row['intent_id']}",
+                                            scenario_id=intent.scenario_id,
+                                            leg_id=intent.leg_id,
+                                            kind=EntryEventType.EXPIRED,
+                                            revision=revision + 1,
+                                            occurred_at=now,
+                                        ),
+                                    )
+                                    updated_leg = connection.execute(
+                                        "UPDATE scenario_legs SET runtime_json = ?, revision = ? "
+                                        "WHERE scenario_id = ? AND leg_id = ? AND revision = ?",
+                                        (
+                                            serialize_runtime(expired),
+                                            expired.revision,
+                                            intent.scenario_id,
+                                            intent.leg_id,
+                                            revision,
+                                        ),
+                                    ).rowcount
+                                    if updated_leg != 1:
+                                        raise RuntimeError("intent expiry lost owning-leg CAS")
+                            except (json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
+                                updated = connection.execute(
+                                    "UPDATE intents SET state = ? WHERE intent_id = ? AND state = ?",
+                                    (INTENT_QUARANTINED, row["intent_id"], INTENT_READY),
+                                ).rowcount
+                                if updated != 1:
+                                    raise RuntimeError("expired intent quarantine lost CAS")
+                                _LOG.error(
+                                    "scenario_store: quarantined expired READY intent %s due "
+                                    "to corrupt owning leg (%s)",
+                                    row["intent_id"],
+                                    error,
+                                )
+                                continue
                         doomed.append(row["intent_id"])
             for intent_id in doomed:
                 connection.execute(
@@ -1490,18 +1815,34 @@ class SqliteScenarioStore:
         # fail-safe, exactly like the (A)–(D) keep conditions.
         read_conn = self._connect()
         try:
-            ready_scenario_ids = {
-                json.loads(row["intent_json"])["scenario_id"]
-                for row in read_conn.execute(
-                    "SELECT intent_json FROM intents WHERE state = ?", (INTENT_READY,)
-                ).fetchall()
-            }
+            ready_scenario_ids: set[str] = set()
+            quarantine_intent_ids: list[str] = []
+            for row in read_conn.execute(
+                "SELECT intent_id, intent_json FROM intents WHERE state = ?", (INTENT_READY,)
+            ).fetchall():
+                try:
+                    ready_scenario_ids.add(
+                        deserialize_intent(row["intent_json"]).scenario_id
+                    )
+                except (json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
+                    quarantine_intent_ids.append(row["intent_id"])
+                    _LOG.error(
+                        "scenario_store: unreadable READY intent %s queued for quarantine "
+                        "during dead-scenario reap (%s)",
+                        row["intent_id"],
+                        error,
+                    )
             scenario_rows = read_conn.execute(
-                "SELECT scenario_id, candidate_json, created_at FROM scenarios WHERE status = ?",
+                "SELECT scenario_id, candidate_json, created_at FROM scenarios "
+                "WHERE status = ? ORDER BY created_at ASC, scenario_id ASC",
                 (STATUS_ACTIVE,),
             ).fetchall()
-            # leg_id → role and scenario birth, per active scenario (roles decide ADD exclusion).
+            # leg_id → role/deadline and scenario birth, per active scenario. A watchable
+            # runtime is live only until the immutable trigger deadline; otherwise a missed market
+            # snapshot could leave WAITING/ARMED immortal even though the watcher can no longer
+            # validly emit from it.
             roles_by_scenario: dict[str, dict[str, str]] = {}
+            deadlines_by_scenario: dict[str, dict[str, datetime]] = {}
             activity_by_scenario: dict[str, datetime] = {}
             unreadable: set[str] = set()  # scenarios whose row/leg failed to parse → force KEEP
             for srow in scenario_rows:
@@ -1514,35 +1855,83 @@ class SqliteScenarioStore:
                     # slip through here and raise at the ``<= fresh_after`` compare below (outside any
                     # guard), aborting the whole pass. Caught here → the scenario is kept (fail-safe).
                     _require_aware(created, "created_at")
+                    scenario_expiry_raw = payload.get("expires_at")
+                    scenario_expiry = (
+                        None
+                        if scenario_expiry_raw is None
+                        else datetime.fromisoformat(scenario_expiry_raw)
+                    )
+                    if scenario_expiry is not None:
+                        _require_aware(scenario_expiry, "scenario expires_at")
+                    deadlines: dict[str, datetime] = {}
+                    for leg in payload.get("legs", ()):
+                        trigger = leg["trigger"]
+                        not_before_raw = trigger.get("not_before")
+                        reference = (
+                            created
+                            if not_before_raw is None
+                            else datetime.fromisoformat(not_before_raw)
+                        )
+                        _require_aware(reference, "trigger not_before")
+                        max_wait = float(trigger["max_wait_seconds"])
+                        if not math.isfinite(max_wait) or max_wait <= 0.0:
+                            raise ValueError("max_wait_seconds must be finite and positive")
+                        deadline = reference + timedelta(seconds=max_wait)
+                        if scenario_expiry is not None:
+                            deadline = min(deadline, scenario_expiry)
+                        deadlines[leg["leg_id"]] = deadline
                 except (ValueError, TypeError, KeyError):
                     unreadable.add(scenario_id)  # corrupt/naive row — keep it (never reap)
                     continue
                 roles_by_scenario[scenario_id] = roles
+                deadlines_by_scenario[scenario_id] = deadlines
                 activity_by_scenario[scenario_id] = created
             watchable_scenarios: set[str] = set()
+            observed_leg_ids: dict[str, set[str]] = {
+                scenario_id: set() for scenario_id in roles_by_scenario
+            }
             for lrow in read_conn.execute(
-                "SELECT scenario_id, leg_id, runtime_json FROM scenario_legs"
+                "SELECT scenario_id, leg_id, runtime_json, revision FROM scenario_legs"
             ).fetchall():
                 scenario_id = lrow["scenario_id"]
                 roles = roles_by_scenario.get(scenario_id)
                 if roles is None:
                     continue  # leg of a non-active / already-gone / unreadable scenario — ignore
                 try:
-                    runtime = json.loads(lrow["runtime_json"])
-                    occurred = datetime.fromisoformat(runtime["last_occurred_at"])
+                    runtime = deserialize_runtime(lrow["runtime_json"])
+                    if (
+                        runtime.scenario_id != scenario_id
+                        or runtime.leg_id != lrow["leg_id"]
+                        or runtime.revision != int(lrow["revision"])
+                    ):
+                        raise ValueError("stored leg identity/revision mismatch")
+                    occurred = runtime.last_occurred_at
                     _require_aware(occurred, "last_occurred_at")  # naive → keep (see above)
-                    state = runtime["state"]
+                    state = runtime.state.value
                 except (ValueError, TypeError, KeyError):
                     # A leg we cannot read might be the one keeping the scenario alive — force KEEP.
                     unreadable.add(scenario_id)
                     continue
+                observed_leg_ids[scenario_id].add(lrow["leg_id"])
                 if occurred > activity_by_scenario[scenario_id]:
                     activity_by_scenario[scenario_id] = occurred
+                deadline = deadlines_by_scenario[scenario_id].get(lrow["leg_id"])
+                if deadline is None:
+                    # Candidate/leg identity mismatch is an integrity defect local to this
+                    # scenario. Keep it for inspection, but never let its KeyError abort cleanup
+                    # for every unrelated row.
+                    unreadable.add(scenario_id)
+                    continue
                 if (
                     roles.get(lrow["leg_id"]) != _ADD_ROLE_VALUE
                     and state in _WATCHABLE_LEG_STATE_VALUES
+                    and now < deadline
                 ):
                     watchable_scenarios.add(scenario_id)
+
+            for scenario_id, expected in roles_by_scenario.items():
+                if observed_leg_ids[scenario_id] != set(expected):
+                    unreadable.add(scenario_id)
 
             doomed = [
                 scenario_id
@@ -1553,12 +1942,22 @@ class SqliteScenarioStore:
                 and scenario_id not in unreadable
                 and activity_by_scenario[scenario_id] <= fresh_after
             ]
+            if quarantine_intent_ids:
+                read_conn.execute("BEGIN IMMEDIATE")
+                for intent_id in quarantine_intent_ids:
+                    updated = read_conn.execute(
+                        "UPDATE intents SET state = ? WHERE intent_id = ? AND state = ?",
+                        (INTENT_QUARANTINED, intent_id, INTENT_READY),
+                    ).rowcount
+                    if updated not in (0, 1):
+                        raise RuntimeError("READY intent quarantine updated multiple rows")
+                read_conn.execute("COMMIT")
         finally:
             read_conn.close()
 
         # Cap deletions per call (a large backlog drains over several ticks, bounding lock
-        # contention). ``roles_by_scenario`` iterates in the SELECT's rowid order (oldest-inserted
-        # first), so the cap reaps the oldest dead rows first.
+        # contention). The active-row query is explicitly oldest-first, so the cap deterministically
+        # reaps the oldest dead rows first (never relying on SQLite's unspecified row order).
         if max_delete is not None and len(doomed) > max_delete:
             doomed = doomed[:max_delete]
 
@@ -1599,6 +1998,7 @@ class SqliteScenarioStore:
 
 __all__ = [
     "INTENT_CONSUMED",
+    "INTENT_QUARANTINED",
     "INTENT_READY",
     "SqliteScenarioStore",
     "StoredLeg",

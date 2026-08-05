@@ -1828,10 +1828,15 @@ function fillWatch(j, silent) {
 
   const planDist = (j.plan && live && j.plan.entry_low != null)
     ? ((j.plan.entry_low + (j.plan.entry_high ?? j.plan.entry_low)) / 2 / live.last - 1) * 100 : null;
+  const pendingLegRows = (j.plan?.pending_legs || []).slice(1).map(x =>
+    `<div class="kv"><span class="k">추가 진입 (${x.role || x.leg_id})</span>` +
+    `<span class="v">${num(x.entry_low, 4)} ~ ${num(x.entry_high, 4)} · ${fmtTtl(x.ttl_min)}</span></div>`
+  ).join('');
   $('side-plan').innerHTML = j.plan ? `<div class="card"><h3>노리는 자리 <span class="note">대기 도면 — 트리거 전(포지션 아님)${lastStatus && lastStatus.bot_alive === false ? ' · 봇 정지 중 잔존 가능' : ''}</span></h3>
     <div class="line"><b>${j.plan.strategy || ''}</b> · ${j.plan.side}
       ${planDist != null ? ` <span class="chip dim">진입까지 ${planDist > 0 ? '+' : ''}${planDist.toFixed(2)}%</span>` : ''}</div>
     <div class="kv"><span class="k">진입</span><span class="v">${num(j.plan.entry_low, 4)} ~ ${num(j.plan.entry_high, 4)}</span></div>
+    ${pendingLegRows}
     <div class="kv"><span class="k">손절 (도면)</span><span class="v" style="color:var(--rise)">${num(j.plan.stop, 4)}</span></div>
     <div class="kv"><span class="k">익절1 (도면)</span><span class="v" style="color:var(--good)">${num(j.plan.tp1, 4)}${j.plan.tp1_zone ? ` <span style="color:var(--tertiary);font-size:11px">존 ${num(j.plan.tp1_zone.low, 0)}~${num(j.plan.tp1_zone.high, 0)}</span>` : ''}</span></div>
     ${j.plan.ttl_min != null ? `<div class="kv"><span class="k">TTL</span><span class="v">${fmtTtl(j.plan.ttl_min)}</span></div>` : ''}</div>` : '';
@@ -1859,7 +1864,7 @@ function drawCandles(canvas, candles, markers, lv, plan, tfMs, showMicro) {
   const prices = candles.flatMap(c => [c.h, c.l]);
   let lo = Math.min(...prices), hi = Math.max(...prices);
   for (const x of kept) { if (x.structural && x.price > lo * 0.985 && x.price < hi * 1.015) { lo = Math.min(lo, x.price); hi = Math.max(hi, x.price); } }
-  if (plan) { for (const p of [plan.stop, plan.tp1]) { if (p != null && p > lo * 0.97 && p < hi * 1.03) { lo = Math.min(lo, p); hi = Math.max(hi, p); } } }
+  if (plan) { for (const p of [plan.stop, plan.tp1, ...(plan.pending_legs || []).flatMap(x => [x.entry_low, x.entry_high])]) { if (p != null && p > lo * 0.97 && p < hi * 1.03) { lo = Math.min(lo, p); hi = Math.max(hi, p); } } }
   const pad = (hi - lo) * 0.06; lo -= pad; hi += pad;
   const X = (i) => (i / (candles.length - 1)) * (W - PADR - 16) + 8;
   const Y = (v) => priceH - ((v - lo) / (hi - lo)) * (priceH - 20) - 10;
@@ -1902,10 +1907,12 @@ function drawCandles(canvas, candles, markers, lv, plan, tfMs, showMicro) {
       ctx.beginPath(); ctx.moveTo(0, Y(plan.tp1)); ctx.lineTo(W - PADR + 4, Y(plan.tp1)); ctx.stroke();
       labeled.push({ y: Y(plan.tp1), color: 'rgba(48,209,88,0.85)', text: '대기익절 ' + num(plan.tp1, 1) });
     }
-    if (plan.entry_low != null && plan.entry_high != null) {
+    const pendingBands = (plan.pending_legs && plan.pending_legs.length)
+      ? plan.pending_legs : [{entry_low: plan.entry_low, entry_high: plan.entry_high}];
+    for (const pending of pendingBands) if (pending.entry_low != null && pending.entry_high != null) {
       ctx.fillStyle = 'rgba(255,214,10,0.07)';
-      ctx.fillRect(0, Math.min(Y(plan.entry_low), Y(plan.entry_high)), W - PADR,
-        Math.abs(Y(plan.entry_high) - Y(plan.entry_low)) || 2);
+      ctx.fillRect(0, Math.min(Y(pending.entry_low), Y(pending.entry_high)), W - PADR,
+        Math.abs(Y(pending.entry_high) - Y(pending.entry_low)) || 2);
     }
   }
   ctx.setLineDash([]);

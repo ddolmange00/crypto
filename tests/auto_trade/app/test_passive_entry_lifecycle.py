@@ -60,7 +60,12 @@ def _tape(filled: float, *, cursor: int, seconds: float, queue: float = 0.0):
 
 
 def _accept(tmp_path, **build_kwargs):
-    harness = _build(tmp_path, intent=_passive_intent(), **build_kwargs)
+    harness = _build(
+        tmp_path,
+        intent=_passive_intent(),
+        seed_via_scenario=True,
+        **build_kwargs,
+    )
     report = harness.pipeline.run_once(NOW)
     assert report.resting == 1 and report.consumed == 0, report
     return harness
@@ -483,7 +488,17 @@ def test_expired_partial_fallback_records_weighted_average_and_both_fees(tmp_pat
 def test_kill_after_accept_cancels_zero_fill_and_releases_everything(tmp_path):
     harness = _accept(tmp_path)
     harness.effect_store.authority_store().trip("test kill")
-    report = harness.pipeline.run_once(NOW + timedelta(seconds=10))
+    cancel_at = NOW + timedelta(seconds=10)
+    assert harness.pipeline.run_once(cancel_at).resting == 1
+    pending = harness.effect_store.read_passive_order(harness.client_order_id)
+    assert pending.cancel_requested_at == cancel_at and pending.working
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id,
+        state=pending.state,
+        coverage_as_of=cancel_at,
+        expected_version=pending.version,
+    )
+    report = harness.pipeline.run_once(cancel_at + timedelta(seconds=1))
     assert report.claim_denied == 1
     row = harness.effect_store.read_passive_order(harness.client_order_id)
     assert row.working is False and row.terminal_reason == "canceled:kill_entries"
@@ -507,8 +522,49 @@ def test_kill_after_partial_cancels_residual_but_keeps_the_protected_position(tm
     )
     harness.pipeline.run_once(NOW + timedelta(seconds=10))
     harness.effect_store.authority_store().trip("test kill")
-    report = harness.pipeline.run_once(NOW + timedelta(seconds=20))
+    cancel_at = NOW + timedelta(seconds=20)
+    assert harness.pipeline.run_once(cancel_at).resting == 1
+    pending = harness.effect_store.read_passive_order(harness.client_order_id)
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id,
+        state=pending.state,
+        coverage_as_of=cancel_at,
+        expected_version=pending.version,
+    )
+    report = harness.pipeline.run_once(cancel_at + timedelta(seconds=1))
     assert report.partially_filled == 1
+    row = harness.effect_store.read_passive_order(harness.client_order_id)
+    assert row.working is False and row.terminal_reason.startswith("canceled:")
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection.status is ExecutionStatus.PARTIALLY_FILLED
+    assert projection.cumulative_filled_quantity == pytest.approx(0.4)
+    assert projection.protected_quantity == pytest.approx(0.4)
+    assert harness.effect_store.has_open_shadow_position(harness.client_order_id)
+    assert _reservation_state(harness.path, _reservation_id(harness)) == "consumed"
+    assert not harness.scenario_store.read_ready_intents()
+
+
+def test_pre_cancel_tape_fill_is_settled_even_after_kill_epoch_advanced(tmp_path):
+    """A resting order fill before the detected cancel cutoff is historical fact, not new entry."""
+    harness = _accept(tmp_path)
+    harness.effect_store.authority_store().trip("test kill")
+    cancel_at = NOW + timedelta(seconds=5)
+    assert harness.pipeline.run_once(cancel_at).resting == 1
+    pending = harness.effect_store.read_passive_order(harness.client_order_id)
+    tape = _tape(0.4, cursor=10, seconds=2.0)
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id,
+        state=tape,
+        coverage_as_of=cancel_at + timedelta(seconds=1),
+        expected_version=pending.version,
+    )
+
+    report = harness.pipeline.run_once(cancel_at + timedelta(seconds=2))
+
+    assert report.partially_filled == 1 and report.intent_errors == ()
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection.cumulative_filled_quantity == pytest.approx(0.4)
+    assert projection.protected_quantity == pytest.approx(0.4)
     row = harness.effect_store.read_passive_order(harness.client_order_id)
     assert row.working is False and row.terminal_reason.startswith("canceled:")
     projection = harness.effect_store.read_projection(harness.client_order_id)
@@ -534,11 +590,26 @@ def test_invalidation_while_resting_cancels_the_order(tmp_path):
         ask_quantity=10.0,
         event_time=NOW + timedelta(seconds=9),
     )
-    report = harness.pipeline.run_once(NOW + timedelta(seconds=10))
+    cancel_at = NOW + timedelta(seconds=10)
+    assert harness.pipeline.run_once(cancel_at).resting == 1
+    pending = harness.effect_store.read_passive_order(harness.client_order_id)
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id,
+        state=pending.state,
+        coverage_as_of=cancel_at,
+        expected_version=pending.version,
+    )
+    report = harness.pipeline.run_once(cancel_at + timedelta(seconds=1))
     assert report.claim_denied == 1
     row = harness.effect_store.read_passive_order(harness.client_order_id)
     assert row.terminal_reason == "canceled:intent_invalidated"
     assert _reservation_state(harness.path, _reservation_id(harness)) == "released"
+    assert (
+        harness.scenario_store.read_leg(
+            harness.intent.scenario_id, harness.intent.leg_id
+        ).runtime.state.value
+        == "invalidated"
+    )
 
 
 def test_restart_parity_after_partial_converges_without_duplicates(tmp_path):

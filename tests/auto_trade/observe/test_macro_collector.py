@@ -274,7 +274,11 @@ class _StubNewsSource:
 def _news_collector(tmp_path, *, boom=False, store_boom=False):
     from auto_trade.infra.news_observations import SqliteNewsObservationStore
 
-    news_store = SqliteNewsObservationStore(tmp_path / "news.sqlite3")
+    # Retention must share the scenario clock. Using the host wall clock makes this fixture
+    # delete its just-inserted July headline once the real calendar moves beyond 14 days.
+    news_store = SqliteNewsObservationStore(
+        tmp_path / "news.sqlite3", wall_clock=lambda: NOW
+    )
     if store_boom:
         class _BoomStore:
             def record(self, **_kw):

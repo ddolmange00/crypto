@@ -179,6 +179,32 @@ def test_empty_tape_advances_coverage_and_expires_past_deadline(tmp_path):
     assert row.state.filled_quantity == 0.0
 
 
+def test_cancel_cutoff_counts_pre_request_but_never_post_request_fills(tmp_path):
+    store = _store(tmp_path)
+    _accept(store, queue=5.0)
+    cancel_at = NOW + timedelta(seconds=5)
+    assert store.cancel_passive_order(
+        COID, reason="invalidation", expected_version=0, requested_at=cancel_at
+    ) is False
+    source = _FakeSource(
+        [[
+            _agg(1, seconds=2, qty=5.0),  # clears queue before cancel, fills none
+            _agg(2, seconds=6, qty=1.0),  # would fill, but is after the latched cutoff
+        ]]
+    )
+
+    report = PassiveTapeCollector(effect_store=store, source=source).collect_once(
+        NOW + timedelta(seconds=10)
+    )
+
+    assert report.terminals == 1
+    row = store.read_passive_order(COID)
+    assert row.working is False
+    assert row.terminal_reason == "canceled:invalidation"
+    assert row.state.filled_quantity == 0.0
+    assert row.state.last_aggregate_id == 2  # coverage includes the first post-cutoff proof
+
+
 def test_full_fill_closes_terminal_filled(tmp_path):
     store = _store(tmp_path)
     _accept(store, queue=1.0)  # 요청 2.0, 큐 1.0
@@ -267,22 +293,42 @@ def test_cas_race_with_a_concurrent_writer_backs_off(tmp_path):
         def agg_trades(self, symbol, **kwargs):
             if not self._raced:
                 self._raced = True
-                # fetch 도중 entry lane 이 취소(버전 소모) — collector 는 물러나야 한다
+                # Fetch 도중 entry lane 이 future cutoff를 latch(working 유지+버전 소모) —
+                # 이 collector snapshot은 물러나고 새 버전/cutoff로 재시작해야 한다.
                 assert self._race_store.cancel_passive_order(
-                    COID, reason="kill", expected_version=0
-                )
+                    COID,
+                    reason="kill",
+                    expected_version=0,
+                    requested_at=NOW + timedelta(seconds=5),
+                ) is False
             return super().agg_trades(symbol, **kwargs)
 
-    # 취소로 working=0 이 되면 working_passive_orders 스캔에 안 걸리므로, 여기서는 스캔
-    # 이후·advance 이전의 경합을 재현하기 위해 스캔을 먼저 뜨게 한다: collect_once 는
-    # 진입 시점 rows 를 쥐고 fetch 중 취소가 끼어든다.
+    # collect_once가 진입 시점 row(version=0)를 쥔 뒤 fetch 안에서 latch(version=1)가 낀다.
     source = _RacingSource(store)
     collector = PassiveTapeCollector(effect_store=store, source=source)
     report = collector.collect_once(NOW + timedelta(seconds=5))
 
-    # advance 는 terminal 가드(ValueError "terminal") 또는 CAS False 로 끝난다 — 어느 쪽도
-    # 이중 전진 없이 물러나는 것이 계약이다.
+    # stale advance는 CAS miss. Working row와 latch는 보존되어 restart collector가 cutoff까지
+    # coverage를 전진하고, 그 뒤에만 terminal cancel이 가능하다.
     assert report.advanced == 0
+    assert report.cas_misses == 1
+    pending = store.read_passive_order(COID)
+    assert pending.working is True and pending.version == 1
+    resumed = PassiveTapeCollector(
+        effect_store=SqliteEffectStore(tmp_path / "effects.db"),
+        source=_FakeSource([[]]),
+    ).collect_once(NOW + timedelta(seconds=5))
+    assert resumed.advanced == 1
+    covered = store.read_passive_order(COID)
+    assert store.cancel_passive_order(
+        COID,
+        reason="changed",
+        expected_version=covered.version,
+        requested_at=NOW + timedelta(seconds=5),
+    )
+    terminal = store.read_passive_order(COID)
+    assert terminal.terminal_reason == "canceled:kill"
+    assert terminal.state.filled_quantity == 0.0
     row = store.read_passive_order(COID)
     assert row.working is False and row.terminal_reason == "canceled:kill"
 

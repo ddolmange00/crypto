@@ -107,6 +107,12 @@ def build_entry_intent(
         "decision_id": decision_id,
     }
     intent_id = f"entry-{_digest(logical_key)[:24]}"
+    intent_expires_at = evidence.observed_at + _INTENT_FRESHNESS
+    if scenario.expires_at is not None:
+        # A price-sensitive calculation cannot remain executable after the finite setup that
+        # authorized it has died. Most V3 setups are thesis-invalidated (expires_at=None), but the
+        # finite pattern-retest family still exists; for those, the stricter clock owns.
+        intent_expires_at = min(intent_expires_at, scenario.expires_at)
     payload = {
         **logical_key,
         "scenario_digest": scenario.input_digest,
@@ -130,7 +136,7 @@ def build_entry_intent(
         "created_at": evidence.observed_at,
         # MUST equal the value stamped on the intent below, or the digest this payload produces can
         # never be reproduced by ``expected_entry_intent_payload_digest`` (which reads the INTENT).
-        "expires_at": evidence.observed_at + _INTENT_FRESHNESS,
+        "expires_at": intent_expires_at,
     }
     return EntryIntent(
         intent_id=intent_id,
@@ -163,7 +169,7 @@ def build_entry_intent(
         # intent that never goes stale — an order sized off an arbitrarily old trigger. The two
         # concepts are now separated: the setup lives until PRICE invalidates it, while this intent
         # must be consumed by the order lane promptly or be reaped and re-derived from fresh input.
-        expires_at=evidence.observed_at + _INTENT_FRESHNESS,
+        expires_at=intent_expires_at,
         execution_preference=leg.execution_preference,
     )
 

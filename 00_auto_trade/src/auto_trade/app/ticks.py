@@ -675,6 +675,14 @@ class RuntimeTicks:
                 logger.info("outbox sweep: terminalized %d settled order rows", swept)
         except Exception:  # noqa: BLE001 — maintenance only, never a trading effect
             logger.debug("outbox settled-order sweep failed", exc_info=True)
+        try:
+            swept = self._effect_store.terminalize_orphaned_management_exits()
+            if swept:
+                logger.info(
+                    "outbox sweep: terminalized %d position-absent REDUCE rows", swept
+                )
+        except Exception:  # noqa: BLE001 — maintenance only, claim-time residual gate remains
+            logger.warning("orphan REDUCE sweep failed", exc_info=True)
         # Layer-0 scenario hygiene (2026-07-25): reap scenarios that can no longer produce a NEW
         # entry and hold no live position. The clock reaper (``reap_expired``, run in the watch tick)
         # cannot touch a no-clock-expiry setup (year-9999 sentinel), and a leg that emitted its intent

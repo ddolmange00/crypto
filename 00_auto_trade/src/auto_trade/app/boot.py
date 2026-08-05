@@ -206,6 +206,14 @@ class AppBoot:
                 )
         except Exception:  # noqa: BLE001 — maintenance only, never a trading effect
             logger.warning("boot outbox settled-order sweep failed", exc_info=True)
+        try:
+            swept = self._effect_store.terminalize_orphaned_management_exits()
+            if swept:
+                logger.info(
+                    "boot reconcile: terminalized %d position-absent REDUCE rows", swept
+                )
+        except Exception:  # noqa: BLE001 — state hygiene; claim/fill gates remain fail-closed
+            logger.warning("boot orphan REDUCE sweep failed", exc_info=True)
 
         account = self._effect_store.read_shadow_account()
         if not account.open_positions:

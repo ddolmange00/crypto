@@ -110,6 +110,22 @@ def test_entry_intent_is_deterministic_for_same_logical_attempt():
     assert first.style == "swing"
 
 
+def test_finite_scenario_caps_intent_freshness_at_scenario_expiry():
+    """A READY calculation must never outlive the finite setup that authorized it."""
+    scenario = replace(_scenario(), expires_at=NOW + timedelta(minutes=5))
+    evidence = replace(_evidence(), observed_at=NOW + timedelta(minutes=4))
+
+    intent = build_entry_intent(
+        scenario,
+        scenario.legs[0],
+        evidence,
+        decision_id="decision-finite-expiry",
+        cell_key=_cell_key(),
+    )
+
+    assert intent.expires_at == scenario.expires_at
+
+
 def test_entry_intent_payload_is_bound_to_scenario_style():
     scenario = _scenario()
     first = build_entry_intent(

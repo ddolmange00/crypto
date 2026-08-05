@@ -589,6 +589,32 @@ def test_resume_entry_or_abandon_forced_reason_denies_only_unfilled_claim(tmp_pa
     assert telemetry[-1].reasons == ("target_reward_under_fee_floor_at_fill",)
 
 
+def test_forced_post_intent_veto_also_seals_unclaimed_ready_prepare(tmp_path) -> None:
+    """Crash-after-prepare cannot leave an invalidated READY reservation live until TTL."""
+    path = tmp_path / "ready-forced-veto.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+    _ready_authority(store, order)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
+    )
+
+    reason = store.resume_entry_or_abandon(
+        order.client_order_id,
+        NOW + timedelta(seconds=1),
+        lease,
+        forced_reason="intent_invalidated",
+    )
+
+    assert reason == "intent_invalidated"
+    assert store.outbox_state(order.client_order_id) is EffectState.DENIED
+    assert (
+        _reservation_state(path, decision.reservation.reservation_id)
+        is ReservationState.RELEASED
+    )
+
+
 def test_resume_entry_or_abandon_rejects_a_non_risk_increasing_effect(tmp_path) -> None:
     path, store, order, decision, lease, _ = _claimed_entry(tmp_path)
     with sqlite3.connect(path) as connection:
