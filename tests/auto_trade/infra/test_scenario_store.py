@@ -1435,3 +1435,26 @@ def test_poison_ready_intent_row_does_not_halt_setup_writes(tmp_path) -> None:
         store.write_candidate(_setup_pair("scn-alive2", boundary=60500.0))
         == WRITE_SUPERSEDED
     )
+
+
+def test_execution_preference_change_is_not_the_same_trade(tmp_path):
+    """maker 슬라이스 D (digest v4): 같은 좌표라도 집행 성격 선언이 다르면 다른 트레이드 —
+    false NOOP 로 낡은 선언을 유지하면 안 된다."""
+    from auto_trade.scenario.models import EntryExecutionPreference
+
+    store = _store(tmp_path)
+    assert store.write_candidate(_setup_pair("scn-e1")) == WRITE_INSERTED
+    shifted = _setup_pair("scn-e2")
+    shifted = replace(
+        shifted,
+        legs=tuple(
+            replace(
+                leg,
+                execution_preference=EntryExecutionPreference.PASSIVE_PREFERRED,
+            )
+            for leg in shifted.legs
+        ),
+    )
+    assert store.write_candidate(shifted) == WRITE_SUPERSEDED
+    rows = store.active_scenarios(NOW)
+    assert [row.candidate.scenario_id for row in rows] == ["scn-e2"]

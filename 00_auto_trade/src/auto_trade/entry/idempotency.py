@@ -74,6 +74,7 @@ def expected_entry_intent_payload_digest(intent: EntryIntent) -> str:
             "trigger_evidence": intent.trigger_evidence,
             "entry_band": intent.entry_band,
             "allocation_frac": intent.allocation_frac,
+            "execution_preference": intent.execution_preference,
             "reservation_group_id": intent.reservation_group_id,
             "invalidation": intent.invalidation,
             "payoff": intent.payoff,
@@ -122,6 +123,7 @@ def build_entry_intent(
         "trigger_evidence": evidence,
         "entry_band": leg.band,
         "allocation_frac": leg.allocation_frac,
+        "execution_preference": leg.execution_preference,
         "reservation_group_id": f"reserve-{scenario.scenario_id}",
         "invalidation": scenario.invalidation,
         "payoff": scenario.payoff,
@@ -162,6 +164,7 @@ def build_entry_intent(
         # concepts are now separated: the setup lives until PRICE invalidates it, while this intent
         # must be consumed by the order lane promptly or be reaped and re-derived from fresh input.
         expires_at=evidence.observed_at + _INTENT_FRESHNESS,
+        execution_preference=leg.execution_preference,
     )
 
 

@@ -69,6 +69,27 @@ class TriggerSpec:
 
 
 @dataclass(frozen=True)
+class EntryExecutionPreference(str, Enum):
+    """무기의 진입 집행 성격 선언 (maker 캠페인 슬라이스 D — 설계 SSOT §④ 소유권 사슬).
+
+    04 는 *의미*만 선언한다 — 실제 maker/taker 판정은 entry tick 의 pure resolver(슬라이스
+    E)가 freshest book·스프레드·잔여 TTL 로 해석하고, 06 이 그 resolved plan 의 비용·
+    capacity 를 승인하며, 07 은 기계적으로 집행한다(전략 ID 분기 금지 — trigger semantics
+    로 일반화).
+
+    * ``AGGRESSIVE_REQUIRED`` — 지연 = 기회 소실(돌파·임펄스 류). 항상 taker. **기본값**
+      — 기존 전 무기의 현행 거동과 byte-identical.
+    * ``PASSIVE_PREFERRED`` — 논지가 "가격이 이 밴드로 와야 유효"(touch/fade/retest 류).
+      post-only maker 우선, 조건 미충족·만료 시 resolver 정책에 따라 폴백.
+    * ``ADAPTIVE`` — resolver 가 스프레드·urgency 로 선택.
+    """
+
+    AGGRESSIVE_REQUIRED = "aggressive_required"
+    PASSIVE_PREFERRED = "passive_preferred"
+    ADAPTIVE = "adaptive"
+
+
+@dataclass(frozen=True)
 class LegSpec:
     leg_id: str
     role: LegRole
@@ -77,6 +98,11 @@ class LegSpec:
     trigger: TriggerSpec
     allocation_frac: float
     on_fail: str
+    #: 진입 집행 성격(슬라이스 D) — 기본 = 현행 거동(항상 taker). 무기 상수(프레임 불변)라
+    #: setup 지문의 실행 의미 축에 편입된다(geometry digest v4).
+    execution_preference: EntryExecutionPreference = (
+        EntryExecutionPreference.AGGRESSIVE_REQUIRED
+    )
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "leg_id", _text(self.leg_id, "leg_id"))
@@ -84,6 +110,8 @@ class LegSpec:
         object.__setattr__(self, "on_fail", _text(self.on_fail, "on_fail"))
         if not math.isfinite(self.allocation_frac) or not 0 < self.allocation_frac <= 1:
             raise ValueError("allocation_frac must be in (0, 1]")
+        if not isinstance(self.execution_preference, EntryExecutionPreference):
+            raise ValueError("execution_preference must be an EntryExecutionPreference")
 
 
 @dataclass(frozen=True)

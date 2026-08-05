@@ -45,6 +45,7 @@ from auto_trade.entry.lifecycle import LegRuntime, LegState
 from auto_trade.entry.models import EntryIntent, TriggerEvidence
 from auto_trade.scenario.edge import CellKey
 from auto_trade.scenario.models import (
+    EntryExecutionPreference,
     ExitPolicy,
     ExitStyle,
     AllocationPlan,
@@ -162,6 +163,7 @@ def _leg_payload(leg: LegSpec) -> dict:
         "trigger": _trigger_payload(leg.trigger),
         "allocation_frac": leg.allocation_frac,
         "on_fail": leg.on_fail,
+        "execution_preference": leg.execution_preference.value,
     }
 
 
@@ -174,6 +176,11 @@ def _leg_from(payload: dict) -> LegSpec:
         trigger=_trigger_from(payload["trigger"]),
         allocation_frac=payload["allocation_frac"],
         on_fail=payload["on_fail"],
+        # 구 payload 에는 키가 없다 → 기본값(현행 taker 거동) — 저장된 시나리오는
+        # 업그레이드를 가로질러 그대로 읽혀야 한다.
+        execution_preference=EntryExecutionPreference(
+            payload.get("execution_preference", EntryExecutionPreference.AGGRESSIVE_REQUIRED.value)
+        ),
     )
 
 
@@ -401,8 +408,8 @@ _UNREADABLE_SETUP_SENTINEL = "__unreadable__"
 #: 지문의 불일치가 "기하 드리프트"로 오판돼 업그레이드 직후 전 setup 이 한 번씩
 #: SUPERSEDE·대기창 리셋되는 웨이브를 차단한다(grok 검수 S2, 2026-08-05).
 #: v1=좌표-only(ea733d29) · v2=실행 의미 편입(3ac56cb5) · v3=프레임 파생 exit_policy
-#: 필드 제거(본 커밋).
-_GEOMETRY_DIGEST_VERSION = 3
+#: 필드 제거(69965f58) · v4=집행 성격(execution_preference) 편입(maker 슬라이스 D).
+_GEOMETRY_DIGEST_VERSION = 4
 
 
 def geometry_digest_from_payload(payload: dict) -> str:
@@ -446,6 +453,9 @@ def geometry_digest_from_payload(payload: dict) -> str:
                 "trigger_event": leg["trigger"]["event"],
                 "trigger_confirmation": leg["trigger"]["confirmation"],
                 "trigger_timeframe": leg["trigger"].get("timeframe"),
+                # 슬라이스 D: 집행 성격은 무기 상수(프레임 불변) — maker/taker 선언이
+                # 달라지면 같은 좌표라도 다른 트레이드다(실행 의미 축).
+                "execution_preference": leg.get("execution_preference"),
             }
             for leg in payload["legs"]
         ],
@@ -600,6 +610,7 @@ def _intent_payload(intent: EntryIntent) -> dict:
         "payoff": _payoff_payload(intent.payoff),
         "created_at": intent.created_at.isoformat(),
         "expires_at": intent.expires_at.isoformat(),
+        "execution_preference": intent.execution_preference.value,
     }
 
 
@@ -636,6 +647,14 @@ def deserialize_intent(encoded: str) -> EntryIntent:
         payoff=_payoff_from(payload["payoff"]),
         created_at=datetime.fromisoformat(payload["created_at"]),
         expires_at=datetime.fromisoformat(payload["expires_at"]),
+        # 구 저장 intent 에는 키가 없다 → 기본값(현행 taker 거동) — durable outbox 는
+        # 업그레이드를 가로질러 그대로 읽혀야 한다.
+        execution_preference=EntryExecutionPreference(
+            payload.get(
+                "execution_preference",
+                EntryExecutionPreference.AGGRESSIVE_REQUIRED.value,
+            )
+        ),
     )
 
 

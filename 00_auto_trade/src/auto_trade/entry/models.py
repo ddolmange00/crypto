@@ -8,6 +8,7 @@ from types import MappingProxyType
 from typing import Mapping, Tuple
 
 from auto_trade.scenario.models import (
+    EntryExecutionPreference,
     InvalidationSpec,
     LegRole,
     PayoffPlan,
@@ -75,6 +76,11 @@ class EntryIntent:
     payoff: PayoffPlan
     created_at: datetime
     expires_at: datetime
+    #: 04 무기 선언의 집행 성격 관통(maker 캠페인 슬라이스 D) — entry tick resolver(슬라이스
+    #: E)가 maker/taker 를 해석하는 입력. 기본 = 현행 taker 거동(구 저장 intent 호환).
+    execution_preference: EntryExecutionPreference = (
+        EntryExecutionPreference.AGGRESSIVE_REQUIRED
+    )
 
     def __post_init__(self) -> None:
         for name in (

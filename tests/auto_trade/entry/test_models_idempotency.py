@@ -192,3 +192,49 @@ def test_intent_rejects_leg_not_owned_by_scenario():
             decision_id="decision-1",
             cell_key=_cell_key(),
         )
+
+
+# ── maker 캠페인 슬라이스 D: 집행 성격 선언의 intent·digest 관통 (설계 SSOT §④) ──
+
+
+def test_execution_preference_flows_from_leg_to_intent_and_binds_the_digest():
+    from dataclasses import replace as _replace
+
+    from auto_trade.scenario.models import EntryExecutionPreference
+
+    scenario = _scenario()
+    base = build_entry_intent(
+        scenario, scenario.legs[0], _evidence(), decision_id="decision-1", cell_key=_cell_key()
+    )
+    # 기본값 = 현행 taker 거동(전 무기 byte-identical)
+    assert base.execution_preference is EntryExecutionPreference.AGGRESSIVE_REQUIRED
+
+    passive_leg = _replace(
+        scenario.legs[0],
+        execution_preference=EntryExecutionPreference.PASSIVE_PREFERRED,
+    )
+    passive_scenario = _replace(scenario, legs=(passive_leg,))
+    passive = build_entry_intent(
+        passive_scenario, passive_leg, _evidence(), decision_id="decision-1", cell_key=_cell_key()
+    )
+    assert passive.execution_preference is EntryExecutionPreference.PASSIVE_PREFERRED
+    # 집행 성격이 다르면 같은 논리 시도라도 다른 payload — digest 바인딩
+    assert passive.payload_digest != base.payload_digest
+
+
+def test_stored_intent_without_the_preference_key_reads_as_aggressive():
+    """구 durable outbox 호환: 키 없는 저장 intent = 현행 taker 거동으로 복원."""
+    import json as _json
+
+    from auto_trade.infra.scenario_store import deserialize_intent, serialize_intent
+    from auto_trade.scenario.models import EntryExecutionPreference
+
+    scenario = _scenario()
+    intent = build_entry_intent(
+        scenario, scenario.legs[0], _evidence(), decision_id="decision-1", cell_key=_cell_key()
+    )
+    encoded = serialize_intent(intent)
+    legacy_payload = _json.loads(encoded)
+    legacy_payload.pop("execution_preference")
+    legacy = deserialize_intent(_json.dumps(legacy_payload))
+    assert legacy.execution_preference is EntryExecutionPreference.AGGRESSIVE_REQUIRED
