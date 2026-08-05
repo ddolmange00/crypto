@@ -102,9 +102,11 @@ A(테이프 생산자)·B(X7 incremental reducer)·C1(durable projection)·D(선
 - **PASSIVE_PREFERRED 무기 승격**: 로스터 전체가 기본값(taker)이라 현재 passive 발화 0.
   touch/fade/retest 류 무기(예: RF1 band fade)의 선언 승격은 페이퍼 성적 판정과 함께 별도
   슬라이스로(설계 §④ 선택 기준). 승격 전까지 라이브 거동 불변.
-- **coverage conflict 운영 해소(S2)**: 현재 STOP은 안전하게 무장되지만 frozen row의
-  residual cap·intent·same-symbol block을 수동 DB 편집 없이 풀 explicit API/CLI가 없다.
-  추정 복구는 금지하고 운영자가 데이터 복구/명시 종결 정책을 선택하는 후속 슬라이스로 남긴다.
+- **coverage conflict 운영 해소(S2) → 후속 완결(2026-08-05)**: 수동 DB 편집 없이
+  immutable RECOVER/ABANDON request를 적재하고, raw aggregate reducer 재검증·effect fence·
+  known-fill STOP·terminal 정산·감사 outcome까지 수렴하는 API/CLI가 착지했다. 영구 불능
+  RECOVER는 감사형 cancel 후 ABANDON으로 전환 가능하다. 추정 복구는 여전히 금지다.
+  [후속 증거](session_20260805_passive_conflict_resolution.md)
 - **ms 관측 해상도(S2 fidelity)**: Binance aggregate 시각은 ms 단위라 acceptance와 같은
   ms 안의 선후는 증명할 수 없다. ceil 조회는 <1ms 체결을 과소추정하는 안전 방향이며,
   성과 fidelity 한계로 기록한다.

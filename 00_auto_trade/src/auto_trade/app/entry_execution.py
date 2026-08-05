@@ -114,6 +114,7 @@ from auto_trade.execute.shadow import (
 from auto_trade.infra.effect_store import (
     EffectState,
     KillReTripConflict,
+    PassiveConflictResolutionAction,
     PassiveOrderRow,
     PositionMarker,
     ReleasedReservationConflict,
@@ -382,6 +383,13 @@ class EntryExecutionPipeline:
         # maker E: fill 0 인 resting maker 는 protection debt 가 없어 원 보존집합에 안 걸린다
         # — intent 는 drive 의 유일한 복구 재료이므로 미정산 passive effect의
         # intent도 reservation 잔여가 정산될 때까지 보존한다.
+        # Discover terminal recovery convergence before the scenario reaper can remove its
+        # CONSUMED intent. The store also accepts an already-reaped intent only when every
+        # durable economic projection below proves convergence, so deployments that crashed
+        # in the old reap-before-discovery ordering can heal on their next tick.
+        recovery_finalizations = (
+            self._effect_store.passive_recoveries_ready_to_finalize()
+        )
         protected_intent_ids = (
             self._effect_store.intent_ids_with_protection_debt()
             | self._effect_store.intent_ids_with_unsettled_passive()
@@ -391,7 +399,7 @@ class EntryExecutionPipeline:
         )
         self._effect_store.reap_expired_reservations(now)
         intents = self._scenario_store.read_ready_intents()
-        if not intents:
+        if not intents and not recovery_finalizations:
             return EntryExecutionReport(
                 ready=0,
                 reaped=reaped,
@@ -418,6 +426,19 @@ class EntryExecutionPipeline:
 
         tally = {outcome: 0 for outcome in EntryExecutionOutcome}
         errors: list[Tuple[str, str]] = []
+        # A terminal recovery can crash after its normal lifecycle settlement consumed the
+        # intent but before the resolution outcome was finalized. Such a command is no longer
+        # reachable through ``read_ready_intents``; finish it from durable convergence facts
+        # under the same fence before processing new intents.
+        for command_id in recovery_finalizations:
+            try:
+                self._effect_store.finalize_passive_conflict_recovery(
+                    command_id, lease=lease, now=now
+                )
+            except Exception as exc:  # isolated like one intent; block remains fail-closed
+                errors.append(
+                    (f"passive-resolution:{command_id}", f"{type(exc).__name__}: {exc}")
+                )
         for intent in intents:
             try:
                 portfolio = self._portfolio_port.current(now)
@@ -1033,6 +1054,41 @@ class EntryExecutionPipeline:
         now: datetime,
     ) -> EntryExecutionOutcome:
         client_order_id = projection.client_order_id
+        resolution = self._effect_store.pending_passive_conflict_resolution(
+            client_order_id
+        )
+        recovery_command_id: str | None = None
+        recovery_proof = None
+        # A RECOVER command is not permission to clear the conflict. The collector first
+        # attaches a contiguous public-tape proof; this entry lane applies that proof under
+        # the same effect-outbox fence used by every economic mutation, then re-reads truth.
+        if (
+            row.coverage_state != "ok"
+            and resolution is not None
+            and resolution.action is PassiveConflictResolutionAction.RECOVER
+        ):
+            proof = self._effect_store.passive_recovery_proof(resolution.command_id)
+            if proof is not None:
+                recovery_proof = proof
+                recovery_command_id = resolution.command_id
+                if row.coverage_state == resolution.expected_coverage_state:
+                    self._effect_store.apply_passive_conflict_recovery(
+                        resolution.command_id,
+                        state=proof.state,
+                        coverage_as_of=proof.coverage_as_of,
+                        lease=lease,
+                        proof_digest=proof.proof_digest,
+                        proven_through_aggregate_id=proof.proven_through_aggregate_id,
+                        applied_at=now,
+                        terminal_reason=proof.terminal_reason,
+                    )
+                elif row.coverage_state != f"recovering:{resolution.command_id}":
+                    raise RuntimeError("passive recovery state diverged from its command")
+                refreshed_row = self._effect_store.read_passive_order(client_order_id)
+                if refreshed_row is None:
+                    raise RuntimeError("recovered passive row disappeared")
+                row = refreshed_row
+                projection = self._effect_store.read_projection(client_order_id)
         # A. tape 가 관측한 체결을 먼저 기록한다 — 사실이 판정에 앞선다. claim 이후 kill 이
         # 전진했거나(authority 가드) reservation 이 이미 방면됐다면(released-cap 가드) fill
         # 트랜잭션이 기록을 거부한다: 그 체결들은 더 이상 승인된 리스크 증가가 아니라 우리
@@ -1044,7 +1100,9 @@ class EntryExecutionPipeline:
             try:
                 projection = self._record_passive_delta(intent, projection, row, lease)
             except KillReTripConflict:
-                refused_reason = "kill_entries"
+                # Covers both an actively tripped kill and trip->clear: the monotonic
+                # claim-time epoch proves entry authority advanced in either case.
+                refused_reason = "entry_authority_advanced"
             except ReleasedReservationConflict:
                 refused_reason = "reservation_released"
         # B. coverage conflict 동결: 전진도 취소도 추정하지 않는다(UNKNOWN_DATA — 설계 §②).
@@ -1057,12 +1115,121 @@ class EntryExecutionPipeline:
             # itself strands an open, manage-invisible position without protection.
             if projection.status is ExecutionStatus.PARTIALLY_FILLED:
                 self._arm_interim_passive_protection(intent, projection, lease, now)
-            logger.error(
-                "passive maker frozen on tape conflict %s %s (%s) — no advance, no cancel; "
-                "operator resolution required",
-                row.symbol, client_order_id, row.coverage_state,
+                projection = self._effect_store.read_projection(client_order_id)
+            elif projection.status is ExecutionStatus.FILLED:
+                self._place_protection(intent, projection, lease, now)
+                projection = self._effect_store.read_projection(client_order_id)
+            resolution = self._effect_store.pending_passive_conflict_resolution(
+                client_order_id
             )
-            return EntryExecutionOutcome.RESTING
+            if recovery_command_id is not None:
+                if recovery_proof is None:
+                    raise RuntimeError("passive recovery lost its stored proof")
+                if refused_reason is not None:
+                    # The raw tape proof remains immutable, but policy 3 can reject its
+                    # economic attribution when entry authority advanced after claim (or an
+                    # old deployment already released the cap). Persist that distinction as
+                    # a terminal disposition; otherwise tape>projection can never converge
+                    # and the same-symbol block becomes permanent.
+                    disposition_reason = (
+                        f"recovered_fill_rejected:{refused_reason}"
+                    )
+                    if row.working:
+                        if not self._effect_store.cancel_passive_order(
+                            client_order_id,
+                            reason=disposition_reason,
+                            expected_version=row.version,
+                        ):
+                            return EntryExecutionOutcome.RESTING
+                        refreshed = self._effect_store.read_passive_order(client_order_id)
+                        if refreshed is None:
+                            raise RuntimeError("rejected recovery passive row disappeared")
+                        row = refreshed
+                    terminal_outcome = self._settle_terminal_passive(
+                        intent,
+                        projection,
+                        row,
+                        lease,
+                        now,
+                        refused_reason=disposition_reason,
+                    )
+                    self._effect_store.finalize_passive_conflict_recovery(
+                        recovery_command_id, lease=lease, now=now
+                    )
+                    return terminal_outcome
+                if recovery_proof.terminal_reason is not None:
+                    self._effect_store.mark_passive_recovery_terminal(
+                        recovery_command_id, lease=lease, now=now
+                    )
+                    terminal_row = self._effect_store.read_passive_order(client_order_id)
+                    if terminal_row is None:
+                        raise RuntimeError("terminal passive recovery row disappeared")
+                    terminal_outcome = self._settle_terminal_passive(
+                        intent,
+                        projection,
+                        terminal_row,
+                        lease,
+                        now,
+                        refused_reason=refused_reason,
+                    )
+                    self._effect_store.finalize_passive_conflict_recovery(
+                        recovery_command_id, lease=lease, now=now
+                    )
+                    return terminal_outcome
+                self._effect_store.finalize_passive_conflict_recovery(
+                    recovery_command_id, lease=lease, now=now
+                )
+                refreshed_row = self._effect_store.read_passive_order(client_order_id)
+                if refreshed_row is None:
+                    raise RuntimeError("finalized passive recovery row disappeared")
+                row = refreshed_row
+                if row.coverage_state != "ok":
+                    return EntryExecutionOutcome.RESTING
+            if (
+                row.coverage_state != "ok"
+                and
+                resolution is not None
+                and resolution.action is PassiveConflictResolutionAction.ABANDON
+            ):
+                cancel_event = None
+                if projection.cumulative_filled_quantity == 0.0:
+                    cancel_event = ExecutionEvent(
+                        event_id=self._passive_fill_event_id(
+                            client_order_id,
+                            ExecutionStatus.CANCELED,
+                            projection.last_source_sequence + 1,
+                            row.state.last_aggregate_id,
+                        ),
+                        client_order_id=client_order_id,
+                        exchange_order_id=self._exchange_order_id(client_order_id),
+                        status=ExecutionStatus.CANCELED,
+                        cumulative_filled_quantity=0.0,
+                        average_fill_price=None,
+                        source_sequence=projection.last_source_sequence + 1,
+                        observed_at=now,
+                    )
+                self._effect_store.apply_passive_conflict_abandon(
+                    resolution.command_id,
+                    lease=lease,
+                    now=now,
+                    cancel_event=cancel_event,
+                )
+                return (
+                    EntryExecutionOutcome.CLAIM_DENIED
+                    if projection.cumulative_filled_quantity == 0.0
+                    else (
+                        EntryExecutionOutcome.FILLED
+                        if projection.status is ExecutionStatus.FILLED
+                        else EntryExecutionOutcome.PARTIALLY_FILLED
+                    )
+                )
+            if row.coverage_state != "ok":
+                logger.error(
+                    "passive maker frozen on tape conflict %s %s (%s) — no advance, no cancel; "
+                    "operator resolution required",
+                    row.symbol, client_order_id, row.coverage_state,
+                )
+                return EntryExecutionOutcome.RESTING
         if row.working:
             # C. 라이브 재검증(authority·reservation) + 무효화 mark-감시. 기록 거부가
             # 있었다면 그 사유 자체가 판정이다.
@@ -1275,7 +1442,10 @@ class EntryExecutionPipeline:
             if outcome is not None:
                 return outcome
         self._arm_interim_passive_protection(intent, projection, lease, now)
-        self._effect_store.settle_passive_residual(client_order_id)
+        self._effect_store.settle_passive_residual(
+            client_order_id,
+            reason=refused_reason,
+        )
         self._scenario_store.mark_consumed(intent.intent_id)
         return EntryExecutionOutcome.PARTIALLY_FILLED
 

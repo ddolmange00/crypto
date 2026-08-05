@@ -30,7 +30,13 @@ from datetime import datetime
 from typing import Callable, Optional, Protocol, Tuple
 
 from auto_trade.execute.queue_model import PassiveOutcome, advance_passive_fill
-from auto_trade.infra.effect_store import PassiveOrderRow, SqliteEffectStore
+from auto_trade.infra.effect_store import (
+    PassiveConflictResolutionAction,
+    PassiveOrderRow,
+    PassiveRecoveryProof,
+    SqliteEffectStore,
+    passive_recovery_proof_digest,
+)
 from auto_trade.observe.models import PublicAggregateTrade
 from auto_trade.observe.sources.binance_rest import AGG_TRADES_MAX_LIMIT
 from auto_trade.observe.sources.urllib_transport import DEFAULT_TIMEOUT_SECONDS
@@ -133,8 +139,26 @@ class PassiveTapeCollector:
                 break
             attempted += 1
             if row.coverage_state != "ok":
-                # 동결된 conflict 행: 전진 재시도는 무결성 증명 없이 불가(침묵 복구 금지).
-                frozen += 1
+                request = self._effect_store.pending_passive_conflict_resolution(
+                    row.client_order_id
+                )
+                if (
+                    request is not None
+                    and request.action is PassiveConflictResolutionAction.RECOVER
+                    and self._effect_store.passive_recovery_proof(request.command_id) is None
+                ):
+                    try:
+                        proof_pages = self._prove_recovery(
+                            row, request.command_id, now, deadline_monotonic
+                        )
+                        pages += proof_pages
+                    except Exception as exc:  # proof failure never mutates tape truth
+                        errors.append(
+                            (row.client_order_id, f"{type(exc).__name__}: {exc}")
+                        )
+                else:
+                    # 동결된 conflict 행: 전진 재시도는 명시 request+완전 증명 없이는 불가.
+                    frozen += 1
                 continue
             try:
                 outcome = self._drive_order(row, now, deadline_monotonic)
@@ -236,10 +260,17 @@ class PassiveTapeCollector:
                     row.client_order_id,
                     exc,
                 )
+                kind, expected_id, observed_id, target_id = self._conflict_metadata(
+                    state, batch
+                )
                 frozen = self._effect_store.mark_passive_coverage_conflict(
                     row.client_order_id,
                     detail=str(exc)[:200],
                     expected_version=version,
+                    conflict_kind=kind,
+                    expected_aggregate_id=expected_id,
+                    observed_aggregate_id=observed_id,
+                    target_aggregate_id=target_id,
                 )
                 if not frozen:
                     logger.warning(
@@ -286,6 +317,90 @@ class PassiveTapeCollector:
         # 페이지 예산 소진 — backlog 잔존. coverage 는 마지막 aggregate 에 멈춰 있고 다음
         # tick 이 같은 cursor 에서 이어받는다(설계 §② "as_of 를 전진시키지 않고 계속").
         return self._OrderOutcome(pages=pages, advanced=advanced)
+
+    @staticmethod
+    def _conflict_metadata(
+        state, batch: Tuple[PublicAggregateTrade, ...]
+    ) -> tuple[str, int | None, int | None, int | None]:
+        previous = state.last_aggregate_id
+        for aggregate in batch:
+            if previous is not None and aggregate.aggregate_id != previous + 1:
+                return "aggregate_gap", previous + 1, aggregate.aggregate_id, batch[-1].aggregate_id
+            previous = aggregate.aggregate_id
+        return (
+            "integrity",
+            None if state.last_aggregate_id is None else state.last_aggregate_id + 1,
+            None if not batch else batch[0].aggregate_id,
+            None if not batch else batch[-1].aggregate_id,
+        )
+
+    def _prove_recovery(
+        self,
+        row: PassiveOrderRow,
+        command_id: str,
+        now: datetime,
+        deadline_monotonic: Optional[float],
+    ) -> int:
+        """Refetch a frozen interval and attach proof; economic state stays untouched."""
+        target = row.conflict_target_aggregate_id
+        if target is None:
+            raise ValueError("conflict has no stored aggregate target; recovery is unprovable")
+        state = row.state
+        coverage_as_of = row.coverage_as_of
+        proof_aggregates: list[PublicAggregateTrade] = []
+        terminal_reason: str | None = None
+        pages = 0
+        for _ in range(self._max_pages):
+            if not self._request_fits(deadline_monotonic):
+                return pages
+            if state.last_aggregate_id is None:
+                batch = self._source.agg_trades(row.symbol, start_time=row.accepted_at)
+            else:
+                batch = self._source.agg_trades(
+                    row.symbol, from_id=state.last_aggregate_id + 1
+                )
+            pages += 1
+            if not batch:
+                raise ValueError("recovery tape ended before the stored conflict target")
+            full_page = len(batch) >= AGG_TRADES_MAX_LIMIT
+            last_event = batch[-1].event_time
+            as_of = last_event if full_page else max(now, last_event)
+            advance = advance_passive_fill(
+                symbol=row.symbol,
+                side=row.side,
+                requested_quantity=row.requested_quantity,
+                limit_price=row.limit_price,
+                state=state,
+                aggregates=batch,
+                accepted_at=row.accepted_at,
+                deadline=row.deadline,
+                as_of=as_of,
+            )
+            proof_aggregates.extend(batch)
+            state = advance.state
+            coverage_as_of = max(coverage_as_of, as_of)
+            terminal_reason = None if advance.outcome is None else advance.outcome.value
+            if state.last_aggregate_id is not None and state.last_aggregate_id >= target:
+                digest = passive_recovery_proof_digest(
+                    client_order_id=row.client_order_id,
+                    base_version=row.version,
+                    base_coverage_state=row.coverage_state,
+                    target_aggregate_id=target,
+                    aggregates=proof_aggregates,
+                )
+                self._effect_store.record_passive_recovery_proof(
+                    PassiveRecoveryProof(
+                        command_id=command_id,
+                        state=state,
+                        coverage_as_of=coverage_as_of,
+                        proof_digest=digest,
+                        proven_through_aggregate_id=state.last_aggregate_id,
+                        terminal_reason=terminal_reason,
+                        aggregates=tuple(proof_aggregates),
+                    )
+                )
+                return pages
+        return pages
 
 
 __all__ = [

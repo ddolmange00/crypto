@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import json
+import hashlib
 import logging
 import math
 import time
@@ -38,7 +39,7 @@ from auto_trade.execute.protection import (
     protection_consumed_from_fill,
     protection_lost_from_cancellation,
 )
-from auto_trade.execute.queue_model import PassiveTapeState
+from auto_trade.execute.queue_model import PassiveTapeState, advance_passive_fill
 from auto_trade.infra.kill import AuthorityVersionSnapshot, AuthorityVersionStore
 from auto_trade.infra.ownership import OwnerLease, OwnershipConflict
 # S7: the SignalFlow plane's row + aggregate VALUE types. Same direction as the ``execute`` /
@@ -47,6 +48,7 @@ from auto_trade.infra.ownership import OwnerLease, OwnershipConflict
 # one-way by construction).
 from auto_trade.manage.signal_flow import SignalArrival, SignalFlowCensus
 from auto_trade.manage.secondary import SecondaryRelation
+from auto_trade.observe.models import PublicAggregateTrade
 from auto_trade.risk.models import ReservationState, RiskReservation
 from auto_trade.risk.units import fill_risk_drift
 from auto_trade.scenario.edge import CellKey
@@ -76,6 +78,82 @@ class EffectState(str, Enum):
     TERMINAL = "terminal"
 
 
+class PassiveConflictResolutionAction(str, Enum):
+    """Operator dispositions for a fail-closed passive tape conflict."""
+
+    RECOVER = "recover"
+    ABANDON = "abandon"
+
+
+@dataclass(frozen=True)
+class PassiveConflictResolutionRequest:
+    command_id: str
+    client_order_id: str
+    action: PassiveConflictResolutionAction
+    expected_version: int
+    expected_coverage_state: str
+    requested_at: datetime
+    operator_id: str
+    reason: str
+    ack_unknown_fills: bool = False
+
+
+@dataclass(frozen=True)
+class PassiveConflictResolutionOutcome:
+    command_id: str
+    client_order_id: str
+    action: PassiveConflictResolutionAction
+    result: str
+    prior_version: int
+    resulting_version: int
+    proof_digest: str | None
+    applied_at: datetime
+    detail: str
+
+
+@dataclass(frozen=True)
+class PassiveRecoveryProof:
+    command_id: str
+    state: PassiveTapeState
+    coverage_as_of: datetime
+    proof_digest: str
+    proven_through_aggregate_id: int
+    terminal_reason: str | None = None
+    aggregates: tuple[PublicAggregateTrade, ...] = ()
+
+
+def passive_recovery_proof_digest(
+    *,
+    client_order_id: str,
+    base_version: int,
+    base_coverage_state: str,
+    target_aggregate_id: int,
+    aggregates: Sequence[PublicAggregateTrade],
+) -> str:
+    payload = {
+        "client_order_id": client_order_id,
+        "base_version": base_version,
+        "base_coverage_state": base_coverage_state,
+        "target": target_aggregate_id,
+        "aggregates": [
+            {
+                "symbol": item.symbol,
+                "aggregate_id": item.aggregate_id,
+                "first_trade_id": item.first_trade_id,
+                "last_trade_id": item.last_trade_id,
+                "event_time": item.event_time.astimezone(timezone.utc).isoformat(),
+                "price": item.price,
+                "quantity": item.quantity,
+                "buyer_is_maker": item.buyer_is_maker,
+            }
+            for item in aggregates
+        ],
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
 @dataclass(frozen=True)
 class PassiveOrderRow:
     """``passive_order_projections`` 한 행의 typed 뷰 (maker 캠페인 슬라이스 C).
@@ -102,6 +180,10 @@ class PassiveOrderRow:
     #: UNKNOWN_DATA(gap·page 실패·24h 초과 복구): 이 주문의 fill/expire/cancel 을 추정하지
     #: 않고 동결하며, 같은 심볼의 **신규 risk-increase claim 이 거부**된다(claim 게이트).
     coverage_state: str = "ok"
+    conflict_kind: str | None = None
+    conflict_expected_aggregate_id: int | None = None
+    conflict_observed_aggregate_id: int | None = None
+    conflict_target_aggregate_id: int | None = None
 
 
 #: Effect-outbox states that PROVE an order was actually CLAIMED at the venue (as opposed to merely
@@ -705,8 +787,13 @@ class SqliteEffectStore:
         shadow_fee_rate: float = 0.0005,
         shadow_peak_sanity_max: float = 0.25,
         fill_observer: Optional[Callable[["RecordedFill"], None]] = None,
+        initialize: bool = True,
+        read_only: bool = False,
     ) -> None:
+        if initialize and read_only:
+            raise ValueError("read_only effect store cannot initialize schema")
         self._path = str(path)
+        self._read_only = read_only
         self._shadow_seed_equity = self._positive_config(
             shadow_seed_equity, "shadow_seed_equity"
         )
@@ -720,7 +807,8 @@ class SqliteEffectStore:
         # fill (entry/add/reduce/protect-close). None by default -> byte-identical behavior; the
         # runtime wires a fail-soft Telegram notifier here (never on the durable write path).
         self._fill_observer: Optional[Callable[["RecordedFill"], None]] = fill_observer
-        self._initialize()
+        if initialize:
+            self._initialize()
 
     def set_fill_observer(
         self, observer: Optional[Callable[["RecordedFill"], None]]
@@ -822,7 +910,12 @@ class SqliteEffectStore:
             return None
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self._path, timeout=10, isolation_level=None)
+        connection = sqlite3.connect(
+            f"file:{Path(self._path).resolve()}?mode=ro" if self._read_only else self._path,
+            timeout=10,
+            isolation_level=None,
+            uri=self._read_only,
+        )
         connection.row_factory = sqlite3.Row
         return connection
 
@@ -1098,7 +1191,48 @@ class SqliteEffectStore:
                     working INTEGER NOT NULL,
                     terminal_reason TEXT,
                     version INTEGER NOT NULL,
-                    coverage_state TEXT NOT NULL DEFAULT 'ok'
+                    coverage_state TEXT NOT NULL DEFAULT 'ok',
+                    conflict_kind TEXT,
+                    conflict_expected_aggregate_id INTEGER,
+                    conflict_observed_aggregate_id INTEGER,
+                    conflict_target_aggregate_id INTEGER
+                );
+                -- Operator requests are immutable commands. Runtime lanes apply them only while
+                -- holding the normal effect-outbox fence; the outcome is committed with the
+                -- economic mutation, never inferred from a staged request.
+                CREATE TABLE IF NOT EXISTS passive_conflict_resolution_requests (
+                    command_id TEXT PRIMARY KEY,
+                    client_order_id TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    expected_version INTEGER NOT NULL,
+                    expected_coverage_state TEXT NOT NULL,
+                    requested_at TEXT NOT NULL,
+                    operator_id TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    ack_unknown_fills INTEGER NOT NULL DEFAULT 0,
+                    payload_digest TEXT NOT NULL,
+                    proof_state_json TEXT,
+                    proof_coverage_as_of TEXT,
+                    proof_digest TEXT,
+                    proof_aggregates_json TEXT,
+                    proof_proven_through_aggregate_id INTEGER,
+                    proof_terminal_reason TEXT,
+                    state TEXT NOT NULL DEFAULT 'pending'
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS uq_passive_pending_resolution
+                ON passive_conflict_resolution_requests(client_order_id)
+                WHERE state = 'pending';
+                CREATE TABLE IF NOT EXISTS passive_conflict_resolution_outcomes (
+                    command_id TEXT PRIMARY KEY,
+                    client_order_id TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    result TEXT NOT NULL,
+                    prior_version INTEGER NOT NULL,
+                    resulting_version INTEGER NOT NULL,
+                    proof_digest TEXT,
+                    applied_at TEXT NOT NULL,
+                    detail TEXT NOT NULL,
+                    owner_fencing_token INTEGER NOT NULL
                 );
                 """
             )
@@ -1197,6 +1331,32 @@ class SqliteEffectStore:
                     connection.execute(
                         "ALTER TABLE passive_order_projections "
                         "ADD COLUMN coverage_state TEXT NOT NULL DEFAULT 'ok'"
+                    )
+                for column, sql_type in (
+                    ("conflict_kind", "TEXT"),
+                    ("conflict_expected_aggregate_id", "INTEGER"),
+                    ("conflict_observed_aggregate_id", "INTEGER"),
+                    ("conflict_target_aggregate_id", "INTEGER"),
+                ):
+                    if column not in passive_columns:
+                        connection.execute(
+                            f"ALTER TABLE passive_order_projections ADD COLUMN {column} {sql_type}"
+                        )
+                request_columns = {
+                    row["name"]
+                    for row in connection.execute(
+                        "PRAGMA table_info(passive_conflict_resolution_requests)"
+                    )
+                }
+                if "ack_unknown_fills" not in request_columns:
+                    connection.execute(
+                        "ALTER TABLE passive_conflict_resolution_requests "
+                        "ADD COLUMN ack_unknown_fills INTEGER NOT NULL DEFAULT 0"
+                    )
+                if "proof_aggregates_json" not in request_columns:
+                    connection.execute(
+                        "ALTER TABLE passive_conflict_resolution_requests "
+                        "ADD COLUMN proof_aggregates_json TEXT"
                     )
                 fact_columns = {
                     row["name"]
@@ -1579,6 +1739,13 @@ class SqliteEffectStore:
             abandons any still-live intent whose reservation was released. A filled entry
             already drove its reservation to CONSUMED, so only unfilled claims are RESERVED.
 
+        A durable passive order is excluded from both classes while its outbox is CLAIMED.
+        Its public tape can contain an historical fill that has not yet reached the economic
+        projection, especially while coverage is conflicted. Expiry is not evidence of zero
+        fill there; releasing the cap would both permit risk reuse and make a later verified
+        fill unrecordable. The passive settlement/resolution path owns the eventual
+        RELEASED/CONSUMED transition.
+
         The RESERVED -> RELEASED transition is guarded (idempotent no double release).
         """
 
@@ -1598,6 +1765,10 @@ class SqliteEffectStore:
                 WHERE r.state = ?
                   AND r.expires_at IS NOT NULL
                   AND o.state IN (?, ?)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM passive_order_projections pp
+                      WHERE pp.client_order_id = a.client_order_id
+                  )
                 """,
                 (
                     ReservationState.RESERVED.value,
@@ -1777,6 +1948,10 @@ class SqliteEffectStore:
             terminal_reason=row["terminal_reason"],
             version=int(row["version"]),
             coverage_state=row["coverage_state"],
+            conflict_kind=row["conflict_kind"],
+            conflict_expected_aggregate_id=row["conflict_expected_aggregate_id"],
+            conflict_observed_aggregate_id=row["conflict_observed_aggregate_id"],
+            conflict_target_aggregate_id=row["conflict_target_aggregate_id"],
         )
 
     def read_passive_order(self, client_order_id: str) -> "PassiveOrderRow | None":
@@ -1799,7 +1974,15 @@ class SqliteEffectStore:
         return tuple(self._passive_row(row) for row in rows)
 
     def mark_passive_coverage_conflict(
-        self, client_order_id: str, *, detail: str, expected_version: int
+        self,
+        client_order_id: str,
+        *,
+        detail: str,
+        expected_version: int,
+        conflict_kind: str = "integrity",
+        expected_aggregate_id: int | None = None,
+        observed_aggregate_id: int | None = None,
+        target_aggregate_id: int | None = None,
     ) -> bool:
         """tape 무결성 위반(UNKNOWN_DATA)의 durable 동결 — CAS, working 은 유지한다.
 
@@ -1808,6 +1991,7 @@ class SqliteEffectStore:
         risk-increase claim 은 ``claim`` 의 durable 게이트가 거부한다. 해소는 자동이 아니라
         운영 판단(수동 kill-exit/조사)이다 — 침묵 복구가 없는 것이 계약이다."""
         detail = detail.strip() or "unspecified"
+        conflict_kind = conflict_kind.strip() or "integrity"
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
@@ -1815,10 +1999,22 @@ class SqliteEffectStore:
                 """
                 UPDATE passive_order_projections SET
                     coverage_state = ?,
+                    conflict_kind = ?,
+                    conflict_expected_aggregate_id = ?,
+                    conflict_observed_aggregate_id = ?,
+                    conflict_target_aggregate_id = ?,
                     version = version + 1
                 WHERE client_order_id = ? AND version = ? AND working = 1
                 """,
-                (f"conflict:{detail}", client_order_id.strip(), expected_version),
+                (
+                    f"conflict:{detail}",
+                    conflict_kind,
+                    expected_aggregate_id,
+                    observed_aggregate_id,
+                    target_aggregate_id,
+                    client_order_id.strip(),
+                    expected_version,
+                ),
             ).rowcount
             connection.execute("COMMIT")
             return updated == 1
@@ -1834,9 +2030,1059 @@ class SqliteEffectStore:
         with self._connect() as connection:
             rows = connection.execute(
                 "SELECT DISTINCT symbol FROM passive_order_projections "
-                "WHERE working = 1 AND coverage_state != 'ok'"
+                "WHERE coverage_state LIKE 'conflict:%' "
+                "OR coverage_state LIKE 'recovering:%'"
             ).fetchall()
         return frozenset(row["symbol"] for row in rows)
+
+    @staticmethod
+    def _passive_resolution_payload_digest(
+        request: PassiveConflictResolutionRequest,
+    ) -> str:
+        payload = {
+            "action": request.action.value,
+            "client_order_id": request.client_order_id.strip(),
+            "command_id": request.command_id.strip(),
+            "expected_coverage_state": request.expected_coverage_state,
+            "expected_version": request.expected_version,
+            "operator_id": request.operator_id.strip(),
+            "reason": request.reason.strip(),
+            "ack_unknown_fills": request.ack_unknown_fills,
+        }
+        return hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+
+    def stage_passive_conflict_resolution(
+        self, request: PassiveConflictResolutionRequest
+    ) -> bool:
+        """Stage one immutable operator command without mutating economic state.
+
+        The exact command replay is a no-op. Reusing a command id with another payload, or
+        staging a second pending disposition for one order, fails loud. Applying the command
+        belongs to a runtime lane holding the normal ``effect-outbox`` fence.
+        """
+        if not isinstance(request.action, PassiveConflictResolutionAction):
+            raise ValueError("action must be a PassiveConflictResolutionAction")
+        if request.requested_at.tzinfo is None or request.requested_at.utcoffset() is None:
+            raise ValueError("requested_at must be timezone-aware")
+        if request.expected_version < 0:
+            raise ValueError("expected_version must be non-negative")
+        for name, value in (
+            ("command_id", request.command_id),
+            ("client_order_id", request.client_order_id),
+            ("expected_coverage_state", request.expected_coverage_state),
+            ("operator_id", request.operator_id),
+            ("reason", request.reason),
+        ):
+            if not value.strip():
+                raise ValueError(f"{name} must be non-empty")
+        if not request.expected_coverage_state.startswith("conflict:"):
+            raise ValueError("expected_coverage_state must be a conflict state")
+        if (
+            request.action is PassiveConflictResolutionAction.ABANDON
+            and not request.ack_unknown_fills
+        ):
+            raise ValueError("abandon requires durable acknowledgement of unknown fills")
+        if (
+            request.action is PassiveConflictResolutionAction.RECOVER
+            and request.ack_unknown_fills
+        ):
+            raise ValueError("recover must not acknowledge abandonment of unknown fills")
+        digest = self._passive_resolution_payload_digest(request)
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            existing = connection.execute(
+                "SELECT payload_digest FROM passive_conflict_resolution_requests "
+                "WHERE command_id = ?",
+                (request.command_id.strip(),),
+            ).fetchone()
+            if existing is not None:
+                connection.execute("COMMIT")
+                if existing["payload_digest"] != digest:
+                    raise ValueError("resolution command replay payload diverges")
+                return False
+            row = connection.execute(
+                "SELECT version, coverage_state, working, conflict_target_aggregate_id "
+                "FROM passive_order_projections "
+                "WHERE client_order_id = ?",
+                (request.client_order_id.strip(),),
+            ).fetchone()
+            if row is None:
+                raise ValueError("passive order does not exist")
+            if not row["working"] or not row["coverage_state"].startswith("conflict:"):
+                raise ValueError("passive order is not a working coverage conflict")
+            if (
+                int(row["version"]) != request.expected_version
+                or row["coverage_state"] != request.expected_coverage_state
+            ):
+                raise ValueError("passive conflict snapshot is stale")
+            if (
+                request.action is PassiveConflictResolutionAction.RECOVER
+                and row["conflict_target_aggregate_id"] is None
+            ):
+                raise ValueError(
+                    "verified recovery is unavailable: conflict has no stored aggregate target"
+                )
+            connection.execute(
+                """
+                INSERT INTO passive_conflict_resolution_requests (
+                    command_id, client_order_id, action, expected_version,
+                    expected_coverage_state, requested_at, operator_id, reason,
+                    ack_unknown_fills, payload_digest, state
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+                """,
+                (
+                    request.command_id.strip(),
+                    request.client_order_id.strip(),
+                    request.action.value,
+                    request.expected_version,
+                    request.expected_coverage_state,
+                    request.requested_at.astimezone(timezone.utc).isoformat(),
+                    request.operator_id.strip(),
+                    request.reason.strip(),
+                    int(request.ack_unknown_fills),
+                    digest,
+                ),
+            )
+            connection.execute("COMMIT")
+            return True
+        except sqlite3.IntegrityError as exc:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise ValueError("another passive resolution is already pending") from exc
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    @staticmethod
+    def _passive_resolution_request(row) -> PassiveConflictResolutionRequest:
+        return PassiveConflictResolutionRequest(
+            command_id=row["command_id"],
+            client_order_id=row["client_order_id"],
+            action=PassiveConflictResolutionAction(row["action"]),
+            expected_version=int(row["expected_version"]),
+            expected_coverage_state=row["expected_coverage_state"],
+            requested_at=datetime.fromisoformat(row["requested_at"]),
+            operator_id=row["operator_id"],
+            reason=row["reason"],
+            ack_unknown_fills=bool(row["ack_unknown_fills"]),
+        )
+
+    def pending_passive_conflict_resolution(
+        self, client_order_id: str
+    ) -> PassiveConflictResolutionRequest | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM passive_conflict_resolution_requests "
+                "WHERE client_order_id = ? AND state = 'pending'",
+                (client_order_id.strip(),),
+            ).fetchone()
+        return None if row is None else self._passive_resolution_request(row)
+
+    def passive_conflict_resolution_request(
+        self, command_id: str
+    ) -> PassiveConflictResolutionRequest | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM passive_conflict_resolution_requests WHERE command_id = ?",
+                (command_id.strip(),),
+            ).fetchone()
+        return None if row is None else self._passive_resolution_request(row)
+
+    def cancel_pending_passive_conflict_resolution(
+        self,
+        command_id: str,
+        *,
+        operator_id: str,
+        reason: str,
+        canceled_at: datetime,
+    ) -> bool:
+        """Cancel an unapplied command so the operator can choose another disposition."""
+        if canceled_at.tzinfo is None or canceled_at.utcoffset() is None:
+            raise ValueError("canceled_at must be timezone-aware")
+        operator_id = operator_id.strip()
+        reason = reason.strip()
+        if not operator_id or not reason:
+            raise ValueError("operator_id and reason must be non-empty")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            outcome = connection.execute(
+                "SELECT result FROM passive_conflict_resolution_outcomes WHERE command_id = ?",
+                (command_id.strip(),),
+            ).fetchone()
+            if outcome is not None:
+                connection.execute("COMMIT")
+                if outcome["result"] != "canceled":
+                    raise ValueError("an applied resolution cannot be canceled")
+                return False
+            row = connection.execute(
+                """
+                SELECT rr.*, pp.version, pp.coverage_state
+                FROM passive_conflict_resolution_requests rr
+                JOIN passive_order_projections pp USING (client_order_id)
+                WHERE rr.command_id = ?
+                """,
+                (command_id.strip(),),
+            ).fetchone()
+            if row is None or row["state"] != "pending":
+                raise ValueError("pending passive resolution request does not exist")
+            if (
+                int(row["version"]) != int(row["expected_version"])
+                or row["coverage_state"] != row["expected_coverage_state"]
+            ):
+                raise ValueError("resolution has begun and can no longer be canceled")
+            if row["proof_digest"] is not None:
+                raise ValueError(
+                    "verified recovery proof must be economically applied before disposition changes"
+                )
+            connection.execute(
+                "UPDATE passive_conflict_resolution_requests SET state = 'canceled' "
+                "WHERE command_id = ? AND state = 'pending'",
+                (command_id.strip(),),
+            )
+            connection.execute(
+                """
+                INSERT INTO passive_conflict_resolution_outcomes VALUES
+                (?, ?, ?, 'canceled', ?, ?, ?, ?, ?, 0)
+                """,
+                (
+                    command_id.strip(), row["client_order_id"], row["action"],
+                    int(row["version"]), int(row["version"]), row["proof_digest"],
+                    canceled_at.astimezone(timezone.utc).isoformat(),
+                    f"canceled_by:{operator_id}:{reason}",
+                ),
+            )
+            connection.execute("COMMIT")
+            return True
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    def passive_conflicts(self) -> tuple[PassiveOrderRow, ...]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM passive_order_projections "
+                "WHERE coverage_state LIKE 'conflict:%' "
+                "   OR coverage_state LIKE 'recovering:%' "
+                "ORDER BY accepted_at, client_order_id"
+            ).fetchall()
+        return tuple(self._passive_row(row) for row in rows)
+
+    def passive_conflict_resolution_outcome(
+        self, command_id: str
+    ) -> PassiveConflictResolutionOutcome | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM passive_conflict_resolution_outcomes WHERE command_id = ?",
+                (command_id.strip(),),
+            ).fetchone()
+        if row is None:
+            return None
+        return PassiveConflictResolutionOutcome(
+            command_id=row["command_id"],
+            client_order_id=row["client_order_id"],
+            action=PassiveConflictResolutionAction(row["action"]),
+            result=row["result"],
+            prior_version=int(row["prior_version"]),
+            resulting_version=int(row["resulting_version"]),
+            proof_digest=row["proof_digest"],
+            applied_at=datetime.fromisoformat(row["applied_at"]),
+            detail=row["detail"],
+        )
+
+    def record_passive_recovery_proof(self, proof: PassiveRecoveryProof) -> bool:
+        """Attach runtime-produced public-tape proof to an immutable RECOVER command.
+
+        This does not alter the passive/economic rows. The entry lane later applies the proof
+        while holding its ordinary effect fence. Exact proof replay is a no-op; a different
+        proof for the same command is rejected rather than silently replacing evidence.
+        """
+        if proof.coverage_as_of.tzinfo is None or proof.coverage_as_of.utcoffset() is None:
+            raise ValueError("proof coverage_as_of must be timezone-aware")
+        if not proof.proof_digest.strip():
+            raise ValueError("proof_digest must be non-empty")
+        if not proof.aggregates:
+            raise ValueError("recovery proof must carry the contiguous aggregate evidence")
+        state_json = json.dumps(
+            {
+                "effective_queue_remaining": proof.state.effective_queue_remaining,
+                "filled_quantity": proof.state.filled_quantity,
+                "worst_markout_bps": proof.state.worst_markout_bps,
+                "last_aggregate_id": proof.state.last_aggregate_id,
+                "last_event_time": None if proof.state.last_event_time is None else proof.state.last_event_time.astimezone(timezone.utc).isoformat(),
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        aggregates_json = json.dumps(
+            [
+                {
+                    "symbol": item.symbol,
+                    "aggregate_id": item.aggregate_id,
+                    "first_trade_id": item.first_trade_id,
+                    "last_trade_id": item.last_trade_id,
+                    "price": item.price,
+                    "quantity": item.quantity,
+                    "event_time": item.event_time.astimezone(timezone.utc).isoformat(),
+                    "buyer_is_maker": item.buyer_is_maker,
+                }
+                for item in proof.aggregates
+            ],
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                """
+                SELECT rr.*, pp.symbol, pp.side, pp.requested_quantity, pp.limit_price,
+                       pp.accepted_at, pp.deadline, pp.effective_queue_remaining,
+                       pp.cumulative_filled_quantity, pp.worst_markout_bps,
+                       pp.last_aggregate_id, pp.last_event_time,
+                       pp.coverage_as_of AS passive_coverage_as_of,
+                       pp.version AS passive_version,
+                       pp.coverage_state AS passive_coverage_state,
+                       pp.conflict_target_aggregate_id
+                FROM passive_conflict_resolution_requests rr
+                JOIN passive_order_projections pp USING (client_order_id)
+                WHERE rr.command_id = ?
+                """,
+                (proof.command_id.strip(),),
+            ).fetchone()
+            if row is None or row["state"] != "pending" or row["action"] != PassiveConflictResolutionAction.RECOVER.value:
+                raise ValueError("pending passive recovery request does not exist")
+            existing = row["proof_digest"]
+            if existing is not None:
+                connection.execute("COMMIT")
+                if (
+                    existing != proof.proof_digest.strip()
+                    or row["proof_state_json"] != state_json
+                    or row["proof_aggregates_json"] != aggregates_json
+                    or int(row["proof_proven_through_aggregate_id"])
+                    != proof.proven_through_aggregate_id
+                ):
+                    raise ValueError("recovery proof replay diverges")
+                return False
+            if (
+                int(row["passive_version"]) != int(row["expected_version"])
+                or row["passive_coverage_state"] != row["expected_coverage_state"]
+            ):
+                raise ValueError("passive conflict snapshot is stale")
+            target = row["conflict_target_aggregate_id"]
+            if target is None:
+                raise ValueError("recovery target is unavailable")
+            base_state = PassiveTapeState(
+                effective_queue_remaining=float(row["effective_queue_remaining"]),
+                filled_quantity=float(row["cumulative_filled_quantity"]),
+                worst_markout_bps=None if row["worst_markout_bps"] is None else float(row["worst_markout_bps"]),
+                last_aggregate_id=row["last_aggregate_id"],
+                last_event_time=None if row["last_event_time"] is None else datetime.fromisoformat(row["last_event_time"]),
+            )
+            replay = advance_passive_fill(
+                symbol=row["symbol"],
+                side=Side(row["side"]),
+                requested_quantity=float(row["requested_quantity"]),
+                limit_price=float(row["limit_price"]),
+                state=base_state,
+                aggregates=proof.aggregates,
+                accepted_at=datetime.fromisoformat(row["accepted_at"]),
+                deadline=datetime.fromisoformat(row["deadline"]),
+                as_of=proof.coverage_as_of,
+            )
+            expected_terminal = None if replay.outcome is None else replay.outcome.value
+            expected_digest = passive_recovery_proof_digest(
+                client_order_id=row["client_order_id"],
+                base_version=int(row["passive_version"]),
+                base_coverage_state=row["passive_coverage_state"],
+                target_aggregate_id=int(target),
+                aggregates=proof.aggregates,
+            )
+            if (
+                replay.state != proof.state
+                or expected_terminal != proof.terminal_reason
+                or proof.proven_through_aggregate_id != proof.state.last_aggregate_id
+                or proof.proven_through_aggregate_id < int(target)
+                or proof.proof_digest != expected_digest
+            ):
+                raise ValueError("recovery proof is not a complete reducer replay")
+            connection.execute(
+                """
+                UPDATE passive_conflict_resolution_requests SET
+                    proof_state_json = ?, proof_coverage_as_of = ?, proof_digest = ?,
+                    proof_aggregates_json = ?, proof_proven_through_aggregate_id = ?,
+                    proof_terminal_reason = ?
+                WHERE command_id = ? AND state = 'pending' AND proof_digest IS NULL
+                """,
+                (
+                    state_json,
+                    proof.coverage_as_of.astimezone(timezone.utc).isoformat(),
+                    proof.proof_digest.strip(),
+                    aggregates_json,
+                    proof.proven_through_aggregate_id,
+                    proof.terminal_reason,
+                    proof.command_id.strip(),
+                ),
+            )
+            connection.execute("COMMIT")
+            return True
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    def passive_recovery_proof(self, command_id: str) -> PassiveRecoveryProof | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM passive_conflict_resolution_requests WHERE command_id = ? "
+                "AND state = 'pending' AND action = ? AND proof_digest IS NOT NULL",
+                (command_id.strip(), PassiveConflictResolutionAction.RECOVER.value),
+            ).fetchone()
+        if row is None:
+            return None
+        raw = json.loads(row["proof_state_json"])
+        raw_aggregates = json.loads(row["proof_aggregates_json"])
+        return PassiveRecoveryProof(
+            command_id=row["command_id"],
+            state=PassiveTapeState(
+                effective_queue_remaining=float(raw["effective_queue_remaining"]),
+                filled_quantity=float(raw["filled_quantity"]),
+                worst_markout_bps=None if raw["worst_markout_bps"] is None else float(raw["worst_markout_bps"]),
+                last_aggregate_id=raw["last_aggregate_id"],
+                last_event_time=None if raw["last_event_time"] is None else datetime.fromisoformat(raw["last_event_time"]),
+            ),
+            coverage_as_of=datetime.fromisoformat(row["proof_coverage_as_of"]),
+            proof_digest=row["proof_digest"],
+            proven_through_aggregate_id=int(row["proof_proven_through_aggregate_id"]),
+            terminal_reason=row["proof_terminal_reason"],
+            aggregates=tuple(
+                PublicAggregateTrade(
+                    symbol=item["symbol"],
+                    aggregate_id=int(item["aggregate_id"]),
+                    first_trade_id=int(item["first_trade_id"]),
+                    last_trade_id=int(item["last_trade_id"]),
+                    price=float(item["price"]),
+                    quantity=float(item["quantity"]),
+                    event_time=datetime.fromisoformat(item["event_time"]),
+                    buyer_is_maker=bool(item["buyer_is_maker"]),
+                )
+                for item in raw_aggregates
+            ),
+        )
+
+    def apply_passive_conflict_recovery(
+        self,
+        command_id: str,
+        *,
+        state: PassiveTapeState,
+        coverage_as_of: datetime,
+        lease: OwnerLease,
+        proof_digest: str,
+        proven_through_aggregate_id: int,
+        applied_at: datetime,
+        terminal_reason: str | None = None,
+    ) -> bool:
+        """Apply stored proof into a still-blocked ``recovering`` state.
+
+        This transaction deliberately does *not* clear coverage or write an APPLIED outcome.
+        The entry lane must first reconcile any recovered fill and arm protection; only
+        :meth:`finalize_passive_conflict_recovery` removes the same-symbol block.
+        """
+        if coverage_as_of.tzinfo is None or coverage_as_of.utcoffset() is None:
+            raise ValueError("coverage_as_of must be timezone-aware")
+        if applied_at.tzinfo is None or applied_at.utcoffset() is None:
+            raise ValueError("applied_at must be timezone-aware")
+        if not proof_digest.strip():
+            raise ValueError("proof_digest must be non-empty")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            self._assert_effect_fence(connection, lease, applied_at)
+            row = connection.execute(
+                """
+                SELECT r.*, pp.*
+                FROM passive_conflict_resolution_requests r
+                JOIN passive_order_projections pp USING (client_order_id)
+                WHERE r.command_id = ?
+                """,
+                (command_id.strip(),),
+            ).fetchone()
+            if row is None or row["state"] != "pending":
+                raise ValueError("pending passive recovery request does not exist")
+            if PassiveConflictResolutionAction(row["action"]) is not PassiveConflictResolutionAction.RECOVER:
+                raise ValueError("resolution request is not recover")
+            prior_version = int(row["version"])
+            recovering_state = f"recovering:{command_id.strip()}"
+            already_recovering = row["coverage_state"] == recovering_state
+            if not already_recovering and (
+                not row["working"]
+                or prior_version != int(row["expected_version"])
+                or row["coverage_state"] != row["expected_coverage_state"]
+            ):
+                raise ValueError("passive conflict snapshot is stale")
+            if row["proof_digest"] is None:
+                raise ValueError("recovery request has no stored proof")
+            stored_raw = json.loads(row["proof_state_json"])
+            stored_state = PassiveTapeState(
+                effective_queue_remaining=float(stored_raw["effective_queue_remaining"]),
+                filled_quantity=float(stored_raw["filled_quantity"]),
+                worst_markout_bps=None if stored_raw["worst_markout_bps"] is None else float(stored_raw["worst_markout_bps"]),
+                last_aggregate_id=stored_raw["last_aggregate_id"],
+                last_event_time=None if stored_raw["last_event_time"] is None else datetime.fromisoformat(stored_raw["last_event_time"]),
+            )
+            if (
+                state != stored_state
+                or coverage_as_of != datetime.fromisoformat(row["proof_coverage_as_of"])
+                or proof_digest.strip() != row["proof_digest"]
+                or proven_through_aggregate_id
+                != int(row["proof_proven_through_aggregate_id"])
+                or terminal_reason != row["proof_terminal_reason"]
+            ):
+                raise ValueError("recovery apply diverges from the stored proof")
+            if already_recovering:
+                connection.execute("COMMIT")
+                return False
+            target = row["conflict_target_aggregate_id"]
+            if target is None or proven_through_aggregate_id < int(target):
+                raise ValueError("recovery proof does not cover the observed conflict target")
+            if state.last_aggregate_id is None or state.last_aggregate_id < proven_through_aggregate_id:
+                raise ValueError("recovered state does not reach the proof boundary")
+            if state.filled_quantity < float(row["cumulative_filled_quantity"]):
+                raise ValueError("passive fill quantity cannot regress")
+            if coverage_as_of.astimezone(timezone.utc).isoformat() < row["coverage_as_of"]:
+                raise ValueError("passive coverage watermark cannot regress")
+            next_version = prior_version + 1
+            finalized = connection.execute(
+                """
+                UPDATE passive_order_projections SET
+                    effective_queue_remaining = ?, cumulative_filled_quantity = ?,
+                    worst_markout_bps = ?, last_aggregate_id = ?, last_event_time = ?,
+                    coverage_as_of = ?, working = 1, terminal_reason = NULL,
+                    coverage_state = ?, version = ?
+                WHERE client_order_id = ? AND version = ?
+                """,
+                (
+                    state.effective_queue_remaining,
+                    state.filled_quantity,
+                    state.worst_markout_bps,
+                    state.last_aggregate_id,
+                    None if state.last_event_time is None else state.last_event_time.astimezone(timezone.utc).isoformat(),
+                    coverage_as_of.astimezone(timezone.utc).isoformat(),
+                    recovering_state,
+                    next_version,
+                    row["client_order_id"],
+                    prior_version,
+                ),
+            ).rowcount
+            if finalized != 1:
+                raise ApprovalConflict("passive recovery finalize CAS lost")
+            connection.execute("COMMIT")
+            return True
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    def finalize_passive_conflict_recovery(
+        self, command_id: str, *, lease: OwnerLease, now: datetime
+    ) -> bool:
+        """Clear a recovered conflict only after fill/protection economic convergence."""
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            self._assert_effect_fence(connection, lease, now)
+            if connection.execute(
+                "SELECT 1 FROM passive_conflict_resolution_outcomes WHERE command_id = ?",
+                (command_id.strip(),),
+            ).fetchone() is not None:
+                connection.execute("COMMIT")
+                return False
+            row = connection.execute(
+                """
+                SELECT rr.*, pp.version, pp.coverage_state, pp.working,
+                       pp.terminal_reason AS passive_terminal_reason,
+                       pp.cumulative_filled_quantity AS tape_fill,
+                       p.status AS projection_status,
+                       p.cumulative_filled_quantity AS projection_fill,
+                       p.protected_quantity, p.active_protection_quantities,
+                       r.state AS reservation_state, o.state AS outbox_state,
+                       o.reason AS outbox_reason, i.state AS intent_state
+                FROM passive_conflict_resolution_requests rr
+                JOIN passive_order_projections pp USING (client_order_id)
+                JOIN execution_projections p USING (client_order_id)
+                JOIN effect_approvals a USING (client_order_id)
+                JOIN effect_outbox o USING (client_order_id)
+                LEFT JOIN risk_reservations r ON r.reservation_id = a.reservation_id
+                LEFT JOIN intents i ON i.intent_id = r.intent_id
+                WHERE rr.command_id = ?
+                """,
+                (command_id.strip(),),
+            ).fetchone()
+            if row is None or row["state"] != "pending":
+                raise ValueError("pending passive recovery request does not exist")
+            expected_recovering = f"recovering:{command_id.strip()}"
+            if row["coverage_state"] != expected_recovering:
+                raise ValueError("passive recovery is not awaiting economic convergence")
+            tape_fill = float(row["tape_fill"])
+            projection_fill = float(row["projection_fill"])
+            terminal_recovery = row["proof_terminal_reason"] is not None
+            rejection_reason = row["outbox_reason"] or ""
+            authority_rejected = (
+                rejection_reason.startswith("recovered_fill_rejected:")
+                and not bool(row["working"])
+                and row["passive_terminal_reason"]
+                == f"canceled:{rejection_reason}"
+                and row["intent_state"] in (None, "consumed")
+            )
+            if authority_rejected:
+                status = ExecutionStatus(row["projection_status"])
+                if status is ExecutionStatus.CANCELED:
+                    terminal_economics = (
+                        row["reservation_state"] == ReservationState.RELEASED.value
+                        and row["outbox_state"] == EffectState.DENIED.value
+                    )
+                elif status is ExecutionStatus.PARTIALLY_FILLED:
+                    terminal_economics = (
+                        row["reservation_state"] == ReservationState.CONSUMED.value
+                        and row["outbox_state"] == EffectState.TERMINAL.value
+                    )
+                else:
+                    terminal_economics = False
+                fills_converged = (
+                    terminal_economics and projection_fill <= tape_fill + 1e-9
+                )
+            else:
+                fills_converged = (
+                    projection_fill + 1e-9 >= tape_fill
+                    if terminal_recovery
+                    else math.isclose(
+                        tape_fill, projection_fill, rel_tol=0.0, abs_tol=1e-9
+                    )
+                )
+            if not fills_converged:
+                raise ApprovalConflict("recovered passive fill has not reached the execution projection")
+            if projection_fill > 0.0:
+                active_protection = sum(
+                    float(item[1]) for item in json.loads(row["active_protection_quantities"])
+                )
+                if (
+                    float(row["protected_quantity"]) + 1e-9 < projection_fill
+                    or active_protection + 1e-9 < projection_fill
+                ):
+                    raise ApprovalConflict("recovered passive fill is not fully protected")
+            prior_version = int(row["expected_version"])
+            next_version = int(row["version"]) + 1
+            passive_updated = connection.execute(
+                """
+                UPDATE passive_order_projections SET
+                    coverage_state = 'ok', conflict_kind = NULL,
+                    conflict_expected_aggregate_id = NULL,
+                    conflict_observed_aggregate_id = NULL,
+                    conflict_target_aggregate_id = NULL,
+                    working = ?, terminal_reason = ?, version = ?
+                WHERE client_order_id = ? AND version = ? AND coverage_state = ?
+                """,
+                (
+                    0 if terminal_recovery or authority_rejected else 1,
+                    (
+                        row["passive_terminal_reason"]
+                        if authority_rejected
+                        else row["proof_terminal_reason"]
+                    ),
+                    next_version, row["client_order_id"], int(row["version"]),
+                    expected_recovering,
+                ),
+            ).rowcount
+            if passive_updated != 1:
+                raise ApprovalConflict("passive recovery outcome CAS lost")
+            connection.execute(
+                "UPDATE passive_conflict_resolution_requests SET state = 'applied' "
+                "WHERE command_id = ? AND state = 'pending'",
+                (command_id.strip(),),
+            )
+            connection.execute(
+                """
+                INSERT INTO passive_conflict_resolution_outcomes VALUES
+                (?, ?, ?, 'applied', ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    command_id.strip(), row["client_order_id"], row["action"],
+                    prior_version, next_version, row["proof_digest"],
+                    now.astimezone(timezone.utc).isoformat(),
+                    (
+                        "contiguous_public_tape_recovered_with_authority_rejected_fill"
+                        if authority_rejected
+                        else "contiguous_public_tape_recovered_and_economically_converged"
+                    ),
+                    lease.fencing_token,
+                ),
+            )
+            connection.execute("COMMIT")
+            return True
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    def passive_recoveries_ready_to_finalize(self) -> tuple[str, ...]:
+        """Return crash-resumable recoveries whose economic consumers already converged."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT rr.command_id, rr.proof_terminal_reason, pp.working,
+                       pp.terminal_reason AS passive_terminal_reason,
+                       pp.cumulative_filled_quantity AS tape_fill,
+                       p.status AS projection_status,
+                       p.cumulative_filled_quantity AS projection_fill,
+                       p.protected_quantity, p.active_protection_quantities,
+                       r.state AS reservation_state, o.state AS outbox_state,
+                       o.reason AS outbox_reason,
+                       i.state AS intent_state
+                FROM passive_conflict_resolution_requests rr
+                JOIN passive_order_projections pp USING (client_order_id)
+                JOIN execution_projections p USING (client_order_id)
+                JOIN effect_approvals a USING (client_order_id)
+                JOIN effect_outbox o USING (client_order_id)
+                LEFT JOIN risk_reservations r ON r.reservation_id = a.reservation_id
+                LEFT JOIN intents i ON i.intent_id = r.intent_id
+                WHERE rr.state = 'pending' AND rr.action = ?
+                  AND pp.coverage_state = 'recovering:' || rr.command_id
+                ORDER BY rr.requested_at, rr.command_id
+                """,
+                (PassiveConflictResolutionAction.RECOVER.value,),
+            ).fetchall()
+        ready: list[str] = []
+        for row in rows:
+            tape_fill = float(row["tape_fill"])
+            projection_fill = float(row["projection_fill"])
+            rejection_reason = row["outbox_reason"] or ""
+            authority_rejected = (
+                rejection_reason.startswith("recovered_fill_rejected:")
+                and not bool(row["working"])
+                and row["passive_terminal_reason"]
+                == f"canceled:{rejection_reason}"
+            )
+            terminal = row["proof_terminal_reason"] is not None or authority_rejected
+            if terminal:
+                # CONSUMED intents are intentionally ephemeral and may already have been
+                # reaped after terminal settlement. READY still means the normal economic
+                # lane has not finished; NULL is acceptable only because the reservation,
+                # outbox, execution projection and protection checks below independently
+                # prove terminal convergence.
+                if row["intent_state"] not in (None, "consumed"):
+                    continue
+                status = ExecutionStatus(row["projection_status"])
+                if status is ExecutionStatus.CANCELED:
+                    if (
+                        row["reservation_state"] != ReservationState.RELEASED.value
+                        or row["outbox_state"] != EffectState.DENIED.value
+                    ):
+                        continue
+                elif status is ExecutionStatus.PARTIALLY_FILLED:
+                    if (
+                        row["reservation_state"] != ReservationState.CONSUMED.value
+                        or row["outbox_state"] != EffectState.TERMINAL.value
+                    ):
+                        continue
+                elif status is ExecutionStatus.FILLED:
+                    if (
+                        authority_rejected
+                        or row["reservation_state"] != ReservationState.CONSUMED.value
+                    ):
+                        continue
+                else:
+                    continue
+                if authority_rejected:
+                    if projection_fill > tape_fill + 1e-9:
+                        continue
+                elif projection_fill + 1e-9 < tape_fill:
+                    continue
+            elif not math.isclose(
+                tape_fill, projection_fill, rel_tol=0.0, abs_tol=1e-9
+            ):
+                continue
+            if projection_fill > 0.0:
+                active = sum(
+                    float(item[1])
+                    for item in json.loads(row["active_protection_quantities"])
+                )
+                if (
+                    float(row["protected_quantity"]) + 1e-9 < projection_fill
+                    or active + 1e-9 < projection_fill
+                ):
+                    continue
+            ready.append(row["command_id"])
+        return tuple(ready)
+
+    def mark_passive_recovery_terminal(
+        self, command_id: str, *, lease: OwnerLease, now: datetime
+    ) -> bool:
+        """Expose a proof-derived terminal to the normal settlement path while blocked."""
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            self._assert_effect_fence(connection, lease, now)
+            row = connection.execute(
+                """
+                SELECT rr.client_order_id, rr.proof_terminal_reason, pp.version,
+                       pp.coverage_state, pp.working, pp.terminal_reason
+                FROM passive_conflict_resolution_requests rr
+                JOIN passive_order_projections pp USING (client_order_id)
+                WHERE rr.command_id = ? AND rr.state = 'pending'
+                """,
+                (command_id.strip(),),
+            ).fetchone()
+            if row is None or row["proof_terminal_reason"] is None:
+                raise ValueError("recovery command has no terminal proof")
+            expected_state = f"recovering:{command_id.strip()}"
+            if row["coverage_state"] != expected_state:
+                raise ValueError("terminal recovery is not in recovering state")
+            if not row["working"]:
+                connection.execute("COMMIT")
+                if row["terminal_reason"] != row["proof_terminal_reason"]:
+                    raise ValueError("terminal recovery replay diverges")
+                return False
+            updated = connection.execute(
+                """
+                UPDATE passive_order_projections SET working = 0, terminal_reason = ?,
+                    version = version + 1
+                WHERE client_order_id = ? AND version = ? AND working = 1
+                  AND coverage_state = ?
+                """,
+                (
+                    row["proof_terminal_reason"], row["client_order_id"],
+                    int(row["version"]), expected_state,
+                ),
+            ).rowcount
+            if updated != 1:
+                raise ApprovalConflict("terminal recovery CAS lost")
+            connection.execute("COMMIT")
+            return True
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    def apply_passive_conflict_abandon(
+        self,
+        command_id: str,
+        *,
+        lease: OwnerLease,
+        now: datetime,
+        cancel_event: ExecutionEvent | None = None,
+    ) -> bool:
+        """Atomically abandon only the unknown residual while preserving known fills.
+
+        Zero fill is sealed as CANCELED/DENIED/RELEASED. A known partial/full fill is
+        accepted only after the execution projection has caught up and active protection
+        covers the complete known quantity; the position, fills, fees and STOPs are untouched.
+        """
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            self._assert_effect_fence(connection, lease, now)
+            if connection.execute(
+                "SELECT 1 FROM passive_conflict_resolution_outcomes WHERE command_id = ?",
+                (command_id.strip(),),
+            ).fetchone() is not None:
+                connection.execute("COMMIT")
+                return False
+            row = connection.execute(
+                """
+                SELECT rr.command_id, rr.client_order_id, rr.action,
+                       rr.expected_version, rr.expected_coverage_state,
+                       rr.ack_unknown_fills, rr.state AS request_state,
+                       pp.version, pp.coverage_state, pp.working,
+                       pp.cumulative_filled_quantity AS tape_fill,
+                       p.status AS projection_status,
+                       p.cumulative_filled_quantity AS projection_fill,
+                       p.protected_quantity, p.active_protection_quantities,
+                       a.approval_id, a.reservation_id, a.state AS approval_state,
+                       o.state AS outbox_state, o.action AS outbox_action,
+                       r.state AS reservation_state, r.intent_id
+                FROM passive_conflict_resolution_requests rr
+                JOIN passive_order_projections pp USING (client_order_id)
+                JOIN execution_projections p USING (client_order_id)
+                JOIN effect_approvals a USING (client_order_id)
+                JOIN effect_outbox o USING (client_order_id)
+                LEFT JOIN risk_reservations r ON r.reservation_id = a.reservation_id
+                WHERE rr.command_id = ?
+                """,
+                (command_id.strip(),),
+            ).fetchone()
+            if row is None or row["request_state"] != "pending":
+                raise ValueError("pending passive abandon request does not exist")
+            if PassiveConflictResolutionAction(row["action"]) is not PassiveConflictResolutionAction.ABANDON:
+                raise ValueError("resolution request is not abandon")
+            if not bool(row["ack_unknown_fills"]):
+                raise ApprovalConflict("passive abandon lacks durable unknown-fill acknowledgement")
+            prior_version = int(row["version"])
+            if (
+                not row["working"]
+                or prior_version != int(row["expected_version"])
+                or row["coverage_state"] != row["expected_coverage_state"]
+            ):
+                raise ValueError("passive conflict snapshot is stale")
+            tape_fill = float(row["tape_fill"])
+            projection_fill = float(row["projection_fill"])
+            if not math.isclose(tape_fill, projection_fill, rel_tol=0.0, abs_tol=1e-9):
+                raise ApprovalConflict("known passive fill has not reached the execution projection")
+            if row["outbox_action"] not in (OrderAction.ENTRY.value, OrderAction.ADD.value):
+                raise ApprovalConflict("passive abandon requires an ENTRY or ADD effect")
+            if (
+                EffectState(row["outbox_state"]) is not EffectState.CLAIMED
+                or EffectState(row["approval_state"]) is not EffectState.CLAIMED
+            ):
+                raise ApprovalConflict("passive abandon requires a live CLAIMED effect")
+            request_reason = connection.execute(
+                "SELECT reason FROM passive_conflict_resolution_requests WHERE command_id = ?",
+                (command_id.strip(),),
+            ).fetchone()["reason"]
+            reason = f"abandoned:{request_reason}"
+            if tape_fill == 0.0:
+                if cancel_event is None or cancel_event.status is not ExecutionStatus.CANCELED:
+                    raise ApprovalConflict("zero-fill passive abandon requires a CANCELED event")
+                if (
+                    cancel_event.client_order_id != row["client_order_id"]
+                    or cancel_event.cumulative_filled_quantity != 0.0
+                    or cancel_event.observed_at != now
+                ):
+                    raise ApprovalConflict("zero-fill cancel event does not match the resolution")
+                if ExecutionStatus(row["projection_status"]) is not ExecutionStatus.NEW:
+                    raise ApprovalConflict("zero-fill passive abandon requires a NEW projection")
+                if row["reservation_state"] not in (
+                    ReservationState.RESERVED.value,
+                    ReservationState.RELEASE_PENDING.value,
+                    ReservationState.RELEASED.value,
+                ):
+                    raise ApprovalConflict("zero-fill passive reservation is not releasable")
+                self._record_lifecycle_event_in_transaction(
+                    connection, cancel_event, protection=False
+                )
+                reservation_target = ReservationState.RELEASED.value
+                outbox_target = EffectState.DENIED.value
+                approval_target = EffectState.DENIED.value
+            else:
+                status = ExecutionStatus(row["projection_status"])
+                if status not in (ExecutionStatus.PARTIALLY_FILLED, ExecutionStatus.FILLED):
+                    raise ApprovalConflict("known fill must be PARTIALLY_FILLED or FILLED")
+                expected_reservation = (
+                    ReservationState.PARTIALLY_CONSUMED.value
+                    if status is ExecutionStatus.PARTIALLY_FILLED
+                    else ReservationState.CONSUMED.value
+                )
+                if row["reservation_state"] != expected_reservation:
+                    raise ApprovalConflict(
+                        "known passive fill reservation does not match its projection"
+                    )
+                active_protection = sum(
+                    float(item[1]) for item in json.loads(row["active_protection_quantities"])
+                )
+                if (
+                    float(row["protected_quantity"]) + 1e-9 < tape_fill
+                    or active_protection + 1e-9 < tape_fill
+                ):
+                    raise ApprovalConflict("known passive fill is not fully protected")
+                reservation_target = ReservationState.CONSUMED.value
+                outbox_target = EffectState.TERMINAL.value
+                approval_target = EffectState.TERMINAL.value
+
+            next_version = prior_version + 1
+            updated = connection.execute(
+                """
+                UPDATE passive_order_projections SET
+                    working = 0, terminal_reason = ?, coverage_state = ?,
+                    conflict_kind = NULL, conflict_expected_aggregate_id = NULL,
+                    conflict_observed_aggregate_id = NULL,
+                    conflict_target_aggregate_id = NULL, version = ?
+                WHERE client_order_id = ? AND version = ? AND working = 1
+                """,
+                (
+                    reason,
+                    f"resolved:abandon:{command_id.strip()}",
+                    next_version,
+                    row["client_order_id"],
+                    prior_version,
+                ),
+            ).rowcount
+            if updated != 1:
+                raise ApprovalConflict("passive abandon CAS lost")
+            connection.execute(
+                "UPDATE effect_outbox SET state = ?, reason = ? WHERE approval_id = ?",
+                (outbox_target, reason, row["approval_id"]),
+            )
+            connection.execute(
+                "UPDATE effect_approvals SET state = ?, reason = ? WHERE approval_id = ?",
+                (approval_target, reason, row["approval_id"]),
+            )
+            if row["reservation_id"] is not None:
+                connection.execute(
+                    """
+                    UPDATE risk_reservations SET state = ?, residual_risk_cash = NULL,
+                        residual_notional = NULL, residual_initial_margin = NULL
+                    WHERE reservation_id = ?
+                    """,
+                    (reservation_target, row["reservation_id"]),
+                )
+            # scenario intents share runtime.sqlite3 with effects. Keeping this transition in
+            # the same transaction prevents a crash from leaving a terminal economic effect
+            # paired with a READY intent that can be re-driven.
+            if row["intent_id"] is None:
+                raise ApprovalConflict("passive abandon has no durable intent identity")
+            consumed = connection.execute(
+                "UPDATE intents SET state = 'consumed' WHERE intent_id = ? AND state = 'ready'",
+                (row["intent_id"],),
+            ).rowcount
+            if consumed not in (0, 1):
+                raise RuntimeError("passive abandon consumed an invalid number of intents")
+            connection.execute(
+                "UPDATE passive_conflict_resolution_requests SET state = 'applied' "
+                "WHERE command_id = ? AND state = 'pending'",
+                (command_id.strip(),),
+            )
+            connection.execute(
+                """
+                INSERT INTO passive_conflict_resolution_outcomes VALUES
+                (?, ?, ?, 'applied', ?, ?, NULL, ?, ?, ?)
+                """,
+                (
+                    command_id.strip(), row["client_order_id"], row["action"],
+                    prior_version, next_version,
+                    now.astimezone(timezone.utc).isoformat(), reason,
+                    lease.fencing_token,
+                ),
+            )
+            connection.execute("COMMIT")
+            return True
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
 
     def working_passive_symbols(self) -> frozenset[str]:
         """tape collector 의 poll 대상 — working maker 가 있는 심볼만 (설계 §② 수집 방식)."""
@@ -2635,7 +3881,8 @@ class SqliteEffectStore:
                 # 관문)서 거부한다. 리스크-감소(REDUCE/PROTECT)는 대상 아님(구조확정 2).
                 tape_conflict = connection.execute(
                     "SELECT 1 FROM passive_order_projections "
-                    "WHERE symbol = ? AND working = 1 AND coverage_state != 'ok' LIMIT 1",
+                    "WHERE symbol = ? AND (coverage_state LIKE 'conflict:%' "
+                    "OR coverage_state LIKE 'recovering:%') LIMIT 1",
                     (order.symbol,),
                 ).fetchone()
                 if tape_conflict is not None:
@@ -3113,7 +4360,9 @@ class SqliteEffectStore:
         finally:
             connection.close()
 
-    def settle_passive_residual(self, client_order_id: str) -> bool:
+    def settle_passive_residual(
+        self, client_order_id: str, *, reason: str | None = None
+    ) -> bool:
         """Terminal partial maker 의 잔여 cap과 claimed effect를 원자적으로 종결한다.
 
         체결분은 position(heat)이 계상하므로 reservation 을 PARTIALLY_CONSUMED→CONSUMED 로
@@ -3121,7 +4370,13 @@ class SqliteEffectStore:
         은 PARTIALLY_FILLED 로 남는다 — X6 단발 partial 과 동일한 "부분 포지션 개설" 종결
         형이다. Tape 관측 수명이 끝난 ``working=0`` 행만 정산하고, 같은
         transaction 에서 outbox도 TERMINAL로 닫아 intent reaper의 보존 근거와
-        경제적 수명이 일치한다. 멱등: 이미 CONSUMED 면 False."""
+        경제적 수명이 일치한다. ``reason``은 kill epoch 전진처럼 verified recovery
+        tape와 경제 원장을 의도적으로 분리한 terminal disposition을 durable 기록해 crash
+        sweeper가 회계 유실과 구분하게 한다. 멱등: 이미 CONSUMED 면 False."""
+        if reason is not None:
+            reason = reason.strip()
+            if not reason:
+                raise ValueError("reason must be non-empty when provided")
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             updated = connection.execute(
@@ -3155,7 +4410,7 @@ class SqliteEffectStore:
                     """,
                     (
                         EffectState.TERMINAL.value,
-                        "passive_residual_settled",
+                        reason or "passive_residual_settled",
                         client_order_id.strip(),
                         EffectState.CLAIMED.value,
                     ),
@@ -3163,6 +4418,32 @@ class SqliteEffectStore:
                 if terminalized != 1:
                     raise RuntimeError(
                         "passive residual settlement did not terminalize one claimed effect"
+                    )
+            else:
+                converged = connection.execute(
+                    """
+                    SELECT r.state AS reservation_state, o.state AS outbox_state,
+                           o.reason AS outbox_reason
+                    FROM effect_approvals a
+                    JOIN effect_outbox o ON o.approval_id = a.approval_id
+                    LEFT JOIN risk_reservations r
+                      ON r.reservation_id = a.reservation_id
+                    WHERE a.client_order_id = ?
+                    """,
+                    (client_order_id.strip(),),
+                ).fetchone()
+                if (
+                    converged is None
+                    or converged["reservation_state"]
+                    != ReservationState.CONSUMED.value
+                    or converged["outbox_state"] != EffectState.TERMINAL.value
+                    or (
+                        reason is not None
+                        and converged["outbox_reason"] != reason
+                    )
+                ):
+                    raise ApprovalConflict(
+                        "passive residual disposition did not economically converge"
                     )
             connection.execute("COMMIT")
         return updated == 1
@@ -3500,9 +4781,11 @@ class SqliteEffectStore:
         fill 0 인 resting maker 는 protection debt 가 없어 기존 보존집합에 안 걸리는데,
         intent 는 drive 의 유일한 복구 재료(밴드·무효화·payoff 좌표)다 — TTL(15분) reap 이
         working 주문뿐 아니라 collector가 먼저 terminal로 닫은 주문의 잔여 정산·폴백을
-        고아로 만들 수 있다. 관측 ``working``이 아니라 reservation의
-        RESERVED/PARTIALLY_CONSUMED가 미정산 경제 수명 SSOT다. Full fill의 outbox는
-        기존 효과 수명 규약상 CLAIMED에 남을 수 있으므로 보존 근거로 쓰지 않는다."""
+        고아로 만들 수 있다. 정상 수명은 reservation의 RESERVED/PARTIALLY_CONSUMED가
+        SSOT지만, coverage conflict working 행은 reaper가 reservation을 먼저 RELEASED로
+        바꿔도 operator resolution이 intent 없이 고아가 되면 안 되므로 별도로 보존한다.
+        Full fill의 outbox는 기존 효과 수명 규약상 CLAIMED에 남을 수 있으므로 보존 근거로
+        쓰지 않는다."""
         with self._connect() as connection:
             rows = connection.execute(
                 """
@@ -3511,6 +4794,8 @@ class SqliteEffectStore:
                 JOIN effect_approvals a ON a.reservation_id = r.reservation_id
                 JOIN passive_order_projections pp ON pp.client_order_id = a.client_order_id
                 WHERE r.state IN (?, ?)
+                   OR pp.coverage_state LIKE 'conflict:%'
+                   OR pp.coverage_state LIKE 'recovering:%'
                 """,
                 (
                     ReservationState.RESERVED.value,

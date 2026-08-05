@@ -28,6 +28,52 @@ python3 scripts/ops/crypto_ctl.py <target> <action> [옵션]
 | `--no-dash` | off | `bot start/restart` 시 대시보드를 함께 띄우지 않음 |
 | `CRYPTO_OPS_PYTHON` (env) | `sys.executable` | 기동에 쓸 인터프리터 |
 
+## Passive tape conflict 해소
+
+coverage conflict는 tape가 불완전하다는 뜻이므로 `coverage_state='ok'` 직접 수정이나
+빈 구간 체결량 추정을 금지한다. 아래 명령은 `runtime.sqlite3`를 수동 편집하지 않고
+**immutable operator request**를 적재한다. 실제 경제 상태 변경은 런타임의 기존
+`effect-outbox` fencing 아래에서만 적용된다.
+
+```bash
+# 1) 현재 conflict와 exact version 확인(read-only, mode=ro)
+PYTHONPATH=00_auto_trade/src python3 -m auto_trade.app \
+  passive-conflict-status --data-dir data/auto_trade_runtime
+
+# 2-A) 저장된 gap target까지 public aggTrades를 연속 재수집해 복구
+# 기본은 dry-run. --apply도 '해결 완료'가 아니라 request STAGED다.
+PYTHONPATH=00_auto_trade/src python3 -m auto_trade.app \
+  passive-conflict-recover --data-dir data/auto_trade_runtime \
+  --client-order-id <exact-id> --expected-version <n> \
+  --command-id <unique-id> --operator <operator-id> --reason "<note>" --apply
+
+# 2-B) 확인된 체결·STOP은 보존하고 unknown residual만 명시 종결
+PYTHONPATH=00_auto_trade/src python3 -m auto_trade.app \
+  passive-conflict-abandon --data-dir data/auto_trade_runtime \
+  --client-order-id <exact-id> --expected-version <n> \
+  --command-id <unique-id> --operator <operator-id> --reason "<note>" \
+  --ack-unknown-fills --apply
+
+# RECOVER가 영구 불능이면 pending 명령을 감사행과 함께 취소한 뒤 ABANDON 선택 가능
+PYTHONPATH=00_auto_trade/src python3 -m auto_trade.app \
+  passive-resolution-cancel --data-dir data/auto_trade_runtime \
+  --command-id <id> --operator <operator-id> --reason "<note>" --apply
+
+# staged/applied/canceled/missing 확인
+PYTHONPATH=00_auto_trade/src python3 -m auto_trade.app \
+  passive-resolution-status --data-dir data/auto_trade_runtime --command-id <id>
+```
+
+- `status`, `resolution-status`, dry-run은 SQLite `mode=ro`; DB·schema를 만들거나 고치지 않는다.
+- `recover --apply`는 request만 적재한다. collector가 public `/fapi/v1/aggTrades` 원문을
+  연속 재생하고, entry lane이 known fill 반영·전량 STOP 보호·terminal 정산까지 끝낸 뒤에만
+  outcome이 `applied`가 되고 same-symbol 차단이 풀린다.
+- `abandon --apply`는 `--ack-unknown-fills`를 durable request에 기록한다. zero-fill은
+  CANCELED/DENIED/RELEASED, partial은 확인 체결·포지션·STOP을 그대로 두고 residual cap만
+  CONSUMED/TERMINAL로 닫는다. 포지션 flatten은 이 명령의 책임이 아니다.
+- stale version, live fence 경합, proof gap, tape↔projection 불일치, 보호수량 부족은 모두
+  상태 변경 없이 실패한다.
+
 ### 상태 판정 — "봇이 살아서 일하고 있나"
 
 `status` 는 "프로세스 살아있음"으로 끝내지 않는다. **2026-07-20 사고**(프로세스는

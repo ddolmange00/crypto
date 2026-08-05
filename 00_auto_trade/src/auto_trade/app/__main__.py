@@ -30,7 +30,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
+import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Sequence
 
@@ -42,6 +45,11 @@ from auto_trade.infra.config import (
     load_numeric_tuning,
 )
 from auto_trade.infra.resolver import install_resilient_resolver
+from auto_trade.infra.effect_store import (
+    PassiveConflictResolutionAction,
+    PassiveConflictResolutionRequest,
+    SqliteEffectStore,
+)
 
 # 운영자 튜닝 파일이 사는 곳 = 레포 루트의 ``config/`` (대표님이 직접 여는 디렉터리).
 # __main__.py 는 ``00_auto_trade/src/auto_trade/app/`` 에 있으므로 5단계 위가 레포 루트다.
@@ -64,7 +72,12 @@ def _parse_args(argv: Optional[Sequence[str]]) -> argparse.Namespace:
         "command",
         nargs="?",
         default="run",
-        choices=("run", "scan-once", "kill-manual", "kill-clear"),
+        choices=(
+            "run", "scan-once", "kill-manual", "kill-clear",
+            "passive-conflict-status", "passive-conflict-recover",
+            "passive-conflict-abandon", "passive-resolution-status",
+            "passive-resolution-cancel",
+        ),
         help=(
             "run: long-lived paper-shadow runtime; scan-once: one scan tick then stop; "
             "kill-manual: operator manual full-exit trip (needs --reason); kill-clear: release it"
@@ -91,7 +104,237 @@ def _parse_args(argv: Optional[Sequence[str]]) -> argparse.Namespace:
             "never clearable here."
         ),
     )
+    parser.add_argument("--client-order-id", default=None)
+    parser.add_argument("--expected-version", type=int, default=None)
+    parser.add_argument("--command-id", default=None)
+    parser.add_argument("--operator", default=None)
+    parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="stage the resolution command (default is a read-only dry-run)",
+    )
+    parser.add_argument(
+        "--ack-unknown-fills",
+        action="store_true",
+        help="required for abandon: explicitly accept that the unknown residual is not inferred",
+    )
     return parser.parse_args(argv)
+
+
+def _effect_store(data_dir: str, *, initialize: bool = False) -> SqliteEffectStore:
+    """Open the runtime store; status/dry-run stay schema-write-free."""
+    path = Path(data_dir) / "runtime.sqlite3"
+    if not initialize and not path.is_file():
+        raise SystemExit(f"runtime database not found: {path}")
+    return SqliteEffectStore(
+        path, initialize=initialize, read_only=not initialize
+    )
+
+
+def _passive_row_dict(store: SqliteEffectStore, client_order_id: str) -> dict:
+    row = store.read_passive_order(client_order_id)
+    if row is None:
+        raise SystemExit(f"passive order not found: {client_order_id}")
+    pending = store.pending_passive_conflict_resolution(client_order_id)
+    projection = store.read_projection(client_order_id)
+    return {
+        "client_order_id": row.client_order_id,
+        "symbol": row.symbol,
+        "side": row.side.value,
+        "version": row.version,
+        "working": row.working,
+        "coverage_state": row.coverage_state,
+        "conflict_kind": row.conflict_kind,
+        "conflict_expected_aggregate_id": row.conflict_expected_aggregate_id,
+        "conflict_observed_aggregate_id": row.conflict_observed_aggregate_id,
+        "conflict_target_aggregate_id": row.conflict_target_aggregate_id,
+        "last_aggregate_id": row.state.last_aggregate_id,
+        "tape_filled_quantity": row.state.filled_quantity,
+        "execution_status": projection.status.value,
+        "execution_filled_quantity": projection.cumulative_filled_quantity,
+        "protected_quantity": projection.protected_quantity,
+        "outbox_state": (
+            None if store.outbox_state(client_order_id) is None
+            else store.outbox_state(client_order_id).value
+        ),
+        "pending_resolution": None if pending is None else {
+            "command_id": pending.command_id,
+            "action": pending.action.value,
+            "operator": pending.operator_id,
+            "reason": pending.reason,
+            "requested_at": pending.requested_at.isoformat(),
+            "proof_ready": store.passive_recovery_proof(pending.command_id) is not None,
+        },
+    }
+
+
+def _passive_conflict_status(data_dir: str, client_order_id: str | None) -> None:
+    store = _effect_store(data_dir)
+    try:
+        rows = (
+            (store.read_passive_order(client_order_id),)
+            if client_order_id
+            else store.passive_conflicts()
+        )
+    except sqlite3.OperationalError as exc:
+        raise SystemExit(
+            "passive resolution schema upgrade required; an explicit --apply command "
+            "performs the additive migration before staging"
+        ) from exc
+    if client_order_id and rows[0] is None:
+        raise SystemExit(f"passive order not found: {client_order_id}")
+    try:
+        payload = [
+            _passive_row_dict(store, row.client_order_id)
+            for row in rows
+            if row is not None
+        ]
+    except sqlite3.OperationalError as exc:
+        raise SystemExit("passive resolution schema upgrade required") from exc
+    print(json.dumps(payload, sort_keys=True, ensure_ascii=False))
+
+
+def _stage_passive_resolution(args: argparse.Namespace, action: PassiveConflictResolutionAction) -> None:
+    for name in ("client_order_id", "command_id", "operator", "reason"):
+        value = getattr(args, name)
+        if value is None or not str(value).strip():
+            raise SystemExit(f"{args.command} requires --{name.replace('_', '-')}")
+    if args.expected_version is None or args.expected_version < 0:
+        raise SystemExit(f"{args.command} requires --expected-version >= 0")
+    if action is PassiveConflictResolutionAction.ABANDON and not args.ack_unknown_fills:
+        raise SystemExit("passive-conflict-abandon requires --ack-unknown-fills")
+    store = _effect_store(args.data_dir, initialize=args.apply)
+    row = store.read_passive_order(args.client_order_id)
+    if row is None:
+        raise SystemExit(f"passive order not found: {args.client_order_id}")
+    request = PassiveConflictResolutionRequest(
+        command_id=args.command_id,
+        client_order_id=args.client_order_id,
+        action=action,
+        expected_version=args.expected_version,
+        expected_coverage_state=row.coverage_state,
+        requested_at=datetime.now(timezone.utc),
+        operator_id=args.operator,
+        reason=args.reason,
+        ack_unknown_fills=args.ack_unknown_fills,
+    )
+    pending = store.pending_passive_conflict_resolution(args.client_order_id)
+    if pending is not None:
+        same_pending = (
+            pending.command_id == request.command_id
+            and pending.action is request.action
+            and pending.expected_version == request.expected_version
+            and pending.expected_coverage_state == request.expected_coverage_state
+            and pending.operator_id == request.operator_id
+            and pending.reason == request.reason
+            and pending.ack_unknown_fills == request.ack_unknown_fills
+        )
+        if not same_pending:
+            raise SystemExit(
+                f"another passive resolution is already pending: {pending.command_id}"
+            )
+    payload = {
+        "command_id": request.command_id,
+        "client_order_id": request.client_order_id,
+        "action": request.action.value,
+        "expected_version": request.expected_version,
+        "expected_coverage_state": request.expected_coverage_state,
+        "mode": "staged" if args.apply else "dry-run",
+    }
+    if args.apply:
+        payload["created"] = store.stage_passive_conflict_resolution(request)
+        payload["message"] = (
+            "request staged; runtime collector/entry lane must apply it"
+        )
+    else:
+        if (
+            not row.working
+            or not row.coverage_state.startswith("conflict:")
+            or row.version != args.expected_version
+        ):
+            raise SystemExit("passive conflict snapshot is stale or not resolvable")
+        if (
+            action is PassiveConflictResolutionAction.RECOVER
+            and row.conflict_target_aggregate_id is None
+        ):
+            raise SystemExit(
+                "verified recovery is unavailable: conflict has no stored aggregate target"
+            )
+        payload["created"] = False
+        payload["message"] = (
+            "dry-run only; identical request already pending"
+            if pending is not None
+            else "dry-run only; no database mutation"
+        )
+    print(json.dumps(payload, sort_keys=True, ensure_ascii=False))
+
+
+def _passive_resolution_status(data_dir: str, command_id: str | None) -> None:
+    if command_id is None or not command_id.strip():
+        raise SystemExit("passive-resolution-status requires --command-id")
+    store = _effect_store(data_dir)
+    try:
+        outcome = store.passive_conflict_resolution_outcome(command_id)
+        request = store.passive_conflict_resolution_request(command_id)
+    except sqlite3.OperationalError as exc:
+        raise SystemExit("passive resolution schema upgrade required") from exc
+    if outcome is None:
+        print(json.dumps({
+            "command_id": command_id,
+            "status": "pending" if request is not None else "missing",
+        }, sort_keys=True))
+        return
+    print(json.dumps({
+        "command_id": outcome.command_id,
+        "client_order_id": outcome.client_order_id,
+        "action": outcome.action.value,
+        "status": outcome.result,
+        "prior_version": outcome.prior_version,
+        "resulting_version": outcome.resulting_version,
+        "proof_digest": outcome.proof_digest,
+        "applied_at": outcome.applied_at.isoformat(),
+        "detail": outcome.detail,
+    }, sort_keys=True, ensure_ascii=False))
+
+
+def _cancel_passive_resolution(args: argparse.Namespace) -> None:
+    for name in ("command_id", "operator", "reason"):
+        value = getattr(args, name)
+        if value is None or not str(value).strip():
+            raise SystemExit(
+                f"passive-resolution-cancel requires --{name.replace('_', '-')}"
+            )
+    store = _effect_store(args.data_dir, initialize=args.apply)
+    request = store.passive_conflict_resolution_request(args.command_id)
+    if request is None:
+        raise SystemExit(f"resolution command not found: {args.command_id}")
+    outcome = store.passive_conflict_resolution_outcome(args.command_id)
+    if outcome is not None:
+        raise SystemExit(
+            f"resolution command is not pending: {args.command_id} ({outcome.result})"
+        )
+    if store.passive_recovery_proof(args.command_id) is not None:
+        raise SystemExit(
+            "verified recovery proof must be economically applied before disposition changes"
+        )
+    if not args.apply:
+        print(json.dumps({
+            "command_id": args.command_id,
+            "mode": "dry-run",
+            "message": "dry-run only; pending command would be canceled",
+        }, sort_keys=True))
+        return
+    canceled = store.cancel_pending_passive_conflict_resolution(
+        args.command_id,
+        operator_id=args.operator,
+        reason=args.reason,
+        canceled_at=datetime.now(timezone.utc),
+    )
+    print(json.dumps({
+        "command_id": args.command_id,
+        "mode": "canceled",
+        "changed": canceled,
+    }, sort_keys=True))
 
 
 async def _run(config: RuntimeConfig, data_dir: str) -> None:
@@ -174,6 +417,21 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         return
     if args.command == "kill-clear":
         _kill_clear(args.data_dir, args.metric)
+        return
+    if args.command == "passive-conflict-status":
+        _passive_conflict_status(args.data_dir, args.client_order_id)
+        return
+    if args.command == "passive-conflict-recover":
+        _stage_passive_resolution(args, PassiveConflictResolutionAction.RECOVER)
+        return
+    if args.command == "passive-conflict-abandon":
+        _stage_passive_resolution(args, PassiveConflictResolutionAction.ABANDON)
+        return
+    if args.command == "passive-resolution-status":
+        _passive_resolution_status(args.data_dir, args.command_id)
+        return
+    if args.command == "passive-resolution-cancel":
+        _cancel_passive_resolution(args)
         return
     # 공유기 DNS 순단 방어 (2026-07-26 실측: 바이낸스 6심볼 + 텔레그램이 동시에 EAI_NONAME 로 전멸
     # → 관측 stale → manage/kill HOLD). 성공 경로·TLS 검증·allowlist 는 불변이고, 해석이 *실패했을
