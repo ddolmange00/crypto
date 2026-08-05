@@ -2612,11 +2612,28 @@ def graduation_apply(payload: dict) -> dict:
         return {"ok": False, "error": "빈 필드가 있습니다"}
     cell_key = CellKey(strategy_id=strategy_id, regime=regime, side=side, style=style)
     store = SqliteCalibrationStore(_GRAD_CALIBRATION_DB)
+
+    def _proposal_exists(digest: str) -> bool:
+        # 승인 원장 바인딩(codex S1): record-only 제안 원장에 이 digest 의 제안이 실재해야
+        # 한다 — 현행 계약(config/code digest)으로 필터된 제안만 유효(구 dial 제안 배제).
+        from auto_trade.learn.graduation_proposals import SqliteGraduationProposalStore
+
+        if not _GRAD_LEARNING_DB.exists():
+            return False
+        return any(
+            candidate.evidence_digest == digest
+            for candidate in SqliteGraduationProposalStore(_GRAD_LEARNING_DB).proposals(
+                config_digest=store.config_digest,
+                code_digest=store.code_digest,
+            )
+        )
+
     try:
         state = store.apply_graduation_approval(
             cell_key,
             evidence_digest=evidence_digest,
             observed_at=datetime.now(timezone.utc),
+            proposal_exists=_proposal_exists,
         )
     except ValueError as exc:
         return {"ok": False, "error": f"적용 거부: {exc}"}

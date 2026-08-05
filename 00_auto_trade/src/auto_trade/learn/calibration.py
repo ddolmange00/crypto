@@ -25,6 +25,18 @@ from auto_trade.strategy.models import Side
 logger = logging.getLogger(__name__)
 
 
+def _row_availability(row: sqlite3.Row) -> str:
+    """관측의 지식 시각 — ``available_at``(신규 fold 스탬프) 없으면 ``observed_at``(레거시).
+
+    PIT 가용시계(codex S0, 2026-08-05): observed_at 은 이벤트 시각이라 gap back-fill 소급
+    스탬프를 그대로 물려받는다 — "언제 알려졌는가"는 이 함수가 소유한다."""
+    try:
+        value = row["available_at"]
+    except (KeyError, IndexError):
+        value = None
+    return value if value is not None else row["observed_at"]
+
+
 def _aware(value: datetime, name: str) -> None:
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError(f"{name} must be timezone-aware")
@@ -400,6 +412,27 @@ class SqliteCalibrationStore:
                 );
                 """
             )
+            # PIT 가용시계 승격 (codex S0 봉합, 2026-08-05 — additive): ``observed_at`` 은
+            # EVENT 시각이고, 섀도우 gap back-fill 은 몇 시간 전 bar 시각으로 체결을 소급
+            # 스탬프한다(execute/shadow.py) — 그 결과가 "언제 알려졌는가"(availability)는
+            # 별도 축이다. 이 컬럼 없이는 늦게 접힌 backdated 체결이 과거 cut 의 proof 에
+            # 소급 편입돼 walk-forward 단조성이 미래 정보를 본다(학습 lookahead).
+            # 레거시 row 백필 = observed_at(가용시각 미기록 역사에 대한 최선의 보수 근사 —
+            # 종전 거동과 byte-identical); 신규 row 는 fold 시각이 진실을 기록한다.
+            columns = {
+                row[1]
+                for row in connection.execute(
+                    "PRAGMA table_info(calibration_observations)"
+                ).fetchall()
+            }
+            if "available_at" not in columns:
+                connection.execute(
+                    "ALTER TABLE calibration_observations ADD COLUMN available_at TEXT"
+                )
+                connection.execute(
+                    "UPDATE calibration_observations SET available_at = observed_at "
+                    "WHERE available_at IS NULL"
+                )
             self._bind_store_contract(connection)
 
     @staticmethod
@@ -749,13 +782,17 @@ class SqliteCalibrationStore:
                         (position_id,),
                     ).fetchone()
                     if existing is None:
+                        # ``available_at`` = fold 시각(이 지식이 store 에 들어온 순간) —
+                        # backdated observed_at 과 독립인 PIT 가용시계(codex S0).
                         connection.execute(
                             """
-                            INSERT INTO calibration_observations VALUES (
-                                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-                            )
+                            INSERT INTO calibration_observations (
+                                position_id, strategy_id, regime, side, style,
+                                net_r, cost_r, opened_at, observed_at,
+                                correlation_cluster, source_event_ids, available_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             """,
-                            values,
+                            (*values, _timestamp(as_of)),
                         )
                         inserted += 1
                     else:
@@ -804,11 +841,13 @@ class SqliteCalibrationStore:
                                 )
                                 connection.execute(
                                     """
-                                    INSERT INTO calibration_observations VALUES (
-                                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-                                    )
+                                    INSERT INTO calibration_observations (
+                                        position_id, strategy_id, regime, side, style,
+                                        net_r, cost_r, opened_at, observed_at,
+                                        correlation_cluster, source_event_ids, available_at
+                                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                                     """,
-                                    values,
+                                    (*values, _timestamp(as_of)),
                                 )
                             else:
                                 raise ValueError("calibration observation conflict")
@@ -847,22 +886,37 @@ class SqliteCalibrationStore:
         *,
         evidence_digest: str,
         observed_at: datetime,
+        proposal_exists,
     ) -> str:
-        """대표님 승인의 유일한 집행부 — 모든 게이트를 **서버에서 재계산**한다 (grok S1 봉합).
+        """대표님 승인의 유일한 집행부 — 모든 게이트를 **서버에서 재계산**한다.
 
-        클라이언트 payload 는 어떤 판정도 공급하지 못한다: 단조성(walk-forward)·통계 게이트·
-        data digest 전부를 현재 cut 의 관측으로 이 자리에서 다시 계산하고, 호출자의
-        ``evidence_digest`` 는 그 재계산 결과와 **일치해야만** 한다(제안 quoted 필드와의
-        바인딩 — 위조 digest·큐에 없는 셀·단조성 실패 셀은 통계가 통과해도 전부 거부).
-        제안 이후 표본이 움직였으면 digest 가 어긋나 명시 거부된다(침묵 no-op 아님 — 데스크가
-        사유를 그대로 보여주고, 다음 proof tick 이 새 cut 으로 재제안한다).
+        클라이언트 payload 는 어떤 판정도 공급하지 못한다(grok S1): 단조성(walk-forward)·
+        통계 게이트·data digest 전부를 현재 cut 의 관측으로 이 자리에서 다시 계산하고,
+        호출자의 ``evidence_digest`` 는 그 재계산 결과와 **일치해야만** 한다. 제안 이후
+        표본이 움직였으면 digest 가 어긋나 명시 거부된다.
+
+        추가 hard gate 2종 (codex S1·S2):
+        * ``proposal_exists(evidence_digest) -> bool`` — record-only 제안 원장에 이 digest
+          의 제안이 실재해야 한다(주입식 port — calibration 은 proposals 평면을 import 하지
+          않는 arch 경계 유지). 게이트가 전부 통과해도 **기록된 제안 없는 승인은 거부** —
+          승인은 항상 큐에 뜬 제안에 대한 것이라는 UX 계약을 store 가 강제한다.
+        * 최종 상태 검증 — 전이 평가 후 셀이 ARMED_TIERED 가 아니면(예: 강등과 동시각
+          승인이라 재승격 시각 조건 미충족) 전체 ROLLBACK + 거부. "성공=ARMED, 실패=
+          durable 부작용 0" 원자 계약.
 
         성공 시 proof 기록 + ARMED 전이를 한 트랜잭션으로 커밋하고 결과 상태를 반환한다.
         실패는 전부 ``ValueError``(사유 한국어) — durable 부작용 0."""
         _aware(observed_at, "observed_at")
+        if not callable(proposal_exists):
+            raise ValueError("proposal_exists port 가 필요합니다 (승인 원장 바인딩)")
         digest = evidence_digest.strip()
         if not digest:
             raise ValueError("evidence_digest 가 비었습니다")
+        if not proposal_exists(digest):
+            raise ValueError(
+                "승인 대상 제안이 record-only 원장에 없습니다 — 큐에 뜬 제안만 승인 "
+                "가능합니다"
+            )
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
@@ -918,12 +972,23 @@ class SqliteCalibrationStore:
                 latest = self._latest_transition(
                     connection, cell_key, observed_at, inclusive=True
                 )
+                if (
+                    latest is None
+                    or latest["state"] != GraduationState.ARMED_TIERED.value
+                ):
+                    # 원자 계약(codex S2): 게이트·digest 가 다 맞아도 전이가 ARMED 로
+                    # 끝나지 않으면(강등 동시각 승인 등) proof 만 남기지 않는다 — 전체
+                    # 롤백 + 사유 있는 거부. 재시도는 다음 순간(observed_at 전진)에 성립.
+                    raise ValueError(
+                        "전이가 ARMED 로 커밋되지 않았습니다(강등과 동시각 승인 등) — "
+                        "잠시 후 다시 승인하십시오"
+                    )
                 connection.execute("COMMIT")
             except Exception:
                 if connection.in_transaction:
                     connection.execute("ROLLBACK")
                 raise
-        return latest["state"] if latest is not None else GraduationState.BOOTSTRAP.value
+        return latest["state"]
 
     def record_monotonicity_verification(
         self,
@@ -1211,7 +1276,8 @@ class SqliteCalibrationStore:
         )
         proof_cut_is_current = (
             not observations
-            or max(row["observed_at"] for row in observations) <= proof["data_as_of"]
+            or max(_row_availability(row) for row in observations)
+            <= proof["data_as_of"]
         )
         data_digest = self._data_digest(observations)
         eligible = (
@@ -1337,10 +1403,10 @@ class SqliteCalibrationStore:
         data_digest = self._data_digest(observations)
         monotonic = self._walk_forward_monotonic(observations)
         cut = _timestamp(as_of)
-        # By construction ``as_of`` is >= every observation's ``observed_at`` (they were filtered
+        # By construction ``as_of`` is >= every observation's availability (they were filtered
         # ``<= as_of``), so the cut is current; kept as an explicit gate for parity with the machine.
         proof_cut_is_current = not observations or (
-            max(row["observed_at"] for row in observations) <= cut
+            max(_row_availability(row) for row in observations) <= cut
         )
         gate_failures: list[str] = []
         if stats is None:
@@ -1454,10 +1520,15 @@ class SqliteCalibrationStore:
         """
         if not observations:
             return False
-        cut_points = sorted({row["observed_at"] for row in observations})
+        # cut 축 = 가용(지식) 시각 (codex S0): backdated observed_at 으로 걷으면 나중에
+        # 알려진 결과가 이른 cut 의 prefix 에 편입돼 "그때도 유지됐던 엣지" 주장이 미래
+        # 정보를 본다. 레거시 row 는 available_at=observed_at 백필이라 종전과 동일 경로.
+        cut_points = sorted({_row_availability(row) for row in observations})
         qualified = False
         for cut in cut_points:
-            prefix = tuple(row for row in observations if row["observed_at"] <= cut)
+            prefix = tuple(
+                row for row in observations if _row_availability(row) <= cut
+            )
             stats = self._statistics(prefix)
             if stats is None or stats.n_eff < self._config.minimum_cell_n_eff:
                 continue
@@ -1500,15 +1571,23 @@ class SqliteCalibrationStore:
     def _observations(
         self, connection: sqlite3.Connection, cell_key: CellKey, now: datetime
     ) -> tuple[sqlite3.Row, ...]:
+        """cut ``now`` 에서 **알려져 있던** 관측만 — 이벤트·가용 두 시계 모두 ≤ cut.
+
+        ``observed_at``(이벤트 시각)만 필터하면 gap back-fill 이 소급 스탬프한 체결이
+        "그때 이미 알았던 것"처럼 과거 cut 에 편입된다(codex S0 — 학습 lookahead).
+        정렬도 가용 시각 우선: walk-forward 는 지식이 도착한 순서로 걷는 증명이다.
+        """
+        cut = _timestamp(now)
         return tuple(
             connection.execute(
                 """
                 SELECT * FROM calibration_observations
                 WHERE strategy_id = ? AND regime = ? AND side = ? AND style = ?
                   AND observed_at <= ?
-                ORDER BY observed_at, position_id
+                  AND COALESCE(available_at, observed_at) <= ?
+                ORDER BY COALESCE(available_at, observed_at), observed_at, position_id
                 """,
-                (*self._key_values(cell_key), _timestamp(now)),
+                (*self._key_values(cell_key), cut, cut),
             ).fetchall()
         )
 

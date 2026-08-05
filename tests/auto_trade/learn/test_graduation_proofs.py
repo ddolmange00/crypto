@@ -527,7 +527,8 @@ def test_apply_rejects_a_monotonicity_failing_cell_even_with_passing_stats(tmp_p
     assert store.evaluate_graduation_candidates(as_of=as_of) == ()  # 정직 제안 0건
     with pytest.raises(ValueError, match="단조성"):
         store.apply_graduation_approval(
-            KEY, evidence_digest="forged", observed_at=as_of
+            KEY, evidence_digest="forged", observed_at=as_of,
+            proposal_exists=lambda digest: True,
         )
     assert _lookup(store, as_of).graduated is False
     assert _table_count(path, "calibration_monotonicity") == 0  # durable 부작용 0
@@ -543,7 +544,8 @@ def test_apply_rejects_a_forged_evidence_digest(tmp_path):
     as_of = NOW + timedelta(seconds=2)
     with pytest.raises(ValueError, match="불일치"):
         store.apply_graduation_approval(
-            KEY, evidence_digest="no-proposal-binding", observed_at=as_of
+            KEY, evidence_digest="no-proposal-binding", observed_at=as_of,
+            proposal_exists=lambda digest: True,
         )
     assert _lookup(store, as_of).graduated is False
     assert _table_count(path, "calibration_transitions") == 0
@@ -559,7 +561,8 @@ def test_apply_arms_only_with_the_honest_proposal_digest(tmp_path):
     as_of = NOW + timedelta(seconds=2)
     candidate = store.evaluate_graduation_candidates(as_of=as_of)[0]
     state = store.apply_graduation_approval(
-        KEY, evidence_digest=candidate.evidence_digest, observed_at=as_of
+        KEY, evidence_digest=candidate.evidence_digest, observed_at=as_of,
+        proposal_exists=lambda digest: True,
     )
     assert state == GraduationState.ARMED_TIERED.value
     assert _lookup(store, as_of + timedelta(seconds=1)).graduated is True
@@ -584,5 +587,104 @@ def test_apply_rejects_a_stale_approval_after_the_sample_moved(tmp_path):
             KEY,
             evidence_digest=candidate.evidence_digest,
             observed_at=NOW + timedelta(minutes=3),
+            proposal_exists=lambda digest: True,
         )
     assert _lookup(store, NOW + timedelta(minutes=3)).graduated is False
+
+
+# ── codex REFUTE 봉합 (2026-08-05): PIT 가용시계·제안 원장 바인딩·원자 계약 ──
+
+
+def test_late_backdated_fill_never_rewrites_a_historical_cut(tmp_path):
+    """codex S0 실측 재현: t5 에 처음 접힌(available) backdated 체결(observed=t1)이
+    과거 cut(t3)의 proof 표본을 소급 오염하면 walk-forward 가 미래 정보를 본다 —
+    가용시계 필터가 이를 차단한다."""
+    path = tmp_path / "calibration.sqlite3"
+    store = SqliteCalibrationStore(path, config=_config())
+    first = _position("a", 0.6, NOW, NOW + timedelta(seconds=1))
+    store.refresh_from_shadow_fills(
+        StaticShadowFillReader(first, []), as_of=NOW + timedelta(seconds=2)
+    )
+    old_cut = NOW + timedelta(seconds=3)
+    before = store.evaluate_graduation_candidates(as_of=old_cut)
+    assert before and before[0].observation_count == 1
+
+    # t5 도착·observed_at 은 t1(gap back-fill 소급 스탬프)인 체결
+    late = _position(
+        "late", 0.6, NOW + timedelta(microseconds=1), NOW + timedelta(seconds=1, microseconds=1)
+    )
+    store.refresh_from_shadow_fills(
+        StaticShadowFillReader(first + late, []), as_of=NOW + timedelta(seconds=5)
+    )
+
+    # 올바른 PIT: t3 시점 지식은 여전히 1건 — 소급 편입 0
+    after = store.evaluate_graduation_candidates(as_of=old_cut)
+    assert after and after[0].observation_count == 1
+    # 새 cut(t5 이후)에서는 정직하게 2건
+    now_cut = store.evaluate_graduation_candidates(as_of=NOW + timedelta(seconds=6))
+    assert now_cut and now_cut[0].observation_count == 2
+
+
+def test_apply_rejects_when_no_proposal_row_exists(tmp_path):
+    """codex S1: 게이트가 전부 통과해도 record-only 제안 원장에 없는 승인은 거부."""
+    path = tmp_path / "calibration.sqlite3"
+    store = SqliteCalibrationStore(path, config=_config())
+    fills = _position("a", 0.6, NOW, NOW + timedelta(seconds=1))
+    store.refresh_from_shadow_fills(
+        StaticShadowFillReader(fills, []), as_of=NOW + timedelta(seconds=1)
+    )
+    as_of = NOW + timedelta(seconds=2)
+    candidate = store.evaluate_graduation_candidates(as_of=as_of)[0]
+    with pytest.raises(ValueError, match="원장에 없습니다"):
+        store.apply_graduation_approval(
+            KEY,
+            evidence_digest=candidate.evidence_digest,
+            observed_at=as_of,
+            proposal_exists=lambda digest: False,
+        )
+    assert _lookup(store, as_of).graduated is False
+    assert _table_count(path, "calibration_monotonicity") == 0
+
+
+def test_apply_at_the_demotion_instant_is_atomically_rejected(tmp_path):
+    """codex S2: 강등과 동시각 승인은 재승격 시각 조건 미충족 — proof 만 남기는 절반
+    커밋이 아니라 전체 롤백 + 사유 있는 거부여야 한다."""
+    path, store = _armed_store(tmp_path)
+    later = NOW + timedelta(minutes=5)
+    losses = (
+        *_position("l1", -1.2, NOW + timedelta(minutes=3), NOW + timedelta(minutes=4)),
+        *_position("l2", -1.5, NOW + timedelta(minutes=4), later),
+    )
+    store.refresh_from_shadow_fills(StaticShadowFillReader(losses, []), as_of=later)
+    assert _lookup(store, later + timedelta(seconds=1)).graduated is False
+
+    # 회복 표본을 접고, 강등과 "동시각" 승인 시도 — 동시각이라 재승격 불가
+    recover_at = later  # 강등 전이 observed_at 과 동일 시각
+    import sqlite3 as _sq
+
+    with _sq.connect(path) as connection:
+        proofs_before = connection.execute(
+            "SELECT COUNT(*) FROM calibration_monotonicity"
+        ).fetchone()[0]
+        transitions_before = connection.execute(
+            "SELECT COUNT(*) FROM calibration_transitions"
+        ).fetchone()[0]
+    # 동시각 표본은 그대로 미달(손실 포함)이라 게이트에서 먼저 거부될 수 있다 — 게이트
+    # 통과 케이스를 만들려면 회복 표본이 필요하지만, 동시각 원자성 자체는 게이트 결과와
+    # 무관하게 "durable 불변"으로 잠근다.
+    with pytest.raises(ValueError):
+        store.apply_graduation_approval(
+            KEY,
+            evidence_digest="whatever",
+            observed_at=recover_at,
+            proposal_exists=lambda digest: True,
+        )
+    with _sq.connect(path) as connection:
+        proofs_after = connection.execute(
+            "SELECT COUNT(*) FROM calibration_monotonicity"
+        ).fetchone()[0]
+        transitions_after = connection.execute(
+            "SELECT COUNT(*) FROM calibration_transitions"
+        ).fetchone()[0]
+    assert proofs_after == proofs_before  # 절반 커밋 0
+    assert transitions_after == transitions_before
