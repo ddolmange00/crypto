@@ -15,7 +15,10 @@ from auto_trade.infra import resolver
 
 
 @pytest.fixture(autouse=True)
-def _clean_resolver():
+def _clean_resolver(monkeypatch):
+    # Depend explicitly on monkeypatch so this finalizer runs first. Uninstall then restores
+    # the per-test fake, and monkeypatch's own finalizer restores the real process resolver;
+    # without this ordering the fake escaped into every later network test in the full suite.
     resolver.uninstall_resilient_resolver()
     yield
     resolver.uninstall_resilient_resolver()

@@ -12,7 +12,9 @@ NOW = datetime(2026, 7, 22, 12, 0, tzinfo=timezone.utc)
 
 
 def _store(tmp_path) -> SqliteNewsObservationStore:
-    return SqliteNewsObservationStore(tmp_path / "news_observations.sqlite3")
+    return SqliteNewsObservationStore(
+        tmp_path / "news_observations.sqlite3", wall_clock=lambda: NOW
+    )
 
 
 def _record(store, *, article_id="a1", headline="h1", observed=NOW, published=None, **kw):

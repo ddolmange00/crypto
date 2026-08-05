@@ -32,7 +32,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 _CONNECT_TIMEOUT_SECONDS = 1.0
 # Headlines older than this are pruned: the panel shows a short recent window, and an unbounded
@@ -64,10 +64,15 @@ class SqliteNewsObservationStore:
     """Durable (WAL) append-only news history: record + windowed reads + retention."""
 
     def __init__(
-        self, path: str | Path, *, connect_timeout: float = _CONNECT_TIMEOUT_SECONDS
+        self,
+        path: str | Path,
+        *,
+        connect_timeout: float = _CONNECT_TIMEOUT_SECONDS,
+        wall_clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._path = str(path)
         self._connect_timeout = float(connect_timeout)
+        self._wall_clock = wall_clock or (lambda: datetime.now(timezone.utc))
         self._prune_lock = threading.Lock()
         self._last_prune_monotonic: Optional[float] = None
         self._initialize()
@@ -200,8 +205,9 @@ class SqliteNewsObservationStore:
                 return
             self._last_prune_monotonic = now_monotonic
         cutoff = (
-            datetime.now(timezone.utc) - timedelta(days=_RETENTION_DAYS)
-        ).timestamp()
+            _epoch(self._wall_clock(), "wall_clock")
+            - timedelta(days=_RETENTION_DAYS).total_seconds()
+        )
         try:
             connection = self._connect()
             try:
