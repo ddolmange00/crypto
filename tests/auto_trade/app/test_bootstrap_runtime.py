@@ -27,6 +27,7 @@ from auto_trade.infra.config import (
     APP_KILL_INTERVAL_KEY,
     APP_SCAN_INTERVAL_KEY,
     APP_WATCH_INTERVAL_KEY,
+    EXECUTION_PASSIVE_POLL_INTERVAL_KEY,
     EXECUTION_TAKER_FEE_KEY,
     RuntimeConfig,
     RuntimeMode,
@@ -397,7 +398,7 @@ def _mute_force_order_collector(assembled) -> None:
 
     assembled.workers._force_order_collector = _Inert()
 
-def test_run_forever_ticks_all_ten_loops_and_keeps_a_public_get_only_wire(
+def test_run_forever_ticks_every_core_loop_and_keeps_a_public_get_only_wire(
     tmp_path, monkeypatch
 ) -> None:
     # The macro lane is only wired when a data-vendor key is configured; clear them so the
@@ -419,6 +420,7 @@ def test_run_forever_ticks_all_ten_loops_and_keeps_a_public_get_only_wire(
             APP_MANAGE_INTERVAL_KEY: 0.1,
             APP_KILL_INTERVAL_KEY: 0.1,
             APP_CALIBRATION_INTERVAL_KEY: 0.1,
+            EXECUTION_PASSIVE_POLL_INTERVAL_KEY: 0.1,
         }
     )
     assembled = _build(tmp_path, config=config, transport=transport)
@@ -469,6 +471,10 @@ def test_run_forever_ticks_all_ten_loops_and_keeps_a_public_get_only_wire(
         # applies nothing (the live edge stays ungraduated).
         "graduation_proof",
         "clock",
+        # "passive_tape" = the maker E aggTrades tape collector (critical). Active-maker-only:
+        # with no working passive order in this run every tick is a single sqlite read no-op —
+        # no network egress is added to the public-GET-only wire this test locks.
+        "passive_tape",
     }
     for name, loop in health.items():
         assert loop.completed_ticks >= 1, f"{name} never completed a tick"

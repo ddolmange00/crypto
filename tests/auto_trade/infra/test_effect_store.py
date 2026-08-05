@@ -1726,3 +1726,45 @@ def test_current_open_debt_normalizes_sub_epsilon_float_dust(tmp_path) -> None:
 
     assert store.total_protection_debt_quantity() == 0.0
 
+
+
+def test_claim_denies_same_symbol_risk_increase_under_passive_tape_conflict(tmp_path) -> None:
+    """maker E (설계 §② 7): coverage conflict(UNKNOWN_DATA) 동결 심볼의 신규 risk-increase
+    는 claim 의 durable 게이트가 거부한다 — 실제 노출량을 증명할 수 없는 심볼에 리스크를
+    더 얹지 않는다. 리스크-감소 경로는 대상이 아니다(구조확정 2)."""
+    from datetime import timedelta as _td
+
+    from auto_trade.execute.queue_model import PassiveTapeState
+    from auto_trade.strategy.models import Side as _Side
+
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+    _ready_authority(store, order)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
+    )
+    store.accept_passive_order(
+        client_order_id="mkr-frozen-1",
+        symbol=order.symbol,
+        side=_Side.LONG,
+        requested_quantity=1.0,
+        limit_price=90.0,
+        accepted_at=NOW - _td(minutes=1),
+        deadline=NOW + _td(minutes=5),
+        book_frame_id="frame-x",
+        state=PassiveTapeState(
+            effective_queue_remaining=3.0, filled_quantity=0.0,
+            worst_markout_bps=None, last_aggregate_id=None, last_event_time=None,
+        ),
+    )
+    assert store.mark_passive_coverage_conflict(
+        "mkr-frozen-1", detail="gap", expected_version=0
+    )
+
+    outcome = store.claim(order, _context(decision), lease)
+
+    assert not outcome.acquired
+    assert outcome.state is EffectState.DENIED
+    assert outcome.reason == "passive_tape_unknown"

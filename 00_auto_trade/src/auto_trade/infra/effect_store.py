@@ -98,6 +98,10 @@ class PassiveOrderRow:
     working: bool
     terminal_reason: str | None
     version: int
+    #: tape 무결성 상태(슬라이스 E) — ``"ok"`` 또는 ``"conflict:<사유>"``. conflict = 설계 §②
+    #: UNKNOWN_DATA(gap·page 실패·24h 초과 복구): 이 주문의 fill/expire/cancel 을 추정하지
+    #: 않고 동결하며, 같은 심볼의 **신규 risk-increase claim 이 거부**된다(claim 게이트).
+    coverage_state: str = "ok"
 
 
 #: Effect-outbox states that PROVE an order was actually CLAIMED at the venue (as opposed to merely
@@ -1090,7 +1094,8 @@ class SqliteEffectStore:
                     coverage_as_of TEXT NOT NULL,
                     working INTEGER NOT NULL,
                     terminal_reason TEXT,
-                    version INTEGER NOT NULL
+                    version INTEGER NOT NULL,
+                    coverage_state TEXT NOT NULL DEFAULT 'ok'
                 );
                 """
             )
@@ -1163,6 +1168,19 @@ class SqliteEffectStore:
                 if "last_observed_at" not in projection_columns:
                     connection.execute(
                         "ALTER TABLE execution_projections ADD COLUMN last_observed_at TEXT"
+                    )
+                passive_columns = {
+                    row["name"]
+                    for row in connection.execute(
+                        "PRAGMA table_info(passive_order_projections)"
+                    )
+                }
+                if "coverage_state" not in passive_columns:
+                    # maker E: tape 무결성 상태 축. C1 이 만든 기존 테이블은 conflict 개념이
+                    # 없었으므로 'ok' 백필이 정확하다(과거 행은 전부 정상 tape 로 전진했다).
+                    connection.execute(
+                        "ALTER TABLE passive_order_projections "
+                        "ADD COLUMN coverage_state TEXT NOT NULL DEFAULT 'ok'"
                     )
                 fact_columns = {
                     row["name"]
@@ -1711,14 +1729,8 @@ class SqliteEffectStore:
         finally:
             connection.close()
 
-    def read_passive_order(self, client_order_id: str) -> "PassiveOrderRow | None":
-        with self._connect() as connection:
-            row = connection.execute(
-                "SELECT * FROM passive_order_projections WHERE client_order_id = ?",
-                (client_order_id.strip(),),
-            ).fetchone()
-        if row is None:
-            return None
+    @staticmethod
+    def _passive_row(row) -> "PassiveOrderRow":
         return PassiveOrderRow(
             client_order_id=row["client_order_id"],
             symbol=row["symbol"],
@@ -1748,7 +1760,67 @@ class SqliteEffectStore:
             working=bool(row["working"]),
             terminal_reason=row["terminal_reason"],
             version=int(row["version"]),
+            coverage_state=row["coverage_state"],
         )
+
+    def read_passive_order(self, client_order_id: str) -> "PassiveOrderRow | None":
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM passive_order_projections WHERE client_order_id = ?",
+                (client_order_id.strip(),),
+            ).fetchone()
+        if row is None:
+            return None
+        return self._passive_row(row)
+
+    def working_passive_orders(self) -> tuple["PassiveOrderRow", ...]:
+        """collector 의 전진 대상 전수 — working=1 인 passive 주문 행 (accept 순서 안정 정렬)."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM passive_order_projections WHERE working = 1 "
+                "ORDER BY accepted_at, client_order_id"
+            ).fetchall()
+        return tuple(self._passive_row(row) for row in rows)
+
+    def mark_passive_coverage_conflict(
+        self, client_order_id: str, *, detail: str, expected_version: int
+    ) -> bool:
+        """tape 무결성 위반(UNKNOWN_DATA)의 durable 동결 — CAS, working 은 유지한다.
+
+        설계 §② 6·7: gap·page 실패·24h 초과 복구는 정상 빈 데이터가 아니다 — 이 주문의
+        fill/expire/cancel 을 **추정하지 않으며**(terminal 화 금지), 같은 심볼의 신규
+        risk-increase claim 은 ``claim`` 의 durable 게이트가 거부한다. 해소는 자동이 아니라
+        운영 판단(수동 kill-exit/조사)이다 — 침묵 복구가 없는 것이 계약이다."""
+        detail = detail.strip() or "unspecified"
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            updated = connection.execute(
+                """
+                UPDATE passive_order_projections SET
+                    coverage_state = ?,
+                    version = version + 1
+                WHERE client_order_id = ? AND version = ? AND working = 1
+                """,
+                (f"conflict:{detail}", client_order_id.strip(), expected_version),
+            ).rowcount
+            connection.execute("COMMIT")
+            return updated == 1
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    def passive_tape_conflict_symbols(self) -> frozenset[str]:
+        """coverage conflict 로 동결된 working maker 가 있는 심볼 — 신규 risk-increase 차단 축."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT DISTINCT symbol FROM passive_order_projections "
+                "WHERE working = 1 AND coverage_state != 'ok'"
+            ).fetchall()
+        return frozenset(row["symbol"] for row in rows)
 
     def working_passive_symbols(self) -> frozenset[str]:
         """tape collector 의 poll 대상 — working maker 가 있는 심볼만 (설계 §② 수집 방식)."""
@@ -2536,6 +2608,18 @@ class SqliteEffectStore:
 
             authority = AuthorityVersionStore.read_from_connection(connection)
             reason = self._durable_denial_reason(order, context.now, row, authority)
+            if reason is None and order.action in (OrderAction.ENTRY, OrderAction.ADD):
+                # maker E (설계 §② 7): coverage conflict(UNKNOWN_DATA)로 동결된 working
+                # maker 가 같은 심볼에 있으면 그 심볼의 실제 체결 노출량을 증명할 수 없다 —
+                # 신규 same-symbol risk increase 는 여기(모든 risk-increase 의 단일 durable
+                # 관문)서 거부한다. 리스크-감소(REDUCE/PROTECT)는 대상 아님(구조확정 2).
+                tape_conflict = connection.execute(
+                    "SELECT 1 FROM passive_order_projections "
+                    "WHERE symbol = ? AND working = 1 AND coverage_state != 'ok' LIMIT 1",
+                    (order.symbol,),
+                ).fetchone()
+                if tape_conflict is not None:
+                    reason = "passive_tape_unknown"
             if reason is None and order.action is OrderAction.REDUCE:
                 # 설계패스 장치 ② (slice 42h): a management REDUCE (partial reduce or
                 # full-flatten close_position) may never claim more quantity than the

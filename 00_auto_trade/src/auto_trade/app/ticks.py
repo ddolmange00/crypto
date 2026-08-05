@@ -186,6 +186,10 @@ class RuntimeTicks:
         exchange_clock=None,
         quarter_cooloff_seconds: Optional[float] = None,
         opportunity_gate,
+        # maker E tape collector (app/passive_tape.PassiveTapeCollector). None = lane 은
+        # no-op (exit_review/graduation 과 동일한 미배선 계약) — 직접 조립 하니스·기존
+        # 테스트가 byte-identical 하게 남는다. 프로덕션 bootstrap 은 항상 주입한다.
+        passive_tape_collector=None,
     ) -> None:
         self._scan_pipeline = scan_pipeline
         self._scenario_store = scenario_store
@@ -226,6 +230,7 @@ class RuntimeTicks:
         # (it applies no transition); its output is written ONLY to this proposals store, which NOTHING
         # on a decision path reads (lookahead / promotion firewall — the store never feeds a judgment).
         self._graduation_proposal_store = graduation_proposal_store
+        self._passive_tape_collector = passive_tape_collector
         # ONE TIMELINE: the decision clock must sit on the same timeline as the
         # exchange-sourced ``coherent_watermark`` it is compared against
         # (``_coherent_watermark`` clamps to it; ``portfolio_reducer._read_marks``
@@ -523,6 +528,35 @@ class RuntimeTicks:
         now = self._wall_now()
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, self._run_calibration_sync, now)
+
+    async def passive_tape_tick(self, tick: TickContext) -> None:
+        """working maker 주문의 aggTrades tape 를 전진시킨다 (maker E collector lane).
+
+        No-op when the collector is unwired (직접 조립 하니스). REST GET 이 있으므로 executor
+        로 내리고(clock/calibration 패턴), **reducer 락을 잡지 않는다** — 이 lane 은 passive
+        큐 상태 축만 CAS 로 만지며 체결 사실 기록(record_execution)은 entry lane 소유다.
+        평시(working maker 0)는 sqlite 1회 조회의 즉시 반환이다. 결정 시계는 다른 레인과
+        동일한 exchange-보정 벽시계(_wall_now) — accepted_at/deadline 과 한 타임라인.
+        """
+        collector = self._passive_tape_collector
+        if collector is None:
+            return
+        now = self._wall_now()
+        loop = asyncio.get_running_loop()
+        report = await loop.run_in_executor(None, collector.collect_once, now)
+        if report.errors:
+            logger.warning(
+                "passive tape tick: %d order(s) errored (rows stay durable, retried next "
+                "tick): %s",
+                len(report.errors),
+                "; ".join(f"{coid}: {err}" for coid, err in report.errors[:5]),
+            )
+        if report.conflicts:
+            logger.error(
+                "passive tape tick: %d coverage conflict(s) frozen — same-symbol risk "
+                "increases are blocked until resolved",
+                report.conflicts,
+            )
 
     async def exit_review_tick(self, tick: TickContext) -> None:
         """Review every closed, markout-mature position into an immutable exit-regret verdict.

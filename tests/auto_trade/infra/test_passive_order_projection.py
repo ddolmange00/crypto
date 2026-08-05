@@ -179,3 +179,47 @@ def test_read_missing_order_is_none_and_advance_refuses(tmp_path):
         store.advance_passive_order(
             "nope", state=_fresh_state(), coverage_as_of=NOW, expected_version=0
         )
+
+
+# ── 슬라이스 E: collector 소비 표면 (working 전수·coverage conflict 동결) ──────────────
+
+
+def test_working_passive_orders_returns_only_working_rows_in_accept_order(tmp_path):
+    store = _store(tmp_path)
+    _accept(store)
+    _accept(
+        store, client_order_id="entry-mkr-2", symbol="ETHUSDT",
+        accepted_at=NOW + timedelta(seconds=1),
+    )
+    rows = store.working_passive_orders()
+    assert [r.client_order_id for r in rows] == [COID, "entry-mkr-2"]
+    assert all(r.coverage_state == "ok" for r in rows)
+    store.cancel_passive_order(COID, reason="kill", expected_version=0)
+    assert [r.client_order_id for r in store.working_passive_orders()] == ["entry-mkr-2"]
+
+
+def test_coverage_conflict_freezes_the_row_and_surfaces_the_symbol(tmp_path):
+    store = _store(tmp_path)
+    _accept(store)
+    assert store.passive_tape_conflict_symbols() == frozenset()
+    assert store.mark_passive_coverage_conflict(
+        COID, detail="aggregate tape gap 17 -> 23", expected_version=0
+    ) is True
+    row = store.read_passive_order(COID)
+    assert row.working is True  # 추정 terminal 금지 — 동결이지 종결이 아니다
+    assert row.coverage_state.startswith("conflict:")
+    assert store.passive_tape_conflict_symbols() == frozenset({"BTCUSDT"})
+    # CAS: 낡은 버전으로의 재동결은 False
+    assert store.mark_passive_coverage_conflict(
+        COID, detail="again", expected_version=0
+    ) is False
+
+
+def test_coverage_conflict_needs_a_working_row(tmp_path):
+    store = _store(tmp_path)
+    _accept(store)
+    store.cancel_passive_order(COID, reason="done", expected_version=0)
+    assert store.mark_passive_coverage_conflict(
+        COID, detail="late", expected_version=1
+    ) is False
+    assert store.passive_tape_conflict_symbols() == frozenset()

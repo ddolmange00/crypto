@@ -1,7 +1,8 @@
-"""Concrete WorkerGroupPort — six CadencedLoops under one TaskSupervisor (I-4b + slice 41).
+"""Concrete WorkerGroupPort — the cadenced runtime loops under one TaskSupervisor (I-4b+).
 
-Wraps the assembled :class:`RuntimeTicks` in six ``CadencedLoop``s (scan / watch / entry /
-exit / kill / calibration) supervised by one :class:`TaskSupervisor`:
+Wraps the assembled :class:`RuntimeTicks` in ``CadencedLoop``s (스캔·워치·진입·청산·관리·
+kill 의 trading 코어 + clock/calibration/exit_review/graduation_proof/passive_tape 등 —
+전수 SSOT 는 ``_build_loops`` 의 specs) supervised by one :class:`TaskSupervisor`:
 
   * each loop's interval comes from its registered config dial (falling back to the
     consumer-side default in ``app/types.py``); the per-tick timeout is a conservative
@@ -48,6 +49,8 @@ from auto_trade.app.types import (
     DEFAULT_MANAGE_TIMEOUT_SECONDS,
     DEFAULT_KILL_INTERVAL_SECONDS,
     DEFAULT_KILL_TIMEOUT_SECONDS,
+    DEFAULT_PASSIVE_TAPE_INTERVAL_SECONDS,
+    DEFAULT_PASSIVE_TAPE_TIMEOUT_SECONDS,
     DEFAULT_SCAN_INTERVAL_SECONDS,
     DEFAULT_SCAN_TIMEOUT_SECONDS,
     DEFAULT_WATCH_INTERVAL_SECONDS,
@@ -68,6 +71,7 @@ from auto_trade.infra.config import (
     APP_SCAN_INTERVAL_KEY,
     APP_SCAN_TIMEOUT_KEY,
     APP_WATCH_INTERVAL_KEY,
+    EXECUTION_PASSIVE_POLL_INTERVAL_KEY,
     RuntimeConfig,
 )
 from auto_trade.infra.kill import AuthorityVersionStore
@@ -98,7 +102,7 @@ _SHUTDOWN_DEADLINE_SECONDS = 15.0
 
 
 class AppWorkerGroup:
-    """Concrete ``WorkerGroupPort`` — five cadenced trading/learning loops."""
+    """Concrete ``WorkerGroupPort`` — the cadenced trading/learning loops (``_build_loops`` SSOT)."""
 
     def __init__(
         self,
@@ -138,6 +142,10 @@ class AppWorkerGroup:
             "exit": True,
             "manage": True,
             "kill": True,
+            # CRITICAL (maker E): tape 가 멈추면 working maker 의 체결 관측·만료 판정이 전부
+            # 정지한다 — resting 주문의 안전망(deadline terminal → fallback/release)이 죽는
+            # 것이므로 scan/entry 와 같은 급이다. lane 자체는 collector 미주입 시 no-op.
+            "passive_tape": True,
             "calibration": False,
             # NON-critical, like calibration: a record-only exit-review refresh failure must never
             # escalate to a kill trip (it has zero trading effect).
@@ -202,6 +210,18 @@ class AppWorkerGroup:
                 interval(APP_KILL_INTERVAL_KEY, DEFAULT_KILL_INTERVAL_SECONDS),
                 DEFAULT_KILL_TIMEOUT_SECONDS,
                 ticks.kill_tick,
+            ),
+            (
+                # maker E: active-maker-only aggTrades tape collector. 상시 등록 — collector
+                # 미주입 조립(테스트·하니스)에선 tick 이 no-op 이라(exit_review 계약과 동일)
+                # 거동 무변경이고, 프로덕션에선 working maker 가 없을 때 sqlite 1회 조회다.
+                "passive_tape",
+                interval(
+                    EXECUTION_PASSIVE_POLL_INTERVAL_KEY,
+                    DEFAULT_PASSIVE_TAPE_INTERVAL_SECONDS,
+                ),
+                DEFAULT_PASSIVE_TAPE_TIMEOUT_SECONDS,
+                ticks.passive_tape_tick,
             ),
             (
                 # NON-critical, like calibration: a clock refresh failure must never escalate.
