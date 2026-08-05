@@ -494,6 +494,48 @@ class OrderBookSnapshot:
             _aware(self.received_at, "received_at")
 
 
+@dataclass(frozen=True)
+class PublicAggregateTrade:
+    """One ``/fapi/v1/aggTrades`` row — Binance 의 100ms 압축 체결 (maker 캠페인 슬라이스 A).
+
+    개별 프린트(:class:`~auto_trade.execute.shadow.PublicTrade`)와 **다른 계약**이다
+    (설계 SSOT = 01_flow_V3/07_execute/MAKER_WIRING_DESIGN.md §② — 1개 프린트로 포장 기각):
+    같은 가격·같은 taker 방향의 100ms 체결 묶음이라 ①aggressor 방향(``buyer_is_maker``)이
+    큐 차감 판정에 필수고(LONG bid 는 seller-taker 만, SHORT ask 는 buyer-taker 만 큐를
+    먹는다) ②``first_trade_id..last_trade_id`` 범위 안의 내부 순서는 소실돼 있다(cancel
+    race 는 보수 방향으로만 판정 가능). ``aggregate_id`` 연속성이 tape 무결성의 축.
+    """
+
+    symbol: str
+    aggregate_id: int
+    first_trade_id: int
+    last_trade_id: int
+    price: float
+    quantity: float
+    event_time: datetime
+    #: True = 매수자가 maker = **매도자가 taker** (seller-aggressor).
+    buyer_is_maker: bool
+
+    def __post_init__(self) -> None:
+        symbol = self.symbol.strip().upper()
+        if not symbol:
+            raise ValueError("aggregate trade symbol must be non-empty")
+        object.__setattr__(self, "symbol", symbol)
+        for name in ("aggregate_id", "first_trade_id", "last_trade_id"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"{name} must be a non-negative integer")
+        if self.last_trade_id < self.first_trade_id:
+            raise ValueError("last_trade_id cannot precede first_trade_id")
+        if not math.isfinite(self.price) or self.price <= 0:
+            raise ValueError("aggregate trade price must be finite and positive")
+        if not math.isfinite(self.quantity) or self.quantity <= 0:
+            raise ValueError("aggregate trade quantity must be finite and positive")
+        _aware(self.event_time, "event_time")
+        if not isinstance(self.buyer_is_maker, bool):
+            raise ValueError("buyer_is_maker must be a boolean")
+
+
 _NO_TREND_FACTS: Mapping[Timeframe, "TrendFacts"] = MappingProxyType({})
 _NO_BAR_FLOW_FACTS: Mapping[Timeframe, "BarFlowFacts"] = MappingProxyType({})
 _NO_RANGE_VOL_FACTS: Mapping[Timeframe, "RangeVolFacts"] = MappingProxyType({})

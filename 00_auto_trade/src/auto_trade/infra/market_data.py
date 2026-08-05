@@ -24,6 +24,11 @@ _PUBLIC_REST_PATHS = frozenset(
         "/fapi/v1/openInterest",
         "/fapi/v1/ticker/bookTicker",
         "/fapi/v1/exchangeInfo",
+        # Compressed/aggregate trades — the X7 maker tape's authoritative source (maker
+        # 캠페인 슬라이스 A, 설계 SSOT = 01_flow_V3/07_execute/MAKER_WIRING_DESIGN.md §②).
+        # Public, unauthenticated GET, IP weight 20 — the same market-data read carve-out
+        # as every other path here (no /order, /account, api-key or HMAC).
+        "/fapi/v1/aggTrades",
         "/futures/data/globalLongShortAccountRatio",
         # Top-trader position long/short ratio ("smart money" exposure). Public,
         # unauthenticated GET — same market-data read carve-out as the other

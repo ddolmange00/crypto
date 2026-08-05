@@ -34,6 +34,7 @@ from auto_trade.observe.models import (
     BookLevel,
     CandleBar,
     OrderBookSnapshot,
+    PublicAggregateTrade,
     Timeframe,
     timeframe_seconds,
 )
@@ -68,6 +69,9 @@ OPEN_INTEREST_PATH = "/fapi/v1/openInterest"
 KLINES_PATH = "/fapi/v1/klines"
 BOOK_TICKER_PATH = "/fapi/v1/ticker/bookTicker"
 DEPTH_PATH = "/fapi/v1/depth"
+AGG_TRADES_PATH = "/fapi/v1/aggTrades"
+#: Binance 공식 상한(기본 500) — collector 는 backlog 시 다음 poll 에서 pagination 을 잇는다.
+AGG_TRADES_MAX_LIMIT = 1000
 GLOBAL_LSR_PATH = "/futures/data/globalLongShortAccountRatio"
 TOP_LSR_PATH = "/futures/data/topLongShortPositionRatio"
 TAKER_RATIO_PATH = "/futures/data/takerlongshortRatio"
@@ -508,6 +512,61 @@ def depth_to_book(
     )
 
 
+def parse_aggregate_trades(
+    payload: object, *, symbol: str
+) -> Tuple[PublicAggregateTrade, ...]:
+    """``/fapi/v1/aggTrades`` 배열 → 검증된 :class:`PublicAggregateTrade` 튜플 (pure).
+
+    fail-closed 계약(maker 캠페인 슬라이스 A — 설계 SSOT §②): 필드 누락·형식 불량·ms 아닌
+    타임스탬프·비단조 aggregate_id 전부 ValueError. **배열 내부 연속성(a == prev_a+1)까지
+    여기서 검증** — X7 큐 모델의 contiguous 불변식은 "빈 구간에 체결이 없었다"는 증명을
+    요구하므로, 구멍 난 tape 를 정상 파싱해 내보내는 순간 그 증명이 무너진다. 페이지 경계
+    연속성은 collector(호출측 cursor)가 같은 규칙으로 잇는다.
+    """
+    if not isinstance(payload, list):
+        raise ValueError("aggTrades payload must be a list")
+    normalized_symbol = symbol.strip().upper()
+    trades: list[PublicAggregateTrade] = []
+    previous_id: int | None = None
+    for row in payload:
+        if not isinstance(row, dict):
+            raise ValueError("aggTrades row must be an object")
+        try:
+            aggregate_id = row["a"]
+            first_trade_id = row["f"]
+            last_trade_id = row["l"]
+            price = float(row["p"])
+            quantity = float(row["q"])
+            event_ms = row["T"]
+            buyer_is_maker = row["m"]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"malformed aggTrades row: {exc}") from exc
+        if (
+            isinstance(event_ms, bool)
+            or not isinstance(event_ms, int)
+            or event_ms < 1_000_000_000_000  # ms 스케일 하한 — 초 단위 오배선 차단
+        ):
+            raise ValueError("aggTrades T must be a millisecond epoch integer")
+        if previous_id is not None and aggregate_id != previous_id + 1:
+            raise ValueError(
+                f"aggTrades stream is not contiguous: {previous_id} -> {aggregate_id}"
+            )
+        previous_id = aggregate_id if isinstance(aggregate_id, int) else None
+        trades.append(
+            PublicAggregateTrade(
+                symbol=normalized_symbol,
+                aggregate_id=aggregate_id,
+                first_trade_id=first_trade_id,
+                last_trade_id=last_trade_id,
+                price=price,
+                quantity=quantity,
+                event_time=datetime.fromtimestamp(event_ms / 1000.0, tz=timezone.utc),
+                buyer_is_maker=buyer_is_maker,
+            )
+        )
+    return tuple(trades)
+
+
 class BinancePublicRestSource:
     """Assemble ``Observed[float]`` core fields from injected public GET responses.
 
@@ -831,6 +890,47 @@ class BinancePublicRestSource:
             reason = failure.meta.errors[0] if failure.meta.errors else "unavailable"
             raise ValueError(f"depth fetch failed for {symbol}: {reason}")
         return depth_to_book(payload, received_at=response.received_time)
+
+    def agg_trades(
+        self,
+        symbol: str,
+        *,
+        from_id: Optional[int] = None,
+        start_time: Optional[datetime] = None,
+        limit: int = AGG_TRADES_MAX_LIMIT,
+    ) -> Tuple[PublicAggregateTrade, ...]:
+        """공개 압축체결 tape 한 페이지 → 검증된 :class:`PublicAggregateTrade` 튜플.
+
+        maker 캠페인 슬라이스 A (설계 SSOT §② pagination 계약): 첫 페이지는
+        ``start_time``(accept 시각), 이후 페이지는 ``from_id=last_aggregate_id+1`` —
+        정확히 하나만 지정한다(동시 지정·무지정 전부 ValueError; 모호한 겹침 창을 만들지
+        않는다). 페이지 내부 연속성은 :func:`parse_aggregate_trades` 가, 페이지 경계
+        연속성은 호출측 cursor 가 같은 규칙(a == prev_a+1)으로 검증한다. HTTP 429/418 은
+        :class:`CooldownRequired`, 그 외 whole-response 실패는 ValueError(fail-closed —
+        불완전 tape 를 정상 빈 데이터로 둔갑시키지 않는다).
+        """
+        _validate_symbol(symbol)
+        if (from_id is None) == (start_time is None):
+            raise ValueError("exactly one of from_id / start_time must be given")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not (
+            1 <= limit <= AGG_TRADES_MAX_LIMIT
+        ):
+            raise ValueError("agg trades limit must be in [1, 1000]")
+        parameters: dict[str, object] = {"symbol": symbol, "limit": limit}
+        if from_id is not None:
+            if isinstance(from_id, bool) or not isinstance(from_id, int) or from_id < 0:
+                raise ValueError("from_id must be a non-negative integer")
+            parameters["fromId"] = from_id
+        else:
+            if start_time.tzinfo is None or start_time.utcoffset() is None:
+                raise ValueError("start_time must be timezone-aware")
+            parameters["startTime"] = int(start_time.timestamp() * 1000)
+        response = self._request(AGG_TRADES_PATH, parameters)
+        payload, failure = self._decode(response, list)
+        if failure is not None:
+            reason = failure.meta.errors[0] if failure.meta.errors else "unavailable"
+            raise ValueError(f"agg trades fetch failed for {symbol}: {reason}")
+        return parse_aggregate_trades(payload, symbol=symbol)
 
     # -- internals -----------------------------------------------------------
 

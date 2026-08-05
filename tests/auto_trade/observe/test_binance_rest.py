@@ -1231,3 +1231,102 @@ def test_depth_rejects_non_positive_limit() -> None:
     with pytest.raises(ValueError):
         source.depth("BTCUSDT", 0)
     assert transport.requests == []
+
+
+# ── maker 캠페인 슬라이스 A: aggTrades tape 생산자 (설계 SSOT = 07_execute/MAKER_WIRING_DESIGN.md §②) ──
+
+
+AGG_PATH = "/fapi/v1/aggTrades"
+
+
+def _agg_rows(start_id: int, count: int, *, start_ms: int = 1784319146000):
+    rows = []
+    for offset in range(count):
+        rows.append(
+            {
+                "a": start_id + offset,
+                "p": f"{65000 + offset}.10",
+                "q": "0.250",
+                "f": 900 + offset * 3,
+                "l": 902 + offset * 3,
+                "T": start_ms + offset * 100,
+                "m": offset % 2 == 0,
+            }
+        )
+    return rows
+
+
+def test_agg_trades_page_parses_side_aware_contiguous_tape() -> None:
+    import json as _json
+
+    transport = RecordingTransport({AGG_PATH: _response(_json.dumps(_agg_rows(5000, 3)))})
+    source = BinancePublicRestSource(transport=transport)
+    trades = source.agg_trades("BTCUSDT", from_id=5000)
+    assert [t.aggregate_id for t in trades] == [5000, 5001, 5002]
+    assert trades[0].buyer_is_maker is True and trades[1].buyer_is_maker is False
+    assert trades[0].first_trade_id == 900 and trades[0].last_trade_id == 902
+    # 요청 표면: allowlist 경로 + fromId 파라미터, 자격증명 표면 0
+    request = transport.requests[-1]
+    assert urlsplit(request.url).path == AGG_PATH
+    assert "fromId=5000" in request.url and request.method == "GET"
+
+
+def test_agg_trades_rejects_a_gapped_tape_fail_closed() -> None:
+    import json as _json
+
+    rows = _agg_rows(5000, 3)
+    rows[2]["a"] = 5004  # 구멍 — "빈 구간에 체결 없음"을 증명 못 하는 tape
+    transport = RecordingTransport({AGG_PATH: _response(_json.dumps(rows))})
+    source = BinancePublicRestSource(transport=transport)
+    with pytest.raises(ValueError, match="contiguous"):
+        source.agg_trades("BTCUSDT", from_id=5000)
+
+
+def test_agg_trades_rejects_malformed_rows_and_seconds_scale_time() -> None:
+    import json as _json
+
+    source = BinancePublicRestSource(
+        transport=RecordingTransport({AGG_PATH: _response(_json.dumps([{"a": 1}]))})
+    )
+    with pytest.raises(ValueError, match="malformed"):
+        source.agg_trades("BTCUSDT", from_id=1)
+    rows = _agg_rows(1, 1)
+    rows[0]["T"] = 1784319146  # 초 스케일 오배선
+    source = BinancePublicRestSource(
+        transport=RecordingTransport({AGG_PATH: _response(_json.dumps(rows))})
+    )
+    with pytest.raises(ValueError, match="millisecond"):
+        source.agg_trades("BTCUSDT", from_id=1)
+
+
+def test_agg_trades_cursor_params_are_mutually_exclusive() -> None:
+    source = BinancePublicRestSource(transport=RecordingTransport({}))
+    with pytest.raises(ValueError, match="exactly one"):
+        source.agg_trades("BTCUSDT")
+    with pytest.raises(ValueError, match="exactly one"):
+        source.agg_trades(
+            "BTCUSDT", from_id=1, start_time=RECEIVED_AT
+        )
+
+
+def test_agg_trades_start_time_page_uses_ms_epoch() -> None:
+    import json as _json
+
+    transport = RecordingTransport({AGG_PATH: _response(_json.dumps(_agg_rows(1, 1)))})
+    source = BinancePublicRestSource(transport=transport)
+    source.agg_trades("BTCUSDT", start_time=RECEIVED_AT, limit=500)
+    url = transport.requests[-1].url
+    assert f"startTime={int(RECEIVED_AT.timestamp() * 1000)}" in url
+    assert "limit=500" in url
+
+
+def test_agg_trades_path_is_allowlisted_but_credentials_stay_forbidden() -> None:
+    from auto_trade.infra.market_data import PublicMarketDataRequestBuilder
+
+    builder = PublicMarketDataRequestBuilder.binance_usdm()
+    request = builder.rest(AGG_PATH, {"symbol": "BTCUSDT", "fromId": 1})
+    assert request.method == "GET" and request.url.startswith("https://fapi.binance.com")
+    with pytest.raises(ValueError, match="credential"):
+        builder.rest(AGG_PATH, {"symbol": "BTCUSDT", "signature": "x"})
+    with pytest.raises(ValueError, match="allowlisted"):
+        builder.rest("/fapi/v1/order", {"symbol": "BTCUSDT"})

@@ -412,8 +412,13 @@ def test_unserved_allowlist_paths_fail_loudly_and_are_enumerated() -> None:
 
     assert transport_module.SERVED_REST_PATHS <= _PUBLIC_REST_PATHS
     unserved = _PUBLIC_REST_PATHS - transport_module.SERVED_REST_PATHS
-    # 남는 경로는 정확히 이 넷이다(늘어나면 방침을 다시 적어야 한다).
+    # 남는 경로는 정확히 이 다섯이다(늘어나면 방침을 다시 적어야 한다).
+    # aggTrades (maker 캠페인 슬라이스 A, 2026-08-05): 라이브 maker tape 입력 —
+    # 리플레이 데이터셋에 tape 소스가 실릴 때까지(캠페인 후속 슬라이스) 리플레이에선
+    # loud 실패가 정직하다(200 위장 = 빈 tape 를 "체결 없음"으로 둔갑 — X7 contiguous
+    # 증명 위반).
     assert unserved == {
+        "/fapi/v1/aggTrades",
         "/fapi/v1/depth",
         "/fapi/v1/exchangeInfo",
         "/fapi/v1/time",
