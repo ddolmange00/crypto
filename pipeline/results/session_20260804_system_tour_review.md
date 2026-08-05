@@ -277,6 +277,22 @@ PROTECT/REDUCE carve-out) · SL no-retreat funnel · hazard 축소 전용(0.0625
 - **iCloud 백업 이전**(대표님 승인 실행): 원장 스냅샷 67MB + 데이터셋 22GB 전량 업로드·로컬
   해제 진행(22,087→60 파일 잔여) — 여유 3.8→13GiB 회복.
 
+## 후속 슬라이스 3차 (2026-08-05 낮 — "다음 진행" 셀 졸업 루프 완결)
+
+- **셀 졸업 루프 완결**(`dbe126c2`+`22f0adbf`) — 대표님 기록 지시("관리 페이지에 띄우고 승인
+  버튼 누르면 적용")의 후반부. 종전 = proof lane record-only 로 전 셀 영구 비졸업(학습→tiered
+  사이징 사문). 설계 3원칙: 승격=대표님 버튼만 / 강등=자동(안전) / 유지=자동(armed 한정 —
+  승인→거래→강등 쳇바퀴 구조 결함을 fold 트랜잭션 내 proof 재계산 + ARMED 재확인 append 로
+  원천 제거, lookup authoritative_arm digest 계약 유지). 데스크(:9103) 승인 큐 카드 + GET
+  /api/graduation·POST /api/graduation_apply.
+- **grok REFUTE**: S0=0(자동승격·lookahead·강등회피 반증 실패), S1×2 채택 봉합 — 승인 apply 가
+  클라이언트 verified 신뢰(단조성 미재계산·digest 미바인딩) → `apply_graduation_approval`
+  신설(전 게이트 서버 재계산 + evidence 바인딩, 표본 이동=명시 거부). grok S2 3건: 표본 확장
+  자동 재승인 의미론=설계 트레이드오프 수용, stale 주석 봉합, config 기본값 양측 결합 문서화.
+  grok 위조 실측 재현을 store 잠금 테스트로 편입.
+- **codex 채널 정직 기록**: 1차 발사는 자사 콘텐츠 필터로 중단(EXIT=1·판정 미산출) — 중립
+  표현 재발사 진행 중. 모델독립 커버는 현재 grok 단독.
+
 ## 판정 원칙 메모
 
 - 기각·이월엔 전부 사유를 남겼다(§3-M③: 내가 지금 할 수 있는 것은 즉시 했고, 이월은 "왜 지금이
