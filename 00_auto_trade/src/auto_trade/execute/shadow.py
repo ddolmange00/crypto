@@ -167,8 +167,8 @@ class ShadowFill:
     filled_notional: float
     fee_quote: float
     # Execution-cost convention: positive = adverse to us (taker pays up walking
-    # the book). Same polarity as X7 PassiveFill.adverse_cost_bps so 09 consumes
-    # one cost sign across maker and taker fills.
+    # the book). X7 maker 쪽은 signed worst_markout_bps(PassiveTapeState — 음수=불리)
+    # 를 들고 있으므로 09 는 max(0, -markout) 으로 같은 부호 관례에 맞춰 소비한다.
     slippage_bps: float
     source_frame_id: str
 

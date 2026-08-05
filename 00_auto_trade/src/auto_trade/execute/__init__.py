@@ -27,13 +27,11 @@ from auto_trade.execute.shadow import (
     simulate_protective_triggers,
 )
 from auto_trade.execute.queue_model import (
-    PassiveFill,
-    PassiveOutcome,
     PassiveAdvance,
+    PassiveOutcome,
     PassiveTapeState,
     advance_passive_fill,
     open_passive_state,
-    simulate_passive_fill,
 )
 
 __all__ = [
@@ -44,7 +42,6 @@ __all__ = [
     "OrderAction",
     "OrderKind",
     "WorkingType",
-    "PassiveFill",
     "PassiveOutcome",
     "ProtectionEvent",
     "ProtectionEventKind",
@@ -62,6 +59,5 @@ __all__ = [
     "PassiveTapeState",
     "advance_passive_fill",
     "open_passive_state",
-    "simulate_passive_fill",
     "simulate_protective_triggers",
 ]

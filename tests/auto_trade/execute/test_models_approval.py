@@ -163,3 +163,100 @@ def test_entry_approval_cannot_be_reused_for_position_management(action):
             client_order_id=f"v3-{action.value}",
             quantity=decision.approval.quantity / 2,
         )
+
+
+# ── maker E: 실행 경로 축의 digest 바인딩 (설계 깨지는 계약 13 봉합 잠금) ─────────────
+
+
+def test_execution_route_is_digest_material_and_taker_default_is_absent():
+    from auto_trade.entry.execution_policy import EntryExecutionRoute
+    from auto_trade.execute.models import _payload_fields  # digest 입력 SSOT
+
+    decision, intent = _decision_and_intent()
+    passive = build_approved_order(
+        intent=intent,
+        approval=decision.approval,
+        action=OrderAction.ENTRY,
+        order_kind=OrderKind.LIMIT,
+        client_order_id="v3-passive-1",
+        quantity=decision.approval.quantity,
+        limit_price=99.9,
+        post_only=True,
+        execution_route=EntryExecutionRoute.PASSIVE_THEN_TAKER,
+    )
+    taker_limit = build_approved_order(
+        intent=intent,
+        approval=decision.approval,
+        action=OrderAction.ENTRY,
+        order_kind=OrderKind.LIMIT,
+        client_order_id="v3-passive-1",
+        quantity=decision.approval.quantity,
+        limit_price=99.9,
+        post_only=True,
+        execution_route=EntryExecutionRoute.TAKER,
+    )
+    # 같은 좌표·같은 수량이라도 "만료 시 잔여를 taker 로 채울 권한"은 다른 승인이다.
+    assert passive.payload_digest != taker_limit.payload_digest
+    assert passive.execution_route is EntryExecutionRoute.PASSIVE_THEN_TAKER
+    # 기본(TAKER) 주문의 digest 입력에는 키 자체가 없다 — 기존 저장 digest 전부 불변.
+    order, _ = _order()
+    fields = _payload_fields(
+        approval_id=order.approval_id,
+        reservation_id=order.reservation_id,
+        reservation_version=order.reservation_version,
+        intent_id=order.intent_id,
+        intent_payload_digest=order.intent_payload_digest,
+        decision_id=order.decision_id,
+        scenario_id=order.scenario_id,
+        leg_id=order.leg_id,
+        client_order_id=order.client_order_id,
+        symbol=order.symbol,
+        side=order.side,
+        action=order.action,
+        order_kind=order.order_kind,
+        working_type=order.working_type,
+        parent_client_order_id=order.parent_client_order_id,
+        quantity=order.quantity,
+        reference_price=order.reference_price,
+        limit_price=order.limit_price,
+        stop_price=order.stop_price,
+        take_profit_price=order.take_profit_price,
+        notional=order.notional,
+        risk_cash=order.risk_cash,
+        leverage=order.leverage,
+        reduce_only=order.reduce_only,
+        close_position=order.close_position,
+        post_only=order.post_only,
+        time_in_force=order.time_in_force,
+        edge_digest=order.edge_digest,
+        feasibility_digest=order.feasibility_digest,
+        portfolio_version=order.portfolio_version,
+        bracket_version=order.bracket_version,
+        health_version=order.health_version,
+        kill_epoch=order.kill_epoch,
+        policy_version=order.policy_version,
+        approved_at=order.approved_at,
+        arming_state=order.arming_state,
+        constraint_bindings=order.constraint_bindings,
+        expires_at=order.expires_at,
+        cell_key=order.cell_key,
+    )
+    assert "execution_route" not in fields
+
+
+def test_passive_route_requires_a_post_only_limit_entry():
+    from dataclasses import replace as _replace
+
+    from auto_trade.entry.execution_policy import EntryExecutionRoute
+
+    decision, intent = _decision_and_intent()
+    with pytest.raises(ValueError, match="post-only limit"):
+        build_approved_order(
+            intent=intent,
+            approval=decision.approval,
+            action=OrderAction.ENTRY,
+            order_kind=OrderKind.MARKET,
+            client_order_id="v3-passive-2",
+            quantity=decision.approval.quantity,
+            execution_route=EntryExecutionRoute.PASSIVE_THEN_TAKER,
+        )
