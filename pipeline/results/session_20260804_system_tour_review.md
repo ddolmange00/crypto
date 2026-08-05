@@ -290,8 +290,15 @@ PROTECT/REDUCE carve-out) · SL no-retreat funnel · hazard 축소 전용(0.0625
   신설(전 게이트 서버 재계산 + evidence 바인딩, 표본 이동=명시 거부). grok S2 3건: 표본 확장
   자동 재승인 의미론=설계 트레이드오프 수용, stale 주석 봉합, config 기본값 양측 결합 문서화.
   grok 위조 실측 재현을 store 잠금 테스트로 편입.
-- **codex 채널 정직 기록**: 1차 발사는 자사 콘텐츠 필터로 중단(EXIT=1·판정 미산출) — 중립
-  표현 재발사 진행 중. 모델독립 커버는 현재 grok 단독.
+- **codex 재발사 완주(중립 표현)**: S0×1·S1×1·S2×1 전량 채택 봉합(`7f356ed5`) —
+  ①S0 PIT: gap back-fill 소급 스탬프 체결이 과거 cut proof 에 편입(walk-forward 가 미래
+  정보) → calibration_observations `available_at` 지식 시각 승격(이중 필터·지식 순 정렬·
+  proof currency 2곳, 레거시 백필=observed_at) ②S1: 제안 원장 hard-gate(proposal_exists
+  주입 port — arch 경계 유지, 구 dial 제안 배제) ③S2: 승인 원자 계약(최종 ARMED 검증
+  실패 = 전체 롤백). codex failing-test 스케치 3종을 잠금 테스트로 그대로 편입.
+  잔여 수용: record_monotonicity_verification 은 public trust seam 으로 남음(프로덕션
+  호출자 0 실측·docstring 정직 표기·승인 경로 미사용) · fold↔apply 실동시 writer 교차
+  테스트 부재(BEGIN IMMEDIATE 직렬화 자체는 성립 확인).
 
 ## 판정 원칙 메모
 
