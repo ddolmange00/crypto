@@ -202,3 +202,23 @@ def test_add_leg_violating_invalidation_is_rejected_both_sides():
         ),
     )
     validate_scenario_geometry(ok_long)
+
+
+def test_entry_execution_preference_members_are_distinct():
+    """잠금(maker E 사전수정): 멤버 동등성 오염 회귀 방지.
+
+    슬라이스 D 가 Enum 위에 @dataclass(frozen=True)를 얹어 필드 0개 __eq__/__hash__ 가
+    멤버를 전부 상호-동등으로 만든 실사고(2026-08-05 실측 True/True/True). resolver 의
+    preference 분기가 이 동등성에 걸리므로 쌍별 비동등·해시 구분·값 왕복을 잠근다.
+    """
+    from auto_trade.scenario.models import EntryExecutionPreference as P
+
+    members = list(P)
+    assert len(members) == 3
+    for i, a in enumerate(members):
+        for b in members[i + 1:]:
+            assert a != b, f"{a.name} == {b.name} — enum equality corrupted"
+            assert hash(a) != hash(b) or a is b
+    assert len({m: m.name for m in members}) == 3
+    for m in members:
+        assert P(m.value) is m

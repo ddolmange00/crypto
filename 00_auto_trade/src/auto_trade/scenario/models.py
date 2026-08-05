@@ -68,7 +68,6 @@ class TriggerSpec:
             _aware(self.not_before, "trigger not_before")
 
 
-@dataclass(frozen=True)
 class EntryExecutionPreference(str, Enum):
     """무기의 진입 집행 성격 선언 (maker 캠페인 슬라이스 D — 설계 SSOT §④ 소유권 사슬).
 
