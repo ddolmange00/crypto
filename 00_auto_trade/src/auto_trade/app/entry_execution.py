@@ -83,6 +83,12 @@ from auto_trade.app.entry_service import (
     _client_order_id,
 )
 from auto_trade.app.ports import PortfolioSnapshotPort
+from auto_trade.entry.execution_policy import (
+    DEFAULT_PASSIVE_MAX_WAIT_SECONDS,
+    DEFAULT_PASSIVE_MIN_SPREAD_BPS,
+    EntryExecutionPlan,
+    resolve_entry_execution,
+)
 from auto_trade.entry.models import EntryIntent
 from auto_trade.execute.approval import ApprovalContext
 from auto_trade.execute.lifecycle import (
@@ -269,6 +275,11 @@ class EntryExecutionPipeline:
         lease_owner_id: str,
         taker_fee_rate: float,
         latency_adverse_move_bps: float,
+        # maker E resolver 다이얼 2종 — 기본값은 resolver consumer(entry/execution_policy)가
+        # 소유. 로스터 전 무기가 AGGRESSIVE_REQUIRED 기본이라 이 값들은 PASSIVE 선언 무기가
+        # 생기기 전까지 어떤 판정에도 닿지 않는다(byte-identical).
+        passive_max_wait_seconds: float = DEFAULT_PASSIVE_MAX_WAIT_SECONDS,
+        passive_min_spread_bps: float = DEFAULT_PASSIVE_MIN_SPREAD_BPS,
         depth_limit: int = 100,
         lease_ttl: timedelta = timedelta(seconds=60),
         feasibility_ttl: timedelta = timedelta(seconds=30),
@@ -282,6 +293,10 @@ class EntryExecutionPipeline:
             raise ValueError("taker_fee_rate must be in [0, 1)")
         if not math.isfinite(latency_adverse_move_bps) or latency_adverse_move_bps < 0:
             raise ValueError("latency_adverse_move_bps must be finite and non-negative")
+        if not math.isfinite(passive_max_wait_seconds) or passive_max_wait_seconds <= 0:
+            raise ValueError("passive_max_wait_seconds must be finite and positive")
+        if not math.isfinite(passive_min_spread_bps) or passive_min_spread_bps < 0:
+            raise ValueError("passive_min_spread_bps must be finite and non-negative")
         if depth_limit < 1:
             raise ValueError("depth_limit must be positive")
         for name, value in (
@@ -310,6 +325,8 @@ class EntryExecutionPipeline:
         self._lease_owner_id = lease_owner_id.strip()
         self._taker_fee_rate = taker_fee_rate
         self._latency_adverse_move_bps = latency_adverse_move_bps
+        self._passive_max_wait_seconds = passive_max_wait_seconds
+        self._passive_min_spread_bps = passive_min_spread_bps
         self._depth_limit = depth_limit
         self._lease_ttl = lease_ttl
         self._feasibility_ttl = feasibility_ttl
@@ -397,8 +414,10 @@ class EntryExecutionPipeline:
         if outbox is None:
             # FRESH: no durable effect for this intent yet. Size (06), prepare (05->06), and
             # claim (07) here — the only place the order is rebuilt, and its digest matches
-            # because it was prepared this same tick.
-            outcome = self._prepare_and_claim(intent, portfolio, lease, now)
+            # because it was prepared this same tick. ``plan`` is the resolver's resolved
+            # execution plan (maker E) — the claim-success seam consumes it to accept a
+            # passive resting order in the same tick.
+            outcome, plan = self._prepare_and_claim(intent, portfolio, lease, now)
             if outcome is not None:
                 return outcome
             outbox = EffectState.CLAIMED
@@ -490,8 +509,13 @@ class EntryExecutionPipeline:
         portfolio: PortfolioRiskSnapshot,
         lease: OwnerLease,
         now: datetime,
-    ) -> Optional[EntryExecutionOutcome]:
-        """Fresh-effect path: prepare + claim. Returns a terminal outcome, or None to fill."""
+    ) -> Tuple[Optional[EntryExecutionOutcome], Optional[EntryExecutionPlan]]:
+        """Fresh-effect path: prepare + claim.
+
+        Returns ``(terminal outcome, None)``, or ``(None, resolved plan)`` when the claim
+        succeeded and the tick should continue to the fill/accept step (maker E: the plan
+        tells the caller whether this claim opened a taker fill or a passive resting order).
+        """
         # risk_per_unit>0 guard BEFORE the feasibility producer: the stop distance is the R
         # denominator (spread/impact are normalized by it). A degenerate intent
         # (reference == boundary) would raise deep inside the producer with an opaque
@@ -518,7 +542,23 @@ class EntryExecutionPipeline:
                 intent.symbol, intent.side.value, mid_price,
                 intent.entry_band.low, intent.entry_band.high,
             )
-            return EntryExecutionOutcome.BAND_DRIFTED
+            return EntryExecutionOutcome.BAND_DRIFTED, None
+        # maker E — 05 resolver: 04 선언(execution_preference)을 freshest quote·잔여 TTL 로
+        # 집행 계획으로 해석한다(pure, 전략 ID 무관). AGGRESSIVE_REQUIRED(로스터 전체 기본)
+        # 는 무조건 TAKER 라 이 호출은 기존 경로에 어떤 분기도 더하지 않는다. 밴드 중앙
+        # 보장(mid in band)은 바로 위 BAND_DRIFTED 게이트가 소유한다 — resolver 의 join
+        # 클램프 전제조건.
+        plan = resolve_entry_execution(
+            preference=intent.execution_preference,
+            side=intent.side,
+            entry_band=intent.entry_band,
+            bid_price=float(quote.bid_price),
+            ask_price=float(quote.ask_price),
+            now=now,
+            intent_expires_at=intent.expires_at,
+            min_spread_bps=self._passive_min_spread_bps,
+            max_wait_seconds=self._passive_max_wait_seconds,
+        )
         # Sizing (06) reads the book at decision time; the fill (X6) re-reads it at
         # execution time (``_fill_entry``). Keeping the two snapshots distinct is both
         # realistic (the book moves between decide and execute) and what makes an
@@ -559,10 +599,11 @@ class EntryExecutionPipeline:
             # be stamped as available earlier. The judgment itself is untouched — this clock only
             # labels the evidence row.
             book_received_at=feasibility_depth.received_at,
+            execution_plan=plan,
         )
         if result.action is EntryPreparationAction.RISK_DENIED:
             self._scenario_store.mark_consumed(intent.intent_id)
-            return EntryExecutionOutcome.RISK_DENIED
+            return EntryExecutionOutcome.RISK_DENIED, None
 
         order = result.order
         if order is None:
@@ -583,8 +624,8 @@ class EntryExecutionPipeline:
         claim = self._effect_store.claim(order, context, lease)
         if claim.state is not EffectState.CLAIMED:
             self._scenario_store.mark_consumed(intent.intent_id)
-            return EntryExecutionOutcome.CLAIM_DENIED
-        return None
+            return EntryExecutionOutcome.CLAIM_DENIED, None
+        return None, plan
 
     def _fill_entry(
         self,

@@ -10,6 +10,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Optional
 
+from auto_trade.entry.execution_policy import EntryExecutionRoute
 from auto_trade.entry.models import EntryIntent
 from auto_trade.execute.lifecycle import ExecutionProjection
 from auto_trade.risk.models import RiskApproval
@@ -85,6 +86,7 @@ def _payload_fields(
     expires_at: datetime,
     cell_key: Optional[CellKey],
     legacy_compat: bool = False,
+    execution_route: EntryExecutionRoute = EntryExecutionRoute.TAKER,
 ) -> dict[str, object]:
     fields = {
         "approval_id": approval_id,
@@ -138,6 +140,12 @@ def _payload_fields(
         fields["constraint_bindings"] = constraint_bindings
     if order_kind in (OrderKind.STOP_MARKET, OrderKind.TAKE_PROFIT_MARKET) and not legacy_compat:
         fields["working_type"] = working_type.value
+    # 실행 경로 축 (maker E — 설계 계약 13 "fallback route 가 approval payload digest 에 없음"
+    # 봉합): PASSIVE_THEN_TAKER 는 "만료 시 잔여를 같은 logical plan 안에서 taker 로 채울
+    # 권한"까지 포함한 승인이므로 digest 에 실려야 한다. 기본 TAKER 는 키를 넣지 않는다 —
+    # 기존 저장 digest 전부와 byte-identical (ExecutionEvent 의 fee 키 조건부 편입과 동일 수법).
+    if execution_route is not EntryExecutionRoute.TAKER:
+        fields["execution_route"] = execution_route.value
     return fields
 
 
@@ -273,6 +281,11 @@ class ApprovedOrder:
     #: REQUIRES the caller's reason (manage:{situation} / kill_flatten). ``None`` = an ENTRY-side
     #: order (or a legacy row) — never a close.
     close_reason: Optional[str] = None
+    #: 실행 경로(maker E) — 05 resolver 의 resolved plan 이 이 승인에 바인딩한 집행 의미.
+    #: 기본 TAKER = 기존 전 주문(관리 주문 포함)과 byte-identical(digest 는 비기본일 때만
+    #: 키를 편입). PASSIVE_THEN_TAKER 는 ENTRY + post-only LIMIT 에서만 합법이며 "만료 시
+    #: 잔여를 같은 logical plan 안에서 taker 로 채울 권한"을 함께 승인한 것이다(계약 13).
+    execution_route: EntryExecutionRoute = EntryExecutionRoute.TAKER
 
     def __post_init__(self) -> None:
         for name in (
@@ -395,6 +408,13 @@ class ApprovedOrder:
             and self.working_type is not WorkingType.CONTRACT_PRICE
         ):
             raise ValueError("working_type applies only to conditional protective orders")
+        if not isinstance(self.execution_route, EntryExecutionRoute):
+            raise ValueError("execution_route must be an EntryExecutionRoute")
+        if self.execution_route is not EntryExecutionRoute.TAKER:
+            if self.action is not OrderAction.ENTRY:
+                raise ValueError("passive execution route is an ENTRY-only contract")
+            if self.order_kind is not OrderKind.LIMIT or not self.post_only:
+                raise ValueError("passive execution route requires a post-only limit order")
         expected = _digest(
             **_payload_fields(
                 approval_id=self.approval_id,
@@ -436,6 +456,7 @@ class ApprovedOrder:
                 constraint_bindings=self.constraint_bindings,
                 expires_at=self.expires_at,
                 cell_key=self.cell_key,
+                execution_route=self.execution_route,
             )
         )
         if self.payload_digest != expected:
@@ -524,6 +545,7 @@ def _build_risk_increasing_order(
     quantity: float,
     limit_price: Optional[float],
     post_only: bool,
+    execution_route: EntryExecutionRoute = EntryExecutionRoute.TAKER,
 ) -> ApprovedOrder:
     """Shared assembler for a risk-increasing (ENTRY / ADD) order from its RiskApproval.
 
@@ -593,6 +615,7 @@ def _build_risk_increasing_order(
         constraint_bindings=approval.constraint_bindings,
         expires_at=approval.expires_at,
         cell_key=cell_key,
+        execution_route=execution_route,
     )
     return ApprovedOrder(
         approval_id=approval.approval_id,
@@ -633,6 +656,7 @@ def _build_risk_increasing_order(
         constraint_bindings=approval.constraint_bindings,
         expires_at=approval.expires_at,
         cell_key=cell_key,
+        execution_route=execution_route,
     )
 
 
@@ -646,6 +670,7 @@ def build_approved_order(
     quantity: float,
     limit_price: Optional[float] = None,
     post_only: bool = False,
+    execution_route: EntryExecutionRoute = EntryExecutionRoute.TAKER,
 ) -> ApprovedOrder:
     return _build_risk_increasing_order(
         intent_id=intent.intent_id,
@@ -663,6 +688,7 @@ def build_approved_order(
         quantity=quantity,
         limit_price=limit_price,
         post_only=post_only,
+        execution_route=execution_route,
     )
 
 

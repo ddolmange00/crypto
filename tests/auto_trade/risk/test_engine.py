@@ -981,3 +981,70 @@ def test_a_parentless_leg2_is_denied_like_a_primary_entry():
     )
     assert not decision.allowed
     assert "symbol_position_exists" in decision.reasons
+
+
+# ── maker E: reservation/approval TTL 의 집행 계획 결합 (설계 §③ "5초 reservation expiry") ──
+
+
+def test_reservation_expiry_default_path_is_the_five_second_cap():
+    from datetime import timedelta as _td
+
+    decision = evaluate_entry_intent(
+        _intent(), _edge(), _feasibility(), _portfolio(), _bracket(), RiskLimits(), NOW
+    )
+    assert decision.allowed
+    assert decision.reservation.expires_at == NOW + _td(seconds=5)
+    assert decision.approval.expires_at == NOW + _td(seconds=5)
+
+
+def test_taker_plan_is_byte_identical_to_no_plan():
+    from auto_trade.entry.execution_policy import EntryExecutionPlan, EntryExecutionRoute
+
+    bare = evaluate_entry_intent(
+        _intent(), _edge(), _feasibility(), _portfolio(), _bracket(), RiskLimits(), NOW
+    )
+    routed = evaluate_entry_intent(
+        _intent(),
+        _edge(),
+        _feasibility(),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+        execution_plan=EntryExecutionPlan(
+            EntryExecutionRoute.TAKER, None, None, ("aggressive_required",)
+        ),
+    )
+    assert routed == bare
+
+
+def test_passive_plan_binds_reservation_expiry_to_the_resting_budget():
+    from datetime import timedelta as _td
+
+    from auto_trade.entry.execution_policy import EntryExecutionPlan, EntryExecutionRoute
+
+    plan = EntryExecutionPlan(
+        EntryExecutionRoute.PASSIVE_THEN_TAKER, 99.9, 120.0, ("passive_preferred_resolved",)
+    )
+    decision = evaluate_entry_intent(
+        _intent(),
+        _edge(),
+        _feasibility(),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+        execution_plan=plan,
+    )
+    assert decision.allowed
+    # 120s 예산 + 30s grace — feasibility(30s)·edge(1h)·bracket(1h) 만료는 min 에서 제외
+    # (설계: resting 은 승인-입력 신선도 창 밖까지 기다리는 주문이다). intent TTL 은 상위
+    # 시계로 남는다 — 이 픽스처의 intent 는 잔여 ~14분이라 비구속.
+    assert decision.reservation.expires_at == NOW + _td(seconds=150)
+    assert decision.approval.expires_at == NOW + _td(seconds=150)
+    # 판정 자체(사이징·게이트)는 경로와 무관 — 승인 수량/스톱은 taker 와 동일해야 한다.
+    bare = evaluate_entry_intent(
+        _intent(), _edge(), _feasibility(), _portfolio(), _bracket(), RiskLimits(), NOW
+    )
+    assert decision.approval.quantity == bare.approval.quantity
+    assert decision.approval.stop_price == bare.approval.stop_price

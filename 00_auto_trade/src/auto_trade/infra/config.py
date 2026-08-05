@@ -64,6 +64,17 @@ VENUE_MAX_NOTIONAL_KEY = "venue.max_notional_usdt"
 # ``app/fees.py`` (``DEFAULT_LATENCY_ADVERSE_MOVE_BPS``, a conservative paper-tuning target),
 # only the key + sanity bounds register here.
 EXECUTION_LATENCY_ADVERSE_MOVE_BPS_KEY = "execution.latency_adverse_move_bps"
+# Maker(passive) 진입 경로 다이얼 (maker 캠페인 E — 설계 SSOT 01_flow_V3/07_execute/
+# MAKER_WIRING_DESIGN.md §④). 규약 동일: 키+bounds 만 여기, 기본 *값*은 consumer 소유
+# (resolver 2종 = ``entry/execution_policy.py``, poll = ``app/types.py``, 취소크레딧 =
+# ``execute/queue_model.open_passive_state`` 호출부). env 토글 신설 금지 — ``MAKER_ENABLED``
+# 류 이중 경로 없이 무기 선언(``EntryExecutionPreference``)만이 경로를 가른다.
+EXECUTION_PASSIVE_MAX_WAIT_KEY = "execution.passive_max_wait_seconds"
+EXECUTION_PASSIVE_MIN_SPREAD_BPS_KEY = "execution.passive_min_spread_bps"
+EXECUTION_PASSIVE_POLL_INTERVAL_KEY = "execution.passive_poll_interval_seconds"
+EXECUTION_PASSIVE_CANCELLATION_CREDIT_RATIO_KEY = (
+    "execution.passive_cancellation_credit_ratio"
+)
 # I-4b loop cadence dials: the scenario-entry / kill-recovery / calibration loops each consume
 # an interval dial the same way scan/watch do. Default *values* live consumer-side in
 # ``app/types.py`` (``DEFAULT_*_INTERVAL_SECONDS``); only the keys + sanity bounds register here.
@@ -215,6 +226,10 @@ NUMERIC_TUNING_KEYS = frozenset(
         EXECUTION_TAKER_FEE_KEY,
         EXECUTION_MAKER_FEE_KEY,
         EXECUTION_LATENCY_ADVERSE_MOVE_BPS_KEY,
+        EXECUTION_PASSIVE_MAX_WAIT_KEY,
+        EXECUTION_PASSIVE_MIN_SPREAD_BPS_KEY,
+        EXECUTION_PASSIVE_POLL_INTERVAL_KEY,
+        EXECUTION_PASSIVE_CANCELLATION_CREDIT_RATIO_KEY,
         VENUE_MAX_NOTIONAL_KEY,
         # O6 macro risk-score synthesizer (observe/risk_score.py) — the five SIGNED ETF-proxy
         # weights + the neutral deadband + the B4 trail-and-hold R floor. Documented research
@@ -375,6 +390,18 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         # (the conservative default is 1 bps, far below) so a fat-fingered value fails config
         # validation instead of silently modelling an implausible fill cost.
         EXECUTION_LATENCY_ADVERSE_MOVE_BPS_KEY: (0.0, 100.0),
+        # Passive resting 예산(초): 상한 900 = intent TTL(15분, entry/idempotency
+        # ``_INTENT_FRESHNESS``)과 동일선 — 그보다 긴 예산은 resolver 의 잔여-TTL 게이트가
+        # 전부 taker 로 강등시켜 다이얼이 무의미해지는 선이라 부팅에서 거부한다.
+        EXECUTION_PASSIVE_MAX_WAIT_KEY: (0.0, 900.0),
+        # 최소 스프레드 게이트(bps): lower-EXCLUSIVE 라 파일로 exact 0(무발동)은 못 넣는다 —
+        # 무발동이 기본값이므로 키를 생략하면 된다. 상한 1000bps(10%)는 sanity 선.
+        EXECUTION_PASSIVE_MIN_SPREAD_BPS_KEY: (0.0, 1000.0),
+        # Collector poll 주기: worker cadence 공통 sanity 상한(1h)과 동일.
+        EXECUTION_PASSIVE_POLL_INTERVAL_KEY: (0.0, 3600.0),
+        # X7 취소크레딧 비율 ∈ (0,1): 앞선 큐의 취소 이탈 가정 — 1 이상은 큐를 음수로
+        # 만드는 비물리 값이라 거부. exact 0(보수 기본)은 키 생략으로 표현한다.
+        EXECUTION_PASSIVE_CANCELLATION_CREDIT_RATIO_KEY: (0.0, 1.0),
         # Venue notional cap must be positive; the 100M USDT ceiling is a generous sanity
         # bound for the placeholder single-tier bracket (default 1M, far below) so a
         # fat-fingered dial fails config validation instead of silently over-permitting size.

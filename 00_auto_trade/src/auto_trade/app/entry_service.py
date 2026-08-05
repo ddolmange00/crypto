@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from enum import Enum
 from typing import Optional, Protocol
 
+from auto_trade.entry.execution_policy import EntryExecutionPlan, EntryExecutionRoute
 from auto_trade.entry.models import EntryIntent
 from auto_trade.execute.approval import ApprovalConflict
 from auto_trade.execute.models import (
@@ -207,6 +208,10 @@ class EntryPreparationService:
         # bound for this verdict (see ``_record_risk_decision``). Optional so a direct construction
         # (tests) needs no book; production always passes it.
         book_received_at: Optional[datetime] = None,
+        # maker E: 05 resolver 의 resolved 집행 계획. None/TAKER = 현행 MARKET 경로
+        # byte-identical. PASSIVE_THEN_TAKER 는 post-only LIMIT 주문 + resting 예산에 묶인
+        # reservation TTL 로 승인된다(risk/engine 의 passive expiry 절 참조).
+        execution_plan: Optional[EntryExecutionPlan] = None,
     ) -> EntryPreparationResult:
         edge = self._calibration_store.lookup(
             intent.cell_key,
@@ -229,6 +234,7 @@ class EntryPreparationService:
             limits,
             now,
             sizing_trace=sizing_trace,
+            execution_plan=execution_plan,
         )
         try:
             evaluated_arming_state = edge_sizing(edge, limits).arming_state
@@ -265,13 +271,29 @@ class EntryPreparationService:
         action = (
             OrderAction.ADD if intent.leg_role is LegRole.ADD else OrderAction.ENTRY
         )
+        # maker E: 경로 분기는 여기 한 곳뿐이다 — resolver 의 resolved plan 이 PASSIVE 를
+        # 선언한 ENTRY 만 post-only LIMIT 로 조립하고, 그 외(None/TAKER/ADD 레인)는 기존
+        # MARKET 하드코딩과 byte-identical. ADD 는 이번 슬라이스에서 항상 taker 유지(설계
+        # §① — ADD 는 fresh MARKET 재승인 계약).
+        passive = (
+            execution_plan is not None
+            and execution_plan.route is EntryExecutionRoute.PASSIVE_THEN_TAKER
+            and action is OrderAction.ENTRY
+        )
         order = build_approved_order(
             intent=intent,
             approval=approval,
             action=action,
-            order_kind=OrderKind.MARKET,
+            order_kind=OrderKind.LIMIT if passive else OrderKind.MARKET,
             client_order_id=_client_order_id(intent),
             quantity=approval.quantity,
+            limit_price=execution_plan.limit_price if passive else None,
+            post_only=passive,
+            execution_route=(
+                EntryExecutionRoute.PASSIVE_THEN_TAKER
+                if passive
+                else EntryExecutionRoute.TAKER
+            ),
         )
         try:
             outcome = self._effect_store.prepare(order, reservation)

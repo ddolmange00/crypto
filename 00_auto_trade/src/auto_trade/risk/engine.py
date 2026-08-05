@@ -9,6 +9,7 @@ from dataclasses import asdict
 from datetime import datetime, timedelta
 from typing import Optional
 
+from auto_trade.entry.execution_policy import EntryExecutionPlan, EntryExecutionRoute
 from auto_trade.entry.idempotency import expected_entry_intent_payload_digest
 from auto_trade.entry.models import EntryIntent
 from auto_trade.risk.edge_policy import edge_sizing
@@ -38,6 +39,14 @@ from auto_trade.scenario.models import LegRole
 from auto_trade.strategy.models import Side
 
 
+#: Passive reservation 의 deadline 뒤 여유(초) — maker deadline(=claim 시 accepted_at +
+#: max_wait)이 승인 시계(now) 기준 max_wait 보다 근소하게 늦게 시작하고, 만료 후 fallback
+#: 재검증·잔여 처리도 reservation 이 살아 있어야 하므로(§③ 부분체결과 reservation) entry
+#: tick(5s)·collector poll(10s 기본) 수 회를 덮는 고정 여유를 더한다. 이 값은 cap 점유
+#: 시간의 상한을 늘릴 뿐 판정 입력이 아니다 — 실제 종결은 deadline/terminal 처리가 앞선다.
+_PASSIVE_RESERVATION_GRACE = timedelta(seconds=30)
+
+
 def _deny(*reasons: str) -> RiskDecision:
     return RiskDecision(False, tuple(reasons))
 
@@ -64,6 +73,7 @@ def evaluate_entry_intent(
     now: datetime,
     *,
     sizing_trace: Optional[SizingTrace] = None,
+    execution_plan: Optional[EntryExecutionPlan] = None,
 ) -> RiskDecision:
     """Approve or deny one 05 entry intent (deterministic min-combine).
 
@@ -72,6 +82,10 @@ def evaluate_entry_intent(
     (``learn/risk_decisions.py``). It is never read here and never reaches a branch, so the judgment
     is byte-identical with or without it. Reasons themselves need no trace: they are already the
     returned :class:`RiskDecision`'s own content.
+
+    ``execution_plan`` (maker E) — 05 resolver 의 resolved 집행 계획. ``None``/TAKER 는 기존
+    거동과 byte-identical. PASSIVE_THEN_TAKER 만 reservation/approval TTL 을 resting 예산에
+    묶는다(아래 expiry 주석) — 판정(min-combine·게이트)은 경로와 무관하게 동일하다.
     """
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
@@ -292,13 +306,32 @@ def evaluate_entry_intent(
     reservation_id = _identity(
         "reservation", intent.intent_id, intent.payload_digest, portfolio.version
     )
-    expiry = min(
-        intent.expires_at,
-        edge.expires_at,
-        feasibility.expires_at,
-        bracket.expires_at,
-        now + timedelta(seconds=5),
-    )
+    if (
+        execution_plan is not None
+        and execution_plan.route is EntryExecutionRoute.PASSIVE_THEN_TAKER
+    ):
+        # PASSIVE reservation TTL (maker E — 설계 §③ "승인된 passive max-wait 까지 reservation
+        # expiry 를 묶는다"). taker 의 5초 캡은 "승인 입력(edge/feasibility)의 신선도 안에서
+        # 즉시 체결"을 강제하는 시계인데, resting maker 는 **설계상** 그 신선도 창 밖까지
+        # 기다리는 주문이다 — edge/feasibility/bracket 만료를 min 에 남기면 예산이 항상 그
+        # 창(기본 30s)으로 잘려 다이얼이 무의미해진다. 신선도는 승인 시점에 이미 소비된
+        # 결정 입력이고, resting 기간의 안전은 fill-time 재검증(밴드·drift·kill·invalidation)
+        # 과 deadline terminal 처리가 소유한다. intent TTL 은 상위 시계라 남긴다(resolver 가
+        # 잔여 TTL > 예산을 보장하므로 통상 비구속).
+        expiry = min(
+            intent.expires_at,
+            now
+            + timedelta(seconds=execution_plan.max_wait_seconds)
+            + _PASSIVE_RESERVATION_GRACE,
+        )
+    else:
+        expiry = min(
+            intent.expires_at,
+            edge.expires_at,
+            feasibility.expires_at,
+            bracket.expires_at,
+            now + timedelta(seconds=5),
+        )
     reservation = RiskReservation(
         reservation_id=reservation_id,
         group_id=intent.reservation_group_id,

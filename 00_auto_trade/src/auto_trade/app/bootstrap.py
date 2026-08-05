@@ -42,6 +42,7 @@ from auto_trade.app.entry_execution import EntryExecutionPipeline
 from auto_trade.app.entry_service import EntryPreparationService
 from auto_trade.app.exit_execution import ExitExecutionPipeline
 from auto_trade.app.opportunity_gate import ArbiterOpportunityGate
+from auto_trade.app.passive_tape import PassiveTapeCollector
 from auto_trade.app.manage_execution import (
     AuthorityKillExitSource,
     InvalidationDecisivenessConfig,
@@ -66,8 +67,17 @@ from auto_trade.app.venue_bracket import (
 )
 from auto_trade.app.worker_group import AppWorkerGroup
 from auto_trade.app.types import DEFAULT_SCAN_INTERVAL_SECONDS
+from auto_trade.entry.execution_policy import (
+    DEFAULT_PASSIVE_MAX_WAIT_SECONDS,
+    DEFAULT_PASSIVE_MIN_SPREAD_BPS,
+)
 from auto_trade.entry.watcher import ENTRY_QUARTER_COOLOFF_SECONDS_KEY
-from auto_trade.infra.config import APP_SCAN_INTERVAL_KEY, RuntimeConfig
+from auto_trade.infra.config import (
+    APP_SCAN_INTERVAL_KEY,
+    EXECUTION_PASSIVE_MAX_WAIT_KEY,
+    EXECUTION_PASSIVE_MIN_SPREAD_BPS_KEY,
+    RuntimeConfig,
+)
 from auto_trade.infra.decision_journal import SqliteDecisionJournal
 from auto_trade.infra.effect_store import SqliteEffectStore
 from auto_trade.infra.flow_observations import SqliteFlowObservationStore
@@ -775,6 +785,19 @@ def build_runtime(
         lease_owner_id=_ENTRY_LEASE_OWNER_ID,
         taker_fee_rate=fee_stores.taker_fee_rate,
         latency_adverse_move_bps=resolve_latency_adverse_move_bps(config),
+        # maker E resolver 다이얼 — 등록 키(infra/config)로 덮고 기본값은 consumer
+        # (entry/execution_policy) 소유. 로스터 전 무기 AGGRESSIVE_REQUIRED 기본이라 라이브
+        # 거동 무변경.
+        passive_max_wait_seconds=float(
+            config.numeric_tuning.get(
+                EXECUTION_PASSIVE_MAX_WAIT_KEY, DEFAULT_PASSIVE_MAX_WAIT_SECONDS
+            )
+        ),
+        passive_min_spread_bps=float(
+            config.numeric_tuning.get(
+                EXECUTION_PASSIVE_MIN_SPREAD_BPS_KEY, DEFAULT_PASSIVE_MIN_SPREAD_BPS
+            )
+        ),
         # 위험 국면 사이징 축소 3축 배선 (2026-07-26 — 배선 갭 봉합). ``_event_scaled_limits`` 가
         # 예정 이벤트(FOMC/CPI/NFP RELEASE 창 ×0.5)·뉴스 hazard(CRITICAL ×0.5 / ELEVATED ×0.75)·
         # 변동성 레짐(VIX 자기이력 분위수 ×1.0→0.5)을 곱해 ``target_notional_fraction`` 을 줄인다.
@@ -960,6 +983,11 @@ def build_runtime(
         # persisting predicted transitions as durable proposals. Applies nothing (the store is written
         # only, read by no decision/promotion path), so the tick is a fail-soft no-op when unwired.
         graduation_proposal_store=graduation_proposal_store,
+        # maker E tape collector lane: working passive 주문의 aggTrades tape 전진 (active-
+        # maker-only — 평시 no-op). 같은 공개 REST source·같은 effect store 를 재사용한다.
+        passive_tape_collector=PassiveTapeCollector(
+            effect_store=effect_store, source=source
+        ),
         # Kill-transition alerts (trip/clear) are observed at the kill tick — the notifier
         # dedups on the authority snapshot and skips worker_critical (that is the worker-death
         # alert). Inert when the notifier is unconfigured.
