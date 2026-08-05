@@ -50,10 +50,11 @@ DEFAULT_KILL_TIMEOUT_SECONDS: float = 8.0
 # maker E tape collector lane (dial key = ``execution.passive_poll_interval_seconds`` — 설계
 # SSOT §② 가 execution 패밀리로 명명). 10s = 설계 engineering default: active-maker-only 라
 # 평시(working maker 0) tick 은 sqlite 1회 조회의 no-op 이고, working 시 심볼당 분당 6회
-# ×weight20 은 코어 6심볼 전부 걸려도 720/min — 2,400/min 예산 내. 8s timeout 은 페이지
-# 예산(주문당 3 GET)의 보수 상한이며 interval 아래(coalesce 계약).
+# ×weight20 은 코어 6심볼 전부 걸려도 720/min — 2,400/min 예산 내. Collector가 tick의
+# monotonic deadline을 받아 새 GET 시작을 제한하고 중첩 executor를 차단한다. 15s는 public
+# REST 단일 호출 상한(10s)보다 길어 첫 요청이 구조적으로 timeout에 선행한다.
 DEFAULT_PASSIVE_TAPE_INTERVAL_SECONDS: float = 10.0
-DEFAULT_PASSIVE_TAPE_TIMEOUT_SECONDS: float = 8.0
+DEFAULT_PASSIVE_TAPE_TIMEOUT_SECONDS: float = 15.0
 DEFAULT_CALIBRATION_INTERVAL_SECONDS: float = 300.0
 DEFAULT_CALIBRATION_TIMEOUT_SECONDS: float = 60.0
 # M9-c exit-review lane (post-hoc trade self-critique): folds every closed, markout-mature position
@@ -263,4 +264,3 @@ class ScanReport:
         ``CaptureCompletenessManifest`` slice.
         """
         return sum(outcome.disposition_failed for outcome in self.outcomes)
-

@@ -10,6 +10,8 @@ coverage 는 그 지점에 정지) · CAS 경합 후퇴.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import logging
+import threading
 from typing import Optional, Tuple
 
 import pytest
@@ -113,6 +115,33 @@ def test_full_page_advances_coverage_only_to_the_last_aggregate(tmp_path):
     assert row.coverage_as_of == NOW + timedelta(seconds=30)
 
 
+def test_late_full_page_does_not_regress_the_durable_coverage_watermark(tmp_path):
+    """A full backlog page can have event times behind an earlier complete poll."""
+    store = _store(tmp_path)
+    _accept(store, queue=10_000.0)
+    first = _FakeSource([[_agg(1, seconds=1.0, qty=0.001)]])
+    PassiveTapeCollector(effect_store=store, source=first).collect_once(
+        NOW + timedelta(seconds=30)
+    )
+    before = store.read_passive_order(COID)
+    assert before.coverage_as_of == NOW + timedelta(seconds=30)
+
+    late_full = [
+        _agg(i, seconds=2.0 + i * 0.001, qty=0.001)
+        for i in range(2, AGG_TRADES_MAX_LIMIT + 2)
+    ]
+    source = _FakeSource([late_full])
+    report = PassiveTapeCollector(
+        effect_store=store, source=source, max_pages_per_order=1
+    ).collect_once(NOW + timedelta(seconds=40))
+
+    assert report.errors == ()
+    assert report.advanced == 1
+    row = store.read_passive_order(COID)
+    assert row.state.last_aggregate_id == AGG_TRADES_MAX_LIMIT + 1
+    assert row.coverage_as_of == before.coverage_as_of
+
+
 def test_page_budget_leaves_backlog_for_the_next_tick(tmp_path):
     store = _store(tmp_path)
     _accept(store, queue=10_000.0)
@@ -184,6 +213,29 @@ def test_tape_gap_freezes_the_order_and_blocks_the_symbol(tmp_path):
     assert report3.skipped_conflict_frozen == 1 and report3.pages_fetched == 0
 
 
+def test_conflict_cas_miss_is_logged_and_reported_for_retry(tmp_path, caplog):
+    store = _store(tmp_path)
+    _accept(store)
+
+    class _ConflictCasMissStore(SqliteEffectStore):
+        def mark_passive_coverage_conflict(self, *args, **kwargs):
+            return False
+
+    racing_store = _ConflictCasMissStore(tmp_path / "effects.db")
+    source = _FakeSource([[_agg(5, seconds=1)], [_agg(7, seconds=2)]])
+    collector = PassiveTapeCollector(
+        effect_store=racing_store, source=source, max_pages_per_order=1
+    )
+    collector.collect_once(NOW + timedelta(seconds=5))
+
+    with caplog.at_level(logging.WARNING):
+        report = collector.collect_once(NOW + timedelta(seconds=15))
+
+    assert report.conflicts == 0
+    assert report.cas_misses == 1
+    assert "coverage conflict CAS lost" in caplog.text
+
+
 def test_second_page_failure_keeps_first_page_progress_without_expiry(tmp_path):
     store = _store(tmp_path)
     _accept(store, deadline_s=30.0, queue=10_000.0)
@@ -233,3 +285,68 @@ def test_cas_race_with_a_concurrent_writer_backs_off(tmp_path):
     assert report.advanced == 0
     row = store.read_passive_order(COID)
     assert row.working is False and row.terminal_reason == "canceled:kill"
+
+
+def test_tick_deadline_bounds_requests_and_round_robins_deferred_orders(tmp_path):
+    store = _store(tmp_path)
+    _accept(store, client_order_id="entry-a", symbol="BTCUSDT")
+    _accept(store, client_order_id="entry-b", symbol="ETHUSDT")
+    clock = [0.0]
+
+    class _BudgetSource(_FakeSource):
+        def agg_trades(self, symbol, **kwargs):
+            result = super().agg_trades(symbol, **kwargs)
+            clock[0] = 6.0
+            return result
+
+    source = _BudgetSource([[], []])
+    collector = PassiveTapeCollector(
+        effect_store=store,
+        source=source,
+        request_timeout_seconds=10.0,
+        monotonic=lambda: clock[0],
+    )
+
+    first = collector.collect_once(NOW, deadline_monotonic=15.0)
+    assert first.pages_fetched == 1
+    assert first.deadline_deferred == 1
+    assert [call[0] for call in source.calls] == ["BTCUSDT"]
+
+    clock[0] = 0.0
+    second = collector.collect_once(
+        NOW + timedelta(seconds=10), deadline_monotonic=15.0
+    )
+    assert second.pages_fetched == 1
+    assert [call[0] for call in source.calls] == ["BTCUSDT", "ETHUSDT"]
+
+
+def test_concurrent_collect_once_is_skipped_without_overlapping_source_calls(tmp_path):
+    store = _store(tmp_path)
+    _accept(store)
+    entered = threading.Event()
+    release = threading.Event()
+
+    class _BlockingSource(_FakeSource):
+        def agg_trades(self, symbol, **kwargs):
+            entered.set()
+            assert release.wait(timeout=2.0)
+            return super().agg_trades(symbol, **kwargs)
+
+    source = _BlockingSource([[]])
+    collector = PassiveTapeCollector(effect_store=store, source=source)
+    first_result = []
+    worker = threading.Thread(
+        target=lambda: first_result.append(collector.collect_once(NOW)),
+        daemon=True,
+    )
+    worker.start()
+    assert entered.wait(timeout=1.0)
+
+    overlapping = collector.collect_once(NOW + timedelta(seconds=1))
+
+    assert overlapping.overlap_skipped == 1
+    assert len(source.calls) == 0  # blocked call records only after release
+    release.set()
+    worker.join(timeout=2.0)
+    assert not worker.is_alive()
+    assert first_result[0].pages_fetched == 1

@@ -924,7 +924,15 @@ class BinancePublicRestSource:
         else:
             if start_time.tzinfo is None or start_time.utcoffset() is None:
                 raise ValueError("start_time must be timezone-aware")
-            parameters["startTime"] = int(start_time.timestamp() * 1000)
+            # Binance accepts millisecond epochs. Flooring a transport receive instant with
+            # sub-ms precision requests the preceding millisecond and can return an aggregate
+            # that truthfully predates order acceptance; the reducer then freezes the order.
+            # Ceil instead: the first requested millisecond is wholly at/after acceptance.
+            start_utc = start_time.astimezone(timezone.utc)
+            start_ms = int(start_utc.timestamp()) * 1000 + start_utc.microsecond // 1000
+            if start_utc.microsecond % 1000:
+                start_ms += 1
+            parameters["startTime"] = start_ms
         response = self._request(AGG_TRADES_PATH, parameters)
         payload, failure = self._decode(response, list)
         if failure is not None:

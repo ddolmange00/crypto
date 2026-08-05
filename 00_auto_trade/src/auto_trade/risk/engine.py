@@ -28,7 +28,7 @@ from auto_trade.risk.sizing import (
     SizingTrace,
     resolve_leg_sizing,
 )
-from auto_trade.risk.units import risk_geometry
+from auto_trade.risk.units import fill_risk_drift, risk_geometry
 from auto_trade.scenario.edge import EdgeEstimate
 from auto_trade.scenario.feasibility import ExecutionFeasibility
 from auto_trade.scenario.geometry_primitives.structural_target import (
@@ -274,6 +274,22 @@ def evaluate_entry_intent(
         stop_price=protective_stop,
         side=intent.side,
     )
+    # A passive limit is known before 06 approves quantity, unlike a later taker fill.
+    # Apply the same unit-risk multiple used by the fill-time gate now: accepting a
+    # resting price that already exceeds the cap would knowingly reserve too much risk,
+    # and the tape consumer cannot reject that fill after it becomes durable fact.
+    if (
+        execution_plan is not None
+        and execution_plan.route is EntryExecutionRoute.PASSIVE_THEN_TAKER
+        and execution_plan.limit_price is not None
+        and fill_risk_drift(
+            fill_price=execution_plan.limit_price,
+            stop_price=protective_stop,
+            budgeted_risk_per_unit=geometry.stop_distance_quote,
+        )
+        > limits.max_fill_risk_drift
+    ):
+        return _deny("passive_limit_risk_drift_exceeded")
     # STRUCTURAL FEE FLOOR — deny a trade whose round trip costs more than
     # ``limits.max_entry_cost_r`` of the risk it takes. Sizing is risk_cash / stop_distance, so the
     # cost in R is fee_fraction / stop_fraction and is independent of risk_cash: a stop tighter than

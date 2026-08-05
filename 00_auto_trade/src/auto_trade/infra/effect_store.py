@@ -3114,12 +3114,14 @@ class SqliteEffectStore:
             connection.close()
 
     def settle_passive_residual(self, client_order_id: str) -> bool:
-        """partial working maker 의 잔여 종결 회계 (maker E — 설계 §③ partial→cancel/expire).
+        """Terminal partial maker 의 잔여 cap과 claimed effect를 원자적으로 종결한다.
 
         체결분은 position(heat)이 계상하므로 reservation 을 PARTIALLY_CONSUMED→CONSUMED 로
         은퇴시키면 잔여 cap 이 정확히 풀린다(CONSUMED 는 모든 cap SUM 에서 제외). projection
         은 PARTIALLY_FILLED 로 남는다 — X6 단발 partial 과 동일한 "부분 포지션 개설" 종결
-        형이다. 멱등: 이미 CONSUMED 면 False."""
+        형이다. Tape 관측 수명이 끝난 ``working=0`` 행만 정산하고, 같은
+        transaction 에서 outbox도 TERMINAL로 닫아 intent reaper의 보존 근거와
+        경제적 수명이 일치한다. 멱등: 이미 CONSUMED 면 False."""
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             updated = connection.execute(
@@ -3130,8 +3132,11 @@ class SqliteEffectStore:
                     residual_notional = NULL,
                     residual_initial_margin = NULL
                 WHERE reservation_id = (
-                    SELECT reservation_id FROM effect_approvals
-                    WHERE client_order_id = ?
+                    SELECT a.reservation_id
+                    FROM effect_approvals a
+                    JOIN passive_order_projections pp
+                      ON pp.client_order_id = a.client_order_id
+                    WHERE a.client_order_id = ? AND pp.working = 0
                 )
                   AND state = ?
                 """,
@@ -3141,6 +3146,24 @@ class SqliteEffectStore:
                     ReservationState.PARTIALLY_CONSUMED.value,
                 ),
             ).rowcount
+            if updated == 1:
+                terminalized = connection.execute(
+                    """
+                    UPDATE effect_outbox
+                    SET state = ?, reason = ?
+                    WHERE client_order_id = ? AND state = ?
+                    """,
+                    (
+                        EffectState.TERMINAL.value,
+                        "passive_residual_settled",
+                        client_order_id.strip(),
+                        EffectState.CLAIMED.value,
+                    ),
+                ).rowcount
+                if terminalized != 1:
+                    raise RuntimeError(
+                        "passive residual settlement did not terminalize one claimed effect"
+                    )
             connection.execute("COMMIT")
         return updated == 1
 
@@ -3471,13 +3494,15 @@ class SqliteEffectStore:
             ).fetchall()
         return frozenset(row["intent_id"] for row in rows)
 
-    def intent_ids_with_working_passive(self) -> frozenset[str]:
-        """working passive(maker) 진입의 intent id 전수 — intent reaper 보존집합 (maker E).
+    def intent_ids_with_unsettled_passive(self) -> frozenset[str]:
+        """경제적으로 미정산인 passive 진입의 intent id — reaper 보존집합.
 
         fill 0 인 resting maker 는 protection debt 가 없어 기존 보존집합에 안 걸리는데,
         intent 는 drive 의 유일한 복구 재료(밴드·무효화·payoff 좌표)다 — TTL(15분) reap 이
-        working 주문의 잔여 체결·취소·폴백 구동을 고아로 만든다. 링크는 protection-debt
-        보존집합과 동일한 ``risk_reservations.intent_id`` 사슬."""
+        working 주문뿐 아니라 collector가 먼저 terminal로 닫은 주문의 잔여 정산·폴백을
+        고아로 만들 수 있다. 관측 ``working``이 아니라 reservation의
+        RESERVED/PARTIALLY_CONSUMED가 미정산 경제 수명 SSOT다. Full fill의 outbox는
+        기존 효과 수명 규약상 CLAIMED에 남을 수 있으므로 보존 근거로 쓰지 않는다."""
         with self._connect() as connection:
             rows = connection.execute(
                 """
@@ -3485,8 +3510,12 @@ class SqliteEffectStore:
                 FROM risk_reservations r
                 JOIN effect_approvals a ON a.reservation_id = r.reservation_id
                 JOIN passive_order_projections pp ON pp.client_order_id = a.client_order_id
-                WHERE pp.working = 1
-                """
+                WHERE r.state IN (?, ?)
+                """,
+                (
+                    ReservationState.RESERVED.value,
+                    ReservationState.PARTIALLY_CONSUMED.value,
+                ),
             ).fetchall()
         return frozenset(row["intent_id"] for row in rows)
 
@@ -5336,8 +5365,9 @@ class SqliteEffectStore:
         # 단발 X6 잔여-포기가 아니라 계속 체결될 resting maker 다 — CONSUMED 로 전액
         # 은퇴시키면 잔여 수량의 cap 이 풀려 같은 심볼에 이중 리스크가 승인된다. 그래서
         # PARTIALLY_CONSUMED + 잔여 3축(risk/notional/margin = 전액 × 미체결 비율) 을
-        # 기록한다: 체결분은 position(heat)이, 잔여분은 residual 이 cap 을 문다. row 가
-        # 없거나 이미 terminal 인 partial(X6 단발·passive 잔여 종결)은 기존 그대로 CONSUMED.
+        # 기록한다: 체결분은 position(heat)이, 잔여분은 residual 이 cap 을 문다. passive
+        # row가 존재하면 collector가 terminal을 먼저 커밋했더라도 entry lane의 정산 전까지
+        # 같은 logical plan의 residual이다. row 자체가 없는 X6 단발 partial만 CONSUMED.
         residual_fraction: float | None = None
         if projection.status in (
             ExecutionStatus.FILLED,
@@ -5345,12 +5375,12 @@ class SqliteEffectStore:
         ):
             next_state = ReservationState.CONSUMED
             if projection.status is ExecutionStatus.PARTIALLY_FILLED:
-                working_passive = connection.execute(
+                passive_plan = connection.execute(
                     "SELECT 1 FROM passive_order_projections "
-                    "WHERE client_order_id = ? AND working = 1",
+                    "WHERE client_order_id = ?",
                     (projection.client_order_id,),
                 ).fetchone()
-                if working_passive is not None:
+                if passive_plan is not None:
                     next_state = ReservationState.PARTIALLY_CONSUMED
                     residual_fraction = 1.0 - (
                         projection.cumulative_filled_quantity

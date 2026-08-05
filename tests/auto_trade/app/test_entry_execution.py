@@ -356,6 +356,7 @@ def _build(
     # maker E restart-parity harness: False = 재조립(기존 sqlite 위 새 프로세스 상태)이라
     # intent 를 다시 시드하지 않는다. 기존 전 호출자는 True 로 byte-identical.
     seed_intent=True,
+    passive_max_wait_seconds=None,
 ):
     path = tmp_path / "entry-exec.sqlite3"
     intent = _intent() if intent is None else intent
@@ -398,6 +399,11 @@ def _build(
         lease_owner_id="executor-entry",
         taker_fee_rate=_TAKER_FEE_RATE,
         latency_adverse_move_bps=_LATENCY_ADVERSE_MOVE_BPS,
+        **(
+            {}
+            if passive_max_wait_seconds is None
+            else {"passive_max_wait_seconds": passive_max_wait_seconds}
+        ),
     )
     return _Harness(
         pipeline=pipeline,

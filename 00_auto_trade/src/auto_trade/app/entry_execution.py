@@ -380,10 +380,11 @@ class EntryExecutionPipeline:
         # would strand an unprotected shadow position. Compute that preserve-set before the
         # reaper runs.
         # maker E: fill 0 인 resting maker 는 protection debt 가 없어 원 보존집합에 안 걸린다
-        # — intent 는 drive 의 유일한 복구 재료이므로 working passive 의 intent 도 보존한다.
+        # — intent 는 drive 의 유일한 복구 재료이므로 미정산 passive effect의
+        # intent도 reservation 잔여가 정산될 때까지 보존한다.
         protected_intent_ids = (
             self._effect_store.intent_ids_with_protection_debt()
-            | self._effect_store.intent_ids_with_working_passive()
+            | self._effect_store.intent_ids_with_unsettled_passive()
         )
         reaped = self._scenario_store.reap_intents(
             now, protected_intent_ids=protected_intent_ids
@@ -1050,6 +1051,12 @@ class EntryExecutionPipeline:
         # 신규 same-symbol risk-increase 는 claim 게이트가 이미 차단 중이고, 해소는 운영
         # 판단이다(침묵 복구 금지).
         if row.coverage_state != "ok":
+            # UNKNOWN tape freezes only the unknowable residual. A delta already committed
+            # above is durable position truth and must receive its risk-reducing STOP even
+            # when the remaining tape cannot be advanced. Otherwise the fail-closed branch
+            # itself strands an open, manage-invisible position without protection.
+            if projection.status is ExecutionStatus.PARTIALLY_FILLED:
+                self._arm_interim_passive_protection(intent, projection, lease, now)
             logger.error(
                 "passive maker frozen on tape conflict %s %s (%s) — no advance, no cancel; "
                 "operator resolution required",
@@ -1378,6 +1385,11 @@ class EntryExecutionPipeline:
         self._retire_stale_passive_protections(
             refreshed, lease, now, keep=f"protect:{client_order_id}"
         )
+        # The tape row is already terminal and fallback is deliberately one-shot. If the
+        # aggressive book supplies only part of the residual, no producer remains that can
+        # consume the rest; close its reservation/outbox lifecycle before consuming intent.
+        if updated.status is ExecutionStatus.PARTIALLY_FILLED:
+            self._effect_store.settle_passive_residual(client_order_id)
         self._scenario_store.mark_consumed(intent.intent_id)
         return (
             EntryExecutionOutcome.FILLED

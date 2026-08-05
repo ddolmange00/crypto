@@ -15,7 +15,11 @@ from datetime import datetime, timezone
 from types import MappingProxyType
 from unittest.mock import MagicMock
 
+import pytest
+
+from auto_trade.app.passive_tape import PassiveTapeReport
 from auto_trade.app.ticks import RuntimeTicks
+from auto_trade.app.types import TickContext
 
 
 class _PairClock:
@@ -92,6 +96,21 @@ def test_watch_tick_reads_the_injected_pair_not_host_monotonic() -> None:
     # '자릿수 차이' 가정이 깨졌던 flaky 단언은 제거).
     assert captured["monotonic"] == 123.0, "monotonic must be the injected coordinate"
     assert captured["now"] == pair.now()
+
+
+def test_passive_tape_overlap_is_a_failed_tick_not_a_false_success() -> None:
+    """A stuck executor predecessor must keep the critical loop failure streak alive."""
+    collector = MagicMock()
+    collector.collect_once.return_value = PassiveTapeReport(overlap_skipped=1)
+    ticks = _build_ticks(passive_tape_collector=collector)
+    tick = TickContext(
+        tick_id="passive-overlap",
+        started_monotonic=1.0,
+        deadline_monotonic=1e9,
+    )
+
+    with pytest.raises(RuntimeError, match="still running"):
+        asyncio.run(ticks.passive_tape_tick(tick))
 
 
 def test_watch_tick_drops_future_watermark_snapshots() -> None:

@@ -1320,6 +1320,20 @@ def test_agg_trades_start_time_page_uses_ms_epoch() -> None:
     assert "limit=500" in url
 
 
+def test_agg_trades_start_time_ceils_submillisecond_acceptance() -> None:
+    """A floor would request a trade timestamped before the actual acceptance instant."""
+    import json as _json
+
+    accepted_at = RECEIVED_AT + timedelta(microseconds=456)
+    transport = RecordingTransport({AGG_PATH: _response(_json.dumps(_agg_rows(1, 1)))})
+    source = BinancePublicRestSource(transport=transport)
+
+    source.agg_trades("BTCUSDT", start_time=accepted_at)
+
+    query = dict(parse_qsl(urlsplit(transport.requests[-1].url).query))
+    assert int(query["startTime"]) == int(RECEIVED_AT.timestamp() * 1000) + 1
+
+
 def test_agg_trades_path_is_allowlisted_but_credentials_stay_forbidden() -> None:
     from auto_trade.infra.market_data import PublicMarketDataRequestBuilder
 

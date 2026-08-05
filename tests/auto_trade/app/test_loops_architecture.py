@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 
 from auto_trade.app.loops import CadencedLoop, LoopEscalation, LoopPolicy
+from auto_trade.app.types import DEFAULT_PASSIVE_TAPE_TIMEOUT_SECONDS
+from auto_trade.observe.sources.urllib_transport import DEFAULT_TIMEOUT_SECONDS
 
 
 def test_cadenced_loop_never_overlaps_ticks_and_records_failures() -> None:
@@ -106,6 +108,11 @@ def test_noncritical_loop_never_escalates_on_persistent_failure() -> None:
     loop = asyncio.run(exercise())
     assert loop.health().failed_ticks >= 8
     assert loop.health().consecutive_failures >= 8
+
+
+def test_passive_tape_tick_outlives_one_public_rest_timeout() -> None:
+    """The executor await must not time out before its first bounded GET can return."""
+    assert DEFAULT_PASSIVE_TAPE_TIMEOUT_SECONDS > DEFAULT_TIMEOUT_SECONDS
 
 
 def _imports(path: Path) -> tuple[str, ...]:

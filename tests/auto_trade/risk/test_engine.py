@@ -1048,3 +1048,44 @@ def test_passive_plan_binds_reservation_expiry_to_the_resting_budget():
     )
     assert decision.approval.quantity == bare.approval.quantity
     assert decision.approval.stop_price == bare.approval.stop_price
+
+
+def test_passive_limit_over_fill_risk_drift_cap_is_denied_before_claim():
+    """A known resting price cannot bypass the same risk multiple used at fill time."""
+    from auto_trade.entry.execution_policy import EntryExecutionPlan, EntryExecutionRoute
+    from auto_trade.scenario.models import PriceBand
+
+    base = _intent()
+    wide_target = replace(
+        base.payoff.targets[0],
+        band=PriceBand(129.0, 131.0, 130.0),
+    )
+    intent = replace(
+        base,
+        entry_band=PriceBand(99.0, 110.0, 100.0),
+        payoff=replace(base.payoff, targets=(wide_target,)),
+    )
+    intent = replace(
+        intent,
+        payload_digest=expected_entry_intent_payload_digest(intent),
+    )
+    plan = EntryExecutionPlan(
+        EntryExecutionRoute.PASSIVE_THEN_TAKER,
+        109.0,
+        120.0,
+        ("passive_preferred_resolved",),
+    )
+
+    decision = evaluate_entry_intent(
+        intent,
+        _edge(),
+        _feasibility(),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(max_fill_risk_drift=1.8),
+        NOW,
+        execution_plan=plan,
+    )
+
+    assert not decision.allowed
+    assert decision.reasons == ("passive_limit_risk_drift_exceeded",)

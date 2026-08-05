@@ -543,7 +543,25 @@ class RuntimeTicks:
             return
         now = self._wall_now()
         loop = asyncio.get_running_loop()
-        report = await loop.run_in_executor(None, collector.collect_once, now)
+        report = await loop.run_in_executor(
+            None, collector.collect_once, now, tick.deadline_monotonic
+        )
+        if report.deadline_deferred:
+            logger.warning(
+                "passive tape tick: request budget deferred %d order(s); round-robin "
+                "cursor will resume next tick",
+                report.deadline_deferred,
+            )
+        if report.overlap_skipped:
+            logger.error(
+                "passive tape tick: prior executor call still running; overlapping fetch "
+                "was blocked"
+            )
+            # CadencedLoop resets its consecutive-failure counter on a normal return. A
+            # predecessor that outlived its timeout is therefore a failed critical tick,
+            # not healthy work: propagate failure so a permanently stuck transport reaches
+            # the loop's bounded escalation instead of being masked by endless skips.
+            raise RuntimeError("passive tape collector predecessor is still running")
         if report.errors:
             logger.warning(
                 "passive tape tick: %d order(s) errored (rows stay durable, retried next "

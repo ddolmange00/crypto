@@ -92,7 +92,7 @@ def test_passive_claim_accepts_resting_and_preserves_intent(tmp_path):
     assert _reservation_state(harness.path, _reservation_id(harness)) == "reserved"
     # intent 는 소비되지 않고 reaper 보존집합에도 남는다(복구 재료).
     assert harness.scenario_store.read_ready_intents(), "intent must stay READY"
-    assert harness.effect_store.intent_ids_with_working_passive() == frozenset(
+    assert harness.effect_store.intent_ids_with_unsettled_passive() == frozenset(
         {harness.intent.intent_id}
     )
     # 다음 tick — tape 무변화면 계속 resting, 이벤트 중복 0.
@@ -140,6 +140,134 @@ def test_tape_partial_records_delta_with_maker_fee_and_partially_consumes(tmp_pa
     assert fees == pytest.approx(0.4 * 99.9 * 0.0002)
 
 
+def test_coverage_conflict_after_partial_still_arms_the_observed_fill(tmp_path):
+    """UNKNOWN tape may freeze the residual, never protection for an observed fill."""
+    harness = _accept(tmp_path)
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id,
+        state=_tape(0.4, cursor=10, seconds=5.0),
+        coverage_as_of=NOW + timedelta(seconds=6),
+        expected_version=0,
+    )
+    assert harness.effect_store.mark_passive_coverage_conflict(
+        harness.client_order_id,
+        detail="aggregate gap after a durable partial",
+        expected_version=1,
+    )
+
+    report = harness.pipeline.run_once(NOW + timedelta(seconds=10))
+
+    assert report.resting == 1
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection.status is ExecutionStatus.PARTIALLY_FILLED
+    assert projection.cumulative_filled_quantity == pytest.approx(0.4)
+    assert projection.protected_quantity == pytest.approx(0.4)
+    assert _active_protections(harness) == {
+        f"protect:{harness.client_order_id}:g2": pytest.approx(0.4)
+    }
+
+
+def test_terminal_race_keeps_partial_residual_until_fallback_settles(tmp_path):
+    """A collector terminal commit racing the delta must not retire residual capacity."""
+
+    class _TerminalDuringPartialRecordStore(SqliteEffectStore):
+        def __init__(self, path):
+            super().__init__(path)
+            self._raced = False
+
+        def record_execution(self, event, lease, **kwargs):
+            if (
+                not self._raced
+                and event.status is ExecutionStatus.PARTIALLY_FILLED
+            ):
+                self._raced = True
+                row = self.read_passive_order(event.client_order_id)
+                assert row is not None and row.working
+                assert self.advance_passive_order(
+                    event.client_order_id,
+                    state=row.state,
+                    coverage_as_of=NOW + timedelta(seconds=125),
+                    expected_version=row.version,
+                    terminal_reason="expired",
+                )
+            return super().record_execution(event, lease, **kwargs)
+
+    from tests.auto_trade.app.test_entry_execution import _deep_book
+
+    harness = _accept(
+        tmp_path,
+        effect_store_cls=_TerminalDuringPartialRecordStore,
+        depth_books=[
+            _deep_book(),
+            _deep_book(),
+            _deep_book(received_at=NOW + timedelta(seconds=128)),
+        ],
+    )
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id,
+        state=_tape(0.4, cursor=10, seconds=5.0),
+        coverage_as_of=NOW + timedelta(seconds=6),
+        expected_version=0,
+    )
+
+    first = harness.pipeline.run_once(NOW + timedelta(seconds=10))
+    assert first.resting == 1
+    assert (
+        _reservation_state(harness.path, _reservation_id(harness))
+        == "partially_consumed"
+    )
+
+    second = harness.pipeline.run_once(NOW + timedelta(seconds=130))
+    assert second.filled == 1
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection.status is ExecutionStatus.FILLED
+    assert projection.cumulative_filled_quantity == pytest.approx(18.0)
+    assert _reservation_state(harness.path, _reservation_id(harness)) == "consumed"
+
+
+def test_terminal_passive_preserves_intent_until_late_settlement(tmp_path):
+    """Terminal tape state is not settlement; reaping must wait for the claimed effect."""
+    from tests.auto_trade.app.test_entry_execution import _deep_book
+
+    harness = _accept(
+        tmp_path,
+        passive_max_wait_seconds=830.0,
+        depth_books=[
+            _deep_book(),
+            _deep_book(),
+            _deep_book(received_at=NOW + timedelta(seconds=841)),
+        ],
+    )
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id,
+        state=_tape(0.4, cursor=10, seconds=5.0),
+        coverage_as_of=NOW + timedelta(seconds=6),
+        expected_version=0,
+    )
+    harness.pipeline.run_once(NOW + timedelta(seconds=10))
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id,
+        state=_tape(0.4, cursor=11, seconds=831.0),
+        coverage_as_of=NOW + timedelta(seconds=831),
+        expected_version=1,
+        terminal_reason="expired",
+    )
+
+    report = harness.pipeline.run_once(NOW + timedelta(seconds=841))
+
+    assert report.reaped == 0
+    assert report.partially_filled == 1
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection.status is ExecutionStatus.PARTIALLY_FILLED
+    assert projection.cumulative_filled_quantity == pytest.approx(0.4)
+    assert _reservation_state(harness.path, _reservation_id(harness)) == "consumed"
+    assert (
+        harness.effect_store.outbox_state(harness.client_order_id)
+        is EffectState.TERMINAL
+    )
+    assert not harness.scenario_store.read_ready_intents()
+
+
 def test_second_partial_supersedes_the_generation_stop(tmp_path):
     harness = _accept(tmp_path)
     assert harness.effect_store.advance_passive_order(
@@ -170,6 +298,44 @@ def test_second_partial_supersedes_the_generation_stop(tmp_path):
     ).cumulative_filled_quantity == pytest.approx(1.0)
 
 
+def test_short_passive_partial_arms_a_stop_above_the_fill(tmp_path):
+    """App-level mirror lock: SHORT shares the same passive lifecycle and protection lane."""
+    from auto_trade.entry.idempotency import expected_entry_intent_payload_digest
+    from auto_trade.strategy.models import Side
+    from tests.auto_trade.app.test_entry_execution import _edge, _short_intent
+
+    base = _short_intent()
+    intent = replace(
+        base,
+        execution_preference=EntryExecutionPreference.PASSIVE_PREFERRED,
+    )
+    intent = replace(
+        intent,
+        payload_digest=expected_entry_intent_payload_digest(intent),
+    )
+    harness = _build(tmp_path, intent=intent, edge=_edge(side=Side.SHORT))
+    report = harness.pipeline.run_once(NOW)
+    assert report.resting == 1
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id,
+        state=_tape(0.4, cursor=10, seconds=5.0),
+        coverage_as_of=NOW + timedelta(seconds=6),
+        expected_version=0,
+    )
+
+    report = harness.pipeline.run_once(NOW + timedelta(seconds=10))
+
+    assert report.resting == 1
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection.status is ExecutionStatus.PARTIALLY_FILLED
+    assert projection.average_fill_price == pytest.approx(100.1)
+    assert projection.protected_quantity == pytest.approx(0.4)
+    stop_price = harness.effect_store.read_approved_stop_price(
+        f"protect:{harness.client_order_id}:g2"
+    )
+    assert stop_price is not None and stop_price > projection.average_fill_price
+
+
 def test_terminal_filled_places_full_protection_and_consumes(tmp_path):
     harness = _accept(tmp_path)
     assert harness.effect_store.advance_passive_order(
@@ -190,6 +356,7 @@ def test_terminal_filled_places_full_protection_and_consumes(tmp_path):
     assert (
         _reservation_state(harness.path, _reservation_id(harness)) == "consumed"
     )
+    assert not harness.effect_store.intent_ids_with_unsettled_passive()
     assert not harness.scenario_store.read_ready_intents()
 
 
@@ -211,6 +378,39 @@ def test_expired_zero_fill_falls_back_to_taker_and_fills(tmp_path):
     assert _reservation_state(harness.path, _reservation_id(harness)) == "consumed"
     row = harness.effect_store.read_passive_order(harness.client_order_id)
     assert row.working is False and row.terminal_reason == "expired"
+
+
+def test_thin_book_partial_fallback_settles_the_terminal_residual(tmp_path):
+    """A terminal maker cannot retain cap after its one-shot taker fallback ends partial."""
+    from tests.auto_trade.app.test_entry_execution import _deep_book, _thin_book
+
+    harness = _accept(
+        tmp_path,
+        depth_books=[
+            _deep_book(),
+            _deep_book(),
+            _thin_book(received_at=NOW + timedelta(seconds=128)),
+        ],
+    )
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id,
+        state=_tape(0.0, cursor=5, seconds=30.0, queue=3.0),
+        coverage_as_of=NOW + timedelta(seconds=125),
+        expected_version=0,
+        terminal_reason="expired",
+    )
+
+    report = harness.pipeline.run_once(NOW + timedelta(seconds=130))
+
+    assert report.partially_filled == 1
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection.status is ExecutionStatus.PARTIALLY_FILLED
+    assert projection.cumulative_filled_quantity == pytest.approx(0.5)
+    assert projection.protected_quantity == pytest.approx(0.5)
+    assert _reservation_state(harness.path, _reservation_id(harness)) == "consumed"
+    assert harness.effect_store.outbox_state(harness.client_order_id) is EffectState.TERMINAL
+    assert not harness.effect_store.intent_ids_with_unsettled_passive()
+    assert not harness.scenario_store.read_ready_intents()
 
 
 def test_expired_partial_fallback_records_weighted_average_and_both_fees(tmp_path):
@@ -246,18 +446,33 @@ def test_expired_partial_fallback_records_weighted_average_and_both_fees(tmp_pat
     projection = harness.effect_store.read_projection(harness.client_order_id)
     assert projection.status is ExecutionStatus.FILLED
     assert projection.cumulative_filled_quantity == pytest.approx(18.0)
-    # blended 평균 = (0.4×99.9 + 17.6×taker가격)/18 — limit 보다 위, taker 단독가보다 아래.
-    assert 99.9 < projection.average_fill_price
-    taker_only = harness.effect_store.read_projection  # readability no-op
+    # blended 평균과 maker/taker delta fee를 실제 fill ledger 두 행으로 정확히 검산한다.
     with sqlite3.connect(harness.path) as connection:
-        roles = [
-            row[0]
+        fills = [
+            tuple(row)
             for row in connection.execute(
-                "SELECT event_digest FROM execution_events WHERE client_order_id = ?",
+                "SELECT quantity, price, fee_quote, liquidity_role "
+                "FROM shadow_account_fills WHERE client_order_id = ? "
+                "ORDER BY observed_at",
                 (harness.client_order_id,),
             ).fetchall()
         ]
-    assert len(roles) >= 3  # NEW + maker partial + taker fallback
+        account_fees = connection.execute(
+            "SELECT fees_paid FROM shadow_account_state WHERE singleton_id = 1"
+        ).fetchone()[0]
+    assert len(fills) == 2
+    maker_qty, maker_price, maker_fee, maker_role = fills[0]
+    taker_qty, taker_price, taker_fee, taker_role = fills[1]
+    assert maker_qty == pytest.approx(0.4)
+    assert maker_price == pytest.approx(99.9)
+    assert maker_role == "maker"
+    assert taker_qty == pytest.approx(17.6)
+    assert taker_role == "taker"
+    expected_average = (maker_qty * maker_price + taker_qty * taker_price) / 18.0
+    assert projection.average_fill_price == pytest.approx(expected_average)
+    assert maker_fee == pytest.approx(maker_qty * maker_price * 0.0002)
+    assert taker_fee == pytest.approx(taker_qty * taker_price * 0.0004)
+    assert account_fees == pytest.approx(maker_fee + taker_fee)
     # 최종 보호 + 세대 은퇴 + 소비.
     actives = _active_protections(harness)
     assert f"protect:{harness.client_order_id}" in actives

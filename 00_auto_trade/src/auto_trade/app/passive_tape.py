@@ -1,7 +1,7 @@
 """Active-maker-only aggTrades tape collector (maker E — 설계 SSOT §② 수집 방식).
 
-한 tick = working passive 주문 전수(``working_passive_orders``)에 대해 각자의 durable
-cursor 에서 REST `/fapi/v1/aggTrades` 를 이어 읽고(X7 incremental reducer 로 전진),
+한 tick = working passive 주문을 round-robin 순회하며 각자의 durable cursor 에서
+REST `/fapi/v1/aggTrades` 를 이어 읽고(X7 incremental reducer 로 전진),
 결과를 CAS 로 영속한다. **체결 사실은 여기서 기록하지 않는다** — 이 lane 은
 ``passive_order_projections``(큐 상태 축)만 전진시키고, delta fill 의 record_execution·
 protection·reservation 전이는 entry lane(07 소비자)이 소유한다(mutation 단일경로,
@@ -22,20 +22,24 @@ risk-increase 는 claim 게이트가 거부한다(``passive_tape_unknown``).
 from __future__ import annotations
 
 import logging
+import math
+import threading
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Optional, Protocol, Tuple
+from typing import Callable, Optional, Protocol, Tuple
 
 from auto_trade.execute.queue_model import PassiveOutcome, advance_passive_fill
 from auto_trade.infra.effect_store import PassiveOrderRow, SqliteEffectStore
 from auto_trade.observe.models import PublicAggregateTrade
 from auto_trade.observe.sources.binance_rest import AGG_TRADES_MAX_LIMIT
+from auto_trade.observe.sources.urllib_transport import DEFAULT_TIMEOUT_SECONDS
 
 logger = logging.getLogger(__name__)
 
-#: 한 tick·한 주문의 최대 페이지 수. 예산 근거: full page 1,000건 × 3 = 3,000 체결 backlog
-#: 를 한 tick 에 소화하고, GET 3회는 8s tick timeout 안에 여유(공개 GET 실측 수백 ms 급).
-#: 남은 backlog 는 다음 tick(10s 기본)이 같은 cursor 규칙으로 이어받는다.
+#: 한 tick·한 주문의 최대 페이지 수. full page 1,000건 × 3 = 3,000 체결 backlog
+#: 를 상한으로 하되, 실제 GET 시작은 tick deadline 안에 transport timeout 전체가
+#: 들어갈 때만 허용한다. 남은 backlog와 주문은 다음 round-robin tick이 이어받는다.
 _MAX_PAGES_PER_ORDER = 3
 
 
@@ -63,6 +67,8 @@ class PassiveTapeReport:
     conflicts: int = 0
     cas_misses: int = 0
     skipped_conflict_frozen: int = 0
+    deadline_deferred: int = 0
+    overlap_skipped: int = 0
     errors: Tuple[Tuple[str, str], ...] = field(default=())
 
 
@@ -75,28 +81,63 @@ class PassiveTapeCollector:
         effect_store: SqliteEffectStore,
         source: AggTradesSource,
         max_pages_per_order: int = _MAX_PAGES_PER_ORDER,
+        request_timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         if max_pages_per_order < 1:
             raise ValueError("max_pages_per_order must be positive")
+        if (
+            not math.isfinite(request_timeout_seconds)
+            or request_timeout_seconds <= 0
+        ):
+            raise ValueError("request_timeout_seconds must be finite and positive")
         self._effect_store = effect_store
         self._source = source
         self._max_pages = max_pages_per_order
+        self._request_timeout_seconds = float(request_timeout_seconds)
+        self._monotonic = monotonic
+        self._run_lock = threading.Lock()
+        self._next_order_index = 0
 
-    def collect_once(self, now: datetime) -> PassiveTapeReport:
+    def collect_once(
+        self, now: datetime, deadline_monotonic: Optional[float] = None
+    ) -> PassiveTapeReport:
+        if not self._run_lock.acquire(blocking=False):
+            logger.warning(
+                "passive tape collect skipped: prior executor call is still running"
+            )
+            return PassiveTapeReport(overlap_skipped=1)
+        try:
+            return self._collect_once_locked(now, deadline_monotonic)
+        finally:
+            self._run_lock.release()
+
+    def _collect_once_locked(
+        self, now: datetime, deadline_monotonic: Optional[float]
+    ) -> PassiveTapeReport:
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("now must be timezone-aware")
-        rows = self._effect_store.working_passive_orders()
-        if not rows:
+        if deadline_monotonic is not None and not math.isfinite(deadline_monotonic):
+            raise ValueError("deadline_monotonic must be finite when provided")
+        raw_rows = self._effect_store.working_passive_orders()
+        if not raw_rows:
             return PassiveTapeReport()
+        start = self._next_order_index % len(raw_rows)
+        rows = raw_rows[start:] + raw_rows[:start]
         pages = advanced = terminals = conflicts = cas_misses = frozen = 0
+        deadline_deferred = attempted = 0
         errors: list[Tuple[str, str]] = []
         for row in rows:
+            if not self._request_fits(deadline_monotonic):
+                deadline_deferred = len(rows) - attempted
+                break
+            attempted += 1
             if row.coverage_state != "ok":
                 # 동결된 conflict 행: 전진 재시도는 무결성 증명 없이 불가(침묵 복구 금지).
                 frozen += 1
                 continue
             try:
-                outcome = self._drive_order(row, now)
+                outcome = self._drive_order(row, now, deadline_monotonic)
             except Exception as exc:  # noqa: BLE001 — per-order isolation (scan/entry lane 동일)
                 errors.append((row.client_order_id, f"{type(exc).__name__}: {exc}"))
                 continue
@@ -105,15 +146,28 @@ class PassiveTapeCollector:
             terminals += 1 if outcome.terminal else 0
             conflicts += 1 if outcome.conflict else 0
             cas_misses += 1 if outcome.cas_miss else 0
+            if outcome.deadline_deferred:
+                deadline_deferred = len(rows) - attempted + 1
+                break
+        if attempted:
+            self._next_order_index = (start + attempted) % len(raw_rows)
         return PassiveTapeReport(
-            polled_orders=len(rows),
+            polled_orders=len(raw_rows),
             pages_fetched=pages,
             advanced=advanced,
             terminals=terminals,
             conflicts=conflicts,
             cas_misses=cas_misses,
             skipped_conflict_frozen=frozen,
+            deadline_deferred=deadline_deferred,
             errors=tuple(errors),
+        )
+
+    def _request_fits(self, deadline_monotonic: Optional[float]) -> bool:
+        return (
+            deadline_monotonic is None
+            or self._monotonic() + self._request_timeout_seconds
+            <= deadline_monotonic
         )
 
     @dataclass(frozen=True)
@@ -123,12 +177,25 @@ class PassiveTapeCollector:
         terminal: bool = False
         conflict: bool = False
         cas_miss: bool = False
+        deadline_deferred: bool = False
 
-    def _drive_order(self, row: PassiveOrderRow, now: datetime) -> "_OrderOutcome":
+    def _drive_order(
+        self,
+        row: PassiveOrderRow,
+        now: datetime,
+        deadline_monotonic: Optional[float],
+    ) -> "_OrderOutcome":
         state = row.state
         version = row.version
+        durable_coverage_as_of = row.coverage_as_of
         pages = advanced = 0
         for _ in range(self._max_pages):
+            if not self._request_fits(deadline_monotonic):
+                return self._OrderOutcome(
+                    pages=pages,
+                    advanced=advanced,
+                    deadline_deferred=True,
+                )
             if state.last_aggregate_id is None:
                 # 첫 batch: accept 시각부터 (설계 §② pagination 1 — startTime inclusive,
                 # reducer 가 event_time < accepted_at 을 거부하므로 경계는 이중 방어).
@@ -169,11 +236,22 @@ class PassiveTapeCollector:
                     row.client_order_id,
                     exc,
                 )
-                self._effect_store.mark_passive_coverage_conflict(
+                frozen = self._effect_store.mark_passive_coverage_conflict(
                     row.client_order_id,
                     detail=str(exc)[:200],
                     expected_version=version,
                 )
+                if not frozen:
+                    logger.warning(
+                        "passive tape coverage conflict CAS lost %s %s version=%d — "
+                        "concurrent writer won; retrying from durable state next tick",
+                        row.symbol,
+                        row.client_order_id,
+                        version,
+                    )
+                    return self._OrderOutcome(
+                        pages=pages, advanced=advanced, cas_miss=True
+                    )
                 return self._OrderOutcome(pages=pages, advanced=advanced, conflict=True)
             terminal_reason = (
                 advance.outcome.value if advance.outcome is not None else None
@@ -181,7 +259,11 @@ class PassiveTapeCollector:
             applied = self._effect_store.advance_passive_order(
                 row.client_order_id,
                 state=advance.state,
-                coverage_as_of=as_of,
+                # A prior partial page may already have proved coverage through its poll
+                # clock. A later full page can carry slightly older exchange timestamps
+                # (clock skew / delayed publication); use its last event for the reducer's
+                # backlog-safe expiry decision above, but never regress durable coverage.
+                coverage_as_of=max(durable_coverage_as_of, as_of),
                 expected_version=version,
                 terminal_reason=terminal_reason,
             )
@@ -190,6 +272,7 @@ class PassiveTapeCollector:
                 return self._OrderOutcome(pages=pages, advanced=advanced, cas_miss=True)
             version += 1
             state = advance.state
+            durable_coverage_as_of = max(durable_coverage_as_of, as_of)
             advanced += 1
             if advance.outcome is not None:
                 if advance.outcome is PassiveOutcome.FILLED:
