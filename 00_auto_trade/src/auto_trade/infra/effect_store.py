@@ -5203,7 +5203,7 @@ class SqliteEffectStore:
                     )
                 if identity is None or identity["reservation_id"] is None:
                     raise ApprovalConflict("passive residual settlement identity is missing")
-                changed_at = datetime.now(timezone.utc)
+                changed_at = self._knowledge_clock()
                 self._append_operational_transition(
                     connection,
                     entity_kind="reservation",
@@ -5443,8 +5443,8 @@ class SqliteEffectStore:
                 ).fetchone()[0],
             }
 
-    @staticmethod
     def _append_effect_transition(
+        self,
         connection: sqlite3.Connection,
         *,
         entity_kind: str,
@@ -5457,9 +5457,28 @@ class SqliteEffectStore:
         event_observed_at: datetime,
         available_at: datetime,
     ) -> str:
+        """Append one durable state-transition row.
+
+        ``written_at`` COMES FROM THE INJECTED CLOCK (2026-08-10). It used to be a raw
+        ``datetime.now(timezone.utc)`` on a ``@staticmethod``, which could not reach
+        ``self._knowledge_clock`` — so this store had one column on the wall clock while every other
+        stamp it produces (``visible_at``, and the revision writer's own ``now``) followed the injected
+        clock. That asymmetry is not cosmetic: ``read_effect_transitions`` filters on
+        ``written_at <= as_of``, so under a VirtualClock replay (dataset time in the past, wall clock
+        now) EVERY transition row failed the filter and ``read_execution_traces`` silently degraded to
+        ``legacy_unverified`` — the replay audit could never prove a decision's state clocks.
+
+        This does NOT weaken the no-lookahead guarantee. ``written_at`` is still floored at
+        ``available_at`` below, and ``visible_at = MAX(seal_clock, available_at, written_at)``, so no
+        ``as_of`` reader can ever see a row before the underlying event was available. What changes is
+        only which clock DOMAIN the physical-write stamp lives in — the same one the readers compare it
+        against.
+        """
         if available_at < event_observed_at:
             raise ValueError("effect transition available_at cannot precede event time")
-        written_at = datetime.now(timezone.utc)
+        written_at = self._knowledge_clock()
+        if written_at.tzinfo is None or written_at.utcoffset() is None:
+            raise ValueError("knowledge_clock must return a timezone-aware datetime")
         if written_at < available_at:
             written_at = available_at
         semantic = {
@@ -5517,9 +5536,8 @@ class SqliteEffectStore:
         )
         return transition_id
 
-    @classmethod
     def _append_operational_transition(
-        cls,
+        self,
         connection: sqlite3.Connection,
         *,
         entity_kind: str,
@@ -5554,7 +5572,7 @@ class SqliteEffectStore:
             f"operational:{entity_kind}:{entity_id}:{from_state}:{to_state}:"
             f"{source_digest[:16]}"
         )
-        return cls._append_effect_transition(
+        return self._append_effect_transition(
             connection,
             entity_kind=entity_kind,
             entity_id=entity_id,
@@ -5702,8 +5720,8 @@ class SqliteEffectStore:
     def capture_source_store(self) -> str:
         return Path(self._path).name
 
-    @staticmethod
     def _record_execution_capture_receipts(
+        self,
         connection: sqlite3.Connection,
         events: tuple[ExecutionEvent, ...],
         expectations: tuple[CaptureReceiptIntent, ...],
@@ -5746,7 +5764,7 @@ class SqliteEffectStore:
                     raise ValueError("fill capture expectation requires a positive durable fill")
                 source_digest = fill["economics_digest"]
                 source_available_at = datetime.fromisoformat(fill["available_at"])
-            committed_at = datetime.now(timezone.utc)
+            committed_at = self._knowledge_clock()
             if source_available_at is None:
                 # A pre-transition legacy event has no defensible first-known clock.  The
                 # recapture instant is honest; backdating it to the incoming replay payload is not.
@@ -6523,7 +6541,7 @@ class SqliteEffectStore:
             )
             side = Side(position["side"])
             accrued = 0.0
-            written_at = datetime.now(timezone.utc)
+            written_at = self._knowledge_clock()
             if written_at < now:
                 written_at = now
             for fact in sorted(eligible, key=lambda item: item.settlement_at):
@@ -7124,7 +7142,7 @@ class SqliteEffectStore:
                 status = row["status"]
                 resolved = status is not None and ExecutionStatus(status) in _TERMINAL
                 if resolved:
-                    changed_at = datetime.now(timezone.utc)
+                    changed_at = self._knowledge_clock()
                     updated = connection.execute(
                         "UPDATE effect_outbox SET state = ? WHERE client_order_id = ? "
                         "AND state = ?",
@@ -7284,7 +7302,7 @@ class SqliteEffectStore:
                 status = row["status"]
                 if status is None or ExecutionStatus(status) not in _TERMINAL:
                     continue  # still in-flight (a live resting stop) — never touched
-                changed_at = datetime.now(timezone.utc)
+                changed_at = self._knowledge_clock()
                 updated = connection.execute(
                     "UPDATE effect_outbox SET state = ? WHERE client_order_id = ? AND state = ?",
                     (
@@ -7359,7 +7377,7 @@ class SqliteEffectStore:
                 ),
             ).fetchall()
             for row in rows:
-                changed_at = datetime.now(timezone.utc)
+                changed_at = self._knowledge_clock()
                 updated = connection.execute(
                     "UPDATE effect_outbox SET state = ?, reason = ? "
                     "WHERE client_order_id = ? AND state IN (?, ?)",
@@ -8340,9 +8358,8 @@ class SqliteEffectStore:
                 "fill recorded against a released reservation cap"
             )
 
-    @classmethod
     def _transition_reservation_for_projection(
-        cls,
+        self,
         connection: sqlite3.Connection,
         projection: ExecutionProjection,
         *,
@@ -8444,7 +8461,7 @@ class SqliteEffectStore:
                 ),
             ).rowcount
         if updated_rows and reservation_row is not None:
-            cls._append_effect_transition(
+            self._append_effect_transition(
                 connection,
                 entity_kind="reservation",
                 entity_id=reservation_row["reservation_id"],
@@ -10456,9 +10473,8 @@ class SqliteEffectStore:
             for trace in traces
         )
 
-    @classmethod
     def _ensure_order_facts(
-        cls,
+        self,
         connection: sqlite3.Connection,
         order: ApprovedOrder,
         *,
@@ -10485,7 +10501,7 @@ class SqliteEffectStore:
                 order.scenario_id,
                 order.leg_id,
                 order.symbol,
-                cls._position_side(order).value,
+                self._position_side(order).value,
             )
             actual_identity = tuple(
                 parent[name]
@@ -10503,7 +10519,7 @@ class SqliteEffectStore:
             order.scenario_id,
             order.leg_id,
             order.symbol,
-            cls._position_side(order).value,
+            self._position_side(order).value,
             strategy_id,
             regime,
             style,
@@ -10559,7 +10575,14 @@ class SqliteEffectStore:
                 values
                 + (planned_add_leg_id,)
                 + provenance_values[:6]
-                + (datetime.now(timezone.utc).isoformat(),)
+                # The fact row is written AFTER the approval by causality, and downstream readers rely
+                # on that (``prepare`` feeds this stamp in as the transition's ``available_at``, which
+                # may not precede the approval's ``event_observed_at``). The injected clock can sit
+                # before ``approved_at`` — a virtual/exchange-corrected clock is not the wall clock —
+                # so floor it, exactly as ``_append_effect_transition`` floors ``written_at`` at
+                # ``available_at``. Live behaviour is unchanged: the default clock is the wall clock,
+                # which is already past the approval.
+                + (max(self._knowledge_clock(), order.approved_at).isoformat(),)
                 + provenance_values[6:],
             )
             return

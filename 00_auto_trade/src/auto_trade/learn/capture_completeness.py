@@ -415,7 +415,16 @@ class SqliteCaptureCompletenessManifest:
         *,
         committed_at: Optional[datetime] = None,
     ) -> bool:
-        committed_at = committed_at or datetime.now(timezone.utc)
+        # Default to the INJECTED clock, not the wall clock: this store already takes a
+        # ``knowledge_clock`` and stamps ``visible_at`` from it, so a hardcoded wall clock here would
+        # put the commit stamp on a different timeline than the visibility stamp — which is exactly
+        # what stranded effect_store's transitions outside every replay cut (2026-08-10). Floored at
+        # ``opened_at`` for the same reason the effect store floors its own stamps: the injected clock
+        # is exchange-corrected (or virtual) and can read fractionally before the attempt it is
+        # recording, which would trip the causality check below on skew alone.
+        committed_at = committed_at or max(
+            self._knowledge_clock(), expectation.opened_at
+        )
         _aware(committed_at, "committed_at")
         if committed_at < expectation.opened_at:
             raise ValueError("expectation commit cannot precede opened_at")
@@ -496,7 +505,13 @@ class SqliteCaptureCompletenessManifest:
         # The receipt clock is assigned inside the source transaction and therefore cannot prove
         # physical COMMIT visibility.  Reconciliation runs only after that source call returned;
         # its own wall clock is the earliest defensible cross-WAL publication time.
-        reconciled_at = reconciled_at or datetime.now(timezone.utc)
+        # Floored at the source commit. The receipt's ``committed_at`` is stamped by ANOTHER store's
+        # clock, and even with both on the injected clock a measured exchange offset can put this
+        # store's read of it fractionally earlier — which would trip the invariant below purely from
+        # clock skew rather than from an actual out-of-order reconcile (2026-08-10).
+        reconciled_at = reconciled_at or max(
+            self._knowledge_clock(), receipt.committed_at
+        )
         _aware(reconciled_at, "reconciled_at")
         if reconciled_at < receipt.committed_at:
             raise ValueError("reconciled_at cannot precede source commit")
@@ -636,7 +651,7 @@ class SqliteCaptureCompletenessManifest:
                     raise CaptureCompletenessConflict(
                         f"receipt source mismatch for {receipt.attempt_id}"
                     )
-                self.reconcile(receipt, reconciled_at=datetime.now(timezone.utc))
+                self.reconcile(receipt, reconciled_at=self._knowledge_clock())
             total += len(receipts)
             if next_cursor == cursor:
                 break

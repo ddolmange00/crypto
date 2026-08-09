@@ -653,7 +653,16 @@ def build_runtime(
     # each source WAL. Construction is fail-soft for the same reason as every evidence plane.
     capture_manifest: Optional[SqliteCaptureCompletenessManifest]
     try:
-        capture_manifest = SqliteCaptureCompletenessManifest(capture_completeness_db)
+        # Every store that seals ``visible_at`` must share ONE clock domain with the effect store
+        # (:575) and with the readers' ``as_of`` (2026-08-10). Leaving these on the raw wall clock
+        # while the effect store runs on ``exchange_clock.now`` splits the timeline two ways: a
+        # replay (VirtualClock) seals the learning planes at real-now and then cuts at dataset time,
+        # hiding every row; and live, a ``committed_at`` from the effect store gets compared against
+        # a wall-clock ``reconciled_at`` here, which can trip the "reconcile cannot precede commit"
+        # invariant purely from the measured exchange offset.
+        capture_manifest = SqliteCaptureCompletenessManifest(
+            capture_completeness_db, knowledge_clock=exchange_clock.now
+        )
         if scan_disposition_store is not None:
             capture_manifest.reconcile_source(
                 scan_disposition_store.capture_source_store, scan_dispositions_db
@@ -684,6 +693,7 @@ def build_runtime(
         learning_db,
         capture_manifest=capture_manifest,
         counterfactual_store=counterfactual_outcome_store,
+        knowledge_clock=exchange_clock.now,
     )
     if capture_manifest is not None:
         capture_manifest.reconcile_source(
@@ -791,6 +801,7 @@ def build_runtime(
     calibration_store = SqliteCalibrationStore(
         calibration_db,
         capture_manifest=capture_manifest,
+        knowledge_clock=exchange_clock.now,
     )
     if capture_manifest is not None:
         capture_manifest.reconcile_source(

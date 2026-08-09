@@ -216,6 +216,88 @@ def _unsealed_transition_count(path) -> int:
         connection.close()
 
 
+def _written_at_values(path) -> list[str]:
+    connection = sqlite3.connect(path)
+    try:
+        return [
+            row[0]
+            for row in connection.execute(
+                "SELECT written_at FROM effect_transitions_v1"
+            ).fetchall()
+        ]
+    finally:
+        connection.close()
+
+
+def test_transition_written_at_follows_the_injected_clock_not_the_wall_clock(
+    tmp_path,
+) -> None:
+    # ``written_at`` used to be a raw ``datetime.now()`` on a @staticmethod that could not reach the
+    # injected clock, while ``visible_at`` and the revision writer both followed it. Under a virtual
+    # clock (replay) that split every transition row off the dataset timeline: readers filter on
+    # ``written_at <= as_of``, so with as_of in dataset-past and written_at at real-now, EVERY row was
+    # excluded and ``read_execution_traces`` silently degraded to ``legacy_unverified``.
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    # A clock far in the PAST of the wall clock — the replay shape. Floored at available_at inside the
+    # writer, so the observable contract is "same domain as the injected clock", not "exactly it".
+    virtual_now = order.approved_at
+    store = SqliteEffectStore(path, knowledge_clock=lambda: virtual_now)
+
+    store.prepare(order, decision.reservation)
+
+    stamps = _written_at_values(path)
+    assert stamps
+    for raw in stamps:
+        written_at = effect_store_module.datetime.fromtimestamp(
+            float(raw), tz=effect_store_module.timezone.utc
+        )
+        # EQUALITY, not "far from the wall clock": the writer floors written_at at available_at and
+        # here both resolve to the injected instant, so this pins the value itself rather than a
+        # distance that a future NOW constant could silently erase.
+        assert written_at == virtual_now
+        # And never before the event was available (the no-lookahead floor survives).
+        assert written_at >= order.approved_at
+
+
+def test_transitions_are_visible_to_a_virtual_clock_pit_cut(tmp_path) -> None:
+    # The consequence that matters: a replay reading at DATASET time can see the rows it wrote. This
+    # fails outright when ``written_at`` is stamped from the wall clock.
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    virtual_now = order.approved_at
+    store = SqliteEffectStore(path, knowledge_clock=lambda: virtual_now)
+
+    store.prepare(order, decision.reservation)
+
+    transitions = store.read_effect_transitions(as_of=virtual_now)
+    assert {(item.entity_kind, item.to_state) for item in transitions} == {
+        ("approval", EffectState.READY.value),
+        ("effect", EffectState.READY.value),
+        ("execution_projection", ExecutionStatus.PREPARED.value),
+        ("reservation", ReservationState.RESERVED.value),
+    }
+
+
+def test_execution_trace_is_pit_complete_under_a_virtual_clock(tmp_path) -> None:
+    # THE consequence this unification exists for. ``read_execution_traces`` marks a trace
+    # ``pit_complete`` only when the required transition rows are visible at the cut; otherwise it
+    # silently reports ``legacy_unverified``. With ``written_at`` (and ``prepared_at``) on the wall
+    # clock, a replay reading at DATASET time excluded every transition row, so the audit could never
+    # prove a decision's state clocks — it degraded without saying why. On the injected timeline the
+    # trace proves itself.
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    virtual_now = order.approved_at
+    store = SqliteEffectStore(path, knowledge_clock=lambda: virtual_now)
+
+    store.prepare(order, decision.reservation)
+
+    (trace,) = store.read_execution_traces(as_of=virtual_now)
+    assert trace.client_order_id == order.client_order_id
+    assert trace.state_clock_quality == "pit_complete"
+
+
 def test_write_paths_seal_visibility_at_commit_without_any_read(tmp_path) -> None:
     # THE contract behind ``_seal_after_commit`` (2026-08-10). Sealing used to happen only inside the
     # READ path, which made ``visible_at >= as_of`` structural: the caller reads its clock to build
