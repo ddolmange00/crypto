@@ -18,9 +18,11 @@ re-arm is a risk-REDUCING protective STOP placement, never an entry.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import sqlite3
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 
@@ -656,3 +658,70 @@ def test_restart_preserves_a_real_durable_kill_even_when_ready(tmp_path) -> None
     state = b.authority_store.read()
     assert state.kill_entries is True
     assert state.kill_reason == "drawdown:limit"
+
+
+# ── 재발 감사 (§3-O⑥) ──
+
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_MANAGE_EXECUTION = (
+    _REPO_ROOT / "00_auto_trade" / "src" / "auto_trade" / "app" / "manage_execution.py"
+)
+# The boot re-arm lane, by name. Listing them explicitly is the point: if one is renamed or removed
+# the membership assert below fails, so this audit can never silently stop covering the lane.
+_BOOT_REARM_LANE = frozenset(
+    {
+        "reconcile_boot_protection",
+        "_boot_rearm",
+        "_boot_arm_stop",
+        "_boot_orphan_stop_sources",
+        "_approved_stop_for",
+    }
+)
+
+
+def _lane_functions() -> dict[str, ast.FunctionDef]:
+    tree = ast.parse(_MANAGE_EXECUTION.read_text(encoding="utf-8"))
+    found = {
+        node.name: node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name in _BOOT_REARM_LANE
+    }
+    assert set(found) == set(_BOOT_REARM_LANE), (
+        "boot re-arm lane changed shape; update this recurrence audit deliberately rather than "
+        f"letting it lapse (missing: {sorted(_BOOT_REARM_LANE - set(found))})"
+    )
+    return found
+
+
+def test_boot_rearm_lane_never_sources_a_stop_from_the_thesis_invalidation() -> None:
+    """재발 감사 #1 — 부팅 재무장이 다시 무효화선을 좌표로 읽는 것을 잡는다.
+
+    2026-08-10 이전 이 레인은 ``candidate.invalidation.boundary`` 로 SL 을 재도출했다. 그 좌표는
+    ``risk/engine`` 의 ``max(policy, invalidation)`` 때문에 06 이 승인한 스톱보다 절대 넓을 수 없고,
+    부팅에는 마크가 없어 이미 지나친 좌표가 resting STOP 으로 설치되면 첫 종가 봉의 시가에 체결된다.
+    게다가 08 의 스톱 이동은 단조 조임뿐이라 되돌릴 수도 없다(one-way door).
+
+    이 감사가 없으면 다음 리팩터가 "시나리오에서 좌표를 가져오면 되지" 로 조용히 되돌린다.
+    """
+    violations: list[str] = []
+    for name, node in _lane_functions().items():
+        for child in ast.walk(node):
+            if isinstance(child, ast.Attribute) and child.attr == "invalidation":
+                violations.append(f"{name}: reads .invalidation")
+    assert violations == []
+
+
+def test_boot_rearm_lane_sources_the_stop_from_the_durable_approved_geometry() -> None:
+    """재발 감사 #1의 양성 절반 — 좌표가 실제로 06/08 의 durable 기하에서 온다.
+
+    부정 단언만 두면 "아무것도 읽지 않는" 리팩터도 통과한다. 두 리더를 실제로 호출하는지 못박는다.
+    """
+    resolver = _lane_functions()["_approved_stop_for"]
+    called = {
+        node.func.attr
+        for node in ast.walk(resolver)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+    }
+    assert "read_last_armed_protective_stop" in called
+    assert "read_approved_stop_price" in called
