@@ -69,6 +69,43 @@ def _set_outbox_state(effect_store, client_order_id: str, state: EffectState) ->
         connection.close()
 
 
+def _set_approved_stop(assembled, client_order_id: str, stop_price) -> None:
+    """Rewrite ONE order's durable APPROVED stop (``execution_order_facts.stop_price``).
+
+    Test-only surgery on the approval fact row. The shared e2e fixture happens to give the scenario
+    invalidation boundary and 06's approved stop the SAME value (both 62000), which makes the boot
+    reconstruction SOURCE invisible to an assertion on the armed price. Rewriting the approval here
+    separates the two coordinates so a test can prove WHICH one the lane reads — the policy-floor-bound
+    cohort (라이브 실측 2026-07-27: 진입 120건 중 71%) that no e2e fixture reproduces.
+    """
+    connection = sqlite3.connect(assembled.effect_store._path)
+    try:
+        connection.execute(
+            "UPDATE execution_order_facts SET stop_price = ? WHERE client_order_id = ?",
+            (stop_price, client_order_id),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def _set_every_stop_price(assembled, stop_price) -> None:
+    """Rewrite the durable stop on EVERY order fact row (approvals AND armed protective rows).
+
+    ``_approved_stop_for`` reads two families — the last ARMED protective stop and the funded parents'
+    approvals — and takes the most protective. A test that wants to pin the resolved coordinate must
+    therefore move both; moving only the ENTRY approval leaves the armed row winning.
+    """
+    connection = sqlite3.connect(assembled.effect_store._path)
+    try:
+        connection.execute(
+            "UPDATE execution_order_facts SET stop_price = ?", (stop_price,)
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
 def _orphan_add_stop(assembled, position) -> None:
     """Cancel the ADD-parented protective STOP (retire its credit) — an orphaned-ADD protection debt.
 
@@ -267,24 +304,23 @@ def _orphan_all_protective_legs(assembled) -> "object":
     return position
 
 
-def test_fully_orphaned_position_rearms_from_scenario_invalidation(tmp_path) -> None:
-    # #11 fix: a fully-orphaned position (NO active protective leg) is reconstructed at boot from the
-    # scenario's DESIGNED invalidation coordinate and re-armed, so the runtime reaches RUNNING instead
-    # of stalling DEGRADED forever. The stop is the scenario invalidation boundary (fixture: 62000).
+def test_fully_orphaned_position_rearms_from_the_approved_stop(tmp_path) -> None:
+    # #11 fix: a fully-orphaned position (NO active protective leg) is reconstructed at boot and
+    # re-armed, so the runtime reaches RUNNING instead of stalling DEGRADED forever. The coordinate is
+    # 06's OWN approved stop (``execution_order_facts.stop_price``), never the thesis invalidation
+    # (2026-08-10) — see ``_boot_orphan_stop_sources`` for why the boundary is wrong on three counts.
     assembled, _intent, coid, _ep = _open_bracketed_position(tmp_path)
     pipeline = _add_pipeline(assembled)
-    position = _orphan_all_protective_legs(assembled)
-    stored = assembled.scenario_store.active_scenarios(
-        _BOOT_NOW, include_scenario_ids=frozenset({position.scenario_id})
-    )
-    expected_stop = stored[0].candidate.invalidation.boundary
+    _orphan_all_protective_legs(assembled)
+    expected_stop = assembled.effect_store.read_approved_stop_price(coid)
+    assert expected_stop is not None
 
     report = pipeline.reconcile_boot_protection(_BOOT_NOW)
 
     assert report.ready_for_new_entries is True  # reconstructed + re-armed -> RUNNING
     assert report.state_parity is True
     assert report.protection_debt_quantity == pytest.approx(0.0)
-    # A valid STOP now exists at the reconstructed scenario invalidation coordinate.
+    # A valid STOP now exists at the APPROVED coordinate.
     rearmed = assembled.effect_store.read_open_protective_positions()
     assert len(rearmed) == 1
     stops = [
@@ -295,14 +331,43 @@ def test_fully_orphaned_position_rearms_from_scenario_invalidation(tmp_path) -> 
     assert stops and all(sp == pytest.approx(expected_stop) for sp in stops)
 
 
-def test_fully_orphaned_position_without_scenario_stays_degraded(tmp_path) -> None:
-    # Fail-closed complement: a fully-orphaned position whose scenario coordinate is GONE (reaped /
-    # deleted) has no reconstruction source, so the boot leaves it unprotected (debt > 0) and stays
-    # DEGRADED — never fabricating a stop.
+def test_boot_rearm_uses_the_approved_stop_not_the_thesis_invalidation(tmp_path) -> None:
+    # THE regression this slice exists for. ``risk/engine`` sets
+    # ``stop_fraction = max(policy_stop_fraction, invalidation_fraction)``, so whenever the POLICY
+    # FLOOR binds (라이브 실측 2026-07-27: 진입 120건 중 71%) the approved stop is strictly WIDER than
+    # the thesis invalidation. Boot used to re-arm the boundary, i.e. a tighter stop than the position
+    # was sized for — a partial restore of the sizing direction retired on 2026-07-21, self-locking
+    # because every 08 stop move is monotone tightening. The shared fixture gives both coordinates the
+    # same value, so the approval is rewritten here to separate them.
+    assembled, _intent, coid, _ep = _open_bracketed_position(tmp_path)
+    pipeline = _add_pipeline(assembled)
+    orphan = _orphan_all_protective_legs(assembled)
+    stored = assembled.scenario_store.active_scenarios(
+        _BOOT_NOW, include_scenario_ids=frozenset({orphan.scenario_id})
+    )[0]
+    boundary = stored.candidate.invalidation.boundary
+    # LONG: a WIDER approved stop sits BELOW the boundary (the policy floor bound).
+    approved = boundary - 500.0
+    _set_every_stop_price(assembled, approved)
+    refreshed = assembled.effect_store.read_open_positions_without_protection()[0]
+
+    sources = pipeline._boot_orphan_stop_sources([refreshed])
+
+    key = pipeline._position_id(refreshed)
+    assert sources[key] == pytest.approx(approved)
+    assert sources[key] != pytest.approx(boundary)
+
+
+def test_fully_orphaned_position_rearms_even_after_the_scenario_is_reaped(
+    tmp_path,
+) -> None:
+    # The approval fact row is append-only and never reaped, so the reconstruction lane no longer
+    # depends on the scenario row surviving. Previously a reaped scenario stranded the position
+    # unprotected (DEGRADED) even though 06's approved geometry was durable the whole time.
     assembled, _intent, coid, _ep = _open_bracketed_position(tmp_path)
     pipeline = _add_pipeline(assembled)
     position = _orphan_all_protective_legs(assembled)
-    # Remove the scenario (its invalidation coordinate) so no reconstruction source remains.
+    expected_stop = assembled.effect_store.read_approved_stop_price(coid)
     connection = sqlite3.connect(assembled.effect_store._path)
     try:
         connection.execute(
@@ -317,97 +382,125 @@ def test_fully_orphaned_position_without_scenario_stays_degraded(tmp_path) -> No
 
     report = pipeline.reconcile_boot_protection(_BOOT_NOW)
 
+    assert report.ready_for_new_entries is True
+    assert report.protection_debt_quantity == pytest.approx(0.0)
+    rearmed = assembled.effect_store.read_open_protective_positions()
+    stops = [
+        leg.stop_price
+        for leg in rearmed[0].protective_legs
+        if leg.order_kind is OrderKind.STOP_MARKET and leg.stop_price is not None
+    ]
+    assert stops and all(sp == pytest.approx(expected_stop) for sp in stops)
+
+
+def test_fully_orphaned_position_without_an_approved_stop_stays_degraded(
+    tmp_path,
+) -> None:
+    # Fail-closed complement (the branch the old missing-scenario test guarded): a position whose
+    # approval carries NO stop (a legacy NULL row) has no coordinate, so the boot leaves it unprotected
+    # (debt > 0) and stays DEGRADED — never fabricating a stop, never falling back to the invalidation.
+    assembled, _intent, coid, _ep = _open_bracketed_position(tmp_path)
+    pipeline = _add_pipeline(assembled)
+    _orphan_all_protective_legs(assembled)
+    _set_every_stop_price(assembled, None)
+    assert assembled.effect_store.read_approved_stop_price(coid) is None
+
+    report = pipeline.reconcile_boot_protection(_BOOT_NOW)
+
     assert report.ready_for_new_entries is False  # no coordinate -> cannot re-arm -> DEGRADED
     assert report.state_parity is False
     assert report.protection_debt_quantity > 0
 
 
-def test_boot_orphan_stop_source_rejects_gain_side_boundary(tmp_path, monkeypatch) -> None:
-    # Safety gate (§3-J): the reconstructed stop is the scenario's DESIGNED invalidation, which is
-    # loss-side of entry by construction (LONG below / SHORT above). A corrupt/mismatched scenario
-    # yielding a GAIN-side boundary (here ABOVE a LONG's entry) is REJECTED — arming a gain-side
-    # "stop" would fire immediately or lock a fake profit — so the orphan lane returns no coordinate
-    # and the position stays unprotected (fail-closed, DEGRADED) rather than armed on a bad price.
-    from dataclasses import replace
-
-    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+def test_boot_arms_a_profit_side_stop_instead_of_dropping_the_position(tmp_path) -> None:
+    # THE S1 this lane must not have (2026-08-10 검수). A stop trailed to breakeven-or-better sits on
+    # the PROFIT side of the blended average BY DESIGN (``risk/management`` calls that a valid winner
+    # state, and an ADD is approved against exactly that stop). Rejecting such a coordinate would leave
+    # the position with NO stop — PERMANENTLY, because a fully-orphaned position is invisible to the
+    # manage and exit ticks (their readers INNER JOIN on live protective legs), so it can never reach
+    # the ``no_stop_source`` escalation either, and every reboot re-derives the same rejection.
+    # Arming a profit-side stop at worst realises a gain; refusing to arm risks the whole position.
+    assembled, _intent, coid, _ep = _open_bracketed_position(tmp_path)
     pipeline = _add_pipeline(assembled)
     _orphan_all_protective_legs(assembled)
     orphan = assembled.effect_store.read_open_positions_without_protection()[0]
     assert orphan.position_side is Side.LONG  # fixture opens a LONG
     entry = orphan.average_entry_price
-    stored = assembled.scenario_store.active_scenarios(
-        _BOOT_NOW, include_scenario_ids=frozenset({orphan.scenario_id})
-    )[0]
+    profit_side = entry + 500.0  # trailed above the blended average = locked-in gain
+    _set_approved_stop(assembled, coid, profit_side)
+    trailed = assembled.effect_store.read_open_positions_without_protection()[0]
 
-    # Control: the REAL (loss-side, below the LONG entry) boundary IS returned as a coordinate.
-    # #5: the map is keyed by POSITION id (per-position loss-side validation), not scenario_id.
-    orphan_key = pipeline._position_id(orphan)
-    accepted = pipeline._boot_orphan_stop_sources([orphan], _BOOT_NOW)
-    assert accepted.get(orphan_key) is not None
-    assert accepted[orphan_key] < entry
+    sources = pipeline._boot_orphan_stop_sources([trailed])
 
-    # Corrupt the boundary to the GAIN side (above the LONG entry) -> rejected (no coordinate).
-    gain_boundary = entry + 5000.0
-    bad = replace(
-        stored,
-        candidate=replace(
-            stored.candidate,
-            invalidation=replace(
-                stored.candidate.invalidation, boundary=gain_boundary
-            ),
-        ),
-    )
-    monkeypatch.setattr(
-        pipeline._scenario_store,
-        "active_scenarios",
-        lambda now, include_scenario_ids: (bad,),
-    )
-    rejected = pipeline._boot_orphan_stop_sources([orphan], _BOOT_NOW)
-    assert rejected == {}
+    assert sources[pipeline._position_id(trailed)] == pytest.approx(profit_side)
 
 
-def test_boot_orphan_stop_source_validates_each_leg_of_a_shared_scenario(
-    tmp_path, monkeypatch
+def test_boot_stop_source_is_resolved_per_position_for_a_shared_scenario(
+    tmp_path,
 ) -> None:
-    # #5: a ladder's LEG1/LEG2 share ONE scenario_id but have DIFFERENT entry prices, so the designed
-    # invalidation boundary must be loss-side-validated PER POSITION. A scenario→position collapse
-    # would validate only the last leg and could arm the other on a GAIN-side coordinate (immediate
-    # fire / fake-profit lock). Here the shared boundary (58000) is loss-side of LEG1 (entry 60000,
-    # below) but GAIN-side of LEG2 (entry 57000, above) — only LEG1 must get a stop coordinate.
+    # #5: a ladder's LEG1/LEG2 share ONE scenario_id but have DIFFERENT entry prices, so each position's
+    # coordinate is resolved independently (a scenario→position collapse would resolve one and apply it
+    # blindly to the other). Both legs here share ONE approval row, so both must resolve to it — the
+    # point is that the map is keyed by POSITION id and each entry is evaluated on its own.
     from dataclasses import replace
 
-    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled, _intent, coid, _ep = _open_bracketed_position(tmp_path)
     pipeline = _add_pipeline(assembled)
     _orphan_all_protective_legs(assembled)
+    approved = 58000.0
+    _set_every_stop_price(assembled, approved)
     base = assembled.effect_store.read_open_positions_without_protection()[0]
     assert base.position_side is Side.LONG
-    stored = assembled.scenario_store.active_scenarios(
-        _BOOT_NOW, include_scenario_ids=frozenset({base.scenario_id})
-    )[0]
-    boundary = 58000.0
-    scenario = replace(
-        stored,
-        candidate=replace(
-            stored.candidate,
-            invalidation=replace(stored.candidate.invalidation, boundary=boundary),
-        ),
-    )
-    monkeypatch.setattr(
-        pipeline._scenario_store,
-        "active_scenarios",
-        lambda now, include_scenario_ids: (scenario,),
-    )
-    # Two orphans of the SAME scenario, distinct legs + entries straddling the boundary.
     leg1 = replace(base, leg_id="leg-1", average_entry_price=60000.0)
     leg2 = replace(base, leg_id="leg-2", average_entry_price=57000.0)
 
-    sources = pipeline._boot_orphan_stop_sources([leg1, leg2], _BOOT_NOW)
+    sources = pipeline._boot_orphan_stop_sources([leg1, leg2])
 
-    # LEG1 (boundary below its entry = loss-side) armed; LEG2 (boundary above its entry) rejected.
-    assert pipeline._position_id(leg1) in sources
-    assert pipeline._position_id(leg2) not in sources
-    assert sources[pipeline._position_id(leg1)] == pytest.approx(boundary)
+    assert sources[pipeline._position_id(leg1)] == pytest.approx(approved)
+    assert sources[pipeline._position_id(leg2)] == pytest.approx(approved)
+    assert pipeline._position_id(leg1) != pipeline._position_id(leg2)
+
+
+def test_boot_stop_source_prefers_the_last_armed_stop_over_the_entry_approval(
+    tmp_path,
+) -> None:
+    # no-retreat honesty: 08's tightening lives on protective legs, and a fully-orphaned position lost
+    # them — but ``execution_order_facts`` is append-only, so the terminal PROTECT row still carries the
+    # last armed price. The lane must restore THAT, not retreat to the (wider) entry approval.
+    assembled, _intent, coid, _ep = _open_bracketed_position(tmp_path)
+    pipeline = _add_pipeline(assembled)
+    orphan_before = assembled.effect_store.read_open_protective_positions()[0]
+    armed = pipeline._stop_price(orphan_before)
+    assert armed is not None
+    _orphan_all_protective_legs(assembled)
+    # Make the ENTRY approval strictly WIDER than what was actually armed (LONG: further below).
+    _set_approved_stop(assembled, coid, armed - 1000.0)
+    orphan = assembled.effect_store.read_open_positions_without_protection()[0]
+
+    sources = pipeline._boot_orphan_stop_sources([orphan])
+
+    # The last ARMED stop wins over the wider approval (most-protective across both families).
+    assert sources[pipeline._position_id(orphan)] == pytest.approx(armed)
+
+
+def test_boot_stop_source_returns_nothing_when_no_durable_coordinate_exists(
+    tmp_path,
+) -> None:
+    # Fail-closed floor: with the approval blanked AND no armed protective row inside this position's
+    # lifetime, the lane yields no coordinate at all.
+    assembled, _intent, coid, _ep = _open_bracketed_position(tmp_path)
+    pipeline = _add_pipeline(assembled)
+    _orphan_all_protective_legs(assembled)
+    _set_approved_stop(assembled, coid, None)
+    connection = sqlite3.connect(assembled.effect_store._path)
+    try:
+        connection.execute("UPDATE execution_order_facts SET stop_price = NULL")
+        connection.commit()
+    finally:
+        connection.close()
+    orphan = assembled.effect_store.read_open_positions_without_protection()[0]
+
+    assert pipeline._boot_orphan_stop_sources([orphan]) == {}
 
 
 def _cancel_only_stop_leg(assembled) -> "object":
@@ -415,8 +508,8 @@ def _cancel_only_stop_leg(assembled) -> "object":
 
     The position stays VISIBLE to ``read_open_protective_positions`` (it still carries a protective TP
     leg), so it is NOT a fully-orphaned position the orphan lane catches; but ``_stop_price`` is None,
-    so a plain ``_boot_rearm`` could only early-return. It must be reconstructed from the scenario
-    invalidation coordinate through the SAME reconstruction lane.
+    so a plain ``_boot_rearm`` could only early-return. It must be reconstructed from 06's approved
+    stop through the SAME reconstruction lane.
     """
     position = assembled.effect_store.read_open_protective_positions()[0]
     lease = assembled.ownership_store.acquire(
@@ -444,11 +537,12 @@ def _cancel_only_stop_leg(assembled) -> "object":
     return position
 
 
-def test_stop_missing_tp_only_position_rearms_from_scenario_invalidation(tmp_path) -> None:
+def test_stop_missing_tp_only_position_rearms_from_the_approved_stop(tmp_path) -> None:
     # #13-adjacent (§3-K generalization of the orphan fix): a TP-only position (STOP canceled, TP leg
     # still live) is VISIBLE to the protective reader (NOT caught by the fully-orphaned lane), yet has
-    # no recorded stop to restore. The boot must reconstruct its STOP from the scenario invalidation
-    # coordinate (fixture: 62000) via the SAME lane, reaching RUNNING instead of stalling DEGRADED.
+    # no recorded stop to restore. The boot must reconstruct its STOP from 06's approved coordinate via
+    # the SAME lane, reaching RUNNING instead of stalling DEGRADED. The approval is rewritten here so
+    # the assertion proves the SOURCE, not a fixture coincidence (both coordinates are 62000 by default).
     assembled, _intent, coid, _ep = _open_bracketed_position(tmp_path)
     pipeline = _add_pipeline(assembled)
     position = _cancel_only_stop_leg(assembled)
@@ -460,7 +554,9 @@ def test_stop_missing_tp_only_position_rearms_from_scenario_invalidation(tmp_pat
     stored = assembled.scenario_store.active_scenarios(
         _BOOT_NOW, include_scenario_ids=frozenset({position.scenario_id})
     )
-    expected_stop = stored[0].candidate.invalidation.boundary
+    boundary = stored[0].candidate.invalidation.boundary
+    expected_stop = boundary - 500.0  # LONG: the policy floor binding = a WIDER approved stop
+    _set_every_stop_price(assembled, expected_stop)
 
     report = pipeline.reconcile_boot_protection(_BOOT_NOW)
 

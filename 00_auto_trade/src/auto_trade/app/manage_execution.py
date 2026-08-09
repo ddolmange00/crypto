@@ -5176,8 +5176,9 @@ class ManageExecutionPipeline:
         # Step 2 — per-position protection re-arm for any position not already complete.
         positions = self._effect_store.read_open_protective_positions()
         incomplete = [p for p in positions if not self._protection_complete(p)]
-        # Step 2b — positions whose STOP must be RECONSTRUCTED from the scenario invalidation
-        # coordinate (the DESIGNED SL, never a fabricated level) rather than restored from a recorded
+        # Step 2b — positions whose STOP must be RECONSTRUCTED from 06's own durable approval
+        # (``execution_order_facts.stop_price``, never a fabricated level and never the thesis
+        # invalidation — see ``_boot_orphan_stop_sources``) rather than restored from a recorded
         # stop. Two shapes need this, and both would otherwise strand the runtime DEGRADED forever:
         #   * fully-orphaned positions (NO active protective leg at all) — INVISIBLE to
         #     ``read_open_protective_positions`` (its INNER JOIN on protective legs drops them), so the
@@ -5185,10 +5186,10 @@ class ManageExecutionPipeline:
         #   * STOP-missing positions (a live TP leg but NO STOP) — VISIBLE to that reader (they carry a
         #     protective leg), yet ``_boot_rearm`` can only early-return for them (``_stop_price`` is
         #     None, so there is no recorded stop to restore). Generalized from the orphan fix (#13, §3-K:
-        #     the class is "an open position with NO stop must be re-armed from the scenario, whether it
-        #     is fully-orphaned or only STOP-missing") — the SAME reconstruction lane, no dualization.
-        # A position whose scenario coordinate is unavailable stays unprotected (its full debt keeps
-        # boot not-ready = DEGRADED, fail-closed — no arbitrary stop 날조).
+        #     the class is "an open position with NO stop must be re-armed from its APPROVED geometry,
+        #     whether it is fully-orphaned or only STOP-missing") — the SAME lane, no dualization.
+        # A position with no readable approval stays unprotected (its full debt keeps boot not-ready =
+        # DEGRADED, fail-closed — no arbitrary stop 날조).
         orphans = self._effect_store.read_open_positions_without_protection()
         stop_missing = [p for p in incomplete if self._stop_price(p) is None]
         reconstruct = list(orphans) + stop_missing
@@ -5200,8 +5201,8 @@ class ManageExecutionPipeline:
                 _EFFECT_OUTBOX_KEY, self._lease_owner_id, now, self._lease_ttl
             )
             for position in incomplete:
-                # A STOP-missing position early-returns here (no recorded stop) and is re-armed from
-                # the scenario below; a position WITH a recorded stop is restored here.
+                # A STOP-missing position early-returns here (no LIVE stop leg) and is re-armed from its
+                # durable coordinate below; a position WITH a live recorded stop is restored here.
                 try:
                     self._boot_rearm(position, lease, now)
                 except Exception:  # per-position isolation (mirrors run_once): a re-arm store fault
@@ -5215,13 +5216,13 @@ class ManageExecutionPipeline:
                         exc_info=True,
                     )
             if reconstruct:
-                reconstruct_stops = self._boot_orphan_stop_sources(reconstruct, now)
+                reconstruct_stops = self._boot_orphan_stop_sources(reconstruct)
                 for position in reconstruct:
                     stop_price = reconstruct_stops.get(self._position_id(position))
                     if stop_price is None:
                         logger.warning(
                             "boot stop reconstruction skipped position=%s "
-                            "reason=no_scenario_invalidation_coordinate; leaving unprotected "
+                            "reason=no_approved_stop_coordinate; leaving unprotected "
                             "(fail-closed)",
                             self._position_id(position),
                         )
@@ -5293,8 +5294,8 @@ class ManageExecutionPipeline:
         stop_price = self._stop_price(position)
         if stop_price is None:
             # No recorded stop to restore (fully orphaned OR a TP-only STOP-missing position) — the
-            # scenario-reconstruction lane in ``reconcile_boot_protection`` re-arms it from the
-            # designed invalidation coordinate instead.
+            # reconstruction lane in ``reconcile_boot_protection`` re-arms it from 06's approved stop
+            # instead (``_boot_orphan_stop_sources``).
             return
         self._boot_arm_stop(position, stop_price, lease, now)
 
@@ -5308,10 +5309,11 @@ class ManageExecutionPipeline:
         """Arm ``stop_price`` across the position's funded parents via the manage-tick re-arm path.
 
         The shared durable-arm body for BOTH boot re-arm callers: :meth:`_boot_rearm` sources
-        ``stop_price`` from the position's OWN recorded most-protective STOP (a restoration), while the
-        orphan lane sources it from the reconstructed scenario invalidation coordinate (a fully-
-        orphaned position has no recorded STOP to restore). ``enforce_loss_side=False`` — a RESTORATION
-        (recorded or designed SL), so if the mark already passed it the next exit tick triggers it
+        ``stop_price`` from the position's OWN LIVE most-protective STOP (a restoration), while the
+        reconstruction lane sources it from the position's durable stop history + 06 approvals
+        (:meth:`_approved_stop_for` — a fully-orphaned position has no LIVE STOP to restore).
+        ``enforce_loss_side=False`` — a RESTORATION of an approved/armed SL, so if the mark already
+        passed it the next exit tick triggers it
         through the standard sim rather than stranding the debt. STOP_LEG_ONLY supersede cancels only
         superseded old STOPs and preserves the TP leg (ALL_PROTECTIVE_LEGS would drop the TP); for a
         fully-orphaned position there are no old STOP legs, so the supersede is a no-op.
@@ -5348,66 +5350,155 @@ class ManageExecutionPipeline:
         )
 
     def _boot_orphan_stop_sources(
-        self, orphans: Sequence[OpenProtectedPosition], now: datetime
+        self, orphans: Sequence[OpenProtectedPosition]
     ) -> dict[str, float]:
-        """Map each orphan's ``position_id`` → its live invalidation-boundary stop coordinate.
+        """Map each orphan's ``position_id`` → the APPROVED protective stop to re-arm.
 
-        The stop is the scenario's DESIGNED invalidation level (``candidate.invalidation.boundary``),
-        NOT a fabricated price: a fully-orphaned position lost its recorded protective leg, so its
-        original SL is re-derived from the still-live scenario — surfaced past expiry via the SAME
-        protected-scenario carve-out the manage tick uses (``include_scenario_ids``). A scenario that
-        is gone/unreadable yields no coordinate, so that position stays unprotected (fail-closed at the
-        caller). Only a finite, positive boundary that is on the LOSS side of the orphan's entry is
-        returned: a designed invalidation stop is by construction loss-side (LONG below entry / SHORT
-        above entry), so a corrupt/mismatched scenario yielding a GAIN-side boundary is rejected here
-        (arming a gain-side "stop" would fire immediately or lock a fake profit) — the position then
-        stays unprotected (fail-closed at the caller, still DEGRADED), never armed on a bad coordinate.
+        SOURCE = 06's own durable approval, never the thesis invalidation (2026-08-10). The stop this
+        lane restores is the one the RISK ENGINE sized against — ``execution_order_facts.stop_price``,
+        read through the same :meth:`read_approved_stop_price` SSOT the entry lane (``entry_execution``)
+        and the ADD drift gate already use. Re-deriving it from ``candidate.invalidation.boundary`` was
+        wrong on three counts, each independently sufficient:
+
+        * **It is algebraically NARROWER than what 06 approved.** ``risk/engine.py`` sets
+          ``stop_fraction = max(policy_stop_fraction, invalidation_fraction)``, so the boundary can
+          never sit wider than the approved stop and sits strictly inside it whenever the policy floor
+          bound (the majority cohort — 라이브 실측 2026-07-27 n=120 진입에서 71%). Boot then re-armed a
+          tighter stop than the one the position was sized for, i.e. it partially restored the sizing
+          direction retired on 2026-07-21.
+        * **Boot cannot check it against the mark.** ``reconcile_boot_protection`` receives no snapshot
+          (there is no mark at boot), and ``_boot_arm_stop`` arms with ``enforce_loss_side=False``. A
+          boundary the market already passed during downtime therefore became a resting STOP that the
+          first closed bar fills AT THE BAR OPEN (``execute/shadow`` open-through) — a market exit at a
+          price worse than the coordinate, on a position 06's geometry would have kept alive.
+        * **It is not a resting-stop coordinate by design.** The invalidation boundary is gated by
+          ``invalidation_closed_confirmed`` / ``_decisive`` / ``_held`` (2026-07-23~25) precisely so a
+          wick never kills the thesis; installing it as a resting SL re-introduces the wick-shakeout
+          regression those three fixes closed.
+
+        The blast radius was not limited to the stop: the re-armed price becomes ``current_stop``, which
+        ``risk/management`` uses as the ADD sizing denominator — one reboot shrank the SL and inflated
+        ADD quantity together. And because every 08 stop move is monotone tightening
+        (``enforce_no_retreat``), the narrowed geometry could never be walked back for the rest of the
+        position's life (one-way door).
+
+        MOST-PROTECTIVE ACROSS THE POSITION'S OWN DURABLE STOPS. Two coordinate families are read and
+        the more protective one wins (LONG max / SHORT min):
+
+        * the LAST stop this position actually armed (``read_last_armed_protective_stop`` — terminal
+          PROTECT rows included, since ``execution_order_facts`` is append-only and only the live-leg
+          readers hide them). This is what makes the lane no-retreat-honest: 08's tightening survives
+          the loss of the leg that carried it.
+        * every funded parent's approval (``read_position_funded_orders`` → ``read_approved_stop_price``).
+          An ADD is sized against the CURRENT stop, so a later parent already carries a tightened
+          geometry; the ENTRY approval is the floor of the family.
+
+        A GAIN-SIDE COORDINATE IS NOT REJECTED. A stop trailed to breakeven-or-better sits on the profit
+        side of the blended average BY DESIGN (``risk/management`` calls that a valid winner state), and
+        rejecting it here would leave the position with NO stop at all — permanently, because a fully
+        orphaned position is invisible to the manage and exit ticks (their readers INNER JOIN on live
+        protective legs), so it can never reach the ``no_stop_source`` escalation either. Arming a
+        profit-side stop at worst realises a gain; refusing to arm risks the whole position. The
+        coordinate is therefore logged, not dropped. Only a non-finite / non-positive value yields no
+        coordinate — then the position stays unprotected (fail-closed at the caller).
+
+        This lane no longer depends on the scenario row surviving the reaper at all, and a store fault
+        propagates (the read-level fail-closed the caller documents) instead of degrading to a looser
+        stop.
 
         Keyed by ``position_id`` (not ``scenario_id``): a ladder's LEG1/LEG2 share one scenario_id but
-        have DIFFERENT entry prices, so the loss-side invariant is validated PER POSITION. A scenario→
-        position collapse would check only one leg and could arm the other on a gain-side coordinate.
+        have DIFFERENT entry prices and DIFFERENT approval rows, so each is resolved independently.
         """
-        wanted = frozenset(p.scenario_id for p in orphans)
-        if not wanted:
-            return {}
-        # Collect the finite/positive designed-invalidation boundary per live scenario first (one read
-        # of the store), then validate the loss-side invariant against EACH orphan below.
-        boundary_by_scenario: dict[str, float] = {}
-        for stored in self._scenario_store.active_scenarios(
-            now, include_scenario_ids=wanted
-        ):
-            scenario_id = stored.candidate.scenario_id
-            if scenario_id not in wanted:
-                continue
-            boundary = stored.candidate.invalidation.boundary
-            if math.isfinite(boundary) and boundary > 0:
-                boundary_by_scenario[scenario_id] = float(boundary)
         sources: dict[str, float] = {}
         for orphan in orphans:
-            boundary = boundary_by_scenario.get(orphan.scenario_id)
-            if boundary is None:
+            approved = self._approved_stop_for(orphan)
+            if approved is None:
                 continue
             entry = orphan.average_entry_price
-            # Loss-side of THIS orphan's ENTRY (the designed-SL invariant, same sign convention
-            # risk/management uses for the existing-leg loss distance): LONG stop below entry, SHORT
-            # stop above. A shared-scenario sibling with a different entry is validated independently.
-            loss_side = (
-                boundary < entry
+            gain_side = (
+                approved >= entry
                 if orphan.position_side is Side.LONG
-                else boundary > entry
+                else approved <= entry
             )
-            if not loss_side:
-                logger.warning(
-                    "boot stop reconstruction rejected gain-side boundary position=%s "
-                    "side=%s entry=%s boundary=%s; leaving unprotected (fail-closed)",
+            if gain_side:
+                logger.info(
+                    "boot stop reconstruction arming a profit-side stop position=%s side=%s "
+                    "entry=%s stop=%s (trailed past the blended average — armed, not dropped)",
                     self._position_id(orphan),
                     orphan.position_side.value,
                     entry,
-                    boundary,
+                    approved,
                 )
-                continue
-            sources[self._position_id(orphan)] = boundary
+            sources[self._position_id(orphan)] = approved
         return sources
+
+    def _approved_stop_for(
+        self, position: OpenProtectedPosition
+    ) -> Optional[float]:
+        """The MOST-PROTECTIVE stop THIS GENERATION of the position durably holds.
+
+        Two families, one selection, and both bounded to this position's own lifetime:
+
+        * ``read_last_armed_protective_stop(not_before=first_fill_at)`` — the last STOP this position
+          actually armed (terminal rows included), carrying 08's tightening even after the leg holding
+          it was lost. An ADD-driven tighten lands here too, because every re-arm writes its own row.
+        * ``read_approved_stop_price(position.entry_client_order_id)`` — the approval THIS position was
+          opened on. 06's floor.
+
+        Selecting LONG max / SHORT min is the same fail-safe direction ``_stop_price`` uses across live
+        legs, so the result is never looser than what the position demonstrably had.
+
+        GENERATION SAFETY IS THE POINT (2026-08-10 검수). ``execution_order_facts`` has no DELETE path,
+        while ``shadow_account_positions.position_id`` is a PRIMARY KEY that a LATER position reusing
+        the same (scenario, leg, symbol, side) identity takes over — the store documents this reuse
+        itself. So a query keyed on identity alone can hand back a CLOSED generation's stop ladder. That
+        used to be masked by the loss-side rejection this lane no longer applies, so both families are
+        now bounded instead:
+
+        * the armed family by ``first_fill_at``;
+        * the approval family by keying on ``entry_client_order_id`` — the order THIS position object
+          was built from — rather than by re-querying funded parents by identity, which has no time
+          bound at all. The ADD approvals dropped by that choice were never the sharper source anyway:
+          an ADD's approval only echoes the stop current at ITS approval, which the armed family
+          already records directly and with a generation bound.
+
+        FAIL-CLOSED WITHOUT A LIFETIME. ``first_fill_at`` is ``None`` on legacy / missing-fact rows —
+        precisely the cohort where identity reuse cannot be excluded. Arming an unbounded coordinate
+        there would be the worst outcome of this whole lane (a stale generation's profit-side stop fires
+        at the next bar open), so no coordinate is produced and the caller stays fail-closed.
+
+        Store faults are NOT swallowed — a read-level failure propagates to the caller's fail-closed
+        boot path rather than silently landing on a looser stop.
+        """
+        if position.first_fill_at is None:
+            logger.warning(
+                "boot stop reconstruction has no position lifetime (first_fill_at is None) "
+                "position=%s; refusing to arm an identity-scoped coordinate (fail-closed)",
+                self._position_id(position),
+            )
+            return None
+        candidates: list[float] = []
+        last_armed = self._effect_store.read_last_armed_protective_stop(
+            position.scenario_id,
+            position.leg_id,
+            position.symbol,
+            position.position_side,
+            not_before=position.first_fill_at,
+        )
+        if last_armed is not None and math.isfinite(last_armed) and last_armed > 0:
+            candidates.append(float(last_armed))
+        approved = self._effect_store.read_approved_stop_price(
+            position.entry_client_order_id
+        )
+        if approved is not None and math.isfinite(approved) and approved > 0:
+            candidates.append(float(approved))
+        if not candidates:
+            return None
+        return (
+            max(candidates)
+            if position.position_side is Side.LONG
+            else min(candidates)
+        )
 
     @staticmethod
     def _boot_rearm_key(position: OpenProtectedPosition, stop_price: float) -> str:
