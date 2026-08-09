@@ -225,7 +225,9 @@ def test_entry_call_site_threads_the_intent_symbol_source_lock():
     행동 테스트는 직접 주입이라 조립 호출부의 회귀를 못 보므로, 호출부 리터럴을 잠근다."""
     import pathlib
 
-    source = pathlib.Path("00_auto_trade/src/auto_trade/app/entry_execution.py").read_text()
+    source = pathlib.Path("00_auto_trade/src/auto_trade/app/entry_execution.py").read_text(
+        encoding="utf-8"
+    )
     assert "self._event_scaled_limits(now, symbol=intent.symbol)" in source, (
         "entry 레인이 심볼을 스레딩하지 않으면 S1b 4번째 축이 전 진입에서 조용히 1.0 이 된다"
     )

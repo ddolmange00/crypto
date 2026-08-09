@@ -33,6 +33,8 @@ from auto_trade.observe.health import FUTURE_SKEW_TOLERANCE_SECONDS
 from auto_trade.observe.models import (
     BookLevel,
     CandleBar,
+    FundingSettlementFact,
+    FundingScheduleFact,
     OrderBookSnapshot,
     PublicAggregateTrade,
     Timeframe,
@@ -65,6 +67,8 @@ from auto_trade.observe.source_fields import (  # noqa: F401 — re-export for c
 )
 
 PREMIUM_INDEX_PATH = "/fapi/v1/premiumIndex"
+FUNDING_RATE_HISTORY_PATH = "/fapi/v1/fundingRate"
+FUNDING_RATE_INFO_PATH = "/fapi/v1/fundingInfo"
 OPEN_INTEREST_PATH = "/fapi/v1/openInterest"
 KLINES_PATH = "/fapi/v1/klines"
 BOOK_TICKER_PATH = "/fapi/v1/ticker/bookTicker"
@@ -605,6 +609,115 @@ class BinancePublicRestSource:
             name: self._field(payload, response, name=name, value_key=key, ts_key="time")
             for name, key in _PREMIUM_FIELD_KEYS
         }
+
+    def funding_rate_history(
+        self, symbol: str, *, limit: int = 100
+    ) -> Tuple[FundingSettlementFact, ...]:
+        """Return exact venue-settled funding facts in ascending event-time order.
+
+        The public funding-history response binds each ``fundingRate`` to its exact
+        ``fundingTime`` and charge ``markPrice``.  A malformed row rejects the whole
+        optional batch: accounting may defer, but must not silently mix trustworthy and
+        fabricated settlement economics.
+        """
+        _validate_symbol(symbol)
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+            raise ValueError("funding history limit must be in [1, 1000]")
+        response = self._request(
+            FUNDING_RATE_HISTORY_PATH,
+            {"symbol": symbol, "limit": limit},
+        )
+        payload, failure = self._decode(response, list)
+        if failure is not None or payload is None:
+            return ()
+        facts: list[FundingSettlementFact] = []
+        seen: set[datetime] = set()
+        for index, raw in enumerate(payload):
+            if not isinstance(raw, Mapping):
+                raise ValueError(f"funding history row {index} must be an object")
+            settlement_at, errors = _parse_epoch_ms(raw.get("fundingTime"))
+            rate = _parse_finite(raw.get("fundingRate"))
+            mark = _parse_finite(raw.get("markPrice"))
+            if settlement_at is None:
+                raise ValueError(f"funding history row {index}: {errors[0]}")
+            if rate is None:
+                raise ValueError(f"funding history row {index}: invalid fundingRate")
+            if mark is None or mark <= 0:
+                raise ValueError(f"funding history row {index}: invalid markPrice")
+            if (
+                settlement_at - response.received_time
+            ).total_seconds() > FUTURE_SKEW_TOLERANCE_SECONDS:
+                raise ValueError(f"funding history row {index}: future fundingTime")
+            if settlement_at in seen:
+                raise ValueError(f"funding history row {index}: duplicate fundingTime")
+            seen.add(settlement_at)
+            facts.append(
+                FundingSettlementFact(
+                    settlement_at=settlement_at,
+                    funding_rate=rate,
+                    mark_price=mark,
+                    available_at=response.received_time,
+                    source=str(
+                        raw.get("_markPriceSource", "binance_usdm_funding_history")
+                    ),
+                )
+            )
+        return tuple(sorted(facts, key=lambda item: item.settlement_at))
+
+    def funding_schedule(
+        self,
+        symbol: str,
+        settlements: Sequence[FundingSettlementFact],
+    ) -> Optional[FundingScheduleFact]:
+        """Return the current cadence anchored to exact settlement history.
+
+        Binance returns only symbols whose cap/floor/interval was adjusted.  A successful response
+        with no matching row therefore means the venue default 8-hour interval; a failed response
+        is unavailable and never silently coerced to that default.
+        """
+        _validate_symbol(symbol)
+        normalized = tuple(settlements)
+        if not normalized:
+            return None
+        response = self._request(FUNDING_RATE_INFO_PATH, {})
+        # Unlike ratio/history endpoints, an empty list is a successful and meaningful response:
+        # fundingInfo only lists symbols whose default funding parameters were adjusted.
+        if response.status_code != 200 or not response.body.strip():
+            return None
+        try:
+            payload = json.loads(response.body)
+        except ValueError:
+            return None
+        if not isinstance(payload, list):
+            return None
+        interval = 8
+        matches = []
+        for index, raw in enumerate(payload):
+            if not isinstance(raw, Mapping):
+                raise ValueError(f"funding info row {index} must be an object")
+            if str(raw.get("symbol", "")).strip().upper() != symbol.strip().upper():
+                continue
+            matches.append(raw)
+        if len(matches) > 1:
+            raise ValueError("funding info contains duplicate symbol rows")
+        if matches:
+            raw_interval = matches[0].get("fundingIntervalHours")
+            if isinstance(raw_interval, bool):
+                raise ValueError("fundingIntervalHours must be an integer")
+            try:
+                interval = int(raw_interval)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("fundingIntervalHours must be an integer") from exc
+            if str(interval) != str(raw_interval).strip() or not 1 <= interval <= 24:
+                raise ValueError("fundingIntervalHours must be an integer in [1, 24]")
+        anchor = max(normalized, key=lambda item: item.settlement_at)
+        available_at = max(response.received_time, anchor.available_at)
+        return FundingScheduleFact(
+            interval_hours=interval,
+            anchor_settlement_at=anchor.settlement_at,
+            available_at=available_at,
+            historical_settlements=tuple(item.settlement_at for item in normalized),
+        )
 
     def open_interest_field(self, symbol: str) -> Mapping[str, Observed[float]]:
         _validate_symbol(symbol)
@@ -1191,6 +1304,7 @@ __all__ = [
     "CROWD_TOP_DIVERGENCE_Z_FIELD",
     "DEPTH_PATH",
     "GLOBAL_LSR_PATH",
+    "FUNDING_RATE_HISTORY_PATH",
     "KLINES_PATH",
     "OPEN_INTEREST_PATH",
     "PREMIUM_INDEX_PATH",

@@ -1,5 +1,6 @@
 """Manifest for the active L1_fvg_reclaim_day weapon."""
 
+from auto_trade.observe.indicators import wilder_lookback
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
@@ -23,7 +24,7 @@ SPEC = StrategySpec(
     candle_requirements=(
         CandleRequirement(
             Timeframe.M15,
-            7,
+            max(7, wilder_lookback(14)),
             900.0,
             GapPolicy.REJECT,
             lookback_parameter="fvg_lookback",

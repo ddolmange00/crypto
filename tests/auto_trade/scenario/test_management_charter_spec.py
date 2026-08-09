@@ -43,7 +43,7 @@ from tests.auto_trade.entry.test_models_idempotency import _scenario
 NOW = datetime(2026, 7, 27, 12, 0, tzinfo=timezone.utc)
 
 
-def _candles(timeframe: Timeframe, count: int = 40) -> tuple[CandleBar, ...]:
+def _candles(timeframe: Timeframe, count: int = 140) -> tuple[CandleBar, ...]:
     step = timedelta(minutes=60 if timeframe is Timeframe.H1 else 3)
     bars = []
     for index in range(count):
@@ -64,7 +64,7 @@ def _candles(timeframe: Timeframe, count: int = 40) -> tuple[CandleBar, ...]:
 
 
 def _snapshot(
-    *, timeframe: Timeframe = Timeframe.H1, regime: MarketRegime = MarketRegime.TREND, count: int = 40
+    *, timeframe: Timeframe = Timeframe.H1, regime: MarketRegime = MarketRegime.TREND, count: int = 140
 ):
     from auto_trade.observe.health import DataHealth, DataHealthState
     from auto_trade.observe.models import SymbolSnapshot
@@ -120,12 +120,12 @@ def test_the_birth_atr_is_the_same_organ_and_period_the_manage_lane_measures_wit
     # A MIRROR, not an import (04 may not depend on an 08 config) — locked so the two cannot drift.
     assert _CHARTER_ATR_PERIOD == PayoffConfig().atr_period
 
-    from auto_trade.observe.indicators import wilder_atr
+    from auto_trade.observe.indicators import warmed_wilder_atr
 
     snapshot = _snapshot()
     spec = _build_management_charter(_candidate(), snapshot, _policy())
     assert spec.thesis_atr == pytest.approx(
-        wilder_atr(snapshot.candles[Timeframe.H1], _CHARTER_ATR_PERIOD)
+        warmed_wilder_atr(snapshot.candles[Timeframe.H1], _CHARTER_ATR_PERIOD)
     )
 
 

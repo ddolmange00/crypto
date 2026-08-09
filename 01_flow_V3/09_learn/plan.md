@@ -42,19 +42,41 @@ suppressed evidence, M7 trace가 없어 현재 누적분은 결정론적 manager
 
 - [x] **ScanDispositionRecord:** `learn/scan_disposition.py:145,326,708`(5값 disposition·run 압축·3 guard·arsenal_digest) +
   `app/scan.py:600,914-1134` 생산·bootstrap 배선 + 테스트 3종 (실물감사 2026-08-01 — P2-D0 첫 항 완성인데 미체크였음)
-- [ ] **DecisionContextSnapshot:** `manage/journal.py`·`infra/decision_journal.py`에 raw flow reads와 sample
-  count/baseline, missing/stale reason, factor fired/not_fired/unevaluable, HTF·momentum, conviction contribution,
-  event window/revision, lifecycle before/after, candidate/elected/suppressed와 policy/config digest를 보존한다.
-- [ ] **Risk/Execution trace:** 06 allowed/deny/no-input부터 intent/approval/effect/client-order/fill/protection까지
-  id를 닫고 baseline/applied multiplier, approved/actual qty, fee·funding·slippage·book identity를 저장한다.
-- [ ] **CounterfactualOutcome:** suppressed candidate, reversal expiry, `kill_exit.would_flatten`, deterministic-vs-LLM
-  plan을 actual future data와 사후 조인한다. 이 결과는 learning plane 전용이며 당일 decision/risk로 import 금지다.
-- [ ] **CaptureCompletenessManifest:** tick/worker/store별 expected/written/conflict/error count와 gap interval을
-  남겨 fail-soft sink의 silent missing-not-at-random을 검출한다.
+- [~] **DecisionContextSnapshot:** **DC1 flow+lattice context + schema-v3 full replay 구현(2026-08-09).** `manage/journal.py`·
+  `infra/decision_journal.py`가 exact flow reads의 sample count/baseline·missing reason·PIT availability,
+  flow 3요인의 fired/not_fired/unevaluable, 전체 firing facts와 elected/suppressed closure, conviction group
+  contribution, policy/runtime-config digest를 기존 decision parent와 1:1 child로 원자 저장한다. 기존 parent
+  JSON/digest와 09 event link는 바꾸지 않으며 legacy parent에 context를 사후 backfill하지 않는다.
+  **추가 진척(2026-08-09):** 전 manage producer가 원 계산 seam에서 exact 3상태 배치와
+  producer/version/input digest를 생산한다. resolved config와 전체 실행 packet, manage+transitive helper+replay engine
+  code cohort를 저장하고, 저장 입력만으로 classifier→resolver→playbook을 재실행해 typed trace와 최종 plan을
+  byte 수준으로 교차검증한다. `replay.decision_audit`가 SQLite를 read-only/as-of로 읽는 운영 감사 경로다.
+  **잔여:** journal parent 밖 no-effect occurrence envelope, dormant LLM proposal을 실제 적용할 경우의 공용 applicator,
+  HTF·event-window 원천 revision의 capture-content 결속.
+- [~] **Risk/Execution trace:** 06 allowed/deny/no-input→intent/approval/reservation/effect/client-order/fill/protection의
+  실제 provenance와 prepare availability를 보존하고, manage reduce/protect는 원 `manage-*` decision id로 연결했다.
+  ALLOWED 뒤 reservation contention도 별도 typed disposition으로 남기며, calibration outcome의 source fill ids와
+  execution fills를 교차검증한다. append-only state transition/physical visibility와 revision-aware fill economics,
+  fee·exact funding·slippage·book digest를 PIT reader에 배선했고 exit review는 fill economics+decision content+mark+
+  kill episode 전체 source set과 review code/config를 결속한다. **잔여:** 부분청산 뒤 exact multi-parent protection
+  expected topology(현행은 검증 불가를 `LEGACY_UNVERIFIED`), legacy trace audit.
+- [~] **CounterfactualOutcome:** `kill_exit.would_flatten`을 immediate-root-book 기준의 exact book/fee/slippage
+  economics와 source/code/config digest로 append-only 저장하고 exit-review source set에 결속한다. 이 결과는 learning
+  plane 전용이며 당일 decision/risk로 import하지 않는다. **잔여:** suppressed candidate·reversal expiry와 실제
+  deterministic-vs-LLM proposal outcome producer.
+- [~] **CaptureCompletenessManifest:** scan disposition·manage decision/context·ENTRY/ADD risk의 source transaction에
+  receipt를 원자 기록하고, 별 manifest가 expectation-first expected/written/duplicate/conflict/error·settle/gap interval을
+  PIT commit clock으로 판정한다. restart reconcile은 전 페이지를 drain하며 effect-before-risk crash도 GAP으로 남긴다.
+  effect/fill/funding/outcome/exit-review/counterfactual plane까지 expectation+source-WAL receipt를 확대했고 physical
+  visibility 뒤에만 COMPLETE가 보인다. join adapter는 caller가 고른 attempt가 아니라 manifest의 전체 as-of cut을
+  읽는다. **잔여:** attempt의 expected/source digest를 join root content digest와 전 edge에서 완전 결속,
+  disk-full·backup/restore·cross-WAL out-of-order 전체 recovery matrix.
 - [ ] 운영용 flow/snapshot raw retention과 별도로 compact derived evidence·multi-horizon mark series·trial ancestry를
   전체 실험 기간 보존한다. `learn/trials.py`의 holdout access ledger도 durable하게 만든다.
-- [ ] `learn/attribution.py` replay를 codec/digest 확인에서 저장 context로 classifier/resolver/clamp를 다시 실행하는
-  semantic replay로 확장한다. 동일 입력 byte-stable decision, PIT 위반 0, 필수 join closure를 gate로 둔다.
+- [x] `learn/semantic_replay.py`가 exact producer/version manifest와 저장된 resolved packet으로 전 classifier→resolver→
+  playbook을 재실행하고 producer trace/flow factors/resolver inputs/firing lattice/plan/output을 교차검증한다. code cohort
+  불일치·불완전 manifest·typed trace 위조는 fail-closed이며 dormant LLM clamp는 operational 결정을 가장하지 않는
+  `ADVISORY_SIDECAR`로만 재검증한다. `replay.decision_audit` read-only CLI까지 배선했다.
 - [ ] 테스트 파일=`tests/auto_trade/app/test_scan_disposition_journal.py`,
   `tests/auto_trade/manage/test_decision_context_snapshot.py`, `tests/auto_trade/learn/test_semantic_replay.py`,
   `test_capture_completeness.py`, `test_counterfactual_outcomes.py`.

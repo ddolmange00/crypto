@@ -123,6 +123,7 @@ from auto_trade.observe.sources.binance_rest import (
     # 라이브가 경로를 바꿀 때 리플레이만 조용히 어긋난다(원칙 3 · §3-O 소비자 배선).
     BOOK_TICKER_PATH,
     DEPTH_PATH,
+    FUNDING_RATE_HISTORY_PATH,
     GLOBAL_LSR_PATH,
     KLINES_PATH,
     OPEN_INTEREST_PATH,
@@ -231,7 +232,13 @@ _METRICS_SERVED_PATHS = frozenset({OPEN_INTEREST_PATH, *_RATIO_SERVINGS})
 # 이 transport 가 **데이터셋 행으로** 되돌려주는 공개 GET 경로 전량(allowlist 의 부분집합).
 # 나머지 allowlist 경로는 fetch 가 크게 거절한다 — 목록을 여기 한 곳에 두어 오해를 막는다.
 SERVED_REST_PATHS = frozenset(
-    {KLINES_PATH, PREMIUM_INDEX_PATH, BOOK_TICKER_PATH, *_METRICS_SERVED_PATHS}
+    {
+        KLINES_PATH,
+        PREMIUM_INDEX_PATH,
+        FUNDING_RATE_HISTORY_PATH,
+        BOOK_TICKER_PATH,
+        *_METRICS_SERVED_PATHS,
+    }
 )
 # 모델 북이 주입됐을 때만 서빙되는 경로(그 응답은 데이터가 아니라 가정이다 — book_model.py).
 # 미주입이면 bookTicker 는 데이터셋 시리즈/404, depth 는 미서빙 거절로 남는다.
@@ -394,6 +401,8 @@ class HistoricalTransport:
             )
         elif path == PREMIUM_INDEX_PATH:
             payload = self._premium_index_payload(parameters, now_ms=now_ms)
+        elif path == FUNDING_RATE_HISTORY_PATH:
+            payload = self._funding_rate_history_payload(parameters, now_ms=now_ms)
         elif path in _METRICS_SERVED_PATHS:
             # 선택 시리즈: 아직(또는 아예) 버킷이 없으면 라이브의 '데이터 없음'과 같은 비-200 을
             # 돌려주고, 등급판정(UNAVAILABLE→무기 abstain)은 프로덕션 파서가 소유한다.
@@ -564,6 +573,64 @@ class HistoricalTransport:
             "lastFundingRate": str(funding["fundingRate"]),
             "time": _wire_int(bar[_KLINE_CLOSE_TIME_INDEX]),
         }
+
+    def _funding_rate_history_payload(
+        self, parameters: Mapping[str, str], *, now_ms: int
+    ) -> list:
+        symbol = _required(parameters, "symbol")
+        limit = _int_param(parameters, "limit", 100)
+        if not 1 <= limit <= 1000:
+            raise ValueError("funding history limit must be in [1, 1000]")
+        start_ms = _optional_int_param(parameters, "startTime")
+        end_ms = _optional_int_param(parameters, "endTime")
+        rows: list[Mapping[str, object]] = []
+        for raw in self._rows(SeriesKey(FUNDING_RATE_SERIES, symbol)):
+            if not isinstance(raw, AbcMapping):
+                raise ValueError("fundingRate row must be a mapping")
+            funding_time = _wire_int(raw["fundingTime"])
+            if funding_time > now_ms:
+                continue
+            if start_ms is not None and funding_time < start_ms:
+                continue
+            if end_ms is not None and funding_time > end_ms:
+                continue
+            row = dict(raw)
+            # Binance's public monthly funding archive carries the settled rate/time but not the
+            # REST history endpoint's ``markPrice`` column.  Recover the boundary mark from the
+            # archived mark-price series at the SAME instant: prefer the bar whose openTime equals
+            # fundingTime (the boundary print), otherwise the latest bar closed by that instant.
+            # This is deterministic PIT evidence from the dataset, never a later current mark.
+            if "markPrice" not in row:
+                mark_key = SeriesKey(
+                    MARK_PRICE_KLINES_SERIES, symbol, self._mark_price_interval
+                )
+                mark_rows = self._rows(mark_key)
+                boundary = next(
+                    (
+                        bar
+                        for bar in mark_rows
+                        if isinstance(bar, (list, tuple))
+                        and len(bar) >= _KLINE_MIN_WIRE_FIELDS
+                        and _wire_int(bar[_KLINE_OPEN_TIME_INDEX]) == funding_time
+                    ),
+                    None,
+                )
+                if boundary is not None:
+                    row["markPrice"] = str(boundary[1])
+                    row["_markPriceSource"] = "binance_archive_mark_1m_boundary_open"
+                else:
+                    closed = self._available_bars(mark_key, now_ms=funding_time)
+                    if not closed:
+                        raise HistoricalDatasetGap(
+                            f"fundingRate row lacks a PIT boundary mark for {symbol} "
+                            f"at {funding_time}"
+                        )
+                    row["markPrice"] = str(closed[-1][_KLINE_CLOSE_INDEX])
+                    row["_markPriceSource"] = "binance_archive_mark_1m_prior_close"
+            row.setdefault("symbol", symbol)
+            rows.append(row)
+        rows.sort(key=lambda row: _wire_int(row["fundingTime"]))
+        return rows[:limit] if start_ms is not None else rows[-limit:]
 
     def _metrics_payload(
         self, path: str, parameters: Mapping[str, str], *, now_ms: int

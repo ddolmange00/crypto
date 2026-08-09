@@ -13,6 +13,7 @@ from auto_trade.weapons.L2_naked_poc_magnet_scalp.detectors import NakedPocMagne
 from auto_trade.strategy.models import AnchorKind, EvidenceGroup, Side
 from auto_trade.strategy.spec import StrategySpec, StrategyState
 from tests.auto_trade.strategy.test_pilot_detectors import NOW, _bars, _book, _snapshot
+from tests.auto_trade.strategy.warmup_support import prepend_flat_history
 
 
 def _spec():
@@ -70,7 +71,9 @@ def _context(fact, m15=None):
         [100.0] * 15 + [101.0], minutes=15,
         lows=[99.5] * 15 + [99.0], highs=[100.5] * 15 + [101.2],
     )
-    snapshot = _snapshot(regime=MarketRegime.RANGE, m15=m15)
+    snapshot = _snapshot(
+        regime=MarketRegime.RANGE, m15=prepend_flat_history(m15, 140)
+    )
     config = LevelConfig()
     book = replace(
         _book(),

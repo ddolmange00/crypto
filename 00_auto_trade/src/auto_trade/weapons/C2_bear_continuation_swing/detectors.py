@@ -35,8 +35,10 @@ from auto_trade.strategy.pattern_primitives import (
     pattern_apex_index,
     pattern_config_fingerprint,
     right_confirmed_pivots,
-    wilder_adx,
-    wilder_atr,
+    warmed_wilder_adx,
+    warmed_wilder_atr,
+    wilder_adx_lookback,
+    wilder_lookback,
 )
 from auto_trade.strategy.primitives import (
     candles,
@@ -58,7 +60,7 @@ _STRATEGY = "C2_bear_continuation_swing"
 # topping/continuation swing actually cares about, say, EVENT_WINDOW.
 _BLOCKED_OVERLAYS = frozenset(MarketOverlay)
 PATTERN_INVALIDITY = AnchorKind("pattern_invalidity")
-_wilder_adx = wilder_adx
+_wilder_adx = warmed_wilder_adx
 
 
 @dataclass(frozen=True)
@@ -240,19 +242,24 @@ def _common(context: DetectionContext):
         max_age_seconds=config.max_frame_age_seconds,
     ):
         return None
-    minimum = max(
+    analysis_bars = max(
         55,
         config.formation_lookback + 1,
         2 * config.adx_period + 2,
         config.atr_period + 2,
         config.flag_pole_bars + config.flag_bars + config.prior_lookback + 1,
     )
-    series = candles(context, Timeframe.M15, minimum)
-    if series is None:
+    indicator_bars = max(
+        wilder_adx_lookback(config.adx_period) + 1,
+        wilder_lookback(config.atr_period) + 1,
+    )
+    available = candles(context, Timeframe.M15, max(analysis_bars, indicator_bars))
+    if available is None:
         return None
+    series = available[-analysis_bars:]
     fit = tuple(series[:-1])
-    atr = wilder_atr(fit, config.atr_period)
-    adx = wilder_adx(fit, config.adx_period)
+    atr = warmed_wilder_atr(available[:-1], config.atr_period)
+    adx = _wilder_adx(available[:-1], config.adx_period)
     if atr is None or adx is None or adx < config.adx_min:
         return None
     fingerprint = pattern_config_fingerprint(context.strategy.parameters, _CONFIG_NAMES)

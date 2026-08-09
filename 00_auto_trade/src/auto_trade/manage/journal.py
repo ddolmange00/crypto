@@ -45,7 +45,24 @@ from auto_trade.manage.lifecycle import (
     LifecycleState,
     LifecycleTransition,
 )
-from auto_trade.manage.models import ManageDecision
+from auto_trade.manage.conviction import Conviction, ConvictionGroup, GroupEvidence
+from auto_trade.manage.flow_facts import (
+    FLOW_FACTOR_IDS,
+    AdverseFlowConfig,
+    FactorEvaluationState,
+    FlowFactorEvaluation,
+    FlowMetricEvidence,
+    FlowReads,
+    validate_flow_factor_evaluations,
+)
+from auto_trade.manage.evaluations import (
+    PredicateEvaluationV1,
+    PredicateState,
+    ProducerEvaluationBatchV1,
+    ResolverReplayInputsV1,
+    compose_producer_facts,
+)
+from auto_trade.manage.models import ManageDecision, ProposedGeometry, Situation, SituationFact
 from auto_trade.manage.ports import ManageFrame
 from auto_trade.manage.signal_flow import SignalFlowCensus, SignalFlowExcess
 from auto_trade.manage.outlook import PositionOutlook
@@ -91,6 +108,187 @@ def _require_optional_non_negative(value: Optional[float], name: str) -> Optiona
     if value is not None and value < 0:
         raise ValueError(f"{name} must be non-negative when present")
     return value
+
+
+@dataclass(frozen=True)
+class DecisionFactSnapshot:
+    situation: str
+    observed_at: datetime
+    evidence_refs: Tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "situation", _require_text(self.situation, "situation"))
+        _require_aware(self.observed_at, "observed_at")
+        refs = tuple(_require_text(ref, "evidence_ref") for ref in self.evidence_refs)
+        if not refs or len(refs) != len(set(refs)):
+            raise ValueError("fact evidence_refs must be non-empty and unique")
+        object.__setattr__(self, "evidence_refs", refs)
+
+
+@dataclass(frozen=True)
+class GroupEvidenceSnapshot:
+    group_id: str
+    value: Optional[float]
+    age_sec: Optional[float]
+    half_life_sec: Optional[float]
+    contribution: Optional[float]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "group_id", _require_text(self.group_id, "group_id"))
+        for name in ("value", "age_sec", "half_life_sec", "contribution"):
+            object.__setattr__(self, name, _require_optional_finite(getattr(self, name), name))
+
+
+@dataclass(frozen=True)
+class DecisionContextSnapshotV1:
+    """First promotion-grade context slice for one journalled logical manage decision.
+
+    V1 deliberately covers the complete firing lattice plus flow/group evidence.  It is not yet a
+    semantic replay of every manage classifier; unsupported no-effect occurrences remain outside the
+    parent decision journal and are reported as such in the active plan.
+    """
+
+    decision_id: str
+    evaluated_at: datetime
+    available_at: datetime
+    runtime_config_digest: str
+    policy_version: str
+    elected_evidence_refs: Tuple[str, ...]
+    firing_facts: Tuple[DecisionFactSnapshot, ...]
+    flow_reads: FlowReads
+    flow_factor_evaluations: Tuple[FlowFactorEvaluation, ...]
+    group_evidence: Tuple[GroupEvidenceSnapshot, ...]
+    producer_evaluations: Tuple[ProducerEvaluationBatchV1, ...] = ()
+    resolver_replay_inputs: Optional[ResolverReplayInputsV1] = None
+    semantic_replay_input_json: Optional[str] = None
+    semantic_replay_code_digest: Optional[str] = None
+    semantic_replay_overlay_kind: str = "none"
+    semantic_replay_overlay_input_json: Optional[str] = None
+    semantic_plan_digest: Optional[str] = None
+    schema_version: int = 1
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "decision_id", _require_text(self.decision_id, "decision_id"))
+        object.__setattr__(
+            self,
+            "runtime_config_digest",
+            _require_text(self.runtime_config_digest, "runtime_config_digest"),
+        )
+        object.__setattr__(
+            self, "policy_version", _require_text(self.policy_version, "policy_version")
+        )
+        _require_aware(self.evaluated_at, "evaluated_at")
+        _require_aware(self.available_at, "available_at")
+        if self.available_at < self.evaluated_at:
+            raise ValueError("context available_at must not precede evaluated_at")
+        if self.schema_version not in (1, 2, 3):
+            raise ValueError("unsupported decision context schema_version")
+        if self.schema_version == 1 and self.producer_evaluations:
+            raise ValueError("schema v1 cannot carry producer evaluations")
+        if self.schema_version in (2, 3) and not self.producer_evaluations:
+            raise ValueError("schema v2+ requires producer evaluations")
+        if self.schema_version in (2, 3) and not isinstance(
+            self.resolver_replay_inputs, ResolverReplayInputsV1
+        ):
+            raise ValueError("schema v2+ requires resolver replay inputs")
+        if self.schema_version == 1 and self.resolver_replay_inputs is not None:
+            raise ValueError("schema v1 cannot carry resolver replay inputs")
+        replay_values = (
+            self.semantic_replay_input_json,
+            self.semantic_replay_code_digest,
+            self.semantic_plan_digest,
+        )
+        if self.schema_version == 3:
+            if not all(isinstance(value, str) and value.strip() for value in replay_values):
+                raise ValueError("schema v3 requires full semantic replay payloads")
+            try:
+                json.loads(self.semantic_replay_input_json or "")
+            except (TypeError, ValueError) as exc:
+                raise ValueError("semantic replay input must be JSON") from exc
+            if self.semantic_replay_overlay_kind not in {"none", "playbook", "llm_clamp"}:
+                raise ValueError("unsupported semantic replay overlay kind")
+            if self.semantic_replay_overlay_kind == "none":
+                if self.semantic_replay_overlay_input_json is not None:
+                    raise ValueError("none overlay cannot carry replay input")
+            elif not self.semantic_replay_overlay_input_json:
+                raise ValueError("semantic replay overlay input is required")
+        elif any(value is not None for value in replay_values) or (
+            self.semantic_replay_overlay_kind != "none"
+            or self.semantic_replay_overlay_input_json is not None
+        ):
+            raise ValueError("schema v1/v2 cannot carry full semantic replay payloads")
+        if not all(
+            isinstance(item, ProducerEvaluationBatchV1)
+            for item in self.producer_evaluations
+        ):
+            raise ValueError("producer_evaluations are invalid")
+        producer_ids = tuple(item.producer_id for item in self.producer_evaluations)
+        if len(producer_ids) != len(set(producer_ids)):
+            raise ValueError("producer_evaluations contain duplicate producer ids")
+        refs = tuple(_require_text(ref, "elected_evidence_ref") for ref in self.elected_evidence_refs)
+        if not refs or len(refs) != len(set(refs)):
+            raise ValueError("elected_evidence_refs must be non-empty and unique")
+        object.__setattr__(self, "elected_evidence_refs", refs)
+        if not self.firing_facts or not all(
+            isinstance(fact, DecisionFactSnapshot) for fact in self.firing_facts
+        ):
+            raise ValueError("firing_facts must contain DecisionFactSnapshot values")
+        situations = tuple(fact.situation for fact in self.firing_facts)
+        if len(situations) != len(set(situations)):
+            raise ValueError("firing fact situations must be unique")
+        if any(fact.observed_at != self.evaluated_at for fact in self.firing_facts):
+            raise ValueError("firing facts must belong to the context evaluated_at frame")
+        if self.schema_version in (2, 3):
+            stored_fact_rows = {
+                (fact.situation, fact.observed_at, tuple(fact.evidence_refs))
+                for fact in self.firing_facts
+            }
+            producer_fact_rows = {
+                (fact.situation.value, fact.observed_at, tuple(fact.evidence_refs))
+                for fact in compose_producer_facts(self.producer_evaluations)
+            }
+            if producer_fact_rows != stored_fact_rows:
+                raise ValueError("producer evaluations do not close the firing fact lattice")
+        if not isinstance(self.flow_reads, FlowReads):
+            raise ValueError("flow_reads must be a FlowReads")
+        if not all(
+            isinstance(item, FlowFactorEvaluation)
+            for item in self.flow_factor_evaluations
+        ):
+            raise ValueError("flow_factor_evaluations are invalid")
+        factor_ids = tuple(item.factor_id for item in self.flow_factor_evaluations)
+        if len(factor_ids) != len(FLOW_FACTOR_IDS) or set(factor_ids) != set(FLOW_FACTOR_IDS):
+            raise ValueError("flow factors must contain each canonical factor exactly once")
+        factor_digests = {item.input_digest for item in self.flow_factor_evaluations}
+        if len(factor_digests) != 1:
+            raise ValueError("flow factors must bind to one common input digest")
+        metric_fields = {
+            "oi_delta_z": "oi_delta_z",
+            "price_change_frac": "price_change_frac",
+            "taker_ratio_z": "taker_ratio_z",
+            "taker_ratio_run_signed": "taker_ratio_run_signed",
+            "funding_pct_rank": "funding_pct_rank",
+        }
+        metric_by_id = {item.metric_id: item for item in self.flow_reads.evidence}
+        if self.flow_reads.source_status == "measured":
+            if set(metric_by_id) != set(metric_fields):
+                raise ValueError("measured flow reads require the five canonical metric evidences")
+            for metric_id, field_name in metric_fields.items():
+                if metric_by_id[metric_id].value != getattr(self.flow_reads, field_name):
+                    raise ValueError("flow read value differs from its metric evidence")
+        elif self.flow_reads.source_status in {"unwired", "error"}:
+            if metric_by_id or any(
+                getattr(self.flow_reads, field_name) is not None
+                for field_name in metric_fields.values()
+            ):
+                raise ValueError("unwired/error flow reads cannot carry measured values")
+        else:
+            raise ValueError("decision context requires measured, unwired, or error flow reads")
+        if not all(isinstance(item, GroupEvidenceSnapshot) for item in self.group_evidence):
+            raise ValueError("group_evidence values are invalid")
+        group_ids = tuple(item.group_id for item in self.group_evidence)
+        if len(group_ids) != len(set(group_ids)):
+            raise ValueError("group evidence ids must be unique")
 
 
 @dataclass(frozen=True)
@@ -765,6 +963,385 @@ def build_decision_record(
     )
 
 
+def build_decision_context_snapshot(
+    *,
+    record: ManageDecisionRecord,
+    decision: ManageDecision,
+    evaluated_at: datetime,
+    available_at: datetime,
+    runtime_config_digest: str,
+    frame: ManageFrame,
+    adverse_flow_config: AdverseFlowConfig,
+    firing_facts: Tuple[SituationFact, ...],
+    flow_reads: FlowReads,
+    flow_factor_evaluations: Tuple[FlowFactorEvaluation, ...],
+    group_evidence: Mapping[ConvictionGroup, GroupEvidence],
+    conviction: Conviction,
+    producer_evaluations: Tuple[ProducerEvaluationBatchV1, ...] = (),
+    resolver_replay_inputs: Optional[ResolverReplayInputsV1] = None,
+    semantic_replay_input_json: Optional[str] = None,
+    semantic_replay_code_digest: Optional[str] = None,
+    semantic_replay_overlay_kind: str = "none",
+    semantic_replay_overlay_input_json: Optional[str] = None,
+    semantic_plan_digest: Optional[str] = None,
+) -> DecisionContextSnapshotV1:
+    """Project the exact DC1 decision inputs without re-reading or recomputing a source."""
+    _require_aware(evaluated_at, "evaluated_at")
+    _require_aware(available_at, "available_at")
+    if record.decision_id != decision.decision_id:
+        raise ValueError("record and decision identity differ")
+    if record.observed_at != evaluated_at or frame.observed_at != evaluated_at:
+        raise ValueError("record, frame, and context evaluated_at must match")
+    if record.frame_id != frame.frame_id:
+        raise ValueError("record and context frame identity differ")
+    if available_at < record.available_at:
+        raise ValueError("context available_at cannot precede its parent")
+    if not decision.policy_version:
+        raise ValueError("decision policy_version is required for a context snapshot")
+    fact_snapshots = tuple(
+        DecisionFactSnapshot(
+            situation=fact.situation.value,
+            observed_at=fact.observed_at,
+            evidence_refs=fact.evidence_refs,
+        )
+        for fact in firing_facts
+    )
+    by_situation = {fact.situation: fact for fact in fact_snapshots}
+    required = {decision.situation.value, *(item.value for item in decision.suppressed_situations)}
+    if not required.issubset(by_situation):
+        raise ValueError("elected/suppressed situations are not closed by firing_facts")
+    elected = by_situation[decision.situation.value]
+    if elected.evidence_refs != decision.evidence_refs:
+        raise ValueError("elected evidence refs differ from the firing fact")
+    resolved_factor_evaluations = validate_flow_factor_evaluations(
+        frame, flow_reads, adverse_flow_config, flow_factor_evaluations
+    )
+    contributions = dict(conviction.contributions)
+    group_snapshots = tuple(
+        GroupEvidenceSnapshot(
+            group_id=group.value,
+            value=evidence.value,
+            age_sec=evidence.age_sec,
+            half_life_sec=evidence.half_life_sec,
+            contribution=contributions.get(group.value),
+        )
+        for group, evidence in sorted(group_evidence.items(), key=lambda item: item[0].value)
+    )
+    return DecisionContextSnapshotV1(
+        decision_id=decision.decision_id,
+        evaluated_at=evaluated_at,
+        available_at=available_at,
+        runtime_config_digest=runtime_config_digest,
+        policy_version=decision.policy_version,
+        elected_evidence_refs=decision.evidence_refs,
+        firing_facts=fact_snapshots,
+        flow_reads=flow_reads,
+        flow_factor_evaluations=resolved_factor_evaluations,
+        group_evidence=group_snapshots,
+        producer_evaluations=producer_evaluations,
+        resolver_replay_inputs=resolver_replay_inputs,
+        semantic_replay_input_json=semantic_replay_input_json,
+        semantic_replay_code_digest=semantic_replay_code_digest,
+        semantic_replay_overlay_kind=semantic_replay_overlay_kind,
+        semantic_replay_overlay_input_json=semantic_replay_overlay_input_json,
+        semantic_plan_digest=semantic_plan_digest,
+        schema_version=(
+            3
+            if semantic_replay_input_json is not None
+            else (2 if producer_evaluations else 1)
+        ),
+    )
+
+
+def _flow_metric_payload(item: FlowMetricEvidence) -> Mapping[str, object]:
+    return {
+        "metric_id": item.metric_id,
+        "status": item.status,
+        "value": item.value,
+        "sample_n": item.sample_n,
+        "baseline_n": item.baseline_n,
+        "minimum_n": item.minimum_n,
+        "window_seconds": item.window_seconds,
+        "window_start_epoch": item.window_start_epoch,
+        "window_end_epoch": item.window_end_epoch,
+        "support_start_epoch": item.support_start_epoch,
+        "support_end_epoch": item.support_end_epoch,
+        "available_at_epoch": item.available_at_epoch,
+        "current_raw": item.current_raw,
+        "lag_raw": item.lag_raw,
+        "baseline_center": item.baseline_center,
+        "baseline_scale": item.baseline_scale,
+        "sample_digest": item.sample_digest,
+        "missing_reason": item.missing_reason,
+    }
+
+
+def _context_payload(context: DecisionContextSnapshotV1) -> Mapping[str, object]:
+    reads = context.flow_reads
+    return {
+        "schema_version": context.schema_version,
+        "decision_id": context.decision_id,
+        "evaluated_at": context.evaluated_at.isoformat(),
+        "available_at": context.available_at.isoformat(),
+        "runtime_config_digest": context.runtime_config_digest,
+        "policy_version": context.policy_version,
+        "elected_evidence_refs": list(context.elected_evidence_refs),
+        "firing_facts": [
+            {
+                "situation": fact.situation,
+                "observed_at": fact.observed_at.isoformat(),
+                "evidence_refs": list(fact.evidence_refs),
+            }
+            for fact in context.firing_facts
+        ],
+        "flow_reads": {
+            "oi_delta_z": reads.oi_delta_z,
+            "price_change_frac": reads.price_change_frac,
+            "taker_ratio_z": reads.taker_ratio_z,
+            "taker_ratio_run_signed": reads.taker_ratio_run_signed,
+            "funding_pct_rank": reads.funding_pct_rank,
+            "source_status": reads.source_status,
+            "source_reason": reads.source_reason,
+            "evidence": [_flow_metric_payload(item) for item in reads.evidence],
+        },
+        "flow_factor_evaluations": [
+            {
+                "factor_id": item.factor_id,
+                "state": item.state.value,
+                "evidence_refs": list(item.evidence_refs),
+                "reason": item.reason,
+                "input_digest": item.input_digest,
+            }
+            for item in context.flow_factor_evaluations
+        ],
+        "group_evidence": [
+            {
+                "group_id": item.group_id,
+                "value": item.value,
+                "age_sec": item.age_sec,
+                "half_life_sec": item.half_life_sec,
+                "contribution": item.contribution,
+            }
+            for item in context.group_evidence
+        ],
+        "producer_evaluations": [
+            {
+                "schema_version": batch.schema_version,
+                "producer_id": batch.producer_id,
+                "producer_version": batch.producer_version,
+                "input_digest": batch.input_digest,
+                "evaluations": [
+                    {
+                        "schema_version": item.schema_version,
+                        "predicate_id": item.predicate_id,
+                        "situation": (
+                            None if item.situation is None else item.situation.value
+                        ),
+                        "state": item.state.value,
+                        "observed_at": item.observed_at.isoformat(),
+                        "reason": item.reason,
+                        "evidence_refs": list(item.evidence_refs),
+                    }
+                    for item in batch.evaluations
+                ],
+            }
+            for batch in context.producer_evaluations
+        ],
+        "resolver_replay_inputs": (
+            None
+            if context.resolver_replay_inputs is None
+            else {
+                "schema_version": context.resolver_replay_inputs.schema_version,
+                "degree_permits_alternate": context.resolver_replay_inputs.degree_permits_alternate,
+                "risk_increase_conviction_permits": context.resolver_replay_inputs.risk_increase_conviction_permits,
+                "time_axis_hold_permitted": context.resolver_replay_inputs.time_axis_hold_permitted,
+                "realized_reduce_soften_permitted": context.resolver_replay_inputs.realized_reduce_soften_permitted,
+                "p1_full_exit_overrides_protection_debt": context.resolver_replay_inputs.p1_full_exit_overrides_protection_debt,
+                "manual_kill_overrides_degraded": context.resolver_replay_inputs.manual_kill_overrides_degraded,
+                "proposed_geometry": (
+                    None
+                    if context.resolver_replay_inputs.proposed_geometry is None
+                    else {
+                        "stop_price": context.resolver_replay_inputs.proposed_geometry.stop_price,
+                        "take_profit_price": context.resolver_replay_inputs.proposed_geometry.take_profit_price,
+                        "exit_fraction": context.resolver_replay_inputs.proposed_geometry.exit_fraction,
+                        "add_band": (
+                            None
+                            if context.resolver_replay_inputs.proposed_geometry.add_band is None
+                            else list(context.resolver_replay_inputs.proposed_geometry.add_band)
+                        ),
+                    }
+                ),
+                "lifecycle_before": (
+                    None
+                    if context.resolver_replay_inputs.lifecycle_before is None
+                    else context.resolver_replay_inputs.lifecycle_before.value
+                ),
+                "lifecycle_after": (
+                    None
+                    if context.resolver_replay_inputs.lifecycle_after is None
+                    else context.resolver_replay_inputs.lifecycle_after.value
+                ),
+            }
+        ),
+        "semantic_replay_input_json": context.semantic_replay_input_json,
+        "semantic_replay_code_digest": context.semantic_replay_code_digest,
+        "semantic_replay_overlay_kind": context.semantic_replay_overlay_kind,
+        "semantic_replay_overlay_input_json": context.semantic_replay_overlay_input_json,
+        "semantic_plan_digest": context.semantic_plan_digest,
+    }
+
+
+def serialize_decision_context(context: DecisionContextSnapshotV1) -> str:
+    return json.dumps(
+        _context_payload(context), sort_keys=True, separators=(",", ":"), allow_nan=False
+    )
+
+
+def decision_context_digest(context: DecisionContextSnapshotV1) -> str:
+    return hashlib.sha256(serialize_decision_context(context).encode("utf-8")).hexdigest()
+
+
+def decision_context_semantic_digest(context: DecisionContextSnapshotV1) -> str:
+    """Digest DC1 meaning while excluding the monotone observation/retry availability clock."""
+    payload = dict(_context_payload(context))
+    payload.pop("available_at", None)
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def deserialize_decision_context(encoded: str) -> DecisionContextSnapshotV1:
+    payload = json.loads(encoded)
+    reads_payload = payload["flow_reads"]
+    flow_reads = FlowReads(
+        oi_delta_z=reads_payload.get("oi_delta_z"),
+        price_change_frac=reads_payload.get("price_change_frac"),
+        taker_ratio_z=reads_payload.get("taker_ratio_z"),
+        taker_ratio_run_signed=reads_payload.get("taker_ratio_run_signed"),
+        funding_pct_rank=reads_payload.get("funding_pct_rank"),
+        evidence=tuple(FlowMetricEvidence(**item) for item in reads_payload.get("evidence", ())),
+        source_status=reads_payload.get("source_status", "direct"),
+        source_reason=reads_payload.get("source_reason"),
+    )
+    producer_evaluations = []
+    for batch_payload in payload.get("producer_evaluations", ()):
+        evaluations = tuple(
+            PredicateEvaluationV1(
+                producer_id=batch_payload["producer_id"],
+                producer_version=batch_payload["producer_version"],
+                predicate_id=item["predicate_id"],
+                situation=(
+                    None
+                    if item.get("situation") is None
+                    else Situation(item["situation"])
+                ),
+                state=PredicateState(item["state"]),
+                observed_at=datetime.fromisoformat(item["observed_at"]),
+                input_digest=batch_payload["input_digest"],
+                reason=item["reason"],
+                evidence_refs=tuple(item["evidence_refs"]),
+                schema_version=item.get("schema_version", 1),
+            )
+            for item in batch_payload["evaluations"]
+        )
+        facts = tuple(
+            SituationFact(
+                situation=item.situation,
+                observed_at=item.observed_at,
+                evidence_refs=item.evidence_refs,
+            )
+            for item in evaluations
+            if item.state is PredicateState.FIRED and item.situation is not None
+        )
+        producer_evaluations.append(
+            ProducerEvaluationBatchV1(
+                producer_id=batch_payload["producer_id"],
+                producer_version=batch_payload["producer_version"],
+                input_digest=batch_payload["input_digest"],
+                evaluations=evaluations,
+                facts=facts,
+                schema_version=batch_payload.get("schema_version", 1),
+            )
+        )
+    resolver_payload = payload.get("resolver_replay_inputs")
+    resolver_replay_inputs = None
+    if resolver_payload is not None:
+        geometry_payload = resolver_payload.get("proposed_geometry")
+        resolver_replay_inputs = ResolverReplayInputsV1(
+            degree_permits_alternate=resolver_payload["degree_permits_alternate"],
+            risk_increase_conviction_permits=resolver_payload["risk_increase_conviction_permits"],
+            time_axis_hold_permitted=resolver_payload["time_axis_hold_permitted"],
+            realized_reduce_soften_permitted=resolver_payload["realized_reduce_soften_permitted"],
+            p1_full_exit_overrides_protection_debt=resolver_payload["p1_full_exit_overrides_protection_debt"],
+            manual_kill_overrides_degraded=resolver_payload["manual_kill_overrides_degraded"],
+            proposed_geometry=(
+                None
+                if geometry_payload is None
+                else ProposedGeometry(
+                    stop_price=geometry_payload.get("stop_price"),
+                    take_profit_price=geometry_payload.get("take_profit_price"),
+                    exit_fraction=geometry_payload.get("exit_fraction"),
+                    add_band=(
+                        None
+                        if geometry_payload.get("add_band") is None
+                        else tuple(geometry_payload["add_band"])
+                    ),
+                )
+            ),
+            lifecycle_before=(
+                None
+                if resolver_payload.get("lifecycle_before") is None
+                else LifecycleState(resolver_payload["lifecycle_before"])
+            ),
+            lifecycle_after=(
+                None
+                if resolver_payload.get("lifecycle_after") is None
+                else LifecycleState(resolver_payload["lifecycle_after"])
+            ),
+            schema_version=resolver_payload.get("schema_version", 1),
+        )
+    return DecisionContextSnapshotV1(
+        decision_id=payload["decision_id"],
+        evaluated_at=datetime.fromisoformat(payload["evaluated_at"]),
+        available_at=datetime.fromisoformat(payload["available_at"]),
+        runtime_config_digest=payload["runtime_config_digest"],
+        policy_version=payload["policy_version"],
+        elected_evidence_refs=tuple(payload["elected_evidence_refs"]),
+        firing_facts=tuple(
+            DecisionFactSnapshot(
+                situation=item["situation"],
+                observed_at=datetime.fromisoformat(item["observed_at"]),
+                evidence_refs=tuple(item["evidence_refs"]),
+            )
+            for item in payload["firing_facts"]
+        ),
+        flow_reads=flow_reads,
+        flow_factor_evaluations=tuple(
+            FlowFactorEvaluation(
+                factor_id=item["factor_id"],
+                state=FactorEvaluationState(item["state"]),
+                evidence_refs=tuple(item["evidence_refs"]),
+                reason=item["reason"],
+                input_digest=item["input_digest"],
+            )
+            for item in payload["flow_factor_evaluations"]
+        ),
+        group_evidence=tuple(
+            GroupEvidenceSnapshot(**item) for item in payload["group_evidence"]
+        ),
+        producer_evaluations=tuple(producer_evaluations),
+        resolver_replay_inputs=resolver_replay_inputs,
+        semantic_replay_input_json=payload.get("semantic_replay_input_json"),
+        semantic_replay_code_digest=payload.get("semantic_replay_code_digest"),
+        semantic_replay_overlay_kind=payload.get("semantic_replay_overlay_kind", "none"),
+        semantic_replay_overlay_input_json=payload.get(
+            "semantic_replay_overlay_input_json"
+        ),
+        semantic_plan_digest=payload.get("semantic_plan_digest"),
+        schema_version=payload["schema_version"],
+    )
+
+
 # M10 keys are SPARSE: present in the payload only when set. A record without lifecycle/pending facts
 # therefore serializes to the EXACT pre-M10 bytes, so (a) every already-committed row's stored
 # ``payload_digest`` still validates under both durable formulas without a rewrite, and (b) the 09
@@ -1069,10 +1646,18 @@ def legacy_inclusive_record_digest(record: ManageDecisionRecord) -> str:
 
 
 __all__ = [
+    "DecisionContextSnapshotV1",
+    "DecisionFactSnapshot",
+    "GroupEvidenceSnapshot",
     "ManageDecisionRecord",
+    "build_decision_context_snapshot",
     "build_decision_record",
+    "decision_context_digest",
+    "decision_context_semantic_digest",
     "decision_record_digest",
+    "deserialize_decision_context",
     "legacy_inclusive_record_digest",
     "deserialize_decision_record",
     "serialize_decision_record",
+    "serialize_decision_context",
 ]

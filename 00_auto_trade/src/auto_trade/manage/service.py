@@ -66,12 +66,12 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Optional, Tuple
 
-from auto_trade.levels.models import LevelBook
+from auto_trade.levels.models import LevelBook, LevelBookQuality
 from auto_trade.manage.adds import (
     AddConfig,
     PlannedAddLeg,
     add_favorability,
-    classify_add_situations,
+    evaluate_add_situations,
     proof_preserving_add_quantity_cap,
     pyramid_add_band,
 )
@@ -86,18 +86,29 @@ from auto_trade.manage.charter import (
     effective_giveback_cap_r,
     effective_proof_r,
 )
-from auto_trade.manage.classifier import classify_hard_situations
+from auto_trade.manage.classifier import evaluate_hard_situations
 from auto_trade.manage.conviction import Conviction
 from auto_trade.manage.disqualifiers import (
     DisqualifierConfig,
-    classify_disqualifier_situations,
+    evaluate_disqualifier_situations,
 )
 from auto_trade.manage.flow_facts import (
     AdverseFlowConfig,
+    FactorEvaluationState,
+    FlowFactorEvaluation,
     FlowReads,
     ReversalConfig,
-    classify_adverse_situation,
-    classify_reversal_situation,
+    evaluate_adverse_situation,
+    evaluate_flow_factors,
+    evaluate_reversal_categories,
+    evaluate_reversal_situation,
+)
+from auto_trade.manage.evaluations import (
+    PredicateState,
+    ProducerEvaluationBatchV1,
+    ResolverReplayInputsV1,
+    build_producer_batch,
+    replay_payload_json,
 )
 from auto_trade.manage.intent import (
     REASON_ACCEPTED,
@@ -146,6 +157,7 @@ from auto_trade.manage.ports import ManageFrame
 from auto_trade.manage.secondary import (
     FreshScenarioRead,
     elect_secondary_read,
+    evaluate_secondary_situations,
     secondary_add_band,
     secondary_add_cap_reached,
     secondary_permission,
@@ -160,15 +172,15 @@ from auto_trade.manage.outlook import PositionOutlook, compose_position_outlook
 from auto_trade.manage.signal_flow import SignalFlowExcess
 from auto_trade.manage.signal_exit import (
     SignalExitConfig,
-    classify_signal_exit,
+    evaluate_signal_exit,
     hold_full_health_for,
     ratchet_base_quantity,
     signal_exit_fraction,
     style_gamma,
 )
-from auto_trade.manage.zone_facts import classify_judgment_zone_situations
+from auto_trade.manage.zone_facts import evaluate_judgment_zone_situations
 from auto_trade.manage.signal_health import signal_health
-from auto_trade.manage.soft_facts import SoftFactConfig, _finite, classify_soft_situations
+from auto_trade.manage.soft_facts import SoftFactConfig, _finite, evaluate_soft_situations
 from auto_trade.observe.market_context import MarketContext
 from auto_trade.observe.models import CandleBar, MarketRegime
 from auto_trade.observe.risk_score import (
@@ -548,12 +560,53 @@ class ManageTickPlan:
     # trough-folded by the app, read by NOTHING until S10. ``None`` when the position carries no
     # charter (conformance is defined against it — ②가 ③의 선행조건, §6.2).
     outlook: Optional[PositionOutlook] = None
+    # P2-D0/DC1: the complete fact lattice and exact three-state flow evaluations used by this plan.
+    # Additive defaults preserve direct fixtures and old callers; production always supplies both.
+    firing_facts: Tuple[SituationFact, ...] = ()
+    flow_factor_evaluations: Tuple[FlowFactorEvaluation, ...] = ()
+    producer_evaluations: Tuple[ProducerEvaluationBatchV1, ...] = ()
+    resolver_replay_inputs: Optional[ResolverReplayInputsV1] = None
+    semantic_replay_input_json: Optional[str] = None
+    semantic_replay_code_digest: Optional[str] = None
+    semantic_replay_overlay_kind: str = "none"
+    semantic_replay_overlay_input_json: Optional[str] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.decision, ManageDecision):
             raise ValueError("decision must be a ManageDecision")
         if not self.journal_entries:
             raise ValueError("a manage tick plan must carry at least one journal entry")
+        if not all(isinstance(fact, SituationFact) for fact in self.firing_facts):
+            raise ValueError("firing_facts must contain SituationFact values")
+        if not all(
+            isinstance(item, FlowFactorEvaluation)
+            for item in self.flow_factor_evaluations
+        ):
+            raise ValueError(
+                "flow_factor_evaluations must contain FlowFactorEvaluation values"
+            )
+        if not all(
+            isinstance(item, ProducerEvaluationBatchV1)
+            for item in self.producer_evaluations
+        ):
+            raise ValueError(
+                "producer_evaluations must contain ProducerEvaluationBatchV1 values"
+            )
+        if self.resolver_replay_inputs is not None and not isinstance(
+            self.resolver_replay_inputs, ResolverReplayInputsV1
+        ):
+            raise ValueError("resolver_replay_inputs must be ResolverReplayInputsV1 or None")
+        if (self.semantic_replay_input_json is None) != (
+            self.semantic_replay_code_digest is None
+        ):
+            raise ValueError("semantic replay input and code digest must be paired")
+        if self.semantic_replay_overlay_kind not in {"none", "playbook", "llm_clamp"}:
+            raise ValueError("unsupported semantic replay overlay kind")
+        if self.semantic_replay_overlay_kind == "none":
+            if self.semantic_replay_overlay_input_json is not None:
+                raise ValueError("none overlay cannot carry replay input")
+        elif self.semantic_replay_overlay_input_json is None:
+            raise ValueError("semantic replay overlay input is required")
         if self.directive is not None and self.add_intent is not None:
             # AUGMENTATION exception (42i-g): a Turtle tighten+add tick carries BOTH a protective
             # TIGHTEN and an ADD intent (raise stop + grow on one tick). Every OTHER directive
@@ -674,6 +727,9 @@ def run_manage_tick(
     # unmeasurable = every consumer keeps its pre-S8 shape (결측=발화 없음).
     signal_flow_excess: Optional[SignalFlowExcess] = None,
     outlook_prior_revision: Optional[int] = None,
+    # Build/bootstrap identity is injected by the application.  The pure reducer never reads source
+    # files or imports modules in order to discover its own version.
+    semantic_replay_code_digest: Optional[str] = None,
 ) -> ManageTickPlan:
     """Compose one position's management decision + downstream directive for this tick (pure).
 
@@ -713,6 +769,68 @@ def run_manage_tick(
     # (repainting) HTF bar would be a lookahead-class error — fail closed on it too (same 42e contract).
     _validate_closed_bars(htf_candles, frame.observed_at)
 
+    # Resolve every optional input before capturing the replay packet.  Persisting ``None`` and
+    # replaying through whatever defaults happen to exist in a future binary would silently change
+    # the decision.  The exact same resolved objects are consumed below and serialized here.
+    resolved_soft_config = soft_config or SoftFactConfig()
+    resolved_add_config = add_config or AddConfig()
+    resolved_risk_config = risk_score_config or RiskScoreConfig()
+    resolved_signal_exit_config = signal_exit_config or SignalExitConfig()
+    resolved_disqualifier_config = disqualifier_config or DisqualifierConfig()
+    resolved_flow_reads = flow_reads or FlowReads()
+    resolved_reversal_config = reversal_config or ReversalConfig()
+    resolved_adverse_flow_config = adverse_flow_config or AdverseFlowConfig()
+    resolved_barrier_config = profit_barrier_config or ProfitBarrierConfig()
+    pending = lifecycle_pending if lifecycle_pending is not None else LifecyclePendingFacts()
+    resolved_correlation_clusters = correlation_clusters if correlation_clusters is not None else {}
+
+    semantic_replay_input_json = (
+        None
+        if semantic_replay_code_digest is None
+        else replay_payload_json({
+            "frame": frame,
+            "candles": tuple(candles),
+            "level_book": level_book,
+            "conviction": conviction,
+            "config": config,
+            "now": now,
+            "directive_ttl_sec": directive_ttl_sec,
+            "favorable_r": favorable_r,
+            "max_favorable_r": max_favorable_r,
+            "momentum_value": momentum_value,
+            "structure_value": structure_value,
+            "current_regime": current_regime,
+            "birth_regime": birth_regime,
+            "bars_held": bars_held,
+            "soft_config": resolved_soft_config,
+            "declared_disqualifiers": declared_disqualifiers,
+            "funding_rate": funding_rate,
+            "long_short_ratio": long_short_ratio,
+            "crowd_divergence_z": crowd_divergence_z,
+            "disqualifier_config": resolved_disqualifier_config,
+            "htf_candles": tuple(htf_candles),
+            "flow_reads": resolved_flow_reads,
+            "reversal_config": resolved_reversal_config,
+            "adverse_flow_config": resolved_adverse_flow_config,
+            "has_unknown_orders": has_unknown_orders,
+            "lifecycle_pending": pending,
+            "planned_add_leg": planned_add_leg,
+            "cell_key": cell_key,
+            "add_config": resolved_add_config,
+            "hold_context": hold_context,
+            "macro_context": macro_context,
+            "risk_score_config": resolved_risk_config,
+            "signal_exit_config": resolved_signal_exit_config,
+            "profit_barrier_config": resolved_barrier_config,
+            "secondary_reads": tuple(secondary_reads),
+            "correlation_clusters": resolved_correlation_clusters,
+            "consumed_secondary_ids": consumed_secondary_ids,
+            "secondary_add_latched": secondary_add_latched,
+            "signal_flow_excess": signal_flow_excess,
+            "outlook_prior_revision": outlook_prior_revision,
+        })
+    )
+
     position = frame.position
     # Concatenate the hard subset with the 42i-d soft facts (disjoint situation namespaces, so no
     # duplicate-situation conflict). classify_hard emits its NO_MATERIAL_CHANGE fallback ONLY when
@@ -720,9 +838,8 @@ def run_manage_tick(
     # fallback is dropped — otherwise it would tie a P4-HOLD soft fact (TREND_ALIVE / HEALTHY_PULLBACK)
     # and win the alphabetical tiebreak, mislabeling the journal as an empty tick. With no soft data
     # supplied, classify_soft returns () and the tuple is byte-identical to the pre-42i-d hard path.
-    hard_facts = classify_hard_situations(frame)
-    resolved_soft_config = soft_config or SoftFactConfig()
-    resolved_add_config = add_config or AddConfig()
+    hard_evaluation = evaluate_hard_situations(frame)
+    hard_facts = hard_evaluation.facts
     # S2 (2026-07-27) PER-POSITION PAYOFF-CORE THRESHOLDS — resolved ONCE here and injected, the same
     # "classified once, injected" discipline the lifecycle itself follows (Goal §5). The charter is the
     # book's thresholds re-expressed in the units of the geometry THIS position was born with; a
@@ -747,8 +864,7 @@ def run_manage_tick(
     # B4 macro read SSOT: resolve the RiskScoreConfig ONCE and use the SAME instance for BOTH the
     # observability fact (classify_soft_situations) and the trail-and-hold seam derivation below, so
     # the two can never diverge on a different weight/floor config (§3-J dualization guard).
-    resolved_risk_config = risk_score_config or RiskScoreConfig()
-    soft_facts = classify_soft_situations(
+    soft_evaluation = evaluate_soft_situations(
         frame,
         favorable_r=favorable_r,
         max_favorable_r=max_favorable_r,
@@ -773,7 +889,6 @@ def run_manage_tick(
     # is declared (contract 2 — the calculator raises on a None policy); an undeclared scenario leaves
     # health None -> classify_signal_exit returns () and the tick is byte-identical. The elected exit
     # fraction is recomputed from THIS SAME ``signal_health_value`` in the geometry lane below.
-    resolved_signal_exit_config = signal_exit_config or SignalExitConfig()
     exit_policy = position.exit_policy
     signal_health_value = (
         signal_health(
@@ -787,17 +902,18 @@ def run_manage_tick(
         if exit_policy is not None
         else None
     )
-    signal_exit_facts = classify_signal_exit(
+    signal_evaluation = evaluate_signal_exit(
         frame,
         health=signal_health_value,
         favorable_r=favorable_r,
         max_favorable_r=max_favorable_r,
         config=resolved_signal_exit_config,
     )
+    signal_exit_facts = signal_evaluation.facts
     # 42i-e: the scenario's declared thesis disqualifiers -> 0-or-1 P1 THESIS_DISQUALIFIER_FIRED
     # (a hard invalidation the resolver maps to FULL_EXIT, un-overridable by conviction). An empty
     # ``declared_disqualifiers`` (an existing caller) yields () so the pre-42i-e path is unchanged.
-    disqualifier_facts = classify_disqualifier_situations(
+    disqualifier_evaluation = evaluate_disqualifier_situations(
         frame,
         declared_disqualifiers,
         current_regime=current_regime,
@@ -806,8 +922,9 @@ def run_manage_tick(
         long_short_ratio=long_short_ratio,
         crowd_divergence_z=crowd_divergence_z,
         bars_held=bars_held,
-        config=disqualifier_config or DisqualifierConfig(),
+        config=resolved_disqualifier_config,
     )
+    disqualifier_facts = disqualifier_evaluation.facts
     # 42i-h: the two P2 forced-reduce detector facts (ADVERSE_LIQUIDITY_SHIFT PARTIAL_EXIT /
     # REVERSAL_EVIDENCE EXIT_ONLY). Both read the caller-supplied flow SSOT — LIVE at the app layer:
     # ``app/bootstrap.py:602`` injects the FlowObservationReader over the durable flow-observation
@@ -818,19 +935,21 @@ def run_manage_tick(
     # classifier splits on. An absent flow_reads / empty htf_candles (an offline caller) yields () for
     # both, so a caller that supplies neither is byte-identical to the pre-42i-h path. Classified BEFORE
     # the P5 add-suppression gate so a firing P2 detector blocks an ADD (thesis compromised).
-    resolved_flow_reads = flow_reads or FlowReads()
-    resolved_reversal_config = reversal_config or ReversalConfig()
-    resolved_adverse_flow_config = adverse_flow_config or AdverseFlowConfig()
     opposite_flow_excess = (
         signal_flow_excess.opposite_excess if signal_flow_excess is not None else None
     )
-    adverse_facts = classify_adverse_situation(
+    soft_facts = soft_evaluation.facts
+    flow_factor_evaluations = evaluate_flow_factors(
+        frame, resolved_flow_reads, resolved_adverse_flow_config
+    )
+    adverse_evaluation = evaluate_adverse_situation(
         frame,
         flow_reads=resolved_flow_reads,
         config=resolved_adverse_flow_config,
         opposite_flow_excess=opposite_flow_excess,
+        factor_evaluations=flow_factor_evaluations,
     )
-    reversal_facts = classify_reversal_situation(
+    reversal_category_evaluations = evaluate_reversal_categories(
         frame,
         htf_candles=htf_candles,
         momentum_value=momentum_value,
@@ -838,7 +957,44 @@ def run_manage_tick(
         reversal_config=resolved_reversal_config,
         flow_config=resolved_adverse_flow_config,
         opposite_flow_excess=opposite_flow_excess,
+        factor_evaluations=flow_factor_evaluations,
     )
+    reversal_category_batch = build_producer_batch(
+        producer_id="manage.reversal_categories",
+        producer_version="reversal_categories.v1",
+        observed_at=frame.observed_at,
+        input_payload={
+            "frame_id": frame.frame_id,
+            "categories": reversal_category_evaluations,
+        },
+        rows=tuple(
+            (
+                f"reversal_category.{item.category_id}",
+                None,
+                {
+                    FactorEvaluationState.FIRED: PredicateState.FIRED,
+                    FactorEvaluationState.NOT_FIRED: PredicateState.NOT_FIRED,
+                    FactorEvaluationState.UNEVALUABLE: PredicateState.UNEVALUABLE,
+                }[item.state],
+                f"reversal_category_{item.state.value}",
+                item.evidence_refs,
+            )
+            for item in reversal_category_evaluations
+        ),
+    )
+    adverse_facts = adverse_evaluation.facts
+    reversal_evaluation = evaluate_reversal_situation(
+        frame,
+        htf_candles=htf_candles,
+        momentum_value=momentum_value,
+        flow_reads=resolved_flow_reads,
+        reversal_config=resolved_reversal_config,
+        flow_config=resolved_adverse_flow_config,
+        opposite_flow_excess=opposite_flow_excess,
+        factor_evaluations=flow_factor_evaluations,
+        category_evaluations=reversal_category_evaluations,
+    )
+    reversal_facts = reversal_evaluation.facts
     # S3b (2026-07-25 대표님 goal): a WINNER rejected at its opposing profit barrier (short's support
     # held / long's resistance held on a closed bar) banks profit AT the structure — the 4h-reversal-
     # in-the-making that would otherwise ride back to the stop. P3 PARTIAL_EXIT, symmetric long/short;
@@ -847,7 +1003,6 @@ def run_manage_tick(
     # B1 pyramid continuation/room reads below), resolved once: an exit-on-rejection and a
     # pyramid-on-break can never disagree about what "the structure" is. Injected by the composition
     # root (C6 — 다이얼 주입); ``None`` keeps the consumer defaults (byte-identical).
-    resolved_barrier_config = profit_barrier_config or ProfitBarrierConfig()
     # S4 (F6 barrier_bank — 설계 §4.2): the bank's winner floor moves into the CHARTER's unit system
     # via the charter resolver (single source — quant REFUTE S2 killed the parallel formula this
     # slice first shipped): a tight-stop birth (kappa_scale 1.6) needs 0.48R before a "winner" banks
@@ -869,7 +1024,8 @@ def run_manage_tick(
     # ``htf_candles`` (H1) ONLY, never ``candles`` (M3): the support/resistance study measured 1h/daily
     # discrimination at 69% vs ~31-35% intraday, so an M3-fed organ runs but carries zero information
     # (설계 SSOT §3.4). Pure call on already-closed-bar-validated bars — no I/O, no ports change.
-    # Fewer than 21 H1 bars (or an offline caller passing none) -> None -> missing, and the barrier
+    # Fewer than the fixed recursive-indicator warm-up window (or an offline caller passing none)
+    # -> None -> missing, and the barrier
     # fact fires exactly as before S3 (판단 결측은 현행 거동이지 판단이 아니다).
     approach_read = (
         classify_approach_character(htf_candles, position.side)
@@ -892,7 +1048,8 @@ def run_manage_tick(
     # Strategy coordinates begin judgment; they are not direct action triggers. Both facts are P4
     # HOLD observations, so P0/P1 safety and P3 signal/structure exits still win, while a separately
     # confirmed P5 add can use the existing augmentation lane after its fresh 06 approval.
-    zone_facts = classify_judgment_zone_situations(frame)
+    zone_evaluation = evaluate_judgment_zone_situations(frame)
+    zone_facts = zone_evaluation.facts
     # P2-M6 ① SECONDARY support. Elected ONCE here (elect_secondary_read is the election SSOT) and
     # reused below for the add geometry / leg permission, so the fact and its geometry can never
     # disagree about WHICH secondary signal fired (§3-J). SAME relation only — OPPOSITE 는 별도
@@ -903,13 +1060,22 @@ def run_manage_tick(
     secondary_read = elect_secondary_read(
         frame,
         secondary_reads,
-        correlation_clusters=correlation_clusters or {},
+        correlation_clusters=resolved_correlation_clusters,
         consumed_secondary_ids=consumed_secondary_ids,
     )
     secondary_facts = (
         (secondary_support_fact(frame, secondary_read),)
         if secondary_read is not None
         else ()
+    )
+    # ``secondary_reads`` is the complete projection of the already-read active-scenario map.
+    # Empty therefore means measured absence, not a source failure.  The app never performs a
+    # second fallible read for this producer; source failures are owned by the scenario-map plane.
+    secondary_evaluation = evaluate_secondary_situations(
+        frame,
+        reads=secondary_reads,
+        correlation_clusters=resolved_correlation_clusters,
+        consumed_secondary_ids=consumed_secondary_ids,
     )
     # Thesis-intact gate (grok S1-2, generalized): an add is not even PRODUCED when ANY fact of
     # priority <= P2 (forced-reduce-and-above — a hard fact OR a P1 thesis disqualifier OR any future
@@ -938,6 +1104,28 @@ def run_manage_tick(
     if blocking_fact_present:
         secondary_read = None
         secondary_facts = ()
+        # The raw secondary relation was evaluated above. The producer batch must represent the
+        # final fact producer, including the thesis-compromised suppression, rather than preserve a
+        # fact that was deliberately removed before the resolver.
+        secondary_evaluation = build_producer_batch(
+            producer_id="manage.secondary",
+            producer_version="secondary.v2",
+            observed_at=frame.observed_at,
+            input_payload={
+                "frame": frame,
+                "reads": tuple(secondary_reads),
+                "blocked_by_thesis": True,
+                "clusters": resolved_correlation_clusters,
+                "consumed": consumed_secondary_ids,
+            },
+            rows=((
+                "secondary_signal_supports",
+                Situation.SECONDARY_SIGNAL_SUPPORTS,
+                PredicateState.NOT_FIRED,
+                "blocked_by_compromised_thesis",
+                (),
+            ),),
+        )
     # B1 structure-confirmed pyramid inputs (the OPPOSITE FACE of the S3b barrier fact, same major-VPVR
     # SSOT — barrier_facts.pyramid_structure_reads). ``continuation_break`` = a decisive thesis-direction
     # close through a major level (a 2nd fire mode beside pullback-resume, §3.3); ``barrier_room_ok`` =
@@ -950,7 +1138,6 @@ def run_manage_tick(
     trend_aligned = (
         None if momentum is None else momentum >= resolved_soft_config.trend_align_min
     )
-    pending = lifecycle_pending if lifecycle_pending is not None else LifecyclePendingFacts()
     lifecycle = classify_lifecycle_transition(
         pending=pending,
         is_closed=position.open_quantity <= 0,
@@ -1069,7 +1256,7 @@ def run_manage_tick(
     # (unevaluable = 판단 불가 = fail-closed), and a trigger confirms with a resume bar (never a bare
     # level touch / a loser add — see adds.py). An absent ``planned_add_leg`` (an existing caller)
     # yields () so the pre-42i-f path is byte-identical.
-    add_facts = classify_add_situations(
+    add_evaluation = evaluate_add_situations(
         frame,
         planned_add_leg=planned_add_leg,
         has_unknown_orders=has_unknown_orders,
@@ -1086,6 +1273,7 @@ def run_manage_tick(
         pyramid_blocked_by_adverse_context=pyramid_blocked_by_adverse_context,
         retest_level_band=pyramid_reads.retest_level_band,
     )
+    add_facts = add_evaluation.facts
     # P2-M6 ②: the SECONDARY add's OWN leg permission (``secondary:<scenario_id>`` namespace) and
     # band, derived from the elected read. Distinct from ``planned_add_leg`` (the ladder rung /
     # pyramid unit): the two permissions may coexist and the add-lane helpers below select by the
@@ -1114,16 +1302,39 @@ def run_manage_tick(
     # <=P2 gate above already blocked add production when any trigger fired, so the two never co-exist).
     # It is P2/CANCEL_RESTING and always suppressed by its own trigger; the companion lane below retires
     # the rung durably. An absent planned_add_leg / intact thesis yields () (byte-identical old path).
+    scale_in_present = _plan_has_ladder_rung(planned_add_leg)
+    scale_in_triggering = frozenset(
+        fact.situation
+        for fact in (*hard_facts, *soft_facts, *disqualifier_facts, *adverse_facts, *reversal_facts)
+    )
     scale_in_facts = _scale_in_invalidation_facts(
         # a REAL fee-covered ladder rung, NOT a permission-only PYRAMID plan — a permission has no resting
         # rung to retire, so SCALE_IN_INVALIDATED must not fire a phantom CANCEL_RESTING no-op.
-        planned_add_leg_present=_plan_has_ladder_rung(planned_add_leg),
-        firing_situations=frozenset(
-            fact.situation
-            for fact in (*hard_facts, *soft_facts, *disqualifier_facts, *adverse_facts, *reversal_facts)
-        ),
+        planned_add_leg_present=scale_in_present,
+        firing_situations=scale_in_triggering,
         observed_at=frame.observed_at,
         frame_id=frame.frame_id,
+    )
+    scale_in_evaluation = build_producer_batch(
+        producer_id="manage.scale_in_invalidation",
+        producer_version="scale_in_invalidation.v2",
+        observed_at=frame.observed_at,
+        input_payload={
+            "frame_id": frame.frame_id,
+            "planned_add_leg": planned_add_leg,
+            "firing_situations": tuple(sorted(item.value for item in scale_in_triggering)),
+        },
+        rows=((
+            "scale_in_invalidated",
+            Situation.SCALE_IN_INVALIDATED,
+            PredicateState.FIRED if scale_in_facts else (
+                PredicateState.NOT_FIRED
+            ),
+            "planned_rung_invalidated" if scale_in_facts else (
+                "no_planned_ladder_rung" if not scale_in_present else "no_invalidation_trigger"
+            ),
+            () if not scale_in_facts else scale_in_facts[0].evidence_refs,
+        ),),
     )
     if (
         soft_facts
@@ -1658,6 +1869,120 @@ def run_manage_tick(
                 ),
             )
 
+    # P2-D0: remaining producers below are still being migrated from post-hoc fact projection.
+    barrier_state = (
+        PredicateState.FIRED
+        if barrier_facts
+        else PredicateState.UNEVALUABLE
+        if (
+            not candles
+            or _finite(favorable_r) is None
+            or level_book.quality is LevelBookQuality.UNUSABLE
+            or bool(level_book.structure_abstained_timeframes)
+        )
+        else PredicateState.NOT_FIRED
+    )
+    barrier_evaluation = build_producer_batch(
+        producer_id="manage.profit_barrier",
+        producer_version="profit_barrier.v2",
+        observed_at=frame.observed_at,
+        input_payload={
+            "frame": frame,
+            "level_book": level_book,
+            "candles": candles,
+            "favorable_r": favorable_r,
+            "config": rejection_face_config,
+            "approach": approach_read,
+            "read": barrier_read,
+        },
+        rows=((
+            "profit_barrier_rejection",
+            Situation.PROFIT_BARRIER_REJECTION,
+            barrier_state,
+            "barrier_rejection_fired" if barrier_state is PredicateState.FIRED else (
+                "barrier_inputs_unavailable" if barrier_state is PredicateState.UNEVALUABLE
+                else "barrier_rejection_not_fired"
+            ),
+            () if not barrier_facts else barrier_facts[0].evidence_refs,
+        ),),
+    )
+    lifecycle_evaluation = build_producer_batch(
+        producer_id="manage.lifecycle",
+        producer_version="lifecycle.v1",
+        observed_at=frame.observed_at,
+        input_payload={
+            "pending": pending,
+            "is_closed": position.open_quantity <= 0,
+            "has_unknown_orders": has_unknown_orders,
+            "favorable_r": favorable_r,
+            "max_favorable_r": max_favorable_r,
+            "trend_aligned": trend_aligned,
+            "proof_r": tick_proof_r,
+            "giveback_cap": tick_giveback_cap_r,
+        },
+        rows=((
+            "lifecycle_transition",
+            None,
+            (
+                PredicateState.NOT_FIRED
+                if lifecycle.transition_reason == "unchanged"
+                else PredicateState.FIRED
+            ),
+            lifecycle.transition_reason,
+            (() if lifecycle.transition_reason == "unchanged" else (
+                f"lifecycle_before:{'none' if lifecycle.before is None else lifecycle.before.value}",
+                f"lifecycle_after:{lifecycle.after.value}",
+            )),
+        ),),
+    )
+    outlook_evaluation = build_producer_batch(
+        producer_id="manage.outlook",
+        producer_version="outlook.v1",
+        observed_at=frame.observed_at,
+        input_payload={
+            "charter": charter,
+            "outlook": outlook,
+            "prior_revision": outlook_prior_revision,
+        },
+        rows=((
+            "position_outlook",
+            None,
+            PredicateState.FIRED if outlook is not None else PredicateState.UNEVALUABLE,
+            "composed" if outlook is not None else "charter_or_input_unavailable",
+            () if outlook is None else (f"outlook_revision:{outlook.revision}",),
+        ),),
+    )
+    resolver_evaluation = build_producer_batch(
+        producer_id="manage.resolver",
+        producer_version="resolver.v1",
+        observed_at=frame.observed_at,
+        input_payload={
+            "facts": facts,
+            "lifecycle": lifecycle,
+            "manage_degree": manage_degree,
+            "degree_permits_alternate": degree_permits_alternate,
+            "risk_increase_conviction_permits": conviction_permits,
+            "time_axis_hold_permitted": time_axis_hold_permitted,
+            "realized_reduce_soften_permitted": realized_reduce_soften_permitted,
+            "p1_full_exit_overrides_protection_debt": True,
+            "manual_kill_overrides_degraded": frame.kill_exit_manual_origin,
+            "proposed_geometry": proposed_geometry,
+            "lifecycle_before": lifecycle.before,
+            "lifecycle_after": lifecycle_after,
+        },
+        rows=((
+            "single_action_resolution",
+            None,
+            PredicateState.FIRED,
+            "resolved",
+            (
+                f"decision:{decision.decision_id}",
+                f"action:{decision.action.value}",
+                f"route:{decision.required_downstream_route.value}",
+            ),
+        ),),
+    )
+
     return ManageTickPlan(
         position_id=decision.position_id,
         decision=decision,
@@ -1670,6 +1995,38 @@ def run_manage_tick(
         lifecycle_transition=lifecycle,
         barrier_bank_suppressed=barrier_read.bank_suppressed_by,
         outlook=outlook,
+        firing_facts=facts,
+        flow_factor_evaluations=flow_factor_evaluations,
+        producer_evaluations=(
+            hard_evaluation,
+            soft_evaluation,
+            signal_evaluation,
+            disqualifier_evaluation,
+            adverse_evaluation,
+            reversal_category_batch,
+            reversal_evaluation,
+            barrier_evaluation,
+            zone_evaluation,
+            add_evaluation,
+            secondary_evaluation,
+            scale_in_evaluation,
+            lifecycle_evaluation,
+            outlook_evaluation,
+            resolver_evaluation,
+        ),
+        resolver_replay_inputs=ResolverReplayInputsV1(
+            degree_permits_alternate=degree_permits_alternate,
+            risk_increase_conviction_permits=conviction_permits,
+            time_axis_hold_permitted=time_axis_hold_permitted,
+            realized_reduce_soften_permitted=realized_reduce_soften_permitted,
+            p1_full_exit_overrides_protection_debt=True,
+            manual_kill_overrides_degraded=frame.kill_exit_manual_origin,
+            proposed_geometry=proposed_geometry,
+            lifecycle_before=lifecycle.before,
+            lifecycle_after=lifecycle_after,
+        ),
+        semantic_replay_input_json=semantic_replay_input_json,
+        semantic_replay_code_digest=semantic_replay_code_digest,
     )
 
 

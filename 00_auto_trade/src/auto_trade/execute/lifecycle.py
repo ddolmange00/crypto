@@ -126,6 +126,16 @@ class ExecutionEvent:
     # delta-vs-cumulative pin that fixes this contract's reason to exist.
     fee_quote: Optional[float] = None
     liquidity_role: Optional[str] = None
+    # Physical/source knowledge clock.  Backfilled market events intentionally keep an older
+    # ``observed_at``; consumers must gate on this clock to avoid learning from a late insert at an
+    # earlier PIT cut.  ``None`` is legacy compatibility and is stored as observed_at.
+    available_at: Optional[datetime] = None
+    slippage_bps: Optional[float] = None
+    source_frame_id: Optional[str] = None
+    book_observed_at: Optional[datetime] = None
+    benchmark_price: Optional[float] = None
+    book_digest: Optional[str] = None
+    book_available_at: Optional[datetime] = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "event_id", _text(self.event_id, "event_id"))
@@ -155,6 +165,36 @@ class ExecutionEvent:
         if self.source_sequence < 1:
             raise ValueError("source sequence must be positive")
         _aware(self.observed_at, "observed_at")
+        if self.available_at is not None:
+            _aware(self.available_at, "available_at")
+            if self.available_at < self.observed_at:
+                raise ValueError("available_at must not precede observed_at")
+        if self.slippage_bps is not None:
+            if not math.isfinite(self.slippage_bps):
+                raise ValueError("slippage_bps must be finite")
+            object.__setattr__(
+                self, "source_frame_id", _text(self.source_frame_id or "", "source_frame_id")
+            )
+        elif self.source_frame_id is not None:
+            object.__setattr__(
+                self, "source_frame_id", _text(self.source_frame_id, "source_frame_id")
+            )
+        if self.book_observed_at is not None:
+            _aware(self.book_observed_at, "book_observed_at")
+        if self.book_available_at is not None:
+            _aware(self.book_available_at, "book_available_at")
+            if self.book_observed_at is None:
+                raise ValueError("book_available_at requires book_observed_at")
+            if self.book_available_at < self.book_observed_at:
+                raise ValueError("book_available_at cannot precede book_observed_at")
+        if self.benchmark_price is not None and (
+            not math.isfinite(self.benchmark_price) or self.benchmark_price <= 0
+        ):
+            raise ValueError("benchmark_price must be finite and positive")
+        if self.book_digest is not None:
+            object.__setattr__(self, "book_digest", _text(self.book_digest, "book_digest"))
+            if self.source_frame_id is None:
+                raise ValueError("book_digest requires source_frame_id")
         if (self.fee_quote is None) != (self.liquidity_role is None):
             raise ValueError("fee_quote and liquidity_role must be provided together")
         if self.fee_quote is not None:
@@ -167,6 +207,36 @@ class ExecutionEvent:
 
     @property
     def digest(self) -> str:
+        payload = {
+            "event_id": self.event_id,
+            "client_order_id": self.client_order_id,
+            "exchange_order_id": self.exchange_order_id,
+            "status": self.status.value,
+            "cumulative_filled_quantity": self.cumulative_filled_quantity,
+            "average_fill_price": self.average_fill_price,
+            "source_sequence": self.source_sequence,
+            "observed_at": self.observed_at.isoformat(),
+        }
+        if self.fee_quote is not None:
+            payload["fee_quote"] = self.fee_quote
+            payload["liquidity_role"] = self.liquidity_role
+        for name in (
+            "slippage_bps",
+            "source_frame_id",
+            "benchmark_price",
+            "book_digest",
+        ):
+            value = getattr(self, name)
+            if value is not None:
+                payload[name] = value
+        if self.book_observed_at is not None:
+            payload["book_observed_at"] = self.book_observed_at.isoformat()
+        if self.book_available_at is not None:
+            payload["book_available_at"] = self.book_available_at.isoformat()
+        return _digest(payload)
+
+    @property
+    def legacy_digest(self) -> str:
         payload = {
             "event_id": self.event_id,
             "client_order_id": self.client_order_id,

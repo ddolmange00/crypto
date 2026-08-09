@@ -52,7 +52,7 @@ _FALLING_H1 = _bars(
     [160.0 - index for index in range(H1_WARMUP_BARS)], minutes=60
 )  # ema20 < ema50
 #: 15m bars the structure detector needs: the trigger-excluded EMA20 window plus the trigger.
-_M15_WARMUP_BARS = ema_lookback(20) + 1
+_M15_WARMUP_BARS = SPEC.candle_requirements[0].minimum_bars
 
 
 # Overlays that still GATE this weapon. VOL_SHOCK was demoted to observe-only on 2026-07-21

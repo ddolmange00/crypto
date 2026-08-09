@@ -33,13 +33,16 @@ open position is never interrupted by an observation-plane fault.
 from __future__ import annotations
 
 import bisect
+import hashlib
+import json
 import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import List, Optional, Protocol, Sequence, Tuple
 
-from auto_trade.manage.flow_facts import FlowReads
-from auto_trade.observe.robust_stats import percentile_rank, robust_zscore
+from auto_trade.infra.flow_observations import FlowObservationWindow
+from auto_trade.manage.flow_facts import FlowMetricEvidence, FlowReads
+from auto_trade.observe.robust_stats import MAD_TO_SIGMA, median_sorted, percentile_rank, robust_zscore
 
 
 @dataclass(frozen=True)
@@ -139,6 +142,16 @@ class FlowObservationQueries(Protocol):
     def funding_settlements(
         self, symbol: str, since: datetime, as_of: datetime
     ) -> List[Tuple[float, float]]: ...
+
+    def read_window_snapshot(
+        self,
+        symbol: str,
+        *,
+        oi_since: datetime,
+        taker_since: datetime,
+        funding_since: datetime,
+        as_of: datetime,
+    ) -> FlowObservationWindow: ...
 
 
 # ── pure derivations over (epoch, value) sample series (unit-tested against hand calculations) ──
@@ -276,6 +289,44 @@ def funding_percentile(
     return percentile_rank(values, current)
 
 
+def _sample_digest(samples: Sequence[Sequence[object]]) -> str:
+    """Digest the exact PIT sample without duplicating the raw window in every decision record."""
+    encoded = json.dumps(list(samples), separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _robust_summary(values: Sequence[float]) -> Tuple[Optional[float], Optional[float]]:
+    finite = [float(value) for value in values if math.isfinite(value)]
+    if not finite:
+        return None, None
+    center = median_sorted(sorted(finite))
+    mad = median_sorted(sorted(abs(value - center) for value in finite))
+    return center, mad * MAD_TO_SIGMA
+
+
+def _status_reason(
+    value: Optional[float],
+    *,
+    current_present: bool,
+    lag_present: bool = True,
+    baseline_n: int = 0,
+    minimum_n: int = 0,
+    scale: Optional[float] = None,
+    needs_scale: bool = False,
+) -> Tuple[str, Optional[str]]:
+    if value is not None and math.isfinite(value):
+        return "measured", None
+    if not current_present:
+        return "unevaluable", "missing_current"
+    if not lag_present:
+        return "unevaluable", "missing_lag"
+    if baseline_n < minimum_n:
+        return "unevaluable", "insufficient_baseline"
+    if needs_scale and (scale is None or scale <= 0.0):
+        return "unevaluable", "degenerate_scale"
+    return "unevaluable", "nonfinite"
+
+
 class FlowObservationReader:
     """Assemble a :class:`FlowReads` for ``(symbol, as_of)`` from the rolling observation window."""
 
@@ -298,7 +349,16 @@ class FlowObservationReader:
             + config.oi_return_lookback_sec
             + config.lookback_tolerance_sec
         )
-        oi_price = self._store.oi_price_samples(symbol, oi_since, as_of)
+        taker_since = as_of - timedelta(seconds=config.taker_z_window_sec)
+        funding_since = as_of - timedelta(seconds=config.funding_pct_window_sec)
+        snapshot = self._store.read_window_snapshot(
+            symbol,
+            oi_since=oi_since,
+            taker_since=taker_since,
+            funding_since=funding_since,
+            as_of=as_of,
+        )
+        oi_price = list(snapshot.oi_price)
         oi_samples = [(epoch, oi) for epoch, oi, _ in oi_price if oi is not None]
         mark_samples = [(epoch, mark) for epoch, _, mark in oi_price if mark is not None]
 
@@ -317,16 +377,181 @@ class FlowObservationReader:
             config.lookback_tolerance_sec,
         )
 
-        taker = self._store.taker_buckets(
-            symbol, as_of - timedelta(seconds=config.taker_z_window_sec), as_of
-        )
+        taker = list(snapshot.taker)
         taker_ratio_z = rolling_ratio_z(taker, config.taker_min_samples)
         taker_ratio_run_signed = signed_run(taker, config.taker_run_max_bars)
 
-        funding = self._store.funding_settlements(
-            symbol, as_of - timedelta(seconds=config.funding_pct_window_sec), as_of
-        )
+        funding = list(snapshot.funding)
         funding_pct_rank = funding_percentile(funding, config.funding_min_samples)
+
+        oi_anchor = _value_at_or_before(oi_samples, as_of_epoch)
+        oi_pair = _lagged_pair(
+            oi_samples,
+            as_of_epoch,
+            config.oi_return_lookback_sec,
+            config.lookback_tolerance_sec,
+        )
+        oi_baseline: List[float] = []
+        if oi_anchor is not None:
+            for epoch, _ in oi_samples:
+                if epoch < as_of_epoch - config.oi_z_window_sec or epoch >= oi_anchor[0]:
+                    continue
+                pair = _lagged_pair(
+                    oi_samples,
+                    epoch,
+                    config.oi_return_lookback_sec,
+                    config.lookback_tolerance_sec,
+                )
+                if pair is not None:
+                    oi_baseline.append(pair[0] - pair[1])
+        oi_center, oi_scale = _robust_summary(oi_baseline)
+        oi_status, oi_reason = _status_reason(
+            oi_delta_z,
+            current_present=oi_anchor is not None,
+            lag_present=oi_pair is not None,
+            baseline_n=len(oi_baseline),
+            minimum_n=config.oi_min_samples,
+            scale=oi_scale,
+            needs_scale=True,
+        )
+
+        mark_pair = _lagged_pair(
+            mark_samples,
+            as_of_epoch,
+            config.price_return_lookback_sec,
+            config.lookback_tolerance_sec,
+        )
+        price_status, price_reason = _status_reason(
+            price_change_frac,
+            current_present=_value_at_or_before(mark_samples, as_of_epoch) is not None,
+            lag_present=mark_pair is not None,
+        )
+
+        taker_baseline = [ratio for _, ratio in taker[:-1]]
+        taker_center, taker_scale = _robust_summary(taker_baseline)
+        taker_status, taker_reason = _status_reason(
+            taker_ratio_z,
+            current_present=bool(taker),
+            baseline_n=len(taker_baseline),
+            minimum_n=config.taker_min_samples,
+            scale=taker_scale,
+            needs_scale=True,
+        )
+        run_status, run_reason = _status_reason(
+            float(taker_ratio_run_signed) if taker_ratio_run_signed is not None else None,
+            current_present=bool(taker),
+            baseline_n=len(taker),
+            minimum_n=1,
+        )
+
+        funding_values = [rate for _, rate in funding]
+        funding_center, funding_scale = _robust_summary(funding_values)
+        funding_status, funding_reason = _status_reason(
+            funding_pct_rank,
+            current_present=bool(funding),
+            baseline_n=len(funding_values),
+            minimum_n=config.funding_min_samples,
+        )
+
+        evidence = (
+            FlowMetricEvidence(
+                metric_id="oi_delta_z",
+                status=oi_status,
+                value=oi_delta_z,
+                sample_n=len(oi_samples),
+                baseline_n=len(oi_baseline),
+                minimum_n=config.oi_min_samples,
+                window_seconds=config.oi_z_window_sec,
+                window_start_epoch=as_of_epoch - config.oi_z_window_sec,
+                window_end_epoch=as_of_epoch,
+                support_start_epoch=oi_since.timestamp(),
+                support_end_epoch=as_of_epoch,
+                available_at_epoch=snapshot.oi_available_at,
+                current_raw=(oi_pair[0] if oi_pair is not None else None),
+                lag_raw=(oi_pair[1] if oi_pair is not None else None),
+                baseline_center=oi_center,
+                baseline_scale=oi_scale,
+                sample_digest=_sample_digest(oi_samples),
+                missing_reason=oi_reason,
+            ),
+            FlowMetricEvidence(
+                metric_id="price_change_frac",
+                status=price_status,
+                value=price_change_frac,
+                sample_n=len(mark_samples),
+                baseline_n=0,
+                minimum_n=0,
+                window_seconds=config.price_return_lookback_sec,
+                window_start_epoch=as_of_epoch - config.price_return_lookback_sec,
+                window_end_epoch=as_of_epoch,
+                support_start_epoch=oi_since.timestamp(),
+                support_end_epoch=as_of_epoch,
+                available_at_epoch=snapshot.oi_available_at,
+                current_raw=(mark_pair[0] if mark_pair is not None else None),
+                lag_raw=(mark_pair[1] if mark_pair is not None else None),
+                sample_digest=_sample_digest(mark_samples),
+                missing_reason=price_reason,
+            ),
+            FlowMetricEvidence(
+                metric_id="taker_ratio_z",
+                status=taker_status,
+                value=taker_ratio_z,
+                sample_n=len(taker),
+                baseline_n=len(taker_baseline),
+                minimum_n=config.taker_min_samples,
+                window_seconds=config.taker_z_window_sec,
+                window_start_epoch=as_of_epoch - config.taker_z_window_sec,
+                window_end_epoch=as_of_epoch,
+                support_start_epoch=taker_since.timestamp(),
+                support_end_epoch=as_of_epoch,
+                available_at_epoch=snapshot.taker_available_at,
+                current_raw=(taker[-1][1] if taker else None),
+                baseline_center=taker_center,
+                baseline_scale=taker_scale,
+                sample_digest=_sample_digest(taker),
+                missing_reason=taker_reason,
+            ),
+            FlowMetricEvidence(
+                metric_id="taker_ratio_run_signed",
+                status=run_status,
+                value=(
+                    float(taker_ratio_run_signed)
+                    if taker_ratio_run_signed is not None
+                    else None
+                ),
+                sample_n=len(taker),
+                baseline_n=len(taker),
+                minimum_n=1,
+                window_seconds=config.taker_z_window_sec,
+                window_start_epoch=as_of_epoch - config.taker_z_window_sec,
+                window_end_epoch=as_of_epoch,
+                support_start_epoch=taker_since.timestamp(),
+                support_end_epoch=as_of_epoch,
+                available_at_epoch=snapshot.taker_available_at,
+                current_raw=(taker[-1][1] if taker else None),
+                sample_digest=_sample_digest(taker),
+                missing_reason=run_reason,
+            ),
+            FlowMetricEvidence(
+                metric_id="funding_pct_rank",
+                status=funding_status,
+                value=funding_pct_rank,
+                sample_n=len(funding),
+                baseline_n=len(funding_values),
+                minimum_n=config.funding_min_samples,
+                window_seconds=config.funding_pct_window_sec,
+                window_start_epoch=as_of_epoch - config.funding_pct_window_sec,
+                window_end_epoch=as_of_epoch,
+                support_start_epoch=funding_since.timestamp(),
+                support_end_epoch=as_of_epoch,
+                available_at_epoch=snapshot.funding_available_at,
+                current_raw=(funding[-1][1] if funding else None),
+                baseline_center=funding_center,
+                baseline_scale=funding_scale,
+                sample_digest=_sample_digest(funding),
+                missing_reason=funding_reason,
+            ),
+        )
 
         return FlowReads(
             oi_delta_z=oi_delta_z,
@@ -334,6 +559,8 @@ class FlowObservationReader:
             taker_ratio_z=taker_ratio_z,
             taker_ratio_run_signed=taker_ratio_run_signed,
             funding_pct_rank=funding_pct_rank,
+            evidence=evidence,
+            source_status="measured",
         )
 
 

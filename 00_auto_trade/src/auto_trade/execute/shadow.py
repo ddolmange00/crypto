@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 from dataclasses import dataclass
 from datetime import datetime
@@ -157,6 +158,18 @@ class ShadowBook:
         object.__setattr__(self, "bids", bids)
         object.__setattr__(self, "asks", asks)
 
+    @property
+    def content_digest(self) -> str:
+        payload = {
+            "source_frame_id": self.source_frame_id,
+            "as_of": self.as_of.isoformat(),
+            "bids": [(item.price, item.quantity) for item in self.bids],
+            "asks": [(item.price, item.quantity) for item in self.asks],
+        }
+        return hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+
 
 @dataclass(frozen=True)
 class ShadowFill:
@@ -171,6 +184,8 @@ class ShadowFill:
     # 를 들고 있으므로 09 는 max(0, -markout) 으로 같은 부호 관례에 맞춰 소비한다.
     slippage_bps: float
     source_frame_id: str
+    benchmark_price: float
+    book_digest: str
 
     @property
     def partial(self) -> bool:
@@ -241,6 +256,8 @@ def simulate_aggressive_fill(
         fee_quote=notional * taker_fee_rate,
         slippage_bps=slippage,
         source_frame_id=book.source_frame_id,
+        benchmark_price=reference_price,
+        book_digest=book.content_digest,
     )
 
 
@@ -334,6 +351,13 @@ def _execution_event(
     fill_quantity: float | None = None,
     fee_quote: float | None = None,
     liquidity_role: str | None = None,
+    available_at: datetime | None = None,
+    slippage_bps: float | None = None,
+    source_frame_id: str | None = None,
+    book_observed_at: datetime | None = None,
+    book_available_at: datetime | None = None,
+    benchmark_price: float | None = None,
+    book_digest: str | None = None,
 ) -> ExecutionEvent:
     filled = status is ExecutionStatus.FILLED
     if filled != (fill_price is not None and fill_quantity is not None):
@@ -366,6 +390,13 @@ def _execution_event(
         observed_at=observed_at,
         fee_quote=fee_quote,
         liquidity_role=liquidity_role,
+        available_at=available_at,
+        slippage_bps=slippage_bps,
+        source_frame_id=source_frame_id,
+        book_observed_at=book_observed_at,
+        book_available_at=book_available_at,
+        benchmark_price=benchmark_price,
+        book_digest=book_digest,
     )
 
 
@@ -377,6 +408,7 @@ def simulate_protective_triggers(
     position: ProtectivePositionSnapshot,
     taker_fee_rate: float,
     latency_adverse_move_bps: float,
+    available_at: datetime | None = None,
 ) -> tuple[ExecutionEvent, ...]:
     """Produce deterministic lifecycle events from one contract-price market fact.
 
@@ -396,6 +428,10 @@ def simulate_protective_triggers(
 
     if not isinstance(source, (PublicTrade, PublicCandle)):
         raise ValueError("source must be a public trade or closed candle")
+    if available_at is not None:
+        _aware(available_at, "available_at")
+        if available_at < source.observed_at:
+            raise ValueError("available_at must not precede the market source")
     if not math.isfinite(taker_fee_rate) or not 0 <= taker_fee_rate < 1:
         raise ValueError("taker fee rate must be in [0, 1)")
     if not math.isfinite(latency_adverse_move_bps) or latency_adverse_move_bps < 0:
@@ -466,6 +502,7 @@ def simulate_protective_triggers(
             projection_by_id[order.client_order_id],
             source,
             ExecutionStatus.REJECTED,
+            available_at=available_at,
         )
         for order in sorted(normalized, key=lambda item: item.client_order_id)
         if order.working_type is WorkingType.MARK_PRICE
@@ -553,6 +590,19 @@ def simulate_protective_triggers(
             fill_quantity=position.quantity,
             fee_quote=position.quantity * effective_price * taker_fee_rate,
             liquidity_role="taker",
+            available_at=available_at,
+            slippage_bps=(
+                (effective_price / fill_price - 1) * 10_000
+                if not sell_close
+                else (1 - effective_price / fill_price) * 10_000
+            ),
+            source_frame_id=source.source_id,
+            book_observed_at=source.observed_at,
+            book_available_at=available_at or source.observed_at,
+            benchmark_price=fill_price,
+            book_digest=hashlib.sha256(
+                f"protective-source:{source.source_id}:{source.observed_at.isoformat()}".encode()
+            ).hexdigest(),
         )
     )
     events.extend(
@@ -561,6 +611,7 @@ def simulate_protective_triggers(
             projection_by_id[order.client_order_id],
             source,
             ExecutionStatus.CANCELED,
+            available_at=available_at,
         )
         for order in sorted(contract_orders, key=lambda item: item.client_order_id)
         if order.client_order_id != selected.client_order_id

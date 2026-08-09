@@ -84,6 +84,7 @@ class KillFlattenEstimate:
     disposition: str
     fill_model: str
     book_frame_id: str
+    book_digest: str
     book_as_of: datetime
     depth_levels_consumed: int
     reference_mark: float
@@ -100,8 +101,11 @@ class KillFlattenEstimate:
     fee_quote: float
     gross_pnl_quote: float
     net_pnl_quote: float
+    incremental_gross_pnl_quote: float
+    incremental_net_pnl_quote: float
     risk_cash_basis: Optional[float]
     net_r: Optional[float]
+    incremental_net_r: Optional[float]
     mark_only_net_r: Optional[float]
     #: Pure execution cost in R (fee + book walk + latency), measured inside the BOOK's own clock.
     #: Non-negative by construction — see the module docstring's two-clock note.
@@ -122,8 +126,10 @@ class KillFlattenEstimate:
             "disposition": self.disposition,
             "fill_model": self.fill_model,
             "book_frame_id": self.book_frame_id,
+            "book_digest": self.book_digest,
             "book_as_of": self.book_as_of.isoformat(),
             "depth_levels_consumed": self.depth_levels_consumed,
+            "reference_mark": self.reference_mark,
             "top_of_book_price": self.top_of_book_price,
             "executable_price": self.executable_price,
             "requested_quantity": self.requested_quantity,
@@ -137,8 +143,11 @@ class KillFlattenEstimate:
             "fee_quote": self.fee_quote,
             "gross_pnl_quote": self.gross_pnl_quote,
             "net_pnl_quote": self.net_pnl_quote,
+            "incremental_gross_pnl_quote": self.incremental_gross_pnl_quote,
+            "incremental_net_pnl_quote": self.incremental_net_pnl_quote,
             "risk_cash_basis": self.risk_cash_basis,
             "net_r": self.net_r,
+            "incremental_net_r": self.incremental_net_r,
             "mark_only_net_r": self.mark_only_net_r,
             "execution_cost_r": self.execution_cost_r,
             "drift_r": self.drift_r,
@@ -225,11 +234,14 @@ def estimate_kill_flatten(
     sign = 1.0 if position_side is Side.LONG else -1.0
     gross_pnl = sign * (executable_price - average_entry_price) * filled
     net_pnl = gross_pnl - fill.fee_quote
+    incremental_gross_pnl = sign * (executable_price - mark) * filled
+    incremental_net_pnl = incremental_gross_pnl - fill.fee_quote
 
     # R basis: the ORIGINAL entry's per-unit risk (the 08 favorable-R denominator) applied to the
     # quantity actually exited. None (never zero-filled) when the immutable entry risk is absent.
     risk_cash_basis: Optional[float] = None
     net_r: Optional[float] = None
+    incremental_net_r: Optional[float] = None
     mark_only_net_r: Optional[float] = None
     execution_cost_r: Optional[float] = None
     drift_r: Optional[float] = None
@@ -245,6 +257,7 @@ def estimate_kill_flatten(
         risk_cash_basis = (initial_risk_cash / initial_quantity) * filled
         if risk_cash_basis > 0:
             net_r = net_pnl / risk_cash_basis
+            incremental_net_r = incremental_net_pnl / risk_cash_basis
             mark_only_net_r = (sign * (mark - average_entry_price) * filled) / risk_cash_basis
             # The BOOK-clock benchmark: what this exit would have realized at the touch, with no fee,
             # no depth walk and no latency. Everything between it and ``net_r`` is execution cost
@@ -263,6 +276,7 @@ def estimate_kill_flatten(
         disposition=disposition,
         fill_model=FILL_MODEL,
         book_frame_id=fill.source_frame_id,
+        book_digest=fill.book_digest,
         book_as_of=book.as_of,
         depth_levels_consumed=_levels_consumed(book, close_side, filled),
         reference_mark=mark,
@@ -279,8 +293,11 @@ def estimate_kill_flatten(
         fee_quote=fill.fee_quote,
         gross_pnl_quote=gross_pnl,
         net_pnl_quote=net_pnl,
+        incremental_gross_pnl_quote=incremental_gross_pnl,
+        incremental_net_pnl_quote=incremental_net_pnl,
         risk_cash_basis=risk_cash_basis,
         net_r=net_r,
+        incremental_net_r=incremental_net_r,
         mark_only_net_r=mark_only_net_r,
         execution_cost_r=execution_cost_r,
         drift_r=drift_r,

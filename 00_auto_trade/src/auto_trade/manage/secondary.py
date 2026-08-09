@@ -117,6 +117,11 @@ from auto_trade.manage.adds import (
 )
 from auto_trade.manage.charter import effective_add_unit_budget
 from auto_trade.manage.models import Situation, SituationFact
+from auto_trade.manage.evaluations import (
+    PredicateState,
+    ProducerEvaluationBatchV1,
+    build_producer_batch,
+)
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.scenario.models import ThesisKind
 from auto_trade.observe.models import CandleBar
@@ -368,13 +373,13 @@ def secondary_support_fact(
     )
 
 
-def classify_secondary_situations(
+def evaluate_secondary_situations(
     frame: ManageFrame,
     *,
     reads: Iterable[FreshScenarioRead],
     correlation_clusters: Mapping[str, str],
     consumed_secondary_ids: frozenset[str],
-) -> Tuple[SituationFact, ...]:
+) -> ProducerEvaluationBatchV1:
     """Emit 0-or-1 ``SECONDARY_SIGNAL_SUPPORTS`` for this tick (pure, SAME relation only).
 
     OPPOSITE and CORRELATED reads produce NO fact (see module docstring — reverse is
@@ -387,13 +392,52 @@ def classify_secondary_situations(
     (planned permission, band, thesis intact, dynamic favorability) hold. A support signal can
     therefore never *by itself* increase exposure.
     """
+    resolved_reads = tuple(reads)
     elected = elect_secondary_read(
         frame,
-        reads,
+        resolved_reads,
         correlation_clusters=correlation_clusters,
         consumed_secondary_ids=consumed_secondary_ids,
     )
-    return () if elected is None else (secondary_support_fact(frame, elected),)
+    fact = None if elected is None else secondary_support_fact(frame, elected)
+    # ``reads`` is the complete already-materialized scenario projection.  Empty means measured
+    # absence, not an unavailable source; the scenario-map producer owns source failures.
+    state = PredicateState.FIRED if fact is not None else PredicateState.NOT_FIRED
+    return build_producer_batch(
+        producer_id="manage.secondary",
+        producer_version="secondary.v2",
+        observed_at=frame.observed_at,
+        input_payload={
+            "frame": frame,
+            "reads": resolved_reads,
+            "correlation_clusters": correlation_clusters,
+            "consumed_secondary_ids": consumed_secondary_ids,
+        },
+        rows=((
+            "secondary_signal_supports",
+            Situation.SECONDARY_SIGNAL_SUPPORTS,
+            state,
+            "same_side_secondary_elected"
+            if fact is not None
+            else "no_eligible_same_side_secondary",
+            () if fact is None else fact.evidence_refs,
+        ),),
+    )
+
+
+def classify_secondary_situations(
+    frame: ManageFrame,
+    *,
+    reads: Iterable[FreshScenarioRead],
+    correlation_clusters: Mapping[str, str],
+    consumed_secondary_ids: frozenset[str],
+) -> Tuple[SituationFact, ...]:
+    return evaluate_secondary_situations(
+        frame,
+        reads=reads,
+        correlation_clusters=correlation_clusters,
+        consumed_secondary_ids=consumed_secondary_ids,
+    ).facts
 
 
 def _require_same_symbol_side(frame: ManageFrame, read: FreshScenarioRead) -> None:
@@ -560,6 +604,7 @@ __all__ = [
     "SecondaryRelation",
     "classify_secondary_relation",
     "classify_secondary_situations",
+    "evaluate_secondary_situations",
     "elect_secondary_read",
     "secondary_add_band",
     "secondary_add_cap_reached",

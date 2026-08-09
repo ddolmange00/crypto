@@ -331,6 +331,7 @@ def test_partial_exit_reduces_by_fraction_and_residual_balances():
     assert directive.approval.quantity == pytest.approx(1.0)
     assert directive.approval.close_position is False
     assert directive.approval.stop_price is None
+    assert directive.approval.source_decision_id == decision.decision_id
     assert directive.supersede.full_close is False
     assert directive.supersede.scope is SupersedeScope.ALL_PROTECTIVE_LEGS
     assert directive.supersede.residual_quantity == pytest.approx(1.0)
@@ -425,6 +426,7 @@ def test_full_exit_maps_to_immediate_reduce_close_flatten():
     assert directive.approval.quantity == pytest.approx(2.0)
     assert directive.approval.stop_price is None
     assert directive.approval.take_profit_price is None
+    assert directive.approval.source_decision_id == decision.decision_id
     assert directive.supersede.full_close is True
     assert directive.supersede.residual_quantity == 0.0
     assert directive.supersede.scope is SupersedeScope.ALL_PROTECTIVE_LEGS
@@ -465,6 +467,7 @@ def test_tighten_accepts_improving_stop_and_arms_protect():
     assert outcome.directive.approval.close_position is True
     assert outcome.directive.approval.stop_price == 96.0
     assert outcome.directive.approval.quantity is None
+    assert outcome.directive.approval.source_decision_id == decision.decision_id
     assert outcome.directive.supersede.scope is SupersedeScope.STOP_LEG_ONLY
     assert outcome.directive.supersede.residual_quantity == pytest.approx(2.0)
 

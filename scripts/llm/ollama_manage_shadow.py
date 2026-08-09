@@ -31,14 +31,15 @@ import json
 import os
 import sqlite3
 import sys
-import urllib.request
 from pathlib import Path
 
 # ACTION_RISK_ORDER 는 봇 SSOT(중복 하드코딩 금지) — 00_auto_trade/src 를 경로에 얹어 import.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "00_auto_trade" / "src"))
+_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(_ROOT))
+sys.path.insert(0, str(_ROOT / "00_auto_trade" / "src"))
 from auto_trade.manage.models import ACTION_RISK_ORDER  # noqa: E402
+from scripts.llm.ollama_client import generate_json, ollama_model  # noqa: E402
 
-_OLLAMA_URL = "http://localhost:11434/api/generate"
 _STORE_NAME = "ollama_manage_shadow.sqlite3"
 
 # 봇 관리 액션 vocab(ManageAction) — LLM 제안을 이 중 하나로 강제.
@@ -204,14 +205,7 @@ def _call_ollama(model: str, targets: list[dict]) -> dict:
         for t in targets
     ]
     prompt = _SYSTEM + "\n\nOPEN POSITIONS:\n" + json.dumps(facts, ensure_ascii=False)
-    body = json.dumps(
-        {"model": model, "prompt": prompt, "stream": False, "format": "json",
-         "options": {"temperature": 0.2}}
-    ).encode()
-    req = urllib.request.Request(_OLLAMA_URL, data=body, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=600) as resp:
-        payload = json.loads(resp.read())
-    return json.loads(payload["response"])
+    return generate_json(prompt, model=model, timeout=600.0, temperature=0.2)
 
 
 def _clamp01(v) -> float | None:
@@ -230,7 +224,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-dir", default="data/auto_trade_runtime")
     ap.add_argument("--limit", type=int, default=8, help="최대 논평 포지션 수")
-    ap.add_argument("--model", default="qwen2.5:14b")
+    ap.add_argument("--model", default=ollama_model())
     ap.add_argument("--force", action="store_true", help="이미 논평한 decision 도 재논평")
     args = ap.parse_args()
     dd = Path(args.data_dir)
@@ -240,6 +234,7 @@ def main() -> int:
     targets = _build_targets(dd)[: args.limit]
     todo = targets if args.force else [t for t in targets if t["decision_id"] not in done]
     if not todo:
+        con.close()
         print(f"섀도우 논평 대상 없음 (열린 포지션 {len(targets)}건 모두 이미 논평됨).")
         return 0
     print(f"Ollama({args.model}) 섀도우 논평: {len(todo)}건 (열린 포지션) ...")
@@ -249,8 +244,14 @@ def main() -> int:
     now = _now_iso()
     n = 0
     for t in todo:
-        r = by_pid.get(t["position_id"]) or {}
-        llm_action = _valid_action(r.get("action")) or "hold"
+        r = by_pid.get(t["position_id"])
+        if not isinstance(r, dict):
+            print(f"missing LLM response for {t['position_id']} — not storing a fabricated hold")
+            continue
+        llm_action = _valid_action(r.get("action"))
+        if llm_action is None:
+            print(f"invalid LLM action for {t['position_id']} — row not stored")
+            continue
         bot_action = str(t["bot_action"] or "hold").lower()
         clamp = _approx_clamp_source(bot_action, llm_action, t["situation"])
         agrees = 1 if bool(r.get("agrees")) or llm_action == bot_action else 0

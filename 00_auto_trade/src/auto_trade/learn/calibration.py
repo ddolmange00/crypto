@@ -15,6 +15,17 @@ from typing import Mapping, Optional, Protocol, Sequence
 
 from auto_trade.execute.models import OrderAction
 from auto_trade.infra.effect_store import ShadowFillRecord
+from auto_trade.infra.capture_receipts import (
+    CapturePlane,
+    CaptureReceipt,
+    install_capture_receipt_schema,
+    record_capture_receipt,
+)
+from auto_trade.learn.capture_completeness import (
+    CaptureCoordinator,
+    CaptureExpectation,
+    SqliteCaptureCompletenessManifest,
+)
 from auto_trade.learn.attribution import quantity_reconciles
 import auto_trade.learn.effective_n as effective_n_module
 from auto_trade.learn.effective_n import EffectiveObservation, effective_sample_size
@@ -45,6 +56,51 @@ def _aware(value: datetime, name: str) -> None:
 def _timestamp(value: datetime) -> str:
     _aware(value, "timestamp")
     return value.astimezone(timezone.utc).isoformat()
+
+
+@dataclass(frozen=True)
+class CalibrationOutcomeRefV1:
+    """Identity-only PIT reference from a position outcome to its source fills."""
+
+    position_id: str
+    source_event_ids: tuple[str, ...]
+    available_at: datetime
+    source_economics_refs: tuple[tuple[str, str, bool], ...] = ()
+    schema_version: int = 1
+
+    def __post_init__(self) -> None:
+        if not str(self.position_id).strip():
+            raise ValueError("position_id must be non-empty")
+        _aware(self.available_at, "available_at")
+        event_ids = tuple(str(value).strip() for value in self.source_event_ids)
+        if not event_ids or any(not value for value in event_ids):
+            raise ValueError("source_event_ids must contain non-empty ids")
+        if len(event_ids) != len(set(event_ids)):
+            raise ValueError("source_event_ids must be unique")
+        object.__setattr__(self, "source_event_ids", event_ids)
+        economics_refs = tuple(
+            (str(event_id).strip(), str(digest).strip(), bool(complete))
+            for event_id, digest, complete in self.source_economics_refs
+        )
+        if any(not event_id or not digest for event_id, digest, _ in economics_refs):
+            raise ValueError("source_economics_refs must contain non-empty ids and digests")
+        if economics_refs and tuple(item[0] for item in economics_refs) != event_ids:
+            raise ValueError("source_economics_refs must exactly follow source_event_ids")
+        object.__setattr__(self, "source_economics_refs", economics_refs)
+        if self.schema_version != 1:
+            raise ValueError("unsupported calibration outcome reference schema")
+
+    @property
+    def semantic_digest(self) -> str:
+        payload = {
+            "schema_version": self.schema_version,
+            "position_id": self.position_id,
+            "source_event_ids": list(self.source_event_ids),
+            "source_economics_refs": [list(item) for item in self.source_economics_refs],
+        }
+        return hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -352,12 +408,29 @@ class SqliteCalibrationStore:
         path: str | Path,
         *,
         config: CalibrationConfig | None = None,
+        capture_manifest: SqliteCaptureCompletenessManifest | None = None,
+        capture_runtime_id: str | None = None,
+        knowledge_clock=None,
     ) -> None:
         self._path = str(path)
         self._config = config or CalibrationConfig()
         self._config_digest = _config_digest(self._config)
+        self._knowledge_clock = knowledge_clock or (lambda: datetime.now(timezone.utc))
         self._reported_birth_rejections: set[str] = set()
+        self._capture_coordinator = (
+            None
+            if capture_manifest is None
+            else CaptureCoordinator(
+                capture_manifest,
+                runtime_id=capture_runtime_id,
+                worker="calibration-outcome",
+            )
+        )
         with self._connect() as connection:
+            # OUTCOME completeness receipts must be created in the same source WAL before bootstrap
+            # attempts a restart reconciliation.  Creating the table only on the first completed
+            # outcome would make a fresh runtime fail during assembly with ``no such table``.
+            install_capture_receipt_schema(connection)
             connection.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS calibration_metadata (
@@ -377,6 +450,22 @@ class SqliteCalibrationStore:
                     correlation_cluster TEXT NOT NULL,
                     source_event_ids TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS calibration_outcome_revisions_v2 (
+                    revision_id TEXT PRIMARY KEY,
+                    position_id TEXT NOT NULL,
+                    source_event_ids TEXT NOT NULL,
+                    source_event_digest TEXT NOT NULL,
+                    source_economics_json TEXT,
+                    economics_json TEXT NOT NULL,
+                    economics_digest TEXT NOT NULL,
+                    observed_at TEXT NOT NULL,
+                    available_at TEXT NOT NULL,
+                    written_at TEXT NOT NULL,
+                    visible_at TEXT,
+                    schema_version INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_calibration_outcome_revision_cut
+                    ON calibration_outcome_revisions_v2 (position_id, available_at, written_at);
                 CREATE TABLE IF NOT EXISTS calibration_monotonicity (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     strategy_id TEXT NOT NULL,
@@ -412,6 +501,21 @@ class SqliteCalibrationStore:
                 );
                 """
             )
+            outcome_columns = {
+                row["name"]
+                for row in connection.execute(
+                    "PRAGMA table_info(calibration_outcome_revisions_v2)"
+                )
+            }
+            if "visible_at" not in outcome_columns:
+                connection.execute(
+                    "ALTER TABLE calibration_outcome_revisions_v2 ADD COLUMN visible_at TEXT"
+                )
+            if "source_economics_json" not in outcome_columns:
+                connection.execute(
+                    "ALTER TABLE calibration_outcome_revisions_v2 "
+                    "ADD COLUMN source_economics_json TEXT"
+                )
             # PIT 가용시계 승격 (codex S0 봉합, 2026-08-05 — additive): ``observed_at`` 은
             # EVENT 시각이고, 섀도우 gap back-fill 은 몇 시간 전 bar 시각으로 체결을 소급
             # 스탬프한다(execute/shadow.py) — 그 결과가 "언제 알려졌는가"(availability)는
@@ -657,6 +761,146 @@ class SqliteCalibrationStore:
         """
         return self._fold_shadow_fills(reader, as_of=as_of, record_transitions=False)
 
+    @staticmethod
+    def _append_outcome_revision(
+        connection: sqlite3.Connection,
+        *,
+        position_id: str,
+        position_fills: Sequence[ShadowFillRecord],
+        exits: Sequence[ShadowFillRecord],
+        observed_at: datetime,
+        available_at: datetime,
+        net_r: float,
+        cost_r: float,
+    ) -> tuple[str, str, bool]:
+        """Persist an immutable source/economics revision beside the compatibility projection."""
+        source_ids = tuple(fill.event_id for fill in position_fills)
+        source_json = json.dumps(source_ids, separators=(",", ":"))
+        source_digest = hashlib.sha256(source_json.encode()).hexdigest()
+        source_economics = tuple(
+            (
+                fill.event_id,
+                fill.economics_digest
+                or hashlib.sha256(
+                    json.dumps(
+                        (
+                            fill.event_id,
+                            fill.realized_pnl,
+                            fill.fee_quote,
+                            fill.allocated_entry_fee_quote,
+                            fill.allocated_funding_quote,
+                            fill.net_pnl,
+                            fill.net_r,
+                            fill.slippage_bps,
+                            bool(fill.funding_complete),
+                        ),
+                        separators=(",", ":"),
+                        allow_nan=False,
+                    ).encode()
+                ).hexdigest(),
+                bool(fill.funding_complete),
+            )
+            for fill in position_fills
+        )
+        source_economics_json = json.dumps(
+            source_economics, separators=(",", ":"), allow_nan=False
+        )
+        economics = {
+            "gross_pnl_quote": sum(float(fill.realized_pnl) for fill in exits),
+            "fee_quote": sum(
+                float(fill.fee_quote) + float(fill.allocated_entry_fee_quote)
+                for fill in exits
+            ),
+            "funding_quote": sum(float(fill.allocated_funding_quote) for fill in exits),
+            "slippage_quote": sum(
+                float(fill.quantity)
+                * float(fill.price)
+                * float(fill.slippage_bps or 0.0)
+                / 10000.0
+                for fill in exits
+            ),
+            "net_pnl_quote": sum(float(fill.net_pnl) for fill in exits if fill.net_pnl is not None),
+            "net_r": float(net_r),
+            "cost_r": float(cost_r),
+        }
+        economics_json = json.dumps(
+            economics, sort_keys=True, separators=(",", ":"), allow_nan=False
+        )
+        economics_digest = hashlib.sha256(economics_json.encode()).hexdigest()
+        revision_id = hashlib.sha256(
+            json.dumps(
+                {
+                    "position_id": position_id,
+                    "source_event_digest": source_digest,
+                    "economics_digest": economics_digest,
+                    "schema_version": 2,
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode()
+        ).hexdigest()
+        # ``available_at`` is the injected fold clock captured immediately before this source
+        # transaction.  Using it as the write cut keeps deterministic replay while still preventing
+        # a backdated fill event from claiming it was known at its old observed_at.
+        written_at = available_at
+        existing = connection.execute(
+            "SELECT economics_digest FROM calibration_outcome_revisions_v2 WHERE revision_id = ?",
+            (revision_id,),
+        ).fetchone()
+        if existing is not None:
+            if existing["economics_digest"] != economics_digest:
+                raise ValueError("calibration outcome revision conflict")
+            return revision_id, economics_digest, False
+        connection.execute(
+            """
+            INSERT INTO calibration_outcome_revisions_v2 (
+                revision_id, position_id, source_event_ids, source_event_digest,
+                source_economics_json,
+                economics_json, economics_digest, observed_at, available_at, written_at,
+                schema_version
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 2)
+            """,
+            (
+                revision_id,
+                position_id,
+                source_json,
+                source_digest,
+                source_economics_json,
+                economics_json,
+                economics_digest,
+                _timestamp(observed_at),
+                _timestamp(available_at),
+                _timestamp(written_at),
+            ),
+        )
+        return revision_id, economics_digest, True
+
+    @classmethod
+    def _capture_eligible(cls, position_fills: Sequence[ShadowFillRecord]) -> bool:
+        entries = tuple(
+            fill for fill in position_fills if fill.action in (OrderAction.ENTRY, OrderAction.ADD)
+        )
+        exits = tuple(
+            fill for fill in position_fills if fill.action in (OrderAction.REDUCE, OrderAction.PROTECT)
+        )
+        return bool(
+            entries
+            and exits
+            and not any(fill.close_reason in _SYSTEM_CLOSE_REASONS for fill in exits)
+            and quantity_reconciles(
+                sum(fill.quantity for fill in exits), sum(fill.quantity for fill in entries)
+            )
+            and all(
+                fill.net_r is not None
+                and fill.net_pnl is not None
+                and fill.funding_complete
+                and math.isfinite(fill.initial_risk_cash)
+                and fill.initial_risk_cash > 0
+                for fill in exits
+            )
+            and cls._birth_attribution(list(position_fills)) is not None
+        )
+
     def _fold_shadow_fills(
         self,
         reader: ShadowFillReader,
@@ -669,20 +913,42 @@ class SqliteCalibrationStore:
             fill
             for fill in reader.read_shadow_fills(as_of=as_of)
             if fill.observed_at <= as_of
+            and fill.available_at is not None
+            and fill.available_at <= as_of
         )
         grouped: dict[str, list[ShadowFillRecord]] = {}
         for fill in fills:
             _aware(fill.observed_at, "fill observed_at")
             grouped.setdefault(fill.position_id, []).append(fill)
+        for position_fills in grouped.values():
+            position_fills.sort(key=lambda item: (item.observed_at, item.event_id))
+        capture_expectations: dict[str, CaptureExpectation] = {}
+        if self._capture_coordinator is not None:
+            for position_id, position_fills in grouped.items():
+                if not self._capture_eligible(position_fills):
+                    continue
+                source_ids_json = json.dumps(
+                    [fill.event_id for fill in position_fills], separators=(",", ":")
+                )
+                capture_expectations[position_id] = self._capture_coordinator.begin(
+                    tick_id=f"calibration:{_timestamp(as_of)}",
+                    plane=CapturePlane.OUTCOME,
+                    source_store=self.capture_source_store,
+                    scope_key=position_id,
+                    expected=1,
+                    expected_digest=hashlib.sha256(source_ids_json.encode()).hexdigest(),
+                    opened_at=as_of,
+                    settle_after=as_of,
+                )
 
         inserted = 0
         excluded_system_closes = 0
         touched_keys: set[CellKey] = set()
+        capture_receipts: list[CaptureReceipt] = []
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 for position_id, position_fills in grouped.items():
-                    position_fills.sort(key=lambda item: (item.observed_at, item.event_id))
                     entries = tuple(
                         fill
                         for fill in position_fills
@@ -718,6 +984,7 @@ class SqliteCalibrationStore:
                         or not quantity_reconciles(exit_quantity, entry_quantity)
                         or not exits
                         or not entries
+                        or any(not fill.funding_complete for fill in exits)
                         or any(
                             fill.net_r is None
                             or fill.net_pnl is None
@@ -851,6 +1118,37 @@ class SqliteCalibrationStore:
                                 )
                             else:
                                 raise ValueError("calibration observation conflict")
+                    revision_id, revision_digest, revision_written = self._append_outcome_revision(
+                        connection,
+                        position_id=position_id,
+                        position_fills=position_fills,
+                        exits=exits,
+                        observed_at=observed_at,
+                        available_at=as_of,
+                        net_r=net_r,
+                        cost_r=cost_r,
+                    )
+                    expectation = capture_expectations.get(position_id)
+                    if expectation is not None:
+                        receipt = CaptureReceipt(
+                            attempt_id=expectation.attempt_id,
+                            plane=CapturePlane.OUTCOME,
+                            source_store=expectation.source_store,
+                            # The expectation grain is one position outcome.  ``revision_id`` stays
+                            # in source_digest/economics lineage; using it as source_key would make
+                            # every valid receipt conflict with its position-scoped expectation.
+                            source_key=position_id,
+                            source_digest=revision_digest,
+                            expectation_digest=expectation.expected_digest,
+                            written=int(revision_written),
+                            duplicate=int(not revision_written),
+                            conflict=0,
+                            error=0,
+                            committed_at=as_of,
+                            source_available_at=as_of,
+                        )
+                        record_capture_receipt(connection, receipt)
+                        capture_receipts.append(receipt)
                 if record_transitions:
                     for cell_key in touched_keys:
                         # ARMED-cell proof maintenance (졸업 루프 완결, 2026-08-05) — MUST run
@@ -872,6 +1170,10 @@ class SqliteCalibrationStore:
             except Exception:
                 connection.execute("ROLLBACK")
                 raise
+        self._seal_outcome_visibility()
+        if self._capture_coordinator is not None:
+            for receipt in capture_receipts:
+                self._capture_coordinator.reconcile(receipt)
         if excluded_system_closes:
             logger.info(
                 "calibration fold excluded %d system-closed position(s) (kill/venue) — "
@@ -879,6 +1181,33 @@ class SqliteCalibrationStore:
                 excluded_system_closes,
             )
         return inserted
+
+    def _seal_outcome_visibility(self) -> None:
+        visible_at = self._knowledge_clock()
+        _aware(visible_at, "knowledge_clock")
+        visible = _timestamp(visible_at)
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute(
+                "SELECT revision_id, available_at, written_at "
+                "FROM calibration_outcome_revisions_v2 WHERE visible_at IS NULL"
+            ).fetchall()
+            for row in rows:
+                row_visible = max(
+                    visible_at,
+                    datetime.fromisoformat(row["available_at"]),
+                    datetime.fromisoformat(row["written_at"]),
+                )
+                connection.execute(
+                    "UPDATE calibration_outcome_revisions_v2 SET visible_at = ? "
+                    "WHERE revision_id = ?",
+                    (_timestamp(row_visible), row["revision_id"]),
+                )
+            connection.execute("COMMIT")
+
+    @property
+    def capture_source_store(self) -> str:
+        return Path(self._path).name
 
     def apply_graduation_approval(
         self,
@@ -1591,6 +1920,71 @@ class SqliteCalibrationStore:
             ).fetchall()
         )
 
+    def position_outcomes(self, *, as_of: datetime) -> tuple[CalibrationOutcomeRefV1, ...]:
+        """PIT identity/source-fill references; economic values stay in this store."""
+        _aware(as_of, "as_of")
+        self._seal_outcome_visibility()
+        cut = _timestamp(as_of)
+        with self._connect() as connection:
+            revision_rows = connection.execute(
+                """
+                SELECT position_id, source_event_ids, source_economics_json,
+                       available_at AS knowledge_at
+                FROM (
+                    SELECT *, ROW_NUMBER() OVER (
+                        PARTITION BY position_id
+                        ORDER BY available_at DESC, written_at DESC, revision_id DESC
+                    ) AS revision_rank
+                    FROM calibration_outcome_revisions_v2
+                    WHERE observed_at <= ? AND available_at <= ? AND written_at <= ?
+                      AND visible_at IS NOT NULL AND visible_at <= ?
+                )
+                WHERE revision_rank = 1
+                """,
+                (cut, cut, cut, cut),
+            ).fetchall()
+            revised_ids = tuple(
+                row["position_id"]
+                for row in connection.execute(
+                    "SELECT DISTINCT position_id FROM calibration_outcome_revisions_v2"
+                ).fetchall()
+            )
+            legacy_query = (
+                """
+                SELECT position_id, source_event_ids, NULL AS source_economics_json,
+                       COALESCE(available_at, observed_at) AS knowledge_at
+                FROM calibration_observations
+                WHERE observed_at <= ? AND COALESCE(available_at, observed_at) <= ?
+                """,
+            )
+            legacy_sql = legacy_query[0]
+            params: tuple[object, ...] = (cut, cut)
+            if revised_ids:
+                legacy_sql += " AND position_id NOT IN (" + ",".join("?" for _ in revised_ids) + ")"
+                params += revised_ids
+            legacy_rows = connection.execute(legacy_sql, params).fetchall()
+        rows = sorted(
+            (*revision_rows, *legacy_rows),
+            key=lambda row: (row["knowledge_at"], row["position_id"]),
+        )
+        return tuple(
+            CalibrationOutcomeRefV1(
+                position_id=row["position_id"],
+                source_event_ids=tuple(json.loads(row["source_event_ids"])),
+                available_at=datetime.fromisoformat(row["knowledge_at"]),
+                source_economics_refs=(
+                    ()
+                    if row["source_economics_json"] is None
+                    else tuple(tuple(item) for item in json.loads(row["source_economics_json"]))
+                ),
+            )
+            for row in rows
+        )
+
+    def position_outcome_ids(self, *, as_of: datetime) -> tuple[str, ...]:
+        """Backward-compatible identity projection for existing diagnostics."""
+        return tuple(item.position_id for item in self.position_outcomes(as_of=as_of))
+
     def _band(self, shrunk_net_r: float) -> str | None:
         if shrunk_net_r >= self._config.band_a_min:
             return "A"
@@ -1757,6 +2151,7 @@ def resolve_edge_estimate(
 
 __all__ = [
     "CalibrationConfig",
+    "CalibrationOutcomeRefV1",
     "CalibrationStore",
     "GraduationCandidate",
     "GraduationState",

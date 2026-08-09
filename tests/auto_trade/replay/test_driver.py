@@ -36,6 +36,7 @@ from auto_trade.manage.playbook import (
     PlaybookStep,
 )
 from auto_trade.replay.book_model import ModeledBook
+from auto_trade.replay import driver as replay_driver
 from auto_trade.replay import driver as driver_module
 from auto_trade.replay import loader as loader_module
 from auto_trade.replay.bundle import StrategyBundle
@@ -819,6 +820,24 @@ def test_the_book_model_is_part_of_the_run_identity(tmp_path) -> None:
 
     assert len({default_run.run_id, wider.run_id, bare.run_id}) == 3
     assert wider.fidelity.book_model["spread_bps"] == 5.0
+
+
+def test_indicator_warmup_contract_is_part_of_run_identity(monkeypatch) -> None:
+    arguments = dict(
+        manifest_digest="manifest",
+        config_digest="config",
+        bundle=None,
+        step_interval="15m",
+        warmup_ticks=10,
+        tick_count=20,
+        book_model=None,
+        mark_price_interval="1m",
+    )
+    first = replay_driver._run_id(**arguments)
+    monkeypatch.setattr(
+        replay_driver, "INDICATOR_WARMUP_CONTRACT_VERSION", "future-contract"
+    )
+    assert replay_driver._run_id(**arguments) != first
 
 
 # ── 번들 = 실행 단위 (R1-6) ───────────────────────────────────────────────────────

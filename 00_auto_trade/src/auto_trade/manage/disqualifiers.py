@@ -63,6 +63,11 @@ from dataclasses import dataclass
 from typing import Callable, List, Mapping, Optional, Tuple
 
 from auto_trade.manage.models import Situation, SituationFact
+from auto_trade.manage.evaluations import (
+    PredicateState,
+    ProducerEvaluationBatchV1,
+    build_producer_batch,
+)
 from auto_trade.manage.ports import ManageFrame
 from auto_trade.manage.soft_facts import _finite
 from auto_trade.observe.models import MarketRegime
@@ -342,7 +347,37 @@ def unevaluable_disqualifier_labels() -> Mapping[str, str]:
     return dict(_UNEVALUABLE)
 
 
-def classify_disqualifier_situations(
+def _registered_missing_reason(label: str, ctx: _DisqInput) -> Optional[str]:
+    if label == "trend_regime_started":
+        if not _resolvable(ctx.current_regime):
+            return "current_regime_unavailable"
+        if not _resolvable(ctx.birth_regime):
+            return "birth_regime_unavailable"
+    elif label == "range_regime_ended":
+        if not _resolvable(ctx.birth_regime):
+            return "birth_regime_unavailable"
+        if not _resolvable(ctx.current_regime):
+            return "current_regime_unavailable"
+    elif label == "funding_extreme_normalized":
+        if _finite(ctx.funding_rate) is None:
+            return "funding_rate_unavailable"
+        if ctx.bars_held is None:
+            return "bars_held_unavailable"
+    elif label == "lsr_extreme_normalized":
+        lsr = _finite(ctx.long_short_ratio)
+        if lsr is None or lsr <= 0:
+            return "long_short_ratio_unavailable"
+        if ctx.bars_held is None:
+            return "bars_held_unavailable"
+    elif label == "crowd_divergence_normalized":
+        if _finite(ctx.crowd_divergence_z) is None:
+            return "crowd_divergence_unavailable"
+        if ctx.bars_held is None:
+            return "bars_held_unavailable"
+    return None
+
+
+def evaluate_disqualifier_situations(
     frame: ManageFrame,
     declared_labels: Tuple[str, ...],
     *,
@@ -353,8 +388,8 @@ def classify_disqualifier_situations(
     crowd_divergence_z: Optional[float] = None,
     bars_held: Optional[int] = None,
     config: Optional[DisqualifierConfig] = None,
-) -> Tuple[SituationFact, ...]:
-    """Evaluate a scenario's declared disqualifier labels into 0-or-1 ``THESIS_DISQUALIFIER_FIRED``.
+) -> ProducerEvaluationBatchV1:
+    """Evaluate every declared disqualifier and its aggregate without collapsing missing to false.
 
     Returns a single-element tuple (the P1 fact) when at least one *registered, evaluable* predicate
     fires, else an empty tuple. The fact's ``evidence_refs`` list every fired label with its input
@@ -381,6 +416,7 @@ def classify_disqualifier_situations(
 
     fired_refs: List[str] = []
     skip_refs: List[str] = []
+    rows = []
     seen: set[str] = set()
     for label in declared_labels:
         name = label.strip()
@@ -391,29 +427,78 @@ def classify_disqualifier_situations(
         if predicate is not None:
             detail = predicate(ctx)
             if detail is not None:
-                fired_refs.append(f"disqualifier:{name}:{detail}")
-            # None -> evaluated-not-fired OR missing-input abstain: silent (결측=발화 없음).
+                ref = f"disqualifier:{name}:{detail}"
+                fired_refs.append(ref)
+                rows.append((f"label:{name}", None, PredicateState.FIRED, "predicate_true", (ref,)))
+            else:
+                missing = _registered_missing_reason(name, ctx)
+                rows.append((
+                    f"label:{name}",
+                    None,
+                    PredicateState.UNEVALUABLE if missing else PredicateState.NOT_FIRED,
+                    missing or "predicate_false",
+                    (),
+                ))
         elif name in _UNEVALUABLE:
             skip_refs.append(f"unevaluable:{name}")
+            rows.append((f"label:{name}", None, PredicateState.UNEVALUABLE, _UNEVALUABLE[name], ()))
         else:
             skip_refs.append(f"unknown_disqualifier:{name}")
+            rows.append((f"label:{name}", None, PredicateState.UNEVALUABLE, "unknown_disqualifier", ()))
 
-    if not fired_refs:
-        # Nothing fired -> no P1 fact. The paper-tiger visibility of a weapon that declares only
-        # skipped labels is delivered by the drift-lock test (dev time), never a fabricated fact.
-        return ()
-    evidence = (f"frame:{frame.frame_id}", *fired_refs, *skip_refs)
-    return (
-        SituationFact(
-            situation=Situation.THESIS_DISQUALIFIER_FIRED,
-            observed_at=frame.observed_at,
-            evidence_refs=evidence,
-        ),
+    aggregate_state = (
+        PredicateState.FIRED
+        if fired_refs
+        else (
+            PredicateState.UNEVALUABLE
+            if rows and any(row[2] is PredicateState.UNEVALUABLE for row in rows)
+            else PredicateState.NOT_FIRED
+        )
     )
+    evidence = (f"frame:{frame.frame_id}", *fired_refs, *skip_refs) if fired_refs else ()
+    rows.append((
+        "thesis_disqualifier_fired",
+        Situation.THESIS_DISQUALIFIER_FIRED,
+        aggregate_state,
+        "one_or_more_declared_predicates_fired" if fired_refs else (
+            "declared_predicate_unevaluable"
+            if aggregate_state is PredicateState.UNEVALUABLE
+            else ("no_declared_predicates" if not rows else "all_declared_predicates_false")
+        ),
+        evidence,
+    ))
+    return build_producer_batch(
+        producer_id="manage.disqualifier",
+        producer_version="disqualifier.v2",
+        observed_at=frame.observed_at,
+        input_payload={
+            "frame": frame,
+            "declared_labels": declared_labels,
+            "current_regime": current_regime,
+            "birth_regime": birth_regime,
+            "funding_rate": funding_rate,
+            "long_short_ratio": long_short_ratio,
+            "crowd_divergence_z": crowd_divergence_z,
+            "bars_held": bars_held,
+            "config": resolved_config,
+        },
+        rows=rows,
+    )
+
+
+def classify_disqualifier_situations(
+    frame: ManageFrame,
+    declared_labels: Tuple[str, ...],
+    **kwargs,
+) -> Tuple[SituationFact, ...]:
+    """Compatibility fact projection of :func:`evaluate_disqualifier_situations`."""
+
+    return evaluate_disqualifier_situations(frame, declared_labels, **kwargs).facts
 
 
 __all__ = [
     "DisqualifierConfig",
     "classify_disqualifier_situations",
+    "evaluate_disqualifier_situations",
     "known_disqualifier_labels",
 ]

@@ -28,6 +28,7 @@ from auto_trade.execute.models import OrderAction, OrderKind
 from auto_trade.observe.health import DataHealth, DataHealthState
 from auto_trade.observe.models import (
     CandleBar,
+    FundingSettlementFact,
     MarketConditionSet,
     MarketRegime,
     SymbolSnapshot,
@@ -361,6 +362,7 @@ def _far_future_close_snapshot(
     )
     watermark = far_open + timedelta(minutes=6)
     event_time = close_time if mark_event_time is None else mark_event_time
+    funding_boundary = BASE.replace(hour=16, minute=0, second=0, microsecond=0)
     meta = FieldMeta(
         source="exit-test",
         event_time=event_time,
@@ -382,6 +384,15 @@ def _far_future_close_snapshot(
         data_health=DataHealth(DataHealthState.HEALTHY),
         market_conditions=MarketConditionSet(
             MarketRegime.RANGE, frozenset(), ("exit-test",), BASE, 1
+        ),
+        funding_settlements=(
+            FundingSettlementFact(
+                settlement_at=funding_boundary,
+                funding_rate=funding,
+                mark_price=mark,
+                available_at=event_time,
+                source="exit-test-funding-history",
+            ),
         ),
     )
 

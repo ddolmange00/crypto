@@ -28,6 +28,7 @@ with the pure :class:`CooldownRetryPolicy` verdict.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import math
@@ -74,9 +75,17 @@ from auto_trade.learn.scan_disposition import (
     disposition_for_materialization,
     new_capture_session_id,
 )
+from auto_trade.learn.capture_completeness import (
+    CaptureCoordinator,
+    CaptureExpectation,
+    CapturePlane,
+    SqliteCaptureCompletenessManifest,
+)
 from auto_trade.levels.book import build_level_book
 from auto_trade.levels.config import LevelConfig
 from auto_trade.levels.models import LevelBook
+from auto_trade.manage.evidence import MANAGE_CANDLE_WINDOW_BARS
+from auto_trade.strategy.requirements import effective_candle_bars
 from auto_trade.observe.capture import (
     CLOSED_BAR_FETCH_MARGIN,
     FUNDING_FIELD,
@@ -136,7 +145,10 @@ _TOP_DISQUALIFIERS = 8
 # sub-second-to-seconds, not add another exponential ramp.
 _NETWORK_RETRY_BASE_SECONDS = 0.5
 _NETWORK_RETRY_CAP_SECONDS = 2.0
-_NETWORK_RETRY_MAX_ATTEMPTS = 3
+# Transport already retries a single GET once on wire blips (urllib_transport). Keep the
+# *whole-symbol* re-fetch budget small so a hard outage cannot burn the scan tick on
+# 3 × ~12 GETs (that path was a major contributor to 20s TimeoutError cascades).
+_NETWORK_RETRY_MAX_ATTEMPTS = 2
 
 logger = logging.getLogger(__name__)
 
@@ -414,13 +426,7 @@ def _derive_fetch_limits(assembly: WeaponAssembly) -> Mapping[Timeframe, int]:
     per_timeframe: dict[Timeframe, int] = {}
     for spec in assembly.strategy_registry.active_specs:
         for requirement in spec.candle_requirements:
-            effective = requirement.minimum_bars
-            if requirement.lookback_parameter is not None:
-                effective = max(
-                    effective,
-                    int(spec.parameters[requirement.lookback_parameter])
-                    + requirement.lookback_offset,
-                )
+            effective = effective_candle_bars(spec, requirement)
             per_timeframe[requirement.timeframe] = max(
                 per_timeframe.get(requirement.timeframe, 0), effective
             )
@@ -432,6 +438,11 @@ def _derive_fetch_limits(assembly: WeaponAssembly) -> Mapping[Timeframe, int]:
     # branch) splits frame identity between producers. M1 = the judged bar (+margin below);
     # M15 = the pinned ATR window.
     per_timeframe[Timeframe.M1] = max(per_timeframe.get(Timeframe.M1, 0), 3)
+    # Manage is a fixed M3 consumer, not a weapon opinion.  A narrowed replay bundle must
+    # therefore retain the same management input suffix even when L4 is not selected.
+    per_timeframe[Timeframe.M3] = max(
+        per_timeframe.get(Timeframe.M3, 0), MANAGE_CANDLE_WINDOW_BARS
+    )
     per_timeframe[Timeframe.M15] = max(
         per_timeframe.get(Timeframe.M15, 0), CASCADE_ATR15_WINDOW_BARS
     )
@@ -465,6 +476,7 @@ class ScanPipeline:
         observation_snapshot_store: Optional[SqliteObservationSnapshotStore] = None,
         observation_snapshot_config: Optional[ObservationSnapshotConfig] = None,
         scan_disposition_store: Optional[SqliteScanDispositionStore] = None,
+        capture_manifest: Optional[SqliteCaptureCompletenessManifest] = None,
         target_policy: StructuralTargetPolicy = DEFAULT_STRUCTURAL_TARGET_POLICY,
         event_window_publisher: Optional[EventWindowPublisher] = None,
         market_context_holder: Optional[LatestMarketContextHolder] = None,
@@ -537,6 +549,16 @@ class ScanPipeline:
         # closes the declared half and the per-process capture session closes the rest.
         self._arsenal_digest = arsenal_digest(assembly.strategy_registry.active_specs)
         self._capture_session_id = new_capture_session_id()
+        self._capture_coordinator = (
+            None
+            if capture_manifest is None
+            else CaptureCoordinator(
+                capture_manifest,
+                runtime_id=self._capture_session_id,
+                worker="scan",
+            )
+        )
+        self._capture_worker_sequence = 0
         # The producer's own per-frame cell expectation (NOT derived from the batch it managed to
         # build): compared against what actually reached the plane, this is what makes a missing cell
         # detectable instead of tautologically accounted for.
@@ -635,6 +657,7 @@ class ScanPipeline:
             return blind_facts(REASON_READ_FAILED)
 
     async def run_scan(self, tick: TickContext) -> ScanReport:
+        capture_expectations = self._open_capture_expectations(tick)
         semaphore = asyncio.Semaphore(self._max_concurrency)
         event_window = self._refresh_event_window()
         # Graded at TICK START, like the event-window axis: the store read is ceilinged by
@@ -669,18 +692,28 @@ class ScanPipeline:
         for symbol, result in results:
             if result is None:
                 deadline_skipped.append(symbol)
+                self._fail_capture_expectation(
+                    capture_expectations.get(symbol), "deadline_skip"
+                )
                 continue
             outcomes.append(result.outcome)
             disqualifiers.update(result.disqualifiers)
             materialization_codes.update(result.materialization_codes)
             frames.append((symbol, result.dispositions))
+            if not result.dispositions:
+                self._fail_capture_expectation(
+                    capture_expectations.get(symbol), "frame_unavailable"
+                )
         # Durable denominator write: OUTSIDE the per-symbol deadline gate (a store lock must not cost
         # a symbol its turn) and in the executor (blocking sqlite must not stall the event loop).
         # Deliberately not deadline-gated itself: skipping the write to save milliseconds would
         # manufacture exactly the missing-not-at-random hole this plane exists to remove.
         if self._scan_disposition_store is not None and frames:
             written = await asyncio.get_running_loop().run_in_executor(
-                None, self._write_dispositions, tuple(frames)
+                None,
+                self._write_dispositions,
+                tuple(frames),
+                capture_expectations,
             )
             outcomes = [self._with_capture_counts(outcome, written) for outcome in outcomes]
         report = ScanReport(
@@ -1052,7 +1085,9 @@ class ScanPipeline:
         return self._disposition_records(snapshot, outcomes)
 
     def _write_dispositions(
-        self, frames: Tuple[Tuple[str, Tuple[ScanDispositionRecord, ...]], ...]
+        self,
+        frames: Tuple[Tuple[str, Tuple[ScanDispositionRecord, ...]], ...],
+        capture_expectations: Mapping[str, CaptureExpectation],
     ) -> Mapping[str, Optional[ScanDispositionWriteResult]]:
         """Persist every scanned frame's denominator (fail-soft per symbol, off the deadline path).
 
@@ -1069,15 +1104,120 @@ class ScanPipeline:
                 results[symbol] = None
                 continue
             try:
-                results[symbol] = store.record_frame(
-                    records, expected=self._expected_cells_per_frame
-                )
+                expectation = capture_expectations.get(symbol)
+                if expectation is None:
+                    # Preserve the established store Protocol for direct/mocked assemblies that do
+                    # not wire the manifest plane.
+                    results[symbol] = store.record_frame(
+                        records, expected=self._expected_cells_per_frame
+                    )
+                else:
+                    results[symbol] = store.record_frame(
+                        records,
+                        expected=self._expected_cells_per_frame,
+                        capture_expectation=expectation,
+                    )
+                if expectation is not None and self._capture_coordinator is not None:
+                    receipt = store.capture_receipt(expectation.attempt_id)
+                    if receipt is None:
+                        raise RuntimeError("source transaction committed without capture receipt")
+                    try:
+                        self._capture_coordinator.reconcile(receipt)
+                    except Exception:  # source receipt stays durable for restart reconciliation
+                        logger.warning(
+                            "scan capture reconciliation failed for %s", symbol, exc_info=True
+                        )
             except Exception:  # never let an evidence append abort a scan tick
                 results[symbol] = None
+                expectation = capture_expectations.get(symbol)
+                if expectation is not None and self._capture_coordinator is not None:
+                    try:
+                        receipt = store.capture_receipt(expectation.attempt_id)
+                        if receipt is not None:
+                            self._capture_coordinator.reconcile(receipt)
+                        else:
+                            self._capture_coordinator.fail(
+                                expectation.attempt_id,
+                                error_stage="source_write",
+                                recorded_at=max(self._clock()[0], expectation.opened_at),
+                            )
+                    except Exception:
+                        logger.warning(
+                            "scan capture failure accounting failed for %s",
+                            symbol,
+                            exc_info=True,
+                        )
                 logger.warning(
                     "scan-disposition record failed for %s", symbol, exc_info=True
                 )
         return results
+
+    def _open_capture_expectations(
+        self, tick: TickContext
+    ) -> Mapping[str, CaptureExpectation]:
+        coordinator = self._capture_coordinator
+        store = self._scan_disposition_store
+        if coordinator is None or store is None:
+            return {}
+        try:
+            opened_at = self._clock()[0]
+        except Exception:
+            logger.warning("scan capture expectation clock failed", exc_info=True)
+            return {}
+        self._capture_worker_sequence += 1
+        sequence = self._capture_worker_sequence
+        settle_after = opened_at + timedelta(seconds=120)
+        expectations = {}
+        for symbol in self._config.symbols:
+            expected_digest = hashlib.sha256(
+                json.dumps(
+                    {
+                        "arsenal_digest": self._arsenal_digest,
+                        "config_digest": self._config.digest,
+                        "expected": self._expected_cells_per_frame,
+                        "symbol": symbol,
+                        "tick_id": tick.tick_id,
+                    },
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            ).hexdigest()
+            try:
+                expectations[symbol] = coordinator.begin(
+                    tick_id=tick.tick_id,
+                    plane=CapturePlane.SCAN_DISPOSITION,
+                    source_store=store.capture_source_store,
+                    scope_key=symbol,
+                    expected=self._expected_cells_per_frame,
+                    expected_digest=expected_digest,
+                    opened_at=opened_at,
+                    settle_after=settle_after,
+                    worker_sequence=sequence,
+                )
+            except Exception:
+                logger.warning(
+                    "scan capture expectation failed for %s", symbol, exc_info=True
+                )
+        return expectations
+
+    def _fail_capture_expectation(
+        self, expectation: Optional[CaptureExpectation], error_stage: str
+    ) -> None:
+        if expectation is None or self._capture_coordinator is None:
+            return
+        try:
+            recorded_at = max(self._clock()[0], expectation.opened_at)
+            self._capture_coordinator.fail(
+                expectation.attempt_id,
+                error_stage=error_stage,
+                recorded_at=recorded_at,
+            )
+        except Exception:
+            logger.warning(
+                "scan capture terminal accounting failed for %s",
+                expectation.scope_key,
+                exc_info=True,
+            )
 
     def _with_capture_counts(
         self,
@@ -1277,6 +1417,9 @@ class ScanPipeline:
                 taker_event_time=taker_event_time,
                 funding_rate=funding_value,
                 funding_event_time=funding_event_time,
+                # Commit/receipt clock, distinct from the market watermark.  A row written after a
+                # decision instant must never be backdated into that decision's PIT window.
+                available_at=self._clock()[0],
             )
             config = self._flow_observation_config
             store.maybe_prune(

@@ -76,7 +76,7 @@ def _nearest_call_sites():
                     end += 1
                 calls.append(text[start:end])
         if calls:
-            rel = str(path.relative_to(_SRC))
+            rel = path.relative_to(_SRC).as_posix()
             filtered = sum("min_timeframe=" in c for c in calls)
             out[rel] = (filtered, len(calls) - filtered)
     return out

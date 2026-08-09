@@ -102,6 +102,11 @@ from auto_trade.manage.charter import (
 from auto_trade.manage.lifecycle import _DEFAULT_GIVEBACK_CAP, _DEFAULT_PROOF_R
 from auto_trade.manage.ports import ManageFrame
 from auto_trade.manage.models import Situation, SituationFact
+from auto_trade.manage.evaluations import (
+    PredicateState,
+    ProducerEvaluationBatchV1,
+    build_producer_batch,
+)
 from auto_trade.manage.soft_facts import _finite
 from auto_trade.observe.indicators import confirmed_swing_highs, confirmed_swing_lows
 from auto_trade.observe.models import CandleBar
@@ -823,7 +828,7 @@ def _is_pullback_band(side: Side, band: Tuple[float, float], entry: float) -> bo
     return band_high >= entry
 
 
-def classify_add_situations(
+def _classify_add_facts(
     frame: ManageFrame,
     *,
     planned_add_leg: Optional[PlannedAddLeg],
@@ -1013,6 +1018,111 @@ def classify_add_situations(
     return tuple(facts)
 
 
+def evaluate_add_situations(
+    frame: ManageFrame,
+    *,
+    planned_add_leg: Optional[PlannedAddLeg],
+    has_unknown_orders: bool,
+    blocking_fact_present: bool,
+    favorable_r: Optional[float],
+    max_favorable_r: Optional[float],
+    momentum_value: Optional[float],
+    candles: Sequence[CandleBar],
+    config: AddConfig,
+    favorability: Optional[float] = None,
+    continuation_break: bool = False,
+    barrier_room_ok: bool = False,
+    forward_barrier: bool = False,
+    pyramid_blocked_by_adverse_context: bool = False,
+    retest_level_band: Optional[Tuple[float, float]] = None,
+) -> ProducerEvaluationBatchV1:
+    """Canonical typed ADD evaluation; facts are a projection of its two trigger predicates."""
+    facts = _classify_add_facts(
+        frame,
+        planned_add_leg=planned_add_leg,
+        has_unknown_orders=has_unknown_orders,
+        blocking_fact_present=blocking_fact_present,
+        favorable_r=favorable_r,
+        max_favorable_r=max_favorable_r,
+        momentum_value=momentum_value,
+        candles=candles,
+        config=config,
+        favorability=favorability,
+        continuation_break=continuation_break,
+        barrier_room_ok=barrier_room_ok,
+        forward_barrier=forward_barrier,
+        pyramid_blocked_by_adverse_context=pyramid_blocked_by_adverse_context,
+        retest_level_band=retest_level_band,
+    )
+    by_situation = {fact.situation: fact for fact in facts}
+    common_unavailable = (
+        not candles
+        or _finite(favorability) is None
+    )
+    common_blocked = (
+        has_unknown_orders
+        or blocking_fact_present
+        or (
+            _finite(favorability) is not None
+            and not _favorability_permits_add(favorability, config)
+        )
+    )
+
+    def row(predicate_id: str, situation: Situation, specific_unavailable: bool):
+        fact = by_situation.get(situation)
+        if fact is not None:
+            return (predicate_id, situation, PredicateState.FIRED, "trigger_confirmed", fact.evidence_refs)
+        if planned_add_leg is None:
+            return (predicate_id, situation, PredicateState.NOT_FIRED,
+                    "no_add_candidate", ())
+        if common_unavailable or specific_unavailable:
+            return (predicate_id, situation, PredicateState.UNEVALUABLE,
+                    "required_add_input_unavailable", ())
+        return (predicate_id, situation, PredicateState.NOT_FIRED,
+                "common_add_gate_blocked" if common_blocked else "trigger_not_confirmed", ())
+
+    rows = (
+        row(
+            "planned_ladder_ready",
+            Situation.PLANNED_LADDER_READY,
+            planned_add_leg is not None and planned_add_leg.band is None,
+        ),
+        row(
+            "pyramid_proof_ready",
+            Situation.PYRAMID_PROOF_READY,
+            _finite(favorable_r) is None or _finite(momentum_value) is None,
+        ),
+    )
+    return build_producer_batch(
+        producer_id="manage.add",
+        producer_version="add.v2",
+        observed_at=frame.observed_at,
+        input_payload={
+            "frame": frame,
+            "planned_add_leg": planned_add_leg,
+            "has_unknown_orders": has_unknown_orders,
+            "blocking_fact_present": blocking_fact_present,
+            "favorable_r": favorable_r,
+            "max_favorable_r": max_favorable_r,
+            "momentum_value": momentum_value,
+            "candles": tuple(candles),
+            "config": config,
+            "favorability": favorability,
+            "continuation_break": continuation_break,
+            "barrier_room_ok": barrier_room_ok,
+            "forward_barrier": forward_barrier,
+            "pyramid_blocked_by_adverse_context": pyramid_blocked_by_adverse_context,
+            "retest_level_band": retest_level_band,
+        },
+        rows=rows,
+    )
+
+
+def classify_add_situations(frame: ManageFrame, **kwargs) -> Tuple[SituationFact, ...]:
+    """Compatibility fact projection of :func:`evaluate_add_situations`."""
+    return evaluate_add_situations(frame, **kwargs).facts
+
+
 def pyramid_add_band(
     frame: ManageFrame,
     candles: Sequence[CandleBar],
@@ -1096,6 +1206,7 @@ __all__ = [
     "PlannedAddLeg",
     "add_favorability",
     "classify_add_situations",
+    "evaluate_add_situations",
     "proof_preserving_add_quantity_cap",
     "pyramid_add_band",
     "pyramid_permission",

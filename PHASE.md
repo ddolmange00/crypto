@@ -108,8 +108,13 @@ paper-shadow 원장에서만 발생한다. 외부 주문·서명 adapter는 두�
 - [ ] 배관 통과와 수익성 통과를 별도 판정하고 표본 부족을 실패와 구분
 - [ ] 검증 결과로 임계 수치만 조정하며 미완성 구조를 성능값에 맞춰 되돌리지 않음
 
-현재까지 쌓인 원장은 결정론적 manager 진단에는 사용할 수 있지만, 미발화 분모·event provenance·M7 trace·
-장기 파생 feature가 완결되지 않아 **승격·임계 튜닝의 최종 증거로는 잠정 데이터**다. 위 준비 게이트 통과
+2026-08-09 P2-D0 보완으로 scan/manage/risk/effect/fill/funding/outcome/exit-review의 capture-completeness,
+전 manage producer의 exact versioned 3상태 trace, 저장 입력만 쓰는 classifier→resolver→playbook full semantic
+replay와 read-only durable-journal audit, risk→effect→fill→calibration/exit-review content-bound join이 추가됐다.
+effect transition clock과 fee·funding·slippage·book economics도 append-only/PIT projection으로 확장됐다. 다만
+부분청산 뒤 multi-parent 보호의 사전 기대 topology, capture attempt의 root/content digest 완전 결속,
+전 counterfactual 종류(suppressed/reversal)와 disk-full·backup/restore recovery matrix가 완결되지 않아
+현재까지 쌓인 원장은 **승격·임계 튜닝의 최종 증거로는 잠정 데이터**다. 위 준비 게이트 통과
 이후 기록을 promotion-grade 기준선으로 삼는다. 이 문서 갱신은 실행 중 runtime을 시작·중단하거나 `.env`를
 변경하는 승인이 아니다.
 

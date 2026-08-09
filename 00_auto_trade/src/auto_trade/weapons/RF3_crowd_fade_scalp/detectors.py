@@ -53,7 +53,11 @@ from auto_trade.strategy.models import (
     Side,
     SignalDetection,
 )
-from auto_trade.strategy.pattern_primitives import directional_reversal_pattern, wilder_atr
+from auto_trade.strategy.pattern_primitives import (
+    directional_reversal_pattern,
+    warmed_wilder_atr,
+    wilder_lookback,
+)
 from auto_trade.strategy.primitives import (
     candles,
     clamp01,
@@ -155,7 +159,9 @@ class CrowdTopDivergenceFadeDetector:
         if lookback_15m < atr_period + 2:
             raise DetectorConfigurationError("rf3 15m lookback is shorter than the ATR window")
 
-        available_15m = candles(context, Timeframe.M15, lookback_15m)
+        available_15m = candles(
+            context, Timeframe.M15, max(lookback_15m, wilder_lookback(atr_period) + 1)
+        )
         if available_15m is None:
             return None
         bars_15m = available_15m[-lookback_15m:]
@@ -191,7 +197,7 @@ class CrowdTopDivergenceFadeDetector:
             return None
 
         prior, trigger = bars_15m[:-1], bars_15m[-1]
-        atr = wilder_atr(prior, atr_period)  # prior-window: trigger excluded
+        atr = warmed_wilder_atr(available_15m[:-1], atr_period)
         if atr is None or atr <= 0:
             return None
 

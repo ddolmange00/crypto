@@ -14,6 +14,7 @@ from datetime import timedelta
 import pytest
 
 from auto_trade.infra.effect_store import SqliteEffectStore
+from auto_trade.observe.models import FundingScheduleFact
 from tests.auto_trade.infra.test_shadow_account_ledger import (
     NOW,
     _claim_entry,
@@ -27,7 +28,7 @@ from tests.auto_trade.infra.test_shadow_account_ledger import (
 
 def _open_long(tmp_path, name: str):
     path = tmp_path / name
-    store = SqliteEffectStore(path, shadow_fee_rate=0.0)
+    store = SqliteEffectStore(path, shadow_fee_rate=0.0, knowledge_clock=lambda: NOW)
     entry_order, decision = _entry_order_qty_10(f"cr-entry-{name}")
     store.prepare(entry_order, decision.reservation)
     lease = _lease(path)
@@ -74,6 +75,12 @@ def _close_full(store, lease, entry_order, projection, *, price: float, reason: 
     store.record_execution(
         _fill(reduce_order, event_id=f"cr-close-fill-{name}", price=price, sequence=2),
         lease,
+        funding_schedule=FundingScheduleFact(
+            interval_hours=8,
+            anchor_settlement_at=NOW + timedelta(hours=8),
+            available_at=NOW,
+        ),
+        funding_schedule_checked=True,
     )
 
 

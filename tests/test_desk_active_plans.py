@@ -257,6 +257,8 @@ def test_all_simultaneously_pending_legs_are_exposed_not_silently_dropped(
 
 
 def test_ui_renderer_consumes_secondary_pending_legs_and_bands() -> None:
-    html = (desk_data.PROJECT_ROOT / "scripts" / "ops" / "desk_ui.html").read_text()
+    html = (desk_data.PROJECT_ROOT / "scripts" / "ops" / "desk_ui.html").read_text(
+        encoding="utf-8"
+    )
     assert "(j.plan?.pending_legs || []).slice(1)" in html
     assert "pendingBands" in html

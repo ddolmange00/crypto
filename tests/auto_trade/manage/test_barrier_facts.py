@@ -239,7 +239,7 @@ def test_neutral_ambiguous_approach_keeps_the_bank():
 
 
 def test_missing_approach_is_the_pre_s3_behavior():
-    # approach=None (fewer than 21 H1 bars / offline caller) = MISSING, never a judgment: the
+    # approach=None (insufficient warmed H1 history / offline caller) = MISSING, never a judgment: the
     # rejection fires exactly as before S3, and the evidence carries no approach ref.
     frame, book, candles = _long_rejection()
     facts = classify_profit_barrier_situation(

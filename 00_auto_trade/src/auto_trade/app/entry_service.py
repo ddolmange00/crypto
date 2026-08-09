@@ -58,7 +58,7 @@ class EffectPreparationPort(Protocol):
 class RiskDecisionSink(Protocol):
     """The durable 06 verdict plane (``learn/risk_decisions.SqliteRiskDecisionStore``)."""
 
-    def record(self, record: RiskDecisionRecord) -> bool: ...
+    def record(self, record: RiskDecisionRecord, **kwargs) -> bool: ...
 
 
 class EdgeCalibrationPort(Protocol):
@@ -136,6 +136,9 @@ class EntryPreparationService:
         arming_state: str,
         now: datetime,
         book_received_at: Optional[datetime],
+        prepared_record: Optional[RiskDecisionRecord] = None,
+        capture_expectation: object = None,
+        capture_preopened: bool = False,
     ) -> None:
         """Persist THIS 06 verdict (P2-D0-b). Fail-soft, never a judgment input.
 
@@ -156,44 +159,66 @@ class EntryPreparationService:
         store = self._risk_decision_store
         if store is None:
             return
-        approval = decision.approval
-        available_at = now if book_received_at is None else max(now, book_received_at)
+        record = prepared_record or self._risk_decision_record(
+            intent=intent,
+            decision=decision,
+            trace=trace,
+            arming_state=arming_state,
+            now=now,
+            book_received_at=book_received_at,
+        )
         try:
-            store.record(
-                RiskDecisionRecord(
-                    lane=RiskLane.ENTRY,
-                    verdict=(
-                        RiskVerdict.ALLOWED if decision.allowed else RiskVerdict.DENY
-                    ),
-                    symbol=intent.symbol,
-                    side=intent.side,
-                    cell_key=intent.cell_key,
-                    intent_id=intent.intent_id,
-                    decision_id=intent.decision_id,
-                    scenario_id=intent.scenario_id,
-                    evaluated_at=now,
-                    available_at=available_at,
-                    reasons=decision.reasons,
-                    intent_payload_digest=intent.payload_digest,
-                    leg_id=intent.leg_id,
-                    approval_id=None if approval is None else approval.approval_id,
-                    reservation_id=None if approval is None else approval.reservation_id,
-                    arming_state=arming_state,
-                    policy_version=None if approval is None else approval.policy_version,
-                    sizing_outcome=trace.outcome,
-                    sizing_candidates=trace.candidates,
-                    bindings=trace.bindings,
-                    quantity=None if approval is None else approval.quantity,
-                    notional=None if approval is None else approval.notional,
-                    risk_cash=None if approval is None else approval.risk_cash,
-                    leverage=None if approval is None else approval.leverage,
-                    initial_margin=None if approval is None else approval.initial_margin,
+            if capture_preopened:
+                store.record(
+                    record,
+                    capture_expectation=capture_expectation,
+                    open_capture=False,
                 )
-            )
+            else:
+                store.record(record)
         except Exception:  # noqa: BLE001 — an evidence append never blocks an entry decision
             logger.warning(
                 "risk-decision capture failed for intent=%s", intent.intent_id, exc_info=True
             )
+
+    @staticmethod
+    def _risk_decision_record(
+        *,
+        intent: EntryIntent,
+        decision: RiskDecision,
+        trace: SizingTrace,
+        arming_state: str,
+        now: datetime,
+        book_received_at: Optional[datetime],
+    ) -> RiskDecisionRecord:
+        approval = decision.approval
+        return RiskDecisionRecord(
+            lane=RiskLane.ENTRY,
+            verdict=RiskVerdict.ALLOWED if decision.allowed else RiskVerdict.DENY,
+            symbol=intent.symbol,
+            side=intent.side,
+            cell_key=intent.cell_key,
+            intent_id=intent.intent_id,
+            decision_id=intent.decision_id,
+            scenario_id=intent.scenario_id,
+            evaluated_at=now,
+            available_at=now if book_received_at is None else max(now, book_received_at),
+            reasons=decision.reasons,
+            intent_payload_digest=intent.payload_digest,
+            leg_id=intent.leg_id,
+            approval_id=None if approval is None else approval.approval_id,
+            reservation_id=None if approval is None else approval.reservation_id,
+            arming_state=arming_state,
+            policy_version=None if approval is None else approval.policy_version,
+            sizing_outcome=trace.outcome,
+            sizing_candidates=trace.candidates,
+            bindings=trace.bindings,
+            quantity=None if approval is None else approval.quantity,
+            notional=None if approval is None else approval.notional,
+            risk_cash=None if approval is None else approval.risk_cash,
+            leverage=None if approval is None else approval.leverage,
+            initial_margin=None if approval is None else approval.initial_margin,
+        )
 
     def prepare(
         self,
@@ -268,6 +293,28 @@ class EntryPreparationService:
         reservation = decision.reservation
         if approval is None or reservation is None:
             raise RuntimeError("allowed risk decision must carry approval and reservation")
+        risk_record = self._risk_decision_record(
+            intent=intent,
+            decision=decision,
+            trace=sizing_trace,
+            arming_state=evaluated_arming_state,
+            now=now,
+            book_received_at=book_received_at,
+        )
+        capture_preopened = False
+        capture_expectation = None
+        if self._risk_decision_store is not None and hasattr(
+            self._risk_decision_store, "begin_capture"
+        ):
+            capture_preopened = True
+            try:
+                capture_expectation = self._risk_decision_store.begin_capture(risk_record)
+            except Exception:  # evidence accounting is fail-soft, but never reopened after effect
+                logger.warning(
+                    "risk capture expectation failed before effect intent=%s",
+                    intent.intent_id,
+                    exc_info=True,
+                )
         action = (
             OrderAction.ADD if intent.leg_role is LegRole.ADD else OrderAction.ENTRY
         )
@@ -298,6 +345,13 @@ class EntryPreparationService:
         try:
             outcome = self._effect_store.prepare(order, reservation)
         except ReservationCapExceeded:  # noqa: B012 — see the finally below (records, never returns)
+            if hasattr(self._effect_store, "record_post_risk_disposition"):
+                try:
+                    self._effect_store.record_post_risk_disposition(
+                        order, reason="reservation_contention", available_at=now
+                    )
+                except Exception:
+                    logger.warning("post-risk contention capture failed", exc_info=True)
             # Capacity contention (group/portfolio/cluster cap full): a soft risk
             # denial, resolved via a typed exception rather than message sniffing.
             contention = RiskDecision(False, ("reservation_contention",))
@@ -315,6 +369,13 @@ class EntryPreparationService:
                 None,
             )
         except ApprovalConflict:
+            if hasattr(self._effect_store, "record_post_risk_disposition"):
+                try:
+                    self._effect_store.record_post_risk_disposition(
+                        order, reason="approval_conflict", available_at=now
+                    )
+                except Exception:
+                    logger.warning("post-risk conflict capture failed", exc_info=True)
             # Integrity aborts must still leave a durable deny record
             # (구조확정 5: every deny is written before it surfaces).
             self._record_binding(
@@ -342,6 +403,9 @@ class EntryPreparationService:
                 arming_state=evaluated_arming_state,
                 now=now,
                 book_received_at=book_received_at,
+                prepared_record=risk_record,
+                capture_expectation=capture_expectation,
+                capture_preopened=capture_preopened,
             )
         result_action = (
             EntryPreparationAction.PREPARED

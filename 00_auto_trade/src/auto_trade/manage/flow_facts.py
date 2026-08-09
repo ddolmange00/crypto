@@ -66,10 +66,18 @@ No I/O, no env, no order submission — reads the frame + caller-supplied scalar
 from __future__ import annotations
 
 import math
+import hashlib
+import json
 from dataclasses import dataclass
+from enum import Enum
 from typing import List, Optional, Sequence, Tuple
 
 from auto_trade.manage.models import Situation, SituationFact
+from auto_trade.manage.evaluations import (
+    PredicateState,
+    ProducerEvaluationBatchV1,
+    build_producer_batch,
+)
 from auto_trade.manage.ports import ManageFrame
 from auto_trade.manage.soft_facts import _finite
 from auto_trade.observe.indicators import build_bar_flow_facts
@@ -172,6 +180,78 @@ class ReversalConfig:
 
 
 @dataclass(frozen=True)
+class FlowMetricEvidence:
+    """Compact provenance for one derived flow read.
+
+    The durable decision context needs to distinguish a measured non-fire from an unavailable
+    statistic.  Raw arrays stay in the observation store; this object records the sufficient
+    summary and a digest of the exact point-in-time sample used by the reader.
+    """
+
+    metric_id: str
+    status: str
+    value: Optional[float]
+    sample_n: int
+    baseline_n: int
+    minimum_n: int
+    window_seconds: float
+    window_start_epoch: float
+    window_end_epoch: float
+    support_start_epoch: float
+    support_end_epoch: float
+    available_at_epoch: Optional[float] = None
+    current_raw: Optional[float] = None
+    lag_raw: Optional[float] = None
+    baseline_center: Optional[float] = None
+    baseline_scale: Optional[float] = None
+    sample_digest: str = ""
+    missing_reason: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        if not self.metric_id:
+            raise ValueError("metric_id must be non-empty")
+        if self.status not in {"measured", "unevaluable"}:
+            raise ValueError("status must be measured or unevaluable")
+        for name in ("sample_n", "baseline_n", "minimum_n"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"{name} must be a non-negative integer")
+        if not math.isfinite(self.window_seconds) or self.window_seconds <= 0:
+            raise ValueError("window_seconds must be finite and positive")
+        if (
+            not math.isfinite(self.window_start_epoch)
+            or not math.isfinite(self.window_end_epoch)
+            or self.window_end_epoch < self.window_start_epoch
+        ):
+            raise ValueError("evidence window epochs are invalid")
+        if (
+            not math.isfinite(self.support_start_epoch)
+            or not math.isfinite(self.support_end_epoch)
+            or self.support_end_epoch < self.support_start_epoch
+            or self.support_start_epoch > self.window_start_epoch
+            or self.support_end_epoch < self.window_end_epoch
+        ):
+            raise ValueError("evidence support window must cover the derivation window")
+        if self.available_at_epoch is not None and (
+            isinstance(self.available_at_epoch, bool)
+            or not math.isfinite(self.available_at_epoch)
+            or self.available_at_epoch > self.support_end_epoch
+        ):
+            raise ValueError("available_at_epoch must be finite and within the PIT ceiling")
+        for name in ("value", "current_raw", "lag_raw", "baseline_center", "baseline_scale"):
+            value = getattr(self, name)
+            if value is not None and (isinstance(value, bool) or not math.isfinite(value)):
+                raise ValueError(f"{name} must be finite when present")
+        if not self.sample_digest:
+            raise ValueError("sample_digest must be non-empty")
+        if self.status == "measured":
+            if self.value is None or self.missing_reason is not None:
+                raise ValueError("measured evidence requires value and no missing_reason")
+        elif not self.missing_reason:
+            raise ValueError("unevaluable evidence requires missing_reason")
+
+
+@dataclass(frozen=True)
 class FlowReads:
     """Caller-supplied rolling-distribution flow reads (each ``None`` -> that factor abstains).
 
@@ -196,6 +276,63 @@ class FlowReads:
     # Percentile RANK of the current funding within its 30d distribution ([0, 1]; 0 = most negative,
     # 1 = most positive). The detector re-orients "held-side crowding" by side.
     funding_pct_rank: Optional[float] = None
+    # Point-in-time compact summaries for the five values above.  Empty preserves compatibility for
+    # pure callers/tests that construct FlowReads directly; the production reader always supplies it.
+    evidence: Tuple[FlowMetricEvidence, ...] = ()
+    source_status: str = "direct"
+    source_reason: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        if not all(isinstance(item, FlowMetricEvidence) for item in self.evidence):
+            raise ValueError("evidence must contain FlowMetricEvidence values")
+        metric_ids = tuple(item.metric_id for item in self.evidence)
+        if len(metric_ids) != len(set(metric_ids)):
+            raise ValueError("flow evidence metric_id values must be unique")
+        if self.source_status not in {"direct", "measured", "unwired", "error"}:
+            raise ValueError("flow reads source_status is invalid")
+        if self.source_status in {"unwired", "error"} and not self.source_reason:
+            raise ValueError("unwired/error flow reads require source_reason")
+        if self.source_reason is not None and not self.source_reason.strip():
+            raise ValueError("source_reason must be non-empty when present")
+
+
+class FactorEvaluationState(str, Enum):
+    FIRED = "fired"
+    NOT_FIRED = "not_fired"
+    UNEVALUABLE = "unevaluable"
+
+
+FLOW_FACTOR_IDS = ("oi_unwind", "taker_flip", "funding_crowding")
+
+
+@dataclass(frozen=True)
+class FlowFactorEvaluation:
+    """Three-state result from one market-flow predicate."""
+
+    factor_id: str
+    state: FactorEvaluationState
+    evidence_refs: Tuple[str, ...]
+    reason: str
+    input_digest: str
+
+    def __post_init__(self) -> None:
+        if self.factor_id not in FLOW_FACTOR_IDS or not isinstance(
+            self.state, FactorEvaluationState
+        ):
+            raise ValueError("factor evaluation id/state is invalid")
+        if not self.reason or not self.input_digest:
+            raise ValueError("factor evaluation reason must be non-empty")
+        if not all(isinstance(ref, str) and ref for ref in self.evidence_refs):
+            raise ValueError("factor evaluation evidence refs must be non-empty strings")
+        if self.state is FactorEvaluationState.FIRED:
+            if not self.evidence_refs:
+                raise ValueError("a fired flow factor must carry evidence refs")
+        elif self.evidence_refs:
+            raise ValueError("a non-fired flow factor cannot carry evidence refs")
+        if len(self.input_digest) != 64 or any(
+            char not in "0123456789abcdef" for char in self.input_digest
+        ):
+            raise ValueError("factor evaluation input_digest must be lowercase sha256")
 
 
 def _fmt(value: float) -> str:
@@ -258,24 +395,194 @@ def _funding_crowding(
     return None
 
 
+def evaluate_flow_factors(
+    frame: ManageFrame,
+    reads: FlowReads,
+    config: AdverseFlowConfig,
+) -> Tuple[FlowFactorEvaluation, ...]:
+    """Evaluate every flow predicate exactly once without collapsing unavailable into non-fire."""
+    if not isinstance(frame, ManageFrame):
+        raise ValueError("frame must be a ManageFrame")
+    if not isinstance(reads, FlowReads):
+        raise ValueError("reads must be a FlowReads")
+    if not isinstance(config, AdverseFlowConfig):
+        raise ValueError("config must be an AdverseFlowConfig")
+
+    input_digest = _factor_input_digest(frame, reads, config)
+    evaluations: List[FlowFactorEvaluation] = []
+
+    oi_missing = tuple(
+        name
+        for name, value in (
+            ("oi_delta_z", _finite(reads.oi_delta_z)),
+            ("price_change_frac", _finite(reads.price_change_frac)),
+        )
+        if value is None
+    )
+    oi_detail = _oi_unwind(frame, reads, config) if not oi_missing else None
+    evaluations.append(
+        FlowFactorEvaluation(
+            factor_id="oi_unwind",
+            state=(
+                FactorEvaluationState.UNEVALUABLE
+                if oi_missing
+                else FactorEvaluationState.FIRED
+                if oi_detail is not None
+                else FactorEvaluationState.NOT_FIRED
+            ),
+            evidence_refs=((oi_detail,) if oi_detail is not None else ()),
+            reason=(
+                f"missing:{','.join(oi_missing)}"
+                if oi_missing
+                else oi_detail or "threshold_not_met"
+            ),
+            input_digest=input_digest,
+        )
+    )
+
+    run = _finite_int(reads.taker_ratio_run_signed)
+    taker_z = _finite(reads.taker_ratio_z)
+    taker_missing = tuple(
+        name
+        for name, value in (("taker_ratio_run_signed", run), ("taker_ratio_z", taker_z))
+        if value is None
+    )
+    taker_detail = _taker_flip(frame, reads, config) if not taker_missing else None
+    evaluations.append(
+        FlowFactorEvaluation(
+            factor_id="taker_flip",
+            state=(
+                FactorEvaluationState.UNEVALUABLE
+                if taker_missing
+                else FactorEvaluationState.FIRED
+                if taker_detail is not None
+                else FactorEvaluationState.NOT_FIRED
+            ),
+            evidence_refs=((taker_detail,) if taker_detail is not None else ()),
+            reason=(
+                f"missing:{','.join(taker_missing)}"
+                if taker_missing
+                else taker_detail or "threshold_not_met"
+            ),
+            input_digest=input_digest,
+        )
+    )
+
+    rank = _finite(reads.funding_pct_rank)
+    price = _finite(reads.price_change_frac)
+    funding_missing = tuple(
+        name
+        for name, value in (("funding_pct_rank", rank), ("price_change_frac", price))
+        if value is None
+    )
+    funding_invalid = rank is not None and not 0.0 <= rank <= 1.0
+    funding_detail = (
+        _funding_crowding(frame, reads, config)
+        if not funding_missing and not funding_invalid
+        else None
+    )
+    evaluations.append(
+        FlowFactorEvaluation(
+            factor_id="funding_crowding",
+            state=(
+                FactorEvaluationState.UNEVALUABLE
+                if funding_missing or funding_invalid
+                else FactorEvaluationState.FIRED
+                if funding_detail is not None
+                else FactorEvaluationState.NOT_FIRED
+            ),
+            evidence_refs=((funding_detail,) if funding_detail is not None else ()),
+            reason=(
+                f"missing:{','.join(funding_missing)}"
+                if funding_missing
+                else "invalid:funding_pct_rank"
+                if funding_invalid
+                else funding_detail or "threshold_not_met"
+            ),
+            input_digest=input_digest,
+        )
+    )
+    return tuple(evaluations)
+
+
+def _factor_input_digest(frame: ManageFrame, reads: FlowReads, config: AdverseFlowConfig) -> str:
+    payload = {
+        "side": frame.position.side.value,
+        "reads": {
+            "oi_delta_z": reads.oi_delta_z,
+            "price_change_frac": reads.price_change_frac,
+            "taker_ratio_z": reads.taker_ratio_z,
+            "taker_ratio_run_signed": reads.taker_ratio_run_signed,
+            "funding_pct_rank": reads.funding_pct_rank,
+        },
+        "config": {
+            "oi_unwind_z": config.oi_unwind_z,
+            "taker_min_run": config.taker_min_run,
+            "taker_flip_z": config.taker_flip_z,
+            "funding_crowd_pct": config.funding_crowd_pct,
+            "adverse_min_factors": config.adverse_min_factors,
+        },
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _resolved_factor_evaluations(
+    frame: ManageFrame,
+    reads: FlowReads,
+    config: AdverseFlowConfig,
+    evaluations: Optional[Sequence[FlowFactorEvaluation]],
+) -> Tuple[FlowFactorEvaluation, ...]:
+    resolved = tuple(evaluations) if evaluations is not None else evaluate_flow_factors(frame, reads, config)
+    if not all(isinstance(item, FlowFactorEvaluation) for item in resolved):
+        raise ValueError("factor_evaluations must contain FlowFactorEvaluation values")
+    expected_ids = set(FLOW_FACTOR_IDS)
+    actual_ids = [item.factor_id for item in resolved]
+    if len(actual_ids) != len(expected_ids) or set(actual_ids) != expected_ids:
+        raise ValueError("factor_evaluations must contain each canonical factor exactly once")
+    expected_digest = _factor_input_digest(frame, reads, config)
+    if any(item.input_digest != expected_digest for item in resolved):
+        raise ValueError("factor_evaluations do not match the supplied reads/config")
+    return resolved
+
+
+def validate_flow_factor_evaluations(
+    frame: ManageFrame,
+    reads: FlowReads,
+    config: AdverseFlowConfig,
+    evaluations: Sequence[FlowFactorEvaluation],
+) -> Tuple[FlowFactorEvaluation, ...]:
+    """Bind an externally carried evaluation batch to its exact frame/reads/config inputs."""
+    resolved = _resolved_factor_evaluations(frame, reads, config, evaluations)
+    expected = evaluate_flow_factors(frame, reads, config)
+    if resolved != expected:
+        raise ValueError("flow factor evaluations differ from canonical recomputation")
+    return resolved
+
+
 def _flow_factor_details(
-    frame: ManageFrame, reads: FlowReads, config: AdverseFlowConfig
+    frame: ManageFrame,
+    reads: FlowReads,
+    config: AdverseFlowConfig,
+    evaluations: Optional[Sequence[FlowFactorEvaluation]] = None,
 ) -> List[str]:
     """The fired flow-factor evidence details (SSOT shared by ADVERSE and REVERSAL category (3))."""
-    details: List[str] = []
-    for factor in (_oi_unwind, _taker_flip, _funding_crowding):
-        detail = factor(frame, reads, config)
-        if detail is not None:
-            details.append(detail)
-    return details
+    resolved = _resolved_factor_evaluations(frame, reads, config, evaluations)
+    return [
+        ref
+        for item in resolved
+        if item.state is FactorEvaluationState.FIRED
+        for ref in item.evidence_refs
+    ]
 
 
-def classify_adverse_situation(
+def evaluate_adverse_situation(
     frame: ManageFrame,
     *,
     flow_reads: FlowReads,
     config: AdverseFlowConfig,
     opposite_flow_excess: Optional[bool] = None,
+    factor_evaluations: Optional[Sequence[FlowFactorEvaluation]] = None,
 ) -> tuple[SituationFact, ...]:
     """Emit 0-or-1 ``ADVERSE_LIQUIDITY_SHIFT`` (P2 PARTIAL_EXIT) from the flow factors (pure).
 
@@ -293,18 +600,67 @@ def classify_adverse_situation(
         raise ValueError("flow_reads must be a FlowReads")
     if not isinstance(config, AdverseFlowConfig):
         raise ValueError("config must be an AdverseFlowConfig")
-    details = _flow_factor_details(frame, flow_reads, config)
+    resolved_evaluations = _resolved_factor_evaluations(
+        frame, flow_reads, config, factor_evaluations
+    )
+    details = _flow_factor_details(frame, flow_reads, config, resolved_evaluations)
     if opposite_flow_excess is True:
         details = (*details, "opposite_flow:excess")
-    if len(details) < config.adverse_min_factors:
-        return ()
-    return (
-        SituationFact(
-            situation=Situation.ADVERSE_LIQUIDITY_SHIFT,
-            observed_at=frame.observed_at,
-            evidence_refs=(f"frame:{frame.frame_id}", *details),
-        ),
+    fired_factor_count = sum(
+        item.state is FactorEvaluationState.FIRED for item in resolved_evaluations
     )
+    if opposite_flow_excess is True:
+        fired_factor_count += 1
+    unknown_count = sum(
+        item.state is FactorEvaluationState.UNEVALUABLE for item in resolved_evaluations
+    ) + int(opposite_flow_excess is None)
+    state = (
+        PredicateState.FIRED
+        if fired_factor_count >= config.adverse_min_factors
+        else PredicateState.UNEVALUABLE
+        if fired_factor_count + unknown_count >= config.adverse_min_factors
+        else PredicateState.NOT_FIRED
+    )
+    return build_producer_batch(
+        producer_id="manage.adverse_flow",
+        producer_version="adverse_flow.v2",
+        observed_at=frame.observed_at,
+        input_payload={
+            "frame": frame,
+            "flow_reads": flow_reads,
+            "config": config,
+            "opposite_flow_excess": opposite_flow_excess,
+            "factor_evaluations": resolved_evaluations,
+        },
+        rows=((
+            "adverse_liquidity_shift",
+            Situation.ADVERSE_LIQUIDITY_SHIFT,
+            state,
+            "factor_quorum_fired" if state is PredicateState.FIRED else (
+                "factor_quorum_unevaluable" if state is PredicateState.UNEVALUABLE
+                else "factor_quorum_false"
+            ),
+            (f"frame:{frame.frame_id}", *details) if state is PredicateState.FIRED else (),
+        ),),
+    )
+
+
+def classify_adverse_situation(
+    frame: ManageFrame,
+    *,
+    flow_reads: FlowReads,
+    config: AdverseFlowConfig,
+    opposite_flow_excess: Optional[bool] = None,
+    factor_evaluations: Optional[Sequence[FlowFactorEvaluation]] = None,
+) -> tuple[SituationFact, ...]:
+    """Compatibility fact projection of :func:`evaluate_adverse_situation`."""
+    return evaluate_adverse_situation(
+        frame,
+        flow_reads=flow_reads,
+        config=config,
+        opposite_flow_excess=opposite_flow_excess,
+        factor_evaluations=factor_evaluations,
+    ).facts
 
 
 def _volume_expanded(candles: Sequence[CandleBar], config: ReversalConfig) -> Optional[bool]:
@@ -396,7 +752,14 @@ def _momentum_collapsed(momentum_value: Optional[float], config: ReversalConfig)
     return None
 
 
-def classify_reversal_situation(
+@dataclass(frozen=True)
+class ReversalCategoryEvaluation:
+    category_id: str
+    state: FactorEvaluationState
+    evidence_refs: Tuple[str, ...] = ()
+
+
+def evaluate_reversal_categories(
     frame: ManageFrame,
     *,
     htf_candles: Sequence[CandleBar],
@@ -405,7 +768,83 @@ def classify_reversal_situation(
     reversal_config: ReversalConfig,
     flow_config: AdverseFlowConfig,
     opposite_flow_excess: Optional[bool] = None,
-) -> tuple[SituationFact, ...]:
+    factor_evaluations: Optional[Sequence[FlowFactorEvaluation]] = None,
+) -> tuple[ReversalCategoryEvaluation, ...]:
+    """Evaluate the four reversal categories without collapsing unknown into false."""
+
+    side = frame.position.side
+    bars = tuple(htf_candles)
+    pattern_ref = _htf_reversal_pattern(bars, side, reversal_config)
+    if pattern_ref is not None:
+        pattern_state = FactorEvaluationState.FIRED
+    elif len(bars) < max(3, reversal_config.vol_min_bars + 1):
+        pattern_state = FactorEvaluationState.UNEVALUABLE
+    else:
+        pattern_state = FactorEvaluationState.NOT_FIRED
+
+    momentum_ref = _momentum_collapsed(momentum_value, reversal_config)
+    momentum_state = (
+        FactorEvaluationState.UNEVALUABLE
+        if _finite(momentum_value) is None
+        else (
+            FactorEvaluationState.FIRED
+            if momentum_ref is not None
+            else FactorEvaluationState.NOT_FIRED
+        )
+    )
+    evaluations = (
+        tuple(factor_evaluations)
+        if factor_evaluations is not None
+        else evaluate_flow_factors(frame, flow_reads, flow_config)
+    )
+    flow_details = _flow_factor_details(frame, flow_reads, flow_config, evaluations)
+    if flow_details:
+        flow_state = FactorEvaluationState.FIRED
+    elif any(item.state is FactorEvaluationState.UNEVALUABLE for item in evaluations):
+        flow_state = FactorEvaluationState.UNEVALUABLE
+    else:
+        flow_state = FactorEvaluationState.NOT_FIRED
+    opposite_state = (
+        FactorEvaluationState.UNEVALUABLE
+        if opposite_flow_excess is None
+        else (
+            FactorEvaluationState.FIRED
+            if opposite_flow_excess
+            else FactorEvaluationState.NOT_FIRED
+        )
+    )
+    return (
+        ReversalCategoryEvaluation(
+            "htf_pattern", pattern_state, () if pattern_ref is None else (pattern_ref,)
+        ),
+        ReversalCategoryEvaluation(
+            "momentum", momentum_state, () if momentum_ref is None else (momentum_ref,)
+        ),
+        ReversalCategoryEvaluation(
+            "flow", flow_state, tuple(flow_details)
+        ),
+        ReversalCategoryEvaluation(
+            "opposite_flow",
+            opposite_state,
+            ("opposite_flow:excess",)
+            if opposite_state is FactorEvaluationState.FIRED
+            else (),
+        ),
+    )
+
+
+def evaluate_reversal_situation(
+    frame: ManageFrame,
+    *,
+    htf_candles: Sequence[CandleBar],
+    momentum_value: Optional[float],
+    flow_reads: FlowReads,
+    reversal_config: ReversalConfig,
+    flow_config: AdverseFlowConfig,
+    opposite_flow_excess: Optional[bool] = None,
+    factor_evaluations: Optional[Sequence[FlowFactorEvaluation]] = None,
+    category_evaluations: Optional[Sequence[ReversalCategoryEvaluation]] = None,
+) -> ProducerEvaluationBatchV1:
     """Emit 0-or-1 ``REVERSAL_EVIDENCE`` (P2 EXIT_ONLY) from a >= 3-category confluence (pure).
 
     S8 (스위칭 점화 — ≥3 요구 불변): FOUR heterogeneous categories are now available — (1) HTF
@@ -438,47 +877,122 @@ def classify_reversal_situation(
         raise ValueError("reversal_config must be a ReversalConfig")
     if not isinstance(flow_config, AdverseFlowConfig):
         raise ValueError("flow_config must be an AdverseFlowConfig")
-    side = frame.position.side
-    pattern_ref = _htf_reversal_pattern(htf_candles, side, reversal_config)
-    momentum_ref = _momentum_collapsed(momentum_value, reversal_config)
-    flow_details = _flow_factor_details(frame, flow_reads, flow_config)
+    categories = (
+        tuple(category_evaluations)
+        if category_evaluations is not None
+        else evaluate_reversal_categories(
+            frame,
+            htf_candles=htf_candles,
+            momentum_value=momentum_value,
+            flow_reads=flow_reads,
+            reversal_config=reversal_config,
+            flow_config=flow_config,
+            opposite_flow_excess=opposite_flow_excess,
+            factor_evaluations=factor_evaluations,
+        )
+    )
+    if tuple(item.category_id for item in categories) != (
+        "htf_pattern",
+        "momentum",
+        "flow",
+        "opposite_flow",
+    ):
+        raise ValueError("reversal category evaluations are incomplete")
     # >= 3 heterogeneous categories required (research.md §4 — the BAR is invariant; S8 only added
     # a 4th independent category to confirm against).
     confirmed = [
-        ref
-        for ref in (
-            pattern_ref,
-            momentum_ref,
-            flow_details[0] if flow_details else None,
-            "opposite_flow:excess" if opposite_flow_excess is True else None,
-        )
-        if ref is not None
+        item
+        for item in categories
+        if item.state is FactorEvaluationState.FIRED
     ]
-    if len(confirmed) < 3:
-        return ()
-    return (
-        SituationFact(
-            situation=Situation.REVERSAL_EVIDENCE,
-            observed_at=frame.observed_at,
-            evidence_refs=(
-                f"frame:{frame.frame_id}",
-                *((pattern_ref,) if pattern_ref is not None else ()),
-                *((momentum_ref,) if momentum_ref is not None else ()),
-                *flow_details,
-                *(("opposite_flow:excess",) if opposite_flow_excess is True else ()),
-                # Record-only annotation of the bar-aligned flow at the reversal bar (DC-2). Computed
-                # AFTER the three-category gate above, so it cannot participate in the decision.
-                *bar_flow_evidence(htf_candles),
-            ),
-        ),
+    unknown_count = sum(
+        item.state is FactorEvaluationState.UNEVALUABLE for item in categories
     )
+    state = (
+        PredicateState.FIRED
+        if len(confirmed) >= 3
+        else PredicateState.UNEVALUABLE
+        if len(confirmed) + unknown_count >= 3
+        else PredicateState.NOT_FIRED
+    )
+    refs = (
+        (
+            f"frame:{frame.frame_id}",
+            *(ref for item in confirmed for ref in item.evidence_refs),
+            *bar_flow_evidence(htf_candles),
+        )
+        if state is PredicateState.FIRED
+        else ()
+    )
+    return build_producer_batch(
+        producer_id="manage.reversal",
+        producer_version="reversal.v2",
+        observed_at=frame.observed_at,
+        input_payload={
+            "frame": frame,
+            "htf_candles": tuple(htf_candles),
+            "momentum_value": momentum_value,
+            "flow_reads": flow_reads,
+            "reversal_config": reversal_config,
+            "flow_config": flow_config,
+            "opposite_flow_excess": opposite_flow_excess,
+            "factor_evaluations": tuple(factor_evaluations or ()),
+            "category_evaluations": categories,
+        },
+        rows=((
+            "reversal_evidence",
+            Situation.REVERSAL_EVIDENCE,
+            state,
+            "category_quorum_fired" if state is PredicateState.FIRED else (
+                "category_quorum_unevaluable" if state is PredicateState.UNEVALUABLE
+                else "category_quorum_false"
+            ),
+            refs,
+        ),),
+    )
+
+
+def classify_reversal_situation(
+    frame: ManageFrame,
+    *,
+    htf_candles: Sequence[CandleBar],
+    momentum_value: Optional[float],
+    flow_reads: FlowReads,
+    reversal_config: ReversalConfig,
+    flow_config: AdverseFlowConfig,
+    opposite_flow_excess: Optional[bool] = None,
+    factor_evaluations: Optional[Sequence[FlowFactorEvaluation]] = None,
+    category_evaluations: Optional[Sequence[ReversalCategoryEvaluation]] = None,
+) -> tuple[SituationFact, ...]:
+    """Compatibility fact projection of :func:`evaluate_reversal_situation`."""
+    return evaluate_reversal_situation(
+        frame,
+        htf_candles=htf_candles,
+        momentum_value=momentum_value,
+        flow_reads=flow_reads,
+        reversal_config=reversal_config,
+        flow_config=flow_config,
+        opposite_flow_excess=opposite_flow_excess,
+        factor_evaluations=factor_evaluations,
+        category_evaluations=category_evaluations,
+    ).facts
 
 
 __all__ = [
     "AdverseFlowConfig",
+    "FactorEvaluationState",
+    "FLOW_FACTOR_IDS",
+    "FlowFactorEvaluation",
+    "FlowMetricEvidence",
     "FlowReads",
     "ReversalConfig",
+    "ReversalCategoryEvaluation",
     "bar_flow_evidence",
     "classify_adverse_situation",
     "classify_reversal_situation",
+    "evaluate_adverse_situation",
+    "evaluate_flow_factors",
+    "evaluate_reversal_situation",
+    "evaluate_reversal_categories",
+    "validate_flow_factor_evaluations",
 ]

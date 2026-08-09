@@ -11,10 +11,17 @@ from typing import Optional, Tuple
 # registered in ``infra.config`` (``APP_SCAN_INTERVAL_KEY`` / ``APP_SCAN_TIMEOUT_KEY``),
 # mirroring how ``observe.conditions`` keeps the O5 dial defaults at the consumer. The
 # 30s interval is the V2 SSOT (``config/settings.py`` ``scan_interval_seconds=30``); the
-# 20s per-tick timeout is a conservative ceiling below the interval so a slow tick is
-# coalesced (loops.py) rather than overlapping the next.
-DEFAULT_SCAN_INTERVAL_SECONDS: float = 30.0
-DEFAULT_SCAN_TIMEOUT_SECONDS: float = 20.0
+# per-tick timeout must stay **strictly below** the interval so a slow tick is coalesced
+# (loops.py) rather than overlapping the next.
+#
+# 2026-08-08 (Windows / flaky TLS): each symbol issues ~12 public GETs; a hung SSL
+# handshake burns multi-second budget. 20s (and even 28s under 30s interval) still
+# produced TimeoutError cascades → LoopEscalation on this host. Raise the *pair*
+# together so the below-interval coalesce contract holds while the 6-symbol book
+# has room for one slow wave + transport blip retry without cancelling in-flight
+# executor work (cancelled ticks leave threads running and pile load onto the next).
+DEFAULT_SCAN_INTERVAL_SECONDS: float = 45.0
+DEFAULT_SCAN_TIMEOUT_SECONDS: float = 40.0
 
 # Consumer-side default for the scenario-watch cadence dial (``APP_WATCH_INTERVAL_KEY``).
 # The watch loop advances stored scenario legs; a 5s interval reacts to intrabar trigger

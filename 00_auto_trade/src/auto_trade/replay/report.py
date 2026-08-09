@@ -192,12 +192,19 @@ def _optional_text(value: object) -> Optional[str]:
 
 
 def _connect_readonly(path: Path) -> Optional[sqlite3.Connection]:
-    """``mode=ro`` 접속 — 파일이 없거나 열 수 없으면 None(부재는 부재로 보고한다)."""
+    """완료된 replay store를 byte-identical immutable reader로 연다.
+
+    Windows SQLite는 ``mode=ro``만으로도 WAL 모드 DB 옆에 빈 ``-wal`` 파일을 만들 수
+    있다. WAL이 없을 때는 ``immutable=1``로 그 생성을 막는다. 기존 WAL이 있으면 아직
+    체크포인트되지 않은 durable row가 있을 수 있으므로 일반 read-only 연결로 함께 읽는다.
+    """
     if not path.is_file():
         return None
     try:
+        wal_path = path.with_name(f"{path.name}-wal")
+        immutable = "" if wal_path.is_file() else "&immutable=1"
         connection = sqlite3.connect(
-            f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0
+            f"{path.resolve().as_uri()}?mode=ro{immutable}", uri=True, timeout=5.0
         )
     except sqlite3.Error as exc:
         logger.warning("quant report cannot open %s read-only: %s", path, exc)

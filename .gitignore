@@ -3,6 +3,18 @@
 .env.*
 *.bak.*
 
+# 노트북 이전용 시크릿 패키지 (CRYPTO .env + STOCKBOT_V3 env — 문서 자체가 "GitHub 미업로드" 명시)
+docs/PASSWORD.txt
+docs/project_secrets.tgz.enc
+docs/README_복원방법.txt
+docs/decrypt_here.sh
+
+# === 런타임 로그·락 (머신-로컬) ===
+logs/
+
+# === 진단 프로브 잔재 (실 store 사본 — 커밋 금지) ===
+.tmp_probe_*/
+
 # === 런타임 상태 (서버 authoritative, 대용량 — 동기화 제외) ===
 data/
 reports/
@@ -19,7 +31,10 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 .venv/
+.venv-win/
 venv/
+desktop/windows/build/
+desktop/windows/dist/
 
 # === OS / 에디터 ===
 .DS_Store

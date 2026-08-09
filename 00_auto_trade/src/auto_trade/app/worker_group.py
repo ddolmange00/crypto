@@ -26,7 +26,7 @@ import asyncio
 import logging
 from typing import Mapping, Tuple, Optional
 
-from auto_trade.app.loops import CadencedLoop, LoopPolicy
+from auto_trade.app.loops import CadencedLoop, LoopPolicy, DEFAULT_CONSECUTIVE_FAILURE_BUDGET
 from auto_trade.app.supervisor import RestartPolicy, TaskSupervisor, WorkerSpec
 from auto_trade.app.ticks import RuntimeTicks
 from auto_trade.observe.sources.binance_ws import ForceOrderCollector
@@ -88,11 +88,17 @@ logger = logging.getLogger(__name__)
 # unreachable for tick-level failure (only instant worker crashes tripped it). 900s = 5 cycles
 # of the slowest critical loop; the dial relationship is locked by
 # tests/auto_trade/app/test_supervisor.py::test_restart_window_reaches_given_up_for_persistent_loop_failure.
+_CRITICAL_MAX_RESTARTS = 5
+_CRITICAL_MAX_BACKOFF_SECONDS = 30.0
 _DEFAULT_RESTART_POLICY = RestartPolicy(
-    max_restarts=5,
-    window_seconds=900.0,
+    max_restarts=_CRITICAL_MAX_RESTARTS,
+    window_seconds=_CRITICAL_MAX_RESTARTS
+    * (
+        DEFAULT_CONSECUTIVE_FAILURE_BUDGET * DEFAULT_SCAN_INTERVAL_SECONDS
+        + _CRITICAL_MAX_BACKOFF_SECONDS
+    ),
     initial_backoff_seconds=1.0,
-    max_backoff_seconds=30.0,
+    max_backoff_seconds=_CRITICAL_MAX_BACKOFF_SECONDS,
 )
 # Bounded graceful-shutdown deadline: on stop, the supervisor is awaited this long before its
 # task is cancelled, so a worker stuck mid-executor-call can never block shutdown forever

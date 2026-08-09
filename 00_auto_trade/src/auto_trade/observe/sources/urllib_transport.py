@@ -26,6 +26,7 @@ POST, or order surface exists here — the guard rejects any non-public-GET requ
 
 from __future__ import annotations
 
+import logging
 import math
 import time
 import urllib.error
@@ -33,6 +34,8 @@ import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 from urllib.parse import urlsplit
+
+logger = logging.getLogger(__name__)
 
 from auto_trade.infra.endpoints import BINANCE_PUBLIC_USDM_REST_URL
 from auto_trade.infra.market_data import (
@@ -48,7 +51,14 @@ from auto_trade.observe.sources.base import TransportNetworkError, TransportResp
 
 # Neutral identifier so the exchange sees a named, unauthenticated read client.
 DEFAULT_USER_AGENT = "auto-trade-observe/1.0"
-DEFAULT_TIMEOUT_SECONDS = 10.0
+# Per-GET wall budget. Must stay below passive-tape tick timeout (15s) and well inside
+# the scan tick budget. 8s fails a hung TLS handshake faster than 10s so one stall is
+# less likely to exhaust the whole scan tick (scan stability 2026-08-08).
+DEFAULT_TIMEOUT_SECONDS = 8.0
+# Wire-only retries (DNS/connect/TLS/timeout — no HTTP status). HTTP 429/418 still
+# surface verbatim for the producer's CooldownRequired path; we never retry those here.
+DEFAULT_NETWORK_ATTEMPTS = 2
+_NETWORK_RETRY_SLEEP_SECONDS = 0.25
 
 # Credential-bearing request headers must never travel on the public read wire — a
 # signed key, bearer token, or session cookie would silently authenticate an
@@ -105,11 +115,14 @@ class UrllibPublicRestTransport:
         user_agent: str = DEFAULT_USER_AGENT,
         allowed_base_url: str = BINANCE_PUBLIC_USDM_REST_URL,
         clock: Optional[Callable[[], tuple[datetime, float]]] = None,
+        network_attempts: int = DEFAULT_NETWORK_ATTEMPTS,
     ) -> None:
         if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be finite and positive")
         if not user_agent.strip():
             raise ValueError("user_agent must be non-empty")
+        if int(network_attempts) < 1:
+            raise ValueError("network_attempts must be >= 1")
         base = urlsplit(allowed_base_url)
         if base.scheme != "https" or not base.netloc:
             raise ValueError("allowed_base_url must be an https URL with a host")
@@ -122,6 +135,7 @@ class UrllibPublicRestTransport:
         # durations, not instants (exchange_clock.py::now_with_monotonic).
         self._clock: Callable[[], tuple[datetime, float]] = clock or _now
         self.timeout_seconds = timeout_seconds
+        self._network_attempts = int(network_attempts)
         self._user_agent = user_agent
         self._allowed_scheme = base.scheme
         self._allowed_netloc = base.netloc
@@ -131,37 +145,62 @@ class UrllibPublicRestTransport:
         urllib_request = urllib.request.Request(
             request.url, headers=self._headers(request), method="GET"
         )
-        try:
-            with self._opener(urllib_request, self.timeout_seconds) as response:
-                # Stamp the receive clocks at header reception (urlopen return),
-                # *before* draining the body: a slow/large download must not shrink
-                # the field's apparent receive-age (make it look fresher than it is).
+        last_network_exc: Optional[BaseException] = None
+        for attempt in range(1, self._network_attempts + 1):
+            try:
+                with self._opener(urllib_request, self.timeout_seconds) as response:
+                    # Stamp the receive clocks at header reception (urlopen return),
+                    # *before* draining the body: a slow/large download must not shrink
+                    # the field's apparent receive-age (make it look fresher than it is).
+                    received_time, received_monotonic = self._clock()
+                    status = int(response.status)
+                    headers = _normalize_headers(response.headers)
+                    body = response.read()
+                return TransportResponse(
+                    status_code=status,
+                    # Binance serves UTF-8 JSON; malformed bytes decode to replacement chars
+                    # and surface downstream as INVALID JSON (fail-closed at the producer).
+                    body=body.decode("utf-8", errors="replace"),
+                    headers=headers,
+                    received_time=received_time,
+                    received_monotonic=received_monotonic,
+                )
+            except urllib.error.HTTPError as exc:
+                # An HTTP status *was* obtained: return it verbatim (429/418/4xx/5xx, and
+                # a 3xx the no-redirect opener refused to follow) so the producer grades /
+                # raises the cooldown. Never retried here — rate-limit backoff is the
+                # producer's CooldownRequired path, not a silent re-GET.
                 received_time, received_monotonic = self._clock()
-                status = int(response.status)
-                headers = _normalize_headers(response.headers)
-                body = response.read()
-        except urllib.error.HTTPError as exc:
-            # An HTTP status *was* obtained: return it verbatim (429/418/4xx/5xx, and
-            # a 3xx the no-redirect opener refused to follow) so the producer grades /
-            # raises the cooldown. HTTPError is itself a readable response, so this is
-            # not an error path from our POV. Stamp reception before reading, same as
-            # the success path.
-            received_time, received_monotonic = self._clock()
-            status = int(exc.code)
-            headers = _normalize_headers(exc.headers)
-            body = exc.read()
-        except (urllib.error.URLError, OSError) as exc:
-            # No HTTP status at all (DNS/connect/timeout/reset). Fail loudly with an
-            # explicit type instead of swallowing to a fake empty response.
-            raise TransportNetworkError(request.url, reason=str(exc)) from exc
-        return TransportResponse(
-            status_code=status,
-            # Binance serves UTF-8 JSON; malformed bytes decode to replacement chars
-            # and surface downstream as INVALID JSON (fail-closed at the producer).
-            body=body.decode("utf-8", errors="replace"),
-            headers=headers,
-            received_time=received_time,
-            received_monotonic=received_monotonic,
+                status = int(exc.code)
+                headers = _normalize_headers(exc.headers)
+                body = exc.read()
+                return TransportResponse(
+                    status_code=status,
+                    body=body.decode("utf-8", errors="replace"),
+                    headers=headers,
+                    received_time=received_time,
+                    received_monotonic=received_monotonic,
+                )
+            except (urllib.error.URLError, OSError) as exc:
+                # No HTTP status at all (DNS/connect/timeout/reset). Retry a short blip
+                # once so a single TLS handshake stall does not force a full-symbol
+                # re-fetch of ~12 GETs at the scan layer.
+                last_network_exc = exc
+                if attempt < self._network_attempts:
+                    logger.debug(
+                        "public REST network blip attempt %d/%d url=%s reason=%s",
+                        attempt,
+                        self._network_attempts,
+                        request.url,
+                        exc,
+                    )
+                    time.sleep(_NETWORK_RETRY_SLEEP_SECONDS)
+                    continue
+                raise TransportNetworkError(request.url, reason=str(exc)) from exc
+        # Unreachable — loop always returns or raises — keeps type checkers happy.
+        raise TransportNetworkError(
+            request.url,
+            reason=str(last_network_exc) if last_network_exc is not None else "network exhausted",
         )
 
     def _guard(self, request: PublicRestRequest) -> None:
@@ -206,6 +245,7 @@ def _normalize_headers(headers) -> tuple:
 
 
 __all__ = [
+    "DEFAULT_NETWORK_ATTEMPTS",
     "DEFAULT_TIMEOUT_SECONDS",
     "DEFAULT_USER_AGENT",
     "UrllibPublicRestTransport",

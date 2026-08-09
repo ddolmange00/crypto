@@ -49,6 +49,7 @@ and both must be summed to size what the economics removes: the 04 materializati
 cleared the floor at birth can fail it at the fill price.
 """
 
+from auto_trade.observe.indicators import wilder_lookback
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
@@ -87,9 +88,11 @@ SPEC = StrategySpec(
     candle_requirements=(
         CandleRequirement(
             Timeframe.M15,
-            30,
+            max(30, wilder_lookback(14) + 1),
             900.0,
             GapPolicy.REJECT,
+            indicator_period_parameters=("gex_atr_period",),
+            trigger_excluded_indicator_parameters=("gex_atr_period",),
             lookback_parameter="gex_lookback_15m",
         ),
     ),

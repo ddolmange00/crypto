@@ -1,5 +1,6 @@
 """Manifest for the active RF1_band_fade_scalp weapon."""
 
+from auto_trade.observe.indicators import wilder_adx_lookback
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
@@ -17,6 +18,7 @@ from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 # keeps), so it — not the lookback dial — sizes the declared M15 requirement.
 _KELTNER_PERIOD = 20
 _KELTNER_EMA_BARS = ema_lookback(_KELTNER_PERIOD) + 1
+_M15_REQUIRED_BARS = max(_KELTNER_EMA_BARS, wilder_adx_lookback(14) + 1)
 
 SPEC = StrategySpec(
     strategy_id="RF1_band_fade_scalp",
@@ -34,9 +36,21 @@ SPEC = StrategySpec(
     candle_requirements=(
         CandleRequirement(
             Timeframe.M15,
-            _KELTNER_EMA_BARS,
+            _M15_REQUIRED_BARS,
             900.0,
             GapPolicy.REJECT,
+            indicator_period_parameters=(
+                "rf1_keltner_atr_period",
+                "rf1_rsi_period",
+                "rf1_vwap_adx_period",
+                "rf1_vwap_atr_period",
+            ),
+            trigger_excluded_indicator_parameters=(
+                "rf1_keltner_atr_period",
+                "rf1_rsi_period",
+                "rf1_vwap_adx_period",
+                "rf1_vwap_atr_period",
+            ),
             lookback_parameter="rf1_lookback_bars",
         ),
     ),

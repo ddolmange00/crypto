@@ -25,6 +25,10 @@ from auto_trade.learn.risk_decisions import (
     RiskVerdict,
     SqliteRiskDecisionStore,
 )
+from auto_trade.learn.capture_completeness import (
+    CaptureStatus,
+    SqliteCaptureCompletenessManifest,
+)
 from auto_trade.scenario.edge import CellKey
 from auto_trade.strategy.models import Side
 
@@ -77,6 +81,57 @@ def _allowed(**overrides) -> RiskDecisionRecord:
 
 def _store(tmp_path) -> SqliteRiskDecisionStore:
     return SqliteRiskDecisionStore(tmp_path / "risk_decisions.sqlite3")
+
+
+def test_risk_source_receipts_distinguish_write_duplicate_and_logical_conflict(
+    tmp_path,
+) -> None:
+    manifest = SqliteCaptureCompletenessManifest(tmp_path / "capture.sqlite3")
+    store = SqliteRiskDecisionStore(
+        tmp_path / "risk_decisions.sqlite3",
+        capture_manifest=manifest,
+        capture_runtime_id="runtime-risk",
+    )
+    first = _record()
+    assert store.record(first) is True
+    assert store.record(first) is False
+    assert store.record(_record(reasons=("portfolio_heat",))) is True
+
+    results = manifest.results(
+        as_of=BASE + timedelta(days=365),
+        runtime_id="runtime-risk",
+        worker="risk-decision",
+    )
+    assert [item.status for item in results] == [
+        CaptureStatus.COMPLETE,
+        CaptureStatus.COMPLETE,
+        CaptureStatus.CONFLICT,
+    ]
+    assert [item.receipt.written for item in results] == [1, 0, 0]
+    assert [item.receipt.duplicate for item in results] == [0, 1, 0]
+    assert [item.receipt.conflict for item in results] == [0, 0, 1]
+
+
+def test_pre_effect_capture_expectation_exposes_effect_to_risk_crash_gap(tmp_path) -> None:
+    manifest = SqliteCaptureCompletenessManifest(tmp_path / "capture.sqlite3")
+    store = SqliteRiskDecisionStore(
+        tmp_path / "risk_decisions.sqlite3",
+        capture_manifest=manifest,
+        capture_runtime_id="runtime-risk",
+    )
+    record = _allowed()
+
+    expectation = store.begin_capture(record)
+    assert expectation is not None
+    # Simulated process death after effect prepare: no risk source transaction/receipt follows.
+    result = manifest.result(
+        expectation.attempt_id,
+        as_of=BASE + timedelta(days=365),
+    )
+
+    assert result is not None
+    assert result.status is CaptureStatus.GAP
+    assert result.receipt is None
 
 
 # ===================== verdict axis ==========================================

@@ -1,5 +1,6 @@
 """Manifest for the active L3_trendline_bounce_day weapon."""
 
+from auto_trade.observe.indicators import wilder_lookback
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
@@ -23,9 +24,11 @@ SPEC = StrategySpec(
     candle_requirements=(
         CandleRequirement(
             Timeframe.M15,
-            30,
+            max(30, wilder_lookback(14) + 1),
             900.0,
             GapPolicy.REJECT,
+            indicator_period_parameters=("trendline_atr_period",),
+            trigger_excluded_indicator_parameters=("trendline_atr_period",),
             lookback_parameter="trendline_lookback",
             lookback_offset=1,
         ),

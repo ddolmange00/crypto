@@ -17,6 +17,7 @@ from auto_trade.weapons.C1_topping_reversal_swing.detectors import (
 )
 from auto_trade.weapons.C1_topping_reversal_swing.manifest import WEAPON
 from tests.auto_trade.strategy.test_pilot_detectors import NOW, _book, _snapshot
+from tests.auto_trade.strategy.warmup_support import prepend_flat_history
 
 
 def _bars(closes, highs=None, lows=None, volumes=None):
@@ -100,7 +101,12 @@ def _context(series, *, parameters=None):
         merged.update(parameters)
         spec = replace(spec, parameters=merged)
     return DetectionContext(
-        _snapshot(regime=MarketRegime.TREND, m15=series),
+        _snapshot(
+            regime=MarketRegime.TREND,
+            m15=prepend_flat_history(
+                series, WEAPON.spec.candle_requirements[0].minimum_bars
+            ),
+        ),
         _book(),
         spec,
         NOW,

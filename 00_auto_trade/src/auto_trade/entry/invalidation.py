@@ -5,7 +5,7 @@ from __future__ import annotations
 from types import MappingProxyType
 from typing import Callable, Mapping, Optional
 
-from auto_trade.observe.indicators import wilder_atr
+from auto_trade.observe.indicators import warmed_wilder_atr
 from auto_trade.observe.models import CandleBar, SymbolSnapshot, Timeframe
 from auto_trade.scenario.models import LegSpec, ScenarioCandidate
 from auto_trade.strategy.models import Side
@@ -109,7 +109,7 @@ def closed_boundary_invalidation_decisive(
         zero-volatility / too-short window). The caller MUST fail safe by keeping the pre-existing
         behaviour (fire on any closed breach); this never weakens protection when noise is unknown.
 
-    ATR reuses the single :func:`wilder_atr` SSOT over the invalidation TF's closed candles, so the
+    ATR reuses the shared fixed-warm-up Wilder SSOT over the invalidation TF's closed candles, so the
     band is volatility-adaptive (not a fixed price constant) and replay-deterministic.
     """
     try:
@@ -121,7 +121,7 @@ def closed_boundary_invalidation_decisive(
     breach = (boundary - close) if scenario.side is Side.LONG else (close - boundary)
     if breach <= 0.0:
         return None  # the closed bar did not breach the boundary — decisiveness is N/A
-    atr = wilder_atr(series, atr_period)
+    atr = warmed_wilder_atr(series, atr_period)
     if atr is None or atr <= 0.0:
         return None  # no usable noise scale — fail safe (caller keeps existing behaviour)
     return breach >= atr_mult * atr

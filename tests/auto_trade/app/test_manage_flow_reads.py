@@ -60,17 +60,21 @@ def test_manage_tick_reads_flow_at_symbol_and_frame_watermark(tmp_path) -> None:
 
     assert report.position_errors == ()
     # the reader was invoked with the position symbol and the frame's coherent watermark.
-    assert (intent.symbol, _WATERMARK) in spy.calls
+    assert spy.calls == [(intent.symbol, _WATERMARK)]
 
 
 def test_flow_reads_dormant_without_a_reader(tmp_path) -> None:
     assembled, intent, _coid, _ = _open_bracketed_position(tmp_path)
     pipeline = _pipeline(assembled)  # no flow_reads_source
-    assert pipeline._flow_reads(intent.symbol, _WATERMARK) is None
+    reads = pipeline._flow_reads(intent.symbol, _WATERMARK)
+    assert reads.source_status == "unwired"
+    assert reads.source_reason == "flow_reads_source_unwired"
 
 
 def test_flow_reads_is_fail_soft_on_reader_error(tmp_path) -> None:
     assembled, intent, _coid, _ = _open_bracketed_position(tmp_path)
     pipeline = _pipeline(assembled, flow_reads_source=_BoomReader())
-    # a raising reader is swallowed to None (abstain) — protection is never interrupted.
-    assert pipeline._flow_reads(intent.symbol, _WATERMARK) is None
+    # A raising reader becomes an explicit unevaluable source state; protection is uninterrupted.
+    reads = pipeline._flow_reads(intent.symbol, _WATERMARK)
+    assert reads.source_status == "error"
+    assert reads.source_reason == "RuntimeError:read_failed"

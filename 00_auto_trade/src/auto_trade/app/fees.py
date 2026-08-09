@@ -42,6 +42,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from auto_trade.infra.config import (
     EXECUTION_LATENCY_ADVERSE_MOVE_BPS_KEY,
@@ -124,7 +125,7 @@ class FeeInjectedStores:
 def build_fee_injected_stores(
     config: RuntimeConfig,
     effect_store_path: str | Path,
-    **effect_store_kwargs: float,
+    **effect_store_kwargs: Any,
 ) -> FeeInjectedStores:
     """Resolve the fee once and co-inject it into every fee sink (I-4a dualization lock).
 

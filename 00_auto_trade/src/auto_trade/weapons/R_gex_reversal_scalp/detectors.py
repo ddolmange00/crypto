@@ -83,7 +83,7 @@ from auto_trade.strategy.models import (
     Side,
     SignalDetection,
 )
-from auto_trade.strategy.pattern_primitives import wilder_atr
+from auto_trade.strategy.pattern_primitives import warmed_wilder_atr, wilder_lookback
 from auto_trade.strategy.primitives import (
     candles,
     clamp01,
@@ -269,12 +269,18 @@ class GexExpiryPinFadeDetector:
                 "gex pin band is not narrower than the minimum displacement"
             )
 
-        available_15m = candles(context, Timeframe.M15, lookback_15m)
+        available_15m = candles(
+            context,
+            Timeframe.M15,
+            max(lookback_15m, wilder_lookback(atr_period) + 1),
+        )
         if available_15m is None:
             return None
         bars_15m = available_15m[-lookback_15m:]
         prior, trigger = bars_15m[:-1], bars_15m[-1]
-        atr = wilder_atr(prior, atr_period)  # prior window: the trigger cannot move its own screen
+        atr = warmed_wilder_atr(
+            available_15m[:-1], atr_period
+        )  # prior window: the trigger cannot move its own screen
         if atr is None or atr <= 0:
             return None
 

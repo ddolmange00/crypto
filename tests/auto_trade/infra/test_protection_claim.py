@@ -44,6 +44,7 @@ def _protective_order(
     client_order_id: str = "protect-order-1",
     stop_price: float | None = 98.0,
     take_profit_price: float | None = None,
+    source_decision_id: str | None = None,
 ):
     models = import_module("auto_trade.execute.models")
     approval = models.ManagementApproval(
@@ -61,6 +62,7 @@ def _protective_order(
         take_profit_price=take_profit_price,
         issued_at=NOW,
         expires_at=NOW + timedelta(minutes=5),
+        source_decision_id=source_decision_id,
     )
     return models.build_protective_order(
         approval,
@@ -69,7 +71,7 @@ def _protective_order(
     )
 
 
-def _reduce_order():
+def _reduce_order(*, source_decision_id: str | None = None):
     models = import_module("auto_trade.execute.models")
     approval = models.ManagementApproval(
         management_approval_id="management-reduce-1",
@@ -86,6 +88,7 @@ def _reduce_order():
         take_profit_price=None,
         issued_at=NOW,
         expires_at=NOW + timedelta(minutes=5),
+        source_decision_id=source_decision_id,
     )
     return models.build_reduce_order(
         approval,
@@ -187,6 +190,22 @@ def test_management_prepare_requires_no_reservation(tmp_path) -> None:
             (order.approval_id,),
         ).fetchone()
     assert row == (None, OrderAction.PROTECT.value)
+
+
+@pytest.mark.parametrize("builder", [_protective_order, _reduce_order])
+def test_pre_source_management_order_replays_after_decision_lineage_upgrade(
+    tmp_path, builder
+) -> None:
+    path = tmp_path / f"pre-source-{builder.__name__}.sqlite3"
+    store = SqliteEffectStore(path)
+    _seed_default_parent_facts(path)
+    old_order = builder()
+    assert store.prepare_management(old_order).acquired
+
+    upgraded = builder(source_decision_id="manage-decision-1")
+    replay = SqliteEffectStore(path).prepare_management(upgraded)
+
+    assert replay == type(replay)(False, EffectState.READY, "replay")
 
 
 def test_management_prepare_rejects_missing_parent_facts(tmp_path) -> None:

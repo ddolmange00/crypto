@@ -37,8 +37,9 @@ from auto_trade.strategy.pattern_primitives import (
     bollinger_bands,
     bollinger_bandwidth_series,
     prior_window_mean_volume,
-    wilder_atr,
-    wilder_rsi,
+    warmed_wilder_atr,
+    warmed_wilder_rsi,
+    wilder_lookback,
 )
 from auto_trade.strategy.primitives import (
     candles,
@@ -181,7 +182,13 @@ def _config(context: DetectionContext) -> _Config:
 
 
 def _setup(context: DetectionContext, config: _Config) -> Optional[_Setup]:
-    available_m15 = candles(context, Timeframe.M15, config.lookback_bars_15m)
+    indicator_bars = max(
+        wilder_lookback(config.atr_period) + 1,
+        wilder_lookback(config.rsi_period),
+    )
+    available_m15 = candles(
+        context, Timeframe.M15, max(config.lookback_bars_15m, indicator_bars)
+    )
     available_h1 = candles(context, Timeframe.H1, config.h1_history)
     if available_m15 is None or available_h1 is None:
         return None
@@ -210,7 +217,7 @@ def _setup(context: DetectionContext, config: _Config) -> Optional[_Setup]:
     ema_slow = ema(h1_closes, config.ema_slow_1h)
     if not ema_slow > 0:
         return None
-    atr = wilder_atr(prior, config.atr_period)
+    atr = warmed_wilder_atr(available_m15[:-1], config.atr_period)
     if atr is None or atr <= 0:
         return None
 
@@ -292,8 +299,10 @@ class VolatilityContractionStructureDetector:
         # RSI on the trigger-included closes: the legacy "not chasing an exhausted
         # break" filter evaluates the break bar itself (volatility_contraction.py
         # :147,184-185/234-235). Long rejects >= 78, short rejects <= 22.
-        all_closes = tuple(bar.close for bar in setup.bars)
-        rsi = wilder_rsi(all_closes, config.rsi_period)
+        available = candles(context, Timeframe.M15, wilder_lookback(config.rsi_period))
+        if available is None:
+            return None
+        rsi = warmed_wilder_rsi(tuple(bar.close for bar in available), config.rsi_period)
         if rsi is None:
             return None
         if setup.side is Side.LONG and rsi >= config.rsi_long_max:

@@ -1,5 +1,6 @@
 """Manifest for the C1 topping-reversal weapon."""
 
+from auto_trade.observe.indicators import wilder_lookback
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup, Side
@@ -35,9 +36,11 @@ SPEC = StrategySpec(
     candle_requirements=(
         CandleRequirement(
             Timeframe.M15,
-            minimum_bars=60,
+            minimum_bars=max(60, wilder_lookback(14) + 1),
             max_close_age_seconds=900.0,
             gap_policy=GapPolicy.REJECT,
+            indicator_period_parameters=("pattern_atr_period",),
+            trigger_excluded_indicator_parameters=("pattern_atr_period",),
             lookback_parameter="pattern_formation_lookback",
             lookback_offset=15,
         ),

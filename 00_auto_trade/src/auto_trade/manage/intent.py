@@ -608,6 +608,7 @@ def _protect_stop_approval(
         take_profit_price=None,
         issued_at=issued_at,
         expires_at=expires_at,
+        source_decision_id=decision.decision_id,
     )
 
 
@@ -666,6 +667,7 @@ def build_reduce_directive(
         take_profit_price=None,
         issued_at=issued_at,
         expires_at=expires_at,
+        source_decision_id=decision.decision_id,
     )
     supersede = BracketSupersede(
         reason="partial reduce residual re-arm",
@@ -700,6 +702,7 @@ def _assemble_flatten(
         take_profit_price=None,
         issued_at=issued_at,
         expires_at=expires_at,
+        source_decision_id=decision.decision_id,
     )
     supersede = BracketSupersede(
         reason="flatten full close supersede",

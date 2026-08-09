@@ -34,7 +34,6 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import os
 import re
 import signal
@@ -67,6 +66,8 @@ BOT_PYTHONPATH = ROOT / "00_auto_trade" / "src"
 
 DASH_MODULE = "dashboard.app"
 
+_IS_WINDOWS = sys.platform == "win32"
+
 # 관측 하트비트가 이 초를 넘으면 "봇이 멈춘 것"으로 경고한다.
 # 근거: flow_observations 는 scan tick 마다 append 되며 실측 age 는 ~18초였다.
 HEARTBEAT_WARN_SEC = 300.0
@@ -79,8 +80,14 @@ DEFAULT_LOG_LINES = 8
 # 출력 헬퍼
 # ──────────────────────────────────────────────────────────────────────
 
+def _console_safe(msg: str, encoding: str | None = None) -> str:
+    """Keep Windows legacy consoles from crashing on emoji/status glyphs."""
+    target = encoding or getattr(sys.stdout, "encoding", None) or "utf-8"
+    return msg.encode(target, errors="replace").decode(target, errors="replace")
+
+
 def say(msg: str = "") -> None:
-    print(msg, flush=True)
+    print(_console_safe(msg), flush=True)
 
 
 def _fmt_age(seconds: Optional[float]) -> str:
@@ -176,14 +183,30 @@ class ProcessMatch:
 
 def _run(cmd: Sequence[str], timeout: float = 10.0) -> str:
     try:
-        proc = subprocess.run(list(cmd), capture_output=True, text=True, timeout=timeout)
+        # Windows console tools often emit cp949; never crash the status path on decode.
+        proc = subprocess.run(
+            list(cmd),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
     except (OSError, subprocess.SubprocessError):
         return ""
     return proc.stdout or ""
 
 
 def proc_cwd(pid: int) -> Optional[str]:
-    """`lsof` 로 프로세스 cwd 를 읽는다. 확인 불가면 None(=미확인)."""
+    """프로세스 cwd. psutil 우선, POSIX 는 lsof 폴백. 확인 불가면 None."""
+    try:
+        import psutil
+
+        return psutil.Process(pid).cwd()
+    except Exception:
+        pass
+    if _IS_WINDOWS:
+        return None
     out = _run(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"])
     for line in out.splitlines():
         if line.startswith("n"):
@@ -192,54 +215,109 @@ def proc_cwd(pid: int) -> Optional[str]:
 
 
 def port_listener_pids(port: int = DASH_PORT) -> List[int]:
-    out = _run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-Fp"])
+    """``port`` 를 LISTEN 중인 PID 목록 (psutil 우선, POSIX lsof 폴백)."""
     pids: List[int] = []
+    try:
+        import psutil
+
+        for conn in psutil.net_connections(kind="inet"):
+            if conn.status != psutil.CONN_LISTEN:
+                continue
+            if not conn.laddr:
+                continue
+            if int(conn.laddr.port) != int(port):
+                continue
+            if conn.pid:
+                pids.append(int(conn.pid))
+        return sorted(set(pids))
+    except Exception:
+        pass
+    if _IS_WINDOWS:
+        return []
+    out = _run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-Fp"])
     for line in out.splitlines():
         if line.startswith("p"):
             try:
                 pids.append(int(line[1:].strip()))
             except ValueError:
                 continue
-    return pids
+    return sorted(set(pids))
 
 
 def lock_pid() -> Optional[int]:
-    """`runtime.lock` 이 담고 있는 PID(= flock 을 잡은 봇 프로세스)."""
+    """`runtime.lock` 이 담고 있는 PID(= 락을 잡은 봇 프로세스).
+
+    Windows layout (``ProcessLease``): byte0 = lock pad, bytes1+ = ``"{pid}\\n"``.
+    Readers must ``seek(1)`` so they never touch the locked pad region.
+    """
     try:
-        raw = BOT_LOCK.read_text(encoding="ascii", errors="ignore").strip()
+        with BOT_LOCK.open("rb") as handle:
+            if _IS_WINDOWS:
+                handle.seek(1)
+            data = handle.read()
     except OSError:
         return None
+    if not data:
+        return None
+    head = data.decode("ascii", errors="ignore").strip().splitlines()
+    if not head:
+        return None
     try:
-        return int(raw)
+        return int(head[0].strip())
     except ValueError:
         return None
 
 
 def lock_is_held(path: Path = BOT_LOCK) -> bool:
-    """Return the actual flock state without trusting the persistent PID text.
+    """Return the actual lock state without trusting the persistent PID text.
 
-    ``ProcessLease`` deliberately keeps one stable inode; a clean stop releases flock but leaves
-    the last PID as forensic text. Treating that text as a stale-lock fault produced a permanent
-    false alarm while the bot was correctly off.
+    ``ProcessLease`` deliberately keeps one stable path; a clean stop releases the
+    lock but leaves the last PID as forensic text. Treating that text as a stale-lock
+    fault produced a permanent false alarm while the bot was correctly off.
     """
-    try:
-        fd = os.open(str(path), os.O_RDWR)
-    except OSError:
-        return False
-    try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return True
-        fcntl.flock(fd, fcntl.LOCK_UN)
-        return False
-    finally:
-        os.close(fd)
+    if str(BOT_PYTHONPATH) not in sys.path:
+        sys.path.insert(0, str(BOT_PYTHONPATH))
+    from auto_trade.infra.process_lock import try_probe_lock_held
+
+    return bool(try_probe_lock_held(path))
+
+
+def _fmt_etime(create_time: Optional[float]) -> str:
+    if create_time is None:
+        return "?"
+    elapsed = max(0, int(time.time() - float(create_time)))
+    days, rem = divmod(elapsed, 86400)
+    hours, rem = divmod(rem, 3600)
+    mins, secs = divmod(rem, 60)
+    if days:
+        return f"{days}-{hours:02d}:{mins:02d}:{secs:02d}"
+    return f"{hours:02d}:{mins:02d}:{secs:02d}"
 
 
 def _ps_lines() -> List[tuple]:
+    """[(pid, etime, command), ...] — psutil 우선, POSIX ``ps`` 폴백."""
+    rows: List[tuple] = []
+    try:
+        import psutil
+
+        for proc in psutil.process_iter(["pid", "cmdline", "create_time"]):
+            try:
+                info = proc.info
+                cmdline = info.get("cmdline") or []
+                if not cmdline:
+                    continue
+                command = subprocess.list2cmdline(cmdline) if _IS_WINDOWS else " ".join(cmdline)
+                rows.append(
+                    (int(info["pid"]), _fmt_etime(info.get("create_time")), command)
+                )
+            except (psutil.Error, TypeError, ValueError, KeyError):
+                continue
+        return rows
+    except Exception:
+        pass
+    if _IS_WINDOWS:
+        return rows
     out = _run(["ps", "-axww", "-o", "pid=,etime=,command="])
-    rows = []
     for line in out.splitlines():
         parts = line.strip().split(None, 2)
         if len(parts) < 3:
@@ -252,19 +330,67 @@ def _ps_lines() -> List[tuple]:
     return rows
 
 
+def _command_has_module(command: str, module: str) -> bool:
+    """``-m auto_trade.app`` / ``-m dashboard.app`` 토큰 매칭 (Windows 경로·따옴표 허용)."""
+    if f"-m {module}" in command:
+        return True
+    # Windows list2cmdline may quote: -m "auto_trade.app"
+    needle = f'-m "{module}"'
+    if needle in command:
+        return True
+    # argparse-style split fallback
+    parts = command.replace('"', " ").replace("'", " ").split()
+    for i, part in enumerate(parts):
+        if part == "-m" and i + 1 < len(parts) and parts[i + 1] == module:
+            return True
+    return False
+
+
+def _command_has_bot_runtime(command: str) -> bool:
+    """Match only the long-lived V3 runner, never one-shot/admin app CLIs."""
+
+    parts = command.replace('"', " ").replace("'", " ").split()
+    try:
+        module_at = next(
+            i for i, part in enumerate(parts[:-1])
+            if part == "-m" and parts[i + 1] == BOT_MODULE
+        )
+    except StopIteration:
+        return False
+    args = parts[module_at + 2 :]
+    if not args or args[0] != "run":
+        return False
+    data_dir_value: Optional[str] = None
+    for index, arg in enumerate(args[1:], start=1):
+        if arg == "--data-dir" and index + 1 < len(args):
+            data_dir_value = args[index + 1]
+            break
+        if arg.startswith("--data-dir="):
+            data_dir_value = arg.split("=", 1)[1]
+            break
+    if not data_dir_value:
+        return False
+    candidate = Path(data_dir_value)
+    if not candidate.is_absolute():
+        candidate = ROOT / candidate
+    try:
+        return candidate.resolve() == DATA_DIR.resolve()
+    except OSError:
+        return False
+
+
 def find_processes(target: str) -> List[ProcessMatch]:
     """`target` in {"bot","dash"} 의 **이 프로젝트 소유** 프로세스만 반환.
 
     판정 규칙(오탐 방지):
       1. argv 에 `-m <module>` 토큰이 있어야 한다.  (필요조건, 불충분)
       2. cwd 가 확인됐는데 이 프로젝트 루트가 아니면 **hard-exclude**.
-         → STOCKBOT_V3 의 `-m dashboard.app`(cwd=/Users/ljm/STOCKBOT_V3) 배제.
+         → STOCKBOT_V3 의 `-m dashboard.app` 배제.
       3. 소유 증명(proof) 이 최소 1개 있어야 한다:
          - "cwd"  : cwd == 프로젝트 루트
          - "lock" : PID == data/auto_trade_runtime/runtime.lock 의 PID (봇 전용)
-         - "port" : PID 가 우리 대시보드 포트를 LISTEN (대시보드 전용;
-                    STOCKBOT 대시보드는 9101 이라 충돌하지 않음)
-      4. 자기 자신(이 CLI)과 `ps`/`grep` 라인은 제외.
+         - "port" : PID 가 우리 대시보드 포트를 LISTEN (대시보드 전용)
+      4. 자기 자신(이 CLI)과 crypto_ctl 라인은 제외.
     """
     if target == "bot":
         module = BOT_MODULE
@@ -273,24 +399,30 @@ def find_processes(target: str) -> List[ProcessMatch]:
     else:
         raise ValueError(f"unknown target: {target}")
 
-    token = f"-m {module}"
     self_pid = os.getpid()
     lock = lock_pid() if target == "bot" else None
     listeners = set(port_listener_pids()) if target == "dash" else set()
+    root_resolved = ROOT.resolve()
 
     matches: List[ProcessMatch] = []
     for pid, etime, command in _ps_lines():
         if pid == self_pid:
             continue
-        if token not in command:
+        if not _command_has_module(command, module):
+            continue
+        if target == "bot" and not _command_has_bot_runtime(command):
             continue
         if "crypto_ctl.py" in command:  # 이 CLI 자신 / 자식 헬퍼 제외
             continue
 
         cwd = proc_cwd(pid)
         # 규칙 2 — cwd 를 알고 있는데 우리 루트가 아니면 남의 프로세스다.
-        if cwd is not None and Path(cwd).resolve() != ROOT:
-            continue
+        if cwd is not None:
+            try:
+                if Path(cwd).resolve() != root_resolved:
+                    continue
+            except OSError:
+                continue
 
         proofs: List[str] = []
         if cwd is not None:
@@ -304,10 +436,52 @@ def find_processes(target: str) -> List[ProcessMatch]:
             # cwd 미확인 + 다른 증명 없음 → 소유 불명. 죽이지 않는다(fail-closed).
             continue
         matches.append(ProcessMatch(pid, etime, command, cwd, proofs))
-    return matches
+    return _collapse_parent_child_matches(matches)
+
+
+def _collapse_parent_child_matches(matches: List[ProcessMatch]) -> List[ProcessMatch]:
+    """Windows venv/multiprocessing often shows parent+child with the same ``-m`` cmdline.
+
+    Prefer the lock holder when known; otherwise keep the child (leaf) process only so
+    status does not false-alarm "duplicate bot".
+    """
+    if len(matches) <= 1:
+        return matches
+    try:
+        import psutil
+    except Exception:
+        return matches
+
+    by_pid = {m.pid: m for m in matches}
+    lock = lock_pid()
+    if lock is not None and lock in by_pid:
+        return [by_pid[lock]]
+
+    # Drop any match whose parent is also in the match set (keep leaves / orphans).
+    keep: List[ProcessMatch] = []
+    for m in matches:
+        try:
+            parent = psutil.Process(m.pid).ppid()
+        except Exception:
+            keep.append(m)
+            continue
+        if parent in by_pid:
+            continue
+        keep.append(m)
+    return keep or matches
 
 
 def pid_alive(pid: int) -> bool:
+    try:
+        import psutil
+
+        return psutil.Process(pid).is_running() and psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    except Exception:
+        pass
+    if _IS_WINDOWS:
+        # os.kill(pid, 0) is not reliable on all Windows Python builds.
+        out = _run(["tasklist", "/FI", f"PID eq {pid}", "/NH"])
+        return str(pid) in out
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -315,6 +489,39 @@ def pid_alive(pid: int) -> bool:
     except PermissionError:
         return True
     return True
+
+
+def _terminate_pid(pid: int, *, force: bool) -> None:
+    """Graceful (force=False) then hard kill (force=True). Platform-specific."""
+    if _IS_WINDOWS:
+        cmd = ["taskkill", "/PID", str(pid)]
+        if force:
+            cmd.extend(["/F", "/T"])
+        # Hide the brief taskkill console that otherwise flashes on stop/teardown.
+        ops_dir = str(Path(__file__).resolve().parent)
+        if ops_dir not in sys.path:
+            sys.path.insert(0, ops_dir)
+        import win_process as _wp  # type: ignore
+
+        result = _wp.run_hidden(cmd, timeout=15)
+        if result.returncode != 0:
+            detail = ((result.stdout or "") + " " + (result.stderr or "")).strip()
+            raise OSError(f"taskkill failed for PID {pid} (exit {result.returncode}): {detail}")
+        return
+    sig = signal.SIGKILL if force else signal.SIGTERM
+    os.kill(pid, sig)
+
+
+def _request_windows_bot_stop() -> bool:
+    """Ask the hidden Windows runtime to run its normal async cleanup path."""
+
+    if not _IS_WINDOWS:
+        return False
+    if str(BOT_PYTHONPATH) not in sys.path:
+        sys.path.insert(0, str(BOT_PYTHONPATH))
+    from auto_trade.infra.windows_stop import signal_stop_event
+
+    return bool(signal_stop_event(DATA_DIR))
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -540,8 +747,14 @@ def status_dash(log_lines: int) -> int:
 # start / stop
 # ──────────────────────────────────────────────────────────────────────
 
+# Keep inherited log handles alive for the lifetime of this CLI process. Closing the
+# parent's stdout handle immediately after Popen has killed detached Windows children
+# in the field (broken pipe / silent exit with no traceback).
+_SPAWN_LOG_HANDLES: List[object] = []
+
+
 def _spawn(cmd: List[str], log_path: Path, env: Dict[str, str], dry_run: bool) -> Optional[int]:
-    printable = " ".join(cmd)
+    printable = subprocess.list2cmdline(cmd) if _IS_WINDOWS else " ".join(cmd)
     if dry_run:
         say(f"  [dry-run] 기동하지 않음. 실행할 명령:")
         say(f"      cwd={ROOT}")
@@ -550,29 +763,71 @@ def _spawn(cmd: List[str], log_path: Path, env: Dict[str, str], dry_run: bool) -
         return None
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
-    with log_path.open("a", encoding="utf-8") as handle:
-        handle.write(f"\n===== crypto_ctl start {stamp} :: {printable} =====\n")
-        handle.flush()
-        proc = subprocess.Popen(
-            cmd,
-            cwd=str(ROOT),
-            env=env,
-            stdout=handle,
-            stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL,
-            start_new_session=True,
+    popen_kwargs: dict = {
+        "cwd": str(ROOT),
+        "env": env,
+        "stderr": subprocess.STDOUT,
+        "stdin": subprocess.DEVNULL,
+    }
+    if _IS_WINDOWS:
+        ops_dir = str(Path(__file__).resolve().parent)
+        if ops_dir not in sys.path:
+            sys.path.insert(0, ops_dir)
+        import win_process as _wp  # type: ignore
+
+        # Bot must use python.exe (not pythonw): -m auto_trade.app + asyncio is more
+        # reliable under the console subsystem. CREATE_NO_WINDOW still hides the flash.
+        # Avoid DETACHED_PROCESS — it interacted badly with inherited log handles.
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP | getattr(
+            subprocess, "CREATE_NO_WINDOW", 0x08000000
         )
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = 0
+        popen_kwargs["creationflags"] = flags
+        popen_kwargs["startupinfo"] = startupinfo
+        # Python 3.7+ on Windows can pass redirected stdio with close_fds=True.
+        # Keep the explicit log handle as stdout, but do not leak unrelated
+        # capture pipes from a synchronous ``ctl bot start`` caller into the
+        # long-lived bot process.
+        popen_kwargs["close_fds"] = True
+    else:
+        popen_kwargs["start_new_session"] = True
+
+    # Do NOT close this handle when _spawn returns — Windows child inherits it.
+    handle = log_path.open("a", encoding="utf-8")
+    _SPAWN_LOG_HANDLES.append(handle)
+    handle.write(f"\n===== crypto_ctl start {stamp} :: {printable} =====\n")
+    handle.flush()
+    popen_kwargs["stdout"] = handle
+    proc = subprocess.Popen(cmd, **popen_kwargs)
     return proc.pid
 
 
 def python_bin() -> str:
     """봇·대시보드를 띄울 인터프리터.
 
-    실측: 라이브 봇(PID 5600)·대시보드(PID 42598) 모두 /usr/bin/python3 (3.9.6) 이며
-    fastapi/uvicorn 이 설치돼 있다. 기본값은 이 CLI 를 실행한 인터프리터이고,
-    `CRYPTO_OPS_PYTHON` 으로 덮어쓸 수 있다.
+    기본값은 이 CLI 를 실행한 인터프리터이고, `CRYPTO_OPS_PYTHON` 으로 덮어쓸 수 있다.
+    Windows 에서는 프로젝트 ``.venv-win\\Scripts\\python.exe`` 를 우선하고,
+    없으면 기존 ``.venv\\Scripts\\python.exe`` 를 사용한다
+    (시스템 Python 에 deps 가 없을 때 운영 기동이 깨지지 않게).
     """
-    return os.environ.get("CRYPTO_OPS_PYTHON") or sys.executable or "python3"
+    override = os.environ.get("CRYPTO_OPS_PYTHON")
+    if override:
+        return override
+    if _IS_WINDOWS:
+        candidates = (
+            ROOT / ".venv-win" / "Scripts" / "python.exe",
+            ROOT / ".venv" / "Scripts" / "python.exe",
+        )
+        match = next((path for path in candidates if path.is_file()), None)
+        if match is not None:
+            return str(match)
+    else:
+        venv_py = ROOT / ".venv" / "bin" / "python"
+        if venv_py.is_file():
+            return str(venv_py)
+    return sys.executable or ("python" if _IS_WINDOWS else "python3")
 
 
 def start_dash(dry_run: bool) -> int:
@@ -605,8 +860,9 @@ def start_bot(dry_run: bool, with_dash: bool) -> int:
         say(f"  이미 실행중 (PID {', '.join(str(p.pid) for p in procs)}) — 중복 기동하지 않습니다.")
     else:
         lock = lock_pid()
-        if lock is not None and pid_alive(lock):
-            say(f"  ⚠️  runtime.lock 을 PID {lock} 이 잡고 있습니다. 기동을 중단합니다.")
+        if lock_is_held():
+            owner = str(lock) if lock is not None else "미확인"
+            say(f"  ⚠️  runtime.lock 을 PID {owner} 이 잡고 있습니다. 기동을 중단합니다.")
             return 1
         env_map = load_env_file()
         say(f"  {env_report(env_map)}")
@@ -621,27 +877,57 @@ def start_bot(dry_run: bool, with_dash: bool) -> int:
     return 0
 
 
-def _stop_procs(label: str, procs: List[ProcessMatch], grace: float, dry_run: bool) -> int:
+def _stop_procs(
+    label: str,
+    procs: List[ProcessMatch],
+    grace: float,
+    dry_run: bool,
+    *,
+    windows_graceful_request=None,
+) -> int:
     if not procs:
         say(f"  {label}: 미가동 — 종료할 프로세스 없음")
         return 0
     pids = [p.pid for p in procs]
+    soft_label = (
+        "local named-event"
+        if _IS_WINDOWS and windows_graceful_request is not None
+        else ("taskkill" if _IS_WINDOWS else "SIGTERM")
+    )
+    hard_label = "taskkill /F" if _IS_WINDOWS else "SIGKILL"
     if dry_run:
         say(f"  [dry-run] 종료하지 않음. 수행할 절차:")
         for proc in procs:
-            say(f"      1) SIGTERM → PID {proc.pid} (소유증명 {'+'.join(proc.proofs)}, cwd={proc.cwd})")
+            say(
+                f"      1) {soft_label} → PID {proc.pid} "
+                f"(소유증명 {'+'.join(proc.proofs)}, cwd={proc.cwd})"
+            )
         say(f"      2) 최대 {grace:.0f}초 대기하며 종료 확인 (0.5초 간격 폴링)")
-        say(f"      3) 유예 후에도 생존 시 SIGKILL → PID {', '.join(str(p) for p in pids)}")
+        say(f"      3) 유예 후에도 생존 시 {hard_label} → PID {', '.join(str(p) for p in pids)}")
         return 0
 
-    for pid in pids:
+    requested = False
+    if _IS_WINDOWS and windows_graceful_request is not None:
         try:
-            os.kill(pid, signal.SIGTERM)
-            say(f"  SIGTERM → PID {pid}")
-        except ProcessLookupError:
-            say(f"  PID {pid} 이미 종료됨")
-        except PermissionError:
-            say(f"  ⚠️ PID {pid} 권한 없음 — 건너뜀")
+            requested = bool(windows_graceful_request())
+            if requested:
+                say("  local named-event → runtime graceful cleanup 요청")
+            else:
+                say("  ⚠️ graceful-stop event 없음 — 호환 종료로 전환")
+        except OSError as exc:
+            say(f"  ⚠️ graceful-stop 요청 실패 ({exc}) — 호환 종료로 전환")
+
+    if not requested:
+        for pid in pids:
+            try:
+                _terminate_pid(pid, force=False)
+                say(f"  {'taskkill' if _IS_WINDOWS else soft_label} → PID {pid}")
+            except ProcessLookupError:
+                say(f"  PID {pid} 이미 종료됨")
+            except PermissionError:
+                say(f"  ⚠️ PID {pid} 권한 없음 — 건너뜀")
+            except OSError as exc:
+                say(f"  ⚠️ PID {pid} 종료 시도 실패 ({exc})")
 
     deadline = time.time() + grace
     while time.time() < deadline:
@@ -653,10 +939,16 @@ def _stop_procs(label: str, procs: List[ProcessMatch], grace: float, dry_run: bo
     survivors = [pid for pid in pids if pid_alive(pid)]
     for pid in survivors:
         try:
-            os.kill(pid, signal.SIGKILL)
-            say(f"  ⚠️ 유예 {grace:.0f}초 초과 → SIGKILL → PID {pid}")
-        except (ProcessLookupError, PermissionError):
+            _terminate_pid(pid, force=True)
+            say(f"  ⚠️ 유예 {grace:.0f}초 초과 → {hard_label} → PID {pid}")
+        except (ProcessLookupError, PermissionError, OSError):
             pass
+    if survivors:
+        time.sleep(0.25)
+    remaining = [pid for pid in survivors if pid_alive(pid)]
+    if remaining:
+        say(f"  ❌ {label} 종료 실패 — 생존 PID {', '.join(str(pid) for pid in remaining)}")
+        return 1
     return 0
 
 
@@ -670,7 +962,13 @@ def stop_bot(grace: float, dry_run: bool) -> int:
     if pos:
         say(f"  ⚠️  열린 포지션 {pos}건이 있습니다. 종료해도 포지션은 durable store 에 "
             f"남고 재기동 시 boot reconcile 로 복귀합니다.")
-    return _stop_procs("bot", find_processes("bot"), grace, dry_run)
+    return _stop_procs(
+        "bot",
+        find_processes("bot"),
+        grace,
+        dry_run,
+        windows_graceful_request=_request_windows_bot_stop if _IS_WINDOWS else None,
+    )
 
 
 def stop_dash(grace: float, dry_run: bool) -> int:

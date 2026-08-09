@@ -29,9 +29,11 @@ from auto_trade.strategy.models import (
 from auto_trade.strategy.pattern_primitives import (
     directional_reversal_pattern,
     vwap_sigma_band,
-    wilder_adx,
-    wilder_atr,
-    wilder_rsi,
+    warmed_wilder_adx,
+    warmed_wilder_atr,
+    warmed_wilder_rsi,
+    wilder_adx_lookback,
+    wilder_lookback,
 )
 from auto_trade.strategy.primitives import (
     candles,
@@ -211,22 +213,27 @@ class KeltnerRsiBandReentryDetector:
         # M15 single source (the declared CandleRequirement). The former M5-first
         # branch was a dead path (no M5 producer); reintroducing M5 requires a
         # producer + CandleRequirement declaration, not a silent fallback here.
-        available = candles(context, Timeframe.M15, max(lookback, ema_bars))
+        indicator_bars = max(
+            wilder_lookback(atr_period) + 1,
+            wilder_lookback(rsi_period) + 1,
+        )
+        available = candles(
+            context, Timeframe.M15, max(lookback, ema_bars, indicator_bars)
+        )
         if available is None:
             return None
         bars = available[-lookback:]
         if len(bars) < minimum:
             return None
         prior, trigger = bars[:-1], bars[-1]
-        prior_closes = tuple(bar.close for bar in prior)
-        all_closes = tuple(bar.close for bar in bars)
-        atr = wilder_atr(prior, atr_period)
-        rsi_prev = wilder_rsi(prior_closes, rsi_period)
-        rsi_curr = wilder_rsi(all_closes, rsi_period)
+        available_closes = tuple(bar.close for bar in available)
+        atr = warmed_wilder_atr(available[:-1], atr_period)
+        rsi_prev = warmed_wilder_rsi(available_closes[:-1], rsi_period)
+        rsi_curr = warmed_wilder_rsi(available_closes, rsi_period)
         if atr is None or atr <= 0 or rsi_prev is None or rsi_curr is None:
             return None
-        # ATR/RSI keep the narrow legacy window above; only the EMA reads the wide trigger-excluded
-        # series, and ``ema`` truncates it itself so the middle never depends on the fetch depth.
+        # Pattern/band geometry keeps the configured analysis window. Recursive
+        # organs consume their separate fixed warm-up suffix.
         ema_closes = tuple(bar.close for bar in available[:-1])[-ema_window:]
         middle = ema(ema_closes, period)
         kc_low = middle - multiplier * atr
@@ -344,7 +351,11 @@ class VwapSigmaBandReversionDetector:
         lookback = integer_parameter(context, "rf1_lookback_bars", 30, lower=1, upper=500)
         if lookback < minimum:
             raise DetectorConfigurationError("rf1 lookback is shorter than configured indicators")
-        available = candles(context, Timeframe.M15, lookback)
+        indicator_bars = max(
+            wilder_adx_lookback(adx_period) + 1,
+            wilder_lookback(atr_period) + 1,
+        )
+        available = candles(context, Timeframe.M15, max(lookback, indicator_bars))
         if available is None:
             return None
         bars = available[-lookback:]
@@ -352,14 +363,14 @@ class VwapSigmaBandReversionDetector:
             return None
         prior, trigger = bars[:-1], bars[-1]
 
-        adx = wilder_adx(prior, adx_period)
+        adx = warmed_wilder_adx(available[:-1], adx_period)
         adx_max = parameter(context, "rf1_vwap_adx_max", 20.0, lower=1.0, upper=100.0)
         if adx is None or adx >= adx_max:  # range gate: trending markets excluded
             return None
 
         deviations = parameter(context, "rf1_vwap_deviations", 2.0, lower=0.5, upper=5.0)
         band = vwap_sigma_band(prior, deviations)
-        atr = wilder_atr(prior, atr_period)
+        atr = warmed_wilder_atr(available[:-1], atr_period)
         if band is None or atr is None or atr <= 0:
             return None
         lower_band, vwap, upper_band = band

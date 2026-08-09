@@ -15,6 +15,7 @@ replaces the price-fraction dials with ATR-normalised ones — a live cell recor
 legacy did, it does not justify keeping a threshold that filters nothing.
 """
 
+from auto_trade.observe.indicators import wilder_lookback
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.observe.source_fields import SOURCE_NAME
 from auto_trade.strategy.manifest import WeaponManifest
@@ -75,10 +76,12 @@ SPEC = StrategySpec(
             Timeframe.M15,
             # The 15m EMA20 warm-up (60) exceeds the 50-bar analysis lookback, so the
             # requirement — not the lookback parameter — carries it.
-            ema_lookback(_EMA_PERIOD_15M),
+            max(ema_lookback(_EMA_PERIOD_15M), wilder_lookback(14) + 1),
             900.0,
             GapPolicy.REJECT,
             lookback_parameter="a6_lookback_bars_15m",
+            indicator_period_parameters=("a6_atr_period", "a6_rsi_period"),
+            trigger_excluded_indicator_parameters=("a6_atr_period",),
         ),
         CandleRequirement(
             Timeframe.H1,

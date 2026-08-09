@@ -6,7 +6,7 @@ import hashlib
 import json
 from datetime import timedelta
 
-from auto_trade.observe.indicators import wilder_atr
+from auto_trade.observe.indicators import warmed_wilder_atr
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.scenario.blueprint import (
     AnchorContract,
@@ -112,7 +112,7 @@ class FVGReclaimDayBlueprint(ScenarioBlueprint):
         # instead of hard-coding a percentage. A gap below it is DEFERRED (not rejected): the same
         # anchor may widen into a genuine imbalance on a later bar.
         atr_bars = snapshot.candles.get(Timeframe.M15, ())
-        atr = wilder_atr(atr_bars, _ATR_PERIOD) if atr_bars else None
+        atr = warmed_wilder_atr(atr_bars, _ATR_PERIOD) if atr_bars else None
         if atr is None:
             raise BlueprintCannotMaterialize("fvg_atr_unavailable", defer=True)
         if width < atr * self.min_width_atr_multiple:

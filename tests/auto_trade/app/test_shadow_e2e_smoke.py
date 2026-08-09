@@ -60,6 +60,7 @@ from auto_trade.execute.shadow import (
     simulate_protective_triggers,
 )
 from auto_trade.infra.config import RuntimeConfig, RuntimeMode
+from auto_trade.replay.clock import VirtualClock
 from auto_trade.scenario.blueprint import AnchorContract
 from auto_trade.scenario.registry import BlueprintRegistry
 from auto_trade.strategy.models import EvidenceGroup, Side
@@ -181,11 +182,16 @@ def _build(tmp_path, *, transport=None, effect_store_cls=None):
     """
     transport = transport if transport is not None else FakeRuntimeTransport()
     config = _config()
+    replay_clock = VirtualClock(BASE)
     if effect_store_cls is None:
-        assembled = build_runtime(config, base_path=tmp_path, transport=transport)
+        assembled = build_runtime(
+            config, base_path=tmp_path, transport=transport, clock=replay_clock
+        )
     else:
         with _patched_effect_store(effect_store_cls):
-            assembled = build_runtime(config, base_path=tmp_path, transport=transport)
+            assembled = build_runtime(
+                config, base_path=tmp_path, transport=transport, clock=replay_clock
+            )
     return assembled, firing_assembly(), transport
 
 
@@ -462,7 +468,12 @@ def test_shadow_round_trip_closes_position_and_feeds_ungraduated_calibration(tmp
     lease = assembled.ownership_store.acquire(
         "effect-outbox", _ENTRY_LEASE_OWNER_ID, BASE + timedelta(seconds=2), timedelta(minutes=10)
     )
-    close_projections = assembled.effect_store.record_execution_batch(close_events, lease)
+    close_projections = assembled.effect_store.record_execution_batch(
+        close_events,
+        lease,
+        funding_schedule=snapshots[intent.symbol].funding_schedule,
+        funding_schedule_checked=True,
+    )
     assert any(
         projection.status is ExecutionStatus.FILLED for projection in close_projections
     )

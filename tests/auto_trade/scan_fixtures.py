@@ -23,6 +23,8 @@ from auto_trade.observe.models import Timeframe, timeframe_seconds
 from auto_trade.observe.sources.base import TransportResponse
 from auto_trade.observe.sources.binance_rest import (
     BinancePublicRestSource,
+    FUNDING_RATE_HISTORY_PATH,
+    FUNDING_RATE_INFO_PATH,
     GLOBAL_LSR_PATH,
     KLINES_PATH,
     OPEN_INTEREST_PATH,
@@ -141,6 +143,25 @@ class FakeScanTransport:
         self.requests: List[PublicRestRequest] = []
         self._field_bodies: Dict[str, str] = {
             PREMIUM_INDEX_PATH: _premium_body(funding=funding),
+            FUNDING_RATE_HISTORY_PATH: json.dumps(
+                [
+                    {
+                        "symbol": "BTCUSDT",
+                        # Latest completed settlement precedes the scan/open instant.  A fact at
+                        # exactly BASE would make the synthetic entry share a boundary whose
+                        # venue-side before/after ordering the fixture cannot prove.
+                        # Offset the last exact settlement from the synthetic entry instant.  This
+                        # fixture does not model venue ordering for an entry that lands on the same
+                        # millisecond as a funding boundary; the next projected 8h boundary must be
+                        # strictly after the round-trip close.
+                        "fundingTime": BASE_MS - 1 * 60 * 60 * 1000,
+                        "fundingRate": f"{funding}",
+                        "markPrice": f"{BASE_PRICE}",
+                    }
+                ]
+            ),
+            # An empty successful fundingInfo response means the venue-default 8h cadence.
+            FUNDING_RATE_INFO_PATH: "[]",
             OPEN_INTEREST_PATH: _open_interest_body(),
             GLOBAL_LSR_PATH: _ratio_body(1.6, "longShortRatio"),
             TAKER_RATIO_PATH: _ratio_body(1.05, "buySellRatio"),

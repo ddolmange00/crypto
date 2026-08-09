@@ -1,5 +1,6 @@
 """Manifest for the active BM2_vol_contraction_scalp weapon."""
 
+from auto_trade.observe.indicators import wilder_lookback
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
@@ -38,10 +39,12 @@ SPEC = StrategySpec(
     candle_requirements=(
         CandleRequirement(
             Timeframe.M15,
-            45,  # legacy minimum (volatility_contraction.py:120)
+            max(45, wilder_lookback(14) + 1),
             900.0,
             GapPolicy.REJECT,
             lookback_parameter="bm2_lookback_bars_15m",
+            indicator_period_parameters=("bm2_rsi_period", "bm2_atr_period"),
+            trigger_excluded_indicator_parameters=("bm2_atr_period",),
         ),
         CandleRequirement(
             Timeframe.H1,

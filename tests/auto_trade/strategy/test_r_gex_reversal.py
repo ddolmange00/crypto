@@ -48,6 +48,7 @@ from auto_trade.weapons.R_gex_reversal_scalp.detectors import (
     GexPinGeometry,
 )
 from auto_trade.weapons.R_gex_reversal_scalp.manifest import SPEC, WEAPON
+from tests.auto_trade.strategy.warmup_support import prepend_flat_history
 from tests.auto_trade.strategy.test_pilot_detectors import NOW, _book
 from tests.auto_trade.weapon_fixtures import all_blueprints, all_detectors, assembly, manifests
 
@@ -60,7 +61,7 @@ _PIN = 100.0
 #     displacement (100.70 - 100)/100 = 0.70%  (>= 0.50% floor)
 #     body 0.20 / range 0.35 = 57%             (>= 50% floor)
 #     range 0.35 <= 2 x ATR = 0.80             (non-panic)
-_ATR = 0.40
+_ATR = 0.35336583837451113
 
 GATING_OVERLAYS = tuple(
     overlay for overlay in MarketOverlay if overlay not in OBSERVE_ONLY_OVERLAYS
@@ -153,7 +154,11 @@ def _snapshot(*, m15, regime=MarketRegime.RANGE, overlays=frozenset()):
         captured_at=NOW,
         coherent_watermark=NOW,
         fields={"mark": mark},
-        candles={Timeframe.M15: m15},
+        candles={
+            Timeframe.M15: prepend_flat_history(
+                m15, SPEC.candle_requirements[0].minimum_bars
+            )
+        },
         data_health=DataHealth(DataHealthState.HEALTHY),
         market_conditions=MarketConditionSet(regime, overlays, ("fixture",), NOW, 1),
     )

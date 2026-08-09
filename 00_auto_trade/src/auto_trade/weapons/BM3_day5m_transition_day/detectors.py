@@ -47,8 +47,10 @@ from auto_trade.strategy.models import (
 )
 from auto_trade.strategy.pattern_primitives import (
     prior_window_mean_volume,
-    supertrend,
-    wilder_atr,
+    supertrend_lookback,
+    warmed_supertrend,
+    warmed_wilder_atr,
+    wilder_lookback,
 )
 from auto_trade.strategy.primitives import (
     candles,
@@ -163,14 +165,22 @@ def _config(context: DetectionContext) -> _Config:
         raise DetectorConfigurationError(
             "bm3 1h history is shorter than the slow EMA warm-up window"
         )
-    if config.h1_history < config.chop_atr_period + 1:
-        raise DetectorConfigurationError("bm3 1h history is shorter than the chop ATR window")
     return config
 
 
 def _setup(context: DetectionContext, config: _Config) -> Optional[_Setup]:
-    available_m5 = candles(context, Timeframe.M5, config.lookback_bars_5m)
-    available_h1 = candles(context, Timeframe.H1, config.h1_history)
+    indicator_bars_m5 = max(
+        supertrend_lookback(config.st_period),
+        wilder_lookback(config.st_period) + 1,
+    )
+    available_m5 = candles(
+        context, Timeframe.M5, max(config.lookback_bars_5m, indicator_bars_m5)
+    )
+    available_h1 = candles(
+        context,
+        Timeframe.H1,
+        max(config.h1_history, wilder_lookback(config.chop_atr_period)),
+    )
     if available_m5 is None or available_h1 is None:
         return None
     bars = available_m5[-config.lookback_bars_5m:]
@@ -181,7 +191,7 @@ def _setup(context: DetectionContext, config: _Config) -> Optional[_Setup]:
     # requirements-gate lookback_parameter) and now carries the EMA50 warm-up window.
     h1 = available_h1
 
-    points = supertrend(bars, config.st_period, config.st_mult)
+    points = warmed_supertrend(available_m5, config.st_period, config.st_mult)
     if points is None or len(points) < 2:
         return None
     if points[-1].direction is points[-2].direction:
@@ -218,7 +228,7 @@ def _setup(context: DetectionContext, config: _Config) -> Optional[_Setup]:
     # suppress the flip (legacy htf_chop, _common.py:111-143). ATR-relative, always
     # applied (the legacy CRYPTO_HTF_CHOP_GATE_ENABLED env toggle is dropped per the
     # V3 no-per-system-toggle doctrine).
-    atr_1h = wilder_atr(h1, config.chop_atr_period)
+    atr_1h = warmed_wilder_atr(h1, config.chop_atr_period)
     if atr_1h is None or atr_1h <= 0:
         return None
     if abs(ema_fast - ema_slow) < config.chop_min_sep_atr * atr_1h:
@@ -227,7 +237,7 @@ def _setup(context: DetectionContext, config: _Config) -> Optional[_Setup]:
     # SL-buffer ATR = prior (trigger-excluded) 5m ATR at the Supertrend period
     # (legacy wilder_atr(candles, st_period), :238, folded the trigger — V3 excludes
     # it, a documented closed-bar normalisation).
-    atr = wilder_atr(bars[:-1], config.st_period)
+    atr = warmed_wilder_atr(available_m5[:-1], config.st_period)
     if atr is None or atr <= 0:
         return None
 

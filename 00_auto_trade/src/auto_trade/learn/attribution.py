@@ -623,10 +623,15 @@ class JournalReplayResult:
     digests: Tuple[str, ...]
     is_consistent: bool
     divergences: Tuple[str, ...]
+    semantic_results: Tuple["SemanticReplayResult", ...] = ()
+    semantic_complete: bool = False
+    resolver_projection_complete: bool = False
 
 
 def replay_decision_journal(
     records: Sequence[ManageDecisionRecord],
+    *,
+    contexts: Optional[Mapping[str, "DecisionContextSnapshotV1 | None"]] = None,
 ) -> JournalReplayResult:
     """Deterministically replay a decision-journal sequence and verify its integrity (pure).
 
@@ -639,6 +644,7 @@ def replay_decision_journal(
     digests: list[str] = []
     divergences: list[str] = []
     seen: dict[str, str] = {}
+    semantic_results = []
     for index, record in enumerate(records):
         digest = decision_record_digest(record)
         digests.append(digest)
@@ -653,10 +659,42 @@ def replay_decision_journal(
                 f"decision_id={record.decision_id} replayed with a conflicting digest"
             )
         seen.setdefault(record.decision_id, digest)
+        if contexts is not None:
+            from auto_trade.learn.semantic_replay import (
+                SemanticReplayStatus,
+                replay_manage_decision,
+            )
+
+            semantic = replay_manage_decision(record, contexts.get(record.decision_id))
+            semantic_results.append(semantic)
+            if semantic.status in (
+                SemanticReplayStatus.DIVERGED,
+                SemanticReplayStatus.CORRUPT,
+            ):
+                divergences.append(
+                    f"decision_id={record.decision_id} semantic replay {semantic.status.value}: "
+                    f"{semantic.reason or ';'.join(semantic.divergences)}"
+                )
+    resolver_projection_complete = contexts is not None and bool(semantic_results)
+    semantic_complete = contexts is not None and bool(semantic_results)
+    if resolver_projection_complete:
+        from auto_trade.learn.semantic_replay import SemanticReplayScope, SemanticReplayStatus
+
+        resolver_projection_complete = all(
+            item.status is SemanticReplayStatus.PARITY for item in semantic_results
+        )
+        semantic_complete = all(
+            item.status is SemanticReplayStatus.PARITY
+            and item.scope is SemanticReplayScope.FULL_PIPELINE
+            for item in semantic_results
+        )
     return JournalReplayResult(
         digests=tuple(digests),
         is_consistent=not divergences,
         divergences=tuple(divergences),
+        semantic_results=tuple(semantic_results),
+        semantic_complete=semantic_complete,
+        resolver_projection_complete=resolver_projection_complete,
     )
 
 

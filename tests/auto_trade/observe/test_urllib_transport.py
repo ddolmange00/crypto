@@ -67,17 +67,28 @@ class _FakeHTTPResponse:
 
 
 class RecordingOpener:
-    """Injected fake url-opener: records the urllib.Request, returns/raises."""
+    """Injected fake url-opener: records the urllib.Request, returns/raises.
+
+    ``result`` may be a single value/exception (repeated every call) or a list
+    of per-call outcomes (consumed in order — used for network-retry tests).
+    """
 
     def __init__(self, result) -> None:
-        self._result = result
+        self._queue = list(result) if isinstance(result, list) else None
+        self._result = result if self._queue is None else None
         self.calls = []
 
     def __call__(self, request: urllib.request.Request, timeout: float):
         self.calls.append((request, timeout))
-        if isinstance(self._result, BaseException):
-            raise self._result
-        return self._result
+        if self._queue is not None:
+            if not self._queue:
+                raise AssertionError("RecordingOpener queue exhausted")
+            outcome = self._queue.pop(0)
+        else:
+            outcome = self._result
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
 
 
 def _http_error(code: int, body: bytes = b"", headers=()) -> urllib.error.HTTPError:
@@ -186,6 +197,7 @@ def test_http_error_response_drives_producer_cooldown_end_to_end() -> None:
     ),
 )
 def test_network_failure_raises_explicit_transport_error(network_error) -> None:
+    # Default network_attempts=2: both tries fail → TransportNetworkError.
     opener = RecordingOpener(network_error)
     transport = UrllibPublicRestTransport(opener=opener)
 
@@ -193,6 +205,44 @@ def test_network_failure_raises_explicit_transport_error(network_error) -> None:
         transport.fetch(_premium_request())
 
     assert exc_info.value.__cause__ is network_error
+    assert len(opener.calls) == 2
+
+
+def test_network_blip_is_retried_once_then_succeeds() -> None:
+    """A single TLS/connect stall must not force a full-symbol re-fetch."""
+    opener = RecordingOpener(
+        [
+            urllib.error.URLError("handshake timed out"),
+            _FakeHTTPResponse(200, b'{"ok":true}', ()),
+        ]
+    )
+    transport = UrllibPublicRestTransport(opener=opener)
+
+    response = transport.fetch(_premium_request())
+
+    assert response.status_code == 200
+    assert response.body == '{"ok":true}'
+    assert len(opener.calls) == 2
+
+
+def test_http_429_is_not_retried_by_transport() -> None:
+    """Rate-limit backoff belongs to CooldownRequired — transport must not re-GET 429."""
+    opener = RecordingOpener(_http_error(429, b"", (("Retry-After", "5"),)))
+    transport = UrllibPublicRestTransport(opener=opener)
+
+    response = transport.fetch(_premium_request())
+
+    assert response.status_code == 429
+    assert len(opener.calls) == 1
+
+
+def test_network_attempts_one_disables_retry() -> None:
+    opener = RecordingOpener(urllib.error.URLError("down"))
+    transport = UrllibPublicRestTransport(opener=opener, network_attempts=1)
+
+    with pytest.raises(TransportNetworkError):
+        transport.fetch(_premium_request())
+    assert len(opener.calls) == 1
 
 
 def test_end_to_end_producer_parses_real_transport_with_injected_opener() -> None:

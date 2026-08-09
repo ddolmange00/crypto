@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Callable, Mapping, Optional, Sequence, Tuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 from auto_trade.infra.kill import (
     OPERATOR_CLEARABLE_METRIC_PREFIXES,
@@ -41,6 +41,7 @@ from auto_trade.infra.kill import (
     trip_manual,
 )
 from auto_trade.infra.notify import Transport, send_telegram_message
+from auto_trade.infra.telegram_ssl import telegram_urlopen
 
 logger = logging.getLogger(__name__)
 
@@ -227,6 +228,19 @@ def _process_alive(lock_path: Path) -> Tuple[Optional[bool], Optional[int], str]
         pid = int(raw.split()[0])
     except (OSError, ValueError, IndexError):
         return None, None, "lock 파싱 실패"
+    if os.name == "nt":
+        try:
+            import psutil
+
+            process = psutil.Process(pid)
+            alive = process.is_running() and process.status() != psutil.STATUS_ZOMBIE
+            return alive, pid, "생존" if alive else "죽은 PID"
+        except psutil.NoSuchProcess:
+            return False, pid, "죽은 PID"
+        except psutil.AccessDenied:
+            return True, pid, "생존(권한상 확인 제한)"
+        except (OSError, ValueError):
+            return None, pid, "PID 확인 실패"
     try:
         os.kill(pid, 0)
         return True, pid, "생존"
@@ -1254,8 +1268,7 @@ class TelegramCommandDesk:
 
     @staticmethod
     def _default_transport(request: Request, timeout_seconds: float) -> bytes:
-        with urlopen(request, timeout=timeout_seconds) as response:  # nosec B310
-            return response.read()
+        return telegram_urlopen(request, timeout_seconds)
 
 
 def build_telegram_desk_from_env(

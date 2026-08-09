@@ -3,6 +3,7 @@
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
+from auto_trade.strategy.pattern_primitives import supertrend_lookback, wilder_lookback
 from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
 
 from .blueprint import Day5mTransitionBlueprint
@@ -37,10 +38,19 @@ SPEC = StrategySpec(
         # a Stage 3 concern (session_20260718 slice21 lead call).
         CandleRequirement(
             Timeframe.M5,
-            40,  # legacy min_bars = st_period + vol_lookback + 20 (day_5m_signal.py:200)
+            # BM3's detector needs ST10/prior ATR10; every materialized scenario also
+            # captures an ATR14 birth charter from this same M5 judgment window.
+            max(
+                40,
+                supertrend_lookback(10),
+                wilder_lookback(10) + 1,
+                wilder_lookback(14),
+            ),
             300.0,
             GapPolicy.REJECT,
             lookback_parameter="bm3_lookback_bars_5m",
+            indicator_period_parameters=("bm3_st_period",),
+            trigger_excluded_indicator_parameters=("bm3_st_period",),
         ),
         CandleRequirement(
             Timeframe.H1,
@@ -50,6 +60,7 @@ SPEC = StrategySpec(
             H1_HISTORY_DEFAULT,
             3600.0,
             GapPolicy.REJECT,
+            indicator_period_parameters=("bm3_chop_atr_period",),
             lookback_parameter="bm3_h1_history",
         ),
     ),

@@ -99,10 +99,12 @@ from auto_trade.infra.ownership import SqliteOwnershipStore
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.learn.calibration import SqliteCalibrationStore
 from auto_trade.learn.exit_review import LedgerKillEpisodeReader, SqliteExitReviewStore
+from auto_trade.learn.counterfactual import SqliteCounterfactualOutcomeStore
 from auto_trade.learn.graduation_proposals import SqliteGraduationProposalStore
 from auto_trade.learn.ledger import SqliteEventLedger
 from auto_trade.learn.risk_decisions import SqliteRiskDecisionStore
 from auto_trade.learn.scan_disposition import SqliteScanDispositionStore
+from auto_trade.learn.capture_completeness import SqliteCaptureCompletenessManifest
 from auto_trade.levels.config import LevelConfig
 from auto_trade.manage.signal_flow import SIGNAL_BASELINE_WINDOW_HOURS_KEY
 from auto_trade.manage.adds import AddConfig
@@ -110,6 +112,7 @@ from auto_trade.manage.barrier_facts import ProfitBarrierConfig
 from auto_trade.manage.disqualifiers import DisqualifierConfig
 from auto_trade.manage.charter import CharterBook
 from auto_trade.manage.evidence import ManageEvidenceConfig
+from auto_trade.manage.evaluations import manage_semantic_code_digest
 from auto_trade.manage.flow_facts import AdverseFlowConfig, ReversalConfig
 # The giveback cap is deliberately NOT a dial (exposing it would fork the constant), so the charter
 # book reads the module constant itself — the same cross-module private import ``manage/adds.py`` and
@@ -178,6 +181,7 @@ _SCAN_DISPOSITIONS_DB_FILENAME = "scan_dispositions.sqlite3"
 # append against execution truth's critical write lock; ``learning.sqlite3`` would put the ADD lane
 # against the decision journal it writes on the same tick.
 _RISK_DECISIONS_DB_FILENAME = "risk_decisions.sqlite3"
+_CAPTURE_COMPLETENESS_DB_FILENAME = "capture_completeness.sqlite3"
 # Durable sent-once ledger for the Telegram alert layer — a tiny, dedicated file (alert keys only, no
 # credential) so the same fill/kill alert is announced once for the life of the fact, not re-flooded on
 # every restart (the 2026-07-20 overnight bomb). Isolated from every trading store: notification
@@ -215,10 +219,12 @@ class AssembledRuntime:
     flow_observation_store: SqliteFlowObservationStore
     observation_snapshot_store: SqliteObservationSnapshotStore
     exit_review_store: SqliteExitReviewStore
+    counterfactual_outcome_store: SqliteCounterfactualOutcomeStore
     graduation_proposal_store: SqliteGraduationProposalStore
     # None when the evidence sink could not be opened: capture degrades, the runtime still boots.
     scan_disposition_store: Optional[SqliteScanDispositionStore] = None
     risk_decision_store: Optional[SqliteRiskDecisionStore] = None
+    capture_manifest: Optional[SqliteCaptureCompletenessManifest] = None
     telegram_desk: Optional[TelegramCommandDesk] = None
 
 
@@ -486,6 +492,7 @@ def build_runtime(
     observation_snapshots_db = base / _OBSERVATION_SNAPSHOTS_DB_FILENAME
     scan_dispositions_db = base / _SCAN_DISPOSITIONS_DB_FILENAME
     risk_decisions_db = base / _RISK_DECISIONS_DB_FILENAME
+    capture_completeness_db = base / _CAPTURE_COMPLETENESS_DB_FILENAME
     process_lock_path = base / _PROCESS_LOCK_FILENAME
 
     weapons = assemble_weapons(strategy_ids=strategy_ids)
@@ -562,7 +569,11 @@ def build_runtime(
     )
 
     # Fee co-injection: one resolve feeds both the shadow ledger and the entry taker fill.
-    fee_stores = build_fee_injected_stores(config, main_db)
+    fee_stores = build_fee_injected_stores(
+        config,
+        main_db,
+        knowledge_clock=exchange_clock.now,
+    )
     effect_store = fee_stores.effect_store
     # Post-commit fill observation (fail-soft): every recorded entry/add/reduce/protect-close
     # fill routes to the notifier. No-op when the notifier is inert.
@@ -584,7 +595,6 @@ def build_runtime(
     # WRITTEN ONLY by the record-only exit-review lane and read by NOTHING on any decision path — the
     # lookahead firewall (it reads post-exit marks) holds because its verdict never re-enters a
     # decision (arch test test_attribution_isolation forbids the decision plane importing it).
-    exit_review_store = SqliteExitReviewStore(learning_db)
 
     # Record-only graduation proof plane (auto-adjust slice 1). Lives on the SAME dedicated learning_db
     # (its own table, isolated from the effect store's execution write lock). The proof runner reads the
@@ -638,6 +648,48 @@ def build_runtime(
             exc_info=True,
         )
 
+    # Cross-WAL evidence completeness projection. This plane records no market fact and controls no
+    # judgment; it only reconciles expectation-first attempts with receipts committed atomically in
+    # each source WAL. Construction is fail-soft for the same reason as every evidence plane.
+    capture_manifest: Optional[SqliteCaptureCompletenessManifest]
+    try:
+        capture_manifest = SqliteCaptureCompletenessManifest(capture_completeness_db)
+        if scan_disposition_store is not None:
+            capture_manifest.reconcile_source(
+                scan_disposition_store.capture_source_store, scan_dispositions_db
+            )
+        capture_manifest.reconcile_source(
+            decision_journal.capture_source_store, learning_db
+        )
+        capture_manifest.reconcile_source(
+            effect_store.capture_source_store, effect_store.capture_source_path
+        )
+    except Exception:  # noqa: BLE001 — evidence accounting cannot block runtime assembly
+        capture_manifest = None
+        logger.error(
+            "capture-completeness manifest unavailable — evidence closure is inconclusive this "
+            "run (%s)",
+            capture_completeness_db,
+            exc_info=True,
+        )
+
+    # Construct the reviewer after the completeness manifest so EXIT_REVIEW receipts are written
+    # atomically with their source row.  The review remains a subordinate/fail-soft runtime lane;
+    # completeness failure only removes promotion-grade accounting, never the review itself.
+    counterfactual_outcome_store = SqliteCounterfactualOutcomeStore(
+        learning_db,
+        capture_manifest=capture_manifest,
+    )
+    exit_review_store = SqliteExitReviewStore(
+        learning_db,
+        capture_manifest=capture_manifest,
+        counterfactual_store=counterfactual_outcome_store,
+    )
+    if capture_manifest is not None:
+        capture_manifest.reconcile_source(
+            exit_review_store.capture_source_store, learning_db
+        )
+
     # P2-D0-b 06 verdict plane: every entry / ADD risk evaluation — allowed, denied, or "inputs
     # absent" — with its full reason list and the min-combine candidate map that names the binding
     # cap. Same fail-soft construction discipline as the scan denominator above (an evidence sink
@@ -645,7 +697,13 @@ def build_runtime(
     # means the next tuning campaign is back to grepping stdout for its denominator.
     risk_decision_store: Optional[SqliteRiskDecisionStore]
     try:
-        risk_decision_store = SqliteRiskDecisionStore(risk_decisions_db)
+        risk_decision_store = SqliteRiskDecisionStore(
+            risk_decisions_db, capture_manifest=capture_manifest
+        )
+        if capture_manifest is not None:
+            capture_manifest.reconcile_source(
+                risk_decision_store.capture_source_store, risk_decisions_db
+            )
     except Exception:  # noqa: BLE001 — an evidence sink never blocks the runtime from assembling
         risk_decision_store = None
         logger.error(
@@ -718,6 +776,7 @@ def build_runtime(
         observation_snapshot_store=observation_snapshot_store,
         observation_snapshot_config=observation_snapshot_config,
         scan_disposition_store=scan_disposition_store,
+        capture_manifest=capture_manifest,
         target_policy=target_policy,
         level_config=level_config,
         event_window_publisher=event_window_publisher,
@@ -729,7 +788,14 @@ def build_runtime(
         gamma_pin_reader=gamma_pin_reader,
     )
 
-    calibration_store = SqliteCalibrationStore(calibration_db)
+    calibration_store = SqliteCalibrationStore(
+        calibration_db,
+        capture_manifest=capture_manifest,
+    )
+    if capture_manifest is not None:
+        capture_manifest.reconcile_source(
+            calibration_store.capture_source_store, calibration_db
+        )
     entry_service = EntryPreparationService(
         effect_store=effect_store,
         calibration_store=calibration_store,
@@ -825,6 +891,7 @@ def build_runtime(
         # opens with, and commits it in the fill's own transaction. CENSUS ONLY in this slice — no
         # manage threshold reads it yet (behaviour diff 0 is the slice's completion condition).
         charter_book=_charter_book(manage_configs),
+        capture_manifest=capture_manifest,
     )
 
     # The exit lane shares the entry lane's effect-outbox owner (they are reducer-serialized,
@@ -843,6 +910,7 @@ def build_runtime(
         # economics as the aggressive lanes — one fee/λ source for every fill the ledger records.
         taker_fee_rate=fee_stores.taker_fee_rate,
         latency_adverse_move_bps=resolve_latency_adverse_move_bps(config),
+        capture_manifest=capture_manifest,
     )
 
     # The 08 manage lane (slice 42h) shares the same effect-outbox owner + durable stores as
@@ -850,6 +918,9 @@ def build_runtime(
     # judgment loop off the SAME scan-published snapshot registry and public-depth book source.
     manage_pipeline = ManageExecutionPipeline(
         effect_store=effect_store,
+        runtime_config_digest=config.digest,
+        semantic_replay_code_digest=manage_semantic_code_digest(),
+        capture_manifest=capture_manifest,
         scenario_store=scenario_store,
         snapshot_source=registry,
         # S8: the λ̂ plane for the flow-excess judgment (same store the scan pipeline writes) + the
@@ -1098,7 +1169,9 @@ def build_runtime(
         observation_snapshot_store=observation_snapshot_store,
         scan_disposition_store=scan_disposition_store,
         risk_decision_store=risk_decision_store,
+        capture_manifest=capture_manifest,
         exit_review_store=exit_review_store,
+        counterfactual_outcome_store=counterfactual_outcome_store,
         graduation_proposal_store=graduation_proposal_store,
         telegram_desk=telegram_desk if telegram_desk.configured else None,
     )

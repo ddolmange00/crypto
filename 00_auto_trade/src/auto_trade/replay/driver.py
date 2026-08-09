@@ -43,9 +43,10 @@ sleep 은 0 이다. 봉이 닫힌 그 순간으로 점프하므로 transport 는
 두어 **벽시계가 결과를 바꾸지 못하게** 한다(재현성).
 
 **재현성**: ``run_id`` 는 (manifest digest, 번들 digest, config digest, step, warmup, 틱 수,
-호가 모델 파라미터, mark 해상도)의 해시다 — 벽시계가 들어가지 않으므로 같은 입력의 두 런은 같은
+호가 모델 파라미터, mark 해상도, indicator warm-up contract)의 해시다 — 벽시계가 들어가지 않으므로 같은 입력의 두 런은 같은
 run_id 와 **같은 리포트 JSON** 을 만든다. 결과를 바꾸는 *런타임 입력*은 전부 id 에 들어간다.
-정직화(grok REFUTE 2026-08-05): **코드 자체는 id 에 없다** — 엔진 커밋이 바뀌면(예: kill 레인
+정직화(grok REFUTE 2026-08-05): **코드 전체 digest는 id 에 없다** — 다만 동일 외부 입력에서도
+수치를 직접 바꾸는 indicator warm-up 계약은 명시적으로 묶는다. 그 밖의 엔진 커밋이 바뀌면(예: kill 레인
 추가) 같은 id 가 다른 성적을 낼 수 있다. 같은 id 의 store 재사용은 거부되므로 오염 혼합은
 없지만, 성적 비교는 항상 "어느 코드로 돌았나"를 세션 기록으로 함께 봐야 한다(의도적 정책:
 코드 digest 를 넣으면 무관한 커밋마다 전 런 캐시가 무효화된다).
@@ -73,6 +74,7 @@ from auto_trade.app.bootstrap import AssembledRuntime, build_runtime
 from auto_trade.app.types import TickContext
 from auto_trade.execute.models import OrderAction
 from auto_trade.infra.config import RuntimeConfig, RuntimeMode
+from auto_trade.observe.indicators import INDICATOR_WARMUP_CONTRACT_VERSION
 from auto_trade.infra.market_data import PublicRestRequest
 from auto_trade.infra.notify import TelegramNotifier
 from auto_trade.learn.risk_decisions import RiskVerdict
@@ -129,6 +131,18 @@ EXCHANGE_INFO_FALLBACK_GRADE = "MEASURED_FALLBACK_BIASED"
 
 class ReplayRefused(RuntimeError):
     """리플레이를 시작·계속할 수 없다 — 조용한 부분 실행 대신 큰 실패."""
+
+
+class ReplayStoreExists(ReplayRefused):
+    """A deterministic run store already exists and must be reused explicitly."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        self.run_id = self.path.name
+        super().__init__(
+            f"replay run store already exists and is not empty: {self.path} "
+            "(a rerun must start from a clean store — delete it or pass another runs_root)"
+        )
 
 
 # ── transport 계측 (게이트③ 승격 + 미서빙 경로 증거) ──────────────────────────────
@@ -372,10 +386,7 @@ def run_replay(
     )
     base_path = Path(runs_root) / run_id
     if base_path.exists() and any(base_path.iterdir()):
-        raise ReplayRefused(
-            f"replay run store already exists and is not empty: {base_path} "
-            "(a rerun must start from a clean store — delete it or pass another runs_root)"
-        )
+        raise ReplayStoreExists(base_path)
 
     # 첫 틱 시각 = 첫 step 봉이 닫힌 그 다음 ms. 시계는 그 지점에서 시작해 앞으로만 간다.
     start = _instant(boundaries[0])
@@ -822,6 +833,10 @@ def _run_id(
             # mark 시리즈 해상도도 판단을 바꾼다 (codex T5 S1 #13, 2026-08-04): 같은 데이터·
             # 설정으로 1m/5m 을 돌리면 다른 mark 경로 = 다른 런인데 id 가 같아지던 구멍.
             "mark_interval": mark_price_interval,
+            # Recursive-indicator history depth changes signal values while all
+            # external replay inputs remain byte-identical. Bind that explicit
+            # numerical contract without invalidating runs for unrelated commits.
+            "indicator_warmup_contract": INDICATOR_WARMUP_CONTRACT_VERSION,
         },
         sort_keys=True,
         separators=(",", ":"),

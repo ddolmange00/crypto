@@ -37,7 +37,7 @@ from auto_trade.strategy.models import (
     Side,
     SignalDetection,
 )
-from auto_trade.strategy.pattern_primitives import wilder_atr
+from auto_trade.strategy.pattern_primitives import warmed_wilder_atr, wilder_lookback
 from auto_trade.strategy.primitives import (
     candles,
     clamp01,
@@ -119,7 +119,8 @@ class HtfDayPullbackStructureDetector:
         # period; +1 for the trigger bar the prior region excludes (RF1 closed-bar doctrine).
         ema_bars = ema_lookback(ema_period) + 1
 
-        available = candles(context, Timeframe.M15, max(lookback, ema_bars))
+        atr_bars = wilder_lookback(atr_period) + 1
+        available = candles(context, Timeframe.M15, max(lookback, ema_bars, atr_bars))
         if available is None:
             return None
         bars = available[-lookback:]
@@ -132,7 +133,7 @@ class HtfDayPullbackStructureDetector:
         ema20 = ema(tuple(bar.close for bar in available[:-1]), ema_period)
         if not ema20 > 0:
             return None
-        atr = wilder_atr(prior, atr_period)
+        atr = warmed_wilder_atr(available[:-1], atr_period)
         if atr is None or atr <= 0:
             return None
 
@@ -290,11 +291,10 @@ class HtfTrendAlignmentDetector:
         )
         if fast >= slow:
             raise DetectorConfigurationError("a5 1h EMA periods must be ordered")
-        if slow < atr_period_1h + 1:
-            raise DetectorConfigurationError("a5 1h window is shorter than the ATR period")
+        indicator_bars = max(ema_lookback(slow), wilder_lookback(atr_period_1h))
         # EMA warm-up contract (primitives.py:94): ``ema_lookback(slow)`` bars, not ``slow`` —
         # a period-length window makes the "EMA" an SMA whose value moves with the fetch depth.
-        series = candles(context, Timeframe.H1, ema_lookback(slow))
+        series = candles(context, Timeframe.H1, indicator_bars)
         if series is None:
             return None
         closes = [bar.close for bar in series]
@@ -308,7 +308,7 @@ class HtfTrendAlignmentDetector:
             side = Side.SHORT
         else:
             return None  # flat HTF — no clear alignment (legacy :104)
-        atr_1h = wilder_atr(series, atr_period_1h)
+        atr_1h = warmed_wilder_atr(series, atr_period_1h)
         if atr_1h is None or atr_1h <= 0:
             return None
         gap = abs(fast_value - slow_value)

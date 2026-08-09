@@ -4,7 +4,7 @@ import json
 import math
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -68,6 +68,8 @@ def _fill(
         net_pnl=None if net_r is None else net_r * initial_risk_cash,
         net_r=net_r,
         observed_at=observed_at,
+        available_at=observed_at,
+        funding_complete=True,
     )
 
 
@@ -111,6 +113,51 @@ def _closed_position_fills(extra=()):
         ),
     )
     return base + tuple(extra)
+
+
+def test_calibration_rejects_future_available_fills_from_an_adversarial_reader(tmp_path):
+    cut = NOW + timedelta(minutes=1)
+    future = cut + timedelta(hours=1)
+    fills = tuple(
+        replace(fill, available_at=future) for fill in _closed_position_fills()
+    )
+    reader = StaticShadowFillReader(fills=fills, calls=[])
+    store = calibration.SqliteCalibrationStore(
+        tmp_path / "future-fill.sqlite3", config=_config()
+    )
+
+    assert store.refresh_from_shadow_fills(reader, as_of=cut) == 0
+    assert store.position_outcomes(as_of=cut) == ()
+
+
+def test_calibration_waits_for_exact_funding_coverage(tmp_path):
+    fills = list(_closed_position_fills())
+    fills[-1] = replace(fills[-1], funding_complete=False)
+    store = calibration.SqliteCalibrationStore(
+        tmp_path / "funding-incomplete.sqlite3", config=_config()
+    )
+
+    assert store.refresh_from_shadow_fills(
+        StaticShadowFillReader(tuple(fills), []),
+        as_of=NOW + timedelta(minutes=1),
+    ) == 0
+    assert store.position_outcomes(as_of=NOW + timedelta(minutes=1)) == ()
+
+
+def test_outcome_revision_is_not_visible_before_its_postcommit_seal(tmp_path):
+    known_at = NOW + timedelta(seconds=3)
+    visible_at = NOW + timedelta(minutes=1)
+    store = calibration.SqliteCalibrationStore(
+        tmp_path / "outcome-visibility.sqlite3",
+        config=_config(),
+        knowledge_clock=lambda: visible_at,
+    )
+    assert store.refresh_from_shadow_fills(
+        StaticShadowFillReader(_closed_position_fills(), []), as_of=known_at
+    ) == 1
+
+    assert store.position_outcomes(as_of=visible_at - timedelta(microseconds=1)) == ()
+    assert len(store.position_outcomes(as_of=visible_at)) == 1
 
 
 def test_refresh_attributes_full_lifecycle_to_immutable_entry_birth_cell(tmp_path):
@@ -183,10 +230,49 @@ def test_refresh_attributes_full_lifecycle_to_immutable_entry_birth_cell(tmp_pat
     )
 
 
+def test_position_outcome_ids_respects_event_and_availability_clocks(tmp_path):
+    path = tmp_path / "calibration.sqlite3"
+    position_id = "scenario-outcome:leg1:BTCUSDT:LONG"
+    fills = _closed_position_fills(
+        ()
+    )
+    fills = tuple(
+        _fill(
+            fill.event_id,
+            fill.action,
+            fill.quantity,
+            fill.observed_at,
+            net_r=fill.net_r,
+            position_id=position_id,
+            initial_risk_cash=fill.initial_risk_cash,
+            fee_quote=fill.fee_quote,
+            allocated_entry_fee_quote=fill.allocated_entry_fee_quote,
+        )
+        for fill in fills
+    )
+    known_at = NOW + timedelta(seconds=10)
+    store = calibration.SqliteCalibrationStore(
+        path, config=_config(), knowledge_clock=lambda: known_at
+    )
+
+    assert store.refresh_from_shadow_fills(
+        StaticShadowFillReader(fills, []), as_of=known_at
+    ) == 1
+    assert store.position_outcome_ids(as_of=known_at - timedelta(microseconds=1)) == ()
+    assert store.position_outcome_ids(as_of=known_at) == (position_id,)
+    assert store.position_outcomes(as_of=known_at - timedelta(microseconds=1)) == ()
+    (outcome,) = store.position_outcomes(as_of=known_at)
+    assert outcome.position_id == position_id
+    assert outcome.source_event_ids == tuple(fill.event_id for fill in fills)
+    assert outcome.available_at == known_at
+
+
 def test_recovery_fold_is_observation_only_and_idempotent(tmp_path, monkeypatch):
     """Backfill must not turn historical observations into an approval bypass."""
     path = tmp_path / "calibration.sqlite3"
-    store = calibration.SqliteCalibrationStore(path, config=_config())
+    store = calibration.SqliteCalibrationStore(
+        path, config=_config(), knowledge_clock=lambda: NOW + timedelta(seconds=3)
+    )
     reader = StaticShadowFillReader(_closed_position_fills(), [])
 
     def _transition_write_is_forbidden(*args, **kwargs):
@@ -423,16 +509,26 @@ def test_effect_store_fill_join_keeps_add_regime_separate_from_birth_attribution
                 (NOW + timedelta(seconds=2)).isoformat(),
             ),
         ):
+            event_id, client_order_id, action, side, quantity, net_pnl, net_r, observed = values
             connection.execute(
                 """
                 INSERT INTO shadow_account_fills (
                     event_id, client_order_id, position_id, action, side, quantity,
                     price, realized_pnl, fee_quote, initial_risk_cash,
-                    allocated_entry_fee_quote, net_pnl, net_r, observed_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 100.0, 0.0, 0.0, 150.0, 0.0, ?, ?, ?)
-                """,
-                (values[0], values[1], position_id, *values[2:]),
-            )
+                        allocated_entry_fee_quote, net_pnl, net_r, observed_at
+                        , available_at, funding_complete, base_allocated_funding_quote,
+                        base_net_pnl, base_net_r, base_economics_digest,
+                        base_funding_complete, visible_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, 100.0, 0.0, 0.0, 150.0, 0.0,
+                              ?, ?, ?, ?, 1, 0.0, ?, ?, ?, 1, ?)
+                    """,
+                    (
+                        event_id, client_order_id, position_id, action, side, quantity,
+                        net_pnl, net_r, observed, observed,
+                        net_pnl, net_r, f"economics:{event_id}",
+                        datetime.fromisoformat(observed).timestamp(),
+                    ),
+                )
 
     fills = reader.read_shadow_fills(as_of=NOW + timedelta(seconds=2))
     assert {fill.regime for fill in fills} == {"transition", "trend"}
@@ -593,7 +689,9 @@ def test_refresh_re_records_when_source_events_grow_after_closure(tmp_path):
     lifecycle. Before the fix every later tick raised ``calibration observation conflict`` and cell
     statistics silently froze for 19h (the calibration worker is non-critical)."""
     path = tmp_path / "calibration.sqlite3"
-    store = calibration.SqliteCalibrationStore(path, config=_config())
+    store = calibration.SqliteCalibrationStore(
+        path, config=_config(), knowledge_clock=lambda: NOW + timedelta(seconds=3)
+    )
 
     assert store.refresh_from_shadow_fills(
         StaticShadowFillReader(_closed_position_fills(), []),
@@ -603,6 +701,13 @@ def test_refresh_re_records_when_source_events_grow_after_closure(tmp_path):
     # The SAME position later takes another exit fill (append-only growth of its event list).
     grown = _closed_position_fills(
         extra=(
+            _fill(
+                "add-2",
+                OrderAction.ADD,
+                1.0,
+                NOW + timedelta(seconds=3),
+                net_r=None,
+            ),
             _fill(
                 "close-2",
                 OrderAction.REDUCE,
@@ -617,6 +722,14 @@ def test_refresh_re_records_when_source_events_grow_after_closure(tmp_path):
     store.refresh_from_shadow_fills(
         StaticShadowFillReader(grown, []), as_of=NOW + timedelta(seconds=5)
     )
+    with sqlite3.connect(path) as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM calibration_outcome_revisions_v2"
+        ).fetchone() == (2,)
+    (before_growth,) = store.position_outcomes(as_of=NOW + timedelta(seconds=4))
+    (after_growth,) = store.position_outcomes(as_of=NOW + timedelta(seconds=5))
+    assert before_growth.source_event_ids == ("entry", "close-1")
+    assert after_growth.source_event_ids == ("entry", "close-1", "add-2", "close-2")
 
 
 def test_refresh_still_fails_closed_on_a_diverged_observation(tmp_path):

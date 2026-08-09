@@ -23,6 +23,7 @@ from auto_trade.app.flow_reader import (
     windowed_return,
 )
 from auto_trade.infra.flow_observations import SqliteFlowObservationStore
+from auto_trade.infra.flow_observations import FlowObservationWindow
 from auto_trade.manage.flow_facts import (
     AdverseFlowConfig,
     ReversalConfig,
@@ -65,6 +66,15 @@ class _FakeStore:
         self._oi_price = list(oi_price)
         self._taker = list(taker)
         self._funding = list(funding)
+        self.snapshot_reads = 0
+
+    def read_window_snapshot(self, symbol, *, oi_since, taker_since, funding_since, as_of):
+        self.snapshot_reads += 1
+        return FlowObservationWindow(
+            oi_price=tuple(self._oi_price),
+            taker=tuple(self._taker),
+            funding=tuple(self._funding),
+        )
 
     def oi_price_samples(self, symbol, since, as_of):
         return list(self._oi_price)
@@ -165,10 +175,25 @@ def test_reader_assembles_firing_flowreads_and_adverse_detector_fires() -> None:
     as_of = datetime.fromtimestamp(300.0, tz=timezone.utc)
 
     reads = reader.read("BTCUSDT", as_of)
+    assert store.snapshot_reads == 1
     assert reads.oi_delta_z == pytest.approx(-20.0 / 1.4826, abs=1e-6)  # <= -2.5
     assert reads.price_change_frac == pytest.approx(-0.05)  # adverse for LONG
     assert reads.taker_ratio_run_signed == -4  # >= 3 selling bars
     assert reads.taker_ratio_z == pytest.approx((0.5 - 0.85) / (0.10 * 1.4826), abs=1e-6)  # <= -1.5
+
+    evidence = {item.metric_id: item for item in reads.evidence}
+    assert evidence["oi_delta_z"].status == "measured"
+    assert evidence["oi_delta_z"].baseline_n == 4
+    assert evidence["oi_delta_z"].minimum_n == 4
+    assert evidence["oi_delta_z"].baseline_center == pytest.approx(0.0)
+    assert evidence["oi_delta_z"].baseline_scale == pytest.approx(1.4826)
+    assert evidence["oi_delta_z"].window_start_epoch == pytest.approx(-300.0)
+    assert evidence["oi_delta_z"].support_start_epoch == pytest.approx(-365.0)
+    assert evidence["oi_delta_z"].support_start_epoch < evidence["oi_delta_z"].window_start_epoch
+    assert evidence["taker_ratio_z"].baseline_n == 4
+    assert evidence["price_change_frac"].current_raw == pytest.approx(190.0)
+    assert evidence["price_change_frac"].lag_raw == pytest.approx(200.0)
+    assert all(item.sample_digest for item in evidence.values())
 
     facts = classify_adverse_situation(
         _long_frame(), flow_reads=reads, config=AdverseFlowConfig()
@@ -206,6 +231,15 @@ def test_thin_real_history_yields_none_reads_and_detectors_abstain(tmp_path) -> 
     assert reads.price_change_frac is None  # no 1h-ago mark partner
     assert reads.taker_ratio_z is None
     assert reads.funding_pct_rank is None
+    evidence = {item.metric_id: item for item in reads.evidence}
+    assert evidence["oi_delta_z"].status == "unevaluable"
+    assert evidence["oi_delta_z"].missing_reason in {
+        "missing_lag",
+        "insufficient_baseline",
+    }
+    assert evidence["price_change_frac"].missing_reason == "missing_lag"
+    assert evidence["taker_ratio_z"].baseline_n < evidence["taker_ratio_z"].minimum_n
+    assert evidence["funding_pct_rank"].baseline_n < evidence["funding_pct_rank"].minimum_n
     # both P2 detectors abstain on the all-None (dormant until history accrues).
     assert (
         classify_adverse_situation(_long_frame(), flow_reads=reads, config=AdverseFlowConfig())

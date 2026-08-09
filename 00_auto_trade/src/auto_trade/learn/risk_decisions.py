@@ -90,16 +90,29 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import sqlite3
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
 from typing import List, Mapping, Optional, Tuple
 
+from auto_trade.infra.capture_receipts import (
+    CapturePlane,
+    CaptureReceipt,
+    install_capture_receipt_schema,
+    read_capture_receipt,
+    record_capture_receipt,
+)
+from auto_trade.learn.capture_completeness import (
+    CaptureCoordinator,
+    CaptureExpectation,
+    SqliteCaptureCompletenessManifest,
+)
 from auto_trade.scenario.edge import CellKey
 from auto_trade.strategy.models import Side
 
@@ -114,6 +127,7 @@ from auto_trade.strategy.models import Side
 # one manage tick) at the price of losing that one row — which is logged, and is the correct trade for
 # an evidence plane whose reader is offline.
 _CONNECT_TIMEOUT_SECONDS = 0.2
+logger = logging.getLogger(__name__)
 
 
 class RiskLane(str, Enum):
@@ -352,10 +366,21 @@ class SqliteRiskDecisionStore:
         path: str | Path,
         *,
         connect_timeout: float = _CONNECT_TIMEOUT_SECONDS,
+        capture_manifest: Optional[SqliteCaptureCompletenessManifest] = None,
+        capture_runtime_id: Optional[str] = None,
     ) -> None:
         self._path = str(path)
         self._connect_timeout = float(connect_timeout)
         self._initialize()
+        self._capture_coordinator = (
+            None
+            if capture_manifest is None
+            else CaptureCoordinator(
+                capture_manifest,
+                runtime_id=capture_runtime_id,
+                worker="risk-decision",
+            )
+        )
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(
@@ -418,18 +443,56 @@ class SqliteRiskDecisionStore:
                     ON risk_decisions (lane, verdict, evaluated_at);
                 """
             )
+            install_capture_receipt_schema(connection)
         finally:
             connection.close()
 
     # -- write ---------------------------------------------------------------
 
-    def record(self, record: RiskDecisionRecord) -> bool:
+    def begin_capture(
+        self, record: RiskDecisionRecord
+    ) -> Optional[CaptureExpectation]:
+        """Open the expectation before a downstream effect transaction starts.
+
+        ENTRY/ADD use this seam to make an effect->risk process death visible as a missing receipt.
+        Direct callers keep the historical expectation-on-record behavior.
+        """
+        if not isinstance(record, RiskDecisionRecord):
+            raise TypeError("record must be a RiskDecisionRecord")
+        return self._open_capture_expectation(record)
+
+    def record(
+        self,
+        record: RiskDecisionRecord,
+        *,
+        capture_expectation: Optional[CaptureExpectation] = None,
+        open_capture: bool = True,
+    ) -> bool:
         """Append one verdict. Returns False when this exact row was already stored (replay)."""
         if not isinstance(record, RiskDecisionRecord):
             raise TypeError("record must be a RiskDecisionRecord")
+        expectation = (
+            self._open_capture_expectation(record)
+            if open_capture
+            else capture_expectation
+        )
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
+            logical_conflict = (
+                connection.execute(
+                    """SELECT 1 FROM risk_decisions
+                       WHERE lane = ? AND intent_id = ? AND evaluated_at = ?
+                         AND row_digest <> ? LIMIT 1""",
+                    (
+                        record.lane.value,
+                        record.intent_id,
+                        record.evaluated_at.timestamp(),
+                        record.row_digest,
+                    ),
+                ).fetchone()
+                is not None
+            )
             written = (
                 connection.execute(
                     """
@@ -482,6 +545,24 @@ class SqliteRiskDecisionStore:
                 ).rowcount
                 > 0
             )
+            if expectation is not None:
+                record_capture_receipt(
+                    connection,
+                    CaptureReceipt(
+                        attempt_id=expectation.attempt_id,
+                        plane=CapturePlane.RISK_DECISION,
+                        source_store=self.capture_source_store,
+                        source_key=record.row_digest,
+                        source_digest=record.row_digest,
+                        expectation_digest=expectation.expected_digest,
+                        written=1 if written and not logical_conflict else 0,
+                        duplicate=1 if not written and not logical_conflict else 0,
+                        conflict=1 if logical_conflict else 0,
+                        error=0,
+                        committed_at=max(datetime.now(timezone.utc), record.available_at),
+                        source_available_at=record.available_at,
+                    ),
+                )
             connection.execute("COMMIT")
         except Exception:
             # Only roll back a transaction that actually began: when ``BEGIN IMMEDIATE`` itself
@@ -489,10 +570,64 @@ class SqliteRiskDecisionStore:
             # raise "cannot rollback - no transaction is active", masking the real cause.
             if connection.in_transaction:
                 connection.execute("ROLLBACK")
+            self._fail_capture_expectation(expectation, "source_write")
             raise
         finally:
             connection.close()
+        if expectation is not None and self._capture_coordinator is not None:
+            try:
+                receipt = self.capture_receipt(expectation.attempt_id)
+                if receipt is None:
+                    raise RuntimeError("risk source committed without capture receipt")
+                self._capture_coordinator.reconcile(receipt)
+            except Exception:  # source receipt stays durable for restart reconciliation
+                logger.warning("risk capture reconciliation failed", exc_info=True)
         return written
+
+    @property
+    def capture_source_store(self) -> str:
+        return Path(self._path).name
+
+    def capture_receipt(self, attempt_id: str) -> Optional[CaptureReceipt]:
+        return read_capture_receipt(self._path, attempt_id)
+
+    def _open_capture_expectation(
+        self, record: RiskDecisionRecord
+    ) -> Optional[CaptureExpectation]:
+        coordinator = self._capture_coordinator
+        if coordinator is None:
+            return None
+        try:
+            return coordinator.begin(
+                tick_id=(
+                    f"{record.lane.value}:{record.intent_id}:"
+                    f"{record.evaluated_at.isoformat()}"
+                ),
+                plane=CapturePlane.RISK_DECISION,
+                source_store=self.capture_source_store,
+                scope_key=record.row_digest,
+                expected=1,
+                expected_digest=record.row_digest,
+                opened_at=record.available_at,
+                settle_after=record.available_at + timedelta(seconds=120),
+            )
+        except Exception:
+            logger.warning("risk capture expectation failed", exc_info=True)
+            return None
+
+    def _fail_capture_expectation(
+        self, expectation: Optional[CaptureExpectation], error_stage: str
+    ) -> None:
+        if expectation is None or self._capture_coordinator is None:
+            return
+        try:
+            self._capture_coordinator.fail(
+                expectation.attempt_id,
+                error_stage=error_stage,
+                recorded_at=max(datetime.now(timezone.utc), expectation.opened_at),
+            )
+        except Exception:
+            logger.warning("risk capture terminal accounting failed", exc_info=True)
 
     # -- read ----------------------------------------------------------------
 

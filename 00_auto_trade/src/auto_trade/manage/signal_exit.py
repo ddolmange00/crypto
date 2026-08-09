@@ -54,6 +54,11 @@ from dataclasses import dataclass
 from typing import List, Mapping, Optional, Tuple
 
 from auto_trade.manage.charter import effective_proof_r
+from auto_trade.manage.evaluations import (
+    PredicateState,
+    ProducerEvaluationBatchV1,
+    build_producer_batch,
+)
 from auto_trade.manage.lifecycle import _DEFAULT_PROOF_R
 from auto_trade.manage.models import Situation, SituationFact
 from auto_trade.manage.ports import ManageFrame
@@ -409,15 +414,15 @@ def signal_exit_fraction(
     return fraction
 
 
-def classify_signal_exit(
+def evaluate_signal_exit(
     frame: ManageFrame,
     *,
     health: Optional[float],
     favorable_r: Optional[float],
     max_favorable_r: Optional[float] = None,
     config: SignalExitConfig,
-) -> Tuple[SituationFact, ...]:
-    """Emit ``SIGNAL_DECAY`` when a WINNER's signal has decayed enough to scale out, else ``()``.
+) -> ProducerEvaluationBatchV1:
+    """Evaluate ``SIGNAL_DECAY`` with an exact fired/false/unavailable state.
 
     Winners-only (``favorable_r > 0``); abstains on any missing driver (결측 = 발화 없음). The elected
     scale-out fraction is recomputed downstream by :func:`signal_exit_fraction` with the SAME
@@ -426,13 +431,34 @@ def classify_signal_exit(
     if not isinstance(config, SignalExitConfig):
         raise ValueError("config must be a SignalExitConfig")
     position = frame.position
+    input_payload = {
+        "frame": frame,
+        "health": health,
+        "favorable_r": favorable_r,
+        "max_favorable_r": max_favorable_r,
+        "config": config,
+    }
+
+    def result(
+        state: PredicateState, reason: str, refs: Tuple[str, ...] = ()
+    ) -> ProducerEvaluationBatchV1:
+        return build_producer_batch(
+            producer_id="manage.signal_exit",
+            producer_version="signal_exit.v2",
+            observed_at=frame.observed_at,
+            input_payload=input_payload,
+            rows=(("signal_decay", Situation.SIGNAL_DECAY, state, reason, refs),),
+        )
+
     if position.exit_policy is None:
-        return ()  # no signal-exit declaration -> price-target path owns exits (byte-identical)
+        return result(PredicateState.UNEVALUABLE, "exit_policy_not_declared")
     fav = favorable_r
     if fav is None or isinstance(fav, bool) or not isinstance(fav, (int, float)):
-        return ()
-    if not math.isfinite(fav) or fav <= 0:
-        return ()  # never bank a losing/breakeven position
+        return result(PredicateState.UNEVALUABLE, "favorable_r_unavailable")
+    if not math.isfinite(fav):
+        return result(PredicateState.UNEVALUABLE, "favorable_r_nonfinite")
+    if fav <= 0:
+        return result(PredicateState.NOT_FIRED, "position_not_profitable")
     # PROOF gate for MOMENTUM/CONTINUATION: a barely-green 3-minute-old position must earn
     # min_scale_favorable_r before the ratchet engages (2026-07-22 라이브: "진입 3분만에 축소" — a
     # momentum dip on a fresh unproven position). MEAN_REVERSION is EXEMPT: a fade banks AS it travels
@@ -446,10 +472,10 @@ def classify_signal_exit(
         position.exit_policy.thesis_kind is not ThesisKind.MEAN_REVERSION
         and fav < effective_proof_r(position.charter, config.min_scale_favorable_r)
     ):
-        return ()
+        return result(PredicateState.NOT_FIRED, "proof_not_earned")
     base = ratchet_base_quantity(position)
     if base is None:
-        return ()  # no provable base to ratchet against -> abstain (fail-safe, see the helper)
+        return result(PredicateState.UNEVALUABLE, "ratchet_base_unavailable")
     open_fraction = position.open_quantity / base
     # S5: the ExitStyle (enum — contract 3, NEVER the legacy candidate.style string) sets the ratchet
     # sensitivity. SCALP sheds steeply on the first weakening; SWING tolerates a pullback.
@@ -469,22 +495,46 @@ def classify_signal_exit(
         peak_gated=peak_gated,
     )
     if fraction is None:
-        return ()
-    return (
-        SituationFact(
-            situation=Situation.SIGNAL_DECAY,
-            observed_at=frame.observed_at,
-            evidence_refs=(
-                f"frame:{frame.frame_id}",
-                f"signal_health:{health}",
-                f"favorable_r:{fav}",
-                f"open_fraction:{open_fraction}",
-                f"runner_fraction:{position.exit_policy.runner_fraction}",
-                f"style:{position.exit_policy.style.value}",
-                f"exit_fraction:{fraction}",
-            ),
-        ),
+        if health is None or not isinstance(health, (int, float)) or isinstance(health, bool):
+            return result(PredicateState.UNEVALUABLE, "signal_health_unavailable")
+        if not math.isfinite(float(health)):
+            return result(PredicateState.UNEVALUABLE, "signal_health_nonfinite")
+        if max_favorable_r is not None and (
+            isinstance(max_favorable_r, bool)
+            or not isinstance(max_favorable_r, (int, float))
+            or not math.isfinite(float(max_favorable_r))
+        ):
+            return result(PredicateState.UNEVALUABLE, "max_favorable_r_unavailable")
+        return result(PredicateState.NOT_FIRED, "ratchet_not_triggered")
+    refs = (
+        f"frame:{frame.frame_id}",
+        f"signal_health:{health}",
+        f"favorable_r:{fav}",
+        f"open_fraction:{open_fraction}",
+        f"runner_fraction:{position.exit_policy.runner_fraction}",
+        f"style:{position.exit_policy.style.value}",
+        f"exit_fraction:{fraction}",
     )
+    return result(PredicateState.FIRED, "ratchet_triggered", refs)
+
+
+def classify_signal_exit(
+    frame: ManageFrame,
+    *,
+    health: Optional[float],
+    favorable_r: Optional[float],
+    max_favorable_r: Optional[float] = None,
+    config: SignalExitConfig,
+) -> Tuple[SituationFact, ...]:
+    """Compatibility fact projection of :func:`evaluate_signal_exit`."""
+
+    return evaluate_signal_exit(
+        frame,
+        health=health,
+        favorable_r=favorable_r,
+        max_favorable_r=max_favorable_r,
+        config=config,
+    ).facts
 
 
 __all__ = [
@@ -498,6 +548,7 @@ __all__ = [
     "SIGNAL_EXIT_SWING_GAMMA_KEY",
     "SignalExitConfig",
     "classify_signal_exit",
+    "evaluate_signal_exit",
     "hold_full_health_for",
     "signal_exit_fraction",
     "style_gamma",

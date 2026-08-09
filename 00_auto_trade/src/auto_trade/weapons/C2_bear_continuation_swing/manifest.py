@@ -1,5 +1,6 @@
 """Manifest for the C2 bearish-continuation weapon."""
 
+from auto_trade.observe.indicators import wilder_adx_lookback
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup, Side
@@ -33,9 +34,11 @@ SPEC = StrategySpec(
     candle_requirements=(
         CandleRequirement(
             Timeframe.M15,
-            minimum_bars=55,
+            minimum_bars=max(55, wilder_adx_lookback(14) + 1),
             max_close_age_seconds=900.0,
             gap_policy=GapPolicy.REJECT,
+            indicator_period_parameters=("pattern_atr_period", "c2_adx_period"),
+            trigger_excluded_indicator_parameters=("pattern_atr_period", "c2_adx_period"),
             lookback_parameter="pattern_formation_lookback",
             lookback_offset=10,
         ),

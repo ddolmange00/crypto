@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from scripts.diagnostics.impact_scope import classify_path, classify_paths
 from scripts.research.task_packet import PHASE_PATH, build_task_packet, parse_phase_status
 
@@ -57,4 +59,5 @@ def test_task_packet_includes_roles_checks_and_safety_boundaries():
 
 def test_task_packet_uses_root_phase_ssot():
     assert PHASE_PATH.name == "PHASE.md"
-    assert PHASE_PATH.parent.name == "CRYPTO_PROJECT"
+    assert PHASE_PATH.parent == Path(__file__).resolve().parents[1]
+    assert PHASE_PATH.is_file()

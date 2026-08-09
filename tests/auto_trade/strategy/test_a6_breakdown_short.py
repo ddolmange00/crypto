@@ -45,6 +45,7 @@ from auto_trade.strategy.requirements import requirement_disqualifiers
 from auto_trade.weapons.A6_breakdown_short_swing.blueprint import BreakdownShortSwingBlueprint
 from auto_trade.weapons.A6_breakdown_short_swing.detectors import BreakdownShortStructureDetector
 from auto_trade.weapons.A6_breakdown_short_swing.manifest import SPEC, WEAPON
+from tests.auto_trade.strategy.warmup_support import prepend_flat_history
 from tests.auto_trade.strategy.test_pilot_detectors import NOW, _bars, _book, _level
 from tests.auto_trade.weapon_fixtures import all_blueprints, all_detectors, assembly
 
@@ -235,7 +236,13 @@ def _snapshot(
 ):
     m15 = m15() if m15 is not None else _m15_fire()
     h1 = h1() if h1 is not None else _h1_down()
-    candles = {Timeframe.M15: m15, Timeframe.H1: h1}
+    m15_requirement = next(
+        item.minimum_bars for item in SPEC.candle_requirements if item.timeframe is Timeframe.M15
+    )
+    candles = {
+        Timeframe.M15: prepend_flat_history(m15, m15_requirement),
+        Timeframe.H1: h1,
+    }
     if not drop_h4:
         candles[Timeframe.H4] = h4()
     if fields is None:
@@ -289,13 +296,14 @@ class _Probe:
 
 
 # ── Organ 1: approach-character classification ───────────────────────────────
-def _org_bars(closes, *, volumes=None):
-    return _bars(closes, minutes=15, volumes=volumes)
+def _org_bars(closes, *, volumes=None, warm=True):
+    bars = _bars(closes, minutes=15, volumes=volumes)
+    return prepend_flat_history(bars, 140) if warm else bars
 
 
 def test_approach_organ_needs_the_minimum_window() -> None:
-    assert classify_approach_character(_org_bars([100.0] * 20), Side.SHORT) is None
-    assert classify_approach_character(_org_bars([100.0] * 21), Side.SHORT) is not None
+    assert classify_approach_character(_org_bars([100.0] * 139, warm=False), Side.SHORT) is None
+    assert classify_approach_character(_org_bars([100.0] * 140, warm=False), Side.SHORT) is not None
 
 
 def test_approach_organ_flags_a_panic_support_capitulation_as_aligned_for_a_short() -> None:
@@ -334,7 +342,7 @@ def test_approach_organ_volume_ratio_keeps_zero_volume_bars_in_the_mean() -> Non
 
 # ── Organ 2: short dead-cat volume-decay judgment ────────────────────────────
 def test_vol_decay_organ_needs_ten_bars() -> None:
-    assert short_bounce_vol_state(_org_bars([100.0] * 9), 100.0) is None
+    assert short_bounce_vol_state(_org_bars([100.0] * 9, warm=False), 100.0) is None
     assert short_bounce_vol_state(_org_bars([100.0] * 10), 100.0) is not None
 
 

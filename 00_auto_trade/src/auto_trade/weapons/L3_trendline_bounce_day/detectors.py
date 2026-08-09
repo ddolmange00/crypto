@@ -27,6 +27,7 @@ from auto_trade.strategy.models import (
     Side,
     SignalDetection,
 )
+from auto_trade.strategy.pattern_primitives import warmed_wilder_atr, wilder_lookback
 
 
 _STRATEGY = "L3_trendline_bounce_day"
@@ -91,24 +92,6 @@ class TrendlineGeometry:
             return math.exp(self.slope_log_per_bar * bar_index + self.intercept_log)
         except OverflowError:
             return math.inf
-
-
-def _atr(series: tuple[CandleBar, ...], period: int) -> float | None:
-    if len(series) < period + 1:
-        return None
-    ranges = []
-    for previous, current in zip(series, series[1:]):
-        ranges.append(
-            max(
-                current.high - current.low,
-                abs(current.high - previous.close),
-                abs(current.low - previous.close),
-            )
-        )
-    value = sum(ranges[:period]) / period
-    for item in ranges[period:]:
-        value = ((period - 1) * value + item) / period
-    return value if math.isfinite(value) and value > 0 else None
 
 
 def _pivots(values: tuple[float, ...], width: int, *, support: bool) -> tuple[int, ...]:
@@ -215,15 +198,20 @@ class TrendlineBounceDetector:
         lookback = integer_parameter(
             context, "trendline_lookback", 40, lower=20, upper=200
         )
-        series = candles(context, Timeframe.M15, lookback + 1)
-        if series is None:
-            return None
-        fit = tuple(series[-(lookback + 1) : -1])
-        trigger = series[-1]
         atr_period = integer_parameter(
             context, "trendline_atr_period", 14, lower=5, upper=50
         )
-        atr = _atr(fit, atr_period)
+        available = candles(
+            context,
+            Timeframe.M15,
+            max(lookback + 1, wilder_lookback(atr_period) + 1),
+        )
+        if available is None:
+            return None
+        series = available[-(lookback + 1) :]
+        fit = tuple(series[-(lookback + 1) : -1])
+        trigger = series[-1]
+        atr = warmed_wilder_atr(available[:-1], atr_period)
         if atr is None:
             return None
         swing_width = integer_parameter(

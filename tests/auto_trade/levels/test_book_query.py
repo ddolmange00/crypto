@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 from auto_trade.levels.book import build_level_book
@@ -169,6 +170,36 @@ def test_missing_mark_returns_explicit_unusable_empty_book():
     assert book.quality is LevelBookQuality.UNUSABLE
     assert not book.supports and not book.resistances and not book.nodes
     assert "mark" in book.errors[0]
+
+
+def test_level_book_geometry_ignores_indicator_only_history_prefix() -> None:
+    base = _snapshot()
+    candle_start = base.coherent_watermark - timedelta(minutes=3 * 146)
+    candles = tuple(
+        CandleBar(
+            open_time=candle_start + timedelta(minutes=3 * index),
+            close_time=candle_start + timedelta(minutes=3 * (index + 1)),
+            open=100.0 + index * 0.05,
+            high=101.0 + index * 0.05,
+            low=99.0 + index * 0.05,
+            close=100.2 + index * 0.05,
+            volume=10.0 + (index % 7) * 3.0,
+        )
+        for index in range(146)
+    )
+    extended = replace(
+        base,
+        candles={Timeframe.M3: candles},
+    )
+    suffix_only = replace(extended, candles={Timeframe.M3: candles[-31:]})
+
+    wide = build_level_book(extended, LevelConfig(profile_bins=120))
+    narrow = build_level_book(suffix_only, LevelConfig(profile_bins=120))
+
+    assert wide.supports == narrow.supports
+    assert wide.resistances == narrow.resistances
+    assert wide.nodes == narrow.nodes
+    assert wide.round_levels == narrow.round_levels
 
 
 # ==================== S6 — positional-role contract (F1 lock) ====================

@@ -27,7 +27,7 @@ from typing import Dict, List, Optional, Sequence
 from auto_trade.app.composition import assemble_weapons
 from auto_trade.manage.playbook import ManagementPlaybook
 from auto_trade.replay.bundle import StrategyBundle
-from auto_trade.replay.driver import DEFAULT_RUNS_ROOT, run_replay
+from auto_trade.replay.driver import DEFAULT_RUNS_ROOT, ReplayStoreExists, run_replay
 from auto_trade.replay.report import build_quant_report
 
 logger = logging.getLogger(__name__)
@@ -142,12 +142,10 @@ def run_batch(
                     step_interval=step_interval,
                 )
                 doc = report.as_document()
-            except Exception as exc:
-                # 같은 입력 재실행 = clean-store 계약 거부 → 기존 리포트 재사용(R1-8 결정론)
-                if "already exists" not in str(exc):
-                    raise
-                run_id = str(exc).split("runs/")[-1].split(" ")[0].rstrip("/")
-                doc = _existing_report(runs_root, run_id)
+            except ReplayStoreExists as exc:
+                # 같은 입력 재실행 = typed clean-store refusal → 기존 리포트 재사용.
+                # 경로 문자열을 '/'로 파싱하지 않는다(Windows '\\' 경로와 동일 계약).
+                doc = _existing_report(runs_root, exc.run_id)
                 if doc is None:
                     raise
                 row["reused"] = True
@@ -237,14 +235,28 @@ def run_batch(
 
 
 def main() -> None:
+    from auto_trade.replay._cli import configure_utf8_console
+
+    configure_utf8_console()
     parser = argparse.ArgumentParser(description="R2 strategy scorecard batch")
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--strategies", default="", help="comma ids (default: all weapons)")
     parser.add_argument("--runs-root", default=DEFAULT_RUNS_ROOT)
+    parser.add_argument(
+        "--batches-root",
+        default=DEFAULT_BATCHES_ROOT,
+        help="batch JSON/snapshot output root (parallel callers must use separate roots)",
+    )
     parser.add_argument("--step", default="5m", help="replay step interval (기본 5m — 최단 레그 대기 900s 도 관측되는 실측 판정값)")
     args = parser.parse_args()
     ids = [s.strip() for s in args.strategies.split(",") if s.strip()] or None
-    run_batch(args.dataset, strategy_ids=ids, runs_root=args.runs_root, step_interval=args.step)
+    run_batch(
+        args.dataset,
+        strategy_ids=ids,
+        runs_root=args.runs_root,
+        batches_root=args.batches_root,
+        step_interval=args.step,
+    )
 
 
 if __name__ == "__main__":

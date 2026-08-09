@@ -28,6 +28,7 @@ from auto_trade.strategy.primitives import ema_lookback
 from auto_trade.weapons.RF4_funding_fade_scalp.blueprint import FundingFadeScalpBlueprint
 from auto_trade.weapons.RF4_funding_fade_scalp.detectors import FundingContrarianFadeDetector
 from auto_trade.weapons.RF4_funding_fade_scalp.manifest import SPEC, WEAPON
+from tests.auto_trade.strategy.warmup_support import prepend_flat_history
 from tests.auto_trade.strategy.test_pilot_detectors import NOW, _book
 from tests.auto_trade.weapon_fixtures import all_blueprints, all_detectors, assembly
 
@@ -124,7 +125,7 @@ def _h1_adx_just_below_25():
     # The short EMA gate (<= 1.005) is satisfied here and in _h1_adx_at_25, so
     # ADX is the sole boundary under test.
     return _bars(
-        [100.0 - 0.31 * i + 2.5 * math.sin(i * 1.3) for i in range(_H1_BARS)],
+        [100.0 - 0.36 * i + 2.5 * math.sin(i * 1.3) for i in range(_H1_BARS)],
         minutes=60,
     )
 
@@ -134,7 +135,7 @@ def _h1_adx_at_25():
     # blocks inclusively at adx >= 25 while the EMA gate (ema20/ema50 0.9181) is
     # unchanged in kind from _h1_adx_just_below_25.
     return _bars(
-        [100.0 - 0.32 * i + 2.5 * math.sin(i * 1.3) for i in range(_H1_BARS)],
+        [100.0 - 0.37 * i + 2.5 * math.sin(i * 1.3) for i in range(_H1_BARS)],
         minutes=60,
     )
 
@@ -170,8 +171,14 @@ def _snapshot(*, funding, m15=None, h1=None, fields=None, regime=MarketRegime.RA
         coherent_watermark=NOW,
         fields=fields,
         candles={
-            Timeframe.M15: m15 if m15 is not None else _m15_flat(),
-            Timeframe.H1: h1 if h1 is not None else _h1_flat(),
+            Timeframe.M15: prepend_flat_history(
+                m15 if m15 is not None else _m15_flat(),
+                next(r.minimum_bars for r in SPEC.candle_requirements if r.timeframe is Timeframe.M15),
+            ),
+            Timeframe.H1: prepend_flat_history(
+                h1 if h1 is not None else _h1_flat(),
+                next(r.minimum_bars for r in SPEC.candle_requirements if r.timeframe is Timeframe.H1),
+            ),
         },
         data_health=DataHealth(DataHealthState.HEALTHY),
         market_conditions=MarketConditionSet(regime, frozenset(), ("fixture",), NOW, 1),

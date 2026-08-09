@@ -37,18 +37,202 @@ import sys
 import threading
 import time
 import urllib.request
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CTL = PROJECT_ROOT / "ctl"
+CTL_PY = PROJECT_ROOT / "scripts" / "ops" / "crypto_ctl.py"
 DESK_HOST = "127.0.0.1"
 DESK_PORT = int(os.environ.get("CRYPTO_DESK_PORT") or 9103)
 # (2026-08-01 대표님 확정) 대시보드 프로세스는 은퇴 수순 — 데스크는 :9102에 어떤 의존도 없다.
 _CTL_TIMEOUT_SECONDS = 120.0  # ctl bot restart는 graceful 유예+SIGKILL escalate까지 품는다
+_OBSERVE_AUTOSTART_TIMEOUT_SECONDS = 30.0
 _NOTIFY_POLL_SECONDS = 10.0
+_IS_WINDOWS = sys.platform == "win32"
+_DESK_BOOT_LOG = PROJECT_ROOT / "logs" / "crypto_desk_boot.log"
+_DESK_OWNER_FILE = PROJECT_ROOT / "logs" / ".crypto_desk_owner"
+_DESK_LIFECYCLE_LOCK = PROJECT_ROOT / "logs" / ".crypto_desk_lifecycle.lock"
+_LLM_REFRESH_SECONDS = int(os.environ.get("CRYPTO_LLM_REFRESH_SECONDS") or 1800)
+_LLM_PRODUCERS = (
+    ("desk_brief", PROJECT_ROOT / "scripts" / "llm" / "ollama_desk_brief.py"),
+    ("manage_shadow", PROJECT_ROOT / "scripts" / "llm" / "ollama_manage_shadow.py"),
+    ("trade_review", PROJECT_ROOT / "scripts" / "llm" / "ollama_trade_review.py"),
+)
+_LLM_STATE_LOCK = threading.Lock()
+_LLM_STATE: dict = {
+    "running": False,
+    "last_started_at": None,
+    "last_finished_at": None,
+    "producers": {},
+}
 
 _ALLOWED_CTL = {("bot", "start"), ("bot", "stop"), ("bot", "restart")}
+
+
+def _win_helpers():
+    """Lazy import — keeps desk importable when scripts/ops is on sys.path."""
+    ops_dir = str(Path(__file__).resolve().parent)
+    if ops_dir not in sys.path:
+        sys.path.insert(0, ops_dir)
+    import win_process as wp  # type: ignore
+
+    return wp
+
+
+def _python_bin(*, windowed: bool = False) -> str:
+    """Desk/ctl child interpreter — prefer project venv; windowed→pythonw on Windows."""
+    override = os.environ.get("CRYPTO_OPS_PYTHON")
+    if override:
+        base = override
+    elif _IS_WINDOWS:
+        candidates = (
+            PROJECT_ROOT / ".venv-win" / "Scripts" / "python.exe",
+            PROJECT_ROOT / ".venv" / "Scripts" / "python.exe",
+        )
+        base = str(next((path for path in candidates if path.is_file()), Path(sys.executable)))
+    else:
+        venv_py = PROJECT_ROOT / ".venv" / "bin" / "python"
+        base = str(venv_py) if venv_py.is_file() else sys.executable
+    if windowed and _IS_WINDOWS:
+        return _win_helpers().prefer_pythonw(base)
+    return base
+
+
+def _ctl_cmd(*args: str) -> list[str]:
+    """Cross-platform ``./ctl`` invocation (Windows has no POSIX shell ctl wrapper)."""
+    # ctl itself is short-lived CLI — use python.exe (hidden via CREATE_NO_WINDOW).
+    if _IS_WINDOWS or not CTL.is_file():
+        return [_python_bin(windowed=False), "-X", "utf8", str(CTL_PY), *args]
+    return [str(CTL), *args]
+
+
+def _detached_popen(cmd: list[str], **kwargs) -> subprocess.Popen:
+    """Spawn a child that survives the parent shell exiting (app lifecycle, no console)."""
+    if _IS_WINDOWS:
+        wp = _win_helpers()
+        return wp.popen_hidden(
+            cmd,
+            cwd=kwargs.get("cwd"),
+            env=kwargs.get("env"),
+            stdout=kwargs.get("stdout", subprocess.DEVNULL),
+            stderr=kwargs.get("stderr", subprocess.DEVNULL),
+            stdin=kwargs.get("stdin", subprocess.DEVNULL),
+            detached=True,
+        )
+    kw = dict(kwargs)
+    kw.setdefault("start_new_session", True)
+    return subprocess.Popen(cmd, **kw)
+
+
+def _append_boot_log(message: str) -> None:
+    """Windowless bootstrap diagnostics. Failure to log must not block desk startup."""
+    try:
+        import datetime as _dt
+
+        _DESK_BOOT_LOG.parent.mkdir(parents=True, exist_ok=True)
+        stamp = _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
+        with _DESK_BOOT_LOG.open("a", encoding="utf-8") as handle:
+            handle.write(f"[{stamp}] {message.rstrip()}\n")
+    except OSError:
+        pass
+
+
+@contextmanager
+def _lifecycle_lease(timeout_seconds: float = 60.0):
+    """Serialize a complete teardown with the next desktop owner's claim."""
+    src = PROJECT_ROOT / "00_auto_trade" / "src"
+    if str(src) not in sys.path:
+        sys.path.insert(0, str(src))
+    from auto_trade.infra.process_lock import ProcessLease, SingletonAlreadyHeld
+
+    deadline = time.monotonic() + max(0.0, float(timeout_seconds))
+    while True:
+        try:
+            lease = ProcessLease.acquire(_DESK_LIFECYCLE_LOCK)
+            break
+        except SingletonAlreadyHeld:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("desk lifecycle lock timed out") from None
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        lease.release()
+
+
+def _owner_is_current(owner_token: str | None) -> bool:
+    if not owner_token:
+        return True
+    try:
+        return _DESK_OWNER_FILE.read_text(encoding="ascii").strip() == owner_token
+    except OSError:
+        return False
+
+
+def _read_owner() -> tuple[bool, str | None]:
+    try:
+        return True, _DESK_OWNER_FILE.read_text(encoding="ascii").strip()
+    except FileNotFoundError:
+        return False, None
+
+
+def _write_owner(owner_token: str) -> None:
+    _DESK_OWNER_FILE.parent.mkdir(parents=True, exist_ok=True)
+    temporary = _DESK_OWNER_FILE.with_name(
+        f"{_DESK_OWNER_FILE.name}.{os.getpid()}.tmp"
+    )
+    try:
+        temporary.write_text(owner_token + "\n", encoding="ascii")
+        os.replace(temporary, _DESK_OWNER_FILE)
+    finally:
+        try:
+            temporary.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def _claim_owner(owner_token: str | None) -> tuple[bool, str | None]:
+    """Atomically supersede older teardown and return rollback state for failed ensure."""
+    if not owner_token:
+        return False, None
+    with _lifecycle_lease():
+        previous = _read_owner()
+        _write_owner(owner_token)
+        return previous
+
+
+def _restore_owner_after_failed_ensure(
+    failed_token: str | None, previous: tuple[bool, str | None]
+) -> None:
+    """Rollback only our failed claim; never overwrite a newer concurrent window."""
+    if not failed_token:
+        return
+    with _lifecycle_lease():
+        if not _owner_is_current(failed_token):
+            return
+        existed, previous_token = previous
+        if existed and previous_token is not None:
+            _write_owner(previous_token)
+        else:
+            try:
+                _DESK_OWNER_FILE.unlink()
+            except FileNotFoundError:
+                pass
+
+
+def _spawn_logged_detached(cmd: list[str]) -> subprocess.Popen:
+    """Detached child with a durable stdout/stderr trail instead of DEVNULL."""
+    _DESK_BOOT_LOG.parent.mkdir(parents=True, exist_ok=True)
+    with _DESK_BOOT_LOG.open("ab", buffering=0) as output:
+        return _detached_popen(
+            cmd,
+            cwd=str(PROJECT_ROOT),
+            stdout=output,
+            stderr=output,
+            stdin=subprocess.DEVNULL,
+        )
 
 
 # ── 데이터 = crypto_reader 인프로세스 직독 (2026-08-01 대표님 확정: 대시보드 은퇴) ──────────
@@ -109,6 +293,108 @@ def _cached(key: str, producer):
 def _cache_reason(key: str) -> str | None:
     """key 의 마지막 producer 실패 사유(성공 시 None)."""
     return _CACHE_REASONS.get(key)
+
+
+def _llm_status(*, probe: bool = False) -> dict:
+    """Secret-free local LLM state for the app shell and briefing cards."""
+    with _LLM_STATE_LOCK:
+        state = json.loads(json.dumps(_LLM_STATE))
+    if probe:
+        try:
+            from scripts.llm.ollama_client import ollama_status
+
+            state["connection"] = ollama_status(timeout=3.0)
+        except Exception as exc:
+            state["connection"] = {
+                "available": False,
+                "ready": False,
+                "provider": "ollama-local",
+                "reason": f"{type(exc).__name__}: {exc}",
+            }
+    return state
+
+
+def _llm_cycle() -> None:
+    """Run all advisory producers once; no output enters the order path."""
+    import datetime as _dt
+
+    with _LLM_STATE_LOCK:
+        _LLM_STATE["last_started_at"] = _dt.datetime.now(_dt.timezone.utc).isoformat()
+    connection = _llm_status(probe=True).get("connection") or {}
+    with _LLM_STATE_LOCK:
+        _LLM_STATE["connection"] = connection
+    if not connection.get("ready"):
+        return
+
+    for name, script in _LLM_PRODUCERS:
+        started = time.monotonic()
+        try:
+            cmd = [_python_bin(windowed=False), str(script)]
+            if _IS_WINDOWS:
+                proc = _win_helpers().run_hidden(
+                    cmd,
+                    cwd=PROJECT_ROOT,
+                    capture_output=True,
+                    text=True,
+                    timeout=720.0,
+                )
+            else:
+                proc = subprocess.run(
+                    cmd,
+                    cwd=str(PROJECT_ROOT),
+                    capture_output=True,
+                    text=True,
+                    timeout=720.0,
+                )
+            lines = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip().splitlines()
+            result = {
+                "ok": proc.returncode == 0,
+                "code": int(proc.returncode),
+                "detail": lines[-1][:500] if lines else "completed without output",
+                "elapsed_seconds": round(time.monotonic() - started, 2),
+            }
+        except Exception as exc:
+            result = {
+                "ok": False,
+                "code": None,
+                "detail": f"{type(exc).__name__}: {exc}"[:500],
+                "elapsed_seconds": round(time.monotonic() - started, 2),
+            }
+        with _LLM_STATE_LOCK:
+            _LLM_STATE["producers"][name] = result
+    with _LLM_STATE_LOCK:
+        _LLM_STATE["last_finished_at"] = _dt.datetime.now(_dt.timezone.utc).isoformat()
+
+
+def _run_llm_cycle_guarded() -> None:
+    import datetime as _dt
+
+    try:
+        _llm_cycle()
+    finally:
+        with _LLM_STATE_LOCK:
+            _LLM_STATE["running"] = False
+            _LLM_STATE["last_finished_at"] = _dt.datetime.now(_dt.timezone.utc).isoformat()
+
+
+def _trigger_llm_cycle() -> bool:
+    with _LLM_STATE_LOCK:
+        if _LLM_STATE["running"]:
+            return False
+        _LLM_STATE["running"] = True
+    threading.Thread(
+        target=_run_llm_cycle_guarded,
+        daemon=True,
+        name="ollama-advisory-cycle",
+    ).start()
+    return True
+
+
+def _llm_scheduler_loop() -> None:
+    time.sleep(3.0)
+    while True:
+        _trigger_llm_cycle()
+        time.sleep(max(60, _LLM_REFRESH_SECONDS))
 
 
 def _unavailable(key: str) -> dict:
@@ -314,6 +600,7 @@ def _briefing() -> dict:
         "today_net_r": today.get("net_r_sum"),
         "today_exit_count": today.get("count"),
         "ai": ai,
+        "llm": _llm_status(probe=False),
         "desk_view": desk_view,
         "note": raw.get("note"),
     }
@@ -522,40 +809,76 @@ def _save_bundle_draft(text: str) -> dict:
 
 
 def _run_ctl(target: str, action: str) -> dict:
-    proc = subprocess.run(
-        [str(CTL), target, action],
-        cwd=str(PROJECT_ROOT),
-        capture_output=True,
-        text=True,
-        timeout=_CTL_TIMEOUT_SECONDS,
-    )
+    if _IS_WINDOWS:
+        proc = _win_helpers().run_hidden(
+            _ctl_cmd(target, action),
+            cwd=PROJECT_ROOT,
+            timeout=_CTL_TIMEOUT_SECONDS,
+        )
+    else:
+        proc = subprocess.run(
+            _ctl_cmd(target, action),
+            cwd=str(PROJECT_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=_CTL_TIMEOUT_SECONDS,
+        )
     tail = "\n".join((proc.stdout + "\n" + proc.stderr).strip().splitlines()[-12:])
     return {"code": proc.returncode, "output": tail}
 
 
 def _run_kill(op: str, reason: str) -> dict:
     if op == "manual":
-        cmd = [sys.executable, "-m", "auto_trade.app", "kill-manual", "--reason", reason or "desk"]
+        cmd = [_python_bin(), "-m", "auto_trade.app", "kill-manual", "--reason", reason or "desk"]
     elif op == "clear":
-        cmd = [sys.executable, "-m", "auto_trade.app", "kill-clear"]
+        cmd = [_python_bin(), "-m", "auto_trade.app", "kill-clear"]
     else:
         return {"code": 2, "output": f"unknown kill op: {op}"}
     env = dict(os.environ)
     env["PYTHONPATH"] = str(PROJECT_ROOT / "00_auto_trade" / "src")
-    proc = subprocess.run(
-        cmd, cwd=str(PROJECT_ROOT), capture_output=True, text=True, timeout=30.0, env=env
-    )
+    if _IS_WINDOWS:
+        proc = _win_helpers().run_hidden(cmd, cwd=PROJECT_ROOT, env=env, timeout=30.0)
+    else:
+        proc = subprocess.run(
+            cmd, cwd=str(PROJECT_ROOT), capture_output=True, text=True, timeout=30.0, env=env
+        )
     tail = "\n".join((proc.stdout + "\n" + proc.stderr).strip().splitlines()[-8:])
     return {"code": proc.returncode, "output": tail}
 
 
 def _notify(title: str, message: str) -> None:
-    """macOS 네이티브 알림 — 실패해도 조용히(관측 전용, 어떤 경로도 막지 않는다)."""
+    """Desktop notification — macOS osascript / Windows balloon. Fail-soft (observe only)."""
+    # PowerShell single-quoted literals escape an apostrophe by doubling it.
+    safe_title = title.replace("\\", " ").replace('"', "'").replace("'", "''")
+    safe_message = message.replace("\\", " ").replace('"', "'").replace("'", "''")
     try:
-        script = 'display notification "{}" with title "{}"'.format(
-            message.replace("\\", " ").replace('"', "'"),
-            title.replace("\\", " ").replace('"', "'"),
-        )
+        if _IS_WINDOWS:
+            # Balloon tip via WinForms — PowerShell runs hidden (no console flash).
+            ps = (
+                "Add-Type -AssemblyName System.Windows.Forms; "
+                "Add-Type -AssemblyName System.Drawing; "
+                "$n = New-Object System.Windows.Forms.NotifyIcon; "
+                "$n.Icon = [System.Drawing.SystemIcons]::Information; "
+                "$n.Visible = $true; "
+                f"$n.ShowBalloonTip(4000, '{safe_title}', '{safe_message}', "
+                "[System.Windows.Forms.ToolTipIcon]::Info); "
+                "Start-Sleep -Milliseconds 4500; "
+                "$n.Dispose()"
+            )
+            _win_helpers().run_hidden(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    ps,
+                ],
+                timeout=12.0,
+            )
+            return
+        script = 'display notification "{}" with title "{}"'.format(safe_message, safe_title)
         subprocess.run(["osascript", "-e", script], capture_output=True, timeout=5.0)
     except Exception:
         pass
@@ -731,6 +1054,9 @@ class DeskHandler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/briefing":
             self._json(200, _briefing())
+            return
+        if self.path == "/api/llm/status":
+            self._json(200, _llm_status(probe=True))
             return
         if self.path == "/api/graduation":
             # 셀 졸업 승인 큐(read) — 봇 proof lane 의 제안을 quoted 로 표시(재유도 0).
@@ -935,6 +1261,10 @@ class DeskHandler(BaseHTTPRequestHandler):
             if self.path == "/api/bundle_draft":
                 self._json(200, _save_bundle_draft(str(payload.get("text", ""))))
                 return
+            if self.path == "/api/llm/refresh":
+                started = _trigger_llm_cycle()
+                self._json(202 if started else 200, {"ok": True, "started": started})
+                return
             if self.path == "/api/bundle_generate":
                 # 초안 → 번들 생성(로컬 LLM·3겹 fail-closed 검증) — R④ 2026-08-04
                 import desk_data
@@ -1007,14 +1337,16 @@ def _port_in_use(port: int) -> bool:
         return probe.connect_ex((DESK_HOST, port)) == 0
 
 
-def _desk_owns_port(port: int) -> bool:
+def _desk_owns_port(port: int, *, timeout: float = 3.0) -> bool:
     """포트 점유자가 진짜 데스크인지 서명 헤더로 증명(safety S2 — crypto_ctl 소유증명 원칙).
 
     타 로컬 프로세스가 9103을 점유 중이면 런처가 남의 페이지를 트레이딩 데스크로 제시하는
     스푸핑 창이 열린다 — 서명 없으면 재사용하지 않고 명시 실패한다.
     """
     try:
-        with urllib.request.urlopen(f"http://{DESK_HOST}:{port}/api/status", timeout=3.0) as resp:
+        with urllib.request.urlopen(
+            f"http://{DESK_HOST}:{port}/api/status", timeout=max(0.05, float(timeout))
+        ) as resp:
             return resp.headers.get("X-Crypto-Desk-Server") == "1"
     except Exception:
         return False
@@ -1025,11 +1357,12 @@ def serve() -> None:
     state = _NotifierState()
     threading.Thread(target=_notifier_loop, args=(state,), daemon=True, name="desk-notifier").start()
     threading.Thread(target=_direction_recorder_loop, daemon=True, name="direction-recorder").start()
+    threading.Thread(target=_llm_scheduler_loop, daemon=True, name="llm-scheduler").start()
     print(f"crypto desk on http://{DESK_HOST}:{DESK_PORT} (data: crypto_reader in-process)")
     server.serve_forever()
 
 
-def _teardown() -> int:
+def _teardown(owner_token: str | None = None) -> int:
     """앱 종료 훅 (대표님 2026-08-04: "앱 켜면 돌아가고 앱 끄면 다시 꺼지게 — CPU 안 터지게").
 
     앱 수명주기 결합의 종료 절반: 셸이 종료 직전 이 CLI 를 분리 프로세스로 띄운다(--ensure 의
@@ -1046,45 +1379,80 @@ def _teardown() -> int:
 
     import crypto_ctl
 
-    exit_code = 0
-    positions = crypto_ctl.open_positions()
-    if positions is None:
-        # fail-closed (codex T2 S1, 2026-08-04): None = 포지션 "미확인"(DB 부재/잠금/오류)이지
-        # 0건이 아니다. 실포지션이 있는데 관리 루프를 죽이는 쪽이 비가역 — 확인 전엔 봇을 남긴다.
-        print(
-            "teardown: 열린 포지션 확인 실패(미확인) — 봇은 보호 지속을 위해 남깁니다"
-            " (runtime DB 확인 후 ./ctl bot stop)",
-            file=sys.stderr,
-        )
-        exit_code |= 1
-    elif positions:
-        print(
-            f"teardown: 열린 포지션 {positions}건 — 봇은 보호 지속을 위해 남깁니다"
-            " (포지션 정리 후 ./ctl bot stop)",
-            file=sys.stderr,
-        )
-    else:
-        exit_code |= crypto_ctl.stop_bot(crypto_ctl.DEFAULT_GRACE_SEC, False)
-    exit_code |= crypto_ctl.stop_dash(crypto_ctl.DEFAULT_GRACE_SEC, False)
-    if _port_in_use(DESK_PORT):
-        if _desk_owns_port(DESK_PORT):
-            for pid in crypto_ctl.port_listener_pids(DESK_PORT):
-                try:
-                    os.kill(pid, _signal.SIGTERM)
-                    print(f"teardown: desk PID {pid} SIGTERM")
-                except OSError as exc:
-                    print(f"teardown: desk PID {pid} 종료 실패 ({exc})", file=sys.stderr)
-                    exit_code |= 1
-        else:
-            # 서명 없는 점유자 = 남의 프로세스 — 건드리지 않는다(스푸핑/오탐 양쪽 방어).
+    # Hold one lease for the complete lifecycle transition. If a new ensure claims first, this
+    # teardown is stale and touches nothing. If teardown owns the lease first, the new ensure
+    # waits until bot/dash/desk shutdown is complete, then starts a clean generation.
+    with _lifecycle_lease():
+        if not _owner_is_current(owner_token):
+            _append_boot_log("teardown skipped: desktop owner was superseded")
+            return 0
+
+        exit_code = 0
+        positions = crypto_ctl.open_positions()
+        if positions is None:
+            # fail-closed: None = 포지션 "미확인"(DB 부재/잠금/오류)이지 0건이 아니다.
             print(
-                f"teardown: port {DESK_PORT} 점유자가 데스크 서명이 없어 건드리지 않습니다",
+                "teardown: 열린 포지션 확인 실패(미확인) — 봇은 보호 지속을 위해 남깁니다"
+                " (runtime DB 확인 후 ./ctl bot stop)",
                 file=sys.stderr,
             )
-    return exit_code
+            exit_code |= 1
+        elif positions:
+            print(
+                f"teardown: 열린 포지션 {positions}건 — 봇은 보호 지속을 위해 남깁니다"
+                " (포지션 정리 후 ./ctl bot stop)",
+                file=sys.stderr,
+            )
+        else:
+            exit_code |= crypto_ctl.stop_bot(crypto_ctl.DEFAULT_GRACE_SEC, False)
+        exit_code |= crypto_ctl.stop_dash(crypto_ctl.DEFAULT_GRACE_SEC, False)
+
+        desk_stopped = not _port_in_use(DESK_PORT)
+        if _port_in_use(DESK_PORT):
+            if _desk_owns_port(DESK_PORT):
+                for pid in crypto_ctl.port_listener_pids(DESK_PORT):
+                    try:
+                        if _IS_WINDOWS:
+                            result = _win_helpers().run_hidden(
+                                ["taskkill", "/PID", str(pid), "/F", "/T"],
+                                timeout=15,
+                            )
+                            if result.returncode != 0:
+                                detail = (result.stderr or result.stdout or "unknown taskkill failure").strip()
+                                raise OSError(f"taskkill rc={result.returncode}: {detail}")
+                            print(f"teardown: desk PID {pid} taskkill /F")
+                        else:
+                            os.kill(pid, _signal.SIGTERM)
+                            print(f"teardown: desk PID {pid} SIGTERM")
+                    except (OSError, subprocess.TimeoutExpired) as exc:
+                        print(f"teardown: desk PID {pid} 종료 실패 ({exc})", file=sys.stderr)
+                        exit_code |= 1
+
+                deadline = time.monotonic() + 2.0
+                while _port_in_use(DESK_PORT) and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                desk_stopped = not _port_in_use(DESK_PORT)
+                if not desk_stopped:
+                    print(
+                        f"teardown: desk port {DESK_PORT} remains active after termination",
+                        file=sys.stderr,
+                    )
+                    exit_code |= 1
+            else:
+                # 서명 없는 점유자 = 남의 프로세스 — 건드리지 않는다(스푸핑/오탐 양쪽 방어).
+                print(
+                    f"teardown: port {DESK_PORT} 점유자가 데스크 서명이 없어 건드리지 않습니다",
+                    file=sys.stderr,
+                )
+        if desk_stopped and owner_token and _owner_is_current(owner_token):
+            try:
+                _DESK_OWNER_FILE.unlink()
+            except FileNotFoundError:
+                pass
+        return exit_code
 
 
-def _ensure_observe_mode_bot() -> None:
+def _ensure_observe_mode_bot(owner_token: str | None = None) -> None:
     """앱 실행 시 관측모드 자동 기동 (대표님 명시 지시 2026-08-01: "앱 켜면 봇 실행 안 되고
     있었으면 관측모드로 자동 봇 실행").
 
@@ -1094,39 +1462,87 @@ def _ensure_observe_mode_bot() -> None:
     * 봇 미가동 + kill 래치 없음/미확인 → 자동 기동 **안 함**(켜는 순간 매매 가능 상태이므로
       앱의 '봇 시작' 버튼 = 대표님 수동 확인 채널만). 실패는 전부 조용히 무시하지 않고 stderr 1줄.
     """
-    try:
-        with urllib.request.urlopen(f"http://{DESK_HOST}:{DESK_PORT}/api/status", timeout=8.0) as resp:
-            status = json.loads(resp.read().decode("utf-8"))
-    except Exception as exc:
-        print(f"observe-mode autostart skipped: status probe failed ({exc})", file=sys.stderr)
-        return
-    if status.get("bot_alive") is True:
-        return
-    if status.get("kill_active") is not True:
-        print("observe-mode autostart skipped: kill latch not active — manual start only", file=sys.stderr)
-        return
-    try:
-        proc = subprocess.run(
-            [str(CTL), "bot", "start"], cwd=str(PROJECT_ROOT),
-            capture_output=True, text=True, timeout=_CTL_TIMEOUT_SECONDS,
-        )
-        tail = (proc.stdout + proc.stderr).strip().splitlines()[-1:] or ["(no output)"]
-        print(f"observe-mode autostart: ctl bot start rc={proc.returncode} — {tail[0]}", file=sys.stderr)
-    except Exception as exc:
-        print(f"observe-mode autostart failed: {exc}", file=sys.stderr)
+    # Status and possible start are one lifecycle transition. Whichever side wins the lease is
+    # deterministic: helper-first means the following teardown stops it; teardown-first removes
+    # the owner and this stale helper exits without starting an orphan bot.
+    with _lifecycle_lease():
+        if not _owner_is_current(owner_token):
+            _append_boot_log("observe-mode autostart skipped: desktop owner was superseded")
+            return
+        try:
+            with urllib.request.urlopen(
+                f"http://{DESK_HOST}:{DESK_PORT}/api/status", timeout=8.0
+            ) as resp:
+                status = json.loads(resp.read().decode("utf-8"))
+        except Exception as exc:
+            print(f"observe-mode autostart skipped: status probe failed ({exc})", file=sys.stderr)
+            return
+        if status.get("bot_alive") is True:
+            return
+        if status.get("kill_active") is not True:
+            print("observe-mode autostart skipped: kill latch not active — manual start only", file=sys.stderr)
+            return
+        try:
+            if _IS_WINDOWS:
+                proc = _win_helpers().run_hidden(
+                    _ctl_cmd("bot", "start"),
+                    cwd=PROJECT_ROOT,
+                    timeout=_OBSERVE_AUTOSTART_TIMEOUT_SECONDS,
+                )
+            else:
+                proc = subprocess.run(
+                    _ctl_cmd("bot", "start"),
+                    cwd=str(PROJECT_ROOT),
+                    capture_output=True,
+                    text=True,
+                    timeout=_OBSERVE_AUTOSTART_TIMEOUT_SECONDS,
+                )
+            tail = (proc.stdout + proc.stderr).strip().splitlines()[-1:] or ["(no output)"]
+            print(f"observe-mode autostart: ctl bot start rc={proc.returncode} — {tail[0]}", file=sys.stderr)
+        except Exception as exc:
+            print(f"observe-mode autostart failed: {exc}", file=sys.stderr)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="CRYPTO desktop control desk")
-    parser.add_argument("--ensure", action="store_true",
-                        help="already-running이면 0 종료, 아니면 분리 기동(런처 전용)")
-    parser.add_argument("--teardown", action="store_true",
-                        help="앱 종료 훅 — 봇(포지션 0일 때)·대시보드·데스크를 전부 내린다")
-    args = parser.parse_args()
-    if args.teardown:
-        raise SystemExit(_teardown())
-    if args.ensure:
-        # (2026-08-01) 대시보드 자동 기동 제거 — 데이터는 reader 인프로세스 직독.
+def _schedule_observe_mode_bot(owner_token: str | None = None) -> None:
+    """Run optional observe-mode autostart outside the desk-readiness critical path.
+
+    ``ctl bot start`` may legitimately wait on a prior teardown/process lock for up to 120s. The
+    desktop shell only needs the signed desk HTTP surface, so making it wait for this optional work
+    turns a close→immediate-reopen race into an app crash. A detached internal CLI owns the bounded
+    wait and records its result in the bootstrap log.
+    """
+    cmd = [
+        _python_bin(windowed=False), "-X", "utf8",
+        str(Path(__file__).resolve()), "--observe-autostart",
+    ]
+    if owner_token:
+        cmd.extend(["--owner-token", owner_token])
+    _append_boot_log("observe-mode autostart helper scheduled")
+    _spawn_logged_detached(cmd)
+
+
+def _wait_for_desk_ready(timeout_seconds: float = 10.0) -> bool:
+    """Bound readiness by one absolute deadline, including ownership HTTP latency.
+
+    The old ``40 × sleep(0.25)`` loop ignored the 3s ownership request inside each iteration,
+    so its advertised 10s ceiling was actually about 130s and raced the shell's 120s timeout.
+    """
+    deadline = time.monotonic() + max(0.0, float(timeout_seconds))
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            return False
+        if _port_in_use(DESK_PORT) and _desk_owns_port(
+            DESK_PORT, timeout=min(0.5, remaining)
+        ):
+            return True
+        time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
+
+
+def _ensure(owner_token: str | None = None) -> int:
+    """Ensure the signed desk surface is ready; never wait for optional bot startup."""
+    previous_owner = _claim_owner(owner_token)
+    try:
         if _port_in_use(DESK_PORT):
             if not _desk_owns_port(DESK_PORT):
                 raise SystemExit(
@@ -1134,21 +1550,44 @@ def main() -> None:
                     "as the trading desk (change CRYPTO_DESK_PORT or free the port)"
                 )
         else:
-            subprocess.Popen(
-                [sys.executable, str(Path(__file__).resolve())],
-                cwd=str(PROJECT_ROOT),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
+            _append_boot_log(f"starting desk server on {DESK_HOST}:{DESK_PORT}")
+            _spawn_logged_detached(
+                [_python_bin(windowed=True), "-X", "utf8", str(Path(__file__).resolve())]
             )
-            for _ in range(40):
-                if _port_in_use(DESK_PORT) and _desk_owns_port(DESK_PORT):
-                    break
-                time.sleep(0.25)
-            else:
-                raise SystemExit("desk did not come up within 10s")
-        _ensure_observe_mode_bot()
+            if not _wait_for_desk_ready(10.0):
+                raise SystemExit(
+                    f"desk did not come up within 10s — see {_DESK_BOOT_LOG}"
+                )
+    except BaseException:
+        _restore_owner_after_failed_ensure(owner_token, previous_owner)
+        raise
+    try:
+        _schedule_observe_mode_bot(owner_token)
+    except OSError as exc:
+        # Optional observe autostart must never invalidate an already-ready signed desk.
+        _append_boot_log(f"observe-mode autostart scheduling failed: {type(exc).__name__}: {exc}")
+    return 0
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="CRYPTO desktop control desk")
+    parser.add_argument("--ensure", action="store_true",
+                        help="already-running이면 0 종료, 아니면 분리 기동(런처 전용)")
+    parser.add_argument("--observe-autostart", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--owner-token", help=argparse.SUPPRESS)
+    parser.add_argument("--teardown", action="store_true",
+                        help="앱 종료 훅 — 봇(포지션 0일 때)·대시보드·데스크를 전부 내린다")
+    args = parser.parse_args()
+    if args.teardown:
+        raise SystemExit(_teardown(args.owner_token))
+    if args.observe_autostart:
+        _append_boot_log("observe-mode autostart helper started")
+        _ensure_observe_mode_bot(args.owner_token)
+        _append_boot_log("observe-mode autostart helper finished")
         return
+    if args.ensure:
+        # (2026-08-01) 대시보드 자동 기동 제거 — 데이터는 reader 인프로세스 직독.
+        raise SystemExit(_ensure(args.owner_token))
     serve()
 
 

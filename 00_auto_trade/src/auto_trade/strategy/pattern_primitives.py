@@ -12,8 +12,12 @@ from collections.abc import Mapping, Sequence
 from typing import Optional, Tuple
 
 from auto_trade.observe.indicators import (  # re-export (relocated to observe organ)
+    warmed_wilder_adx,
+    warmed_wilder_atr,
     wilder_adx,
+    wilder_adx_lookback,
     wilder_atr,
+    wilder_lookback,
 )
 from auto_trade.observe.models import CandleBar, Timeframe
 from auto_trade.strategy.models import Side
@@ -334,6 +338,27 @@ def supertrend(
     return tuple(points)
 
 
+def supertrend_lookback(period: int) -> int:
+    """Fixed Supertrend policy: ten periods, never below ATR warm-up.
+
+    This makes the result independent of arbitrary fetch depth; it does not
+    claim that a path-dependent state is identical to infinite history.
+    """
+    if isinstance(period, bool) or not isinstance(period, int) or period < 2:
+        raise ValueError("Supertrend period must be an integer of at least two")
+    return max(period * 10, wilder_lookback(period))
+
+
+def warmed_supertrend(
+    series: Sequence[CandleBar], period: int, multiplier: float
+) -> Optional[Tuple[SuperTrendPoint, ...]]:
+    """Supertrend on one policy suffix, independent of arbitrary fetched prefix depth."""
+    required = supertrend_lookback(period)
+    if len(series) < required:
+        return None
+    return supertrend(tuple(series)[-required:], period, multiplier)
+
+
 def wilder_rsi(values: Sequence[float], period: int) -> Optional[float]:
     """Wilder's smoothed RSI at the last closed value.
 
@@ -357,6 +382,14 @@ def wilder_rsi(values: Sequence[float], period: int) -> Optional[float]:
         return 100.0
     ratio = average_gain / average_loss
     return 100.0 - 100.0 / (1.0 + ratio)
+
+
+def warmed_wilder_rsi(values: Sequence[float], period: int) -> Optional[float]:
+    """RSI over the shared fixed warm-up suffix, independent of older fetch depth."""
+    required = wilder_lookback(period)
+    if len(values) < required:
+        return None
+    return wilder_rsi(tuple(values)[-required:], period)
 
 
 @dataclass(frozen=True)
@@ -620,9 +653,12 @@ def directional_reversal_pattern(series: Sequence[CandleBar], side: Side) -> boo
 _APPROACH_BARS = 6  # approach_character.py:44 _APPROACH_BARS — 6-bar speed window
 _APPROACH_VOL_LOOKBACK = 20  # approach_character.py:45 _VOL_LOOKBACK
 _APPROACH_RSI_PERIOD = 14  # approach_character.py:46 _RSI_PERIOD
-# approach_character.py:47 _MIN_CANDLES = max(RSI+1, APPROACH_BARS+1, VOL_LOOKBACK+1) = 21.
+# Legacy algebraic minimum was 21; the current contract widens only the RSI prefix
+# to the shared fixed Wilder warm-up while keeping the 6/20-bar decision windows.
 _APPROACH_MIN_BARS = max(
-    _APPROACH_RSI_PERIOD + 1, _APPROACH_BARS + 1, _APPROACH_VOL_LOOKBACK + 1
+    wilder_lookback(_APPROACH_RSI_PERIOD),
+    _APPROACH_BARS + 1,
+    _APPROACH_VOL_LOOKBACK + 1,
 )
 _APPROACH_SPEED_SHARP_PCT = 3.0  # approach_character.py:43 |6-bar move| >= 3% is sharp
 _APPROACH_VOL_PANIC = 2.0  # approach_character.py:41 vol ratio >= 2x is panic
@@ -683,11 +719,10 @@ def classify_approach_character(
 ) -> Optional[ApproachCharacter]:
     """Classify how price approached the nearest structure on the closed bar.
 
-    ``None`` when there are fewer than ``_APPROACH_MIN_BARS`` (21) bars — the
-    legacy insufficient-data path (approach_character.py:68-69), surfaced
-    explicitly rather than as a silent neutral. The RSI is Wilder-smoothed, matching
-    the legacy ``technical.rsi`` (SMA init then Wilder roll) reused as
-    :func:`wilder_rsi`.
+    ``None`` when there are fewer than ``_APPROACH_MIN_BARS`` (140 for the default
+    RSI14) bars.  This is the legacy insufficient-data path widened by the shared
+    fixed Wilder warm-up, surfaced explicitly rather than as a silent neutral.  The
+    6-bar speed and 20-bar volume decision suffixes are unchanged.
     """
     if not isinstance(side, Side):
         raise ValueError("side must be Side")
@@ -696,7 +731,7 @@ def classify_approach_character(
         return None
     closes = [bar.close for bar in bars]
     volumes = [bar.volume for bar in bars]
-    rsi_value = wilder_rsi(closes, _APPROACH_RSI_PERIOD)
+    rsi_value = warmed_wilder_rsi(closes, _APPROACH_RSI_PERIOD)
     if rsi_value is None:
         return None
     prior_close = closes[-1 - _APPROACH_BARS]  # closes[-7] with _APPROACH_BARS = 6
@@ -926,8 +961,15 @@ __all__ = [
     "right_confirmed_pivots",
     "short_bounce_vol_state",
     "supertrend",
+    "supertrend_lookback",
+    "warmed_supertrend",
+    "warmed_wilder_adx",
+    "warmed_wilder_atr",
+    "warmed_wilder_rsi",
     "vwap_sigma_band",
     "wilder_adx",
+    "wilder_adx_lookback",
     "wilder_atr",
+    "wilder_lookback",
     "wilder_rsi",
 ]

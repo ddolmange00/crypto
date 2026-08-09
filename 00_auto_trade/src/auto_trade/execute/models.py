@@ -87,6 +87,7 @@ def _payload_fields(
     cell_key: Optional[CellKey],
     legacy_compat: bool = False,
     execution_route: EntryExecutionRoute = EntryExecutionRoute.TAKER,
+    source_decision_id: Optional[str] = None,
 ) -> dict[str, object]:
     fields = {
         "approval_id": approval_id,
@@ -146,6 +147,8 @@ def _payload_fields(
     # 기존 저장 digest 전부와 byte-identical (ExecutionEvent 의 fee 키 조건부 편입과 동일 수법).
     if execution_route is not EntryExecutionRoute.TAKER:
         fields["execution_route"] = execution_route.value
+    if source_decision_id is not None:
+        fields["source_decision_id"] = source_decision_id
     return fields
 
 
@@ -180,6 +183,7 @@ class ManagementApproval:
     take_profit_price: Optional[float]
     issued_at: datetime
     expires_at: datetime
+    source_decision_id: Optional[str] = None
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -230,6 +234,12 @@ class ManagementApproval:
                 raise ValueError(f"{name} must be timezone-aware")
         if self.expires_at <= self.issued_at:
             raise ValueError("management approval expiry must follow issuance")
+        if self.source_decision_id is not None:
+            object.__setattr__(
+                self,
+                "source_decision_id",
+                _text(self.source_decision_id, "source_decision_id"),
+            )
 
 
 @dataclass(frozen=True)
@@ -286,6 +296,7 @@ class ApprovedOrder:
     #: 키를 편입). PASSIVE_THEN_TAKER 는 ENTRY + post-only LIMIT 에서만 합법이며 "만료 시
     #: 잔여를 같은 logical plan 안에서 taker 로 채울 권한"을 함께 승인한 것이다(계약 13).
     execution_route: EntryExecutionRoute = EntryExecutionRoute.TAKER
+    source_decision_id: Optional[str] = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -457,6 +468,7 @@ class ApprovedOrder:
                 expires_at=self.expires_at,
                 cell_key=self.cell_key,
                 execution_route=self.execution_route,
+                source_decision_id=self.source_decision_id,
             )
         )
         if self.payload_digest != expected:
@@ -472,6 +484,12 @@ class ApprovedOrder:
                 OrderKind.STOP_MARKET, OrderKind.TAKE_PROFIT_MARKET
             )):
                 raise ValueError("close_reason only belongs on a close-side order")
+        if self.source_decision_id is not None:
+            object.__setattr__(
+                self,
+                "source_decision_id",
+                _text(self.source_decision_id, "source_decision_id"),
+            )
 
 
 
@@ -731,7 +749,7 @@ def build_add_approved_order(
 
 
 def _management_payload_digest(approval: ManagementApproval) -> str:
-    return _digest(
+    fields = dict(
         management_approval_id=approval.management_approval_id,
         scenario_id=approval.position_ref.scenario_id,
         leg_id=approval.position_ref.leg_id,
@@ -745,8 +763,84 @@ def _management_payload_digest(approval: ManagementApproval) -> str:
         issued_at=approval.issued_at.isoformat(),
         expires_at=approval.expires_at.isoformat(),
     )
+    # Preserve byte identity for legacy/boot protection approvals that have no logical manage
+    # decision. Adding a JSON null would invalidate every already-prepared order on restart.
+    if approval.source_decision_id is not None:
+        fields["source_decision_id"] = approval.source_decision_id
+    return _digest(**fields)
 
 
+def pre_source_management_intent_digest(order: ApprovedOrder) -> str:
+    """Reproduce only the management approval digest used before lineage was added."""
+    if order.action not in (OrderAction.PROTECT, OrderAction.REDUCE):
+        raise ValueError("pre-source compatibility applies only to management orders")
+    position_side = Side.SHORT if order.side is Side.LONG else Side.LONG
+    return _digest(
+        management_approval_id=order.approval_id,
+        scenario_id=order.scenario_id,
+        leg_id=order.leg_id,
+        symbol=order.symbol,
+        position_side=position_side.value,
+        action=order.action.value,
+        quantity=(None if order.close_position else order.quantity),
+        close_position=order.close_position,
+        stop_price=order.stop_price,
+        take_profit_price=order.take_profit_price,
+        issued_at=order.approved_at.isoformat(),
+        expires_at=order.expires_at.isoformat(),
+    )
+
+
+def pre_source_management_payload_digest(
+    order: ApprovedOrder, *, legacy_compat: bool = False
+) -> str:
+    """Reproduce a pre-``source_decision_id`` management order digest for restart only."""
+    old_intent_digest = pre_source_management_intent_digest(order)
+    return _digest(
+        **_payload_fields(
+            approval_id=order.approval_id,
+            reservation_id=order.reservation_id,
+            reservation_version=order.reservation_version,
+            intent_id=order.intent_id,
+            intent_payload_digest=old_intent_digest,
+            decision_id=order.decision_id,
+            scenario_id=order.scenario_id,
+            leg_id=order.leg_id,
+            client_order_id=order.client_order_id,
+            symbol=order.symbol,
+            side=order.side,
+            action=order.action,
+            order_kind=order.order_kind,
+            working_type=order.working_type,
+            parent_client_order_id=order.parent_client_order_id,
+            quantity=order.quantity,
+            reference_price=order.reference_price,
+            limit_price=order.limit_price,
+            stop_price=order.stop_price,
+            take_profit_price=order.take_profit_price,
+            notional=order.notional,
+            risk_cash=order.risk_cash,
+            leverage=order.leverage,
+            reduce_only=order.reduce_only,
+            close_position=order.close_position,
+            post_only=order.post_only,
+            time_in_force=order.time_in_force,
+            edge_digest=order.edge_digest,
+            feasibility_digest=order.feasibility_digest,
+            portfolio_version=order.portfolio_version,
+            bracket_version=order.bracket_version,
+            health_version=order.health_version,
+            kill_epoch=order.kill_epoch,
+            policy_version=order.policy_version,
+            approved_at=order.approved_at,
+            arming_state=order.arming_state,
+            constraint_bindings=order.constraint_bindings,
+            expires_at=order.expires_at,
+            cell_key=order.cell_key,
+            legacy_compat=legacy_compat,
+            source_decision_id=None,
+        )
+    )
 def _build_management_order(
     approval: ManagementApproval,
     projection: ExecutionProjection,
@@ -852,6 +946,7 @@ def _build_management_order(
         constraint_bindings=("management:risk-reducing",),
         expires_at=approval.expires_at,
         cell_key=None,
+        source_decision_id=approval.source_decision_id,
     )
     return ApprovedOrder(
         approval_id=approval.management_approval_id,
@@ -895,6 +990,7 @@ def _build_management_order(
         close_reason=close_reason,
         working_type=working_type,
         parent_client_order_id=projection.client_order_id,
+        source_decision_id=approval.source_decision_id,
     )
 
 
@@ -982,4 +1078,6 @@ __all__ = [
     "build_protective_order",
     "build_reduce_order",
     "legacy_contract_payload_digest",
+    "pre_source_management_payload_digest",
+    "pre_source_management_intent_digest",
 ]

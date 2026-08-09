@@ -65,10 +65,11 @@ import hashlib
 import logging
 import math
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Mapping, NamedTuple, Optional, Protocol, Sequence, Tuple
 
 from auto_trade.app.entry_service import EdgeCalibrationPort, RiskDecisionSink
+from auto_trade.app.execution_capture import ExecutionCapture
 from auto_trade.app.ports import PortfolioSnapshotPort, ReconcileReport
 from auto_trade.execute.approval import ApprovalContext
 from auto_trade.execute.lifecycle import ExecutionEvent, ExecutionStatus
@@ -84,6 +85,7 @@ from auto_trade.execute.models import (
 from auto_trade.execute.protection import protection_ack_event
 from auto_trade.execute.shadow import ShadowBook, ShadowLevel, simulate_aggressive_fill
 from auto_trade.infra.decision_journal import (
+    DecisionContextConflict,
     DecisionJournalConflict,
     SqliteDecisionJournal,
 )
@@ -110,6 +112,12 @@ from auto_trade.infra.ownership import OwnerLease
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.learn.events import build_event
 from auto_trade.learn.ledger import EventConflict, SqliteEventLedger
+from auto_trade.learn.capture_completeness import (
+    CaptureCoordinator,
+    CaptureExpectation,
+    CapturePlane,
+    SqliteCaptureCompletenessManifest,
+)
 from auto_trade.learn.risk_decisions import (
     RiskDecisionRecord,
     RiskLane,
@@ -155,8 +163,13 @@ from auto_trade.manage.charter import (
     signal_window_seconds,
 )
 from auto_trade.manage.disqualifiers import DisqualifierConfig
-from auto_trade.manage.evidence import ManageEvidenceConfig, build_group_evidence
+from auto_trade.manage.evidence import (
+    MANAGE_CANDLE_WINDOW_BARS,
+    ManageEvidenceConfig,
+    build_group_evidence,
+)
 from auto_trade.manage.flow_facts import AdverseFlowConfig, FlowReads, ReversalConfig
+from auto_trade.manage.evaluations import evaluation_input_digest, replay_payload_json
 from auto_trade.manage.intent import (
     CancelRestingDirective,
     FlattenDirective,
@@ -165,7 +178,12 @@ from auto_trade.manage.intent import (
     SupersedeScope,
     TightenDirective,
 )
-from auto_trade.manage.journal import build_decision_record, decision_record_digest
+from auto_trade.manage.journal import (
+    build_decision_context_snapshot,
+    build_decision_record,
+    decision_context_semantic_digest,
+    decision_record_digest,
+)
 from auto_trade.manage.lifecycle import LifecyclePendingFacts, LifecycleState
 from auto_trade.manage.models import ManageAction, Situation
 from auto_trade.manage.payoff import PayoffConfig
@@ -209,6 +227,7 @@ from auto_trade.observe.latest_context import LatestMarketContextHolder
 from auto_trade.observe.market_context import MarketContext
 from auto_trade.observe.risk_score import RiskScoreConfig
 from auto_trade.observe.models import (
+    FundingScheduleFact,
     MarketRegime,
     OrderBookSnapshot,
     SymbolSnapshot,
@@ -885,9 +904,45 @@ class ManageExecutionPipeline:
         # it (see ``run_once``). ``None`` — the live path and every existing construction — means the
         # overlay is never called at all, so composition and behaviour are byte-identical.
         playbook: Optional[ManagementPlaybook] = None,
+        # P2-D0/DC1: immutable runtime configuration identity for decision context capture.
+        # Optional keeps direct fixtures compatible; production bootstrap always injects it.
+        runtime_config_digest: Optional[str] = None,
+        semantic_replay_code_digest: Optional[str] = None,
+        capture_manifest: Optional[SqliteCaptureCompletenessManifest] = None,
     ) -> None:
         self._notifier = notifier
         self._playbook = playbook
+        self._runtime_config_digest = (
+            runtime_config_digest.strip()
+            if isinstance(runtime_config_digest, str) and runtime_config_digest.strip()
+            else None
+        )
+        self._semantic_replay_code_digest = (
+            semantic_replay_code_digest.strip()
+            if isinstance(semantic_replay_code_digest, str)
+            and semantic_replay_code_digest.strip()
+            else None
+        )
+        self._decision_capture_coordinator = (
+            None
+            if capture_manifest is None
+            or decision_journal is None
+            or not hasattr(decision_journal, "capture_source_store")
+            else CaptureCoordinator(
+                capture_manifest,
+                worker="manage-decision",
+            )
+        )
+        self._execution_capture = ExecutionCapture(
+            capture_manifest,
+            source_path=(effect_store.capture_source_path if capture_manifest is not None else ""),
+            source_store=(effect_store.capture_source_store if capture_manifest is not None else ""),
+            worker="manage-execution",
+            filled_quantity_reader=lambda client_order_id: effect_store.read_projection(
+                client_order_id
+            ).cumulative_filled_quantity,
+            fill_event_exists_reader=effect_store.has_shadow_fill_event,
+        )
         if not lease_owner_id.strip():
             raise ValueError("lease_owner_id must be non-empty")
         if not math.isfinite(taker_fee_rate) or not 0 <= taker_fee_rate < 1:
@@ -1161,10 +1216,85 @@ class ManageExecutionPipeline:
 
     # -- tick ----------------------------------------------------------------
 
+    def _record_execution(self, event: ExecutionEvent, lease, **kwargs):
+        capture = self._execution_capture.begin((event,))
+        try:
+            result = self._effect_store.record_execution(
+                event,
+                lease,
+                capture_expectations=capture.intents,
+                **kwargs,
+            )
+        except Exception:
+            self._execution_capture.fail(capture, stage="manage_execution_source_write_failed")
+            raise
+        self._execution_capture.reconcile(capture)
+        return result
+
+    def _record_execution_batch(self, events, lease, **kwargs):
+        normalized = tuple(events)
+        capture = self._execution_capture.begin(normalized)
+        try:
+            result = self._effect_store.record_execution_batch(
+                normalized,
+                lease,
+                capture_expectations=capture.intents,
+                **kwargs,
+            )
+        except Exception:
+            self._execution_capture.fail(capture, stage="manage_execution_source_write_failed")
+            raise
+        self._execution_capture.reconcile(capture)
+        return result
+
     def run_once(self, now: datetime) -> ManageExecutionReport:
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("now must be timezone-aware")
         positions = self._effect_store.read_open_protective_positions()
+        snapshots = self._snapshot_source.latest()
+        # Exact funding facts can be published after a protective close has already retired the
+        # position row.  Reconcile the cached public snapshots before the no-position early return,
+        # so a fully closed book still repairs its learning economics on the next scan/manage tick.
+        for snapshot in snapshots.values():
+            funding_batches = []
+            try:
+                for position_id, opened_at, checked_through in (
+                    self._effect_store.read_incomplete_funding_windows(snapshot.symbol)
+                ):
+                    exact_window = tuple(
+                        fact
+                        for fact in snapshot.funding_settlements
+                        if opened_at <= fact.settlement_at <= checked_through
+                    )
+                    funding_batches.append(
+                        self._execution_capture.begin_funding(
+                            position_id,
+                            exact_window,
+                            as_of=now,
+                        )
+                    )
+                self._effect_store.reconcile_exact_funding_for_symbol(
+                    snapshot.symbol,
+                    settlements=snapshot.funding_settlements,
+                    schedule=snapshot.funding_schedule,
+                    now=now,
+                    capture_expectations=tuple(
+                        intent
+                        for batch in funding_batches
+                        for intent in batch.intents
+                    ),
+                )
+            except Exception:  # noqa: BLE001 — accounting evidence never blocks protection
+                for batch in funding_batches:
+                    self._execution_capture.fail(
+                        batch, stage="late_funding_source_write_failed"
+                    )
+                logger.exception(
+                    "late exact funding reconciliation failed symbol=%s", snapshot.symbol
+                )
+            else:
+                for batch in funding_batches:
+                    self._execution_capture.reconcile(batch)
         # ADD-1 FIX-A: retire add-frame latches for positions that are no longer open, and publish the
         # live set as the eviction oracle. Done BEFORE the early return so a tick that closed the last
         # position still cleans up (otherwise the latch would only ever be pruned while positions
@@ -1175,7 +1305,6 @@ class ManageExecutionPipeline:
         if not positions:
             return ManageExecutionReport(0, 0, 0, 0, 0, 0, 0)
 
-        snapshots = self._snapshot_source.latest()
         # Join-gap fix (42i-e): a live position may hold a scenario that has already expired. The
         # TTL reaper preserves that row (``reap_expired``'s ``protected_scenario_ids``), but the
         # plain expiry filter in ``active_scenarios`` would still drop it — so this join would lose
@@ -1348,18 +1477,34 @@ class ManageExecutionPipeline:
         # it too is skipped on an unfresh kill-exit frame (B) — the field is still READ (not a
         # mutation) so the disqualifier input below is unchanged.
         funding_rate = self._valid_field_value(snapshot, FUNDING_FIELD)
-        if funding_rate is not None and not skip_state_mutation:
+        exact_funding = tuple(
+            fact
+            for fact in snapshot.funding_settlements
+            if position.first_fill_at is not None
+            and fact.settlement_at >= position.first_fill_at
+        )
+        if exact_funding and not skip_state_mutation:
+            funding_capture = self._execution_capture.begin_funding(
+                self._position_id(position),
+                exact_funding,
+                as_of=now,
+            )
             try:
-                self._effect_store.accrue_position_funding(
+                self._effect_store.accrue_exact_position_funding(
                     self._position_id(position),
-                    mark=mark,
-                    funding_rate=funding_rate,
+                    settlements=exact_funding,
                     now=now,
+                    capture_expectations=funding_capture.intents,
                 )
             except Exception:  # pragma: no cover - defensive; accrual never breaks a tick
+                self._execution_capture.fail(
+                    funding_capture, stage="manage_funding_source_write_failed"
+                )
                 logger.exception(
                     "funding accrual failed position=%s", self._position_id(position)
                 )
+            else:
+                self._execution_capture.reconcile(funding_capture)
         favorable_r, max_favorable_r = self._favorable_r_pair(position, mark)
         frame = self._assemble_frame(
             position,
@@ -1461,6 +1606,9 @@ class ManageExecutionPipeline:
             signal_census,
             snapshot.market_conditions.primary_regime.value,
         )
+        # P2-D0/DC1: read the flow plane exactly once.  The same frozen object drives the pure
+        # classifiers and the durable context; a post-decision re-read would be lookahead.
+        flow_reads = self._flow_reads(position.symbol, frame.observed_at)
         plan = run_manage_tick(
             frame,
             candles=self._closed_candles(snapshot),
@@ -1470,6 +1618,7 @@ class ManageExecutionPipeline:
             now=now,
             signal_flow_excess=signal_excess,
             outlook_prior_revision=outlook_prior_revision,
+            semantic_replay_code_digest=self._semantic_replay_code_digest,
             directive_ttl_sec=self._protection_expiry.total_seconds(),
             favorable_r=favorable_r,
             max_favorable_r=max_favorable_r,
@@ -1500,7 +1649,7 @@ class ManageExecutionPipeline:
             # decision journal — the flow stats are past min-n; REVERSAL 0x so far (which of its
             # non-flow categories was missing is unmeasured — see manage/flow_facts.py module doc).
             htf_candles=snapshot.candles.get(self._reversal_htf_timeframe, ()),
-            flow_reads=self._flow_reads(position.symbol, frame.observed_at),
+            flow_reads=flow_reads,
             reversal_config=self._reversal_config,
             adverse_flow_config=self._adverse_flow_config,
             planned_add_leg=planned_add_leg,
@@ -1537,6 +1686,16 @@ class ManageExecutionPipeline:
             # plan that already carries a directive / add / rung-retirement, or a kill-demanded
             # flatten, is returned untouched (manage/playbook.overlay_playbook owns that contract, and
             # the no-retreat invariant, since it assembles through the SAME directive builders).
+            overlay_input_json = replay_payload_json(
+                {
+                    "frame": frame,
+                    "playbook": self._playbook,
+                    "favorable_r": favorable_r,
+                    "max_favorable_r": max_favorable_r,
+                    "now": now,
+                    "directive_ttl_sec": self._protection_expiry.total_seconds(),
+                }
+            )
             plan = overlay_playbook(
                 plan,
                 frame,
@@ -1545,6 +1704,11 @@ class ManageExecutionPipeline:
                 max_favorable_r=max_favorable_r,
                 now=now,
                 directive_ttl_sec=self._protection_expiry.total_seconds(),
+            )
+            plan = replace(
+                plan,
+                semantic_replay_overlay_kind="playbook",
+                semantic_replay_overlay_input_json=overlay_input_json,
             )
         for entry in plan.journal_entries:
             logger.info(
@@ -1570,6 +1734,12 @@ class ManageExecutionPipeline:
             max_favorable_r,
             kill_exit,
             evaluated_at=now,
+            # DC1 output did not exist at the market watermark/capture alone. ``now`` is this
+            # manage evaluation's injected knowledge clock; max with the snapshot receipt prevents
+            # either input or computed lattice from being backdated. A same-frame later re-tick is
+            # normalized by the journal to the already-committed earliest availability only when
+            # every semantic context field is identical.
+            context_available_at=max(now, snapshot.captured_at),
             pending=lifecycle_pending,
             # P2-D0-c: WHOSE position this decision managed (birth weapon/regime/side/style). Stamped
             # here because the ``scenarios`` join that used to answer it is reaped — without it a loss
@@ -1593,6 +1763,8 @@ class ManageExecutionPipeline:
                 else None
             ),
             conviction=conviction,
+            group_evidence=evidence,
+            flow_reads=flow_reads,
         )
         # S9: fold this tick's conformance into the durable trough (monotone MIN — the
         # ``peak_favorable_price`` twin: idempotent, crash-safe, never rewinds). "그림에서 한 번
@@ -1621,7 +1793,7 @@ class ManageExecutionPipeline:
                     exc_info=True,
                 )
         # Execute the elected protective directive first (unchanged reduce/tighten/rearm/hold lane).
-        outcome = self._execute_plan(plan, position, mark, lease, now)
+        outcome = self._execute_plan(plan, position, mark, lease, now, snapshot=snapshot)
         # P2-KX kill-exit evidence lane: price THIS position's kill-demanded flatten on executable
         # book + fee + latency and record it point-in-time. Orthogonal to the directive, fail-soft,
         # deduped per (reason, position, kill epoch).
@@ -1684,12 +1856,15 @@ class ManageExecutionPipeline:
         max_favorable_r: Optional[float],
         kill_exit: Optional["KillExitFlatten"] = None,
         evaluated_at: Optional[datetime] = None,
+        context_available_at: Optional[datetime] = None,
         pending: Optional[LifecyclePendingFacts] = None,
         cell_key: Optional[CellKey] = None,
         signal_flow: Optional[SignalFlowCensus] = None,
         signal_flow_excess: Optional["SignalFlowExcess"] = None,
         outlook: Optional["PositionOutlook"] = None,
         conviction: Optional["Conviction"] = None,
+        group_evidence: Optional[Mapping[ConvictionGroup, GroupEvidence]] = None,
+        flow_reads: Optional[FlowReads] = None,
     ) -> None:
         """Durably attribute the elected decision (M9-a) + append its 09 reference event (M9-b).
 
@@ -1795,6 +1970,9 @@ class ManageExecutionPipeline:
         # its M10 provenance columns. A provenance value may have become durable slightly AFTER
         # ``available_at`` (up to one frame window), so a point-in-time consumer must not treat
         # ``pending_*`` / ``protection_version`` as available at that instant.
+        capture_expectation = self._open_decision_capture(
+            decision=decision, available_at=available_at
+        )
         try:
             record = build_decision_record(
                 decision=decision,
@@ -1829,6 +2007,7 @@ class ManageExecutionPipeline:
                 barrier_bank_suppressed=plan.barrier_bank_suppressed,
             )
         except Exception:  # never let record assembly abort the tick
+            self._fail_decision_capture(capture_expectation, "record_build")
             logger.warning(
                 "manage decision record assembly failed position=%s decision=%s",
                 decision.position_id,
@@ -1836,6 +2015,77 @@ class ManageExecutionPipeline:
                 exc_info=True,
             )
             return
+        context = None
+        # Same logical decision may be re-ticked after mutable durable provenance advances (for
+        # example its own exit becomes pending).  The journal's context is first-capture evidence;
+        # never replace it with a later read or manufacture a divergence for a normal retry.
+        existing_context = None
+        if self._decision_journal is not None and hasattr(
+            self._decision_journal, "read_context"
+        ):
+            try:
+                existing_context = self._decision_journal.read_context(decision.decision_id)
+            except Exception:
+                logger.warning(
+                    "manage decision context pre-read failed position=%s decision=%s",
+                    decision.position_id,
+                    decision.decision_id,
+                    exc_info=True,
+                )
+        if (
+            self._runtime_config_digest is not None
+            and flow_reads is not None
+            and group_evidence is not None
+            and conviction is not None
+            and plan.firing_facts
+            and plan.flow_factor_evaluations
+        ):
+            try:
+                context = existing_context or build_decision_context_snapshot(
+                    record=record,
+                    decision=decision,
+                    # Semantic decision time is the frozen frame watermark. Wall-clock re-ticks of
+                    # the same frame must produce the same context identity.
+                    evaluated_at=watermark,
+                    available_at=max(
+                        record.available_at,
+                        watermark if context_available_at is None else context_available_at,
+                    ),
+                    runtime_config_digest=self._runtime_config_digest,
+                    frame=frame,
+                    adverse_flow_config=self._adverse_flow_config,
+                    firing_facts=plan.firing_facts,
+                    flow_reads=flow_reads,
+                    flow_factor_evaluations=plan.flow_factor_evaluations,
+                    group_evidence=group_evidence,
+                    conviction=conviction,
+                    producer_evaluations=plan.producer_evaluations,
+                    resolver_replay_inputs=plan.resolver_replay_inputs,
+                    semantic_replay_input_json=plan.semantic_replay_input_json,
+                    semantic_replay_code_digest=plan.semantic_replay_code_digest,
+                    semantic_replay_overlay_kind=plan.semantic_replay_overlay_kind,
+                    semantic_replay_overlay_input_json=(
+                        plan.semantic_replay_overlay_input_json
+                    ),
+                    # A legacy/test pipeline may intentionally omit the semantic code identity.
+                    # In that case the context is schema-v2 resolver evidence, not a half-v3 packet:
+                    # carrying only a plan digest would make the child invalid and silently drop it.
+                    semantic_plan_digest=(
+                        evaluation_input_digest(plan)
+                        if plan.semantic_replay_input_json is not None
+                        else None
+                    ),
+                )
+            except Exception:
+                # Existing parent decision capture remains fail-soft and truthful.  A context build
+                # failure writes a legacy-grade parent only; it is never backfilled and therefore
+                # cannot masquerade as an atomic promotion-grade bundle.
+                logger.warning(
+                    "manage decision context assembly failed position=%s decision=%s",
+                    decision.position_id,
+                    decision.decision_id,
+                    exc_info=True,
+                )
         # The 09 reference event carries only a DIGEST link to this record (the content SSOT).
         # If the record never reaches the journal (pure write failure), appending the digest event
         # would leave a dangling reference to a record that does not exist — so the digest event is
@@ -1857,8 +2107,69 @@ class ManageExecutionPipeline:
         event_source_record = record
         if self._decision_journal is not None:
             try:
-                self._decision_journal.record(record)
+                if context is None:
+                    if capture_expectation is None:
+                        self._decision_journal.record(record)
+                    else:
+                        self._decision_journal.record(
+                            record,
+                            capture_expectation=capture_expectation.receipt_intent,
+                        )
+                elif not hasattr(self._decision_journal, "record_bundle"):
+                    # Compatibility for narrow test/adapter ports. Production SqliteDecisionJournal
+                    # owns record_bundle; a legacy adapter can only persist the parent record.
+                    self._decision_journal.record(record)
+                else:
+                    if capture_expectation is None:
+                        self._decision_journal.record_bundle(record, context)
+                    else:
+                        self._decision_journal.record_bundle(
+                            record,
+                            context,
+                            capture_expectation=capture_expectation.receipt_intent,
+                        )
+                self._reconcile_decision_capture(capture_expectation)
+            except DecisionContextConflict:
+                self._fail_decision_capture(capture_expectation, "context_conflict")
+                # The parent decision is already the content SSOT, but its DC1 child is absent or
+                # different.  This is a capture-completeness conflict, not a decision-content
+                # divergence; do not mislabel it through the parent divergence event.
+                try:
+                    if context is None:
+                        self._record_context_missing_retry(
+                            decision,
+                            record,
+                            watermark,
+                            available_at=max(
+                                record.available_at,
+                                watermark
+                                if context_available_at is None
+                                else context_available_at,
+                            ),
+                        )
+                    else:
+                        stored_context = None
+                        if hasattr(self._decision_journal, "read_context"):
+                            stored_context = self._decision_journal.read_context(
+                                decision.decision_id
+                            )
+                        self._record_context_divergence(
+                            decision,
+                            record,
+                            context,
+                            watermark,
+                            stored=stored_context,
+                        )
+                except Exception:
+                    logger.warning(
+                        "manage decision context conflict surfacing failed (fail-soft) "
+                        "position=%s decision=%s",
+                        decision.position_id,
+                        decision.decision_id,
+                        exc_info=True,
+                    )
             except DecisionJournalConflict:
+                self._fail_decision_capture(capture_expectation, "decision_conflict")
                 # "executed decision != journalled decision": never silent. Log + record the
                 # divergence as point-in-time evidence, then continue (fail-soft). The digest event
                 # must reference the STORED record (content SSOT), not the divergent payload we failed
@@ -1907,6 +2218,7 @@ class ManageExecutionPipeline:
                     )
             except Exception:
                 journal_ok = False
+                self._fail_decision_capture(capture_expectation, "source_write")
                 logger.warning(
                     "manage decision journal write failed position=%s decision=%s",
                     decision.position_id,
@@ -2159,6 +2471,187 @@ class ManageExecutionPipeline:
                 "manage decision divergence event append failed position=%s decision=%s",
                 decision.position_id,
                 decision.decision_id,
+                exc_info=True,
+            )
+
+    def _record_context_divergence(
+        self,
+        decision: "ManageDecision",
+        record: "ManageDecisionRecord",
+        context: "DecisionContextSnapshotV1",
+        watermark: datetime,
+        *,
+        stored: "DecisionContextSnapshotV1 | None",
+    ) -> None:
+        """Surface a DC1 child conflict without mislabelling the parent decision as divergent."""
+        new_digest = decision_context_semantic_digest(context)
+        existing_digest = (
+            None if stored is None else decision_context_semantic_digest(stored)
+        )
+        conflict_kind = "missing_child" if stored is None else "different_child"
+        available_at = context.available_at
+        if stored is not None and stored.available_at > available_at:
+            available_at = stored.available_at
+        payload = {
+            "conflict_kind": conflict_kind,
+            "existing_context_digest": existing_digest,
+            "new_context_digest": new_digest,
+            "context_digest_scope": "semantic_without_availability",
+            "parent_record_digest": decision_record_digest(record),
+        }
+        appended = self._append_context_evidence_once(
+            event_type="manage.decision_context_divergence",
+            source_sequence=f"decision_context_divergence:{decision.decision_id}",
+            payload=payload,
+            decision=decision,
+            watermark=watermark,
+            available_at=available_at,
+        )
+        if appended:
+            logger.error(
+                "manage decision context DIVERGENCE position=%s decision=%s kind=%s "
+                "existing_digest=%s new_digest=%s",
+                decision.position_id,
+                decision.decision_id,
+                conflict_kind,
+                existing_digest,
+                new_digest,
+            )
+
+    def _record_context_missing_retry(
+        self,
+        decision: "ManageDecision",
+        record: "ManageDecisionRecord",
+        watermark: datetime,
+        *,
+        available_at: datetime,
+    ) -> None:
+        """Surface a retry that lost DC1 assembly after the parent+child was already committed."""
+        payload = {
+            "conflict_kind": "omitted_retry",
+            "parent_record_digest": decision_record_digest(record),
+        }
+        appended = self._append_context_evidence_once(
+            event_type="manage.decision_context_missing",
+            source_sequence=f"decision_context_missing:{decision.decision_id}",
+            payload=payload,
+            decision=decision,
+            watermark=watermark,
+            available_at=available_at,
+        )
+        if appended:
+            logger.error(
+                "manage decision retry omitted committed context position=%s decision=%s",
+                decision.position_id,
+                decision.decision_id,
+            )
+
+    def _append_context_evidence_once(
+        self,
+        *,
+        event_type: str,
+        source_sequence: str,
+        payload: Mapping[str, object],
+        decision: "ManageDecision",
+        watermark: datetime,
+        available_at: datetime,
+    ) -> bool:
+        """Append one semantic context anomaly, reusing the first availability on later retries."""
+        if self._event_ledger is None:
+            return True
+        if hasattr(self._event_ledger, "events_by_source_prefix"):
+            matches = tuple(
+                event
+                for event in self._event_ledger.events_by_source_prefix(
+                    "manage", source_sequence
+                )
+
+                if event.source_sequence == source_sequence
+            )
+            if matches:
+                existing = matches[0]
+                # A context anomaly is an episode-level signal.  The first immutable payload keeps
+                # the evidence that opened the episode; later re-ticks must not manufacture a new
+                # event merely because their unavailable child or availability clock differs.
+                if existing.event_type == event_type:
+                    return False
+                raise EventConflict("context evidence source sequence payload conflict")
+        event = build_event(
+            event_type=event_type,
+            source="manage",
+            source_sequence=source_sequence,
+            payload=payload,
+            event_time=watermark,
+            observed_at=watermark,
+            ingested_at=watermark,
+            available_at=available_at,
+            schema_version=1,
+            decision_id=decision.decision_id,
+            position_id=decision.position_id,
+        )
+        self._event_ledger.append(event)
+        return True
+
+    def _open_decision_capture(
+        self, *, decision, available_at: datetime
+    ) -> Optional[CaptureExpectation]:
+        coordinator = self._decision_capture_coordinator
+        journal = self._decision_journal
+        if coordinator is None or journal is None:
+            return None
+        try:
+            return coordinator.begin(
+                tick_id=decision.decision_id,
+                plane=CapturePlane.MANAGE_DECISION,
+                source_store=journal.capture_source_store,
+                scope_key=decision.decision_id,
+                expected=2,
+                expected_digest=decision.decision_id,
+                opened_at=available_at,
+                settle_after=available_at + timedelta(seconds=120),
+            )
+        except Exception:
+            logger.warning(
+                "manage decision capture expectation failed decision=%s",
+                decision.decision_id,
+                exc_info=True,
+            )
+            return None
+
+    def _reconcile_decision_capture(
+        self, expectation: Optional[CaptureExpectation]
+    ) -> None:
+        if expectation is None or self._decision_capture_coordinator is None:
+            return
+        journal = self._decision_journal
+        try:
+            receipt = journal.capture_receipt(expectation.attempt_id)
+            if receipt is None:
+                raise RuntimeError("decision source committed without capture receipt")
+            self._decision_capture_coordinator.reconcile(receipt)
+        except Exception:
+            # Source receipt remains in learning.sqlite3 for bootstrap reconciliation.
+            logger.warning(
+                "manage decision capture reconciliation failed decision=%s",
+                expectation.scope_key,
+                exc_info=True,
+            )
+
+    def _fail_decision_capture(
+        self, expectation: Optional[CaptureExpectation], error_stage: str
+    ) -> None:
+        if expectation is None or self._decision_capture_coordinator is None:
+            return
+        try:
+            self._decision_capture_coordinator.fail(
+                expectation.attempt_id,
+                error_stage=error_stage,
+                recorded_at=max(datetime.now(timezone.utc), expectation.opened_at),
+            )
+        except Exception:
+            logger.warning(
+                "manage decision capture terminal accounting failed decision=%s",
+                expectation.scope_key,
                 exc_info=True,
             )
 
@@ -2437,13 +2930,24 @@ class ManageExecutionPipeline:
         mark: float,
         lease: OwnerLease,
         now: datetime,
+        *,
+        snapshot: SymbolSnapshot | None = None,
     ) -> _Outcome:
+        funding_schedule = None if snapshot is None else snapshot.funding_schedule
         directive = plan.directive
         if directive is None:
             return _HOLD  # HOLD, deferred ADD, or a soft builder that abstained (journaled above)
 
         if isinstance(directive, FlattenDirective):
-            result = self._market_reduce(plan, directive.approval, position, mark, lease, now)
+            result = self._market_reduce(
+                plan,
+                directive.approval,
+                position,
+                mark,
+                lease,
+                now,
+                funding_schedule=funding_schedule,
+            )
             if result == "denied":
                 return _HOLD
             if result == "partial":
@@ -2529,7 +3033,9 @@ class ManageExecutionPipeline:
                     return _HOLD  # episode target already met (the partial budget is spent)
             result = self._market_reduce(
                 plan, approval, position, mark, lease, now,
-                tp1_partial=tp1_partial, partial_floor=partial_floor,
+                tp1_partial=tp1_partial,
+                partial_floor=partial_floor,
+                funding_schedule=funding_schedule,
             )
             if result == "denied":
                 return _HOLD
@@ -3105,8 +3611,8 @@ class ManageExecutionPipeline:
             )
             return None
 
-    def _flow_reads(self, symbol: str, as_of: datetime) -> Optional[FlowReads]:
-        """The 42i-h flow reads for ``symbol`` at the frame watermark, or ``None`` (dormant/abstain).
+    def _flow_reads(self, symbol: str, as_of: datetime) -> FlowReads:
+        """The 42i-h flow reads plus an explicit source-status for this frame.
 
         Returns ``None`` when no reader is wired (byte-identical to the pre-producer dormant seam) OR
         when the reader raises (fail-soft — an observation-plane fault must never abort protection of
@@ -3114,12 +3620,16 @@ class ManageExecutionPipeline:
         at the decision instant (no lookahead: a later scan's observation is never read).
         """
         if self._flow_reads_source is None:
-            return None
+            return FlowReads(
+                source_status="unwired", source_reason="flow_reads_source_unwired"
+            )
         try:
             return self._flow_reads_source.read(symbol, as_of)
-        except Exception:
-            logger.debug("flow reads unavailable for %s", symbol)
-            return None
+        except Exception as exc:
+            logger.debug("flow reads unavailable for %s", symbol, exc_info=True)
+            return FlowReads(
+                source_status="error", source_reason=f"{type(exc).__name__}:read_failed"
+            )
 
     def _liquidation_guard(
         self, position: OpenProtectedPosition, side: Side, now: datetime
@@ -3589,8 +4099,15 @@ class ManageExecutionPipeline:
 
     def _closed_candles(self, snapshot: SymbolSnapshot):
         # Already truncated to the coherent watermark by SymbolSnapshot construction (closed
-        # bars only) — the 42e closed-bar contract the service re-validates.
-        return snapshot.candles.get(self._candle_timeframe, ())
+        # bars only) — the 42e closed-bar contract the service re-validates.  The fixed suffix
+        # prevents an unrelated weapon/fetch-depth change from moving manage ATR/ADX/swing facts.
+        available = snapshot.candles.get(self._candle_timeframe, ())
+        # A successful exchange response may still contain fewer rows than requested.  Do not
+        # silently run recursive manage organs on an under-warmed prefix: missing evidence is the
+        # honest fail-closed result until the complete fixed suffix is available.
+        if len(available) < MANAGE_CANDLE_WINDOW_BARS:
+            return ()
+        return available[-MANAGE_CANDLE_WINDOW_BARS:]
 
     def _level_book(self, snapshot: SymbolSnapshot) -> LevelBook:
         # The real VPVR level book, rebuilt from the published coherent snapshot via the shared
@@ -3659,6 +4176,7 @@ class ManageExecutionPipeline:
         *,
         tp1_partial: bool = False,
         partial_floor: Optional[float] = None,
+        funding_schedule: FundingScheduleFact | None = None,
     ) -> str:
         """Prepare + claim + fill a market REDUCE. Returns ``"full"`` / ``"partial"`` / ``"denied"``.
 
@@ -3764,6 +4282,7 @@ class ManageExecutionPipeline:
                 now,
                 tp1_partial=tp1_partial,
                 partial_floor=partial_floor,
+                funding_schedule=funding_schedule,
             )
             projection = self._effect_store.read_projection(reduce_coid)
         if projection.status is ExecutionStatus.FILLED:
@@ -3783,6 +4302,7 @@ class ManageExecutionPipeline:
         *,
         tp1_partial: bool = False,
         partial_floor: Optional[float] = None,
+        funding_schedule: FundingScheduleFact | None = None,
     ) -> None:
         close_side = Side.SHORT if position.position_side is Side.LONG else Side.LONG
         depth = self._book_source.depth(position.symbol, self._depth_limit)
@@ -3826,7 +4346,7 @@ class ManageExecutionPipeline:
                     value=partial_floor,
                 ),
             )
-        self._effect_store.record_execution_batch(
+        self._record_execution_batch(
             (
                 ExecutionEvent(
                     event_id=f"{_MANAGE_FILL_MODEL}|{reduce_coid}|{status.value}",
@@ -3839,10 +4359,18 @@ class ManageExecutionPipeline:
                     observed_at=accepted_at,
                     fee_quote=fill.fee_quote,
                     liquidity_role="taker",
+                    slippage_bps=fill.slippage_bps,
+                    source_frame_id=fill.source_frame_id,
+                    book_observed_at=book.as_of,
+                    book_available_at=book.as_of,
+                    benchmark_price=fill.benchmark_price,
+                    book_digest=fill.book_digest,
                 ),
             ),
             lease,
             position_markers=markers,
+            funding_schedule=funding_schedule,
+            funding_schedule_checked=True,
         )
 
     # -- supersede + re-arm --------------------------------------------------
@@ -3892,7 +4420,7 @@ class ManageExecutionPipeline:
                 )
             )
         if cancels:
-            self._effect_store.record_execution_batch(tuple(cancels), lease)
+            self._record_execution_batch(tuple(cancels), lease)
 
     def _rearm(
         self,
@@ -3969,6 +4497,7 @@ class ManageExecutionPipeline:
             lease,
             now,
             enforce_loss_side=enforce_loss_side,
+            source_decision_id=getattr(plan.decision, "decision_id", None),
         )
         if not rearm_coids:
             return _HOLD
@@ -4117,6 +4646,7 @@ class ManageExecutionPipeline:
             lease,
             now,
             enforce_loss_side=False,
+            source_decision_id=getattr(plan.decision, "decision_id", None),
         )
 
     def _funded_stop_parents(self, position: OpenProtectedPosition):
@@ -4151,6 +4681,7 @@ class ManageExecutionPipeline:
         now: datetime,
         *,
         enforce_loss_side: bool = True,
+        source_decision_id: Optional[str] = None,
     ) -> frozenset[str]:
         """Re-arm protective STOP(s) totaling ``quantity`` at ``stop_price``, parent-aware.
 
@@ -4194,7 +4725,14 @@ class ManageExecutionPipeline:
             if credit <= _QTY_TOLERANCE:
                 continue
             coid = self._arm_one_stop(
-                idempotency_key, position, parent_projection, stop_price, credit, lease, now
+                idempotency_key,
+                position,
+                parent_projection,
+                stop_price,
+                credit,
+                lease,
+                now,
+                source_decision_id=source_decision_id,
             )
             if coid is not None:
                 armed.add(coid)
@@ -4210,6 +4748,8 @@ class ManageExecutionPipeline:
         credit: float,
         lease: OwnerLease,
         now: datetime,
+        *,
+        source_decision_id: Optional[str] = None,
     ) -> Optional[str]:
         """Arm ONE close_position STOP parented to ``parent_projection``, crediting ``credit``."""
         parent_tag = hashlib.sha256(
@@ -4285,6 +4825,7 @@ class ManageExecutionPipeline:
             take_profit_price=None,
             issued_at=order_base,
             expires_at=order_base + self._protection_expiry,
+            source_decision_id=source_decision_id,
         )
         # Build the protective order against THIS parent projection with the credited quantity, so
         # the protection credit lands on the parent (entry_qty on the entry projection, add_qty on an
@@ -4301,7 +4842,7 @@ class ManageExecutionPipeline:
             validate_protective_side=False,
         )
         self._effect_store.prepare_management(stop_order)
-        self._effect_store.record_execution_batch(
+        self._record_execution_batch(
             (
                 ExecutionEvent(
                     event_id=f"{_MANAGE_PROTECT_MODEL}|{stop_coid}",
@@ -4896,6 +5437,9 @@ class ManageExecutionPipeline:
         no_input_reason: Optional[str] = None,
         trace: Optional[SizingTrace] = None,
         book_received_at: Optional[datetime] = None,
+        prepared_record: Optional[RiskDecisionRecord] = None,
+        capture_expectation: object = None,
+        capture_preopened: bool = False,
     ) -> None:
         """Persist ONE 06 ADD verdict (P2-D0-b §4.3). Fail-soft.
 
@@ -4922,56 +5466,79 @@ class ManageExecutionPipeline:
         store = self._risk_decision_store
         if store is None:
             return
-        approval = None if decision is None else decision.approval
-        if decision is None:
-            verdict = RiskVerdict.NO_INPUTS
-            reasons: Tuple[str, ...] = (no_input_reason,)
-        elif decision.allowed:
-            verdict = RiskVerdict.ALLOWED
-            reasons = ()
-        else:
-            verdict = RiskVerdict.DENY
-            reasons = decision.reasons
+        record = prepared_record or self._add_risk_decision_record(
+            intent,
+            now,
+            decision=decision,
+            no_input_reason=no_input_reason,
+            trace=trace,
+            book_received_at=book_received_at,
+        )
         try:
-            store.record(
-                RiskDecisionRecord(
-                    lane=RiskLane.ADD,
-                    verdict=verdict,
-                    symbol=intent.symbol,
-                    side=intent.side,
-                    cell_key=intent.cell_key,
-                    intent_id=intent.manage_intent_id,
-                    decision_id=intent.decision_id,
-                    scenario_id=intent.scenario_id,
-                    evaluated_at=now,
-                    available_at=(
-                        now if book_received_at is None else max(now, book_received_at)
-                    ),
-                    reasons=reasons,
-                    intent_payload_digest=intent.payload_digest,
-                    position_id=intent.position_id,
-                    leg_id=intent.leg_id,
-                    planned_add_leg_id=intent.planned_add_leg_id,
-                    approval_id=None if approval is None else approval.approval_id,
-                    reservation_id=None if approval is None else approval.reservation_id,
-                    arming_state=None if approval is None else approval.arming_state,
-                    policy_version=None if approval is None else approval.policy_version,
-                    sizing_outcome=None if trace is None else trace.outcome,
-                    sizing_candidates={} if trace is None else trace.candidates,
-                    bindings=() if trace is None else trace.bindings,
-                    quantity=None if approval is None else approval.quantity,
-                    notional=None if approval is None else approval.notional,
-                    risk_cash=None if approval is None else approval.risk_cash,
-                    leverage=None if approval is None else approval.leverage,
-                    initial_margin=None if approval is None else approval.initial_margin,
+            if capture_preopened:
+                store.record(
+                    record,
+                    capture_expectation=capture_expectation,
+                    open_capture=False,
                 )
-            )
+            else:
+                store.record(record)
         except Exception:  # noqa: BLE001 — an evidence append never aborts a manage tick
             logger.warning(
                 "risk-decision capture failed for add intent=%s",
                 intent.manage_intent_id,
                 exc_info=True,
             )
+
+    @staticmethod
+    def _add_risk_decision_record(
+        intent: ManageIntent,
+        now: datetime,
+        *,
+        decision: Optional[RiskDecision],
+        no_input_reason: Optional[str],
+        trace: Optional[SizingTrace],
+        book_received_at: Optional[datetime],
+    ) -> RiskDecisionRecord:
+        approval = None if decision is None else decision.approval
+        if decision is None:
+            verdict = RiskVerdict.NO_INPUTS
+            reasons: Tuple[str, ...] = (str(no_input_reason),)
+        elif decision.allowed:
+            verdict = RiskVerdict.ALLOWED
+            reasons = ()
+        else:
+            verdict = RiskVerdict.DENY
+            reasons = decision.reasons
+        return RiskDecisionRecord(
+            lane=RiskLane.ADD,
+            verdict=verdict,
+            symbol=intent.symbol,
+            side=intent.side,
+            cell_key=intent.cell_key,
+            intent_id=intent.manage_intent_id,
+            decision_id=intent.decision_id,
+            scenario_id=intent.scenario_id,
+            evaluated_at=now,
+            available_at=now if book_received_at is None else max(now, book_received_at),
+            reasons=reasons,
+            intent_payload_digest=intent.payload_digest,
+            position_id=intent.position_id,
+            leg_id=intent.leg_id,
+            planned_add_leg_id=intent.planned_add_leg_id,
+            approval_id=None if approval is None else approval.approval_id,
+            reservation_id=None if approval is None else approval.reservation_id,
+            arming_state=None if approval is None else approval.arming_state,
+            policy_version=None if approval is None else approval.policy_version,
+            sizing_outcome=None if trace is None else trace.outcome,
+            sizing_candidates={} if trace is None else trace.candidates,
+            bindings=() if trace is None else trace.bindings,
+            quantity=None if approval is None else approval.quantity,
+            notional=None if approval is None else approval.notional,
+            risk_cash=None if approval is None else approval.risk_cash,
+            leverage=None if approval is None else approval.leverage,
+            initial_margin=None if approval is None else approval.initial_margin,
+        )
 
     def _execute_add(
         self,
@@ -5047,20 +5614,63 @@ class ManageExecutionPipeline:
                 client_order_id=add_coid,
                 quantity=approval.quantity,
             )
-            self._effect_store.prepare(
-                order, decision.reservation, planned_add_leg_id=intent.planned_add_leg_id
-            )
-            # ALLOWED is recorded only now (codex S1): the evidence commit must not sit between the 06
-            # judgment and the durable effect, where a lock stall would move the book the fill reads.
-            # A crash in that window loses this row while the effect survives (approval_id / quantity
-            # remain readable there) — the safe direction for a fail-soft plane.
-            self._record_risk_decision(
+            risk_record = self._add_risk_decision_record(
                 intent,
                 now,
                 decision=decision,
+                no_input_reason=None,
                 trace=capture.sizing,
                 book_received_at=capture.book_received_at,
             )
+            capture_preopened = False
+            capture_expectation = None
+            if self._risk_decision_store is not None and hasattr(
+                self._risk_decision_store, "begin_capture"
+            ):
+                capture_preopened = True
+                try:
+                    capture_expectation = self._risk_decision_store.begin_capture(risk_record)
+                except Exception:
+                    logger.warning(
+                        "ADD risk capture expectation failed before effect intent=%s",
+                        intent.manage_intent_id,
+                        exc_info=True,
+                    )
+            try:
+                self._effect_store.prepare(
+                    order,
+                    decision.reservation,
+                    planned_add_leg_id=intent.planned_add_leg_id,
+                )
+            except ReservationCapExceeded:
+                if hasattr(self._effect_store, "record_post_risk_disposition"):
+                    try:
+                        self._effect_store.record_post_risk_disposition(
+                            order, reason="reservation_contention", available_at=now
+                        )
+                    except Exception:
+                        logger.warning("ADD post-risk contention capture failed", exc_info=True)
+                raise
+            except ApprovalConflict:
+                if hasattr(self._effect_store, "record_post_risk_disposition"):
+                    try:
+                        self._effect_store.record_post_risk_disposition(
+                            order, reason="approval_conflict", available_at=now
+                        )
+                    except Exception:
+                        logger.warning("ADD post-risk conflict capture failed", exc_info=True)
+                raise
+            finally:
+                self._record_risk_decision(
+                    intent,
+                    now,
+                    decision=decision,
+                    trace=capture.sizing,
+                    book_received_at=capture.book_received_at,
+                    prepared_record=risk_record,
+                    capture_expectation=capture_expectation,
+                    capture_preopened=capture_preopened,
+                )
             # claim owns the durable kill/version gate (it re-reads the AuthorityVersionStore inside
             # its own transaction); the context kill flag is advisory (the durable read governs).
             context = ApprovalContext(
@@ -5481,7 +6091,7 @@ class ManageExecutionPipeline:
             return False
         complete = fill.unfilled_quantity <= _FILL_COMPLETE_TOLERANCE
         status = ExecutionStatus.FILLED if complete else ExecutionStatus.PARTIALLY_FILLED
-        self._effect_store.record_execution(
+        self._record_execution(
             ExecutionEvent(
                 event_id=f"{_MANAGE_ADD_FILL_MODEL}|{add_coid}|{status.value}",
                 client_order_id=add_coid,
@@ -5491,8 +6101,14 @@ class ManageExecutionPipeline:
                 average_fill_price=fill.average_fill_price,
                 source_sequence=1,
                 observed_at=accepted_at,
-                fee_quote=fill.fee_quote,
-                liquidity_role="taker",
+                    fee_quote=fill.fee_quote,
+                    liquidity_role="taker",
+                    slippage_bps=fill.slippage_bps,
+                    source_frame_id=fill.source_frame_id,
+                    book_observed_at=book.as_of,
+                    book_available_at=book.as_of,
+                    benchmark_price=fill.benchmark_price,
+                    book_digest=fill.book_digest,
             ),
             lease,
         )
@@ -5566,6 +6182,7 @@ class ManageExecutionPipeline:
             take_profit_price=None,
             issued_at=now,
             expires_at=now + self._protection_expiry,
+            source_decision_id=intent.decision_id,
         )
         # Build the protective order against the ADD projection (parent = the ADD order, order
         # quantity = add_qty), so read_open_protective_positions attributes this leg to the ADD
@@ -5574,7 +6191,7 @@ class ManageExecutionPipeline:
             approval, add_projection, client_order_id=stop_coid
         )
         self._effect_store.prepare_management(stop_order)
-        self._effect_store.record_execution_batch(
+        self._record_execution_batch(
             (
                 ExecutionEvent(
                     event_id=f"{_MANAGE_ADD_PROTECT_MODEL}|{stop_coid}",
@@ -5622,7 +6239,9 @@ class ManageExecutionPipeline:
                 ShadowLevel(price=level.price, quantity=level.quantity)
                 for level in depth.asks
             ),
-            source_frame_id=f"manage-depth:{symbol}",
+            source_frame_id=(
+                f"manage-depth:{symbol}:{depth.last_update_id}:{depth.received_at.isoformat()}"
+            ),
             as_of=depth.received_at,
         )
 

@@ -11,7 +11,12 @@ from datetime import timedelta
 from typing import ClassVar, Optional, Sequence
 
 from auto_trade.levels.models import LevelRole
-from auto_trade.observe.indicators import ema_series, wilder_atr
+from auto_trade.observe.indicators import (
+    ema_series,
+    warmed_wilder_atr,
+    wilder_adx_lookback,
+    wilder_lookback,
+)
 from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe, gating_overlays
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
 from auto_trade.strategy.primitives import (
@@ -210,7 +215,12 @@ def _configuration(context: DetectionContext) -> _Configuration:
 
 
 def _series(context: DetectionContext, config: _Configuration):
-    m15 = candles(context, Timeframe.M15, config.m15_history)
+    m15_indicator_history = max(
+        config.m15_history,
+        wilder_adx_lookback(config.adx_period),
+        wilder_lookback(config.atr_period) + 1,
+    )
+    m15 = candles(context, Timeframe.M15, m15_indicator_history)
     h1 = candles(context, Timeframe.H1, config.h1_history)
     if m15 is None or h1 is None:
         return None
@@ -225,13 +235,13 @@ def _series(context: DetectionContext, config: _Configuration):
     )
     if len(m15) < needed_m15 or len(h1) < max(config.h1_history, config.h1_slow):
         raise DetectorConfigurationError("BM1 declared history is shorter than configured indicators")
-    return m15[-config.m15_history:], h1[-config.h1_history:]
+    return m15[-m15_indicator_history:], h1[-config.h1_history:]
 
 
 def _shape(series: Sequence[CandleBar], config: _Configuration):
     prior = series[:-1]
     trigger = series[-1]
-    atr = wilder_atr(prior, config.atr_period)
+    atr = warmed_wilder_atr(prior, config.atr_period)
     if atr is None:
         return None
     origin = prior[-config.origin_bars:]

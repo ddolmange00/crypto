@@ -23,7 +23,7 @@ NOW = datetime(2026, 7, 24, 0, 0, tzinfo=timezone.utc)
 _TF = Timeframe.M15
 
 
-def _series(last_close: float, *, n: int = 16, high: float = 102.0, low: float = 98.0):
+def _series(last_close: float, *, n: int = 140, high: float = 102.0, low: float = 98.0):
     """n closed M15 candles: constant high/low (TR=4 → ATR=4), last bar's close = ``last_close``."""
     bars = []
     for i in range(n):
@@ -44,7 +44,7 @@ def _series(last_close: float, *, n: int = 16, high: float = 102.0, low: float =
     return tuple(bars)
 
 
-def _inputs(side: Side, boundary: float, last_close: float, *, n: int = 16):
+def _inputs(side: Side, boundary: float, last_close: float, *, n: int = 140):
     scenario = SimpleNamespace(side=side, invalidation=SimpleNamespace(boundary=boundary))
     leg = SimpleNamespace(trigger=SimpleNamespace(timeframe=_TF.value))
     series = _series(last_close, n=n)
@@ -86,8 +86,8 @@ def test_zero_mult_makes_any_breach_decisive_pre_s1_rollback():
 
 
 def test_insufficient_candles_for_atr_returns_none_fail_safe():
-    # < period+1 bars → wilder_atr None → cannot judge noise → None (caller keeps existing behaviour).
-    scenario, leg, snapshot = _inputs(Side.LONG, 100.0, 98.5, n=10)
+    # < shared warm-up bars → ATR None → cannot judge noise → fail-safe None.
+    scenario, leg, snapshot = _inputs(Side.LONG, 100.0, 98.5, n=139)
     assert closed_boundary_invalidation_decisive(
         scenario, leg, snapshot, atr_mult=0.25, atr_period=14
     ) is None

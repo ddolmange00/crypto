@@ -40,6 +40,7 @@ from tests.auto_trade.weapon_fixtures import (
     all_detectors,
     assembly,
 )
+from tests.auto_trade.strategy.warmup_support import prepend_flat_history
 
 
 # 160 H1 bars: ema() computes on exactly ema_lookback(50) == 150 observations and raises below
@@ -68,7 +69,11 @@ def _spec(**overrides):
 
 
 def _context(closes, volumes, h1, *, regime=MarketRegime.RANGE, overlay=None, spec=None):
-    snapshot = _snapshot(regime=regime, m15=_bars(closes, minutes=15, volumes=volumes), h1=h1)
+    m15 = prepend_flat_history(
+        _bars(closes, minutes=15, volumes=volumes),
+        SPEC.candle_requirements[0].minimum_bars,
+    )
+    snapshot = _snapshot(regime=regime, m15=m15, h1=h1)
     conditions = replace(
         snapshot.market_conditions,
         overlays=frozenset(() if overlay is None else {overlay}),
@@ -90,7 +95,11 @@ def _vols(trigger=320.0):
 
 
 def _opinions(closes, volumes, h1, *, regime=MarketRegime.RANGE, evaluated_at=NOW):
-    snapshot = _snapshot(regime=regime, m15=_bars(closes, minutes=15, volumes=volumes), h1=h1)
+    m15 = prepend_flat_history(
+        _bars(closes, minutes=15, volumes=volumes),
+        SPEC.candle_requirements[0].minimum_bars,
+    )
+    snapshot = _snapshot(regime=regime, m15=m15, h1=h1)
     return StrategyEvaluator(all_detectors()).evaluate(
         DetectionContext(snapshot, _book(), _spec(), evaluated_at),
         situation_hint="volatility_contraction",

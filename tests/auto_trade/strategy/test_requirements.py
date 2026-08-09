@@ -9,7 +9,7 @@ from auto_trade.observe.models import CandleBar, MarketRegime, Timeframe
 from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.evaluator import StrategyEvaluator
 from auto_trade.strategy.models import EvidenceGroup, OpinionDisposition, Side
-from auto_trade.strategy.requirements import requirement_disqualifiers
+from auto_trade.strategy.requirements import effective_candle_bars, requirement_disqualifiers
 from auto_trade.strategy.spec import (
     CandleRequirement,
     FieldValueKind,
@@ -128,6 +128,60 @@ def test_invalid_strategy_requirement_configuration_is_rejected() -> None:
         _spec(candle_requirements=(bound,))
     with pytest.raises(ValueError, match="positive integer"):
         _spec(parameters={"lookback": 2.5}, candle_requirements=(bound,))
+    with pytest.raises(ValueError, match="unsupported recursive"):
+        CandleRequirement(
+            Timeframe.M15,
+            4,
+            900.0,
+            GapPolicy.REJECT,
+            indicator_period_parameters=("mystery_period",),
+        )
+
+
+def test_recursive_indicator_period_is_bound_to_the_effective_candle_window() -> None:
+    requirement = CandleRequirement(
+        Timeframe.M15,
+        30,
+        900.0,
+        GapPolicy.REJECT,
+        indicator_period_parameters=("probe_atr_period",),
+        trigger_excluded_indicator_parameters=("probe_atr_period",),
+    )
+    spec = _spec(
+        parameters={"probe_atr_period": 20.0},
+        candle_requirements=(requirement,),
+    )
+
+    # 10×period warmed suffix + one trigger-exclusion guard bar.  A period edit can no
+    # longer leave the fetch and execution gate pinned to the old literal minimum.
+    assert effective_candle_bars(spec, requirement) == 201
+
+    supertrend = CandleRequirement(
+        Timeframe.M5,
+        40,
+        300.0,
+        GapPolicy.REJECT,
+        indicator_period_parameters=("probe_st_period",),
+        trigger_excluded_indicator_parameters=("probe_st_period",),
+    )
+    supertrend_spec = _spec(
+        parameters={"probe_st_period": 100.0},
+        candle_requirements=(supertrend,),
+    )
+    assert effective_candle_bars(supertrend_spec, supertrend) == 1001
+
+    included_adx = CandleRequirement(
+        Timeframe.H1,
+        52,
+        3600.0,
+        GapPolicy.REJECT,
+        indicator_period_parameters=("probe_adx_period",),
+    )
+    adx_spec = _spec(
+        parameters={"probe_adx_period": 14.0},
+        candle_requirements=(included_adx,),
+    )
+    assert effective_candle_bars(adx_spec, included_adx) == 140
 
 
 def test_missing_required_field_abstains_without_running_detector() -> None:
@@ -220,24 +274,24 @@ def test_pilot_specs_declare_exact_regime_and_closed_candle_requirements() -> No
         ),
         "L1_fvg_reclaim_day": (
             frozenset({MarketRegime.TREND, MarketRegime.TRANSITION}),
-            {Timeframe.M15: 7},
+                {Timeframe.M15: 140},
         ),
         "L3_trendline_bounce_day": (
             frozenset({MarketRegime.TREND, MarketRegime.TRANSITION}),
-            {Timeframe.M15: 30},
+                {Timeframe.M15: 141},
         ),
         "L2_naked_poc_magnet_scalp": (
             frozenset({MarketRegime.RANGE, MarketRegime.TRANSITION}),
-            {Timeframe.H1: 264, Timeframe.M15: 15},
+                {Timeframe.H1: 264, Timeframe.M15: 140},
         ),
         "L4_scalp3m_mr_scalp": (
             frozenset({MarketRegime.RANGE}),
-            {Timeframe.M3: 26},
+                {Timeframe.M3: 141},
         ),
         "BM1_momentum_burst_scalp": (
             frozenset({MarketRegime.TREND}),
             # H1 60 -> 150: EMA warm-up 계약 (ema_lookback(50), quant S2-1 2026-08-01)
-            {Timeframe.M15: 100, Timeframe.H1: 150},
+                {Timeframe.M15: 141, Timeframe.H1: 150},
         ),
     }
 
@@ -248,7 +302,37 @@ def test_pilot_specs_declare_exact_regime_and_closed_candle_requirements() -> No
         assert {
             requirement.timeframe: requirement.minimum_bars
             for requirement in spec.candle_requirements
-        } == candle_minimums
+            } == candle_minimums
+
+
+def test_recursive_indicator_weapons_declare_default_warmup_requirements() -> None:
+    registry = assembly().strategy_registry
+    expected = {
+        "A5_htf_day_pullback": {Timeframe.M15: 141},
+        "A6_breakdown_short_swing": {Timeframe.M15: 141},
+        "BM1_momentum_burst_scalp": {Timeframe.M15: 141},
+        "BM2_vol_contraction_scalp": {Timeframe.M15: 141},
+        "BM3_day5m_transition_day": {Timeframe.M5: 140},
+        "C1_topping_reversal_swing": {Timeframe.M15: 141},
+        "C2_bear_continuation_swing": {Timeframe.M15: 141},
+        "L1_fvg_reclaim_day": {Timeframe.M15: 140},
+        "L2_naked_poc_magnet_scalp": {Timeframe.M15: 140},
+        "L3_trendline_bounce_day": {Timeframe.M15: 141},
+        "L4_scalp3m_mr_scalp": {Timeframe.M3: 141},
+        "RF1_band_fade_scalp": {Timeframe.M15: 141},
+        "RF3_crowd_fade_scalp": {Timeframe.M15: 141},
+        "RF4_funding_fade_scalp": {Timeframe.M15: 141, Timeframe.H1: 150},
+        "RF6_lsr_flat_funding_scalp": {Timeframe.M15: 141, Timeframe.H1: 140},
+        "R_gex_reversal_scalp": {Timeframe.M15: 141},
+    }
+
+    for strategy_id, required in expected.items():
+        actual = {
+            item.timeframe: item.minimum_bars
+            for item in registry.require(strategy_id).candle_requirements
+        }
+        for timeframe, minimum in required.items():
+            assert actual[timeframe] >= minimum, (strategy_id, timeframe, actual)
 
     fvg = registry.require("L1_fvg_reclaim_day").candle_requirements[0]
     assert fvg.lookback_parameter == "fvg_lookback"
@@ -256,6 +340,18 @@ def test_pilot_specs_declare_exact_regime_and_closed_candle_requirements() -> No
     trendline = registry.require("L3_trendline_bounce_day").candle_requirements[0]
     assert trendline.lookback_parameter == "trendline_lookback"
     assert trendline.lookback_offset == 1
+
+    tokens = ("_rsi_period", "_atr_period", "_adx_period", "_st_period")
+    for spec in registry.active_specs:
+        recursive_parameters = {
+            name for name in spec.parameters if any(token in name for token in tokens)
+        }
+        declared_parameters = {
+            name
+            for requirement in spec.candle_requirements
+            for name in requirement.indicator_period_parameters
+        }
+        assert recursive_parameters == declared_parameters, spec.strategy_id
 
 
 def test_parameter_bound_candle_requirement_expands_with_configured_lookback() -> None:
@@ -301,15 +397,15 @@ def test_parameter_bound_candle_requirement_expands_with_configured_lookback() -
 def test_timeframe_label_cannot_hide_wrong_candle_duration() -> None:
     bars = tuple(
         CandleBar(
-            open_time=NOW - timedelta(minutes=26 - index),
-            close_time=NOW - timedelta(minutes=25 - index),
+            open_time=NOW - timedelta(minutes=141 - index),
+            close_time=NOW - timedelta(minutes=140 - index),
             open=100.0,
             high=101.0,
             low=99.0,
             close=100.0,
             volume=100.0,
         )
-        for index in range(26)
+        for index in range(141)
     )
     snapshot = replace(
         _valid_snapshot(regime=MarketRegime.RANGE),
@@ -323,15 +419,15 @@ def test_timeframe_label_cannot_hide_wrong_candle_duration() -> None:
 
     native_duration_wrong_bucket = tuple(
         CandleBar(
-            open_time=NOW - timedelta(minutes=1 + 3 * (26 - index)),
-            close_time=NOW - timedelta(minutes=1 + 3 * (25 - index)),
+            open_time=NOW - timedelta(minutes=1 + 3 * (141 - index)),
+            close_time=NOW - timedelta(minutes=1 + 3 * (140 - index)),
             open=100.0,
             high=101.0,
             low=99.0,
             close=100.0,
             volume=100.0,
         )
-        for index in range(26)
+        for index in range(141)
     )
     misaligned = replace(snapshot, candles={Timeframe.M3: native_duration_wrong_bucket})
     reasons = requirement_disqualifiers(DetectionContext(misaligned, _book(), spec, NOW))

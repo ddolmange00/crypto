@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 from dataclasses import replace
+from datetime import timedelta
 
 from auto_trade.app.scan import SCAN_SIDES, ScanPipeline
 from auto_trade.app.types import TickContext
@@ -26,6 +27,10 @@ from auto_trade.learn.scan_disposition import (
     ScanDisposition,
     SqliteScanDispositionStore,
     arsenal_digest,
+)
+from auto_trade.learn.capture_completeness import (
+    CaptureStatus,
+    SqliteCaptureCompletenessManifest,
 )
 from auto_trade.strategy.models import Side
 from auto_trade.strategy.spec import StrategyState
@@ -43,7 +48,7 @@ def _config():
     return RuntimeConfig(mode=RuntimeMode.SHADOW, symbols=("BTCUSDT",))
 
 
-def _pipeline(store, assembly, *, scenario_store=None):
+def _pipeline(store, assembly, *, scenario_store=None, capture_manifest=None):
     return ScanPipeline(
         source=fake_source(),
         assembly=assembly,
@@ -52,6 +57,7 @@ def _pipeline(store, assembly, *, scenario_store=None):
         monotonic=lambda: 0.0,
         scenario_store=scenario_store,
         scan_disposition_store=store,
+        capture_manifest=capture_manifest,
     )
 
 
@@ -308,6 +314,47 @@ def test_a_sink_fault_is_reported_as_failed_cells_not_silence(tmp_path) -> None:
     assert report.total_disposition_expected == expected
     assert report.total_disposition_written == 0
     assert report.total_disposition_failed == expected
+
+
+def test_scan_manifest_closes_each_source_transaction_from_its_wal_receipt(tmp_path) -> None:
+    store = _store(tmp_path)
+    manifest = SqliteCaptureCompletenessManifest(tmp_path / "capture.sqlite3")
+    asyncio.run(
+        _pipeline(
+            store,
+            fake_materializing_assembly(),
+            capture_manifest=manifest,
+        ).run_scan(_tick())
+    )
+
+    results = manifest.results(
+        as_of=BASE + timedelta(days=365), worker="scan", tick_id="t1"
+    )
+    assert len(results) == 1
+    assert results[0].status is CaptureStatus.COMPLETE
+    assert results[0].receipt is not None
+
+
+def test_scan_deadline_skip_is_a_durable_terminal_error(tmp_path) -> None:
+    store = _store(tmp_path)
+    manifest = SqliteCaptureCompletenessManifest(tmp_path / "capture.sqlite3")
+    pipeline = ScanPipeline(
+        source=fake_source(),
+        assembly=fake_materializing_assembly(),
+        config=_config(),
+        clock=clock,
+        monotonic=lambda: 99.0,
+        scan_disposition_store=store,
+        capture_manifest=manifest,
+    )
+    report = asyncio.run(pipeline.run_scan(_tick()))
+    assert report.deadline_skipped == ("BTCUSDT",)
+    results = manifest.results(
+        as_of=BASE + timedelta(days=365), worker="scan", tick_id="t1"
+    )
+    assert len(results) == 1
+    assert results[0].status is CaptureStatus.ERROR
+    assert results[0].missing == results[0].expected
 
 
 def test_one_unbuildable_cell_costs_one_cell_not_the_frame(tmp_path) -> None:

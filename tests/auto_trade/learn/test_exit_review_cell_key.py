@@ -70,6 +70,8 @@ def _fill(
         net_pnl=net_pnl,
         net_r=net_r,
         observed_at=observed_at,
+        available_at=observed_at,
+        funding_complete=True,
     )
 
 
@@ -103,7 +105,7 @@ class _FillReader:
 
 
 class _DecisionReader:
-    def records_for_position(self, position_id: str):
+    def records_for_position(self, position_id: str, *, as_of: datetime):
         return ()
 
 

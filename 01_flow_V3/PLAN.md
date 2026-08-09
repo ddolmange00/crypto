@@ -79,6 +79,13 @@ V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 
 
 1. [ ] **P2-D0 evidence capture:** scan 분모(candidate/abstain/defer/reject/error), decision-time feature·
    missingness·threshold margin, 06 deny, actual fill, counterfactual, capture-completeness를 append-only 보존.
+   **DC1+Capture/Join [~] (2026-08-09):** manage flow 원자료·표본/기준선·PIT availability, 전 producer의 exact
+   versioned 3상태 배치, firing/elected/suppressed lattice, resolved config/input/code cohort를 기존 decision journal의
+   원자적 1:1 child로 배선했다. 저장 입력만 쓰는 classifier→resolver→playbook full replay와 read-only journal audit,
+   scan/manage/risk/effect/fill/funding/outcome/exit-review/counterfactual capture receipt, append-only effect transition,
+   revision-aware fee·funding·slippage·book economics, calibration/exit-review content-bound source join까지 착지했다.
+   전체 P2-D0는 exact multi-parent protection expectation, capture root/content digest 완전 결속, suppressed/reversal
+   counterfactual, disk-full·backup/restore recovery matrix가 남아 계속 열린다.
    소유=[09 plan](09_learn/plan.md#phase-2-선행-p2-d0--승격용-evidence-capture-계약-2026-07-26)+
    [10 plan](10_infra/plan.md#i10a-phase-2-evidence-durability--recovery-matrix-2026-07-26).
 2. [ ] **P2-O6 EVENT_WINDOW:** credential-free 일정 producer와 versioned `EventWindowFact`를

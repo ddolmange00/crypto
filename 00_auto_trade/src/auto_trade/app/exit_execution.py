@@ -91,6 +91,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Mapping, Optional, Protocol, Tuple
 
+from auto_trade.app.execution_capture import ExecutionCapture
+
 from auto_trade.execute.lifecycle import ExecutionStatus
 from auto_trade.execute.models import (
     ApprovedOrder,
@@ -110,6 +112,7 @@ from auto_trade.infra.effect_store import (
     SqliteEffectStore,
 )
 from auto_trade.infra.ownership import OwnerLease
+from auto_trade.learn.capture_completeness import SqliteCaptureCompletenessManifest
 from auto_trade.observe.capture import FUNDING_FIELD, MARK_FIELD
 from auto_trade.observe.sources.base import CooldownRequired
 from auto_trade.observe.models import (
@@ -203,6 +206,7 @@ class ExitExecutionPipeline:
         lease_ttl: timedelta = timedelta(seconds=60),
         taker_fee_rate: float,
         latency_adverse_move_bps: float,
+        capture_manifest: Optional[SqliteCaptureCompletenessManifest] = None,
     ) -> None:
         if not lease_owner_id.strip():
             raise ValueError("lease_owner_id must be non-empty")
@@ -221,6 +225,16 @@ class ExitExecutionPipeline:
             if value.total_seconds() <= 0:
                 raise ValueError(f"{name} must be positive")
         self._effect_store = effect_store
+        self._execution_capture = ExecutionCapture(
+            capture_manifest,
+            source_path=(effect_store.capture_source_path if capture_manifest is not None else ""),
+            source_store=(effect_store.capture_source_store if capture_manifest is not None else ""),
+            worker="exit-execution",
+            filled_quantity_reader=lambda client_order_id: effect_store.read_projection(
+                client_order_id
+            ).cumulative_filled_quantity,
+            fill_event_exists_reader=effect_store.has_shadow_fill_event,
+        )
         self._snapshot_source = snapshot_source
         self._lease_store = lease_store
         # REQUIRED (no default): a missing back-fill source must fail the boot wiring loudly. A
@@ -238,6 +252,22 @@ class ExitExecutionPipeline:
         # Per-position back-fill retry gate (in-memory: a restart retrying immediately is fine —
         # the gate only exists to stop a 5s-cadence fetch burn against a degraded endpoint).
         self._backfill_retry_at: dict[str, datetime] = {}
+
+    def _record_execution_batch(self, events, lease, **kwargs):
+        normalized = tuple(events)
+        capture = self._execution_capture.begin(normalized)
+        try:
+            result = self._effect_store.record_execution_batch(
+                normalized,
+                lease,
+                capture_expectations=capture.intents,
+                **kwargs,
+            )
+        except Exception:
+            self._execution_capture.fail(capture, stage="exit_execution_source_write_failed")
+            raise
+        self._execution_capture.reconcile(capture)
+        return result
 
     def run_once(self, now: datetime) -> ExitExecutionReport:
         if now.tzinfo is None or now.utcoffset() is None:
@@ -334,6 +364,7 @@ class ExitExecutionPipeline:
                 position=position_snapshot,
                 taker_fee_rate=self._taker_fee_rate,
                 latency_adverse_move_bps=self._latency_adverse_move_bps,
+                available_at=now,
             )
             if not events:
                 # No trigger on this bar (price did not cross either leg, or the bar predates
@@ -360,7 +391,12 @@ class ExitExecutionPipeline:
             # no-op). mark/rate come from THIS coherent snapshot; a missing/invalid value defers (the
             # same honest under-count as the manage-tick accrual limitation).
             self._catch_up_funding_before_close(position, snapshot, events)
-            self._effect_store.record_execution_batch(events, lease)
+            self._record_execution_batch(
+                events,
+                lease,
+                funding_schedule=snapshot.funding_schedule,
+                funding_schedule_checked=True,
+            )
             return True
         # Every bar in this run was judged and none triggered — that judgment is the durable fact
         # the next tick resumes from, so a bar can never fall out of the window unevaluated (the
@@ -387,9 +423,13 @@ class ExitExecutionPipeline:
         in-time mark at its own tick) is the primary settler; this catch-up only fires when it can do so
         without lookahead (e.g. a close whose candle closed at the snapshot's own observation instant).
         """
-        mark = self._valid_field_value(snapshot, MARK_FIELD, positive=True)
-        funding_rate = self._valid_field_value(snapshot, FUNDING_FIELD, positive=False)
-        if mark is None or funding_rate is None:
+        exact_funding = tuple(
+            fact
+            for fact in snapshot.funding_settlements
+            if position.first_fill_at is not None
+            and fact.settlement_at >= position.first_fill_at
+        )
+        if not exact_funding:
             return
         # The close instant is the FILLED leg's market fact. An OCO sibling's CANCEL may carry a
         # LATER clamped instant (its own re-arm clock — per-leg monotonicity under backdated bars),
@@ -403,27 +443,28 @@ class ExitExecutionPipeline:
             # A REJECTED-only batch (no close is happening) settles nothing.
             return
         close_observed_at = max(filled_times)
-        if not (
-            self._field_observed_by(snapshot, MARK_FIELD, close_observed_at)
-            and self._field_observed_by(snapshot, FUNDING_FIELD, close_observed_at)
-        ):
-            logger.info(
-                "exit funding catch-up skipped (mark/rate observed after close) position=%s",
-                self._position_id(position),
-            )
-            return
+        funding_capture = self._execution_capture.begin_funding(
+            self._position_id(position),
+            exact_funding,
+            as_of=close_observed_at,
+        )
         try:
-            self._effect_store.accrue_position_funding(
+            self._effect_store.accrue_exact_position_funding(
                 self._position_id(position),
-                mark=mark,
-                funding_rate=funding_rate,
+                settlements=exact_funding,
                 now=close_observed_at,
+                capture_expectations=funding_capture.intents,
             )
         except Exception:  # pragma: no cover - defensive; accrual never blocks a close
+            self._execution_capture.fail(
+                funding_capture, stage="exit_funding_source_write_failed"
+            )
             logger.exception(
                 "exit funding catch-up failed position=%s",
                 position.entry_client_order_id,
             )
+        else:
+            self._execution_capture.reconcile(funding_capture)
 
     @staticmethod
     def _position_id(position: OpenProtectedPosition) -> str:

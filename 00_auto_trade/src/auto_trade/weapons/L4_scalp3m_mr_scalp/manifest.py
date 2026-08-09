@@ -1,5 +1,6 @@
 """Manifest for the active L4_scalp3m_mr_scalp weapon."""
 
+from auto_trade.observe.indicators import wilder_lookback
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
@@ -23,9 +24,11 @@ SPEC = StrategySpec(
     candle_requirements=(
         CandleRequirement(
             Timeframe.M3,
-            26,
+            max(26, wilder_lookback(14) + 1),
             180.0,
             GapPolicy.REJECT,
+            indicator_period_parameters=("scalp3m_rsi_period", "scalp3m_atr_period"),
+            trigger_excluded_indicator_parameters=("scalp3m_atr_period",),
             lookback_parameter="scalp3m_lookback_bars",
         ),
     ),

@@ -14,6 +14,7 @@ Freshness dials (cadence facts, not profit constants):
   funding observation is never accepted older than the frame tolerance itself.
 """
 
+from auto_trade.observe.indicators import wilder_lookback
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.observe.source_fields import SOURCE_NAME
 from auto_trade.strategy.manifest import WeaponManifest
@@ -66,16 +67,19 @@ SPEC = StrategySpec(
         # the respective timeframe.
         CandleRequirement(
             Timeframe.M15,
-            50,
+            max(50, wilder_lookback(14) + 1),
             900.0,
             GapPolicy.REJECT,
             lookback_parameter="rf4_lookback_15m",
+            indicator_period_parameters=("rf4_rsi_period", "rf4_atr_period"),
+            trigger_excluded_indicator_parameters=("rf4_atr_period",),
         ),
         CandleRequirement(
             Timeframe.H1,
             _H1_EMA_BARS,  # EMA(50) warm-up window; the 52-bar legacy ADX slice is a subset
             3600.0,
             GapPolicy.REJECT,
+            indicator_period_parameters=("rf4_adx_period",),
             lookback_parameter="rf4_lookback_1h",
         ),
     ),

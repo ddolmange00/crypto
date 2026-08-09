@@ -1,0 +1,182 @@
+"""Single local-only Ollama client used by the Windows/macOS desk surfaces.
+
+The trading project intentionally keeps LLM output advisory.  This module only
+centralises transport, model discovery, timeouts, and response validation; it
+does not grant an LLM any order, risk, or broker capability.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+
+DEFAULT_BASE_URL = "http://127.0.0.1:11434"
+DEFAULT_MODEL = "qwen2.5:14b"
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_MAX_RESPONSE_BYTES = 2_000_000
+
+
+class OllamaClientError(RuntimeError):
+    """Raised when the local Ollama contract is unavailable or malformed."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        return None
+
+
+def ollama_model() -> str:
+    value = (os.environ.get("CRYPTO_OLLAMA_MODEL") or DEFAULT_MODEL).strip()
+    if not value:
+        raise OllamaClientError("CRYPTO_OLLAMA_MODEL must be non-empty")
+    return value
+
+
+def ollama_base_url() -> str:
+    raw = (os.environ.get("CRYPTO_OLLAMA_BASE_URL") or DEFAULT_BASE_URL).strip().rstrip("/")
+    parsed = urllib.parse.urlparse(raw)
+    if parsed.scheme != "http" or parsed.hostname not in _LOOPBACK_HOSTS:
+        raise OllamaClientError(
+            "Ollama endpoint must be loopback HTTP (127.0.0.1/localhost/::1); "
+            "remote LLM endpoints are blocked to prevent trading-data exfiltration"
+        )
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise OllamaClientError("Ollama endpoint must not contain credentials, query, or fragment")
+    return raw
+
+
+def _request_json(path: str, *, body: dict[str, Any] | None, timeout: float) -> dict[str, Any]:
+    url = f"{ollama_base_url()}{path}"
+    payload = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
+    request = urllib.request.Request(
+        url,
+        data=payload,
+        headers={"Content-Type": "application/json"} if payload is not None else {},
+        method="POST" if payload is not None else "GET",
+    )
+    try:
+        opener = urllib.request.build_opener(_NoRedirect())
+        with opener.open(request, timeout=timeout) as response:
+            raw = response.read(_MAX_RESPONSE_BYTES + 1)
+            if len(raw) > _MAX_RESPONSE_BYTES:
+                raise OllamaClientError("Ollama response exceeded 2 MB")
+            document = json.loads(raw.decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read(512).decode("utf-8", errors="replace")
+        raise OllamaClientError(f"Ollama HTTP {exc.code}: {detail or exc.reason}") from exc
+    except (OSError, urllib.error.URLError, TimeoutError) as exc:
+        raise OllamaClientError(f"Ollama connection failed: {type(exc).__name__}: {exc}") from exc
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise OllamaClientError(f"Ollama returned invalid JSON: {exc}") from exc
+    if not isinstance(document, dict):
+        raise OllamaClientError("Ollama response must be a JSON object")
+    if document.get("error"):
+        raise OllamaClientError(f"Ollama error: {document['error']}")
+    return document
+
+
+def ollama_status(*, timeout: float = 3.0) -> dict[str, Any]:
+    """Return a secret-free health/model report suitable for the desktop UI."""
+
+    model = ollama_model()
+    try:
+        document = _request_json("/api/tags", body=None, timeout=timeout)
+        installed = sorted(
+            str(row.get("name") or row.get("model") or "")
+            for row in document.get("models", [])
+            if isinstance(row, dict) and (row.get("name") or row.get("model"))
+        )
+        ready = model in installed
+        return {
+            "available": True,
+            "ready": ready,
+            "provider": "ollama-local",
+            "model": model,
+            "base_url": ollama_base_url(),
+            "installed_models": installed,
+            "reason": None if ready else f"configured model is not installed: {model}",
+        }
+    except OllamaClientError as exc:
+        try:
+            base_url = ollama_base_url()
+        except OllamaClientError:
+            base_url = "invalid-local-endpoint"
+        return {
+            "available": False,
+            "ready": False,
+            "provider": "ollama-local",
+            "model": model,
+            "base_url": base_url,
+            "installed_models": [],
+            "reason": str(exc),
+        }
+
+
+def generate_text(
+    prompt: str,
+    *,
+    model: str | None = None,
+    timeout: float = 180.0,
+    temperature: float = 0.2,
+    num_predict: int | None = None,
+    json_mode: bool = False,
+) -> str:
+    chosen = (model or ollama_model()).strip()
+    options: dict[str, Any] = {"temperature": float(temperature)}
+    if num_predict is not None:
+        options["num_predict"] = int(num_predict)
+    body: dict[str, Any] = {
+        "model": chosen,
+        "prompt": str(prompt),
+        "stream": False,
+        "options": options,
+    }
+    if json_mode:
+        body["format"] = "json"
+    document = _request_json("/api/generate", body=body, timeout=timeout)
+    text = document.get("response")
+    if not isinstance(text, str) or not text.strip():
+        raise OllamaClientError("Ollama returned an empty response")
+    return text.strip()
+
+
+def generate_json(
+    prompt: str,
+    *,
+    model: str | None = None,
+    timeout: float = 180.0,
+    temperature: float = 0.2,
+    num_predict: int | None = None,
+) -> dict[str, Any]:
+    raw = generate_text(
+        prompt,
+        model=model,
+        timeout=timeout,
+        temperature=temperature,
+        num_predict=num_predict,
+        json_mode=True,
+    )
+    try:
+        document = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise OllamaClientError(f"Ollama JSON-mode payload was invalid: {exc}") from exc
+    if not isinstance(document, dict):
+        raise OllamaClientError("Ollama JSON-mode payload must be an object")
+    return document
+
+
+__all__ = [
+    "DEFAULT_BASE_URL",
+    "DEFAULT_MODEL",
+    "OllamaClientError",
+    "generate_json",
+    "generate_text",
+    "ollama_base_url",
+    "ollama_model",
+    "ollama_status",
+]

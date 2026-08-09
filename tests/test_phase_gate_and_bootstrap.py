@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from scripts.research.session_bootstrap import (
     PHASE_PATH,
     build_bootstrap,
@@ -52,7 +54,8 @@ def test_latest_session_results_recognizes_date_only_session_names(tmp_path):
 
 def test_session_bootstrap_uses_root_phase_ssot():
     assert PHASE_PATH.name == "PHASE.md"
-    assert PHASE_PATH.parent.name == "CRYPTO_PROJECT"
+    assert PHASE_PATH.parent == Path(__file__).resolve().parents[1]
+    assert PHASE_PATH.is_file()
 
     bootstrap = build_bootstrap(limit=0)
 

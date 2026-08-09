@@ -10,12 +10,12 @@ from datetime import timedelta
 from typing import ClassVar, Optional, Sequence
 
 from auto_trade.levels.models import LevelRole
-from auto_trade.observe.indicators import wilder_atr
+from auto_trade.observe.indicators import warmed_wilder_atr, wilder_lookback
 from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe, gating_overlays
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
 from auto_trade.strategy.primitives import candles, clamp01, detection, integer_parameter, parameter, usable
 from auto_trade.strategy.models import AnchorBand, AnchorKind, EvidenceGroup, MicroAnchor, Side, SignalDetection
-from auto_trade.strategy.pattern_primitives import wilder_rsi
+from auto_trade.strategy.pattern_primitives import warmed_wilder_rsi
 
 
 _STRATEGY = "L4_scalp3m_mr_scalp"
@@ -110,15 +110,16 @@ class Scalp3mMeanReversionDetector:
         lookback = integer_parameter(context, "scalp3m_lookback_bars", 26, lower=1, upper=500)
         if lookback < minimum:
             raise DetectorConfigurationError("scalp3m lookback is shorter than configured indicators")
-        available = candles(context, Timeframe.M3, lookback)
+        indicator_bars = max(wilder_lookback(rsi_period), wilder_lookback(atr_period) + 1)
+        available = candles(context, Timeframe.M3, max(lookback, indicator_bars))
         if available is None:
             return None
         series = available[-lookback:]
         prior, trigger = series[:-1], series[-1]
         deviations = parameter(context, "scalp3m_bb_std", 2.0, lower=0.5, upper=5.0)
         envelope = _bollinger(tuple(bar.close for bar in prior), bb_period, deviations)
-        atr = wilder_atr(prior, atr_period)
-        rsi = wilder_rsi(tuple(bar.close for bar in series), rsi_period)
+        atr = warmed_wilder_atr(available[:-1], atr_period)
+        rsi = warmed_wilder_rsi(tuple(bar.close for bar in available), rsi_period)
         if envelope is None or atr is None or rsi is None:
             return None
 

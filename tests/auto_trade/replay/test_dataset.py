@@ -278,7 +278,7 @@ def test_download_writes_verified_bytes_and_reuses_them_on_a_second_run(tmp_path
     stored = tmp_path / spec.dataset_id / "daily/klines/BTCUSDT/1m/BTCUSDT-1m-2025-06-01.zip"
     assert stored.read_bytes() == _zip_body("daily/klines/BTCUSDT/1m/BTCUSDT-1m-2025-06-01.zip")
     manifest_path = tmp_path / spec.dataset_id / MANIFEST_FILENAME
-    document = json.loads(manifest_path.read_text())
+    document = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert document["digest"] == manifest.digest
     assert DatasetManifest.read(manifest_path).digest == manifest.digest  # 디스크 왕복 보존
     assert not list((tmp_path / spec.dataset_id).rglob("*.part"))
@@ -438,7 +438,7 @@ def test_attaching_a_snapshot_changes_the_manifest_digest(tmp_path: Path) -> Non
     reread = DatasetManifest.read(dataset_dir / MANIFEST_FILENAME)
     assert reread.digest == current
     assert reread.exchange_info is not None
-    assert (dataset_dir / EXCHANGE_INFO_FILENAME).read_text() == EXCHANGE_INFO_BODY
+    assert (dataset_dir / EXCHANGE_INFO_FILENAME).read_text(encoding="utf-8") == EXCHANGE_INFO_BODY
     # 파일 목록(= 아카이브 바이트)은 그대로다 — 바뀐 것은 규칙 스냅샷 하나뿐.
     assert reread.files == before_manifest.files
 

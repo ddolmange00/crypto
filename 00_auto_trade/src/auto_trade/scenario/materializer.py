@@ -11,7 +11,7 @@ from typing import Optional
 
 from auto_trade.levels.models import LevelBook, LevelBookQuality
 from auto_trade.observe.health import DataHealthState
-from auto_trade.observe.indicators import wilder_atr
+from auto_trade.observe.indicators import warmed_wilder_atr
 from auto_trade.observe.models import (
     MarketOverlay,
     MarketRegime,
@@ -295,7 +295,7 @@ def _build_management_charter(
     # (observe/models: ``validate_closed_candles``), so this window carries no unclosed bar and the
     # ATR cannot see the future. Same ATR organ (and default period) the payoff trail and the
     # invalidation decisiveness gate use — one ATR definition, not a second dialect.
-    atr = wilder_atr(snapshot.candles.get(timeframe, ()), _CHARTER_ATR_PERIOD)
+    atr = warmed_wilder_atr(snapshot.candles.get(timeframe, ()), _CHARTER_ATR_PERIOD)
     if atr is None:
         return None
     regime = snapshot.market_conditions.primary_regime

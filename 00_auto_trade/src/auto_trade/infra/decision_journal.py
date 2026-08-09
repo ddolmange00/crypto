@@ -28,15 +28,29 @@ from __future__ import annotations
 import sqlite3
 import time
 from datetime import datetime, timezone
+from dataclasses import replace
 from pathlib import Path
-from typing import Tuple
+from typing import Optional, Tuple
+
+from auto_trade.infra.capture_receipts import (
+    CapturePlane,
+    CaptureReceipt,
+    CaptureReceiptIntent,
+    install_capture_receipt_schema,
+    read_capture_receipt,
+    record_capture_receipt,
+)
 
 from auto_trade.manage.journal import (
+    DecisionContextSnapshotV1,
     ManageDecisionRecord,
+    decision_context_digest,
     decision_record_digest,
+    deserialize_decision_context,
     deserialize_decision_record,
     legacy_inclusive_record_digest,
     serialize_decision_record,
+    serialize_decision_context,
 )
 
 
@@ -72,21 +86,43 @@ class DecisionJournalCorruption(RuntimeError):
     """
 
 
+class DecisionContextConflict(DecisionJournalConflict):
+    """The one-to-one context for a decision is absent or differs from the committed context."""
+
+
 class SqliteDecisionJournal:
     """Durable append-only manage decision journal with idempotent, conflict-detecting records."""
 
     def __init__(
-        self, path: str | Path, *, connect_timeout: float = _CONNECT_TIMEOUT_SECONDS
+        self,
+        path: str | Path,
+        *,
+        connect_timeout: float = _CONNECT_TIMEOUT_SECONDS,
+        read_only: bool = False,
     ) -> None:
         self._path = str(path)
         self._connect_timeout = float(connect_timeout)
-        self._initialize()
+        self._read_only = bool(read_only)
+        if self._read_only:
+            if not Path(self._path).is_file():
+                raise FileNotFoundError(self._path)
+        else:
+            self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
+        target = self._path
+        uri = False
+        if self._read_only:
+            target = f"file:{Path(self._path).resolve().as_posix()}?mode=ro"
+            uri = True
         connection = sqlite3.connect(
-            self._path, timeout=self._connect_timeout, isolation_level=None
+            target,
+            timeout=self._connect_timeout,
+            isolation_level=None,
+            uri=uri,
         )
         connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys=ON")
         return connection
 
     @staticmethod
@@ -168,6 +204,14 @@ class SqliteDecisionJournal:
                 CREATE TABLE IF NOT EXISTS manage_decisions_seq (
                     id INTEGER PRIMARY KEY AUTOINCREMENT
                 );
+                CREATE TABLE IF NOT EXISTS decision_contexts (
+                    decision_id TEXT PRIMARY KEY,
+                    schema_version INTEGER NOT NULL,
+                    available_at TEXT NOT NULL,
+                    context_digest TEXT NOT NULL,
+                    context_json TEXT NOT NULL,
+                    FOREIGN KEY (decision_id) REFERENCES manage_decisions(decision_id)
+                );
                 -- M10: the per-position reads (``records_for_position`` replay and the per-tick
                 -- ``latest_record_for_position`` lifecycle restore) are O(rows) table scans without
                 -- it, and the manage tick runs one restore per open position every few seconds.
@@ -176,6 +220,7 @@ class SqliteDecisionJournal:
                     ON manage_decisions (position_id, seq);
                 """
             )
+            install_capture_receipt_schema(connection)
             self._migrate_available_at(connection)
 
     @staticmethod
@@ -217,7 +262,12 @@ class SqliteDecisionJournal:
                 "ALTER TABLE manage_decisions ADD COLUMN available_at TEXT"
             )
 
-    def record(self, record: ManageDecisionRecord) -> bool:
+    def record(
+        self,
+        record: ManageDecisionRecord,
+        *,
+        capture_expectation: Optional[CaptureReceiptIntent] = None,
+    ) -> bool:
         """Append one decision record (append-only, idempotent on ``decision_id``).
 
         Returns ``True`` when a NEW row was written, ``False`` when the SAME record was already
@@ -225,14 +275,54 @@ class SqliteDecisionJournal:
         :class:`DecisionJournalConflict` when a DIFFERENT payload is presented for an existing
         ``decision_id`` (a divergence the append-only journal never overwrites).
         """
+        return self.record_bundle(
+            record, None, capture_expectation=capture_expectation
+        )
+
+    def record_bundle(
+        self,
+        record: ManageDecisionRecord,
+        context: "DecisionContextSnapshotV1 | None",
+        *,
+        capture_expectation: Optional[CaptureReceiptIntent] = None,
+    ) -> bool:
+        """Atomically append a parent decision and its optional one-to-one DC1 context.
+
+        A context is never backfilled onto an existing context-less parent: that would falsely make
+        a non-atomic historical write look complete.  Same parent+context is an idempotent no-op;
+        any different/absent child is an explicit conflict.
+        """
         if not record.available_at_verified:
-            # A legacy record's ``available_at`` is a PLACEHOLDER (0-A). Serializing it would emit the
-            # key and so launder "unknown" into "measured" on a fresh row. No src path does this today
-            # (records are built by ``build_decision_record``, always verified); reject by construction
-            # so a future read->re-record path cannot introduce it silently.
             raise ValueError("cannot record a decision whose available_at is unverified")
+        if context is not None:
+            if not isinstance(context, DecisionContextSnapshotV1):
+                raise ValueError("context must be a DecisionContextSnapshotV1")
+            if context.decision_id != record.decision_id:
+                raise ValueError("context decision_id differs from its parent")
+            if context.evaluated_at != record.observed_at:
+                raise ValueError("context evaluated_at differs from parent observed_at")
+            if context.available_at < record.available_at:
+                raise ValueError("context available_at precedes parent available_at")
+            facts = {item.situation: item for item in context.firing_facts}
+            required = {record.situation, *record.suppressed_situations}
+            if not required.issubset(facts):
+                raise ValueError("context does not close the parent elected/suppressed lattice")
+            if facts[record.situation].evidence_refs != context.elected_evidence_refs:
+                raise ValueError("context elected evidence differs from its parent projection")
         digest = decision_record_digest(record)
         encoded = serialize_decision_record(record)
+        context_digest = None if context is None else decision_context_digest(context)
+        context_encoded = None if context is None else serialize_decision_context(context)
+        expected_components = 2 if capture_expectation is not None else 0
+        if capture_expectation is not None:
+            if (
+                capture_expectation.plane is not CapturePlane.MANAGE_DECISION
+                or capture_expectation.source_store != self.capture_source_store
+                or capture_expectation.scope_key != record.decision_id
+                or capture_expectation.expected != expected_components
+                or capture_expectation.expectation_digest != record.decision_id
+            ):
+                raise ValueError("capture expectation does not bind to this decision bundle")
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
@@ -259,6 +349,54 @@ class SqliteDecisionJournal:
                         f"decision_id {record.decision_id} already recorded with a different "
                         f"available_at (stored={stored_available_at} "
                         f"new={record.available_at.isoformat()})"
+                    )
+                existing_context = connection.execute(
+                    "SELECT context_digest, available_at, context_json FROM decision_contexts "
+                    "WHERE decision_id = ?",
+                    (record.decision_id,),
+                ).fetchone()
+                if context is None and existing_context is not None:
+                    raise DecisionContextConflict(
+                        f"decision_id {record.decision_id} retry omitted its committed context"
+                    )
+                if context is not None:
+                    if existing_context is None:
+                        raise DecisionContextConflict(
+                            f"decision_id {record.decision_id} was recorded without an atomic context"
+                        )
+                    same_context = existing_context["context_digest"] == context_digest
+                    if not same_context:
+                        stored_context = deserialize_decision_context(
+                            existing_context["context_json"]
+                        )
+                        # A later observation of the exact same frozen context cannot move its
+                        # earliest availability backwards.  Normalize only the proposed clock to
+                        # the committed earlier value; every semantic field must still match.
+                        same_context = (
+                            context.available_at >= stored_context.available_at
+                            and replace(context, available_at=stored_context.available_at)
+                            == stored_context
+                        )
+                    if not same_context:
+                        raise DecisionContextConflict(
+                            f"decision_id {record.decision_id} has a different context"
+                        )
+                if capture_expectation is not None:
+                    duplicate_components = 1 + (1 if existing_context is not None else 0)
+                    record_capture_receipt(
+                        connection,
+                        self._capture_receipt_for_bundle(
+                            capture_expectation,
+                            record=record,
+                            context_digest=(
+                                None
+                                if existing_context is None
+                                else existing_context["context_digest"]
+                            ),
+                            written=0,
+                            duplicate=duplicate_components,
+                            error=expected_components - duplicate_components,
+                        ),
                     )
                 connection.execute("COMMIT")
                 return False
@@ -287,6 +425,34 @@ class SqliteDecisionJournal:
                     seq,
                 ),
             )
+            if context is not None:
+                connection.execute(
+                    """
+                    INSERT INTO decision_contexts (
+                        decision_id, schema_version, available_at, context_digest, context_json
+                    ) VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (
+                        record.decision_id,
+                        context.schema_version,
+                        context.available_at.isoformat(),
+                        context_digest,
+                        context_encoded,
+                    ),
+                )
+            if capture_expectation is not None:
+                written_components = 1 + (1 if context is not None else 0)
+                record_capture_receipt(
+                    connection,
+                    self._capture_receipt_for_bundle(
+                        capture_expectation,
+                        record=record,
+                        context_digest=context_digest,
+                        written=written_components,
+                        duplicate=0,
+                        error=expected_components - written_components,
+                    ),
+                )
             connection.execute("COMMIT")
             return True
         except Exception:
@@ -298,6 +464,90 @@ class SqliteDecisionJournal:
             raise
         finally:
             connection.close()
+
+    @property
+    def capture_source_store(self) -> str:
+        return Path(self._path).name
+
+    def capture_receipt(self, attempt_id: str) -> Optional[CaptureReceipt]:
+        return read_capture_receipt(self._path, attempt_id)
+
+    def _capture_receipt_for_bundle(
+        self,
+        expectation: CaptureReceiptIntent,
+        *,
+        record: ManageDecisionRecord,
+        context_digest: Optional[str],
+        written: int,
+        duplicate: int,
+        error: int,
+    ) -> CaptureReceipt:
+        source_digest = decision_record_digest(record)
+        if context_digest is not None:
+            source_digest = f"{source_digest}:{context_digest}"
+        return CaptureReceipt(
+            attempt_id=expectation.attempt_id,
+            plane=CapturePlane.MANAGE_DECISION,
+            source_store=self.capture_source_store,
+            source_key=record.decision_id,
+            source_digest=source_digest,
+            expectation_digest=expectation.expectation_digest,
+            written=written,
+            duplicate=duplicate,
+            conflict=0,
+            error=error,
+            committed_at=max(datetime.now(timezone.utc), record.available_at),
+            source_available_at=record.available_at,
+        )
+
+    def read_context(
+        self, decision_id: str, *, as_of: "datetime | None" = None
+    ) -> "DecisionContextSnapshotV1 | None":
+        """Read and integrity-check the one-to-one context, or ``None`` for a legacy parent."""
+        if as_of is not None and (as_of.tzinfo is None or as_of.utcoffset() is None):
+            raise ValueError("as_of must be timezone-aware")
+        parent = self.read(decision_id)
+        time_clause = ""
+        params: list[object] = [decision_id]
+        if as_of is not None:
+            time_clause = (
+                " AND julianday(c.available_at) <= julianday(?)"
+                " AND julianday(m.available_at) <= julianday(?)"
+            )
+            cut = as_of.astimezone(timezone.utc).isoformat()
+            params.extend((cut, cut))
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT c.schema_version, c.available_at, c.context_digest, c.context_json, "
+                "m.decision_id AS parent_decision_id, m.observed_at AS parent_observed_at, "
+                "m.available_at AS parent_available_at "
+                "FROM decision_contexts c LEFT JOIN manage_decisions m "
+                "ON m.decision_id = c.decision_id WHERE c.decision_id = ?"
+                + time_clause,
+                tuple(params),
+            ).fetchone()
+        if row is None:
+            return None
+        if row["parent_decision_id"] is None or parent is None:
+            raise DecisionJournalCorruption("decision context parent is missing")
+        context = deserialize_decision_context(row["context_json"])
+        if context.schema_version != row["schema_version"]:
+            raise DecisionJournalCorruption("decision context schema_version mismatch")
+        if context.available_at.isoformat() != row["available_at"]:
+            raise DecisionJournalCorruption("decision context available_at mismatch")
+        if decision_context_digest(context) != row["context_digest"]:
+            raise DecisionJournalCorruption("decision context digest mismatch")
+        if context.evaluated_at.isoformat() != row["parent_observed_at"]:
+            raise DecisionJournalCorruption("decision context evaluated_at differs from parent")
+        if context.available_at < datetime.fromisoformat(row["parent_available_at"]):
+            raise DecisionJournalCorruption("decision context available_at precedes parent")
+        facts = {item.situation: item for item in context.firing_facts}
+        required = {parent.situation, *parent.suppressed_situations}
+        if not required.issubset(facts):
+            raise DecisionJournalCorruption("decision context does not close its parent lattice")
+        if facts[parent.situation].evidence_refs != context.elected_evidence_refs:
+            raise DecisionJournalCorruption("decision context elected evidence differs from parent")
+        return context
 
     def read(self, decision_id: str) -> "ManageDecisionRecord | None":
         """Reconstruct a single recorded decision by id (digest cross-checked), or ``None``."""
@@ -311,13 +561,22 @@ class SqliteDecisionJournal:
             return None
         return self._row_to_record(row)
 
-    def records(self) -> Tuple[ManageDecisionRecord, ...]:
+    def records(
+        self, *, as_of: "datetime | None" = None
+    ) -> Tuple[ManageDecisionRecord, ...]:
         """Return every recorded decision in durable append order (oldest first, digest-checked)."""
+        if as_of is not None and (as_of.tzinfo is None or as_of.utcoffset() is None):
+            raise ValueError("as_of must be timezone-aware")
+        sql = (
+            "SELECT record_json, payload_digest, available_at FROM manage_decisions"
+        )
+        params: tuple[object, ...] = ()
+        if as_of is not None:
+            sql += " WHERE julianday(available_at) <= julianday(?)"
+            params = (as_of.astimezone(timezone.utc).isoformat(),)
+        sql += " ORDER BY seq, decision_id"
         with self._connect() as connection:
-            rows = connection.execute(
-                "SELECT record_json, payload_digest, available_at FROM manage_decisions "
-                "ORDER BY seq, decision_id"
-            ).fetchall()
+            rows = connection.execute(sql, params).fetchall()
         return tuple(self._row_to_record(row) for row in rows)
 
     def latest_record_for_position(
@@ -391,18 +650,34 @@ class SqliteDecisionJournal:
             return record
         return None
 
-    def records_for_position(self, position_id: str) -> Tuple[ManageDecisionRecord, ...]:
-        """Return one position's recorded decisions in durable append order (M9-c replay input)."""
+    def records_for_position(
+        self, position_id: str, *, as_of: datetime | None = None
+    ) -> Tuple[ManageDecisionRecord, ...]:
+        """Return durable decisions known by ``as_of`` in append order.
+
+        ``available_at`` is the physical knowledge clock. Filtering only ``observed_at`` would let
+        a later-published/backfilled decision enter an earlier exit-review cut.
+        """
+        if as_of is not None and (
+            as_of.tzinfo is None or as_of.utcoffset() is None
+        ):
+            raise ValueError("as_of must be timezone-aware")
+        sql = (
+            "SELECT record_json, payload_digest, available_at FROM manage_decisions "
+            "WHERE position_id = ?"
+        )
+        params: list[object] = [position_id]
+        if as_of is not None:
+            sql += " AND julianday(available_at) <= julianday(?)"
+            params.append(as_of.astimezone(timezone.utc).isoformat())
+        sql += " ORDER BY seq, decision_id"
         with self._connect() as connection:
-            rows = connection.execute(
-                "SELECT record_json, payload_digest, available_at FROM manage_decisions "
-                "WHERE position_id = ? ORDER BY seq, decision_id",
-                (position_id,),
-            ).fetchall()
+            rows = connection.execute(sql, tuple(params)).fetchall()
         return tuple(self._row_to_record(row) for row in rows)
 
 
 __all__ = [
+    "DecisionContextConflict",
     "DecisionJournalConflict",
     "DecisionJournalCorruption",
     "SqliteDecisionJournal",

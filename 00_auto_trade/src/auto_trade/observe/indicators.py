@@ -23,6 +23,46 @@ from auto_trade.observe.models import BarFlowFacts, CandleBar, RangeVolFacts, Tr
 from auto_trade.observe.robust_stats import robust_zscore
 
 
+# Recursive Wilder organs need more than their algebraic minimum (period+1, or
+# 2*period+1 for ADX).  ``WILDER_SEED_RESIDUAL_MAX`` bounds the *initial SMA
+# weight* in a single Wilder smoothing; it is not a claim that the nonlinear
+# indicator output has at most two-percent error versus infinite history.
+WILDER_SEED_RESIDUAL_MAX = 0.02
+WILDER_WARMUP_PERIODS = 10
+INDICATOR_WARMUP_CONTRACT_VERSION = "wilder10p-supertrend10p-v1"
+
+
+def _wilder_seed_updates(period: int) -> int:
+    if isinstance(period, bool) or not isinstance(period, int) or period < 2:
+        raise ValueError("Wilder period must be an integer of at least two")
+    decay = (period - 1.0) / period
+    return math.ceil(math.log(WILDER_SEED_RESIDUAL_MAX) / math.log(decay))
+
+
+def wilder_lookback(period: int) -> int:
+    """Conservative fixed RSI/ATR convergence depth.
+
+    Ten periods is the shared policy; the analytical initial-SMA-weight bound
+    remains a floor for unusual periods.
+    """
+    return max(
+        period + 1 + _wilder_seed_updates(period),
+        WILDER_WARMUP_PERIODS * period,
+    )
+
+
+def wilder_adx_lookback(period: int) -> int:
+    """Conservative fixed depth for ADX's nonlinear two-stage smoothing.
+
+    ADX is not a single linear Wilder recursion: smoothed DM/TR feed a ratio,
+    then DX is smoothed again.  Ten periods is therefore a deterministic
+    convergence policy, not an output-error guarantee.
+    """
+    if isinstance(period, bool) or not isinstance(period, int) or period < 2:
+        raise ValueError("Wilder period must be an integer of at least two")
+    return max(2 * period + 1, WILDER_WARMUP_PERIODS * period)
+
+
 def wilder_adx(series: Sequence[CandleBar], period: int) -> Optional[float]:
     """Wilder ADX at the last closed bar (byte-identical algorithm to the legacy
     ``trade/observe/analysis/indicators.py::adx`` value axis: same +DM/-DM/TR
@@ -111,6 +151,22 @@ def wilder_atr(series: Sequence[CandleBar], period: int) -> Optional[float]:
     for tr in true_ranges[period:]:
         atr = ((period - 1) * atr + tr) / period
     return atr if math.isfinite(atr) and atr > 0 else None
+
+
+def warmed_wilder_atr(series: Sequence[CandleBar], period: int) -> Optional[float]:
+    """ATR over the shared fixed warm-up suffix, independent of older fetch depth."""
+    required = wilder_lookback(period)
+    if len(series) < required:
+        return None
+    return wilder_atr(tuple(series)[-required:], period)
+
+
+def warmed_wilder_adx(series: Sequence[CandleBar], period: int) -> Optional[float]:
+    """ADX over the shared fixed warm-up suffix, independent of older fetch depth."""
+    required = wilder_adx_lookback(period)
+    if len(series) < required:
+        return None
+    return wilder_adx(tuple(series)[-required:], period)
 
 
 def confirmed_swing_lows(
@@ -868,6 +924,13 @@ __all__ = [
     "midrank_percentile",
     "normalized_slope",
     "rogers_satchell_variance",
+    "WILDER_SEED_RESIDUAL_MAX",
+    "WILDER_WARMUP_PERIODS",
+    "INDICATOR_WARMUP_CONTRACT_VERSION",
+    "warmed_wilder_adx",
+    "warmed_wilder_atr",
     "wilder_adx",
+    "wilder_adx_lookback",
     "wilder_atr",
+    "wilder_lookback",
 ]

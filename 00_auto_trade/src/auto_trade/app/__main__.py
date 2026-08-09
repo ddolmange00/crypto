@@ -32,6 +32,7 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -339,7 +340,29 @@ def _cancel_passive_resolution(args: argparse.Namespace) -> None:
 
 async def _run(config: RuntimeConfig, data_dir: str) -> None:
     runtime = build_runtime(config, base_path=data_dir)
-    await runtime.controller.run_forever()
+    if os.name != "nt":
+        await runtime.controller.run_forever()
+        return
+
+    from auto_trade.infra.windows_stop import WindowsStopEvent
+
+    shutdown = asyncio.Event()
+    stop_event = WindowsStopEvent(data_dir)
+
+    async def watch_windows_stop() -> None:
+        while not shutdown.is_set():
+            if await asyncio.to_thread(stop_event.wait, 500):
+                shutdown.set()
+                return
+
+    watcher = asyncio.create_task(watch_windows_stop(), name="windows-graceful-stop")
+    try:
+        await runtime.controller.run_forever(shutdown=shutdown)
+    finally:
+        shutdown.set()
+        stop_event.set()
+        await asyncio.gather(watcher, return_exceptions=True)
+        stop_event.close()
 
 
 async def _scan_once(config: RuntimeConfig, data_dir: str) -> None:

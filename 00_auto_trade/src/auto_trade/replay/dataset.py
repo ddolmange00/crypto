@@ -967,6 +967,9 @@ def _log_plan(spec: DatasetSpec, plan: Iterable[DatasetFilePlan], root: Path) ->
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    from auto_trade.replay._cli import configure_utf8_console
+
+    configure_utf8_console()
     args = _parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     root = Path(args.root)

@@ -38,7 +38,9 @@ from auto_trade.infra.kill import (
 )
 from auto_trade.infra.process_lock import ProcessLease, SingletonAlreadyHeld
 from auto_trade.observe.sources.binance_rest import BOOK_TICKER_PATH, DEPTH_PATH
+from auto_trade.replay.clock import VirtualClock
 from tests.auto_trade.scan_fixtures import (
+    BASE,
     BASE_MS,
     BASE_PRICE,
     FakeScanTransport,
@@ -103,6 +105,7 @@ def _config(**tuning) -> RuntimeConfig:
 
 
 def _build(tmp_path, config=None, transport=None, **build_kwargs) -> AssembledRuntime:
+    build_kwargs.setdefault("clock", VirtualClock(BASE))
     return build_runtime(
         config or _config(),
         base_path=tmp_path,

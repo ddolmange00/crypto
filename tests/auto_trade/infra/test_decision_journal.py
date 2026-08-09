@@ -99,6 +99,22 @@ def test_records_for_position_filters_and_preserves_order(tmp_path):
     assert journal.records_for_position("absent") == ()
 
 
+def test_records_for_position_as_of_excludes_later_available_decision(tmp_path):
+    journal = SqliteDecisionJournal(tmp_path / "runtime.sqlite3")
+    known = _record(decision_id="manage-known", position_id="pos-1")
+    future = _record(
+        decision_id="manage-future",
+        position_id="pos-1",
+        observed_at=known.observed_at,
+        available_at=known.available_at + timedelta(minutes=10),
+    )
+    journal.record(known)
+    journal.record(future)
+    assert journal.records_for_position(
+        "pos-1", as_of=known.available_at + timedelta(minutes=5)
+    ) == (known,)
+
+
 def test_latest_record_for_position_reads_the_newest_in_durable_order(tmp_path):
     # M10 lifecycle restore: the bounded per-position read (durable ``seq`` order, not the clock —
     # several manage ticks share one frame watermark, so ``observed_at`` cannot order them).

@@ -21,6 +21,8 @@ _PUBLIC_REST_PATHS = frozenset(
         # drifting local clock (observe/sources/exchange_clock.py).
         "/fapi/v1/time",
         "/fapi/v1/premiumIndex",
+        "/fapi/v1/fundingRate",
+        "/fapi/v1/fundingInfo",
         "/fapi/v1/openInterest",
         "/fapi/v1/ticker/bookTicker",
         "/fapi/v1/exchangeInfo",

@@ -34,7 +34,8 @@ from auto_trade.strategy.pattern_primitives import (
     pattern_apex_index,
     pattern_config_fingerprint,
     right_confirmed_pivots,
-    wilder_atr,
+    warmed_wilder_atr,
+    wilder_lookback,
 )
 from auto_trade.strategy.primitives import (
     candles,
@@ -224,12 +225,17 @@ def _common(context: DetectionContext):
         max_age_seconds=config.max_frame_age_seconds,
     ):
         return None
-    minimum = max(60, config.formation_lookback + 1, config.atr_period + 2)
-    series = candles(context, Timeframe.M15, minimum)
-    if series is None:
+    analysis_bars = max(60, config.formation_lookback + 1, config.atr_period + 2)
+    available = candles(
+        context,
+        Timeframe.M15,
+        max(analysis_bars, wilder_lookback(config.atr_period) + 1),
+    )
+    if available is None:
         return None
+    series = available[-analysis_bars:]
     fit = tuple(series[:-1])
-    atr = wilder_atr(fit, config.atr_period)
+    atr = warmed_wilder_atr(available[:-1], config.atr_period)
     if atr is None:
         return None
     fingerprint = pattern_config_fingerprint(context.strategy.parameters, _CONFIG_NAMES)

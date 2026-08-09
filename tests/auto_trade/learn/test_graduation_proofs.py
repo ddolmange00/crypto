@@ -74,6 +74,8 @@ def _fill(
         net_pnl=None if net_r is None else net_r * initial_risk_cash,
         net_r=net_r,
         observed_at=observed_at,
+        available_at=observed_at,
+        funding_complete=True,
     )
 
 

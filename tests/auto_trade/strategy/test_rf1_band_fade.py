@@ -24,6 +24,7 @@ from auto_trade.weapons.RF1_band_fade_scalp.detectors import (
 from auto_trade.weapons.RF1_band_fade_scalp.manifest import SPEC, WEAPON
 from tests.auto_trade.strategy.test_pilot_detectors import NOW, _book, _snapshot
 from tests.auto_trade.weapon_fixtures import all_blueprints, assembly
+from tests.auto_trade.strategy.warmup_support import prepend_flat_history
 
 
 _REFLECT_AXIS = 200.0
@@ -70,7 +71,7 @@ def _reflect(series: tuple[CandleBar, ...]) -> tuple[CandleBar, ...]:
     )
 
 
-def _keltner_rows(*, dip: float = 98.6, trig: float = 99.89, wick: float = 0.02) -> list:
+def _keltner_rows(*, dip: float = 98.6, trig: float = 99.91, wick: float = 0.02) -> list:
     # 60 oscillating bars (not 28) so the trigger-excluded window carries the EMA(20) warm-up the
     # channel middle now requires (ema_lookback(20) = 60). The count stays EVEN so the +/-0.06
     # phase of the final bars — and therefore ATR/RSI on the unchanged 30-bar analysis slice — is
@@ -136,8 +137,9 @@ def _vwap_series(**kwargs) -> tuple[CandleBar, ...]:
 
 
 def _context(series, *, regime: MarketRegime = MarketRegime.RANGE, overlay=None, extra=None) -> DetectionContext:
-    snapshot = _snapshot(regime=regime, m15=series)
-    candles = {Timeframe.M15: series}
+    warmed = prepend_flat_history(series, SPEC.candle_requirements[0].minimum_bars)
+    snapshot = _snapshot(regime=regime, m15=warmed)
+    candles = {Timeframe.M15: warmed}
     if extra is not None:
         candles.update(extra)
     conditions = replace(
@@ -354,7 +356,12 @@ def test_blueprint_defers_outside_the_range_regime() -> None:
         SPEC, (detection,), side=Side.LONG, symbol="BTCUSDT",
         frame_id="frame-1", evaluated_at=NOW, situation_hint="range_band_fade",
     )
-    trending = _snapshot(regime=MarketRegime.TREND, m15=_keltner_series())
+    trending = _snapshot(
+        regime=MarketRegime.TREND,
+        m15=prepend_flat_history(
+            _keltner_series(), SPEC.candle_requirements[0].minimum_bars
+        ),
+    )
     with pytest.raises(Exception) as exc_info:
         BandFadeReversionBlueprint().materialize(opinion, _book(), trending)
     assert "regime" in str(exc_info.value)

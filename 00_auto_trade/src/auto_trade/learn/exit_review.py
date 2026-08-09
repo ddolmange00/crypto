@@ -45,6 +45,7 @@ UNEVALUABLE verdict, still recorded so the position is marked reviewed).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -57,6 +58,22 @@ from typing import List, Optional, Protocol, Sequence, Tuple
 
 from auto_trade.execute.models import OrderAction
 from auto_trade.infra.effect_store import ShadowFillRecord
+from auto_trade.infra.capture_receipts import (
+    CapturePlane,
+    CaptureReceipt,
+    install_capture_receipt_schema,
+    record_capture_receipt,
+)
+from auto_trade.learn.capture_completeness import (
+    CaptureCoordinator,
+    SqliteCaptureCompletenessManifest,
+)
+from auto_trade.learn.counterfactual import (
+    CounterfactualOutcomeV1,
+    CounterfactualStatus,
+    SqliteCounterfactualOutcomeStore,
+    source_id_digest,
+)
 from auto_trade.learn.attribution import (
     DEFAULT_MARKOUT_HORIZON_BARS,
     DEFAULT_REGRET_THRESHOLD_R,
@@ -64,10 +81,56 @@ from auto_trade.learn.attribution import (
     aggregate_realized_economics,
     attribute_position,
 )
-from auto_trade.manage.journal import ManageDecisionRecord
-from auto_trade.manage.kill_counterfactual import DISPOSITION_FLATTENED
+from auto_trade.manage.journal import ManageDecisionRecord, decision_record_digest
+from auto_trade.manage.kill_counterfactual import (
+    DISPOSITION_FLATTENED,
+    DISPOSITION_OBSERVED,
+)
+import auto_trade.learn.attribution as _attribution_module
+import auto_trade.learn.counterfactual as _counterfactual_module
+import auto_trade.manage.kill_counterfactual as _kill_counterfactual_module
+import auto_trade.manage.journal as _manage_journal_module
+import auto_trade.execute.shadow as _shadow_fill_module
 from auto_trade.observe.models import CandleBar
 from auto_trade.scenario.edge import CellKey
+
+
+def _review_code_digest() -> str:
+    """Content identity of the code that turns frozen sources into an exit verdict."""
+    paths = (
+        Path(__file__),
+        Path(_attribution_module.__file__),
+        Path(_manage_journal_module.__file__),
+    )
+    digest = hashlib.sha256()
+    for path in sorted(paths, key=lambda item: str(item)):
+        digest.update(str(path.name).encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+_REVIEW_CODE_DIGEST = _review_code_digest()
+
+
+def _counterfactual_code_digest() -> str:
+    digest = hashlib.sha256()
+    paths = (
+            Path(__file__),
+            Path(_counterfactual_module.__file__),
+            Path(_kill_counterfactual_module.__file__),
+        Path(_shadow_fill_module.__file__),
+    )
+    for path in sorted(paths, key=lambda item: str(item)):
+        digest.update(path.name.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+_COUNTERFACTUAL_CODE_DIGEST = _counterfactual_code_digest()
 
 logger = logging.getLogger(__name__)
 
@@ -326,6 +389,108 @@ class ExitReviewRecord:
     kill_flatten_net_r: Optional[float] = None
     kill_flatten_cost_r: Optional[float] = None
     kill_hold_minus_flatten_r: Optional[float] = None
+    kill_source_event_id: Optional[str] = None
+    kill_source_event_digest: Optional[str] = None
+    kill_episode_source_refs: Tuple[Tuple[str, str, str, str, str, str], ...] = ()
+    kill_episode_source_digest: Optional[str] = None
+    # Exact source closure. New reviews bind to the precise facts they consumed; legacy rows keep
+    # these sparse fields empty and are consequently readable but not promotion-grade.
+    source_fill_event_ids: Tuple[str, ...] = ()
+    source_fill_digest: Optional[str] = None
+    source_fill_economics_refs: Tuple[Tuple[str, str, bool], ...] = ()
+    source_fill_economics_digest: Optional[str] = None
+    source_decision_ids: Tuple[str, ...] = ()
+    source_decision_digest: Optional[str] = None
+    source_decision_record_refs: Tuple[Tuple[str, str], ...] = ()
+    source_decision_record_digest: Optional[str] = None
+    source_mark_count: Optional[int] = None
+    source_mark_digest: Optional[str] = None
+    review_code_digest: Optional[str] = None
+    review_config_digest: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        fill_ids = tuple(str(value).strip() for value in self.source_fill_event_ids)
+        decision_ids = tuple(str(value).strip() for value in self.source_decision_ids)
+        if any(not value for value in (*fill_ids, *decision_ids)):
+            raise ValueError("exit-review source ids must be non-empty")
+        if len(fill_ids) != len(set(fill_ids)) or len(decision_ids) != len(set(decision_ids)):
+            raise ValueError("exit-review source ids must be unique")
+        object.__setattr__(self, "source_fill_event_ids", fill_ids)
+        object.__setattr__(self, "source_decision_ids", decision_ids)
+        fill_economics_refs = tuple(
+            (str(event_id).strip(), str(digest).strip(), bool(complete))
+            for event_id, digest, complete in self.source_fill_economics_refs
+        )
+        decision_record_refs = tuple(
+            (str(decision_id).strip(), str(digest).strip())
+            for decision_id, digest in self.source_decision_record_refs
+        )
+        if any(not event_id or not digest for event_id, digest, _ in fill_economics_refs):
+            raise ValueError("source fill economics refs require non-empty ids and digests")
+        if any(not decision_id or not digest for decision_id, digest in decision_record_refs):
+            raise ValueError("source decision record refs require non-empty ids and digests")
+        if fill_economics_refs and tuple(item[0] for item in fill_economics_refs) != fill_ids:
+            raise ValueError("source fill economics refs must exactly follow fill ids")
+        if decision_record_refs and tuple(item[0] for item in decision_record_refs) != decision_ids:
+            raise ValueError("source decision record refs must exactly follow decision ids")
+        object.__setattr__(self, "source_fill_economics_refs", fill_economics_refs)
+        object.__setattr__(self, "source_decision_record_refs", decision_record_refs)
+        if fill_ids and self.source_fill_digest is None:
+            raise ValueError("source fill ids require a digest")
+        if decision_ids and self.source_decision_digest is None:
+            raise ValueError("source decision ids require a digest")
+        if self.source_fill_digest is not None and self.source_fill_digest != _source_digest(fill_ids):
+            raise ValueError("source_fill_digest does not bind source_fill_event_ids")
+        if (
+            self.source_decision_digest is not None
+            and self.source_decision_digest != _source_digest(decision_ids)
+        ):
+            raise ValueError("source_decision_digest does not bind source_decision_ids")
+        if fill_economics_refs and self.source_fill_economics_digest is None:
+            raise ValueError("source fill economics refs require a digest")
+        if (
+            self.source_fill_economics_digest is not None
+            and self.source_fill_economics_digest != _source_digest(fill_economics_refs)
+        ):
+            raise ValueError("source_fill_economics_digest does not bind exact fill economics")
+        if decision_record_refs and self.source_decision_record_digest is None:
+            raise ValueError("source decision record refs require a digest")
+        if (
+            self.source_decision_record_digest is not None
+            and self.source_decision_record_digest != _source_digest(decision_record_refs)
+        ):
+            raise ValueError("source_decision_record_digest does not bind decision content")
+        if (self.source_mark_count is None) != (self.source_mark_digest is None):
+            raise ValueError("source mark count and digest must be present together")
+        if self.source_mark_count is not None and self.source_mark_count < 0:
+            raise ValueError("source_mark_count must be non-negative")
+        source_planes_present = (
+            self.source_fill_digest is not None,
+            self.source_decision_digest is not None,
+            self.source_mark_digest is not None,
+        )
+        if any(source_planes_present) and not all(source_planes_present):
+            raise ValueError(
+                "exit-review v2 source closure requires fill, decision, and mark provenance"
+            )
+        kill_refs = tuple(
+            tuple(str(value).strip() for value in item)
+            for item in self.kill_episode_source_refs
+        )
+        if any(len(item) != 6 or any(not value for value in item) for item in kill_refs):
+            raise ValueError("kill episode source refs require six non-empty provenance fields")
+        if len(kill_refs) != len(set(kill_refs)):
+            raise ValueError("kill episode source refs must be unique")
+        object.__setattr__(self, "kill_episode_source_refs", kill_refs)
+        if (bool(kill_refs)) != (self.kill_episode_source_digest is not None):
+            raise ValueError("kill episode source refs and digest must be present together")
+        if (
+            self.kill_episode_source_digest is not None
+            and self.kill_episode_source_digest != _source_digest(kill_refs)
+        ):
+            raise ValueError("kill_episode_source_digest does not bind the full episode set")
+        if (self.review_code_digest is None) != (self.review_config_digest is None):
+            raise ValueError("review code and config digests must be present together")
 
 
 class ExitReviewConflict(RuntimeError):
@@ -336,6 +501,10 @@ class ExitReviewConflict(RuntimeError):
     already final). The append-only plane fails closed rather than silently overwrite a committed
     verdict — the ``_reviewed_ids`` gate normally prevents any recompute, so this is a defensive guard.
     """
+
+
+class KillEpisodeReadError(RuntimeError):
+    """A configured kill evidence namespace could not be read completely and exactly."""
 
 
 @dataclass(frozen=True)
@@ -362,7 +531,31 @@ class KillEpisode:
     mark_only_net_r: Optional[float]
     cost_r: Optional[float]
     complete: bool
+    source_kind: str = "legacy_unknown"
+    source_event_available_at: Optional[datetime] = None
     policy_version: Optional[str] = None
+    source_event_id: Optional[str] = None
+    source_event_digest: Optional[str] = None
+    fill_model: Optional[str] = None
+    book_frame_id: Optional[str] = None
+    book_digest: Optional[str] = None
+    book_as_of: Optional[datetime] = None
+    top_of_book_price: Optional[float] = None
+    taker_fee_rate: Optional[float] = None
+    latency_adverse_move_bps: Optional[float] = None
+    book_impact_bps: Optional[float] = None
+    reference_mark: Optional[float] = None
+    executable_price: Optional[float] = None
+    filled_quantity: Optional[float] = None
+    slippage_bps: Optional[float] = None
+    fee_quote: Optional[float] = None
+    gross_pnl_quote: Optional[float] = None
+    net_pnl_quote: Optional[float] = None
+    incremental_gross_pnl_quote: Optional[float] = None
+    incremental_net_pnl_quote: Optional[float] = None
+    incremental_net_r: Optional[float] = None
+    execution_cost_r: Optional[float] = None
+    risk_cash_basis: Optional[float] = None
 
 
 class KillEpisodeReader(Protocol):
@@ -401,16 +594,23 @@ class LedgerKillEpisodeReader:
         for namespace in self._NAMESPACES:
             try:
                 events = self._ledger.events_by_source_prefix(self._SOURCE, namespace)
-            except Exception:  # noqa: BLE001 — an evidence-read fault never breaks the review
-                logger.debug("kill-episode read failed for %s", namespace, exc_info=True)
-                continue
+            except Exception as exc:  # noqa: BLE001 - immutable review must defer on partial input
+                raise KillEpisodeReadError(
+                    f"kill-episode namespace read failed: {namespace}"
+                ) from exc
             for event in events:
-                if event.available_at > as_of or event.position_id is None:
+                if event.available_at > as_of:
                     continue
+                if event.position_id is None:
+                    raise KillEpisodeReadError(
+                        f"kill-episode event lacks position identity: {event.event_id}"
+                    )
                 payload = event.payload
                 reason = payload.get("reason")
                 if not isinstance(reason, str) or not reason:
-                    continue
+                    raise KillEpisodeReadError(
+                        f"kill-episode event has malformed reason: {event.event_id}"
+                    )
                 episodes.append(
                     KillEpisode(
                         position_id=event.position_id,
@@ -423,7 +623,55 @@ class LedgerKillEpisodeReader:
                         cost_r=_optional_float(payload.get("cost_r")),
                         complete=bool(payload.get("complete", False)),
                         # Envelope provenance (not payload): the disposition policy that priced it.
+                        source_kind=namespace.removesuffix(":"),
+                        source_event_available_at=event.available_at,
                         policy_version=event.policy_version,
+                        source_event_id=event.event_id,
+                        source_event_digest=event.payload_digest,
+                        fill_model=(
+                            str(payload["fill_model"])
+                            if isinstance(payload.get("fill_model"), str)
+                            else None
+                        ),
+                        book_frame_id=(
+                            str(payload["book_frame_id"])
+                            if isinstance(payload.get("book_frame_id"), str)
+                            else None
+                        ),
+                        book_digest=(
+                            str(payload["book_digest"])
+                            if isinstance(payload.get("book_digest"), str)
+                            else None
+                        ),
+                        book_as_of=(
+                            datetime.fromisoformat(str(payload["book_as_of"]))
+                            if isinstance(payload.get("book_as_of"), str)
+                            else None
+                        ),
+                        top_of_book_price=_optional_float(payload.get("top_of_book_price")),
+                        taker_fee_rate=_optional_float(payload.get("taker_fee_rate")),
+                        latency_adverse_move_bps=_optional_float(
+                            payload.get("latency_adverse_move_bps")
+                        ),
+                        book_impact_bps=_optional_float(payload.get("book_impact_bps")),
+                        reference_mark=_optional_float(payload.get("reference_mark")),
+                        executable_price=_optional_float(payload.get("executable_price")),
+                        filled_quantity=_optional_float(payload.get("filled_quantity")),
+                        slippage_bps=_optional_float(payload.get("slippage_bps")),
+                        fee_quote=_optional_float(payload.get("fee_quote")),
+                        gross_pnl_quote=_optional_float(payload.get("gross_pnl_quote")),
+                        net_pnl_quote=_optional_float(payload.get("net_pnl_quote")),
+                        incremental_gross_pnl_quote=_optional_float(
+                            payload.get("incremental_gross_pnl_quote")
+                        ),
+                        incremental_net_pnl_quote=_optional_float(
+                            payload.get("incremental_net_pnl_quote")
+                        ),
+                        incremental_net_r=_optional_float(
+                            payload.get("incremental_net_r")
+                        ),
+                        execution_cost_r=_optional_float(payload.get("execution_cost_r")),
+                        risk_cash_basis=_optional_float(payload.get("risk_cash_basis")),
                     )
                 )
         return tuple(sorted(episodes, key=lambda item: item.observed_at))
@@ -435,7 +683,7 @@ class ShadowFillReader(Protocol):
 
 class DecisionRecordReader(Protocol):
     def records_for_position(
-        self, position_id: str
+        self, position_id: str, *, as_of: datetime
     ) -> Tuple[ManageDecisionRecord, ...]: ...
 
 
@@ -491,7 +739,45 @@ _KILL_KEYS: Tuple[str, ...] = (
     "kill_flatten_net_r",
     "kill_flatten_cost_r",
     "kill_hold_minus_flatten_r",
+    "kill_source_event_id",
+    "kill_source_event_digest",
+    "kill_episode_source_digest",
 )
+
+_SOURCE_KEYS: Tuple[str, ...] = (
+    "source_fill_digest",
+    "source_fill_economics_digest",
+    "source_decision_digest",
+    "source_decision_record_digest",
+    "source_mark_count",
+    "source_mark_digest",
+    "review_code_digest",
+    "review_config_digest",
+)
+
+
+def _source_digest(items: Sequence[object]) -> str:
+    encoded = json.dumps(
+        list(items), sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False
+    )
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _fill_content_digest(fill: ShadowFillRecord) -> str:
+    """Bind a review to the economics it actually consumed, including legacy typed fixtures."""
+    if fill.economics_digest:
+        return fill.economics_digest
+    return _source_digest((
+        fill.event_id,
+        fill.realized_pnl,
+        fill.fee_quote,
+        fill.allocated_entry_fee_quote,
+        fill.allocated_funding_quote,
+        fill.net_pnl,
+        fill.net_r,
+        fill.slippage_bps,
+        bool(fill.funding_complete),
+    ))
 
 
 def _payload_json(record: ExitReviewRecord) -> str:
@@ -531,10 +817,26 @@ def _payload_json(record: ExitReviewRecord) -> str:
     # P2-D0-c cell axes are SPARSE: present only when the birth cell resolved. An unresolvable cell
     # therefore serializes to the EXACT pre-slice bytes, so a re-presented legacy payload is an
     # idempotent no-op rather than a false :class:`ExitReviewConflict`.
-    for key in _CELL_KEYS + _KILL_KEYS:
+    for key in _CELL_KEYS + _KILL_KEYS + _SOURCE_KEYS:
         value = getattr(record, key)
         if value is not None:
             payload[key] = value
+    if record.source_fill_event_ids:
+        payload["source_fill_event_ids"] = list(record.source_fill_event_ids)
+    if record.source_fill_economics_refs:
+        payload["source_fill_economics_refs"] = [
+            list(item) for item in record.source_fill_economics_refs
+        ]
+    if record.source_decision_ids:
+        payload["source_decision_ids"] = list(record.source_decision_ids)
+    if record.source_decision_record_refs:
+        payload["source_decision_record_refs"] = [
+            list(item) for item in record.source_decision_record_refs
+        ]
+    if record.kill_episode_source_refs:
+        payload["kill_episode_source_refs"] = [
+            list(item) for item in record.kill_episode_source_refs
+        ]
     if record.kill_observed_at is not None:
         payload["kill_observed_at"] = _iso(record.kill_observed_at)
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
@@ -555,6 +857,10 @@ class SqliteExitReviewStore:
         horizon_bars: int = DEFAULT_MARKOUT_HORIZON_BARS,
         regret_threshold_r: float = DEFAULT_REGRET_THRESHOLD_R,
         wait_deadline_seconds: float = DEFAULT_MARKOUT_WAIT_DEADLINE_SECONDS,
+        capture_manifest: SqliteCaptureCompletenessManifest | None = None,
+        capture_runtime_id: str | None = None,
+        counterfactual_store: SqliteCounterfactualOutcomeStore | None = None,
+        knowledge_clock=None,
     ) -> None:
         if horizon_bars <= 0:
             raise ValueError("horizon_bars must be positive")
@@ -567,6 +873,24 @@ class SqliteExitReviewStore:
         self._horizon_bars = int(horizon_bars)
         self._regret_threshold_r = float(regret_threshold_r)
         self._wait_deadline_seconds = float(wait_deadline_seconds)
+        self._review_code_digest = _REVIEW_CODE_DIGEST
+        self._review_config_digest = _source_digest((
+            "exit_review.config.v1",
+            self._horizon_bars,
+            self._regret_threshold_r,
+            self._wait_deadline_seconds,
+        ))
+        self._counterfactual_store = counterfactual_store
+        self._knowledge_clock = knowledge_clock or (lambda: datetime.now(timezone.utc))
+        self._capture_coordinator = (
+            None
+            if capture_manifest is None
+            else CaptureCoordinator(
+                capture_manifest,
+                runtime_id=capture_runtime_id,
+                worker="exit-review",
+            )
+        )
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
@@ -597,10 +921,17 @@ class SqliteExitReviewStore:
                     regret_kind TEXT NOT NULL,
                     realized_net_r REAL,
                     markout_final_r REAL,
-                    payload_json TEXT NOT NULL
+                    payload_json TEXT NOT NULL,
+                    visible_at TEXT
                 );
                 """
             )
+            install_capture_receipt_schema(connection)
+            columns = {
+                row["name"] for row in connection.execute("PRAGMA table_info(exit_reviews)")
+            }
+            if "visible_at" not in columns:
+                connection.execute("ALTER TABLE exit_reviews ADD COLUMN visible_at TEXT")
 
     # -- write ---------------------------------------------------------------
 
@@ -614,11 +945,27 @@ class SqliteExitReviewStore:
         _aware(record.closed_at, "closed_at")
         _aware(record.reviewed_at, "reviewed_at")
         encoded = _payload_json(record)
+        payload_digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+        expectation = (
+            None
+            if self._capture_coordinator is None
+            else self._capture_coordinator.begin(
+                tick_id=f"exit-review:{_iso(record.reviewed_at)}",
+                plane=CapturePlane.EXIT_REVIEW,
+                source_store=self.capture_source_store,
+                scope_key=record.position_id,
+                expected=1,
+                expected_digest=payload_digest,
+                opened_at=record.reviewed_at,
+                settle_after=record.reviewed_at,
+            )
+        )
         connection = self._connect()
+        receipt = None
         try:
             connection.execute("BEGIN IMMEDIATE")
             existing = connection.execute(
-                "SELECT payload_json FROM exit_reviews WHERE position_id = ?",
+                "SELECT payload_json, reviewed_at FROM exit_reviews WHERE position_id = ?",
                 (record.position_id,),
             ).fetchone()
             if existing is not None:
@@ -626,16 +973,16 @@ class SqliteExitReviewStore:
                     raise ExitReviewConflict(
                         f"position_id {record.position_id} already reviewed with a different verdict"
                     )
-                connection.execute("COMMIT")
-                return False
-            connection.execute(
+                inserted = False
+            else:
+                connection.execute(
                 """
                 INSERT INTO exit_reviews (
                     position_id, symbol, closed_at, reviewed_at, verdict, regret_kind,
                     realized_net_r, markout_final_r, payload_json
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (
+                    (
                     record.position_id,
                     record.symbol,
                     _iso(record.closed_at),
@@ -645,15 +992,60 @@ class SqliteExitReviewStore:
                     record.realized_net_r,
                     record.markout_final_r,
                     encoded,
-                ),
-            )
+                    ),
+                )
+                inserted = True
+            if expectation is not None:
+                durable_reviewed_at = (
+                    record.reviewed_at
+                    if existing is None
+                    else datetime.fromisoformat(existing["reviewed_at"])
+                )
+                receipt = CaptureReceipt(
+                    attempt_id=expectation.attempt_id,
+                    plane=CapturePlane.EXIT_REVIEW,
+                    source_store=expectation.source_store,
+                    source_key=record.position_id,
+                    source_digest=payload_digest,
+                    expectation_digest=expectation.expected_digest,
+                    written=int(inserted),
+                    duplicate=int(not inserted),
+                    conflict=0,
+                    error=0,
+                    committed_at=durable_reviewed_at,
+                    source_available_at=durable_reviewed_at,
+                )
+                record_capture_receipt(connection, receipt)
             connection.execute("COMMIT")
-            return True
         except Exception:
             connection.execute("ROLLBACK")
             raise
         finally:
             connection.close()
+        if receipt is not None:
+            self._capture_coordinator.reconcile(receipt)
+        self._seal_review_visibility()
+        return inserted
+
+    def _seal_review_visibility(self) -> None:
+        visible_at = self._knowledge_clock()
+        _aware(visible_at, "knowledge_clock")
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute(
+                "SELECT position_id, reviewed_at FROM exit_reviews WHERE visible_at IS NULL"
+            ).fetchall()
+            for row in rows:
+                row_visible = max(visible_at, datetime.fromisoformat(row["reviewed_at"]))
+                connection.execute(
+                    "UPDATE exit_reviews SET visible_at = ? WHERE position_id = ?",
+                    (_iso(row_visible), row["position_id"]),
+                )
+            connection.execute("COMMIT")
+
+    @property
+    def capture_source_store(self) -> str:
+        return Path(self._path).name
 
     # -- read ----------------------------------------------------------------
 
@@ -666,16 +1058,26 @@ class SqliteExitReviewStore:
             ).fetchone()
         return None if row is None else _record_from_row(row)
 
-    def reviews(self, *, limit: Optional[int] = None) -> Tuple[ExitReviewRecord, ...]:
+    def reviews(
+        self, *, as_of: Optional[datetime] = None, limit: Optional[int] = None
+    ) -> Tuple[ExitReviewRecord, ...]:
         """Every stored verdict, most-recently-reviewed first (the 복기 consumer read)."""
+        if as_of is not None:
+            _aware(as_of, "as_of")
+            self._seal_review_visibility()
         query = (
             "SELECT payload_json, reviewed_at FROM exit_reviews "
-            "ORDER BY reviewed_at DESC, rowid DESC"
         )
         params: tuple = ()
+        if as_of is not None:
+            query += (
+                "WHERE reviewed_at <= ? AND visible_at IS NOT NULL AND visible_at <= ? "
+            )
+            params = (_iso(as_of), _iso(as_of))
+        query += "ORDER BY reviewed_at DESC, rowid DESC"
         if limit is not None:
             query += " LIMIT ?"
-            params = (int(limit),)
+            params += (int(limit),)
         with self._connect() as connection:
             rows = connection.execute(query, params).fetchall()
         return tuple(_record_from_row(row) for row in rows)
@@ -703,7 +1105,13 @@ class SqliteExitReviewStore:
         here writes any trading/decision state — only the ``exit_reviews`` verdict rows.
         """
         _aware(now, "now")
-        fills = fill_reader.read_shadow_fills(as_of=now)
+        fills = tuple(
+            fill
+            for fill in fill_reader.read_shadow_fills(as_of=now)
+            if fill.observed_at <= now
+            and fill.available_at is not None
+            and fill.available_at <= now
+        )
         grouped: dict[str, List[ShadowFillRecord]] = {}
         for fill in fills:
             grouped.setdefault(fill.position_id, []).append(fill)
@@ -716,7 +1124,10 @@ class SqliteExitReviewStore:
                 for episode in kill_reader.kill_episodes(as_of=now):
                     kill_episodes.setdefault(episode.position_id, []).append(episode)
             except Exception:  # noqa: BLE001 — evidence read is subordinate to the verdict batch
-                logger.debug("kill-episode batch read failed (fail-soft)", exc_info=True)
+                # A configured source failing is UNKNOWN, not an observed absence.  Deferring this
+                # slow-loop write avoids permanently sealing an incomplete immutable review.
+                logger.warning("kill-episode batch read failed; exit review deferred", exc_info=True)
+                return 0
 
         already = self._reviewed_ids()
         written = 0
@@ -753,6 +1164,13 @@ class SqliteExitReviewStore:
         now: datetime,
         kill_episodes: Sequence[KillEpisode] = (),
     ) -> bool:
+        exit_fills = tuple(fill for fill in fills if fill.action in _EXIT_ACTIONS)
+        if exit_fills and not all(fill.funding_complete for fill in exit_fills):
+            # A close can land before the venue publishes the exact boundary rate/mark.  It remains
+            # a valid risk-reducing execution, but sealing an immutable review with zero funding
+            # would turn source latency into optimistic learning.  The effect-store reconciler
+            # later revises the fill economics and flips this proof bit.
+            return False
         economics = aggregate_realized_economics(fills)
         if not economics.is_closed:
             return False  # still open — nothing to review yet
@@ -790,7 +1208,7 @@ class SqliteExitReviewStore:
         # Stamped at verdict time so the attribution never depends on the reap-prone ``scenarios``
         # join. ``None`` when unresolvable — the axes then stay absent (never guessed).
         cell = birth_cell_key(fills)
-        records = decision_reader.records_for_position(position_id)
+        records = decision_reader.records_for_position(position_id, as_of=min(now, closed_at))
         attribution = attribute_position(
             position_id=position_id,
             records=records,
@@ -843,9 +1261,168 @@ class SqliteExitReviewStore:
             cell_regime=None if cell is None else cell.regime,
             cell_side=None if cell is None else cell.side.value,
             cell_style=None if cell is None else cell.style,
+            source_fill_event_ids=tuple(sorted(fill.event_id for fill in fills)),
+            source_fill_digest=_source_digest(tuple(sorted(fill.event_id for fill in fills))),
+            source_fill_economics_refs=tuple(sorted(
+                (fill.event_id, _fill_content_digest(fill), bool(fill.funding_complete))
+                for fill in fills
+            )),
+            source_fill_economics_digest=_source_digest(tuple(sorted(
+                (fill.event_id, _fill_content_digest(fill), bool(fill.funding_complete))
+                for fill in fills
+            ))),
+            source_decision_ids=tuple(sorted(record.decision_id for record in records)),
+            source_decision_digest=_source_digest(
+                tuple(sorted(record.decision_id for record in records))
+            ),
+            source_decision_record_refs=tuple(sorted(
+                (record.decision_id, decision_record_digest(record)) for record in records
+            )),
+            source_decision_record_digest=_source_digest(tuple(sorted(
+                (record.decision_id, decision_record_digest(record)) for record in records
+            ))),
+            source_mark_count=len(marks),
+            source_mark_digest=_source_digest(
+                tuple(
+                    (timestamp.astimezone(timezone.utc).isoformat(), float(price))
+                    for timestamp, price in marks
+                )
+            ),
+            review_code_digest=self._review_code_digest,
+            review_config_digest=self._review_config_digest,
             **kill,
         )
+        if self._counterfactual_store is not None:
+            self._record_kill_counterfactuals(
+                review=review,
+                fills=fills,
+                episodes=kill_episodes,
+                now=now,
+            )
         return self.record(review)
+
+    def _record_kill_counterfactuals(
+        self,
+        *,
+        review: ExitReviewRecord,
+        fills: Sequence[ShadowFillRecord],
+        episodes: Sequence[KillEpisode],
+        now: datetime,
+    ) -> None:
+        """Materialize each exact kill-flatten alternative against the actual closed fill set."""
+        if self._counterfactual_store is None:
+            return
+        actual_ids = tuple(sorted(fill.event_id for fill in fills))
+        actual_digest = source_id_digest(actual_ids)
+        for episode in episodes:
+            if (
+                episode.position_id != review.position_id
+                or episode.source_kind != "kill_exit_would_flatten"
+                or episode.disposition != DISPOSITION_OBSERVED
+                or episode.observed_at > review.closed_at
+                or not episode.source_event_id
+                or not episode.source_event_digest
+            ):
+                continue
+            market_ids = tuple(
+                sorted(
+                    value
+                    for value in (
+                        episode.source_event_id,
+                        (
+                            None
+                            if episode.book_frame_id is None
+                            else f"book:{episode.book_frame_id}"
+                        ),
+                        (
+                            None
+                            if episode.book_digest is None
+                            else f"book_digest:{episode.book_digest}"
+                        ),
+                    )
+                    if value is not None
+                )
+            )
+            required = {
+                "book_frame_id": episode.book_frame_id,
+                "book_digest": episode.book_digest,
+                "book_as_of": episode.book_as_of,
+                "fill_model": episode.fill_model,
+                "top_of_book_price": episode.top_of_book_price,
+                "executable_price": episode.executable_price,
+                "filled_quantity": episode.filled_quantity,
+                "taker_fee_rate": episode.taker_fee_rate,
+                "latency_adverse_move_bps": episode.latency_adverse_move_bps,
+                "book_impact_bps": episode.book_impact_bps,
+                "fee_quote": episode.fee_quote,
+                "execution_cost_r": episode.execution_cost_r,
+                "risk_cash_basis": episode.risk_cash_basis,
+            }
+            evaluable = episode.complete and all(value is not None for value in required.values())
+            if evaluable:
+                # ``execution_cost_r`` is measured inside the book clock and already separates
+                # book-walk+latency+fee from mark→book drift.  Remove the separately reported fee
+                # to expose pure executable slippage without double counting or losing direction.
+                slippage_quote = max(
+                    0.0,
+                    float(episode.execution_cost_r)
+                    * float(episode.risk_cash_basis)
+                    - float(episode.fee_quote),
+                )
+                status = CounterfactualStatus.EVALUABLE
+                reason = "exact_public_book_immediate_execution_cost"
+                economics = dict(
+                    gross_pnl_quote=-slippage_quote,
+                    fee_quote=float(episode.fee_quote),
+                    funding_quote=0.0,
+                    slippage_quote=slippage_quote,
+                    net_pnl_quote=-slippage_quote - float(episode.fee_quote),
+                    net_r=-float(episode.execution_cost_r),
+                )
+            else:
+                status = CounterfactualStatus.UNEVALUABLE
+                missing = tuple(sorted(name for name, value in required.items() if value is None))
+                reason = (
+                    "kill_flatten_incomplete_depth"
+                    if not episode.complete
+                    else f"kill_flatten_missing:{','.join(missing)}"
+                )
+                economics = {}
+            outcome = CounterfactualOutcomeV1(
+                root_kind="kill_episode",
+                root_id=episode.source_event_id,
+                root_digest=episode.source_event_digest,
+                candidate_id=(
+                    f"kill_flatten:{review.position_id}:"
+                    f"{episode.kill_epoch if episode.kill_epoch is not None else episode.source_event_id}"
+                ),
+                policy_version=episode.policy_version or "legacy_unversioned",
+                # Immediate flatten is a fixed treatment horizon.  Wall-clock review delay is not
+                # part of treatment identity and must not create another outcome on retry.
+                horizon_seconds=0,
+                horizon_kind="immediate_root_book",
+                economics_basis="post_root_incremental",
+                model_version=episode.fill_model or "kill_flatten.unknown_model",
+                config_digest=source_id_digest((
+                    "immediate_book_execution_cost.v1",
+                    episode.policy_version or "legacy_unversioned",
+                    episode.fill_model or "kill_flatten.unknown_model",
+                    str(episode.taker_fee_rate),
+                    str(episode.latency_adverse_move_bps),
+                )),
+                code_digest=_COUNTERFACTUAL_CODE_DIGEST,
+                status=status,
+                reason=reason,
+                actual_fill_event_ids=actual_ids,
+                actual_fill_digest=actual_digest,
+                market_source_ids=market_ids,
+                market_source_digest=source_id_digest(market_ids),
+                evaluated_at=now,
+                available_at=now,
+                written_at=now,
+                **economics,
+            )
+            self._counterfactual_store.record(outcome)
 
 
 def _join_kill_episodes(
@@ -885,6 +1462,25 @@ def _join_kill_episodes(
         return {}
     flattened = tuple(e for e in joinable if e.disposition == DISPOSITION_FLATTENED)
     episode = min(flattened or joinable, key=lambda item: item.observed_at)
+    episode_refs = tuple(sorted(
+        (
+            str(item.source_event_id or ""),
+            str(item.source_event_digest or ""),
+            item.observed_at.astimezone(timezone.utc).isoformat(),
+            (
+                item.source_event_available_at.astimezone(timezone.utc).isoformat()
+                if item.source_event_available_at is not None
+                else ""
+            ),
+            item.source_kind,
+            item.disposition,
+        )
+        for item in joinable
+    ))
+    if any(any(not value for value in item) for item in episode_refs):
+        # A verdict may remain readable without kill provenance, but a newly materialized review must
+        # never seal a partially identified episode set as exact.
+        raise KillEpisodeReadError("joinable kill episode lacks exact source provenance")
     axes: dict = {
         "kill_epoch": episode.kill_epoch,
         "kill_reason": episode.reason,
@@ -895,6 +1491,10 @@ def _join_kill_episodes(
         "kill_flatten_net_r": episode.flatten_net_r,
         "kill_flatten_cost_r": episode.cost_r,
         "kill_hold_minus_flatten_r": None,
+        "kill_source_event_id": episode.source_event_id,
+        "kill_source_event_digest": episode.source_event_digest,
+        "kill_episode_source_refs": episode_refs,
+        "kill_episode_source_digest": _source_digest(episode_refs),
     }
     realized_net_r = economics.realized_net_r
     total_risk_cash = economics.total_initial_risk_cash
@@ -987,6 +1587,28 @@ def _record_from_row(row: sqlite3.Row) -> ExitReviewRecord:
         kill_flatten_net_r=payload.get("kill_flatten_net_r"),
         kill_flatten_cost_r=payload.get("kill_flatten_cost_r"),
         kill_hold_minus_flatten_r=payload.get("kill_hold_minus_flatten_r"),
+        kill_source_event_id=payload.get("kill_source_event_id"),
+        kill_source_event_digest=payload.get("kill_source_event_digest"),
+        kill_episode_source_refs=tuple(
+            tuple(item) for item in payload.get("kill_episode_source_refs", ())
+        ),
+        kill_episode_source_digest=payload.get("kill_episode_source_digest"),
+        source_fill_event_ids=tuple(payload.get("source_fill_event_ids", ())),
+        source_fill_digest=payload.get("source_fill_digest"),
+        source_fill_economics_refs=tuple(
+            tuple(item) for item in payload.get("source_fill_economics_refs", ())
+        ),
+        source_fill_economics_digest=payload.get("source_fill_economics_digest"),
+        source_decision_ids=tuple(payload.get("source_decision_ids", ())),
+        source_decision_digest=payload.get("source_decision_digest"),
+        source_decision_record_refs=tuple(
+            tuple(item) for item in payload.get("source_decision_record_refs", ())
+        ),
+        source_decision_record_digest=payload.get("source_decision_record_digest"),
+        source_mark_count=payload.get("source_mark_count"),
+        source_mark_digest=payload.get("source_mark_digest"),
+        review_code_digest=payload.get("review_code_digest"),
+        review_config_digest=payload.get("review_config_digest"),
     )
 
 
@@ -996,6 +1618,7 @@ __all__ = [
     "ExitReviewConflict",
     "ExitReviewRecord",
     "KillEpisode",
+    "KillEpisodeReadError",
     "KillEpisodeReader",
     "LedgerKillEpisodeReader",
     "MarkSeriesReader",

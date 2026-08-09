@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+import hashlib
+import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum
@@ -542,6 +544,150 @@ _NO_RANGE_VOL_FACTS: Mapping[Timeframe, "RangeVolFacts"] = MappingProxyType({})
 
 
 @dataclass(frozen=True)
+class FundingSettlementFact:
+    """One venue-published funding charge with its exact charge mark and knowledge clock."""
+
+    settlement_at: datetime
+    funding_rate: float
+    mark_price: float
+    available_at: datetime
+    source: str = "binance_usdm_funding_history"
+
+    def __post_init__(self) -> None:
+        _aware(self.settlement_at, "settlement_at")
+        _aware(self.available_at, "available_at")
+        if self.available_at + timedelta(seconds=FUTURE_SKEW_TOLERANCE_SECONDS) < self.settlement_at:
+            raise ValueError("funding settlement cannot be available before its event")
+        if not math.isfinite(self.funding_rate):
+            raise ValueError("funding_rate must be finite")
+        if not math.isfinite(self.mark_price) or self.mark_price <= 0:
+            raise ValueError("mark_price must be finite and positive")
+        source = self.source.strip()
+        if not source:
+            raise ValueError("source must be non-empty")
+        object.__setattr__(self, "source", source)
+
+    @property
+    def digest(self) -> str:
+        encoded = json.dumps(
+            {
+                "settlement_at": self.settlement_at.isoformat(),
+                "funding_rate": self.funding_rate,
+                "mark_price": self.mark_price,
+                "source": self.source,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class FundingScheduleFact:
+    """Venue funding cadence anchored to the newest published settlement.
+
+    Binance's public ``fundingInfo`` response carries the current per-symbol interval but no
+    source event clock.  ``available_at`` is therefore the physical response clock, while
+    ``anchor_settlement_at`` is an exact event from ``fundingRate`` history.  Consumers may use
+    the pair to enumerate settlements that *should* exist; they must never invent a rate or mark.
+    """
+
+    interval_hours: int
+    anchor_settlement_at: datetime
+    available_at: datetime
+    historical_settlements: Tuple[datetime, ...] = ()
+    source: str = "binance_usdm_funding_info"
+
+    def __post_init__(self) -> None:
+        if isinstance(self.interval_hours, bool) or not isinstance(self.interval_hours, int):
+            raise ValueError("funding interval_hours must be an integer")
+        if not 1 <= self.interval_hours <= 24:
+            raise ValueError("funding interval_hours must be in [1, 24]")
+        _aware(self.anchor_settlement_at, "anchor_settlement_at")
+        _aware(self.available_at, "available_at")
+        normalized_history = tuple(self.historical_settlements)
+        if any(item.tzinfo is None or item.utcoffset() is None for item in normalized_history):
+            raise ValueError("historical funding settlements must be timezone-aware")
+        if tuple(sorted(set(normalized_history))) != normalized_history:
+            raise ValueError("historical funding settlements must be unique and ascending")
+        if normalized_history and normalized_history[-1] != self.anchor_settlement_at:
+            raise ValueError("funding schedule anchor must equal the newest historical settlement")
+        object.__setattr__(self, "historical_settlements", normalized_history)
+        source = self.source.strip()
+        if not source:
+            raise ValueError("source must be non-empty")
+        object.__setattr__(self, "source", source)
+
+    @property
+    def digest(self) -> str:
+        encoded = json.dumps(
+            {
+                "interval_hours": self.interval_hours,
+                "anchor_settlement_at": self.anchor_settlement_at.isoformat(),
+                "historical_settlements": tuple(
+                    item.isoformat() for item in self.historical_settlements
+                ),
+                "source": self.source,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+    def expected_between(self, opened_at: datetime, closed_at: datetime) -> Tuple[datetime, ...]:
+        """Enumerate venue boundaries in ``[opened_at, closed_at]`` without pricing them.
+
+        Historical boundaries come from the exact funding-history response, so a past cadence
+        change is never rewritten using today's interval.  The current interval is used only to
+        project forward from the newest published settlement.  Legacy/test facts without a
+        history retain the former single-cadence behavior but are not produced by the live source.
+        """
+        _aware(opened_at, "opened_at")
+        _aware(closed_at, "closed_at")
+        if closed_at < opened_at:
+            raise ValueError("closed_at cannot precede opened_at")
+        if self.historical_settlements:
+            if self.historical_settlements[0] > opened_at:
+                raise ValueError("funding history does not cover the position open time")
+            expected = [
+                item
+                for item in self.historical_settlements
+                if opened_at <= item <= closed_at
+            ]
+            step = timedelta(hours=self.interval_hours)
+            boundary = self.historical_settlements[-1] + step
+            for _ in range(4096):
+                if boundary > closed_at:
+                    break
+                expected.append(boundary)
+                boundary += step
+            else:  # pragma: no cover - defensive bound
+                raise ValueError("funding schedule exceeds supported forward horizon")
+            return tuple(expected)
+        step = timedelta(hours=self.interval_hours)
+        boundary = self.anchor_settlement_at
+        # One public history page supplies far more than a normal paper-shadow holding horizon,
+        # but keep malformed/extreme inputs bounded and fail loudly rather than loop forever.
+        for _ in range(4096):
+            if boundary < opened_at:
+                boundary += step
+                break
+            boundary -= step
+        else:  # pragma: no cover - defensive bound
+            raise ValueError("funding schedule exceeds supported history horizon")
+        expected: list[datetime] = []
+        for _ in range(4096):
+            if boundary > closed_at:
+                break
+            expected.append(boundary)
+            boundary += step
+        else:  # pragma: no cover - defensive bound
+            raise ValueError("funding schedule exceeds supported forward horizon")
+        return tuple(expected)
+
+
+@dataclass(frozen=True)
 class SymbolSnapshot:
     frame_id: str
     symbol: str
@@ -573,6 +719,8 @@ class SymbolSnapshot:
     # mapping means "this producer did not derive them", never "a calm tape".
     # Also OUTSIDE the frame_id fingerprint (same rationale as the trend block).
     range_vol_facts: Mapping[Timeframe, "RangeVolFacts"] = _NO_RANGE_VOL_FACTS
+    funding_settlements: Tuple[FundingSettlementFact, ...] = ()
+    funding_schedule: Optional[FundingScheduleFact] = None
 
     def __post_init__(self) -> None:
         frame_id = self.frame_id.strip()
@@ -639,6 +787,19 @@ class SymbolSnapshot:
                     f"range_vol_facts carry timeframe '{timeframe.value}' with no candles"
                 )
 
+        copied_funding = tuple(self.funding_settlements)
+        if tuple(sorted(copied_funding, key=lambda item: item.settlement_at)) != copied_funding:
+            raise ValueError("funding_settlements must be ordered by settlement_at")
+        if len({item.digest for item in copied_funding}) != len(copied_funding):
+            raise ValueError("funding_settlements must be unique")
+        if any(item.available_at > self.captured_at for item in copied_funding):
+            raise ValueError("funding settlement cannot be known after snapshot capture")
+        if self.funding_schedule is not None:
+            if not isinstance(self.funding_schedule, FundingScheduleFact):
+                raise ValueError("funding_schedule must be FundingScheduleFact")
+            if self.funding_schedule.available_at > self.captured_at:
+                raise ValueError("funding schedule cannot be known after snapshot capture")
+
         object.__setattr__(self, "frame_id", frame_id)
         object.__setattr__(self, "symbol", symbol)
         object.__setattr__(self, "fields", MappingProxyType(copied_fields))
@@ -646,3 +807,4 @@ class SymbolSnapshot:
         object.__setattr__(self, "trend_facts", MappingProxyType(copied_trend))
         object.__setattr__(self, "bar_flow_facts", MappingProxyType(copied_flow))
         object.__setattr__(self, "range_vol_facts", MappingProxyType(copied_range_vol))
+        object.__setattr__(self, "funding_settlements", copied_funding)

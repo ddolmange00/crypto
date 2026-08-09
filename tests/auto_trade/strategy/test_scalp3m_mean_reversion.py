@@ -16,6 +16,7 @@ from auto_trade.strategy.models import AnchorKind, EvidenceGroup, Side
 from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
 from tests.auto_trade.strategy.test_pilot_detectors import NOW, _bars, _book, _snapshot
 from tests.auto_trade.weapon_fixtures import all_blueprints, assembly
+from tests.auto_trade.strategy.warmup_support import prepend_flat_history
 
 
 # Overlays that still GATE this weapon. VOL_SHOCK was demoted to observe-only on 2026-07-21
@@ -39,7 +40,7 @@ def _spec() -> StrategySpec:
         allowed_regimes=frozenset({MarketRegime.RANGE}),
         candle_requirements=(
             CandleRequirement(
-                Timeframe.M3, 26, 180.0, GapPolicy.REJECT,
+                Timeframe.M3, 141, 180.0, GapPolicy.REJECT,
                 lookback_parameter="scalp3m_lookback_bars",
             ),
         ),
@@ -114,10 +115,13 @@ def _context(
     snapshot = replace(
         snapshot,
         candles={
-            Timeframe.M3: _series(
-                side,
-                trigger_close=trigger_close,
-                persistent_walk=persistent_walk,
+            Timeframe.M3: prepend_flat_history(
+                _series(
+                    side,
+                    trigger_close=trigger_close,
+                    persistent_walk=persistent_walk,
+                ),
+                141,
             )
         },
         market_conditions=conditions,
@@ -362,18 +366,18 @@ def test_l4_atr_golden_vector_survives_the_shared_atr_organ() -> None:
     ``scalp3m_atr_period`` is bounded ``lower=5`` (detectors.py:131), so the organ's ``period < 2``
     raise is unreachable from this weapon — the two contracts differ only on impossible inputs.
     """
-    from auto_trade.observe.indicators import wilder_atr
+    from auto_trade.observe.indicators import warmed_wilder_atr
     from auto_trade.weapons.L4_scalp3m_mr_scalp import detectors as l4
 
     assert not hasattr(l4, "_wilder_atr")
-    assert l4.wilder_atr is wilder_atr
+    assert l4.warmed_wilder_atr is warmed_wilder_atr
 
     for side in (Side.LONG, Side.SHORT):
         context = _context(side)
         prior = context.snapshot.candles[Timeframe.M3][:-1]  # trigger-excluded, as the detector slices
-        assert wilder_atr(prior, 14) == 1.1466055119938372
+        assert warmed_wilder_atr(prior, 14) == 0.9865405224164466
 
         detection = Scalp3mMeanReversionDetector().evaluate(context)
         assert detection is not None
-        assert detection.facts["atr"] == 1.1466055119938372
-        assert detection.facts["trigger_range_atr"] == 1.7442790733860956
+        assert detection.facts["atr"] == 0.9865405224164466
+        assert detection.facts["trigger_range_atr"] == 2.0272862133439498

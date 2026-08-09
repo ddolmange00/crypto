@@ -34,7 +34,11 @@ from auto_trade.observe.indicators import (
     ema_series,
     ema_stack,
     normalized_slope,
+    warmed_wilder_adx,
+    warmed_wilder_atr,
+    wilder_adx_lookback,
     wilder_atr,
+    wilder_lookback,
 )
 from auto_trade.observe.models import CandleBar
 from auto_trade.strategy import primitives
@@ -106,6 +110,27 @@ def test_wilder_atr_rejects_bad_period():
     for bad in (0, 1, -1, True):
         with pytest.raises(ValueError):
             wilder_atr(_ATR_BARS, bad)
+
+
+def test_wilder_warmup_contract_bounds_single_stage_seed_and_is_conservative_for_adx() -> None:
+    assert wilder_lookback(14) == 140
+    assert wilder_adx_lookback(14) == 140
+    assert (13.0 / 14.0) ** (68 - 1 - 14) < 0.02
+
+
+def test_warmed_wilder_organs_are_prefix_independent() -> None:
+    bars = tuple(
+        _bar(i, open_=100.0 + i, high=102.0 + i, low=99.0 + i, close=101.0 + i)
+        for i in range(100)
+    )
+    assert warmed_wilder_atr(bars[-139:], 14) is None
+    bars = bars + tuple(
+        _bar(i, open_=100.0 + i, high=102.0 + i, low=99.0 + i, close=101.0 + i)
+        for i in range(100, 160)
+    )
+    assert warmed_wilder_adx(bars[-139:], 14) is None
+    assert warmed_wilder_atr(bars, 14) == warmed_wilder_atr(bars[-140:], 14)
+    assert warmed_wilder_adx(bars, 14) == warmed_wilder_adx(bars[-140:], 14)
 
 
 # --------------------------------------------------------- confirmed swings
@@ -521,7 +546,7 @@ def test_bm1_private_indicator_duplicates_are_gone():
     assert not hasattr(bm1_detectors, "_ema_series")
     assert not hasattr(bm1_detectors, "_wilder_atr")
     assert bm1_detectors.ema_series is ema_series
-    assert bm1_detectors.wilder_atr is wilder_atr
+    assert bm1_detectors.warmed_wilder_atr is warmed_wilder_atr
 
 
 def test_ema_stack_aligns_to_its_periods_and_abstains_per_member():

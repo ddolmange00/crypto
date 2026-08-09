@@ -11,6 +11,7 @@ Covers the live wiring of the post-hoc trade self-critique (learn/exit_review.py
 from __future__ import annotations
 
 import ast
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -21,11 +22,17 @@ from auto_trade.infra.effect_store import ShadowFillRecord
 from auto_trade.infra.observation_snapshots import SqliteObservationSnapshotStore
 from auto_trade.learn.exit_review import (
     ExitReviewConflict,
+    KillEpisodeReadError,
+    LedgerKillEpisodeReader,
     SqliteExitReviewStore,
     marks_to_post_exit_candles,
     verdict_for,
 )
 from auto_trade.learn.attribution import RegretKind
+from auto_trade.learn.counterfactual import (
+    CounterfactualStatus,
+    SqliteCounterfactualOutcomeStore,
+)
 from auto_trade.manage.journal import ManageDecisionRecord
 from auto_trade.strategy.models import Side
 
@@ -69,6 +76,8 @@ def _fill(
         net_pnl=net_pnl,
         net_r=net_r,
         observed_at=observed_at,
+        available_at=observed_at,
+        funding_complete=True,
     )
 
 
@@ -107,8 +116,14 @@ class _DecisionReader:
     def __init__(self, records: tuple[ManageDecisionRecord, ...] = ()) -> None:
         self._records = records
 
-    def records_for_position(self, position_id: str) -> tuple[ManageDecisionRecord, ...]:
-        return tuple(r for r in self._records if r.position_id == position_id)
+    def records_for_position(
+        self, position_id: str, *, as_of: datetime
+    ) -> tuple[ManageDecisionRecord, ...]:
+        return tuple(
+            r
+            for r in self._records
+            if r.position_id == position_id and r.available_at <= as_of
+        )
 
 
 class _RaisingMarkReader:
@@ -190,6 +205,29 @@ def test_winner_that_kept_running_is_missed_runner_regret(tmp_path):
     assert review.realized_net_r == pytest.approx(0.4)
     assert review.markout_evaluable is True
     assert review.markout_final_r == pytest.approx(0.35)  # (175-140)/100
+    assert tuple(item[0] for item in review.source_fill_economics_refs) == (
+        review.source_fill_event_ids
+    )
+    assert review.source_fill_economics_digest is not None
+    assert review.source_decision_record_digest is not None
+
+
+def test_exit_review_waits_for_exact_funding_coverage(tmp_path):
+    store = _store(tmp_path)
+    marks = _mark_store(tmp_path)
+    exit_at = NOW + timedelta(minutes=30)
+    fills = list(_winner_fills(exit_at))
+    fills[-1] = replace(fills[-1], funding_complete=False)
+    _record_mark(marks, "BTCUSDT", exit_at + timedelta(minutes=1), 168.0)
+    _record_mark(marks, "BTCUSDT", exit_at + timedelta(minutes=2), 175.0)
+
+    assert store.review_matured_positions(
+        fill_reader=_FillReader(tuple(fills)),
+        decision_reader=_DecisionReader(),
+        mark_reader=marks,
+        now=exit_at + timedelta(minutes=3),
+    ) == 0
+    assert store.read(POSITION_ID) is None
 
 
 def test_winner_that_stalled_is_captured_good(tmp_path):
@@ -390,6 +428,24 @@ def test_divergent_verdict_rewrite_raises_conflict(tmp_path):
         store.record(diverged)
 
 
+def test_exit_review_rejects_partial_v2_source_closure():
+    from auto_trade.learn.exit_review import ExitReviewRecord, _source_digest
+
+    with pytest.raises(ValueError, match="fill, decision, and mark provenance"):
+        ExitReviewRecord(
+            position_id=POSITION_ID, symbol="BTCUSDT", side="long",
+            opened_at=NOW, closed_at=NOW + timedelta(minutes=30),
+            reviewed_at=NOW + timedelta(minutes=33), holding_seconds=1800.0,
+            decision_count=0, exit_channel="manage_reduce", realized_net_r=0.4,
+            cost_r=0.0, markout_evaluable=True, markout_final_r=0.35,
+            markout_horizon_bars=2, regret_kind=RegretKind.MISSED_RUNNER.value,
+            regret_threshold_r=0.25, verdict="regret", reason="source closure probe",
+            terminal_situation=None, terminal_action=None, terminal_reason=None,
+            source_fill_event_ids=("fill-1",),
+            source_fill_digest=_source_digest(("fill-1",)),
+        )
+
+
 def test_batch_is_failsoft_when_mark_source_raises(tmp_path):
     store = _store(tmp_path)
     exit_at = NOW + timedelta(minutes=30)
@@ -447,6 +503,48 @@ def test_observation_marks_after_bounds(tmp_path):
     assert [p for _, p in got] == [101.0, 102.0]  # excludes the base mark and the minute-3 mark
 
 
+def test_observation_marks_after_excludes_late_captured_backfill(tmp_path):
+    marks = _mark_store(tmp_path)
+    event_at = NOW + timedelta(minutes=1)
+    marks.record(
+        "BTCUSDT",
+        event_at,
+        captured_at=NOW + timedelta(minutes=10),
+        frame_id="late-captured-mark",
+        data_health="HEALTHY",
+        regime="trend",
+        overlays="",
+        condition_evidence="",
+        condition_revision=1,
+        level_book_quality="ok",
+        levels_json="[]",
+        mark_price=101.0,
+    )
+
+    assert marks.marks_after(
+        "BTCUSDT", NOW, until=NOW + timedelta(minutes=5)
+    ) == []
+
+
+def test_exit_review_rejects_future_available_fills_from_adversarial_reader(tmp_path):
+    close_at = NOW + timedelta(minutes=1)
+    cut = close_at + timedelta(minutes=10)
+    future = cut + timedelta(hours=1)
+    fills = tuple(
+        replace(fill, available_at=future)
+        for fill in _winner_fills(close_at)
+    )
+    store = _store(tmp_path)
+
+    assert store.review_matured_positions(
+        fill_reader=_FillReader(fills),
+        decision_reader=_DecisionReader(),
+        mark_reader=_mark_store(tmp_path),
+        now=cut,
+    ) == 0
+    assert store.reviews() == ()
+
+
 # --------------------------------------------------------------------------- lookahead firewall
 
 
@@ -497,9 +595,33 @@ def _kill_event(
         "complete": complete,
     }
     if net_r is not None:
-        payload["net_r"] = net_r
-        payload["mark_only_net_r"] = mark_only_net_r
-        payload["cost_r"] = cost_r
+        payload.update(
+            {
+                "net_r": net_r,
+                "mark_only_net_r": mark_only_net_r,
+                "cost_r": cost_r,
+                "fill_model": "public_book_taker",
+                "book_frame_id": "book-frame-kill-1",
+                "book_digest": "book-content-digest-kill-1",
+                "book_as_of": observed_at.isoformat(),
+                "top_of_book_price": 100.0,
+                "taker_fee_rate": 0.001,
+                "latency_adverse_move_bps": 0.0,
+                "book_impact_bps": 500.0,
+                "reference_mark": 100.0,
+                "executable_price": 95.0,
+                "filled_quantity": 1.0,
+                "slippage_bps": 500.0,
+                "fee_quote": 0.1,
+                "gross_pnl_quote": -5.0,
+                "net_pnl_quote": -5.1,
+                "incremental_gross_pnl_quote": -5.0,
+                "incremental_net_pnl_quote": -5.1,
+                "incremental_net_r": -0.051,
+                "execution_cost_r": 0.051,
+                "risk_cash_basis": 100.0,
+            }
+        )
     return build_event(
         event_type=(
             "kill_exit.flatten_estimate" if disposition == "flattened" else "kill_exit.would_flatten"
@@ -580,6 +702,54 @@ def test_kill_episode_joins_the_actual_hold_outcome_by_epoch(tmp_path):
     reopened = SqliteExitReviewStore(tmp_path / "learning.sqlite3", horizon_bars=2)
     rehydrated = reopened.read(POSITION_ID)
     assert rehydrated == review
+
+
+def test_mature_exit_materializes_exact_kill_counterfactual_sources_and_economics(tmp_path):
+    exit_at = NOW + timedelta(minutes=30)
+    learning_db = tmp_path / "learning.sqlite3"
+    counterfactuals = SqliteCounterfactualOutcomeStore(learning_db)
+    store = SqliteExitReviewStore(
+        learning_db,
+        horizon_bars=2,
+        counterfactual_store=counterfactuals,
+    )
+    marks = _mark_store(tmp_path)
+    _record_mark(marks, "BTCUSDT", exit_at + timedelta(minutes=1), 141.0)
+    _record_mark(marks, "BTCUSDT", exit_at + timedelta(minutes=2), 142.0)
+    event = _kill_event(
+        sequence="kill_exit_would_flatten:7:drawdown:limit:p",
+        observed_at=NOW + timedelta(minutes=10),
+        disposition="observed",
+        policy_version="kill.v1",
+    )
+    assert store.review_matured_positions(
+        fill_reader=_FillReader(_winner_fills(exit_at)),
+        decision_reader=_DecisionReader(),
+        mark_reader=marks,
+        now=exit_at + timedelta(minutes=3),
+        kill_reader=_kill_reader(event),
+    ) == 1
+
+    (outcome,) = counterfactuals.outcomes(as_of=exit_at + timedelta(minutes=3))
+    assert outcome.status is CounterfactualStatus.EVALUABLE
+    assert outcome.root_id == event.event_id
+    assert outcome.actual_fill_event_ids == ("e1", "x1")
+    assert outcome.market_source_ids == (
+        "book:book-frame-kill-1",
+        "book_digest:book-content-digest-kill-1",
+        event.event_id,
+    )
+    assert outcome.gross_pnl_quote == pytest.approx(-5.0)
+    assert outcome.fee_quote == pytest.approx(0.1)
+    assert outcome.funding_quote == pytest.approx(0.0)
+    assert outcome.slippage_quote == pytest.approx(5.0)
+    assert outcome.net_pnl_quote == pytest.approx(-5.1)
+    assert outcome.net_r == pytest.approx(-0.051)
+    assert outcome.code_digest
+    assert outcome.horizon_seconds == 0
+    assert outcome.horizon_kind == "immediate_root_book"
+    assert outcome.economics_basis == "post_root_incremental"
+    assert outcome.reason == "exact_public_book_immediate_execution_cost"
 
 
 def test_kill_join_is_absent_when_the_position_never_met_a_kill(tmp_path):
@@ -701,6 +871,8 @@ def test_join_prefers_the_flattened_episode_over_an_earlier_observation(tmp_path
     assert review.kill_disposition == "flattened"
     assert review.kill_observed_at == flattened_at  # NOT the earlier observation
     assert review.kill_episode_count == 2  # the earlier episode is still counted, not hidden
+    assert len(review.kill_episode_source_refs) == 2
+    assert review.kill_episode_source_digest is not None
     # And the policy that priced the SELECTED episode rides along (no silent pooling).
     assert review.kill_policy_version == "kill_exit;flatten=drawdown:+manual:;observe=-"
 
@@ -778,7 +950,7 @@ def test_mark_only_degraded_episode_joins_without_a_delta(tmp_path):
     assert review.kill_hold_minus_flatten_r is None
 
 
-def test_kill_reader_failure_never_blocks_the_verdict_batch(tmp_path):
+def test_kill_reader_failure_defers_immutable_verdict_instead_of_sealing_absence(tmp_path):
     class _RaisingKillReader:
         def kill_episodes(self, *, as_of):
             raise RuntimeError("evidence ledger unavailable")
@@ -790,5 +962,50 @@ def test_kill_reader_failure_never_blocks_the_verdict_batch(tmp_path):
         exit_at=exit_at,
         kill_reader=_RaisingKillReader(),
     )
+    assert written == 0
+    assert store.read(POSITION_ID) is None
+
+
+def test_concrete_kill_reader_rejects_a_partial_namespace_read() -> None:
+    class _PartialLedger:
+        def events_by_source_prefix(self, source, namespace):
+            if namespace == "kill_exit_would_flatten:":
+                raise OSError("one evidence namespace is unavailable")
+            return ()
+
+    with pytest.raises(KillEpisodeReadError, match="namespace read failed"):
+        LedgerKillEpisodeReader(_PartialLedger()).kill_episodes(as_of=NOW)
+
+
+def test_new_review_binds_exact_fill_decision_and_mark_sources(tmp_path):
+    exit_at = NOW + timedelta(minutes=30)
+    store, written = _mature_review(tmp_path, _winner_fills(exit_at), exit_at=exit_at)
     assert written == 1
-    assert store.read(POSITION_ID).kill_epoch is None
+    review = store.read(POSITION_ID)
+    assert review is not None
+    assert review.source_fill_event_ids == ("e1", "x1")
+    assert review.source_fill_digest
+    assert review.source_decision_digest
+    assert review.source_mark_count is not None
+    assert review.source_mark_digest
+    assert review.review_code_digest
+    assert review.review_config_digest
+
+
+def test_exit_review_is_not_pit_visible_before_its_postcommit_seal(tmp_path):
+    exit_at = NOW + timedelta(minutes=30)
+    review_now = exit_at + timedelta(minutes=3)
+    visible_at = review_now + timedelta(minutes=10)
+    store = _store(tmp_path, knowledge_clock=lambda: visible_at)
+    marks = _mark_store(tmp_path)
+    _record_mark(marks, "BTCUSDT", exit_at + timedelta(minutes=1), 141.0)
+    _record_mark(marks, "BTCUSDT", exit_at + timedelta(minutes=2), 142.0)
+    assert store.review_matured_positions(
+        fill_reader=_FillReader(_winner_fills(exit_at)),
+        decision_reader=_DecisionReader(),
+        mark_reader=marks,
+        now=review_now,
+    ) == 1
+
+    assert store.reviews(as_of=visible_at - timedelta(microseconds=1)) == ()
+    assert len(store.reviews(as_of=visible_at)) == 1

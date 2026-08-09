@@ -16,6 +16,7 @@ from datetime import timedelta
 
 import pytest
 
+from auto_trade.execute.approval import ApprovalConflict
 from auto_trade.execute.models import (
     ManagementApproval,
     OrderAction,
@@ -24,6 +25,7 @@ from auto_trade.execute.models import (
 )
 from auto_trade.infra.effect_store import SqliteEffectStore
 from auto_trade.infra.ownership import SqliteOwnershipStore
+from auto_trade.observe.models import FundingScheduleFact, FundingSettlementFact
 from auto_trade.strategy.models import Side
 from tests.auto_trade.infra.test_shadow_account_ledger import (
     NOW,
@@ -42,6 +44,15 @@ from tests.auto_trade.infra.test_shadow_account_ledger import (
 # 16:00 boundary exactly once; +13h = next-day 01:03 crosses 16:00 and 00:00 (two boundaries).
 _ONE_BOUNDARY = timedelta(hours=5)
 _TWO_BOUNDARIES = timedelta(hours=13)
+
+
+def _exact_funding(at, *, rate, mark, available_delay=timedelta(minutes=1)):
+    return FundingSettlementFact(
+        settlement_at=at,
+        funding_rate=rate,
+        mark_price=mark,
+        available_at=at + available_delay,
+    )
 
 
 def _lease_through(path, duration):
@@ -108,12 +119,23 @@ def _full_reduce(entry_order, projection, *, quantity, client_order_id):
     return build_reduce_order(approval, projection, client_order_id=client_order_id, close_reason="manage:test")
 
 
-def _open_position(path, *, side=Side.LONG, fee_rate=0.0, entry_price=100.0):
+def _open_position(
+    path,
+    *,
+    side=Side.LONG,
+    fee_rate=0.0,
+    entry_price=100.0,
+    knowledge_clock=None,
+):
     if side is Side.LONG:
         order, decision = _entry_order_qty_10("funding-entry")
     else:
         order, decision = _entry_order_for_side(Side.SHORT)
-    store = SqliteEffectStore(path, shadow_fee_rate=fee_rate)
+    store = SqliteEffectStore(
+        path,
+        shadow_fee_rate=fee_rate,
+        knowledge_clock=knowledge_clock or (lambda: NOW),
+    )
     store.prepare(order, decision.reservation)
     lease = _lease(path)
     _claim_entry(store, order, decision, lease)
@@ -228,6 +250,76 @@ def test_multiple_boundaries_accrue_once_each(tmp_path) -> None:
     assert [float(row["funding_amount"]) for row in rows] == pytest.approx([-0.1, -0.1])
 
 
+def test_exact_history_uses_each_boundary_rate_and_mark_without_current_value_backfill(tmp_path) -> None:
+    path = tmp_path / "exact-history.sqlite3"
+    store, _, order, _ = _open_position(path)
+    position_id = _position_id(order)
+    first_at = NOW.replace(hour=16, minute=0, second=0, microsecond=0)
+    second_at = (NOW + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    facts = (
+        _exact_funding(first_at, rate=0.0001, mark=100.0),
+        _exact_funding(second_at, rate=-0.0002, mark=120.0),
+    )
+
+    accrued = store.accrue_exact_position_funding(
+        position_id,
+        settlements=facts,
+        now=second_at + timedelta(minutes=2),
+    )
+
+    assert accrued == pytest.approx((-10 * 100 * 0.0001) + (-10 * 120 * -0.0002))
+    rows = _settlement_rows(path, position_id)
+    assert [float(row["mark"]) for row in rows] == pytest.approx([100.0, 120.0])
+    assert [float(row["funding_rate"]) for row in rows] == pytest.approx([0.0001, -0.0002])
+    assert all(row["source_digest"] and row["written_at"] for row in rows)
+
+
+def test_exact_history_does_not_backdate_a_late_available_settlement(tmp_path) -> None:
+    path = tmp_path / "exact-late.sqlite3"
+    store, _, order, _ = _open_position(path)
+    position_id = _position_id(order)
+    boundary = NOW.replace(hour=16, minute=0, second=0, microsecond=0)
+    fact = _exact_funding(
+        boundary,
+        rate=0.0001,
+        mark=100.0,
+        available_delay=timedelta(hours=1),
+    )
+
+    assert store.accrue_exact_position_funding(
+        position_id,
+        settlements=(fact,),
+        now=boundary + timedelta(minutes=5),
+    ) == 0.0
+    assert _settlement_rows(path, position_id) == []
+    assert store.accrue_exact_position_funding(
+        position_id,
+        settlements=(fact,),
+        now=boundary + timedelta(hours=1),
+    ) == pytest.approx(-0.1)
+
+
+def test_exact_history_rejects_a_different_source_for_the_same_grid(tmp_path) -> None:
+    path = tmp_path / "exact-grid-conflict.sqlite3"
+    store, _, order, _ = _open_position(path)
+    position_id = _position_id(order)
+    boundary = NOW.replace(hour=16, minute=0, second=0, microsecond=0)
+    first = _exact_funding(boundary, rate=0.0001, mark=100.0)
+    revised = _exact_funding(boundary, rate=0.0002, mark=100.0)
+    known_at = boundary + timedelta(minutes=2)
+
+    assert store.accrue_exact_position_funding(
+        position_id, settlements=(first,), now=known_at
+    ) == pytest.approx(-0.1)
+    with pytest.raises(ApprovalConflict, match="different exact source digest"):
+        store.accrue_exact_position_funding(
+            position_id, settlements=(revised,), now=known_at
+        )
+    rows = _settlement_rows(path, position_id)
+    assert len(rows) == 1
+    assert rows[0]["source_digest"] == first.digest
+
+
 # ============================ guards ============================
 
 
@@ -278,6 +370,133 @@ def test_no_accrual_after_full_close(tmp_path) -> None:
     )
 
 
+def test_late_exact_fact_revises_a_closed_fill_and_releases_learning_coverage(tmp_path) -> None:
+    path = tmp_path / "late-closed-exact.sqlite3"
+    physical_clock = [NOW]
+    store, _, order, projection = _open_position(
+        path, fee_rate=0.0, knowledge_clock=lambda: physical_clock[0]
+    )
+    position_id = _position_id(order)
+    boundary = NOW.replace(hour=16, minute=0, second=0, microsecond=0)
+    close_at = boundary + timedelta(minutes=1)
+    schedule = FundingScheduleFact(
+        interval_hours=8,
+        anchor_settlement_at=boundary - timedelta(hours=8),
+        available_at=close_at,
+    )
+    close = _full_reduce(order, projection, quantity=10.0, client_order_id="late-close")
+    store.prepare_management(close)
+    lease = _lease_through(path, timedelta(hours=5))
+
+    store.record_execution(
+        _fill(
+            close,
+            event_id="late-close-fill",
+            price=110.0,
+            sequence=2,
+            observed_at=close_at,
+            available_at=close_at,
+        ),
+        lease,
+        funding_schedule=schedule,
+        funding_schedule_checked=True,
+    )
+
+    before = next(fill for fill in store.read_shadow_fills(as_of=close_at) if fill.action is OrderAction.REDUCE)
+    assert before.funding_complete is False
+    assert before.allocated_funding_quote == 0.0
+    fact = FundingSettlementFact(
+        settlement_at=boundary,
+        funding_rate=0.0001,
+        mark_price=100.0,
+        available_at=boundary + timedelta(minutes=10),
+    )
+
+    future_schedule = FundingScheduleFact(
+        interval_hours=8,
+        anchor_settlement_at=boundary,
+        available_at=close_at + timedelta(days=1),
+    )
+    revision_visible_at = fact.available_at + timedelta(minutes=5)
+    physical_clock[0] = revision_visible_at
+    assert store.reconcile_exact_funding_for_symbol(
+        order.symbol,
+        settlements=(),
+        schedule=future_schedule,
+        now=close_at,
+    ) == 0
+    still_incomplete = next(
+        fill
+        for fill in store.read_shadow_fills(as_of=close_at)
+        if fill.action is OrderAction.REDUCE
+    )
+    assert still_incomplete.funding_complete is False
+
+    assert store.reconcile_exact_funding_for_symbol(
+        order.symbol,
+        settlements=(fact,),
+        schedule=FundingScheduleFact(
+            interval_hours=8,
+            anchor_settlement_at=boundary,
+            available_at=fact.available_at,
+        ),
+        now=fact.available_at,
+    ) == 1
+
+    historical = next(
+        fill
+        for fill in store.read_shadow_fills(as_of=close_at)
+        if fill.action is OrderAction.REDUCE
+    )
+    assert historical.funding_complete is False
+    assert historical.allocated_funding_quote == 0.0
+    assert historical.net_pnl == pytest.approx(100.0)
+
+    before_commit_visibility = next(
+        fill
+        for fill in store.read_shadow_fills(as_of=fact.available_at)
+        if fill.action is OrderAction.REDUCE
+    )
+    assert before_commit_visibility.funding_complete is False
+    assert before_commit_visibility.allocated_funding_quote == 0.0
+
+    after = next(
+        fill
+        for fill in store.read_shadow_fills(as_of=revision_visible_at)
+        if fill.action is OrderAction.REDUCE
+    )
+    assert after.funding_complete is True
+    assert after.allocated_funding_quote == pytest.approx(-0.1)
+    assert after.net_pnl == pytest.approx(99.9)
+
+    # A corrupt/out-of-order revision cannot become PIT-visible before its physical write clock.
+    written_later = revision_visible_at + timedelta(hours=1)
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "UPDATE shadow_fill_economics_revisions_v1 SET written_at = ?",
+            (written_later.isoformat(),),
+        )
+    before_write = next(
+        fill
+        for fill in store.read_shadow_fills(as_of=fact.available_at)
+        if fill.action is OrderAction.REDUCE
+    )
+    assert before_write.funding_complete is False
+    assert before_write.allocated_funding_quote == 0.0
+    after_write = next(
+        fill
+        for fill in store.read_shadow_fills(as_of=written_later)
+        if fill.action is OrderAction.REDUCE
+    )
+    assert after_write.funding_complete is True
+    assert after_write.allocated_funding_quote == pytest.approx(-0.1)
+    assert _funding_pnl(path) == pytest.approx(-0.1)
+    with sqlite3.connect(path) as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM shadow_fill_economics_revisions_v1"
+        ).fetchone()[0] == 1
+
+
 # ============================ close attribution (net_pnl / net_r) ============================
 
 
@@ -318,9 +537,11 @@ def test_full_close_folds_signed_funding_into_net_pnl_and_net_r(tmp_path) -> Non
     # with funding folded in.
     assert fill.net_r == pytest.approx(fill.net_pnl / fill.initial_risk_cash)
     assert _allocated_funding(path, position_id) == pytest.approx([-0.1])
-    # Full close retires the settlement ledger + baseline (funding is fully attributed to the fill),
-    # so the funding tables never outgrow the set of open positions.
-    assert _settlement_rows(path, position_id) == []
+    # The mutable cursor is retired, while the per-grid source remains for economic replay.
+    rows = _settlement_rows(path, position_id)
+    assert len(rows) == 1
+    assert rows[0]["settlement_at"] is not None
+    assert rows[0]["available_at"] is not None
 
 
 def test_backdated_close_excludes_future_funding_from_net_pnl_and_equity(tmp_path) -> None:
@@ -363,7 +584,10 @@ def test_backdated_close_excludes_future_funding_from_net_pnl_and_equity(tmp_pat
     assert _allocated_funding(path, position_id) == pytest.approx([0.0])
     # And reversed out of equity on the full close (no double book, no residual lookahead).
     assert _funding_pnl(path) == pytest.approx(0.0)
-    assert _settlement_rows(path, position_id) == []
+    # The later-known settlement remains as provenance but was excluded from this fill/equity cut.
+    rows = _settlement_rows(path, position_id)
+    assert len(rows) == 1
+    assert rows[0]["available_at"] is not None
 
 
 def test_baseline_anchors_to_entry_fill_not_first_observation(tmp_path) -> None:
@@ -453,6 +677,10 @@ def test_fee_only_close_is_byte_identical_when_no_funding_accrued(tmp_path) -> N
     entry_fee = 100.0 * 10.0 * fee_rate
     exit_fee = 110.0 * 10.0 * fee_rate
     assert fill.net_pnl == pytest.approx(realized - entry_fee - exit_fee)
+    # Missing schedule proof is not proof that the hold crossed no funding boundary.  The fill is
+    # readable for operations, but remains ineligible for promotion-grade learning until exact
+    # venue history closes the interval.
+    assert fill.funding_complete is False
     assert _funding_pnl(path) == pytest.approx(0.0)
     assert _allocated_funding(path, position_id) == pytest.approx([0.0])
 

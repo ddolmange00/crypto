@@ -7,8 +7,35 @@ from typing import Tuple
 
 from auto_trade.observe.quality import FieldQuality
 from auto_trade.observe.models import candle_cadence_errors
+from auto_trade.observe.indicators import wilder_adx_lookback, wilder_lookback
 from auto_trade.strategy.detector import DetectionContext
-from auto_trade.strategy.spec import FieldValueKind, GapPolicy
+from auto_trade.strategy.pattern_primitives import supertrend_lookback
+from auto_trade.strategy.spec import CandleRequirement, FieldValueKind, GapPolicy, StrategySpec
+
+
+def effective_candle_bars(spec: StrategySpec, requirement: CandleRequirement) -> int:
+    """One SSOT for declared analysis windows and recursive-indicator warm-up.
+
+    The extra bar is deliberately conservative: it covers organs calculated on the
+    trigger-excluded prefix while costing only one row for trigger-included consumers.
+    """
+    required = requirement.minimum_bars
+    if requirement.lookback_parameter is not None:
+        required = max(
+            required,
+            int(spec.parameters[requirement.lookback_parameter]) + requirement.lookback_offset,
+        )
+    for name in requirement.indicator_period_parameters:
+        period = int(spec.parameters[name])
+        if "_adx_period" in name:
+            warmup = wilder_adx_lookback(period)
+        elif "_st_period" in name:
+            warmup = supertrend_lookback(period)
+        else:
+            warmup = wilder_lookback(period)
+        offset = 1 if name in requirement.trigger_excluded_indicator_parameters else 0
+        required = max(required, warmup + offset)
+    return required
 
 
 def _age_reason(prefix: str, name: str, age: float, maximum: float) -> str | None:
@@ -68,13 +95,7 @@ def requirement_disqualifiers(context: DetectionContext) -> Tuple[str, ...]:
     for requirement in spec.candle_requirements:
         series = tuple(snapshot.candles.get(requirement.timeframe, ()))
         label = requirement.timeframe.value
-        minimum_bars = requirement.minimum_bars
-        if requirement.lookback_parameter is not None:
-            minimum_bars = max(
-                minimum_bars,
-                int(spec.parameters[requirement.lookback_parameter])
-                + requirement.lookback_offset,
-            )
+        minimum_bars = effective_candle_bars(spec, requirement)
         if len(series) < minimum_bars:
             reasons.append(f"required_candles_insufficient:{label}")
             continue

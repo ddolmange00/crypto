@@ -35,6 +35,11 @@ import math
 from typing import List
 
 from auto_trade.manage.models import Situation, SituationFact
+from auto_trade.manage.evaluations import (
+    PredicateState,
+    ProducerEvaluationBatchV1,
+    build_producer_batch,
+)
 from auto_trade.manage.ports import ManageFrame
 from auto_trade.strategy.models import Side
 
@@ -44,7 +49,7 @@ def _breached_downside(mark: float, level: float, side: Side) -> bool:
     return mark <= level if side is Side.LONG else mark >= level
 
 
-def classify_hard_situations(frame: ManageFrame) -> tuple[SituationFact, ...]:
+def _classify_hard_facts(frame: ManageFrame) -> tuple[SituationFact, ...]:
     position = frame.position
     side = position.side
     mark = frame.mark_price
@@ -174,4 +179,59 @@ def classify_hard_situations(frame: ManageFrame) -> tuple[SituationFact, ...]:
     return tuple(facts)
 
 
-__all__ = ["classify_hard_situations"]
+_HARD_SITUATIONS = (
+    Situation.LIQUIDATION_IMMINENT,
+    Situation.EXCHANGE_DEGRADED_WITH_POSITION,
+    Situation.KILL_EXIT_REQUIRED,
+    Situation.STRUCTURAL_INVALIDATION,
+    Situation.PROTECTION_DEBT,
+    Situation.SCENARIO_EXPIRED,
+    Situation.TP1_REACHED,
+    Situation.TIME_BUDGET_EXHAUSTED,
+    Situation.NO_MATERIAL_CHANGE,
+)
+
+
+def evaluate_hard_situations(frame: ManageFrame) -> ProducerEvaluationBatchV1:
+    """Evaluate every hard predicate once, preserving missing-input abstentions."""
+    facts = _classify_hard_facts(frame)
+    by_situation = {fact.situation: fact for fact in facts}
+    position = frame.position
+    unavailable = {
+        Situation.LIQUIDATION_IMMINENT: position.liquidation_guard_price is None,
+        Situation.STRUCTURAL_INVALIDATION: position.invalidation_price is None,
+        Situation.SCENARIO_EXPIRED: position.scenario_expiry is None,
+        Situation.TP1_REACHED: position.take_profit_1 is None,
+        Situation.TIME_BUDGET_EXHAUSTED: position.time_budget_deadline is None,
+    }
+    rows = []
+    for situation in _HARD_SITUATIONS:
+        fact = by_situation.get(situation)
+        if fact is not None:
+            state = PredicateState.FIRED
+            reason = "predicate_true"
+            refs = fact.evidence_refs
+        elif unavailable.get(situation, False):
+            state = PredicateState.UNEVALUABLE
+            reason = "required_boundary_missing"
+            refs = ()
+        else:
+            state = PredicateState.NOT_FIRED
+            reason = "predicate_false"
+            refs = ()
+        rows.append((situation.value, situation, state, reason, refs))
+    return build_producer_batch(
+        producer_id="manage.hard",
+        producer_version="hard.v1",
+        observed_at=frame.observed_at,
+        input_payload=frame,
+        rows=rows,
+    )
+
+
+def classify_hard_situations(frame: ManageFrame) -> tuple[SituationFact, ...]:
+    """Compatibility projection of the canonical three-state hard evaluation."""
+    return evaluate_hard_situations(frame).facts
+
+
+__all__ = ["classify_hard_situations", "evaluate_hard_situations"]

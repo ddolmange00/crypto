@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import math
-from typing import List, Optional, Tuple
+from types import MappingProxyType
+from typing import List, Mapping, Optional, Sequence, Tuple
 
 from auto_trade.levels.config import LevelConfig
 from auto_trade.levels.models import (
@@ -24,6 +25,28 @@ from auto_trade.levels.swing import SwingLevelFacts, build_swing_levels
 from auto_trade.observe.health import DataHealthState
 from auto_trade.observe.models import SymbolSnapshot, Timeframe
 from auto_trade.observe.quality import FieldQuality
+
+
+# The transitional LevelBook used the whole snapshot window.  Indicator warm-up and
+# weapon-roster changes therefore moved VPVR/SWING/round-grid geometry even though no
+# level policy changed.  Pin the pre-warm-up structural horizons explicitly: fetch may
+# carry a wider recursive-indicator prefix, but structure keeps its own suffix.
+LEVEL_BOOK_STRUCTURAL_WINDOW_BARS: Mapping[Timeframe, int] = MappingProxyType(
+    {
+        Timeframe.M1: 8,
+        Timeframe.M3: 31,
+        Timeframe.M5: 45,
+        Timeframe.M15: 105,
+        Timeframe.H1: 269,
+        Timeframe.H4: 155,
+    }
+)
+
+
+def _structural_window(timeframe: Timeframe, candles: Sequence) -> tuple:
+    limit = LEVEL_BOOK_STRUCTURAL_WINDOW_BARS.get(timeframe)
+    series = tuple(candles)
+    return series if limit is None else series[-limit:]
 
 
 def _book_quality(state: DataHealthState) -> LevelBookQuality:
@@ -173,7 +196,11 @@ def build_level_book(snapshot: SymbolSnapshot, config: LevelConfig) -> LevelBook
     nodes: List[Level] = []
     errors = []
     abstained_timeframes: List[str] = []
-    for timeframe, candles in sorted(snapshot.candles.items(), key=lambda item: item[0].value):
+    structural_candles = {
+        timeframe: _structural_window(timeframe, candles)
+        for timeframe, candles in snapshot.candles.items()
+    }
+    for timeframe, candles in sorted(structural_candles.items(), key=lambda item: item[0].value):
         if len(candles) < config.minimum_candles:
             # B1 (2026-07-27): a window too SHORT to even attempt a profile is an UNJUDGED horizon
             # (the same abstain family as LV-1's sub-fee-range windows), not a book defect. The
@@ -276,10 +303,11 @@ def build_level_book(snapshot: SymbolSnapshot, config: LevelConfig) -> LevelBook
     # 구조를 판정하지 못함"이지 "십진 좌표가 없음"이 아니므로, abstain 루프 **밖**에서 관측 도메인
     # 전체(전 TF 확정봉의 최저~최고)로 1회 산출한다(F11 의 단일-판정 계약은 구조 계보에만 적용된다).
     # 유효한 마크는 위 mark 가드가 이미 보장했다 — UNUSABLE 책은 여기 도달 전에 반환되므로 라운드
-    # 좌표도 자연히 비어 있다(척도의 권위인 마크가 없는 책에 격자를 싣지 않는다).
-    round_levels = _round_levels_from_domain(snapshot, mark_price)
+    # 좌표도 자연히 비어 있다(척도의 권위인 마크가 없는 책에 격자를 싣지 않는다). 여기서
+    # "전 TF"는 fetch 전체가 아니라 위에서 고정한 LevelBook 구조 suffix다.
+    round_levels = _round_levels_from_domain(structural_candles, mark_price)
     naked_pocs = build_naked_poc_facts(
-        snapshot.candles.get(Timeframe.H1, ()),
+        structural_candles.get(Timeframe.H1, ()),
         symbol=snapshot.symbol,
         source_frame_id=snapshot.frame_id,
         watermark=snapshot.coherent_watermark,
@@ -305,27 +333,30 @@ def build_level_book(snapshot: SymbolSnapshot, config: LevelConfig) -> LevelBook
     )
 
 
-def _observed_domain(snapshot: SymbolSnapshot) -> Optional[Tuple[float, float]]:
-    """전 타임프레임 확정봉의 ``(최저 low, 최고 high)`` — 라운드 격자의 관측 도메인.
+def _observed_domain(
+    candles_by_timeframe: Mapping[Timeframe, Sequence],
+) -> Optional[Tuple[float, float]]:
+    """고정 구조 suffix 전체의 ``(최저 low, 최고 high)`` — 라운드 격자의 관측 도메인.
 
-    스냅샷의 캔들은 전부 watermark 로 절단된 확정봉이므로(observe/builder), 이 범위가 곧
-    "이 프레임이 실제로 관측한 가격 도메인"이다. 캔들이 하나도 없으면 도메인이 없다(``None``)
+    입력 캔들은 전부 watermark 로 절단된 확정봉이며, fetch의 indicator-only prefix는 호출 전
+    제거된다. 따라서 unrelated warm-up/roster 변경이 라운드 도메인을 움직이지 않는다.
+    캔들이 하나도 없으면 도메인이 없다(``None``)
     — 격자를 마크 주변 임의 창으로 만들어내지 않는다(§50 무한 grid 금지).
     """
-    lows = [bar.low for series in snapshot.candles.values() for bar in series]
-    highs = [bar.high for series in snapshot.candles.values() for bar in series]
+    lows = [bar.low for series in candles_by_timeframe.values() for bar in series]
+    highs = [bar.high for series in candles_by_timeframe.values() for bar in series]
     if not lows:
         return None
     return min(lows), max(highs)
 
 
 def _round_levels_from_domain(
-    snapshot: SymbolSnapshot, mark_price: float
+    candles_by_timeframe: Mapping[Timeframe, Sequence], mark_price: float
 ) -> Tuple[RoundLevelFact, ...]:
-    domain = _observed_domain(snapshot)
+    domain = _observed_domain(candles_by_timeframe)
     if domain is None:
         return ()
     return build_round_levels(mark_price, domain[0], domain[1])
 
 
-__all__ = ["build_level_book"]
+__all__ = ["LEVEL_BOOK_STRUCTURAL_WINDOW_BARS", "build_level_book"]

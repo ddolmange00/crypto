@@ -82,6 +82,7 @@ from auto_trade.app.entry_service import (
     EntryPreparationService,
     _client_order_id,
 )
+from auto_trade.app.execution_capture import ExecutionCapture
 from auto_trade.app.ports import PortfolioSnapshotPort
 from auto_trade.entry.execution_policy import (
     DEFAULT_PASSIVE_MAX_WAIT_SECONDS,
@@ -124,6 +125,7 @@ from auto_trade.infra.effect_store import (
     position_identity,
 )
 from auto_trade.infra.ownership import OwnerLease
+from auto_trade.learn.capture_completeness import SqliteCaptureCompletenessManifest
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.manage.charter import (
     CharterBook,
@@ -312,6 +314,7 @@ class EntryExecutionPipeline:
         lease_ttl: timedelta = timedelta(seconds=60),
         feasibility_ttl: timedelta = timedelta(seconds=30),
         protection_expiry: timedelta = timedelta(minutes=5),
+        capture_manifest: Optional[SqliteCaptureCompletenessManifest] = None,
     ) -> None:
         if not lease_owner_id.strip():
             raise ValueError("lease_owner_id must be non-empty")
@@ -343,6 +346,16 @@ class EntryExecutionPipeline:
                 raise ValueError(f"{name} must be positive")
         self._scenario_store = scenario_store
         self._effect_store = effect_store
+        self._execution_capture = ExecutionCapture(
+            capture_manifest,
+            source_path=(effect_store.capture_source_path if capture_manifest is not None else ""),
+            source_store=(effect_store.capture_source_store if capture_manifest is not None else ""),
+            worker="entry-execution",
+            filled_quantity_reader=lambda client_order_id: effect_store.read_projection(
+                client_order_id
+            ).cumulative_filled_quantity,
+            fill_event_exists_reader=effect_store.has_shadow_fill_event,
+        )
         self._entry_service = entry_service
         self._book_source = book_source
         self._portfolio_port = portfolio_port
@@ -368,6 +381,21 @@ class EntryExecutionPipeline:
         self._lease_ttl = lease_ttl
         self._feasibility_ttl = feasibility_ttl
         self._protection_expiry = protection_expiry
+
+    def _record_execution(self, event: ExecutionEvent, lease, **kwargs):
+        capture = self._execution_capture.begin((event,))
+        try:
+            result = self._effect_store.record_execution(
+                event,
+                lease,
+                capture_expectations=capture.intents,
+                **kwargs,
+            )
+        except Exception:
+            self._execution_capture.fail(capture, stage="entry_execution_source_write_failed")
+            raise
+        self._execution_capture.reconcile(capture)
+        return result
 
     def run_once(self, now: datetime) -> EntryExecutionReport:
         if now.tzinfo is None or now.utcoffset() is None:
@@ -895,7 +923,7 @@ class EntryExecutionPipeline:
             if intent.leg_role is LegRole.ADD
             else self._charter_markers(intent, projection, fill.average_fill_price)
         )
-        return self._effect_store.record_execution(
+        return self._record_execution(
             ExecutionEvent(
                 event_id=self._event_id(
                     _FEE_EVENT_MODEL_VERSION,
@@ -914,6 +942,13 @@ class EntryExecutionPipeline:
                 # the whole fee for the executed quantity.
                 fee_quote=fill.fee_quote,
                 liquidity_role="taker",
+                slippage_bps=fill.slippage_bps,
+                source_frame_id=fill.source_frame_id,
+                book_observed_at=book.as_of,
+                book_available_at=book.as_of,
+                benchmark_price=fill.benchmark_price,
+                book_digest=fill.book_digest,
+                available_at=accepted_at,
             ),
             lease,
             position_markers=markers,
@@ -1036,7 +1071,7 @@ class EntryExecutionPipeline:
         self, client_order_id: str, accepted_at: datetime, lease: OwnerLease
     ) -> None:
         """NEW(working, fill 0) 기록 — accepted_at 이 durable 이라 crash-replay byte-identical."""
-        self._effect_store.record_execution(
+        self._record_execution(
             ExecutionEvent(
                 event_id=self._event_id(
                     _PASSIVE_EVENT_MODEL_VERSION, client_order_id, ExecutionStatus.NEW
@@ -1216,7 +1251,7 @@ class EntryExecutionPipeline:
         delta = row.state.filled_quantity - projection.cumulative_filled_quantity
         if delta > _FILL_COMPLETE_TOLERANCE:
             try:
-                projection = self._record_passive_delta(intent, projection, row, lease)
+                projection = self._record_passive_delta(intent, projection, row, lease, now)
             except KillReTripConflict:
                 # Covers both an actively tripped kill and trip->clear: the monotonic
                 # claim-time epoch proves entry authority advanced in either case.
@@ -1399,6 +1434,7 @@ class EntryExecutionPipeline:
         projection: ExecutionProjection,
         row: PassiveOrderRow,
         lease: OwnerLease,
+        available_at: datetime,
     ) -> ExecutionProjection:
         """durable 누적(tape) → delta 이벤트 변환 — maker fee 명시(폴백 taker 과금 차단)."""
         client_order_id = projection.client_order_id
@@ -1427,7 +1463,7 @@ class EntryExecutionPipeline:
             if intent.leg_role is LegRole.ADD
             else self._charter_markers(intent, projection, row.limit_price)
         )
-        return self._effect_store.record_execution(
+        return self._record_execution(
             ExecutionEvent(
                 event_id=self._passive_fill_event_id(
                     client_order_id, status, sequence, row.state.last_aggregate_id
@@ -1439,6 +1475,7 @@ class EntryExecutionPipeline:
                 average_fill_price=row.limit_price,
                 source_sequence=sequence,
                 observed_at=observed_at,
+                available_at=max(available_at, observed_at),
                 fee_quote=fee_quote,
                 liquidity_role="maker",
             ),
@@ -1701,7 +1738,7 @@ class EntryExecutionPipeline:
             else self._charter_markers(intent, projection, fill.average_fill_price)
         )
         try:
-            updated = self._effect_store.record_execution(
+            updated = self._record_execution(
                 ExecutionEvent(
                     event_id=self._passive_fill_event_id(
                         client_order_id, status, sequence, "fb"
@@ -1716,6 +1753,12 @@ class EntryExecutionPipeline:
                     # delta 수수료: X6 시뮬이 잔여 수량만 채웠으므로 fee_quote 가 곧 delta.
                     fee_quote=fill.fee_quote,
                     liquidity_role="taker",
+                    slippage_bps=fill.slippage_bps,
+                    source_frame_id=fill.source_frame_id,
+                    book_observed_at=book.as_of,
+                    book_available_at=book.as_of,
+                    benchmark_price=fill.benchmark_price,
+                    book_digest=fill.book_digest,
                 ),
                 lease,
                 position_markers=markers,
@@ -1843,7 +1886,7 @@ class EntryExecutionPipeline:
                 generation_prefix
             ):
                 continue
-            self._effect_store.record_execution(
+            self._record_execution(
                 ExecutionEvent(
                     event_id=self._event_id(
                         _PROTECT_EVENT_MODEL_VERSION,
@@ -2219,7 +2262,7 @@ class EntryExecutionPipeline:
         protect_client_order_id = protective_order.client_order_id
         event_observed_at = self._protection_event_time(protect_client_order_id, now)
         self._effect_store.prepare_management(protective_order)
-        self._effect_store.record_execution(
+        self._record_execution(
             ExecutionEvent(
                 event_id=self._event_id(
                     _PROTECT_EVENT_MODEL_VERSION,
@@ -2278,7 +2321,9 @@ class EntryExecutionPipeline:
                 ShadowLevel(price=level.price, quantity=level.quantity)
                 for level in depth.asks
             ),
-            source_frame_id=f"depth:{symbol}",
+            source_frame_id=(
+                f"depth:{symbol}:{depth.last_update_id}:{depth.received_at.isoformat()}"
+            ),
             as_of=depth.received_at,
         )
 

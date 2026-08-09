@@ -51,11 +51,12 @@ def _weapon_import_violations(weapons_root: Path) -> tuple[str, ...]:
     violations = []
     weapon_prefix = "auto_trade.weapons"
     for source in sorted(weapons_root.rglob("*.py")):
-        relative_source = source.relative_to(weapons_root)
-        if len(relative_source.parts) < 2:
+        relative_path = source.relative_to(weapons_root)
+        relative_source = relative_path.as_posix()
+        if len(relative_path.parts) < 2:
             continue
-        owner = relative_source.parts[0]
-        package = ".".join((weapon_prefix, *relative_source.parent.parts))
+        owner = relative_path.parts[0]
+        package = ".".join((weapon_prefix, *relative_path.parent.parts))
         tree = ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
         recorded_targets = set()
         for node in ast.walk(tree):

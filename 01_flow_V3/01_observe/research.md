@@ -1,7 +1,7 @@
 ---
 type: research
 status: active
-updated: 2026-07-16
+updated: 2026-08-09
 component: 01_observe
 tags: [crypto, flow_v3, observe, market-data, freshness, microstructure]
 authority: implementation research
@@ -332,4 +332,183 @@ forming bar가 필요한 전략은 03에서 `LiveBarObservation`을 명시 요�
 
 이 순서는 실제 source가 없어도 consumer 계약을 확정하며 production stub이 아니다. 이후 모든 adapter가 같은
 타입을 생산하므로 현재 optional bag과 silent fallback을 재발시키지 않는다.
+
+## 2026-08-09 — 관찰탭 방향 증거·로컬 LLM 설명 계약
+
+### 로컬 실사 결론
+
+- 구 `방향 판독`은 OOS 정확도나 calibration이 없는 휴리스틱 표결이다. 특히 1h 체결은 4h 창에 포함되는데
+  각각 1표로 더했고, 다중 TF RSI·funding sign·봇 도면까지 같은 방향 점수로 혼합했다.
+- BTC 실응답에서 구 카드는 583분 전 스냅샷의 `1h +8.3%`, `4h +9.1%`, 구조 여유로 `롱 3 · 숏 0`을
+  표시했지만, 같은 시점의 현재 15축 패널은 `long 0 / short 1 / neutral 14`였다. 낡은 observation에
+  freshness gate가 없던 것이 직접 원인이다.
+- `direction_feed` 7,730행은 약 10시간·6심볼·5분 반복축이며 event time, horizon, input digest,
+  forward-return label이 없다. 행 수를 독립 표본 수나 정확도로 해석할 수 없다.
+- 로컬 LLM은 기존에 raw axis 문장을 자유롭게 다시 판정해 neutral CVD 축도 매도 근거로 서술했다. LLM은
+  direction producer가 아니라 결정론적 증거의 explanation consumer여야 한다.
+
+### 채택 계약
+
+1. 출력은 `direction_evidence.v1`: `target_horizon`, 독립 `groups`, `evidence_balance`, 신선도,
+   `contradictions`, `abstain_reasons`, `invalidation`, `calibration`을 운반한다.
+2. 1h·4h 수급은 중첩 창이라 `flow` 한 그룹으로 합성한다. RSI는 가격 반응·레짐 검증 전 맥락,
+   funding은 rolling extreme 검증 전 crowding 맥락, 봇 도면은 비교용 의견으로 두며 방향표에서 제외한다.
+3. 기존 데스크 기준과 같은 30분을 consumer freshness 상한으로 사용한다. 미래/NaN/inf time,
+   `health!=healthy`, `level quality!=valid`, 레짐 미확인, 핵심 observation stale, 전환/횡보 레짐,
+   근거 충돌, 같은 방향 독립 그룹 2개 미만이면 `ABSTAIN/판독 보류`다.
+4. 과거검증 전에는 probability/confidence를 금지하고 `신뢰도 미산출`로 표시한다. 향후 09 Learn/11 Replay가
+   horizon별 비용 포함 forward return, purged walk-forward, Brier/ECE, risk-coverage를 생산한 뒤에만
+   empirical reliability를 붙인다.
+5. 로컬 LLM cache key는 symbol이 아니라 evidence input digest까지 포함한다. LLM은 허용된 evidence id의
+   중요도만 JSON으로 선택하고, deterministic verdict와 실제 문장은 서버가 원 evidence에서 합성한다.
+   wall-clock age 문구는 identity에서 정규화하고 동일 digest 동시 요청은 single-flight로 병합한다.
+   따라서 프롬프트를 무시한 모델도 방향·확률·주문 문장을 UI에 주입할 수 없다.
+
+### 외부 근거와 한계
+
+- Order flow는 정보가 있지만 가격 반응·예측 지평을 통제해야 하며 충격의 일시 성분과 영구 성분이 섞인다:
+  https://www.sciencedirect.com/science/article/pii/S1386418126000029 · https://arxiv.org/html/2602.00776v1
+- OI는 양측이 함께 존재하는 outstanding exposure라 level만으로 방향을 뜻하지 않는다:
+  https://www.cmegroup.com/education/courses/introduction-to-futures/open-interest
+- perpetual funding은 perp-spot tether/crowding 비용이지 raw sign 방향 oracle이 아니다:
+  https://arxiv.org/abs/2212.06888
+- confidence는 실제 correctness frequency와 맞는 calibration이 있어야 한다:
+  https://proceedings.mlr.press/v70/guo17a.html
+- abstention은 coverage를 줄여 accepted prediction risk를 관리하는 정식 출력이다:
+  https://proceedings.mlr.press/v130/gangrade21a.html
+
+구체 weight·threshold가 BTC 1h/4h 성과를 개선하는지는 **미확인**이다. Stage 2의 point-in-time replay와
+untouched holdout 전에는 이번 출력을 정확도 향상이나 매매 신호로 승격하지 않는다.
+
+## 2026-08-09 — live window clock과 RSI 전략 역할 보완
+
+### 코드 대조로 정정한 의미
+
+- 저장 `bar_flow_json`의 `delta_ratio`는 “최근 1시간/4시간 rolling 수급”이 아니라 각 TF의
+  **마지막 확정봉 한 개**다(`build_bar_flow_facts(... bars[-1])`). snapshot age는 그 봉의
+  open/close time도 아니다. 따라서 `1h +8.3% / 4h +9.1%`만 표시한 구 UI는 시간 의미가 불충분했다.
+- desk 공개 `/fapi/v1/klines` 응답에는 현재 forming 봉의 closeTime과 taker buy volume이 이미 있어
+  새 endpoint 없이 현재 봉 progress, taker delta, 같은 봉 가격 반응을 계산할 수 있다.
+- desk RSI(14)는 forming close를 포함하는 잠정값이다. 실제 무기에서 RSI는 범용 투표가 아니라
+  L4의 평균회귀 동반조건, RF1의 재진입 확인, BM2/A6의 과열 추격 방지 가드로 소비된다.
+
+### 채택한 `direction_evidence.v2` 경계
+
+1. 공개 현재 1h/4h 봉은 `forming|closed`, window start/end, progress, fetched age, taker delta,
+   price return, 직전 확정봉 reference를 함께 운반한다. forming 값은 `provisional`이라고 표시한다.
+   HTTP를 방금 받았다는 사실과 봉 사건시각을 분리해, forming은 `now∈[open,end]`, latest closed는
+   `end age≤TF cadence+180s`일 때만 current다. 오래된 마지막 봉을 새로 받은 경우 unusable이다.
+2. 1h/4h는 상관된 다중 지평 flow 한 그룹이다. 체결 불균형과 가격 반응이 반대면 흡수 가능성으로
+   기권하며, 단순 taker sign만 방향표로 만들지 않는다.
+3. 오래된 봇 snapshot은 구조 레벨·봇 전략 문맥에만 한정한다. public live flow/RSI/funding/closed-H1
+   regime을 snapshot age 하나로 전부 오염시키지 않는다.
+4. 현재 레짐은 봇의 과거 라벨을 재사용하지 않고, 공개 확정 H1에 기존 ADX+Hurst classifier를 적용한
+   desk 현재 문맥으로 명시한다. bot coherent snapshot과 동일 identity라고 주장하지 않는다.
+5. RSI는 카드 안에서 current/forming과 확정값을 분리하되 방향표로 합산하지 않는다. 후속 전수대조에서
+   desk 120봉 RSI와 전략별 26/30/45/50봉 계산창이 다름을 확인했으므로, RF1/L4/BM2/A6/RF4/RF6의
+   용도만 설명하고 충족/차단은 판정하지 않는다. M3도 desk에 추가했으며 정확한 상태는 detector-owned
+   condition trace가 생산된 뒤에만 인용한다.
+
+## 2026-08-09 — 활성 시간축·관측 provenance 베이스 완성
+
+### 코드 전수 대조로 정정한 범위
+
+- 활성 19개 weapon requirement를 실제 조립해 얻은 fetch map은 `1m=8, 3m=31, 5m=45,
+  15m=105, 1h=269, 4h=155`다. M3 producer는 미구현이 아니라 L4 manifest의 26개 확정봉 요구를
+  `_derive_fetch_limits()`가 +5 forming margin과 함께 자동 수집하는 **기존 wired 경로**다.
+- desk만 `15m/1h/4h`로 제한되어 봇의 M1(cascade), M3(L4), M5(BM3) 시야를 숨기고 있었다.
+  관찰 차트·RSI·TradingView interval을 활성 요구 집합 6TF로 맞췄다.
+- desk 120봉 RSI는 각 detector의 26/30/45/50봉 Wilder seed 및 동반 setup과 다르다. 따라서
+  과거 UI의 `RF1 leg 충족`, `BM2/A6 차단` 문장은 실제 전략 trace가 아니었다. 현재는 raw RSI,
+  forming/closed/clock과 정적 전략 용도만 표시하며 **충족/차단을 판정하지 않는다**. 정확한 상태는
+  향후 detector-owned `StrategyConditionTrace`가 생산·영속된 뒤에만 인용한다.
+
+### `observation_provenance.v1`
+
+- 모든 desk 관측은 `source`, `endpoint`, `event_time`, `received_at`, `window_start/end`,
+  `forming|closed|point`, `progress`, `quality`, `quality_reason`, `role` 공통 형상으로 UI 검증표에 노출한다.
+- 원천 timestamp가 없는 Deribit/혼합 합성값은 HTTP 수신시각을 사건시각으로 꾸미지 않고
+  `received_only`로 표시한다. 누락 TF도 행을 남겨 빈 리스트가 정상값처럼 사라지지 않게 한다.
+- Binance USD-M kline은 OHLCV/time invariant를 검증하고 quote volume, trade count,
+  taker-buy base/quote를 보존한다. 봉 간격도 TF cadence와 정확히 이어지는지 검사해 중복·누락 봉을
+  RSI/ADX/CVD 입력으로 사용하지 않는다. 공식 문서상 3m은 정식 interval이고 kline은 open/close time 및
+  taker-buy base/quote volume을 제공한다:
+  https://developers.binance.com/legacy-docs/derivatives/usds-margined-futures/market-data/rest-api/Kline-Candlestick-Data
+- LSR와 OI history는 source `timestamp`가 집계 구간 종료시각이라는 공식 계약을 사용한다:
+  https://developers.binance.com/legacy-docs/derivatives/usds-margined-futures/market-data/rest-api/Long-Short-Ratio ·
+  https://developers.binance.com/legacy-docs/derivatives/usds-margined-futures/market-data/rest-api/Open-Interest-Statistics
+- OI×price 4상한은 stale bot DB를 제거하고 public `openInterestHist` 13×5m와 같은 60분 확정 5m
+  가격창으로 계산한다. 5분 event가 중복·누락 없이 연속인지, 55~65분 span인지, 최신 event age≤10분인지,
+  OI가 유한 양수인지 통과하지 못하면 축을 발행하지 않는다.
+- 방향축 원장에는 기존 write time 외에 event/receive/window, stable axis id/version, source/endpoint,
+  status/quality/role 컬럼을 additive migration으로 저장한다. 기존 행은 보존한다.
+- Deribit IV spread의 문서상 7~45일 만기 조건을 실제 instrument expiry 파싱으로 구현했고,
+  저장 LevelBook의 거리/상하 역할은 상단 방향 카드와 하단 표 모두 live mark 기준으로 재계산한다.
+- 기존에 저장만 되고 desk 소비가 없던 `range_vol_json`과 `trend_json`을 per-TF GK/RS/percentile
+  표본수·baseline·window 및 EMA/slope/window 표로 노출한다. bar-flow도 z baseline/window coverage를
+  보존해 null(기권)과 0(실측값), 얕은 표본을 구분한다.
+- source 품질이 unusable이면 값도 소비하지 않는다. UI는 JavaScript의 `Number(null)=0` coercion을
+  금지해 펀딩 null을 `0.0000%`, 계획 거리를 `Infinity%`로 위장하지 않는다. AI digest에서도 단순 HTTP
+  재수신 시각은 identity에서 제외하되 event/window/value/quality 변화는 유지한다.
+
+### 경계
+
+- direction tile의 long/short label은 여전히 미보정 heuristic이며 품질이 `current`인 축만 개수에 포함한다.
+  전략/주문 입력이 아니다. `received_only`, stale, unusable 축은 표결에서 제외한다.
+- forming 봉은 관찰 preview일 뿐 확정 전략 근거가 아니다. 전략 detector의 canonical 경로는 기존처럼
+  coherent watermark 이하 closed candles만 사용한다.
+- 실행 중인 봇·서비스를 시작하거나 주문/서명/broker/risk path를 변경하지 않았다.
+
+### 검증 증거
+
+- 공개 read-only probe: BTC M3 120행, 마지막 봉 `forming 12.1%`, volume/quote/trades/taker base+quote
+  모두 파싱; public OI 축은 정확히 60분 window, event age 약 4.4분, `OI -0.06% / 가격 +0.08%`.
+- direction 43 + Windows 23 + crypto desk 8(기존 graduation/PIT 1건 제외) = 74,
+  scan/requirements/L4 48, 관련 합계 **122 passed**.
+- `py_compile`, HTML script `node --check` 통과. live collector/service 시작과 DB write probe는 하지 않았다.
+
+## 2026-08-09 — 재귀 지표 warm-up과 TF별 수집량 정정
+
+### 근본원인
+
+- 종전 `3m=31`은 L4의 최소 분석창 26개에 `CLOSED_BAR_FETCH_MARGIN=5`를 더한 값이었다. +5는
+  형성봉과 coherent-watermark 절단을 견디기 위한 원시행 여유이지 RSI·ATR warm-up이 아니다.
+- Wilder RSI/ATR/ADX와 Supertrend는 과거 상태를 재귀적으로 이어받는다. 최소 길이만으로 값은 계산되지만
+  초기 seed의 영향이 크며, 여러 detector가 `[-lookback:]`으로 다시 잘라 fetch를 늘려도 추가 이력을
+  폐기했다. 반대로 전체 snapshot을 먹던 호출은 활성 weapon 조합에 따라 값이 바뀌는 roster coupling이었다.
+- 실코드 전수 결과 문제는 M3 하나가 아니라 M5/M15/H1의 RSI·ATR·ADX·Supertrend 소비자와 cascade의
+  M15 ATR까지 같은 클래스였다.
+
+### 채택 계약
+
+1. 구조·패턴·거래량의 유한 analysis suffix는 기존 의미를 유지하고, recursive indicator prefix만 분리한다.
+2. RSI·ATR·ADX와 Supertrend는 공통 **10×period fixed suffix**를 소비한다. 기본 period 14는
+   140 closed bars, trigger를 제외한 지표는 총 141 bars가 필요하다. Supertrend(10)는 100 bars이며
+   BM3는 prior ATR까지 필요해 101 closed bars를 선언한다.
+3. `wilder_lookback`, `wilder_adx_lookback`, `supertrend_lookback`을 manifest와 detector가 함께 사용한다.
+   데이터가 부족하면 짧은 값으로 조용히 계산하지 않고 fail closed한다.
+4. 활성 19전략을 조립한 raw fetch map은 +5 truncation margin 포함
+   `1m=8, 3m=146, 5m=145, 15m=146, 1h=269, 4h=155`다. M5는 BM3 자체의
+   ST10/prior-ATR10 101봉보다 공통 scenario birth ATR14 140봉이 더 길어 이를 따른다. +5를
+   indicator warm-up으로 세지 않는다.
+5. 원시 `wilder_*`/`supertrend` 수식은 수치 parity용으로 보존하고, 신호 소비자만 warmed wrapper를 쓴다.
+   관리·주문·레벨 계산을 일괄 변경하지 않는다. replay run id에는 warm-up 계약 버전을 결합해 이전 수치
+   계약의 결과와 같은 run으로 섞이지 않게 한다.
+
+6. manage의 고정 M3 소비는 weapon이 아니므로 roster 밖 140봉 floor를 둔다. 단일전략 replay에서도 M3를
+   수집하며 manage consumer에는 마지막 140봉만 전달한다. LevelBook은 별도의 pre-warm-up 구조 suffix
+   (`1m 8/3m 31/5m 45/15m 105/1h 269/4h 155`)를 사용해 indicator prefix가 VPVR·swing·round geometry를
+   바꾸지 않는다.
+7. scenario birth ATR과 entry invalidation ATR도 warmed wrapper를 사용한다. 이 때문에 BM3 M5 요구는
+   ATR14 warm-up까지 포함한다.
+
+### 근거와 한계
+
+- 10×period는 무한 이력 대비 출력오차를 수학적으로 보장하는 숫자가 아니라, 활성 전략 전반에 동일하게
+  적용한 보수적 수렴·재현성 정책이다. 단일 Wilder seed의 초기 가중치 2% 이하 조건은 더 짧은 창에서도
+  성립하지만, RSI 비선형 변환·ADX 이중 smoothing·Supertrend 상태 전이를 고려해 더 넓게 잡았다.
+- 구현 중 synthetic 장기-prefix 탐색에서 140봉이 68봉보다 장기 이력 기준값에 훨씬 가까웠지만,
+  그 일회성 분포·generator는 재현 자산으로 보존하지 않았으므로 정량 완료 증거로 쓰지 않는다.
+  완료 증거는 repo에 남은 fixed-suffix prefix 독립성·부족 이력 기권·경계 테스트다. 시장 성과와
+  적정 warm-up의 최종 경험적 평가는 Stage 2에서 한다.
 

@@ -19,7 +19,14 @@ from auto_trade.observe.indicators import (
     build_range_vol_facts,
     build_trend_facts,
 )
-from auto_trade.observe.models import CandleBar, MarketConditionSet, SymbolSnapshot, Timeframe
+from auto_trade.observe.models import (
+    CandleBar,
+    FundingSettlementFact,
+    FundingScheduleFact,
+    MarketConditionSet,
+    SymbolSnapshot,
+    Timeframe,
+)
 from auto_trade.observe.quality import Observed
 
 
@@ -57,6 +64,8 @@ def build_symbol_snapshot(
     monotonic_now: float,
     allowed_fields: Optional[FrozenSet[str]] = None,
     klines_received_times: Optional[Mapping[Timeframe, datetime]] = None,
+    funding_settlements: Tuple[FundingSettlementFact, ...] = (),
+    funding_schedule: Optional[FundingScheduleFact] = None,
 ) -> SymbolSnapshot:
     if captured_at.tzinfo is None or captured_at.utcoffset() is None:
         raise ValueError("captured_at must be timezone-aware")
@@ -186,6 +195,27 @@ def build_symbol_snapshot(
         # decision that references one). Note this also means the SAME OHLCV window fingerprints
         # identically whether or not the source carried the taker aggregates.
     }
+    # Preserve the historical frame identity when no settlement source was mounted.  A non-empty
+    # settlement set is raw point-in-time market evidence (not a candle-derived advisory), so it
+    # must participate in identity; the absent optional source must not rewrite every legacy frame.
+    if funding_settlements:
+        identity["funding_settlements"] = [
+            {
+                "settlement_at": item.settlement_at.isoformat(),
+                "funding_rate": item.funding_rate,
+                "mark_price": item.mark_price,
+                "available_at": item.available_at.isoformat(),
+                "source": item.source,
+            }
+            for item in funding_settlements
+        ]
+    if funding_schedule is not None:
+        identity["funding_schedule"] = {
+            "interval_hours": funding_schedule.interval_hours,
+            "anchor_settlement_at": funding_schedule.anchor_settlement_at.isoformat(),
+            "available_at": funding_schedule.available_at.isoformat(),
+            "source": funding_schedule.source,
+        }
     encoded = json.dumps(
         identity, sort_keys=True, separators=(",", ":"), allow_nan=False, default=str
     )
@@ -218,6 +248,8 @@ def build_symbol_snapshot(
             timeframe: build_range_vol_facts(series)
             for timeframe, series in closed_candles.items()
         },
+        funding_settlements=funding_settlements,
+        funding_schedule=funding_schedule,
     )
 
 

@@ -9,6 +9,8 @@ distinct source buckets, and retention that deletes only rows older than the rol
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import math
+import sqlite3
 
 import pytest
 
@@ -66,8 +68,6 @@ def test_taker_dedup_by_5m_bucket(tmp_path) -> None:
 
 
 def test_funding_dedup_by_8h_settlement_grid_takes_latest_representative(tmp_path) -> None:
-    import math
-
     store = _store(tmp_path)
     # two dense reads in the SAME 8h window (T=12:00 UTC -> [08:00,16:00)); funding rides a continuous
     # event_time, so the LATER observation (0.015) represents that settlement window.
@@ -124,3 +124,108 @@ def test_record_rejects_naive_datetime(tmp_path) -> None:
     store = _store(tmp_path)
     with pytest.raises(ValueError):
         store.record("BTCUSDT", datetime(2026, 7, 19, 12, 0), mark_price=100.0)
+
+
+@pytest.mark.parametrize(
+    ("value_key", "time_key"),
+    (("taker_ratio", "taker_event_time"), ("funding_rate", "funding_event_time")),
+)
+def test_record_rejects_flow_event_beyond_availability(tmp_path, value_key, time_key) -> None:
+    store = _store(tmp_path)
+    kwargs = {value_key: 0.8, time_key: T + timedelta(minutes=1)}
+    with pytest.raises(ValueError, match="future-skew boundary"):
+        store.record("BTCUSDT", T, available_at=T, **kwargs)
+
+
+def test_bucket_reads_enforce_source_event_window_for_legacy_corruption(tmp_path) -> None:
+    path = tmp_path / "obs.sqlite3"
+    store = SqliteFlowObservationStore(path)
+    since = T - timedelta(hours=1)
+    with sqlite3.connect(path) as connection:
+        connection.executemany(
+            """
+            INSERT INTO flow_observations (
+                symbol, observed_at, taker_ratio, taker_event_time,
+                funding_rate, funding_event_time, available_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                (
+                    "BTCUSDT", T.timestamp(), 0.8, (T + timedelta(hours=1)).timestamp(),
+                    None, None, T.timestamp(),
+                ),
+                (
+                    "BTCUSDT", (T - timedelta(minutes=1)).timestamp(), 0.7,
+                    (since - timedelta(minutes=1)).timestamp(), None, None,
+                    (T - timedelta(minutes=1)).timestamp(),
+                ),
+                (
+                    "BTCUSDT", (T - timedelta(minutes=2)).timestamp(), None, None, 0.01,
+                    (T + timedelta(hours=8)).timestamp(), (T - timedelta(minutes=2)).timestamp(),
+                ),
+                (
+                    "BTCUSDT", (T - timedelta(minutes=3)).timestamp(), None, None, 0.02,
+                    (since - timedelta(minutes=1)).timestamp(),
+                    (T - timedelta(minutes=3)).timestamp(),
+                ),
+            ),
+        )
+    snapshot = store.read_window_snapshot(
+        "BTCUSDT", oi_since=since, taker_since=since, funding_since=since, as_of=T
+    )
+    assert snapshot.taker == ()
+    assert snapshot.funding == ()
+    assert store.taker_buckets("BTCUSDT", since, T) == []
+    assert store.funding_settlements("BTCUSDT", since, T) == []
+
+
+def test_late_insert_is_not_backdated_into_an_earlier_pit_read(tmp_path) -> None:
+    store = _store(tmp_path)
+    available_at = T + timedelta(minutes=2)
+    store.record("BTCUSDT", T, mark_price=100.0, available_at=available_at)
+    early = store.read_window_snapshot(
+        "BTCUSDT",
+        oi_since=T - timedelta(hours=1),
+        taker_since=T - timedelta(hours=1),
+        funding_since=T - timedelta(days=1),
+        as_of=T + timedelta(minutes=1),
+    )
+    assert early.oi_price == ()
+    visible = store.read_window_snapshot(
+        "BTCUSDT",
+        oi_since=T - timedelta(hours=1),
+        taker_since=T - timedelta(hours=1),
+        funding_since=T - timedelta(days=1),
+        as_of=available_at,
+    )
+    assert visible.oi_price == ((T.timestamp(), None, 100.0),)
+    assert visible.oi_available_at == available_at.timestamp()
+
+
+def test_legacy_row_with_unknown_availability_stays_excluded(tmp_path) -> None:
+    path = tmp_path / "legacy.sqlite3"
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE flow_observations (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                symbol TEXT NOT NULL,
+                observed_at REAL NOT NULL,
+                open_interest REAL,
+                mark_price REAL,
+                taker_ratio REAL,
+                taker_event_time REAL,
+                funding_rate REAL,
+                funding_event_time REAL,
+                UNIQUE (symbol, observed_at)
+            )
+            """
+        )
+        connection.execute(
+            "INSERT INTO flow_observations (symbol, observed_at, mark_price) VALUES (?, ?, ?)",
+            ("BTCUSDT", T.timestamp(), 100.0),
+        )
+    store = SqliteFlowObservationStore(path)
+    assert store.oi_price_samples(
+        "BTCUSDT", T - timedelta(minutes=1), T + timedelta(minutes=1)
+    ) == []

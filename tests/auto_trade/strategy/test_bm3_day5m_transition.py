@@ -46,6 +46,7 @@ from auto_trade.weapons.BM3_day5m_transition_day.detectors import (
     SupertrendFlipVolumeDetector,
 )
 from auto_trade.weapons.BM3_day5m_transition_day.manifest import SPEC, WEAPON
+from tests.auto_trade.strategy.warmup_support import prepend_flat_history
 from tests.auto_trade.strategy.test_pilot_detectors import NOW, _bars, _book, _snapshot
 from tests.auto_trade.weapon_fixtures import (
     activated_spec,
@@ -114,7 +115,12 @@ def _snapshot_5m(*, regime, m5, h1, overlay=None):
         captured_at=NOW,
         coherent_watermark=NOW,
         fields={"mark": mark},
-        candles={Timeframe.M5: m5, Timeframe.H1: h1},
+        candles={
+            Timeframe.M5: prepend_flat_history(
+                m5, SPEC.candle_requirements[0].minimum_bars
+            ),
+            Timeframe.H1: h1,
+        },
         data_health=DataHealth(DataHealthState.HEALTHY),
         market_conditions=MarketConditionSet(
             regime, frozenset(() if overlay is None else {overlay}), ("fixture",), NOW, 1
@@ -207,15 +213,15 @@ def test_long_structure_emits_leg_and_stop_on_a_supertrend_flip() -> None:
     )
     assert detection.facts["flip_from"] == "short"
     assert detection.facts["timeframe"] == Timeframe.M5.value
-    assert detection.facts["supertrend_line"] == pytest.approx(99.6)
-    assert detection.facts["prior_atr_5m"] == pytest.approx(1.0)
+    assert detection.facts["supertrend_line"] == pytest.approx(98.76434264882431)
+    assert detection.facts["prior_atr_5m"] == pytest.approx(0.9835767967317393)
     # legacy SL = min(ST line 99.6, entry 105 - 0.5*ATR 1.0 = 104.5) = 99.6.
-    assert detection.facts["structural_stop"] == pytest.approx(99.6)
+    assert detection.facts["structural_stop"] == pytest.approx(98.76434264882431)
     # upper-half flip leg keeps the entry strictly above the ST-line stop.
     leg, stop = detection.micro_anchors
-    assert leg.band.low == pytest.approx(102.3)  # (99.6 + 105.0) / 2
+    assert leg.band.low == pytest.approx(101.88217132441216)
     assert leg.band.high == pytest.approx(105.0)
-    assert stop.band.mid == pytest.approx(99.6)
+    assert stop.band.mid == pytest.approx(98.76434264882431)
     assert stop.band.mid < leg.band.low
 
 
@@ -225,11 +231,11 @@ def test_short_structure_is_the_mirror() -> None:
     assert detection is not None
     assert detection.side is Side.SHORT
     assert detection.facts["flip_from"] == "long"
-    assert detection.facts["supertrend_line"] == pytest.approx(108.8)
+    assert detection.facts["supertrend_line"] == pytest.approx(109.5556573511757)
     # legacy SL = max(ST line 108.8, entry 103 + 0.5*ATR 1.0 = 103.5) = 108.8.
-    assert detection.facts["structural_stop"] == pytest.approx(108.8)
+    assert detection.facts["structural_stop"] == pytest.approx(109.5556573511757)
     leg, stop = detection.micro_anchors
-    assert leg.band.high == pytest.approx(105.9)  # (108.8 + 103.0) / 2
+    assert leg.band.high == pytest.approx(106.27782867558784)
     assert stop.band.mid > leg.band.high
 
 
@@ -338,7 +344,7 @@ def test_long_opinion_requires_flip_and_volume_and_materializes() -> None:
     result = materialize_scenario(opinion, _book(), snapshot, all_blueprints())
     assert result.action is MaterializationAction.MATERIALIZED
     candidate = result.candidate
-    assert candidate.invalidation.boundary == pytest.approx(99.6)
+    assert candidate.invalidation.boundary == pytest.approx(98.76434264882431)
     assert candidate.invalidation.boundary < candidate.legs[0].band.low
     assert candidate.invalidation.noise_buffer == 0.0
     assert candidate.legs[0].band.high < candidate.payoff.targets[0].band.low
@@ -358,7 +364,7 @@ def test_short_blueprint_is_the_geometric_mirror() -> None:
     result = materialize_scenario(opinion, _book(), snapshot, all_blueprints())
     assert result.action is MaterializationAction.MATERIALIZED
     candidate = result.candidate
-    assert candidate.invalidation.boundary == pytest.approx(108.8)
+    assert candidate.invalidation.boundary == pytest.approx(109.5556573511757)
     assert candidate.invalidation.boundary > candidate.legs[0].band.high
     assert candidate.payoff.targets[0].band.high < candidate.legs[0].band.low
     assert candidate.payoff.targets[0].anchor_id == "support-100"

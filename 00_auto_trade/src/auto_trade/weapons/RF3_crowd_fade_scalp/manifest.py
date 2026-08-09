@@ -12,6 +12,7 @@ the event dial is two bucket cadences = 600s and the receive dial stays at the
 180s scalp frame tolerance (verdict 5; RF6 manifest pattern).
 """
 
+from auto_trade.observe.indicators import wilder_lookback
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.observe.source_fields import (
     CROWD_TOP_DIVERGENCE_FIELD,
@@ -82,9 +83,11 @@ SPEC = StrategySpec(
         # one closed 15m bar.
         CandleRequirement(
             Timeframe.M15,
-            30,
+            max(30, wilder_lookback(14) + 1),
             900.0,
             GapPolicy.REJECT,
+            indicator_period_parameters=("rf3_atr_period",),
+            trigger_excluded_indicator_parameters=("rf3_atr_period",),
             lookback_parameter="rf3_lookback_15m",
         ),
     ),

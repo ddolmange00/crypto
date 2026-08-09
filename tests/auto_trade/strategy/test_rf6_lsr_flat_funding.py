@@ -29,6 +29,7 @@ from auto_trade.strategy.spec import FieldValueKind, StrategyState
 from auto_trade.weapons.RF6_lsr_flat_funding_scalp.blueprint import LsrFlatFundingScalpBlueprint
 from auto_trade.weapons.RF6_lsr_flat_funding_scalp.detectors import LsrFlatFundingFadeDetector
 from auto_trade.weapons.RF6_lsr_flat_funding_scalp.manifest import SPEC, WEAPON
+from tests.auto_trade.strategy.warmup_support import prepend_flat_history
 from tests.auto_trade.strategy.test_pilot_detectors import NOW, _book
 from tests.auto_trade.weapon_fixtures import all_blueprints, assembly, manifests
 
@@ -87,19 +88,19 @@ def _m15_rising():
 
 def _h1_flat():
     # Sine oscillation: ADX(14) ~7.8 (probe), far below the 28 legacy gate.
-    return _bars([100.0 + 2.0 * math.sin(i * 1.3) for i in range(52)], minutes=60)
+    return _bars([200.0 + 2.0 * math.sin(i * 1.3) for i in range(140)], minutes=60)
 
 
 def _h1_trending():
     # Monotonic rise: one-sided directional movement pushes ADX(14) to ~100.
-    return _bars([60.0 + 1.0 * i for i in range(52)], minutes=60)
+    return _bars([60.0 + 1.0 * i for i in range(140)], minutes=60)
 
 
 def _h1_adx_just_below_28():
     # Downward drift tuned to sit just under the legacy 1h ADX(14) < 28 gate
     # (probe: ADX 27.956). RF6 has no EMA gate, so ADX is the sole 1h boundary.
     return _bars(
-        [100.0 - 0.49 * i + 2.5 * math.sin(i * 1.3) for i in range(52)],
+        [200.0 - 0.45 * i + 2.5 * math.sin(i * 1.3) for i in range(140)],
         minutes=60,
     )
 
@@ -108,7 +109,7 @@ def _h1_adx_at_28():
     # One drift step stronger: ADX(14) crosses to 28.599 (probe) — legacy :73
     # (detectors.py:161) blocks inclusively at adx >= 28.
     return _bars(
-        [100.0 - 0.50 * i + 2.5 * math.sin(i * 1.3) for i in range(52)],
+        [200.0 - 0.46 * i + 2.5 * math.sin(i * 1.3) for i in range(140)],
         minutes=60,
     )
 
@@ -149,8 +150,14 @@ def _snapshot(*, fields, m15=None, h1=None, regime=MarketRegime.RANGE):
         coherent_watermark=NOW,
         fields=fields,
         candles={
-            Timeframe.M15: m15 if m15 is not None else _m15_flat(),
-            Timeframe.H1: h1 if h1 is not None else _h1_flat(),
+            Timeframe.M15: prepend_flat_history(
+                m15 if m15 is not None else _m15_flat(),
+                next(r.minimum_bars for r in SPEC.candle_requirements if r.timeframe is Timeframe.M15),
+            ),
+            Timeframe.H1: prepend_flat_history(
+                h1 if h1 is not None else _h1_flat(),
+                next(r.minimum_bars for r in SPEC.candle_requirements if r.timeframe is Timeframe.H1),
+            ),
         },
         data_health=DataHealth(DataHealthState.HEALTHY),
         market_conditions=MarketConditionSet(regime, frozenset(), ("fixture",), NOW, 1),

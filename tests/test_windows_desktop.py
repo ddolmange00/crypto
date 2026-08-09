@@ -1,0 +1,465 @@
+from __future__ import annotations
+
+import builtins
+import importlib.util
+import subprocess
+import sys
+import threading
+import time
+import types
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = ROOT / "desktop" / "windows" / "crypto_trader.py"
+
+
+def _load_shell():
+    spec = importlib.util.spec_from_file_location("crypto_trader_windows_test", SOURCE)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_shell_resolves_current_project_root():
+    shell = _load_shell()
+    assert shell.ROOT == ROOT
+    assert shell.DESK_SCRIPT == ROOT / "scripts" / "ops" / "crypto_desk.py"
+
+
+def test_missing_webview_does_not_start_desk(monkeypatch):
+    shell = _load_shell()
+    calls = []
+    real_import = builtins.__import__
+
+    def guarded_import(name, *args, **kwargs):
+        if name == "webview":
+            raise ImportError("missing in test")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", guarded_import)
+    monkeypatch.setattr(shell, "_run_desk_flag", lambda *args, **kwargs: calls.append(args) or 0)
+    monkeypatch.setattr(shell, "_fail_dialog", lambda _message: None)
+
+    assert shell.main([]) == 3
+    assert calls == []
+
+
+def test_window_starts_maximized_with_a_dpi_safe_restore_size(monkeypatch):
+    shell = _load_shell()
+    created = {}
+
+    class ClosedEvent:
+        def __iadd__(self, _callback):
+            return self
+
+    fake_window = types.SimpleNamespace(events=types.SimpleNamespace(closed=ClosedEvent()))
+
+    def create_window(*args, **kwargs):
+        created["args"] = args
+        created["kwargs"] = kwargs
+        return fake_window
+
+    fake_webview = types.SimpleNamespace(create_window=create_window, start=lambda: None)
+    monkeypatch.setitem(sys.modules, "webview", fake_webview)
+    monkeypatch.setattr(shell, "_run_desk_flag", lambda *_args, **_kwargs: 0)
+
+    assert shell.main([]) == 0
+    assert created["kwargs"]["maximized"] is True
+    assert created["kwargs"]["width"] == 1280
+    assert created["kwargs"]["height"] == 800
+    assert created["kwargs"]["min_size"] == (800, 560)
+
+
+def test_pyinstaller_spec_does_not_bundle_repo_or_secrets():
+    text = (ROOT / "desktop" / "windows" / "CryptoTrader.spec").read_text(encoding="utf-8")
+    assert "datas=[]" in text
+    assert "Tree(" not in text
+    assert ".env" not in text
+    assert "project_secrets" not in text
+
+
+def test_windows_ctl_wrappers_force_utf8_python_output():
+    powershell = (ROOT / "ctl.ps1").read_text(encoding="utf-8")
+    batch = (ROOT / "ctl.bat").read_text(encoding="utf-8")
+
+    assert '& $Py -X utf8' in powershell
+    assert '"%PY%" -X utf8' in batch
+
+
+def test_windowed_shell_persists_failures_for_diagnostics(tmp_path, monkeypatch):
+    shell = _load_shell()
+    log = tmp_path / "crypto_trader_windows.log"
+    monkeypatch.setattr(shell, "ERROR_LOG", log)
+
+    shell._write_error_log("desk ensure failed")
+
+    assert "desk ensure failed" in log.read_text(encoding="utf-8")
+
+
+def test_desk_ensure_timeout_is_controlled_logged_and_uses_console_python(tmp_path, monkeypatch):
+    shell = _load_shell()
+    log = tmp_path / "crypto_trader_windows.log"
+    seen = {}
+
+    def timeout_run(cmd, **kwargs):
+        seen["cmd"] = list(cmd)
+        seen["timeout"] = kwargs.get("timeout")
+        raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
+
+    monkeypatch.setattr(shell, "ERROR_LOG", log)
+    monkeypatch.setattr(shell, "run_hidden", timeout_run)
+
+    assert shell._run_desk_flag("--ensure", wait=True) == 124
+    assert Path(seen["cmd"][0]).name.lower() == "python.exe"
+    assert seen["cmd"][-2:] == ["--owner-token", shell._OWNER_TOKEN]
+    assert seen["timeout"] == 75.0
+    text = log.read_text(encoding="utf-8")
+    assert "desk --ensure timed out after 75.0s" in text
+    assert "TimeoutExpired" in text
+
+
+def test_windowed_shell_logs_nonzero_ensure_when_stderr_stream_is_absent(tmp_path, monkeypatch):
+    shell = _load_shell()
+    log = tmp_path / "crypto_trader_windows.log"
+    failed = subprocess.CompletedProcess(["fake"], 7, stdout="", stderr="ensure failed")
+    monkeypatch.setattr(shell, "ERROR_LOG", log)
+    monkeypatch.setattr(shell, "run_hidden", lambda *_args, **_kwargs: failed)
+    monkeypatch.setattr(shell.sys, "stderr", None)
+
+    assert shell._run_desk_flag("--ensure", wait=True) == 7
+    assert "ensure failed" in log.read_text(encoding="utf-8")
+
+
+def test_async_teardown_redirects_output_to_durable_shell_log(tmp_path, monkeypatch):
+    shell = _load_shell()
+    log = tmp_path / "crypto_trader_windows.log"
+    seen = {}
+
+    def fake_popen(cmd, **kwargs):
+        seen["cmd"] = list(cmd)
+        seen["stdout"] = kwargs["stdout"]
+        seen["stderr"] = kwargs["stderr"]
+        return object()
+
+    monkeypatch.setattr(shell, "ERROR_LOG", log)
+    monkeypatch.setattr(shell, "popen_hidden", fake_popen)
+
+    assert shell._run_desk_flag("--teardown", wait=False) == 0
+    assert seen["stdout"] is seen["stderr"]
+    assert Path(seen["stdout"].name) == log
+    assert seen["stdout"].closed is True
+
+
+def test_windows_hidden_process_decodes_utf8_and_system_console_bytes(monkeypatch):
+    from scripts.ops import win_process
+
+    outputs = iter([
+        subprocess.CompletedProcess(["fake"], 0, "정상".encode("utf-8"), b""),
+        subprocess.CompletedProcess(["fake"], 0, "종료".encode("cp949"), b""),
+    ])
+    monkeypatch.setattr(win_process.subprocess, "run", lambda *_args, **_kwargs: next(outputs))
+
+    assert win_process.run_hidden(["fake"]).stdout == "정상"
+    assert win_process.run_hidden(["fake"]).stdout == "종료"
+
+
+def test_windows_detached_process_closes_unrelated_inherited_handles(monkeypatch):
+    from scripts.ops import win_process
+
+    class FakeStartupInfo:
+        def __init__(self):
+            self.dwFlags = 0
+            self.wShowWindow = None
+
+    monkeypatch.setattr(win_process, "_IS_WINDOWS", True)
+    monkeypatch.setattr(win_process, "_CREATE_NO_WINDOW", 0x08000000)
+    monkeypatch.setattr(win_process.subprocess, "STARTUPINFO", FakeStartupInfo)
+    monkeypatch.setattr(win_process.subprocess, "STARTF_USESHOWWINDOW", 1, raising=False)
+    monkeypatch.setattr(win_process.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, raising=False)
+
+    kwargs = win_process.detached_popen_kwargs()
+
+    assert kwargs["close_fds"] is True
+    assert kwargs["creationflags"] == 0x08000200
+    assert kwargs["startupinfo"].dwFlags == 1
+    assert kwargs["startupinfo"].wShowWindow == 0
+
+
+def test_windows_detached_grandchild_does_not_hold_parent_capture_pipe():
+    if sys.platform != "win32":
+        return
+
+    parent_code = (
+        "import subprocess, sys; "
+        "from scripts.ops.win_process import popen_hidden; "
+        "popen_hidden([sys.executable, '-c', 'import time; time.sleep(1.5)'], "
+        "detached=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+        "print('parent-done')"
+    )
+    started = time.monotonic()
+    completed = subprocess.run(
+        [sys.executable, "-c", parent_code],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=1.0,
+    )
+
+    assert completed.returncode == 0
+    assert completed.stdout.strip() == "parent-done"
+    assert time.monotonic() - started < 1.0
+
+
+def test_llm_cycle_runs_only_the_three_advisory_producers(monkeypatch):
+    from scripts.ops import crypto_desk
+
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **_kwargs):
+        calls.append([str(part) for part in cmd])
+        return subprocess.CompletedProcess(cmd, 0, stdout="ok\n", stderr="")
+
+    monkeypatch.setattr(crypto_desk, "_IS_WINDOWS", False)
+    monkeypatch.setattr(
+        crypto_desk,
+        "_llm_status",
+        lambda **_kwargs: {"connection": {"ready": True, "provider": "ollama-local"}},
+    )
+    monkeypatch.setattr(crypto_desk.subprocess, "run", fake_run)
+
+    crypto_desk._llm_cycle()
+
+    assert [Path(command[1]).name for command in calls] == [
+        "ollama_desk_brief.py",
+        "ollama_manage_shadow.py",
+        "ollama_trade_review.py",
+    ]
+    assert all(command[0] == crypto_desk._python_bin(windowed=False) for command in calls)
+
+
+def test_windows_desk_ctl_children_force_utf8(monkeypatch):
+    from scripts.ops import crypto_desk
+
+    monkeypatch.setattr(crypto_desk, "_IS_WINDOWS", True)
+    monkeypatch.setattr(crypto_desk, "_python_bin", lambda **_kwargs: "python.exe")
+    command = crypto_desk._ctl_cmd("bot", "status")
+    assert command[1:3] == ["-X", "utf8"]
+    assert Path(command[3]).resolve() == crypto_desk.CTL_PY.resolve()
+
+
+def test_desk_ensure_schedules_observe_autostart_without_waiting(monkeypatch):
+    from scripts.ops import crypto_desk
+
+    scheduled = []
+    monkeypatch.setattr(crypto_desk, "_port_in_use", lambda _port: True)
+    monkeypatch.setattr(crypto_desk, "_desk_owns_port", lambda _port: True)
+    monkeypatch.setattr(
+        crypto_desk, "_schedule_observe_mode_bot", lambda token=None: scheduled.append(token)
+    )
+    monkeypatch.setattr(
+        crypto_desk,
+        "_ensure_observe_mode_bot",
+        lambda token=None: (_ for _ in ()).throw(AssertionError("ensure must not wait for bot autostart")),
+    )
+
+    assert crypto_desk._ensure() == 0
+    assert scheduled == [None]
+
+
+def test_ready_desk_survives_optional_observe_autostart_spawn_failure(monkeypatch, tmp_path):
+    from scripts.ops import crypto_desk
+
+    monkeypatch.setattr(crypto_desk, "_DESK_BOOT_LOG", tmp_path / "boot.log")
+    monkeypatch.setattr(crypto_desk, "_port_in_use", lambda _port: True)
+    monkeypatch.setattr(crypto_desk, "_desk_owns_port", lambda _port: True)
+    monkeypatch.setattr(
+        crypto_desk,
+        "_schedule_observe_mode_bot",
+        lambda token=None: (_ for _ in ()).throw(OSError("spawn denied")),
+    )
+
+    assert crypto_desk._ensure() == 0
+    assert "autostart scheduling failed" in (tmp_path / "boot.log").read_text(encoding="utf-8")
+
+
+def test_new_desktop_owner_supersedes_stale_teardown(monkeypatch, tmp_path):
+    from scripts.ops import crypto_desk
+
+    monkeypatch.setattr(crypto_desk, "_DESK_BOOT_LOG", tmp_path / "boot.log")
+    monkeypatch.setattr(crypto_desk, "_DESK_OWNER_FILE", tmp_path / "owner")
+    monkeypatch.setattr(crypto_desk, "_DESK_LIFECYCLE_LOCK", tmp_path / "lifecycle.lock")
+
+    crypto_desk._claim_owner("new-window")
+
+    assert crypto_desk._teardown("old-window") == 0
+    assert (tmp_path / "owner").read_text(encoding="ascii").strip() == "new-window"
+    assert "owner was superseded" in (tmp_path / "boot.log").read_text(encoding="utf-8")
+
+
+def test_teardown_serializes_bot_stop_before_next_owner_claim(monkeypatch, tmp_path):
+    from scripts.ops import crypto_ctl, crypto_desk
+
+    monkeypatch.setitem(sys.modules, "crypto_ctl", crypto_ctl)
+    monkeypatch.setattr(crypto_desk, "_DESK_BOOT_LOG", tmp_path / "boot.log")
+    monkeypatch.setattr(crypto_desk, "_DESK_OWNER_FILE", tmp_path / "owner")
+    monkeypatch.setattr(crypto_desk, "_DESK_LIFECYCLE_LOCK", tmp_path / "lifecycle.lock")
+    monkeypatch.setattr(crypto_desk, "_port_in_use", lambda _port: False)
+    monkeypatch.setattr(crypto_ctl, "open_positions", lambda: 0)
+    monkeypatch.setattr(crypto_ctl, "stop_dash", lambda *_args: 0)
+
+    stop_entered = threading.Event()
+    allow_stop = threading.Event()
+    claim_finished = threading.Event()
+    failures = []
+
+    def stop_bot(*_args):
+        stop_entered.set()
+        assert allow_stop.wait(2.0)
+        return 0
+
+    def teardown_old():
+        try:
+            crypto_desk._teardown("old-window")
+        except BaseException as exc:  # surfaced in the test thread below
+            failures.append(exc)
+
+    def claim_new():
+        try:
+            crypto_desk._claim_owner("new-window")
+            claim_finished.set()
+        except BaseException as exc:
+            failures.append(exc)
+
+    monkeypatch.setattr(crypto_ctl, "stop_bot", stop_bot)
+    crypto_desk._claim_owner("old-window")
+    teardown_thread = threading.Thread(target=teardown_old)
+    claim_thread = threading.Thread(target=claim_new)
+    teardown_thread.start()
+    assert stop_entered.wait(2.0)
+    claim_thread.start()
+    assert not claim_finished.wait(0.15)
+    allow_stop.set()
+    teardown_thread.join(2.0)
+    claim_thread.join(2.0)
+
+    assert failures == []
+    assert claim_finished.is_set()
+    assert (tmp_path / "owner").read_text(encoding="ascii").strip() == "new-window"
+
+
+def test_failed_ensure_restores_previous_desktop_owner(monkeypatch, tmp_path):
+    from scripts.ops import crypto_desk
+
+    monkeypatch.setattr(crypto_desk, "_DESK_OWNER_FILE", tmp_path / "owner")
+    monkeypatch.setattr(crypto_desk, "_DESK_LIFECYCLE_LOCK", tmp_path / "lifecycle.lock")
+    monkeypatch.setattr(crypto_desk, "_port_in_use", lambda _port: True)
+    monkeypatch.setattr(crypto_desk, "_desk_owns_port", lambda _port: False)
+    crypto_desk._claim_owner("old-window")
+
+    import pytest
+
+    with pytest.raises(SystemExit, match="NON-desk process"):
+        crypto_desk._ensure("new-window")
+
+    assert (tmp_path / "owner").read_text(encoding="ascii").strip() == "old-window"
+
+
+def test_windows_taskkill_failure_preserves_owner_and_returns_failure(monkeypatch, tmp_path):
+    from scripts.ops import crypto_ctl, crypto_desk
+
+    class FailedTaskkill:
+        returncode = 5
+        stdout = ""
+        stderr = "Access is denied"
+
+    class WinHelpers:
+        @staticmethod
+        def run_hidden(*_args, **_kwargs):
+            return FailedTaskkill()
+
+    clock = {"now": 0.0}
+    monkeypatch.setitem(sys.modules, "crypto_ctl", crypto_ctl)
+    monkeypatch.setattr(crypto_desk, "_IS_WINDOWS", True)
+    monkeypatch.setattr(crypto_desk, "_DESK_OWNER_FILE", tmp_path / "owner")
+    monkeypatch.setattr(crypto_desk, "_DESK_LIFECYCLE_LOCK", tmp_path / "lifecycle.lock")
+    monkeypatch.setattr(crypto_desk, "_win_helpers", lambda: WinHelpers)
+    monkeypatch.setattr(crypto_desk, "_port_in_use", lambda _port: True)
+    monkeypatch.setattr(crypto_desk, "_desk_owns_port", lambda _port: True)
+    monkeypatch.setattr(crypto_desk.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(
+        crypto_desk.time,
+        "sleep",
+        lambda seconds: clock.__setitem__("now", clock["now"] + seconds),
+    )
+    monkeypatch.setattr(crypto_ctl, "open_positions", lambda: 1)
+    monkeypatch.setattr(crypto_ctl, "stop_dash", lambda *_args: 0)
+    monkeypatch.setattr(crypto_ctl, "port_listener_pids", lambda _port: [424242])
+    crypto_desk._claim_owner("current-window")
+
+    assert crypto_desk._teardown("current-window") == 1
+    assert (tmp_path / "owner").read_text(encoding="ascii").strip() == "current-window"
+
+
+def test_observe_autostart_helper_is_a_detached_internal_cli(monkeypatch, tmp_path):
+    from scripts.ops import crypto_desk
+
+    calls = []
+    monkeypatch.setattr(crypto_desk, "_DESK_BOOT_LOG", tmp_path / "boot.log")
+    monkeypatch.setattr(
+        crypto_desk,
+        "_detached_popen",
+        lambda cmd, **kwargs: calls.append((list(cmd), kwargs)) or object(),
+    )
+
+    crypto_desk._schedule_observe_mode_bot("current-window")
+
+    assert len(calls) == 1
+    cmd, kwargs = calls[0]
+    assert "--observe-autostart" in cmd
+    assert cmd[-2:] == ["--owner-token", "current-window"]
+    assert Path(cmd[0]).name.lower() == "python.exe"
+    assert cmd[1:3] == ["-X", "utf8"]
+    assert Path(cmd[3]).resolve() == Path(crypto_desk.__file__).resolve()
+    assert Path(kwargs["cwd"]) == crypto_desk.PROJECT_ROOT
+
+
+def test_stale_observe_autostart_helper_cannot_probe_or_start_bot(monkeypatch, tmp_path):
+    from scripts.ops import crypto_desk
+
+    monkeypatch.setattr(crypto_desk, "_DESK_BOOT_LOG", tmp_path / "boot.log")
+    monkeypatch.setattr(crypto_desk, "_DESK_OWNER_FILE", tmp_path / "owner")
+    monkeypatch.setattr(crypto_desk, "_DESK_LIFECYCLE_LOCK", tmp_path / "lifecycle.lock")
+    monkeypatch.setattr(
+        crypto_desk.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("stale helper probed desk")),
+    )
+    crypto_desk._claim_owner("new-window")
+
+    crypto_desk._ensure_observe_mode_bot("old-window")
+
+    assert "owner was superseded" in (tmp_path / "boot.log").read_text(encoding="utf-8")
+
+
+def test_desk_readiness_uses_absolute_deadline_including_http_probe(monkeypatch):
+    from scripts.ops import crypto_desk
+
+    clock = {"now": 0.0}
+    probe_timeouts = []
+
+    def ownership_probe(_port, *, timeout=3.0):
+        probe_timeouts.append(timeout)
+        clock["now"] += timeout  # upstream consumes its full timeout
+        return False
+
+    monkeypatch.setattr(crypto_desk, "_port_in_use", lambda _port: True)
+    monkeypatch.setattr(crypto_desk, "_desk_owns_port", ownership_probe)
+    monkeypatch.setattr(crypto_desk.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(crypto_desk.time, "sleep", lambda seconds: clock.__setitem__("now", clock["now"] + seconds))
+
+    assert crypto_desk._wait_for_desk_ready(10.0) is False
+    assert probe_timeouts
+    assert max(probe_timeouts) <= 0.5
+    assert clock["now"] <= 10.25

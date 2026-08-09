@@ -112,6 +112,14 @@ from typing import Iterable, List, Mapping, Optional, Sequence, Tuple
 from auto_trade.scenario.materializer import MaterializationAction
 from auto_trade.strategy.models import Side
 from auto_trade.strategy.spec import StrategySpec
+from auto_trade.infra.capture_receipts import (
+    CapturePlane,
+    CaptureReceipt,
+    install_capture_receipt_schema,
+    read_capture_receipt,
+    record_capture_receipt,
+)
+from auto_trade.learn.capture_completeness import CaptureExpectation
 
 
 # Subordinate-plane discipline (same as the flow / observation-summary sinks): this plane is never on
@@ -295,6 +303,18 @@ def new_capture_session_id() -> str:
     ~81 KB), and the gain is that no run can attribute observations across a redeploy.
     """
     return uuid.uuid4().hex[:16]
+
+
+def scan_capture_expectation_digest(
+    records: Sequence["ScanDispositionRecord"], *, expected: int
+) -> str:
+    """Fingerprint the exact producer batch expected by one source transaction."""
+
+    payload = {
+        "expected": expected,
+        "records": [_normalize(record) for record in records],
+    }
+    return hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()
 
 
 def _text(value: str, name: str) -> str:
@@ -788,13 +808,18 @@ class SqliteScanDispositionStore:
                     ON scan_dispositions (symbol, side, regime, last_observed_at);
                 """
             )
+            install_capture_receipt_schema(connection)
         finally:
             connection.close()
 
     # -- write ---------------------------------------------------------------
 
     def record_frame(
-        self, records: Sequence[ScanDispositionRecord], *, expected: int
+        self,
+        records: Sequence[ScanDispositionRecord],
+        *,
+        expected: int,
+        capture_expectation: Optional[CaptureExpectation] = None,
     ) -> ScanDispositionWriteResult:
         """Persist ONE frame's cell batch in a single transaction.
 
@@ -832,6 +857,14 @@ class SqliteScanDispositionStore:
             raise ValueError("a frame batch must carry each cell at most once")
 
         symbol = batch[0].symbol
+        if capture_expectation is not None:
+            if (
+                capture_expectation.plane is not CapturePlane.SCAN_DISPOSITION
+                or capture_expectation.source_store != Path(self._path).name
+                or capture_expectation.scope_key != symbol
+                or capture_expectation.expected != expected
+            ):
+                raise ValueError("capture expectation does not bind to this scan frame")
         opened = extended = duplicate = conflict = 0
         connection = self._connect()
         try:
@@ -918,6 +951,44 @@ class SqliteScanDispositionStore:
                         duplicate += 1
                     else:
                         conflict += 1
+            result = ScanDispositionWriteResult(
+                expected=expected,
+                opened=opened,
+                extended=extended,
+                duplicate=duplicate,
+                conflict=conflict,
+            )
+            if capture_expectation is not None:
+                source_available_at = max(record.available_at for record in batch)
+                recorded_at = max(datetime.now(timezone.utc), source_available_at)
+                source_digest = hashlib.sha256(
+                    _canonical_json(
+                        {
+                            "expectation_digest": capture_expectation.expected_digest,
+                            "opened": opened,
+                            "extended": extended,
+                            "duplicate": duplicate,
+                            "conflict": conflict,
+                        }
+                    ).encode("utf-8")
+                ).hexdigest()
+                record_capture_receipt(
+                    connection,
+                    CaptureReceipt(
+                        attempt_id=capture_expectation.attempt_id,
+                        plane=CapturePlane.SCAN_DISPOSITION,
+                        source_store=Path(self._path).name,
+                        source_key=symbol,
+                        source_digest=source_digest,
+                        expectation_digest=capture_expectation.expected_digest,
+                        written=result.written,
+                        duplicate=result.duplicate,
+                        conflict=result.conflict,
+                        error=result.missing,
+                        committed_at=recorded_at,
+                        source_available_at=source_available_at,
+                    ),
+                )
             connection.execute("COMMIT")
         except Exception:
             # Only roll back a transaction that actually began. When ``BEGIN IMMEDIATE`` itself
@@ -928,13 +999,16 @@ class SqliteScanDispositionStore:
             raise
         finally:
             connection.close()
-        return ScanDispositionWriteResult(
-            expected=expected,
-            opened=opened,
-            extended=extended,
-            duplicate=duplicate,
-            conflict=conflict,
-        )
+        return result
+
+    def capture_receipt(self, attempt_id: str) -> Optional[CaptureReceipt]:
+        """Read this plane's authoritative transaction receipt for reconciliation."""
+
+        return read_capture_receipt(self._path, attempt_id)
+
+    @property
+    def capture_source_store(self) -> str:
+        return Path(self._path).name
 
     @staticmethod
     def _insert_run(
@@ -1288,6 +1362,7 @@ __all__ = [
     "WEAPON_ERROR_REASON_PREFIX",
     "arsenal_digest",
     "classify_reasons",
+    "scan_capture_expectation_digest",
     "disposition_for_materialization",
     "new_capture_session_id",
 ]

@@ -12,9 +12,10 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
-import re
 import math
+import re
 import sqlite3
 import sys
 import threading
@@ -41,7 +42,13 @@ _PUBLIC_REST = PublicMarketDataEndpoint.binance_usdm().rest_base_url
 # 저TF(3m/5m/15m) 프로파일의 최소 분해능은 수수료 왕복 바닥(0.303%) 안쪽이라 봇 관리층이
 # '구조'로 읽지 않는다 — 표시도 같은 잣대로 나눠야 화면이 봇의 사고를 거울한다.
 from auto_trade.levels.query import STRUCTURAL_MIN_TIMEFRAME, timeframe_rank_seconds
-from auto_trade.observe.models import Timeframe
+from auto_trade.observe.conditions import classify_market_conditions
+from auto_trade.observe.models import CandleBar, Timeframe
+from scripts.llm.ollama_client import (
+    OllamaClientError,
+    generate_json as _ollama_generate_json,
+    ollama_model,
+)
 
 _STRUCTURAL_FLOOR_S = timeframe_rank_seconds(STRUCTURAL_MIN_TIMEFRAME)
 
@@ -213,6 +220,13 @@ _CACHE_REASONS: dict = {}
 # ThreadingHTTPServer 아래에서 이 모듈의 캐시가 무락으로 공유되던 것을 봉합(T2 검수
 # 2026-08-04): producer 스탬피드(동시 공개 GET·sqlite 다중 오픈) 방지 + 사유 보존.
 _CACHE_LOCK = threading.RLock()
+# ``_cached_or_failure``의 느린 producer(특히 local Ollama)가 unrelated cache key를 막지 않도록
+# bounded lock striping을 쓴다. 같은 key는 항상 같은 stripe라 single-flight이고 lock map은 증식하지 않는다.
+_CACHE_KEY_LOCKS = tuple(threading.RLock() for _ in range(64))
+
+
+def _cache_key_lock(key: str):
+    return _CACHE_KEY_LOCKS[hash(key) % len(_CACHE_KEY_LOCKS)]
 
 
 def _cached(key: str, ttl: float, producer):
@@ -279,17 +293,29 @@ def _cached_or_failure(key: str, producer, *, ttl: float, failure_ttl: float = _
     """
     now = time.monotonic()
     hit = _CACHE.get(key)
+    observed_stamp = hit[0] if hit is not None else None
     if hit is not None:
         age, value = now - hit[0], hit[1]
         if age < (failure_ttl if isinstance(value, _CollectFailure) else ttl):
             return value
-    try:
-        value = producer()
-    except Exception as exc:
-        # 중첩 캐시(예: klines)에서 올라온 실패는 원인 예외명을 잃지 않는다.
-        value = _CollectFailure(_failure_reason(exc))
-    _CACHE[key] = (now, value)
-    return value
+    with _cache_key_lock(key):
+        # lock을 기다리는 동안 다른 caller가 같은 key를 갱신했으면 그 결과(실패 포함)를
+        # 그대로 공유한다. failure_ttl=0인 수동 재시도도 동시 producer 두 개를 만들지 않는다.
+        current = _CACHE.get(key)
+        if current is not None and current[0] != observed_stamp:
+            return current[1]
+        now = time.monotonic()
+        if current is not None:
+            age, value = now - current[0], current[1]
+            if age < (failure_ttl if isinstance(value, _CollectFailure) else ttl):
+                return value
+        try:
+            value = producer()
+        except Exception as exc:
+            # 중첩 캐시(예: klines)에서 올라온 실패는 원인 예외명을 잃지 않는다.
+            value = _CollectFailure(_failure_reason(exc))
+        _CACHE[key] = (time.monotonic(), value)
+        return value
 
 
 def _get_json(url: str, timeout: float = 6.0):
@@ -377,6 +403,8 @@ def _bar_flow_kr(raw: str | None) -> list[dict]:
         flow = json.loads(raw or "{}")
     except Exception:
         return []
+    if not isinstance(flow, dict):
+        return []
     rows = []
     for tf in TF_ORDER:
         cell = flow.get(tf)
@@ -384,6 +412,9 @@ def _bar_flow_kr(raw: str | None) -> list[dict]:
             continue
         rows.append({
             "tf": tf,
+            "lookback": cell.get("lookback"),
+            "baseline_bars": cell.get("delta_z_baseline_bars"),
+            "window_bars": cell.get("window_bars"),
             "delta_ratio": cell.get("delta_ratio"),      # 순매수 비율(체결 델타/거래량)
             "delta_z": cell.get("delta_z"),              # 델타 z-점수(평소 대비 강도)
             "cvd_slope": cell.get("cvd_slope"),          # 누적 델타(CVD) 기울기
@@ -395,6 +426,7 @@ def _bar_flow_kr(raw: str | None) -> list[dict]:
 def observe_payload(symbol: str) -> dict:
     symbol = symbol if symbol in SYMBOLS else "BTCUSDT"
     name, description = SYMBOL_INFO[symbol]
+    live = _cached(f"live:{symbol}", 10.0, lambda: _live_market_snapshot(symbol))
 
     snapshot = _latest_snapshot(symbol)
     observed: dict = {"available": False}
@@ -409,7 +441,9 @@ def observe_payload(symbol: str) -> dict:
             levels = json.loads(snapshot.get("levels_json") or "{}") or {}
         except Exception:
             levels = {}
-        mark = levels.get("mark_price") or snapshot.get("mark_price")
+        # 레벨 좌표는 봇이 만든 값이지만 거리/상하 역할은 현재 공개 mark로 재계산한다.
+        # 방향 카드와 하단 레벨 표가 서로 다른 snapshot mark를 기준으로 보이지 않게 한다.
+        mark = (live or {}).get("mark") or levels.get("mark_price") or snapshot.get("mark_price")
         observed = {
             "available": True,
             "age_min": age_min,
@@ -420,25 +454,11 @@ def observe_payload(symbol: str) -> dict:
             "overlays": [OVERLAY_KR.get(o, o) for o in (snapshot.get("overlays") or "").split(",") if o],
             "levels": _levels_kr(levels, mark),
             "bar_flow": _bar_flow_kr(snapshot.get("bar_flow_json")),
+            "range_vol": _range_vol_kr(snapshot.get("range_vol_json")),
+            "trend": _trend_kr(snapshot.get("trend_json")),
             "evidence": _evidence_kr(snapshot.get("condition_evidence")),
         }
 
-    def _live():
-        ticker = _get_json(f"{_PUBLIC_REST}/fapi/v1/ticker/24hr?symbol={symbol}")
-        premium = _get_json(f"{_PUBLIC_REST}/fapi/v1/premiumIndex?symbol={symbol}")
-        oi = _get_json(f"{_PUBLIC_REST}/fapi/v1/openInterest?symbol={symbol}")
-        return {
-            "last": float(ticker["lastPrice"]),
-            "change_pct": float(ticker["priceChangePercent"]),
-            "high": float(ticker["highPrice"]),
-            "low": float(ticker["lowPrice"]),
-            "volume_quote": float(ticker["quoteVolume"]),
-            "funding_rate": float(premium["lastFundingRate"]),
-            "next_funding_at": int(premium["nextFundingTime"]),
-            "open_interest": float(oi["openInterest"]),
-        }
-
-    live = _cached(f"live:{symbol}", 10.0, _live)
     return {
         "symbol": symbol,
         "name": name,
@@ -446,6 +466,101 @@ def observe_payload(symbol: str) -> dict:
         "live": live or {"available": False},
         "observed": observed,
         "tradingview": f"BINANCE:{symbol}.P",
+    }
+
+
+def _live_market_snapshot(symbol: str) -> dict:
+    """관찰탭과 방향 근거가 공유하는 공개 파생시장 현재값.
+
+    수집 시각을 값과 함께 캐시해 UI가 단순히 ``실시간``이라고 주장하지 않고 실제 age를
+    계산할 수 있게 한다. 공개 GET만 사용하며 주문·서명 표면은 없다.
+    """
+    ticker = _get_json(f"{_PUBLIC_REST}/fapi/v1/ticker/24hr?symbol={symbol}")
+    ticker_received = time.time()
+    premium = _get_json(f"{_PUBLIC_REST}/fapi/v1/premiumIndex?symbol={symbol}")
+    premium_received = time.time()
+    oi = _get_json(f"{_PUBLIC_REST}/fapi/v1/openInterest?symbol={symbol}")
+    oi_received = time.time()
+    sources = [
+        {"id": "ticker_24h", "label": "24시간 시세", "source": "Binance USD-M",
+         "endpoint": "/fapi/v1/ticker/24hr", "event_time": _epoch_seconds(ticker.get("closeTime")),
+         "received_at": ticker_received, "status": "rolling_24h", "role": "market"},
+        {"id": "mark_funding", "label": "마크·지수·펀딩", "source": "Binance USD-M",
+         "endpoint": "/fapi/v1/premiumIndex", "event_time": _epoch_seconds(premium.get("time")),
+         "received_at": premium_received, "status": "point", "role": "crowding"},
+        {"id": "open_interest", "label": "현재 미결제약정", "source": "Binance USD-M",
+         "endpoint": "/fapi/v1/openInterest", "event_time": _epoch_seconds(oi.get("time")),
+         "received_at": oi_received, "status": "point", "role": "leverage"},
+    ]
+    now_s = time.time()
+    for item in sources:
+        event_time = item.get("event_time")
+        received_age = now_s - float(item["received_at"])
+        event_age = now_s - float(event_time) if event_time is not None else None
+        item["received_age_s"] = round(received_age, 1)
+        item["event_age_s"] = round(event_age, 1) if event_age is not None else None
+        if event_time is None:
+            item["quality"] = "received_only"
+            item["quality_reason"] = "원천 event timestamp 미제공"
+        elif not math.isfinite(event_age) or event_age < -5.0 or event_age > 180.0:
+            item["quality"] = "unusable"
+            item["quality_reason"] = "source event time 미래/180초 초과"
+        else:
+            item["quality"] = "current"
+            item["quality_reason"] = None
+    try:
+        ticker_values = {
+            "last": float(ticker["lastPrice"]), "change_pct": float(ticker["priceChangePercent"]),
+            "high": float(ticker["highPrice"]), "low": float(ticker["lowPrice"]),
+            "volume_quote": float(ticker["quoteVolume"]),
+        }
+        if (not all(_finite(v) for v in ticker_values.values())
+                or min(ticker_values["last"], ticker_values["high"], ticker_values["low"]) <= 0.0
+                or ticker_values["volume_quote"] < 0.0):
+            raise ValueError("invalid ticker values")
+    except (KeyError, TypeError, ValueError):
+        ticker_values = {}
+        source = next(item for item in sources if item["id"] == "ticker_24h")
+        source.update(quality="unusable", quality_reason="비유한/비정상 ticker payload")
+    try:
+        premium_values = {
+            "mark": float(premium["markPrice"]), "index": float(premium["indexPrice"]),
+            "funding_rate": float(premium["lastFundingRate"]),
+            "next_funding_at": int(premium["nextFundingTime"]),
+        }
+        if (not all(_finite(premium_values[k]) for k in ("mark", "index", "funding_rate"))
+                or min(premium_values["mark"], premium_values["index"]) <= 0.0):
+            raise ValueError("invalid premium values")
+    except (KeyError, TypeError, ValueError):
+        premium_values = {}
+        source = next(item for item in sources if item["id"] == "mark_funding")
+        source.update(quality="unusable", quality_reason="비유한/비정상 premium payload")
+    try:
+        oi_value = float(oi["openInterest"])
+        if not _finite(oi_value) or oi_value <= 0.0:
+            raise ValueError("invalid OI")
+    except (KeyError, TypeError, ValueError):
+        oi_value = None
+        source = next(item for item in sources if item["id"] == "open_interest")
+        source.update(quality="unusable", quality_reason="비유한/비정상 OI payload")
+    quality_by_id = {item["id"]: item["quality"] for item in sources}
+    ticker_current = quality_by_id.get("ticker_24h") == "current"
+    premium_current = quality_by_id.get("mark_funding") == "current"
+    oi_current = quality_by_id.get("open_interest") == "current"
+    return {
+        "last": ticker_values.get("last") if ticker_current else None,
+        "change_pct": ticker_values.get("change_pct") if ticker_current else None,
+        "high": ticker_values.get("high") if ticker_current else None,
+        "low": ticker_values.get("low") if ticker_current else None,
+        "volume_quote": ticker_values.get("volume_quote") if ticker_current else None,
+        "mark": premium_values.get("mark") if premium_current else None,
+        "index": premium_values.get("index") if premium_current else None,
+        "funding_rate": premium_values.get("funding_rate") if premium_current else None,
+        "next_funding_at": premium_values.get("next_funding_at") if premium_current else None,
+        "open_interest": oi_value if oi_current else None,
+        "observed_at": time.time(),
+        "source_time_ms": int(premium.get("time") or 0) or None,
+        "sources": sources,
     }
 
 
@@ -1170,18 +1285,100 @@ def _fill_markers(symbol: str, limit: int = 30) -> list[dict]:
 
 # 봇 시야 차트 TF — 대표님 지적(2026-08-01): TF마다 봐야 할 지평이 다른데 한 차트에 전부
 # 섞였다. 차트가 TF를 갖고, 레벨은 structural 플래그로 층을 나눠 그린다.
-_CHART_TFS = {"15m": 96, "1h": 120, "4h": 120}
+# 활성 무기고가 실제 요구하는 전 시간축(ScanPipeline._derive_fetch_limits와 동형 집합).
+# M1은 cascade 관측, M3은 L4, M5는 BM3가 소비한다. 데스크가 15m+만 보여주면
+# "봇이 무엇을 보고 있는가"라는 관찰탭 계약이 깨지므로 전부 같은 공개 kline으로 노출한다.
+_CHART_TFS = {"1m": 120, "3m": 120, "5m": 120, "15m": 120, "1h": 120, "4h": 120}
+_INTERVAL_MS = {"1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000,
+                "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000}
+_LIVE_KLINE_TTL_S = 12.0  # 관찰탭 poll 주기와 맞춰 forming progress/RSI/taker preview를 갱신
 
 
 def _klines(symbol: str, tf: str) -> list[dict]:
     raw = _get_json(
         f"{_PUBLIC_REST}/fapi/v1/klines?symbol={symbol}&interval={tf}&limit={_CHART_TFS[tf]}"
     )
-    return [
-        {"t": k[0], "o": float(k[1]), "h": float(k[2]), "l": float(k[3]),
-         "c": float(k[4]), "v": float(k[5])}
-        for k in raw
-    ]
+    fetched_at_ms = int(time.time() * 1000.0)
+    rows = []
+    previous_open_ms = None
+    for k in raw:
+        open_ms, close_ms = int(k[0]), int(k[6])
+        o, h, l, c, volume = map(float, (k[1], k[2], k[3], k[4], k[5]))
+        quote_volume = float(k[7]) if len(k) > 7 else None
+        trade_count = int(k[8]) if len(k) > 8 else None
+        taker_buy = None if len(k) <= 9 else float(k[9])
+        taker_buy_quote = None if len(k) <= 10 else float(k[10])
+        if (
+            not all(math.isfinite(x) for x in (o, h, l, c, volume))
+            or min(o, h, l, c) <= 0.0 or volume < 0.0
+            or h < max(o, l, c) or l > min(o, h, c)
+            or close_ms - open_ms + 1 != _INTERVAL_MS[tf]
+            or (previous_open_ms is not None and open_ms != previous_open_ms + _INTERVAL_MS[tf])
+        ):
+            raise ValueError(f"invalid {tf} kline OHLCV/time invariant")
+        previous_open_ms = open_ms
+        if quote_volume is not None and (not math.isfinite(quote_volume) or quote_volume < 0.0):
+            quote_volume = None
+        if taker_buy is not None and (not math.isfinite(taker_buy) or taker_buy < 0.0 or taker_buy > volume):
+            taker_buy = None
+        if taker_buy_quote is not None and (
+            not math.isfinite(taker_buy_quote) or taker_buy_quote < 0.0
+            or (quote_volume is not None and taker_buy_quote > quote_volume)
+        ):
+            taker_buy_quote = None
+        duration_ms = max(1, close_ms - open_ms + 1)
+        closed = close_ms <= fetched_at_ms
+        progress = 1.0 if closed else min(1.0, max(0.0, (fetched_at_ms - open_ms) / duration_ms))
+        rows.append({
+            "t": open_ms, "close_ms": close_ms,
+            "o": o, "h": h, "l": l, "c": c, "v": volume,
+            "quote_volume": quote_volume, "trade_count": trade_count,
+            "taker_buy": taker_buy, "taker_buy_quote": taker_buy_quote,
+            "is_closed": closed, "progress": progress,
+            "fetched_at": fetched_at_ms / 1000.0,
+        })
+    return rows
+
+
+def _range_vol_kr(raw: str | None) -> list[dict]:
+    """저장된 per-TF range-vol fact를 재계산 없이 UI 형상으로 옮긴다."""
+    try:
+        data = json.loads(raw or "{}") or {}
+    except Exception:
+        return []
+    if not isinstance(data, dict):
+        return []
+    rows = []
+    for tf in TF_ORDER:
+        cell = data.get(tf)
+        if isinstance(cell, dict):
+            rows.append({
+                "tf": tf, "gk_vol": cell.get("gk_vol"), "rs_vol": cell.get("rs_vol"),
+                "gk_pct": cell.get("gk_pct"), "samples": cell.get("samples"),
+                "baseline_bars": cell.get("baseline_bars"), "window_bars": cell.get("window_bars"),
+            })
+    return rows
+
+
+def _trend_kr(raw: str | None) -> list[dict]:
+    """저장된 per-TF EMA/slope fact를 재계산 없이 UI 형상으로 옮긴다."""
+    try:
+        data = json.loads(raw or "{}") or {}
+    except Exception:
+        return []
+    if not isinstance(data, dict):
+        return []
+    rows = []
+    for tf in TF_ORDER:
+        cell = data.get(tf)
+        if isinstance(cell, dict):
+            rows.append({
+                "tf": tf, "ema": cell.get("ema") or {},
+                "slope_lookback": cell.get("slope_lookback"),
+                "slope_atr_per_bar": cell.get("slope_atr_per_bar"),
+                "window_bars": cell.get("window_bars"),
+            })
+    return rows
 
 
 # ── 확정봉 klines (방향 축 전용) ────────────────────────────────────────────────────
@@ -1214,19 +1411,37 @@ def _closed_klines(symbol: str, interval: str, limit: int, *, with_taker: bool =
     raw = _get_json(f"{base}?symbol={symbol}&interval={interval}&limit={int(limit)}", timeout=10.0)
     now_ms = time.time() * 1000.0
     bars: list[dict] = []
+    expected_ms = _INTERVAL_MS.get(interval)
+    if expected_ms is None:
+        raise ValueError(f"unsupported closed kline interval: {interval}")
+    previous_open_ms = None
     for k in raw:
-        close_ms = float(k[6])
+        open_ms, close_ms = int(k[0]), int(k[6])
         if close_ms > now_ms:  # forming 봉 — 확정 전 값은 원장에 넣지 않는다
             continue
+        o, h, l, c, volume = map(float, (k[1], k[2], k[3], k[4], k[5]))
+        if (
+            not all(math.isfinite(x) for x in (o, h, l, c, volume))
+            or min(o, h, l, c) <= 0.0 or volume < 0.0
+            or h < max(o, l, c) or l > min(o, h, c)
+            or close_ms - open_ms + 1 != expected_ms
+            or (previous_open_ms is not None and open_ms != previous_open_ms + expected_ms)
+        ):
+            raise ValueError(f"invalid closed {interval} kline OHLCV/time invariant")
         bar = {
-            "t": int(k[0]), "close_ms": int(close_ms),
-            "o": float(k[1]), "h": float(k[2]), "l": float(k[3]),
-            "c": float(k[4]), "v": float(k[5]),
+            "t": open_ms, "close_ms": close_ms,
+            "o": o, "h": h, "l": l, "c": c, "v": volume,
         }
         if with_taker:
             taker = k[9] if len(k) > 9 else None
-            bar["taker_buy"] = None if taker is None else float(taker)
+            parsed_taker = None if taker is None else float(taker)
+            if parsed_taker is not None and (
+                not math.isfinite(parsed_taker) or parsed_taker < 0.0 or parsed_taker > volume
+            ):
+                raise ValueError(f"invalid closed {interval} taker volume")
+            bar["taker_buy"] = parsed_taker
         bars.append(bar)
+        previous_open_ms = open_ms
     return bars
 
 
@@ -1268,6 +1483,17 @@ def _finite(value) -> bool:
     return isinstance(value, (int, float)) and math.isfinite(float(value))
 
 
+def _epoch_seconds(value, *, milliseconds: bool = True) -> float | None:
+    """외부 JSON의 숫자/숫자문자 timestamp를 유한 UTC epoch seconds로 정규화한다."""
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(parsed) or parsed <= 0.0:
+        return None
+    return parsed / 1000.0 if milliseconds else parsed
+
+
 def _fmt_px(price: float) -> str:
     """가격 표기 — 심볼별 자릿수 차(BTC 10만대 vs DOGE 0.1)를 흡수한다."""
     magnitude = abs(float(price))
@@ -1298,95 +1524,599 @@ def _rsi14(closes: list[float]) -> float | None:
     return round(100.0 - 100.0 / (1.0 + avg_gain / avg_loss), 1)
 
 
+_TF_MINUTES = {"1m": 1, "3m": 3, "5m": 5, "15m": 15, "1h": 60, "4h": 240}
+
+
+def _direction_inputs_from_klines(rows_by_tf: dict, *, now: float | None = None) -> tuple[dict, dict, list]:
+    """공개 kline 한 묶음에서 RSI와 *현재 형성봉* 수급을 같은 시각축으로 만든다.
+
+    반환값은 ``(최신 RSI, RSI 메타, 1h/4h 수급)``다. 진행 중인 봉을 확정값처럼
+    숨기지 않고 open/close/progress를 그대로 싣는다. 방향 엔진은 이 상태를 문장과
+    품질에 반영하며, 1h와 4h를 서로 독립된 두 표로 더하지 않는다.
+    """
+    now_s = time.time() if now is None else float(now)
+    momentum: dict = {}
+    momentum_meta: dict = {}
+    live_flow: list = []
+    for tf in _CHART_TFS:
+        rows = list((rows_by_tf or {}).get(tf) or [])
+        if not rows:
+            continue
+        latest = rows[-1]
+        closes = [float(row["c"]) for row in rows if _finite(row.get("c"))]
+        value = _rsi14(closes)
+        previous = _rsi14(closes[:-1]) if len(closes) > 15 else None
+        if value is not None:
+            momentum[tf] = value
+        target_min = _TF_MINUTES[tf]
+        progress = min(1.0, max(0.0, float(latest.get("progress") or 0.0)))
+        fetched_at = latest.get("fetched_at")
+        raw_age_s = now_s - float(fetched_at) if _finite(fetched_at) else None
+        age_s = raw_age_s if raw_age_s is not None and math.isfinite(raw_age_s) and raw_age_s >= 0.0 else None
+        start_s = float(latest["t"]) / 1000.0 if _finite(latest.get("t")) else None
+        end_s = float(latest["close_ms"]) / 1000.0 if _finite(latest.get("close_ms")) else None
+        event_age_s = None
+        event_clock_valid = False
+        if start_s is not None and end_s is not None and end_s > start_s:
+            if latest.get("is_closed"):
+                event_age_s = now_s - end_s
+                event_clock_valid = 0.0 <= event_age_s <= target_min * 60.0 + 180.0
+            else:
+                event_age_s = now_s - start_s
+                event_clock_valid = start_s <= now_s <= end_s
+        closed_closes = closes[:-1] if not latest.get("is_closed") else closes
+        momentum_meta[tf] = {
+            "value": value,
+            "previous": previous,
+            "closed_value": _rsi14(closed_closes),
+            "previous_closed": _rsi14(closed_closes[:-1]) if len(closed_closes) > 15 else None,
+            "state": "closed" if latest.get("is_closed") else "forming",
+            "progress_pct": round(progress * 100.0, 1),
+            "elapsed_min": round(progress * target_min, 1),
+            "target_min": target_min,
+            "window_start_ms": latest.get("t"),
+            "window_end_ms": latest.get("close_ms"),
+            "observed_at": fetched_at,
+            "age_s": None if age_s is None else round(age_s, 1),
+            "event_age_s": (
+                round(event_age_s, 1)
+                if event_age_s is not None and math.isfinite(event_age_s) else None
+            ),
+            "event_clock_valid": event_clock_valid,
+        }
+        if tf not in ("1h", "4h"):
+            continue
+        volume, taker_buy = latest.get("v"), latest.get("taker_buy")
+        delta_ratio = None
+        if _finite(volume) and float(volume) > 0.0 and _finite(taker_buy):
+            delta_ratio = (2.0 * float(taker_buy) - float(volume)) / float(volume)
+        price_return = None
+        if _finite(latest.get("o")) and float(latest["o"]) > 0.0 and _finite(latest.get("c")):
+            price_return = float(latest["c"]) / float(latest["o"]) - 1.0
+        reference_rows = rows[:-1] if latest.get("is_closed") else rows
+        last_closed = next((row for row in reversed(reference_rows) if row.get("is_closed")), None)
+        closed_reference = None
+        if last_closed is not None:
+            closed_volume, closed_taker = last_closed.get("v"), last_closed.get("taker_buy")
+            closed_delta = None
+            if _finite(closed_volume) and float(closed_volume) > 0.0 and _finite(closed_taker):
+                closed_delta = (2.0 * float(closed_taker) - float(closed_volume)) / float(closed_volume)
+            closed_return = None
+            if _finite(last_closed.get("o")) and float(last_closed["o"]) > 0.0 and _finite(last_closed.get("c")):
+                closed_return = float(last_closed["c"]) / float(last_closed["o"]) - 1.0
+            closed_reference = {
+                "window_start_ms": last_closed.get("t"),
+                "window_end_ms": last_closed.get("close_ms"),
+                "delta_ratio": closed_delta,
+                "price_return": closed_return,
+            }
+        live_flow.append({
+            "tf": tf,
+            "delta_ratio": delta_ratio,
+            "price_return": price_return,
+            "last_closed": closed_reference,
+            **momentum_meta[tf],
+        })
+    return momentum, momentum_meta, live_flow
+
+
+def _direction_live_regime(rows_1h: list, *, now: float | None = None) -> dict:
+    """봇 SSOT의 ADX+Hurst 분류기를 현재 공개 **확정 1h봉**에 재사용한다."""
+    now_s = time.time() if now is None else float(now)
+    closed = [row for row in (rows_1h or []) if row.get("is_closed")]
+    if not closed:
+        return {"label": None, "quality": "missing", "text": "확정 1h봉 없음"}
+    try:
+        candles = tuple(
+            CandleBar(
+                open_time=datetime.fromtimestamp(float(row["t"]) / 1000.0, timezone.utc),
+                close_time=datetime.fromtimestamp(float(row["close_ms"]) / 1000.0, timezone.utc),
+                open=float(row["o"]), high=float(row["h"]), low=float(row["l"]),
+                close=float(row["c"]), volume=float(row["v"]),
+                taker_buy_volume=(float(row["taker_buy"]) if _finite(row.get("taker_buy")) else None),
+            )
+            for row in closed
+        )
+        conditions = classify_market_conditions(
+            candles_1h=candles,
+            funding=None,
+            captured_at=datetime.fromtimestamp(now_s, timezone.utc),
+        )
+    except Exception as exc:
+        return {"label": None, "quality": "error", "text": type(exc).__name__}
+    last_close_ms = int(closed[-1]["close_ms"])
+    basis_age_min = (now_s - last_close_ms / 1000.0) / 60.0
+    fetched_at = closed[-1].get("fetched_at")
+    feed_age_s = now_s - float(fetched_at) if _finite(fetched_at) else None
+    # 1h 레짐은 다음 확정봉 전까지 유효하다. 75분을 넘기면 다음 봉 수집 실패로 간주한다.
+    quality = (
+        "current"
+        if 0.0 <= basis_age_min <= 75.0
+        and feed_age_s is not None and math.isfinite(feed_age_s) and 0.0 <= feed_age_s <= 180.0
+        else "stale"
+    )
+    label = REGIME_KR.get(conditions.primary_regime.value, conditions.primary_regime.value)
+    return {
+        "label": label,
+        "quality": quality,
+        "source_closed_at_ms": last_close_ms,
+        "basis_age_min": round(basis_age_min, 1),
+        "feed_age_s": None if feed_age_s is None else round(feed_age_s, 1),
+        "text": f"확정 1h봉 ADX+Hurst · 봉 마감 {basis_age_min:.1f}분 경과",
+    }
+
+
+_DIRECTION_OBSERVATION_MAX_AGE_MIN = 30.0
+
+
+def _direction_observation_age_min(observed_at, *, now: float | None = None) -> float | None:
+    """Direction consumer age. 미래·NaN·inf·타입 불명은 fresh 0분으로 보정하지 않는다."""
+    if not isinstance(observed_at, (int, float)) or not math.isfinite(float(observed_at)):
+        return None
+    age = ((time.time() if now is None else float(now)) - float(observed_at)) / 60.0
+    if not math.isfinite(age) or age < 0.0:
+        return None
+    return round(age, 1)
+
+
 def _direction_read(momentum: dict, bar_flow: list, levels: dict, plan: dict | None,
-                    regime: str | None, funding_rate: float | None) -> dict:
-    """방향 판독 (대표님 2026-08-01: "롱인지 숏인지 뭐가 유리한지 관망이면 관망 해석해서 띄워라").
+                    regime: str | None, funding_rate: float | None,
+                    *, observation_age_min: float | None = None,
+                    funding_age_min: float | None = None,
+                    observation_quality: dict | None = None,
+                    momentum_meta: dict | None = None,
+                    regime_meta: dict | None = None) -> dict:
+    """검증 전 방향 *증거*를 독립 그룹으로 정리한다(주문·봇 판정에는 미사용).
 
-    룰 기반 점수제 — 교과서 관례 룰만 쓰고 근거를 전부 열거한다(§3-N: 예측 단정이 아니라
-    '우위' 표기 + 근거 인용, 봇 판정과 무관·매매 미사용). 점수차 2 미만 = 관망."""
-    long_s = 0.0
-    short_s = 0.0
-    reasons: list[dict] = []
+    과거 ``롱 N · 숏 N``은 중첩된 1h/4h 체결과 다중 TF RSI를 독립 표처럼 더하고,
+    낡은 스냅샷도 현재 사실처럼 사용했다. 이 함수는 아직 OOS 보정 자료가 없으므로 확률을
+    만들지 않는다. 신선한 독립 그룹이 합의할 때만 bias를 내고 나머지는 ABSTAIN한다.
+    """
+    groups: list[dict] = []
+    contradictions: list[str] = []
+    missing_or_stale: list[str] = []
+    abstain_reasons: list[str] = []
 
-    def add(side, weight, text):
-        nonlocal long_s, short_s
-        if side == "롱":
-            long_s += weight
-        elif side == "숏":
-            short_s += weight
-        reasons.append({"side": side, "text": text})
+    snapshot_fresh = (
+        isinstance(observation_age_min, (int, float))
+        and math.isfinite(float(observation_age_min))
+        and 0.0 <= float(observation_age_min) <= _DIRECTION_OBSERVATION_MAX_AGE_MIN
+    )
+    if not snapshot_fresh:
+        if observation_age_min is None:
+            missing_or_stale.append("봇 스냅샷 없음 — 구조 레벨·봇 전략 문맥만 미확인")
+        else:
+            missing_or_stale.append(
+                f"과거 봇 스냅샷 {float(observation_age_min):.1f}분 전 — "
+                "구조 레벨·봇 전략 문맥에만 해당하며 실시간 수급·RSI와 분리"
+            )
+    quality = observation_quality or {}
+    quality_usable = (
+        quality.get("data_health") == "healthy"
+        and quality.get("level_book_quality") == "valid"
+    )
+    if snapshot_fresh and not quality_usable:
+        missing_or_stale.append(
+            "관측 품질 미확인/저하"
+            f"(health={quality.get('data_health') or 'missing'}, "
+            f"levels={quality.get('level_book_quality') or 'missing'})"
+        )
+    structure_usable = snapshot_fresh and quality_usable
+    regime_meta = regime_meta or {}
+    if regime_meta:
+        regime_current = (
+            regime in ("추세", "횡보", "전환 구간")
+            and regime_meta.get("quality") == "current"
+        )
+    else:
+        # 구 호출자/저장 스냅샷 호환. 새 관찰 경로는 반드시 regime_meta를 전달한다.
+        regime_current = snapshot_fresh and regime in ("추세", "횡보", "전환 구간")
+    if not regime_current:
+        missing_or_stale.append(f"현재 레짐 미확인({regime or 'missing'})")
 
-    for tf_key, kr in (("15m", "15분"), ("1h", "1시간"), ("4h", "4시간")):
-        v = (momentum or {}).get(tf_key)
-        if not isinstance(v, (int, float)):
-            continue
-        if v <= 30:
-            add("롱", 1.0, f"RSI {kr} {v} — 과매도(반등 여지)")
-        elif v >= 70:
-            add("숏", 1.0, f"RSI {kr} {v} — 과열(되돌림 여지)")
+    # 현재 형성 중인 1h/4h 봉을 공개 kline에서 직접 읽는다. 두 TF는 상관된 다중 지평이므로
+    # 한 그룹만 만들고, 체결 방향과 같은 봉의 가격 반응이 같은 쪽일 때만 기울기로 인정한다.
+    flow_rows = [row for row in (bar_flow or []) if row.get("tf") in ("1h", "4h")]
+    live_flow = any(row.get("state") in ("forming", "closed") for row in flow_rows)
+    flow_fresh = bool(flow_rows) and (
+        all(
+            _finite(row.get("age_s")) and 0.0 <= float(row["age_s"]) <= 180.0
+            and row.get("event_clock_valid") is True
+            for row in flow_rows
+        )
+        if live_flow else snapshot_fresh
+    )
+    flow_sides: dict[str, str] = {}
+    flow_parts: list[str] = []
+    for row in flow_rows:
+        tf = str(row.get("tf"))
+        value = row.get("delta_ratio")
+        price_return = row.get("price_return")
+        if live_flow:
+            state_text = (
+                f"측정 진행 {float(row.get('elapsed_min') or 0.0):.0f}/"
+                f"{float(row.get('target_min') or _TF_MINUTES[tf]):.0f}분 "
+                f"({float(row.get('progress_pct') or 0.0):.0f}%)"
+                if row.get("state") == "forming"
+                else "확정봉" + (
+                    f" · 종료 {float(row['event_age_s']) / 60.0:.1f}분 경과"
+                    if _finite(row.get("event_age_s")) else " · 종료 시각 미확인"
+                )
+            )
+            if _finite(row.get("age_s")):
+                state_text += f" · 관측 {float(row['age_s']):.0f}초 전"
+            if row.get("event_clock_valid") is not True:
+                state_text += " · 봉 시각 불일치"
+            values_text = (
+                f"체결 {float(value) * 100:+.1f}% · 가격 {float(price_return) * 100:+.2f}%"
+                if _finite(value) and _finite(price_return) else "체결/가격 반응 미확인"
+            )
+            closed_ref = row.get("last_closed") or {}
+            ref_text = (
+                f" · 직전 확정 체결 {float(closed_ref['delta_ratio']) * 100:+.1f}%"
+                if _finite(closed_ref.get("delta_ratio")) else ""
+            )
+            flow_parts.append(f"{tf} {state_text}: {values_text}{ref_text}")
+        elif _finite(value):
+            flow_parts.append(f"최근 저장 확정 {tf}봉 체결 {float(value) * 100:+.1f}%")
 
-    for f in (bar_flow or []):
-        if f.get("tf") not in ("1h", "4h"):
-            continue
-        dr = f.get("delta_ratio")
-        if not isinstance(dr, (int, float)):
-            continue
-        if dr >= 0.05:
-            add("롱", 1.0, f"{f['tf']} 순매수 {dr * 100:+.1f}% — 매수 체결 우위")
-        elif dr <= -0.05:
-            add("숏", 1.0, f"{f['tf']} 순매수 {dr * 100:+.1f}% — 매도 체결 우위")
+        side = "중립"
+        if _finite(value) and _finite(price_return):
+            if float(value) >= 0.05 and float(price_return) > 0.0:
+                side = "롱"
+            elif float(value) <= -0.05 and float(price_return) < 0.0:
+                side = "숏"
+            elif abs(float(value)) >= 0.05 and float(value) * float(price_return) <= 0.0:
+                contradictions.append(f"{tf} 체결 불균형과 가격 반응 불일치(흡수 가능)")
+        elif not live_flow and _finite(value):
+            side = "롱" if float(value) >= 0.05 else "숏" if float(value) <= -0.05 else "중립"
+        flow_sides[tf] = side
 
+    directional_flow = {side for side in flow_sides.values() if side != "중립"}
+    flow_text = " · ".join(flow_parts)
+    if not flow_fresh:
+        groups.append({"id": "flow", "label": "체결 수급", "role": "directional",
+                       "side": "중립", "contribution": 0.0, "quality": "unusable",
+                       "text": f"{flow_text or '수급 없음'} — 현재 공개 관측을 확인하지 못함"})
+    elif len(directional_flow) == 1:
+        side = next(iter(directional_flow))
+        contribution = 1.0 if len(flow_sides) == 2 and "중립" not in flow_sides.values() else 0.5
+        forming = any(r.get("state") == "forming" for r in flow_rows)
+        groups.append({"id": "flow", "label": "체결 수급+가격 반응", "role": "directional",
+                       "side": side,
+                       "contribution": 0.0 if forming else contribution if side == "롱" else -contribution,
+                       "quality": "provisional" if forming else "current",
+                       "text": f"{flow_text} — 상관된 다중 지평 수급 1그룹"
+                               + (" · 진행봉 preview라 판독 합산 안 함" if forming else "")})
+    elif len(directional_flow) > 1:
+        contradictions.append(f"1h·4h 체결 수급 방향 충돌({flow_text})")
+        groups.append({"id": "flow", "label": "체결 수급+가격 반응", "role": "directional",
+                       "side": "중립", "contribution": 0.0, "quality": "conflict",
+                       "text": f"{flow_text} — 시간축 충돌로 기권"})
+    else:
+        groups.append({"id": "flow", "label": "체결 수급+가격 반응", "role": "directional",
+                       "side": "중립", "contribution": 0.0,
+                       "quality": "provisional" if live_flow else "current",
+                       "text": f"{flow_text or '수급 없음'} — 체결과 가격의 동행 방향 없음"})
+
+    # 공간 비대칭은 확률이 아니라 기회 지형이므로 낮은 기여도 한 그룹으로만 둔다.
     res = next((x for x in (levels.get("resistances") or []) if x.get("structural")
                 and isinstance(x.get("distance_pct"), (int, float))), None)
     sup = next((x for x in (levels.get("supports") or []) if x.get("structural")
                 and isinstance(x.get("distance_pct"), (int, float))), None)
-    if res and sup:
-        up_room = abs(res["distance_pct"])
-        down_room = abs(sup["distance_pct"])
+    if structure_usable and res and sup:
+        up_room, down_room = abs(res["distance_pct"]), abs(sup["distance_pct"])
         if up_room >= down_room * 2:
-            add("롱", 1.0, f"구조 여유 — 위 저항까지 {up_room:.2f}% vs 아래 지지 {down_room:.2f}% (위가 열림)")
+            groups.append({"id": "structure", "label": "구조 지형", "side": "롱",
+                           "contribution": 0.5, "quality": "current",
+                           "text": f"저항 {up_room:.2f}% / 지지 {down_room:.2f}% — 상승 공간 우세(확률 아님)"})
         elif down_room >= up_room * 2:
-            add("숏", 1.0, f"구조 여유 — 아래 지지까지 {down_room:.2f}% vs 위 저항 {up_room:.2f}% (아래가 열림)")
+            groups.append({"id": "structure", "label": "구조 지형", "side": "숏",
+                           "contribution": -0.5, "quality": "current",
+                           "text": f"지지 {down_room:.2f}% / 저항 {up_room:.2f}% — 하락 공간 우세(확률 아님)"})
         else:
-            add("중립", 0.0, f"구조 박스 안 — 저항 {up_room:.2f}% / 지지 {down_room:.2f}% (여유 비등)")
+            groups.append({"id": "structure", "label": "구조 지형", "side": "중립",
+                           "contribution": 0.0, "quality": "current",
+                           "text": f"저항 {up_room:.2f}% / 지지 {down_room:.2f}% — 공간 비등"})
+    elif res and sup:
+        groups.append({"id": "structure", "label": "구조 지형", "role": "context",
+                       "side": "중립", "contribution": 0.0, "quality": "unusable",
+                       "text": f"과거 봇 스냅샷의 구조 레벨 — 현재 거리·돌파 여부로 사용하지 않음"})
+    elif not res or not sup:
+        missing_or_stale.append("양쪽 구조 레벨이 모두 확인되지 않음")
 
-    if isinstance(funding_rate, (int, float)):
-        if funding_rate >= 0.0005:
-            add("숏", 0.5, f"펀딩 {funding_rate * 100:+.4f}% — 롱 쏠림 비용(역추세 숏에 우호)")
-        elif funding_rate <= -0.0005:
-            add("롱", 0.5, f"펀딩 {funding_rate * 100:+.4f}% — 숏 쏠림 비용(역추세 롱에 우호)")
+    # RSI는 실제 전략 도구지만 범용 70=숏/30=롱 표가 아니다. 현재 레짐과 교차를 읽어
+    # 역할을 보여주되, L4/RF1/BM2/A6 각 detector의 동반조건을 UI가 대신 판정하지 않는다.
+    momentum_meta = momentum_meta or {}
+    rsi_parts = []
+    for tf, value in (momentum or {}).items():
+        if not _finite(value):
+            continue
+        meta = momentum_meta.get(tf) or {}
+        status = (
+            f"진행 {float(meta.get('progress_pct') or 0.0):.0f}%"
+            if meta.get("state") == "forming" else "확정"
+            if meta.get("state") == "closed" else "시각 미확인"
+        )
+        rsi_parts.append(f"{tf} {float(value):.1f}({status})")
+    m3 = momentum_meta.get("3m") or {}
+    m15 = momentum_meta.get("15m") or {}
+    m3_fresh = (
+        _finite(m3.get("age_s")) and 0.0 <= float(m3["age_s"]) <= 180.0
+        and m3.get("event_clock_valid") is True
+        and _finite(m3.get("closed_value"))
+    )
+    rsi_fresh = (
+        _finite(m15.get("age_s")) and 0.0 <= float(m15["age_s"]) <= 180.0
+        and m15.get("event_clock_valid") is True
+        and _finite(m15.get("closed_value"))
+    )
+    closed_15m, previous_closed_15m = m15.get("closed_value"), m15.get("previous_closed")
+    # 이 화면은 TF마다 고정 120개 공개봉으로 RSI를 계산한다. 각 detector는 서로 다른
+    # lookback/seed와 동반조건을 사용하므로 여기서 pass/block을 재현하면 값이 달라질 수 있다.
+    # 정식 StrategyEvaluationTrace가 배선되기 전에는 용도만 설명하고 충족 여부는 말하지 않는다.
+    l4 = (
+        "L4: 3m 확정 RSI+동결 Bollinger envelope의 wick 재진입을 함께 사용"
+        if m3_fresh else "L4: 3m 확정봉 시각/수집상태 불일치"
+    )
+    m15_state = "15m 확정 RSI 원자료 확인" if rsi_fresh else "15m 확정봉 시각/수집상태 불일치"
+    rsi_role = (
+        f"{l4} · {m15_state} · RF1=Keltner 재진입+RSI 50 교차 · "
+        "BM2=추격 exhaustion guard · A6/RF4/RF6=진입 차단·군중화 보조. "
+        "전략별 lookback과 동반조건이 달라 이 화면은 충족/차단을 판정하지 않음"
+    )
+    if rsi_parts:
+        groups.append({
+            "id": "momentum", "label": "RSI 전략 도구", "role": "modifier",
+            "side": "중립", "contribution": 0.0,
+            "quality": "strategy_context" if rsi_fresh else "unusable",
+            "text": f"{' · '.join(rsi_parts)} — 확정 15m RSI {closed_15m if _finite(closed_15m) else '미확인'}. "
+                    f"{rsi_role}. RSI leg만 설명하며 단독 방향표에는 합산하지 않음",
+        })
+    if isinstance(funding_rate, (int, float)) and math.isfinite(float(funding_rate)):
+        funding_fresh = (
+            isinstance(funding_age_min, (int, float))
+            and math.isfinite(float(funding_age_min))
+            and 0.0 <= float(funding_age_min) <= _DIRECTION_OBSERVATION_MAX_AGE_MIN
+        )
+        funding_prefix = (
+            ""
+            if funding_fresh
+            else f"{float(funding_age_min):.1f}분 전 과거 관측: "
+            if isinstance(funding_age_min, (int, float))
+            and math.isfinite(float(funding_age_min))
+            else "관측 시각 미확인: "
+        )
+        groups.append({"id": "crowding", "label": "펀딩 군중화", "side": "중립",
+                       "role": "modifier",
+                       "contribution": 0.0,
+                       "quality": "context" if funding_fresh else "unusable",
+                       "text": f"{funding_prefix}{funding_rate * 100:+.4f}% — "
+                               + ("rolling 극단값 검증 전에는 방향표로 사용하지 않음"
+                                  if funding_fresh else "현재 crowding 근거로 사용하지 않음")})
 
+    regime_text = regime_meta.get("text") or "저장 스냅샷 기준"
+    groups.append({
+        "id": "regime", "label": "시장 레짐", "role": "context", "side": "중립",
+        "contribution": 0.0, "quality": "current" if regime_current else "unusable",
+        "text": f"{regime or '미확인'} — {regime_text}",
+    })
+
+    balance = round(sum(float(g["contribution"]) for g in groups), 2)
+    decisive = [g for g in groups if g["contribution"] != 0.0]
+    agreeing_sides = {g["side"] for g in decisive}
+    decision = "ABSTAIN"
+    if not regime_current:
+        abstain_reasons.append("현재 확정봉 레짐이 확인되지 않아 전략별 evidence role을 결정할 수 없음")
+    if regime_current and regime == "전환 구간":
+        abstain_reasons.append("현재 레짐이 전환 구간이라 추세 확인과 평균회귀 해석이 충돌함")
+    if contradictions:
+        abstain_reasons.append("독립 근거 사이 모순이 있음")
+    if len(decisive) < 2 or len(agreeing_sides) != 1:
+        abstain_reasons.append("동일 방향의 신선한 독립 근거가 2그룹 미만")
+    if not abstain_reasons and balance >= 1.0:
+        decision = "LONG_BIAS"
+    elif not abstain_reasons and balance <= -1.0:
+        decision = "SHORT_BIAS"
+    verdict = {"LONG_BIAS": "롱 근거 우세", "SHORT_BIAS": "숏 근거 우세"}.get(
+        decision, "판독 보류"
+    )
+
+    plan_context = None
     if plan and plan.get("side") in ("롱", "숏"):
-        add(plan["side"], 1.0, f"봇 유력 도면 {plan['side']} ({plan.get('strategy') or ''})")
+        plan_context = (
+            f"봇 유력 도면 {plan['side']} ({plan.get('strategy') or '전략 미표기'}) — "
+            "독립 근거 점수에서 제외"
+        )
+    invalidation = ["체결 불균형과 가격 반응의 방향이 서로 어긋나면 현재 수급 해석 무효"]
+    if structure_usable and sup:
+        invalidation.append(f"구조 지지 {sup.get('price')} 이탈 시 롱 지형 해석 무효")
+    if structure_usable and res:
+        invalidation.append(f"구조 저항 {res.get('price')} 돌파 시 숏 지형 해석 무효")
 
-    gap = long_s - short_s
-    threshold = 2.0
-    if regime in ("전환 구간", "횡보"):
-        threshold = 2.5   # 방향성 낮은 레짐 = 확신 임계 상향
-        reasons.append({"side": "중립", "text": f"레짐 '{regime}' — 방향 확신 임계 상향(관망 편향)"})
-    if gap >= threshold:
-        verdict = "롱 우위"
-    elif gap <= -threshold:
-        verdict = "숏 우위"
-    else:
-        verdict = "관망"
     return {
+        "schema": "direction_evidence.v2",
+        "as_of": time.time(),
+        "target_horizon": "1h·4h 현재 관측 / 다음 4시간",
+        "decision": decision,
         "verdict": verdict,
-        "long_score": round(long_s, 1),
-        "short_score": round(short_s, 1),
-        "reasons": reasons,
-        "note": "규칙 기반 해석(참고용) — 봇 판정·매매와 무관, 근거는 위 실측 인용이 전부입니다.",
+        "evidence_balance": balance,
+        "decisive_group_count": len(decisive),
+        "groups": groups,
+        "reasons": groups,  # 구 UI/소비자 호환: 한 표가 아니라 독립 그룹 목록
+        "contradictions": contradictions,
+        "missing_or_stale": missing_or_stale,
+        "abstain_reasons": list(dict.fromkeys(abstain_reasons)),
+        "invalidation": invalidation,
+        "observation_age_min": observation_age_min,
+        "observation_quality": quality,
+        "regime_meta": regime_meta,
+        "windows": flow_rows,
+        "plan_context": plan_context,
+        "calibration": {"status": "unvalidated", "reliability": None, "sample_n": 0,
+                        "note": "forward-return OOS 보정 전 — 신뢰도 미산출"},
+        "long_score": round(sum(max(0.0, float(g["contribution"])) for g in groups), 1),
+        "short_score": round(sum(max(0.0, -float(g["contribution"])) for g in groups), 1),
+        "note": "결정론적 증거 균형(관측 전용) — 과거 검증 전이므로 확률·정확도·매매 신호가 아닙니다.",
+    }
+
+
+_TF_CONSUMERS = {
+    "1m": "청산 cascade 확인",
+    "3m": "L4 평균회귀",
+    "5m": "BM3 전환",
+    "15m": "다수 진입·가드",
+    "1h": "레짐·중기 구조",
+    "4h": "A6 상위 추세",
+}
+
+
+def _observation_catalog(rows_by_tf: dict, momentum_meta: dict, live_market: dict,
+                         panel: dict, snapshot: dict | None, *, now: float | None = None) -> dict:
+    """관찰 화면의 모든 현재 데이터에 source/event/receive/window/quality를 붙인다.
+
+    값 자체를 재판정하지 않고 이미 검증된 producer 메타를 한 형상으로 모은다. 누락된
+    시간축도 행을 남겨 `[]`가 정상값처럼 사라지는 일을 막는다.
+    """
+    now_s = time.time() if now is None else float(now)
+    items: list[dict] = []
+    for tf in _CHART_TFS:
+        meta = (momentum_meta or {}).get(tf) or {}
+        rows = (rows_by_tf or {}).get(tf) or []
+        state = meta.get("state") or "missing"
+        event_valid = meta.get("event_clock_valid") is True
+        feed_fresh = _finite(meta.get("age_s")) and 0.0 <= float(meta["age_s"]) <= 180.0
+        quality = (
+            "provisional" if event_valid and feed_fresh and state == "forming" else
+            "current" if event_valid and feed_fresh and state == "closed" else
+            "unusable"
+        )
+        items.append({
+            "id": f"kline:{tf}", "group": "전략 시간축", "label": f"{tf} 선물봉",
+            "source": "Binance USD-M", "endpoint": "/fapi/v1/klines",
+            "event_time": (
+                float(meta["window_start_ms"]) / 1000.0
+                if state == "forming" and _finite(meta.get("window_start_ms")) else
+                float(meta["window_end_ms"]) / 1000.0
+                if _finite(meta.get("window_end_ms")) else None
+            ),
+            "received_at": rows[-1].get("fetched_at") if rows else None,
+            "window_start": float(meta["window_start_ms"]) / 1000.0
+            if _finite(meta.get("window_start_ms")) else None,
+            "window_end": float(meta["window_end_ms"]) / 1000.0
+            if _finite(meta.get("window_end_ms")) else None,
+            "status": state, "progress_pct": meta.get("progress_pct"),
+            "quality": quality,
+            "quality_reason": None if quality != "unusable" else (
+                "응답 행 없음" if not rows else "수신/봉 사건시각 불일치"
+            ),
+            "role": _TF_CONSUMERS[tf],
+        })
+    live_sources = {source.get("id"): source for source in (live_market or {}).get("sources") or []}
+    expected_live = (
+        ("ticker_24h", "24시간 시세", "/fapi/v1/ticker/24hr", "market"),
+        ("mark_funding", "마크·지수·펀딩", "/fapi/v1/premiumIndex", "crowding"),
+        ("open_interest", "현재 미결제약정", "/fapi/v1/openInterest", "leverage"),
+    )
+    for source_id, label, endpoint, role in expected_live:
+        source = live_sources.get(source_id)
+        if source:
+            items.append({**source, "group": "현재 파생시장"})
+        else:
+            items.append({
+                "id": source_id, "group": "현재 파생시장", "label": label,
+                "source": "Binance USD-M", "endpoint": endpoint, "status": "missing",
+                "quality": "missing", "quality_reason": "공개 현재값 수집 실패", "role": role,
+            })
+    for axis in (panel or {}).get("axes") or []:
+        items.append({
+            "id": f"axis:{axis.get('axis_id')}", "group": "분석 원자료",
+            "label": axis.get("label"), "source": axis.get("source"),
+            "endpoint": axis.get("endpoint"), "event_time": axis.get("event_time"),
+            "received_at": axis.get("received_at"), "window_start": axis.get("window_start"),
+            "window_end": axis.get("window_end"), "status": axis.get("status"),
+            "quality": axis.get("quality"), "quality_reason": axis.get("quality_reason"),
+            "role": axis.get("role"),
+        })
+    for collector in (panel or {}).get("collectors") or []:
+        if collector.get("quality") == "available":
+            continue
+        items.append({
+            "id": f"collector:{collector.get('id')}", "group": "분석 원자료",
+            "label": collector.get("label"), "source": collector.get("source"),
+            "endpoint": collector.get("endpoint"), "status": "missing", "quality": "missing",
+            "quality_reason": collector.get("reason"), "role": collector.get("role"),
+        })
+    snapshot_age = _direction_observation_age_min(snapshot.get("observed_at"), now=now_s) if snapshot else None
+    if not snapshot:
+        snapshot_quality = "missing"
+    elif snapshot_age is None or snapshot_age > _DIRECTION_OBSERVATION_MAX_AGE_MIN:
+        snapshot_quality = "stale"
+    elif snapshot.get("data_health") != "healthy" or snapshot.get("level_book_quality") != "valid":
+        snapshot_quality = "unusable"
+    else:
+        snapshot_quality = "current"
+    items.append({
+        "id": "bot:coherent_snapshot", "group": "봇 합성 관측", "label": "레짐·구조 레벨·cascade",
+        "source": "Observe coherent snapshot", "endpoint": "observation_snapshots.sqlite3",
+        "event_time": snapshot.get("observed_at") if snapshot else None,
+        "received_at": snapshot.get("captured_at") if snapshot else None,
+        "status": "closed_facts", "quality": snapshot_quality,
+        "quality_reason": None if snapshot_quality == "current" else (
+            "봇 스냅샷 없음" if not snapshot else (
+                f"snapshot age={snapshot_age}m / health={snapshot.get('data_health')} / "
+                f"levels={snapshot.get('level_book_quality')}"
+            )
+        ),
+        "role": "coherent regime·structure context",
+    })
+    counts: dict[str, int] = {}
+    for item in items:
+        q = str(item.get("quality") or "missing")
+        counts[q] = counts.get(q, 0) + 1
+        event_time = item.get("event_time")
+        received_at = item.get("received_at")
+        item["event_age_s"] = round(now_s - float(event_time), 1) if _finite(event_time) else None
+        item["received_age_s"] = round(now_s - float(received_at), 1) if _finite(received_at) else None
+    return {
+        "schema": "observation_provenance.v1", "as_of": now_s,
+        "items": items, "counts": counts,
+        "note": "event=원천 사건시각, received=이 프로세스 수신시각. provisional은 진행봉이며 전략 확정근거가 아닙니다.",
     }
 
 
 def observe_extras(symbol: str, reader, tf: str = "15m") -> dict:
     """관찰 페이지 추가분: TF별 캔들(공개 klines)+마커, RSI 모멘텀, 활성 도면, flow 신선도."""
     tf = tf if tf in _CHART_TFS else "15m"
-    candles = _cached(f"klines:{symbol}:{tf}", 60.0, lambda: _klines(symbol, tf)) or []
-    momentum = {}
+    rows_by_tf = {}
     for mtf in _CHART_TFS:
-        rows = _cached(f"klines:{symbol}:{mtf}", 120.0, lambda m=mtf: _klines(symbol, m)) or []
-        momentum[mtf] = _rsi14([c["c"] for c in rows])
+        rows_by_tf[mtf] = (
+            _cached(f"klines:{symbol}:{mtf}", _LIVE_KLINE_TTL_S, lambda m=mtf: _klines(symbol, m)) or []
+        )
+    candles = rows_by_tf[tf]
+    momentum, momentum_meta, live_bar_flow = _direction_inputs_from_klines(rows_by_tf)
+    live_regime = _direction_live_regime(rows_by_tf.get("1h") or [])
+    live_market = _cached(f"live:{symbol}", 10.0, lambda: _live_market_snapshot(symbol)) or {}
     markers = _cached(f"markers:{symbol}", 30.0, lambda: _fill_markers(symbol)) or []
 
     status = _cached("v3_status_light", 10.0, lambda: reader.v3_status()) or {}
@@ -1406,29 +2136,49 @@ def observe_extras(symbol: str, reader, tf: str = "15m") -> dict:
     # 방향 판독 — 스냅샷 레벨·수급·레짐 + 실시간 모멘텀/펀딩을 한 판으로 해석(표시 전용)
     snapshot = _latest_snapshot(symbol)
     lv = {}
-    regime = None
-    bar_flow = []
+    bot_regime = None
     if snapshot:
         try:
             raw_levels = json.loads(snapshot.get("levels_json") or "{}") or {}
         except Exception:
             raw_levels = {}
-        lv = _levels_kr(raw_levels, raw_levels.get("mark_price") or snapshot.get("mark_price"))
-        regime = REGIME_KR.get(snapshot.get("regime"), snapshot.get("regime"))
-        bar_flow = _bar_flow_kr(snapshot.get("bar_flow_json"))
+        # 저장 레벨의 좌표는 보존하되 거리는 현재 공개 mark로 다시 계산한다. freshness gate를
+        # 통과하지 못한 레벨은 아래 방향 엔진에서 context-only라 점수에는 들어가지 않는다.
+        lv = _levels_kr(
+            raw_levels,
+            live_market.get("mark") or raw_levels.get("mark_price") or snapshot.get("mark_price"),
+        )
+        bot_regime = REGIME_KR.get(snapshot.get("regime"), snapshot.get("regime"))
+    observation_age_min = None
+    if snapshot:
+        observation_age_min = _direction_observation_age_min(snapshot.get("observed_at"))
     direction = _direction_read(
-        momentum, bar_flow, lv, plan, regime,
-        (flow or {}).get("funding_rate"),
+        momentum, live_bar_flow, lv, plan, live_regime.get("label"),
+        live_market.get("funding_rate"),
+        observation_age_min=observation_age_min,
+        funding_age_min=_direction_observation_age_min(live_market.get("observed_at")),
+        observation_quality={
+            "data_health": snapshot.get("data_health") if snapshot else None,
+            "level_book_quality": snapshot.get("level_book_quality") if snapshot else None,
+        },
+        momentum_meta=momentum_meta,
+        regime_meta=live_regime,
     )
     # direction_ai 가 extras.direction.regime 을 읽는데 _direction_read 산출엔 regime 키가
     # 없어 AI 번들 regime 이 영구 None 이었다(codex T2 S2) — 판독 입력값을 그대로 병기.
-    direction["regime"] = regime
+    direction["regime"] = live_regime.get("label")
+    direction["bot_regime_context"] = bot_regime
 
     extras = {"candles": candles, "chart_tf": tf, "momentum": momentum,
+              "momentum_meta": momentum_meta,
               "markers": markers, "plan": plan, "flow": flow, "direction": direction}
     # 방향 데이터 패널 (2026-08-02) — 축별 TTL 캐시라 가볍다. AI 판독은 LLM 생성이 수십 초라
     # 페이지 로딩을 막지 않도록 별도 엔드포인트(/api/observe/ai)로 분리 — UI 가 비동기로 채운다.
-    extras["direction_panel"] = direction_panel(symbol)
+    panel = direction_panel(symbol)
+    extras["direction_panel"] = panel
+    extras["data_catalog"] = _observation_catalog(
+        rows_by_tf, momentum_meta, live_market, panel, snapshot
+    )
     return extras
 
 
@@ -1863,12 +2613,46 @@ _QUADRANT_KR = {
     "short_covering": ("숏 커버링(청산성 상승)", "neutral"),
     "long_liquidation": ("롱 청산(포지션 이탈)", "neutral"),
 }
-_FLOW_DB = PROJECT_ROOT / "data" / "auto_trade_runtime" / "observations.sqlite3"
+def _axis(label, value, read, lean="neutral", raw=None, *, event_time=None,
+          window_start=None, window_end=None, status="point", quality="current",
+          quality_reason=None):
+    """방향축 값과 원천 시계를 함께 만든다.
+
+    ``observed_at`` 하나로 source event time과 HTTP 수신시각을 섞지 않는다. 원천이
+    timestamp를 주지 않는 point API는 ``event_time=None``으로 정직하게 남기고
+    ``received_at``만 제공한다. 전략/학습 소비 계약은 아니며 관찰 UI와 원장 provenance다.
+    """
+    if raw is not None and not _finite(raw):
+        raise ValueError(f"axis {label} has non-finite raw value")
+    return {
+        "label": label, "value": value, "read": read, "lean": lean, "raw": raw,
+        "event_time": event_time, "received_at": time.time(),
+        "window_start": window_start, "window_end": window_end,
+        "status": status, "quality": quality, "quality_reason": quality_reason,
+    }
 
 
-def _axis(label, value, read, lean="neutral", raw=None):
-    """한 축 = 표시(label/value/read/lean) + 기록용 숫자 원값(raw — 나중 전략 수립·백테스트 조인축)."""
-    return {"label": label, "value": value, "read": read, "lean": lean, "raw": raw}
+_DIRECTION_SOURCE_META = {
+    "basis": ("Binance USD-M", "/fapi/v1/premiumIndex", "crowding"),
+    "lsr": ("Binance USD-M", "/futures/data/*LongShort*Ratio · 5m", "crowding"),
+    "dvol": ("Deribit", "public/get_index_price", "volatility"),
+    "iv_spread": ("Deribit", "public/get_book_summary_by_currency", "options"),
+    "kimchi": ("Upbit+Binance+Yahoo", "공개 현물·USD/KRW 합성", "context"),
+    "fng": ("Alternative.me", "/fng", "sentiment"),
+    "oi_quadrant": ("Binance USD-M", "/futures/data/openInterestHist · 5m", "leverage"),
+    "cascade": ("Observe force-order", "coherent bot snapshot", "liquidation"),
+    "ichimoku": ("Binance USD-M", "/fapi/v1/klines · 1d closed", "structure"),
+    "donchian": ("Binance USD-M", "/fapi/v1/klines · 1d closed", "structure"),
+    "spot_cvd": ("Binance Spot", "/api/v3/klines · 1h closed", "flow"),
+    "cvd_gap": ("Binance Spot+USD-M", "1h closed klines", "flow"),
+    "tod_vol": ("Binance USD-M", "/fapi/v1/klines · 1h closed 30d", "volatility"),
+}
+_DIRECTION_MAX_EVENT_AGE_S = {
+    "basis": 180.0, "lsr": 600.0, "fng": 129600.0,
+    "oi_quadrant": 600.0, "cascade": 1800.0,
+    "ichimoku": 129600.0, "donchian": 129600.0,
+    "spot_cvd": 4500.0, "cvd_gap": 4500.0, "tod_vol": 4500.0,
+}
 
 
 def _basis_axis(symbol: str):
@@ -1881,12 +2665,15 @@ def _basis_axis(symbol: str):
     read = ("선물이 현물보다 비쌈(콘탱고) — 롱 과열 쪽" if bp > 5
             else "선물이 현물보다 쌈(백워데이션) — 공포·숏 우위 쪽" if bp < -5
             else "현물-선물 괴리 미미(±5bp 안)")
-    axes = [_axis("현물-선물 괴리(basis)", f"{bp:+.1f}bp", read, lean, raw=bp)]
+    event_time = _epoch_seconds(d.get("time"))
+    axes = [_axis("현물-선물 괴리(basis)", f"{bp:+.1f}bp", read, lean, raw=bp,
+                  event_time=event_time)]
     f_lean = "short" if funding >= 0.0005 else "long" if funding <= -0.0005 else "neutral"
     f_read = ("롱이 비용을 내는 중(롱 크라우딩) — 역풍" if funding >= 0.0005
               else "숏이 비용을 내는 중(숏 크라우딩) — 역풍" if funding <= -0.0005
               else "펀딩 중립(±0.05% 안)")
-    axes.append(_axis("펀딩비", f"{funding * 100:+.4f}%", f_read, f_lean, raw=funding))
+    axes.append(_axis("펀딩비", f"{funding * 100:+.4f}%", f_read, f_lean, raw=funding,
+                      event_time=event_time))
     return axes
 
 
@@ -1898,7 +2685,9 @@ def _lsr_axes(symbol: str):
     read = ("개미 롱 극단(≥2.5) — 역발상 숏 신호권" if ratio >= 2.5
             else "개미 숏 극단(≤0.4) — 역발상 롱 신호권" if ratio <= 0.4
             else "롱/숏 계좌비 중립권")
-    axes.append(_axis("개미 롱/숏 비율(LSR)", f"{ratio:.2f}", read, lean, raw=ratio))
+    g_event = _epoch_seconds(g[0].get("timestamp"))
+    axes.append(_axis("개미 롱/숏 비율(LSR)", f"{ratio:.2f}", read, lean, raw=ratio,
+                      event_time=g_event, window_end=g_event, status="closed"))
     t = _get_json(f"{_PUBLIC_REST}/futures/data/topLongShortPositionRatio?symbol={symbol}&period=5m&limit=1")
     top = float(t[0]["longShortRatio"])
     if ratio <= 0 or top <= 0:
@@ -1908,8 +2697,10 @@ def _lsr_axes(symbol: str):
     g_read = ("개미가 상위 트레이더보다 롱에 몰림 — 개미 편향 경계" if gap > 0.15
               else "개미가 상위 트레이더보다 숏에 몰림 — 개미 편향 경계" if gap < -0.15
               else "개미-상위 포지션 정렬(괴리 작음)")
+    t_event = _epoch_seconds(t[0].get("timestamp"))
     axes.append(_axis("상위 트레이더 비율(top)", f"{top:.2f} · 괴리 {gap:+.2f}",
-                      g_read, "neutral", raw=gap))
+                      g_read, "neutral", raw=gap, event_time=t_event,
+                      window_end=t_event, status="closed"))
     return axes
 
 
@@ -1943,19 +2734,28 @@ def _iv_spread_axis(symbol: str):
         under = row.get("underlying_price")
         name = str(row.get("instrument_name") or "")
         parts = name.split("-")
-        if iv is None or not under or len(parts) != 4:
+        if iv is None or len(parts) != 4:
             continue
         try:
+            iv_value = float(iv)
+            under_value = float(under)
             strike = float(parts[2])
-        except ValueError:
+            # Deribit option instrument expiry is 08:00 UTC on the encoded date.
+            expiry = datetime.strptime(parts[1].upper(), "%d%b%y").replace(
+                hour=8, tzinfo=timezone.utc
+            )
+        except (TypeError, ValueError):
             continue
-        creation = row.get("creation_timestamp") or now_ms
-        del creation  # 만기는 이름의 날짜 — 정확 파싱 대신 moneyness 만으로도 프록시 성립
-        m = strike / float(under)
+        if not all(_finite(x) for x in (iv_value, under_value, strike)) or min(under_value, strike) <= 0.0:
+            continue
+        days_to_expiry = (expiry.timestamp() * 1000.0 - now_ms) / 86400000.0
+        if not 7.0 <= days_to_expiry <= 45.0:
+            continue
+        m = strike / under_value
         if parts[3] == "P" and 0.85 <= m <= 0.95:
-            puts.append(float(iv))
+            puts.append(iv_value)
         elif parts[3] == "C" and 1.05 <= m <= 1.15:
-            calls.append(float(iv))
+            calls.append(iv_value)
     if not puts or not calls:
         return []
     spread = sum(puts) / len(puts) - sum(calls) / len(calls)
@@ -1997,43 +2797,73 @@ def _fng_axis():
     read = ("극단 공포(≤20) — 역발상 매수 구간으로 자주 언급" if value <= 20
             else "극단 탐욕(≥80) — 고점 경계" if value >= 80
             else f"{row.get('value_classification', '')} 구간")
-    return [_axis("공포탐욕지수", f"{value}", read, lean, raw=float(value))]
+    event_time = _epoch_seconds(row.get("timestamp"), milliseconds=False)
+    return [_axis("공포탐욕지수", f"{value}", read, lean, raw=float(value),
+                  event_time=event_time, status="published")]
 
 
 def _oi_quadrant_axis(symbol: str):
-    if not _FLOW_DB.exists():
-        return []
-    conn = sqlite3.connect(f"file:{_FLOW_DB}?mode=ro", uri=True, timeout=2.0)
-    try:
-        rows = conn.execute(
-            "SELECT observed_at, open_interest, mark_price FROM flow_observations "
-            "WHERE symbol=? AND open_interest IS NOT NULL AND mark_price IS NOT NULL "
-            "ORDER BY observed_at DESC LIMIT 130",
-            (symbol,),
-        ).fetchall()
-    finally:
-        conn.close()
-    if len(rows) < 2:
-        return []
-    latest = rows[0]
-    hour_ago = next((r for r in rows if latest[0] - r[0] >= 3300), rows[-1])
-    if latest[0] - hour_ago[0] < 600:
-        return []
-    d_oi = (latest[1] / hour_ago[1] - 1.0) * 100 if hour_ago[1] else 0.0
-    d_px = (latest[2] / hour_ago[2] - 1.0) * 100 if hour_ago[2] else 0.0
+    """공개 5m OI 통계와 같은 구간의 확정 5m 가격으로 1h joint state를 만든다.
+
+    과거 구현은 봇 DB를 freshness gate 없이 읽어 봇이 멈추면 오래된 값을 현재 축으로
+    표시했다. Binance가 응답 timestamp를 집계창 종료시각으로 정의하므로 55~65분 범위와
+    최신 event age를 직접 검증한다.
+    """
+    rows = _get_json(
+        f"{_PUBLIC_REST}/futures/data/openInterestHist?symbol={symbol}&period=5m&limit=13"
+    )
+    if not isinstance(rows, list) or len(rows) < 13:
+        raise ValueError("openInterestHist requires 13 x 5m points")
+    points = []
+    for row in rows:
+        timestamp = _epoch_seconds(row.get("timestamp"))
+        try:
+            open_interest = float(row["sumOpenInterest"])
+        except (KeyError, TypeError, ValueError):
+            raise ValueError("openInterestHist malformed OI point") from None
+        if timestamp is None or not _finite(open_interest) or open_interest <= 0.0:
+            raise ValueError("openInterestHist non-finite/non-positive point")
+        points.append((timestamp, open_interest))
+    points.sort()
+    if any(abs(points[i][0] - points[i - 1][0] - 300.0) > 1.0 for i in range(1, len(points))):
+        raise ValueError("openInterestHist points are not contiguous 5m buckets")
+    start_at, start_oi = points[0]
+    end_at, end_oi = points[-1]
+    span_s = end_at - start_at
+    event_age_s = time.time() - end_at
+    if not 3300.0 <= span_s <= 3900.0:
+        raise ValueError(f"openInterestHist span {span_s:.0f}s outside 55~65m")
+    if not math.isfinite(event_age_s) or not -5.0 <= event_age_s <= 600.0:
+        raise ValueError(f"openInterestHist event age {event_age_s:.0f}s invalid/stale")
+    if min(start_oi, end_oi) <= 0.0:
+        raise ValueError("openInterestHist non-positive OI")
+    prices = _closed_klines(symbol, "5m", 14)
+    if len(prices) < 13:
+        raise ValueError("5m closed price window unavailable for OI joint state")
+    prices = prices[-13:]
+    price_start = float(prices[0]["close_ms"]) / 1000.0
+    price_end = float(prices[-1]["close_ms"]) / 1000.0
+    if abs(price_start - start_at) > 5.0 or abs(price_end - end_at) > 5.0:
+        raise ValueError(
+            f"OI/price window clocks differ ({price_start:.0f}~{price_end:.0f} vs "
+            f"{start_at:.0f}~{end_at:.0f})"
+        )
+    d_oi = (end_oi / start_oi - 1.0) * 100.0
+    d_px = (float(prices[-1]["c"]) / float(prices[0]["c"]) - 1.0) * 100.0
     if abs(d_oi) < 0.05:
         quad, (kr, lean) = "flat", ("미결제 변화 미미", "neutral")
     else:
         quad = ("new_longs" if d_px >= 0 else "new_shorts") if d_oi > 0 else \
                ("short_covering" if d_px >= 0 else "long_liquidation")
         kr, lean = _QUADRANT_KR[quad]
-    span_min = int((latest[0] - hour_ago[0]) / 60)
+    span_min = int(round(span_s / 60.0))
     return [_axis(
         "미결제약정×가격 4상한",
         f"OI {d_oi:+.2f}% · 가격 {d_px:+.2f}% ({span_min}분)",
         f"{kr} — OI 증가+가격 상승=신규 롱, OI 감소+가격 상승=숏 커버 등 4상한 해석 · 상한={quad}",
         lean,
         raw=d_oi,
+        event_time=end_at, window_start=start_at, window_end=end_at, status="closed",
     )]
 
 
@@ -2050,8 +2880,14 @@ def _cascade_axis(symbol: str):
         return []
     if "coverage=" in line:
         state = line.split("coverage=", 1)[1]
-        return [_axis("청산 캐스케이드 감시", "피드 미관측", f"봇 감시 상태: {state} — 관측 불가 구간", "neutral")]
-    return [_axis("청산 캐스케이드 감시", "감시 중", line, "neutral")]
+        return [_axis("청산 캐스케이드 감시", "피드 미관측", f"봇 감시 상태: {state} — 관측 불가 구간", "neutral",
+                      event_time=snapshot.get("observed_at"), quality="unusable",
+                      quality_reason=f"coverage={state}")]
+    age_min = _direction_observation_age_min(snapshot.get("observed_at"))
+    quality = "current" if age_min is not None and age_min <= _DIRECTION_OBSERVATION_MAX_AGE_MIN else "stale"
+    return [_axis("청산 캐스케이드 감시", "감시 중" if quality == "current" else "과거 감시",
+                  line, "neutral", event_time=snapshot.get("observed_at"), quality=quality,
+                  quality_reason=None if quality == "current" else f"snapshot age={age_min}m")]
 
 
 # ── 구조·수급 축 (2026-08-03 신규 5종 — 전부 확정봉 공개 klines 기반) ──────────────────
@@ -2112,7 +2948,9 @@ def _ichimoku_axis(symbol: str):
         "추세 필터 용도 — 방향 알파 아님(Deng 2021 · Vietnam 2022: 단독 초과수익 미확인)"
     )
     return [_axis("일목 구도(1d)", f"{position} · 구름중앙 대비 {raw * 100:+.2f}%",
-                  read, lean, raw=raw)]
+                  read, lean, raw=raw, event_time=bars[-1]["close_ms"] / 1000.0,
+                  window_start=bars[-_ICHIMOKU_MIN_BARS]["t"] / 1000.0,
+                  window_end=bars[-1]["close_ms"] / 1000.0, status="closed")]
 
 
 _DONCHIAN_WINDOW = 20
@@ -2149,7 +2987,10 @@ def _donchian_axis(symbol: str):
         f"(채널 폭 {span / close * 100:.2f}%) · 20일 채널 돌파는 BTC 일봉 추세지표 중 "
         "유일하게 살아남은 축(Gerritsen 2020) · 위치 1 초과=상단 밖, 0 미만=하단 밖"
     )
-    return [_axis("돈치안 20일 위치(1d)", f"{raw * 100:.0f}% · {state}", read, lean, raw=raw)]
+    return [_axis("돈치안 20일 위치(1d)", f"{raw * 100:.0f}% · {state}", read, lean, raw=raw,
+                  event_time=bars[-1]["close_ms"] / 1000.0,
+                  window_start=window[0]["t"] / 1000.0,
+                  window_end=bars[-1]["close_ms"] / 1000.0, status="closed")]
 
 
 _CVD_BARS = 24
@@ -2191,7 +3032,11 @@ def _spot_cvd_axis(symbol: str):
         "(+면 시장가 매수 우위, −면 매도 우위) · 선물이 아닌 현물 수급이라 레버리지 없는 "
         "실수요 쪽 신호로 읽는다 · 이 데스크에서 가격 다이버전스 검정 0건 — 기록용"
     )
-    return [_axis("현물 CVD(1h)", f"{value * 100:+.1f}%", read, "neutral", raw=value)]
+    used = bars[-_CVD_BARS:]
+    return [_axis("현물 CVD(1h)", f"{value * 100:+.1f}%", read, "neutral", raw=value,
+                  event_time=used[-1]["close_ms"] / 1000.0,
+                  window_start=used[0]["t"] / 1000.0,
+                  window_end=used[-1]["close_ms"] / 1000.0, status="closed")]
 
 
 def _cvd_gap_axis(symbol: str):
@@ -2213,7 +3058,10 @@ def _cvd_gap_axis(symbol: str):
         f"(같은 {_CVD_BARS}시간 창) · 양수면 현물 매수가 선물보다 강함(실수요 주도), "
         "음수면 선물 레버리지 주도 · 이 데스크에서 검정 0건 — 기록용"
     )
-    return [_axis("현물-선물 CVD 괴리(1h)", f"{gap * 100:+.1f}%p", read, "neutral", raw=gap)]
+    return [_axis("현물-선물 CVD 괴리(1h)", f"{gap * 100:+.1f}%p", read, "neutral", raw=gap,
+                  event_time=spot_bars[window[-1]]["close_ms"] / 1000.0,
+                  window_start=window[0] / 1000.0,
+                  window_end=spot_bars[window[-1]]["close_ms"] / 1000.0, status="closed")]
 
 
 _GK_LOG_TERM = 2.0 * math.log(2.0) - 1.0
@@ -2267,7 +3115,8 @@ def _midrank_percentile(values: list[float], target: float) -> float | None:
 
 def _tod_volatility_axis(symbol: str):
     """시간대 변동성(30d) — 30일 1시간봉 GK 분산의 UTC 24버킷 프로파일에서 현재 시각의 백분위."""
-    profile = _tod_gk_profile(_perp_hourly_bars(symbol))
+    bars = _perp_hourly_bars(symbol)
+    profile = _tod_gk_profile(bars)
     if not profile:
         return []
     hour = datetime.now(timezone.utc).hour
@@ -2286,14 +3135,17 @@ def _tod_volatility_axis(symbol: str):
         "· 변동성은 방향이 아니라 크기 — 기울기 집계에 넣지 않는다(중립 고정)"
     )
     return [_axis("시간대 변동성(30d)", f"{hour:02d}시 UTC · 백분위 {raw:.0f}",
-                  read, "neutral", raw=raw)]
+                  read, "neutral", raw=raw,
+                  event_time=bars[-1]["close_ms"] / 1000.0,
+                  window_start=bars[0]["t"] / 1000.0,
+                  window_end=bars[-1]["close_ms"] / 1000.0, status="closed")]
 
 
 _DIRPANEL_TTL = 120.0
 
 
 def direction_panel(symbol: str = "BTCUSDT") -> dict:
-    """방향 데이터 전 축 수집(무키 공개 소스) — 축별 실패는 그 축만 사유와 함께 표기(숨김 금지).
+    """방향 데이터 전 축 수집(공개 API + read-only bot facts) — 실패는 축별 표기한다.
 
     2026-08-03: 이 docstring 이 거짓이었다 — 축 수집은 `_cached` 를 탔고 그 함수가 producer
     예외를 삼켜 ``None`` 을 캐시했기 때문에 아래 failures 가 영원히 비어 있었다(실패가 '축이
@@ -2314,25 +3166,65 @@ def direction_panel(symbol: str = "BTCUSDT") -> dict:
         ("cvd_gap", "현물-선물 CVD 괴리", lambda: _cvd_gap_axis(symbol)),
         ("tod_vol", "시간대 변동성", lambda: _tod_volatility_axis(symbol)),
     ]
-    axes, failures = [], []
+    axes, failures, collector_states = [], [], []
     for key, name, fn in collectors:
-        result = _cached_or_failure(f"dirpanel:{key}:{symbol}", fn, ttl=_DIRPANEL_TTL)
+        cache_scope = "GLOBAL" if key == "fng" else symbol
+        result = _cached_or_failure(f"dirpanel:{key}:{cache_scope}", fn, ttl=_DIRPANEL_TTL)
         if isinstance(result, _CollectFailure):
             failures.append(f"{name}: {result.reason}")
+            source, endpoint, role = _DIRECTION_SOURCE_META[key]
+            collector_states.append({
+                "id": key, "label": name, "source": source, "endpoint": endpoint,
+                "role": role, "quality": "missing", "reason": result.reason,
+            })
             continue
-        axes.extend(result or [])
-    longs = sum(1 for a in axes if a["lean"] == "long")
-    shorts = sum(1 for a in axes if a["lean"] == "short")
+        source, endpoint, role = _DIRECTION_SOURCE_META[key]
+        produced = list(result or [])
+        collector_states.append({
+            "id": key, "label": name, "source": source, "endpoint": endpoint,
+            "role": role, "quality": "available" if produced else "missing",
+            "reason": None if produced else "비지원 심볼 또는 usable row 없음",
+        })
+        for index, axis in enumerate(produced):
+            axis.setdefault("axis_id", f"{key}:{index}")
+            axis.setdefault("schema_version", 1)
+            axis.setdefault("source", source)
+            axis.setdefault("endpoint", endpoint)
+            axis.setdefault("role", role)
+            # 수집기 timestamp가 없을 때 수신시각을 사건시각으로 꾸미지 않는다.
+            axis.setdefault("clock", "source_event" if axis.get("event_time") else "received_only")
+            event_time = axis.get("event_time")
+            if event_time is None and axis.get("quality") == "current":
+                axis["quality"] = "received_only"
+                axis["quality_reason"] = axis.get("quality_reason") or "원천 event timestamp 미제공"
+                axis["lean"] = "neutral"
+            elif event_time is not None:
+                event_age = time.time() - float(event_time)
+                max_age = _DIRECTION_MAX_EVENT_AGE_S.get(key, 180.0)
+                axis["event_age_s"] = round(event_age, 1) if math.isfinite(event_age) else None
+                if not math.isfinite(event_age) or event_age < -5.0:
+                    axis["quality"] = "unusable"
+                    axis["quality_reason"] = "미래/비정상 source event time"
+                    axis["lean"] = "neutral"
+                elif event_age > max_age and axis.get("quality") == "current":
+                    axis["quality"] = "stale"
+                    axis["quality_reason"] = f"source event age>{max_age:.0f}s"
+                    axis["lean"] = "neutral"
+            axes.append(axis)
+    usable_axes = [a for a in axes if a.get("quality") == "current"]
+    longs = sum(1 for a in usable_axes if a["lean"] == "long")
+    shorts = sum(1 for a in usable_axes if a["lean"] == "short")
     tilt = ("롱 기울기" if longs > shorts else "숏 기울기" if shorts > longs else "중립")
     return {
         "available": bool(axes),
         "axes": axes,
         "tally": {"long": longs, "short": shorts,
-                  "neutral": sum(1 for a in axes if a["lean"] == "neutral")},
+                  "neutral": sum(1 for a in usable_axes if a["lean"] == "neutral")},
         "tilt": tilt,
         "failures": failures,
+        "collectors": collector_states,
         "feed": direction_feed_stats(),
-        "note": "전 축 무키 공개 데이터 · 표시/AI 판독용 — 봇 매매 판정과 무관",
+        "note": "축 라벨 수는 미보정 원자료 집계 · 결정론적 증거 설명용 — 봇 매매 판정과 무관",
     }
 
 
@@ -2364,14 +3256,29 @@ def record_direction_feed(symbol: str, panel: dict) -> int:
             "CREATE INDEX IF NOT EXISTS idx_direction_axes_sym_t "
             "ON direction_axes(symbol, axis, observed_at)"
         )
+        existing = {row[1] for row in conn.execute("PRAGMA table_info(direction_axes)")}
+        additions = {
+            "received_at": "REAL", "event_time": "REAL", "window_start": "REAL",
+            "window_end": "REAL", "axis_id": "TEXT", "schema_version": "INTEGER",
+            "source": "TEXT", "endpoint": "TEXT", "status": "TEXT",
+            "quality": "TEXT", "role": "TEXT",
+        }
+        for column, sql_type in additions.items():
+            if column not in existing:
+                conn.execute(f"ALTER TABLE direction_axes ADD COLUMN {column} {sql_type}")
         now = time.time()
         rows = [
-            (now, symbol, a["label"], a.get("raw"), a["value"], a["lean"], a["read"])
+            (now, symbol, a["label"], a.get("raw"), a["value"], a["lean"], a["read"],
+             a.get("received_at"), a.get("event_time"), a.get("window_start"),
+             a.get("window_end"), a.get("axis_id"), a.get("schema_version"),
+             a.get("source"), a.get("endpoint"), a.get("status"), a.get("quality"),
+             a.get("role"))
             for a in (panel.get("axes") or [])
         ]
         conn.executemany(
-            "INSERT INTO direction_axes (observed_at, symbol, axis, raw, value_text, lean, read) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO direction_axes (observed_at, symbol, axis, raw, value_text, lean, read, "
+            "received_at, event_time, window_start, window_end, axis_id, schema_version, source, "
+            "endpoint, status, quality, role) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             rows,
         )
         conn.commit()
@@ -2397,7 +3304,6 @@ def direction_feed_stats() -> dict:
 
 
 # ── 자연어 초안 → 백테스트 번들 생성기 (2026-08-04 R④ — 초안 큐의 "생성기 연결 대기" 해소) ──
-_BUNDLE_GEN_MODEL = "qwen2.5:14b"
 _BUNDLES_DIR = PROJECT_ROOT / "data" / "replay" / "bundles"
 _BUNDLE_ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
 
@@ -2460,25 +3366,16 @@ def generate_bundle_from_draft(draft_id: int, draft_text: str) -> dict:
         "- 초안이 관리(익절/본절/분할)를 말하지 않으면 steps=[] 로 두어라(순수 전략 재생)\n\n"
         f"## 보유 무기\n{menu}\n\n## 전략 초안 (#{draft_id})\n{text}\n"
     )
-    body = json.dumps({
-        "model": _BUNDLE_GEN_MODEL, "prompt": prompt, "stream": False, "format": "json",
-        "options": {"temperature": 0.1, "num_predict": 700},
-    }).encode()
     try:
-        request = urllib.request.Request(
-            _OLLAMA_URL, data=body, headers={"Content-Type": "application/json"}
+        doc = _ollama_generate_json(
+            prompt,
+            timeout=180.0,
+            temperature=0.1,
+            num_predict=700,
         )
-        with urllib.request.urlopen(request, timeout=180.0) as resp:
-            raw = (json.loads(resp.read().decode("utf-8")).get("response") or "").strip()
-    except Exception as exc:
-        return {"error": f"로컬 LLM 호출 실패({type(exc).__name__}) — ollama 가 떠 있는지 확인"}
-    if raw.startswith("```"):
-        raw = raw.strip("`\n")
-        raw = raw[raw.index("{"):] if "{" in raw else raw
-    try:
-        doc = json.loads(raw)
-    except ValueError as exc:
-        return {"error": f"LLM 출력이 JSON 이 아님: {exc}", "raw_head": raw[:200]}
+        raw = json.dumps(doc, ensure_ascii=False)
+    except OllamaClientError as exc:
+        return {"error": f"로컬 LLM 호출 실패 — {exc}"}
 
     # ③ 무기고 SPEC 선제 대조 — 드라이버 거절을 여기서 정직한 문장으로 앞당긴다.
     sid = str(doc.get("strategy_id") or "")
@@ -2528,53 +3425,151 @@ def generate_bundle_from_draft(draft_id: int, draft_text: str) -> dict:
     }
 
 
-_OLLAMA_URL = "http://localhost:11434/api/generate"
-_DIRECTION_AI_MODEL = "qwen2.5:14b"
-
-
 def direction_ai(symbol: str, panel: dict, extras: dict) -> dict:
     """방향 데이터 전 축 + 관찰 스냅샷을 로컬 LLM 에 넣어 한국어 방향성 판독을 받는다.
 
     로컬 ollama 전용(유출 0) · 실패 = blank_reason 정직 표기 · 판독은 참고 서술이지
     봇 판정이 아니다(캐비앳 고정 — desk_brief 와 같은 규율).
     """
-    def _produce():
-        packet = {
-            "symbol": symbol,
-            "axes": [{k: a[k] for k in ("label", "value", "read", "lean")} for a in panel.get("axes") or []],
-            "tally": panel.get("tally"),
-            "momentum_rsi": extras.get("momentum"),
-            "regime": ((extras.get("direction") or {}).get("regime")
-                       if isinstance(extras.get("direction"), dict) else None),
-            "bot_plan_side": (extras.get("plan") or {}).get("side"),
+    direction = extras.get("direction") if isinstance(extras.get("direction"), dict) else {}
+    packet = {
+        "symbol": symbol,
+        "deterministic_direction": direction,
+        "display_axes": [
+            {k: a.get(k) for k in (
+                "axis_id", "label", "value", "read", "lean", "source", "endpoint",
+                "event_time", "received_at", "window_start", "window_end", "status",
+                "quality", "quality_reason", "role",
+            )}
+            for a in panel.get("axes") or []
+        ],
+        "axis_failures": panel.get("failures") or [],
+        "raw_axis_tally_unvalidated": panel.get("tally"),
+        "bot_plan_context_not_evidence": (extras.get("plan") or {}).get("side"),
+    }
+    packet_json = json.dumps(packet, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    # wall-clock age 문구는 설명에는 필요하지만 evidence identity가 아니다. 같은 snapshot이
+    # 500.0→500.2분으로 늙었다는 이유만으로 Ollama를 재호출하지 않되, fresh→stale 전환은
+    # decision/groups가 바뀌므로 자연히 새 digest가 된다.
+    digest_direction = dict(direction)
+    digest_direction.pop("observation_age_min", None)
+    digest_direction.pop("as_of", None)
+    digest_direction["missing_or_stale"] = [
+        re.sub(r"(?:봇 관측|과거 봇 스냅샷) [0-9.]+분 전", "과거 봇 스냅샷 <stale>분 전", str(item))
+        for item in direction.get("missing_or_stale") or []
+    ]
+    digest_direction["groups"] = [
+        {
+            **group,
+            "text": re.sub(
+                r"봉 마감 [0-9.]+분 경과",
+                "봉 마감 <age>분 경과",
+                re.sub(
+                    r"종료 [0-9.]+분 경과",
+                    "종료 <age>분 경과",
+                    re.sub(
+                        r"관측 [0-9.]+초 전",
+                        "관측 <age>초 전",
+                        re.sub(
+                            r"[0-9.]+분 전 과거 관측",
+                            "<stale>분 전 과거 관측",
+                            str(group.get("text") or ""),
+                        ),
+                    ),
+                ),
+            ),
         }
-        prompt = (
-            "너는 암호화폐 선물 데스크의 시니어 애널리스트다. 아래 JSON은 "
-            f"{symbol} 의 방향 데이터 전 축이다(수급·파생·옵션·심리·구조).\n"
-            "한국어로 5문장 이내: ①현재 기울기(롱/숏/관망)와 확신도(낮음/중간/높음) "
-            "②그 근거가 되는 축 2~3개를 값과 함께 ③반대 방향이 맞을 조건 1개. "
-            "과장 금지, 데이터에 없는 값 언급 금지.\n\n" + json.dumps(packet, ensure_ascii=False)
-        )
-        body = json.dumps({
-            "model": _DIRECTION_AI_MODEL, "prompt": prompt, "stream": False,
-            "options": {"temperature": 0.2, "num_predict": 400},
-        }).encode()
-        request = urllib.request.Request(
-            _OLLAMA_URL, data=body, headers={"Content-Type": "application/json"}
-        )
-        with urllib.request.urlopen(request, timeout=90.0) as resp:
-            out = json.loads(resp.read().decode("utf-8"))
-        text = (out.get("response") or "").strip()
-        if not text:
-            return {"available": False, "blank_reason": "빈 응답"}
-        return {"available": True, "text": text, "model": _DIRECTION_AI_MODEL,
-                "caveat": "로컬 AI 참고 서술 — 봇 판정·매매와 무관"}
+        for group in direction.get("groups") or []
+        if isinstance(group, dict)
+    ]
+    digest_direction["windows"] = [
+        {k: v for k, v in window.items() if k not in ("age_s", "event_age_s", "observed_at")}
+        for window in direction.get("windows") or [] if isinstance(window, dict)
+    ]
+    if isinstance(direction.get("regime_meta"), dict):
+        digest_direction["regime_meta"] = {
+            k: v for k, v in direction["regime_meta"].items()
+            if k not in ("basis_age_min", "feed_age_s", "text")
+        }
+    digest_packet = dict(packet)
+    digest_packet["deterministic_direction"] = digest_direction
+    # HTTP 수신 시각은 설명용 freshness provenance이지 evidence identity가 아니다.
+    # 같은 원천 값이 direction-panel TTL마다 재수집됐다는 이유만으로 Ollama를 다시
+    # 호출하지 않는다. event/window/quality/value 변화는 그대로 digest에 남긴다.
+    digest_packet["display_axes"] = [
+        {k: v for k, v in axis.items() if k != "received_at"}
+        for axis in packet["display_axes"]
+    ]
+    digest_json = json.dumps(digest_packet, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    input_digest = hashlib.sha256(digest_json.encode("utf-8")).hexdigest()[:16]
 
-    try:
-        return _cached(f"dir_ai:{symbol}", 300.0, _produce) or \
-            {"available": False, "blank_reason": "생성 실패(캐시 미적중)"}
-    except Exception as exc:
-        return {"available": False, "blank_reason": f"로컬 AI 미가동 또는 오류: {type(exc).__name__}"}
+    def _produce():
+        prompt = (
+            "너는 결정 엔진이 아니라 암호화폐 관찰 근거의 중요도 선택기다. "
+            f"아래 JSON은 {symbol}의 읽기 전용 증거다.\n"
+            "JSON으로만 답하라: {\"evidence_ids\":[\"가장 중요한 group.id 최대 3개\"]}. "
+            "direction/verdict/confidence/probability/주문 문장은 만들지 마라. neutral 축은 방향 근거가 아니다. "
+            "role=modifier 또는 quality=strategy_context는 전략 역할 설명용으로만 선택할 수 있다. "
+            "bot_plan_context_not_evidence는 선택하지 마라.\n\n"
+            + packet_json
+        )
+        selection = _ollama_generate_json(
+            prompt,
+            timeout=90.0,
+            temperature=0.2,
+            num_predict=400,
+        )
+        by_id = {
+            str(g.get("id")): g
+            for g in direction.get("groups") or []
+            if g.get("id") and g.get("quality") != "context"
+        }
+        requested_ids = selection.get("evidence_ids") if isinstance(selection, dict) else []
+        selected_ids = []
+        for evidence_id in requested_ids if isinstance(requested_ids, list) else []:
+            evidence_id = str(evidence_id)
+            if evidence_id in by_id and evidence_id not in selected_ids:
+                selected_ids.append(evidence_id)
+            if len(selected_ids) == 3:
+                break
+        grounding = "llm_evidence_selection"
+        if not selected_ids:
+            selected_ids = [
+                str(g.get("id")) for g in direction.get("groups") or []
+                if g.get("id") and (g.get("contribution") or g.get("quality") in ("unusable", "conflict"))
+            ][:2]
+            grounding = "deterministic_fallback"
+
+        details = [f"{by_id[eid].get('label')}: {by_id[eid].get('text')}." for eid in selected_ids]
+        if direction.get("contradictions"):
+            details.append("모순: " + " · ".join(direction["contradictions"][:2]) + ".")
+        if direction.get("missing_or_stale"):
+            details.append("데이터 상태: " + " · ".join(direction["missing_or_stale"][:2]) + ".")
+        if direction.get("abstain_reasons"):
+            details.append("보류 사유: " + " · ".join(direction["abstain_reasons"][:2]) + ".")
+        if direction.get("invalidation"):
+            details.append("무효화: " + str(direction["invalidation"][0]) + ".")
+        calibration_note = ((direction.get("calibration") or {}).get("note")
+                            or "검증 신뢰도 미산출")
+        header = (
+            f"{direction.get('verdict') or '판독 보류'} "
+            f"({direction.get('decision') or 'ABSTAIN'}). {calibration_note}."
+        )
+        text = " ".join([header, *(details or ["설명 가능한 신선한 방향 근거가 없습니다."])])
+        return {"available": True, "text": text, "model": ollama_model(),
+                "input_digest": input_digest,
+                "grounding": grounding,
+                "selected_evidence_ids": selected_ids,
+                "caveat": "결정론적 증거의 로컬 AI 설명 — 봇 판정·매매와 무관"}
+
+    result = _cached_or_failure(
+        f"dir_ai:{symbol}:{input_digest}", _produce, ttl=300.0, failure_ttl=0.0
+    )
+    if isinstance(result, _CollectFailure):
+        return {"available": False, "input_digest": input_digest,
+                "blank_reason": f"로컬 AI 미가동 또는 오류: {result.reason}"}
+    return result or {"available": False, "input_digest": input_digest,
+                      "blank_reason": "생성 실패(캐시 미적중)"}
 
 
 __all__ = ["SYMBOLS", "direction_ai", "direction_panel", "markets_payload",

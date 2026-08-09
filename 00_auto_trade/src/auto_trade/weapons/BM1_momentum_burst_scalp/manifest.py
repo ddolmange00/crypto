@@ -1,5 +1,6 @@
 """Manifest for the active BM1_momentum_burst_scalp weapon."""
 
+from auto_trade.observe.indicators import wilder_adx_lookback, wilder_lookback
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.weapons.BM1_momentum_burst_scalp.detectors import H1_HISTORY_DEFAULT
@@ -26,10 +27,12 @@ SPEC = StrategySpec(
     candle_requirements=(
         CandleRequirement(
             Timeframe.M15,
-            100,
+            max(100, wilder_adx_lookback(14), wilder_lookback(14) + 1),
             900.0,
             GapPolicy.REJECT,
             lookback_parameter="bm1_m15_history",
+            indicator_period_parameters=("bm1_adx_period", "bm1_atr_period"),
+            trigger_excluded_indicator_parameters=("bm1_atr_period",),
         ),
         CandleRequirement(
             Timeframe.H1,

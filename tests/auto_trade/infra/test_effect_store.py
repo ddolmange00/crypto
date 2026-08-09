@@ -24,6 +24,11 @@ from auto_trade.infra.effect_store import (
     KillReTripConflict,
     SqliteEffectStore,
 )
+from auto_trade.infra.capture_receipts import (
+    CapturePlane,
+    CaptureReceiptIntent,
+    read_capture_receipt,
+)
 from auto_trade.infra.kill import AuthorityVersionStore
 from auto_trade.infra.ownership import SqliteOwnershipStore
 from auto_trade.risk.models import ReservationState
@@ -49,7 +54,7 @@ def _ready_authority(effect: SqliteEffectStore, order) -> AuthorityVersionStore:
     return store
 
 
-def _active_stop(store, order, projection, lease):
+def _active_stop(store, order, projection, lease, *, event_available_at=None):
     stop = build_protective_order(
         ManagementApproval(
             management_approval_id=f"stop-approval:{order.client_order_id}",
@@ -81,6 +86,7 @@ def _active_stop(store, order, projection, lease):
             average_fill_price=None,
             source_sequence=1,
             observed_at=NOW + timedelta(seconds=2),
+            available_at=event_available_at,
         ),
         lease,
     )
@@ -168,6 +174,135 @@ def test_prepare_effect_atomically_persists_reservation_approval_and_outbox(tmp_
     replay = SqliteEffectStore(path).prepare(order, decision.reservation)
     assert replay.state is EffectState.READY
     assert store.counts() == {"reservations": 1, "approvals": 1, "outbox": 1}
+
+
+def test_execution_trace_preserves_entry_provenance_and_is_pit_bounded(tmp_path) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+
+    store.prepare(order, decision.reservation)
+
+    assert store.read_execution_traces(as_of=order.approved_at - timedelta(microseconds=1)) == ()
+    known_after_prepare = effect_store_module.datetime.now(effect_store_module.timezone.utc)
+    (trace,) = store.read_execution_traces(as_of=known_after_prepare)
+    assert trace.client_order_id == order.client_order_id
+    assert trace.source_decision_id == order.decision_id
+    assert trace.source_intent_id == order.intent_id
+    assert trace.source_intent_digest == order.intent_payload_digest
+    assert trace.source_approval_id == order.approval_id
+    assert trace.source_reservation_id == order.reservation_id
+    assert trace.actual_approval_id == order.approval_id
+    assert trace.actual_reservation_id == order.reservation_id
+    assert trace.action is OrderAction.ENTRY
+    assert trace.fill_event_ids == ()
+    assert not trace.position_open
+    assert trace.state_clock_quality == "pit_complete"
+    assert order.approved_at <= trace.prepared_at <= known_after_prepare
+
+
+def test_effect_transitions_preserve_event_available_and_physical_write_clocks(tmp_path) -> None:
+    order, decision = _order()
+    store = SqliteEffectStore(tmp_path / "runtime.sqlite3")
+    store.prepare(order, decision.reservation)
+    known_after_prepare = effect_store_module.datetime.now(effect_store_module.timezone.utc)
+
+    transitions = store.read_effect_transitions(as_of=known_after_prepare)
+    assert {(item.entity_kind, item.to_state) for item in transitions} == {
+        ("approval", EffectState.READY.value),
+        ("effect", EffectState.READY.value),
+        ("execution_projection", ExecutionStatus.PREPARED.value),
+        ("reservation", ReservationState.RESERVED.value),
+    }
+    assert all(item.event_observed_at == order.approved_at for item in transitions)
+    assert all(
+        item.event_observed_at <= item.available_at <= item.written_at <= known_after_prepare
+        for item in transitions
+    )
+    first_available = min(item.available_at for item in transitions)
+    assert store.read_effect_transitions(
+        as_of=first_available - timedelta(microseconds=1)
+    ) == ()
+
+
+def test_effect_transition_is_hidden_until_the_post_commit_visibility_seal(tmp_path) -> None:
+    order, decision = _order()
+    visible_at = effect_store_module.datetime.now(effect_store_module.timezone.utc) + timedelta(
+        minutes=10
+    )
+    store = SqliteEffectStore(
+        tmp_path / "runtime.sqlite3", knowledge_clock=lambda: visible_at
+    )
+    store.prepare(order, decision.reservation)
+
+    assert store.read_effect_transitions(
+        as_of=visible_at - timedelta(microseconds=1)
+    ) == ()
+    transitions = store.read_effect_transitions(as_of=visible_at)
+    assert transitions
+    assert all(item.visible_at == visible_at for item in transitions)
+
+
+def test_execution_and_fill_capture_receipts_commit_with_the_source_rows(tmp_path) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+    _ready_authority(store, order)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "capture-test", NOW, timedelta(minutes=1)
+    )
+    assert store.claim(order, _context(decision), lease).state is EffectState.CLAIMED
+    fill_event = ExecutionEvent(
+        event_id="fill-with-capture",
+        client_order_id=order.client_order_id,
+        exchange_order_id="shadow-fill-with-capture",
+        status=ExecutionStatus.FILLED,
+        cumulative_filled_quantity=order.quantity,
+        average_fill_price=order.reference_price,
+        source_sequence=1,
+        observed_at=NOW + timedelta(seconds=2),
+        available_at=NOW + timedelta(seconds=3),
+    )
+    expectations = tuple(
+        CaptureReceiptIntent(
+            attempt_id=f"attempt-{plane.value}",
+            plane=plane,
+            source_store="runtime-effect",
+            scope_key=fill_event.event_id,
+            expected=1,
+            expectation_digest=f"expected-{plane.value}",
+        )
+        for plane in (CapturePlane.EFFECT, CapturePlane.FILL)
+    )
+
+    store.record_execution(fill_event, lease, capture_expectations=expectations)
+
+    effect_receipt = read_capture_receipt(path, "attempt-effect")
+    fill_receipt = read_capture_receipt(path, "attempt-fill")
+    assert effect_receipt is not None and effect_receipt.written == 1
+    assert effect_receipt.source_digest == fill_event.digest
+    assert fill_receipt is not None and fill_receipt.written == 1
+    assert fill_receipt.source_digest != fill_event.digest
+
+
+def test_post_risk_disposition_is_append_only_and_pit_bounded(tmp_path) -> None:
+    order, _decision = _order()
+    store = SqliteEffectStore(tmp_path / "runtime.sqlite3")
+    available_at = order.approved_at + timedelta(seconds=2)
+
+    assert store.record_post_risk_disposition(
+        order, reason="reservation_contention", available_at=available_at
+    )
+    assert not store.record_post_risk_disposition(
+        order, reason="reservation_contention", available_at=available_at
+    )
+    assert store.read_post_risk_dispositions(
+        as_of=available_at - timedelta(microseconds=1)
+    ) == ()
+    (record,) = store.read_post_risk_dispositions(as_of=available_at)
+    assert record.decision_id == order.decision_id
+    assert record.reason == "reservation_contention"
 
 
 def test_prepare_crash_reaper_releases_expired_unclaimed_cap_exclusively(tmp_path) -> None:
@@ -524,6 +659,26 @@ def test_resume_entry_or_abandon_denies_and_releases_an_expired_reservation(
     assert telemetry[-1].observed_at == decision.reservation.expires_at + timedelta(
         seconds=1
     )
+    known_after_abandon = effect_store_module.datetime.now(effect_store_module.timezone.utc)
+    transitions = store.read_effect_transitions(as_of=known_after_abandon)
+    assert (
+        "effect",
+        EffectState.CLAIMED.value,
+        EffectState.DENIED.value,
+    ) in {
+        (item.entity_kind, item.from_state, item.to_state)
+        for item in transitions
+        if item.client_order_id == order.client_order_id
+    }
+    assert (
+        "reservation",
+        ReservationState.RESERVED.value,
+        ReservationState.RELEASED.value,
+    ) in {
+        (item.entity_kind, item.from_state, item.to_state)
+        for item in transitions
+        if item.client_order_id == order.client_order_id
+    }
 
 
 def test_resume_entry_or_abandon_denies_and_releases_on_kill(tmp_path) -> None:
@@ -841,6 +996,51 @@ def _stop_with_parent(tmp_path):
     return store, stop, lease
 
 
+def test_execution_trace_protection_topology_is_reconstructed_at_the_pit_cut(tmp_path) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+    _ready_authority(store, order)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
+    )
+    assert store.claim(order, _context(decision), lease).acquired
+    parent = store.record_execution(
+        ExecutionEvent(
+            event_id="pit-parent-fill",
+            client_order_id=order.client_order_id,
+            exchange_order_id="pit-parent-exchange",
+            status=ExecutionStatus.FILLED,
+            cumulative_filled_quantity=order.quantity,
+            average_fill_price=order.reference_price,
+            source_sequence=1,
+            observed_at=NOW + timedelta(seconds=1),
+        ),
+        lease,
+    )
+    known = effect_store_module.datetime.now(effect_store_module.timezone.utc)
+    stop_available = known + timedelta(hours=1)
+    stop = _active_stop(
+        store, order, parent, lease, event_available_at=stop_available
+    )
+    before_stop = known + timedelta(minutes=30)
+    after_stop = known + timedelta(hours=2)
+
+    before = {
+        trace.client_order_id: trace
+        for trace in store.read_execution_traces(as_of=before_stop)
+    }
+    after = {
+        trace.client_order_id: trace
+        for trace in store.read_execution_traces(as_of=after_stop)
+    }
+    assert before[order.client_order_id].active_protection_quantities == ()
+    assert after[order.client_order_id].active_protection_quantities == (
+        (stop.client_order_id, stop.quantity),
+    )
+
+
 def test_settled_order_sweep_leaves_a_live_resting_stop_untouched(tmp_path) -> None:
     """THE SAFETY LOCK: a still-working (NEW) protective stop must never be terminalized."""
     store, stop, _lease = _stop_with_parent(tmp_path)
@@ -869,6 +1069,18 @@ def test_settled_order_sweep_terminalizes_a_canceled_stop(tmp_path) -> None:
 
     assert store.terminalize_settled_orders() == 1
     assert store.outbox_state(stop.client_order_id) is EffectState.TERMINAL
+    transitions = store.read_effect_transitions(
+        as_of=effect_store_module.datetime.now(effect_store_module.timezone.utc)
+    )
+    assert (
+        "effect",
+        EffectState.READY.value,
+        EffectState.TERMINAL.value,
+    ) in {
+        (item.entity_kind, item.from_state, item.to_state)
+        for item in transitions
+        if item.client_order_id == stop.client_order_id
+    }
     # Idempotent: a second sweep finds nothing.
     assert store.terminalize_settled_orders() == 0
 

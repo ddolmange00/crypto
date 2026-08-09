@@ -23,7 +23,6 @@ import argparse
 import json
 import sqlite3
 import sys
-import urllib.request
 from pathlib import Path
 
 # dashboard.crypto_reader 재사용(미장 조립 SSOT — 중복 금지). 루트에서 실행 전제.
@@ -31,7 +30,8 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-_OLLAMA_URL = "http://localhost:11434/api/generate"
+from scripts.llm.ollama_client import generate_json, ollama_model  # noqa: E402
+
 _STORE_NAME = "ollama_desk_brief.sqlite3"
 
 _SYSTEM = (
@@ -100,14 +100,7 @@ def _open_positions(data_dir: Path) -> list[dict]:
 
 def _call_ollama(model: str, facts: dict) -> dict:
     prompt = _SYSTEM + "\n\nSNAPSHOT:\n" + json.dumps(facts, ensure_ascii=False)
-    body = json.dumps(
-        {"model": model, "prompt": prompt, "stream": False, "format": "json",
-         "options": {"temperature": 0.3}}
-    ).encode()
-    req = urllib.request.Request(_OLLAMA_URL, data=body, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=600) as resp:
-        payload = json.loads(resp.read())
-    return json.loads(payload["response"])
+    return generate_json(prompt, model=model, timeout=600.0, temperature=0.3)
 
 
 def _now_iso() -> str:
@@ -119,7 +112,7 @@ def _now_iso() -> str:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-dir", default="data/auto_trade_runtime")
-    ap.add_argument("--model", default="qwen2.5:14b")
+    ap.add_argument("--model", default=ollama_model())
     args = ap.parse_args()
     dd = Path(args.data_dir)
 

@@ -322,7 +322,9 @@ class SqliteObservationSnapshotStore:
         Rows are filtered to ``observed_at`` STRICTLY greater than ``after`` (the close instant — the
         same ``open_time > closed_at`` post-exit exclusion :func:`compute_markout` applies) and, when
         ``until`` is given, at-or-before it (a point-in-time upper bound so a review at ``now`` never
-        reads a mark stamped after ``now``). Only rows with a non-NULL ``mark_price`` are returned (a
+        reads a mark stamped after ``now``). The physical ``captured_at`` clock is bounded by the
+        same cut: a late/backfilled mark may keep its market event time, but it cannot appear before
+        the process actually knew it. Only rows with a non-NULL ``mark_price`` are returned (a
         degraded-mark row carries no price continuation). Ascending by ``observed_at``.
 
         This is a pure read of already-observed marks — never a re-derivation. The consumer wraps each
@@ -346,10 +348,11 @@ class SqliteObservationSnapshotStore:
                     """
                     SELECT observed_at, mark_price FROM observation_snapshots
                     WHERE symbol = ? AND observed_at > ? AND observed_at <= ?
+                      AND captured_at <= ?
                       AND mark_price IS NOT NULL
                     ORDER BY observed_at ASC
                     """,
-                    (normalized, lower, upper),
+                    (normalized, lower, upper, upper),
                 ).fetchall()
         return [(_aware(row["observed_at"]), float(row["mark_price"])) for row in rows]
 

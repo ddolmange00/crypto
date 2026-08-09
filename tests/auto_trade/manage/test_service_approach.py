@@ -5,7 +5,7 @@ Three contracts (설계 SSOT ``01_flow_V3/08_manage/DESIGN_POSITION_TEAM.md`` §
 1. **H1-only**: the organ reads ``htf_candles`` (H1), never ``candles`` (M3) — the study measured
    1h/daily discrimination at 69% vs ~31-35% intraday, so an M3-fed read is noise. Locked by the
    M3-blindness test: an M3 series that WOULD classify panic-break-aligned must not suppress.
-2. **21-bar abstain**: fewer than 21 H1 bars -> the organ returns None -> missing -> the barrier
+2. **140-bar abstain**: fewer than 140 H1 bars -> the organ returns None -> missing -> the barrier
    rejection fires exactly as before S3 (판단 결측은 현행 거동이지 판단이 아니다).
 3. **Suppression end to end**: a panic thesis-direction H1 approach suppresses the immediate bank
    through the full tick (no PROFIT_BARRIER_REJECTION among elected OR suppressed situations).
@@ -40,7 +40,7 @@ def _hvn_resistance(lo, mid, hi):
     return _level(LevelRole.RESISTANCE, LevelKind.VPVR_HVN, lo, mid, hi, "1h")
 
 
-def _panic_up_series(n_bars: int = 22, *, step_minutes: int = 60) -> tuple[CandleBar, ...]:
+def _panic_up_series(n_bars: int = 140, *, step_minutes: int = 60) -> tuple[CandleBar, ...]:
     """A closed-bar series the REAL organ classifies as panic-break-aligned for a LONG.
 
     Monotone rally (Wilder RSI -> 100 >= 70), the last 6 bars > +3% (sharp), last-bar volume 3x the
@@ -153,7 +153,7 @@ def test_unsuppressed_ticks_carry_no_suppression_audit():
     assert plan.barrier_bank_suppressed is None
 
 
-def _panic_down_series(n_bars: int = 22) -> tuple[CandleBar, ...]:
+def _panic_down_series(n_bars: int = 140) -> tuple[CandleBar, ...]:
     """The SHORT mirror: a monotone H1 selloff the REAL organ classifies panic-break-aligned.
 
     Falling closes (Wilder RSI -> 0 < 30), last 6 bars < -3% (sharp down -> approaching=support),
@@ -243,9 +243,9 @@ def test_observed_rejection_withholds_the_wide_trail_tier_even_when_suppressed()
     assert held == cfg.trail_runner_slack
 
 
-def test_fewer_than_21_h1_bars_abstains_and_keeps_the_bank():
+def test_fewer_than_140_h1_bars_abstains_and_keeps_the_bank():
     frame, book, candles = _long_rejection_inputs()
-    short_series = _panic_up_series()[-20:]  # 20 bars < the organ's 21-bar minimum
+    short_series = _panic_up_series()[-139:]  # one short of the RSI14 warm-up contract
     assert classify_approach_character(short_series, Side.LONG) is None
     plan = _run(frame, book, candles, htf_candles=short_series)
     assert _fired(plan)
@@ -256,12 +256,12 @@ def test_m3_candles_never_feed_the_organ():
     # whose LAST bar is still the rejection bar. If the implementation ever fed ``candles`` to the
     # organ, this tick would suppress; the H1 read is absent, so it must fire.
     frame, book, _ = _long_rejection_inputs()
-    # A 22-bar M3 rally ending in the rejection bar itself: closes 95 -> 103 (slow) -> 114 (5-bar
+    # A 140-bar M3 rally ending in the rejection bar itself: a long slow prefix then a 5-bar
     # thrust), final close 111 after piercing 113 — the LAST bar is a genuine rejection at the
     # resistance mid=112 while the SERIES still classifies panic-break-aligned (6-bar speed
     # (111-103)/103 = +7.8% sharp, RSI ~83, last-bar volume 3x).
-    closes = [95.0 + 0.5 * (i + 1) for i in range(16)]  # -> 103.0
-    closes += [103.0 + 2.2 * (i + 1) for i in range(5)]  # -> 114.0
+    closes = [95.0 + 0.05 * (i + 1) for i in range(134)]  # -> 101.7
+    closes += [101.7 + 2.4 * (i + 1) for i in range(5)]  # -> 113.7
     closes.append(111.0)
     m3_panic = []
     n = len(closes)

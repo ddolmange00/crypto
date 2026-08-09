@@ -71,11 +71,12 @@ from pathlib import Path
 from typing import Callable, Mapping, Optional, Sequence, Tuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 from auto_trade.execute.models import OrderAction, OrderKind
 from auto_trade.infra.effect_store import RecordedFill
 from auto_trade.infra.kill import AuthorityVersionSnapshot, snapshot_demands_flatten
+from auto_trade.infra.telegram_ssl import telegram_urlopen
 from auto_trade.strategy.models import Side
 
 logger = logging.getLogger(__name__)
@@ -1224,8 +1225,9 @@ class TelegramNotifier:
             pass
 
     def _default_transport(self, request: Request, timeout_seconds: float) -> bytes:
-        with urlopen(request, timeout=timeout_seconds) as response:  # nosec B310
-            return response.read()
+        # certifi-backed context — Windows system store can fail Telegram TLS
+        # (self-signed intermediate in chain) while Mozilla CA bundle succeeds.
+        return telegram_urlopen(request, timeout_seconds)
 
 
 def build_telegram_notifier_from_env(

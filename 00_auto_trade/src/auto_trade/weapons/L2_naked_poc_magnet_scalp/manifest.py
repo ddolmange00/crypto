@@ -1,5 +1,6 @@
 """Manifest for the L2_naked_poc_magnet_scalp weapon."""
 
+from auto_trade.observe.indicators import wilder_lookback
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
@@ -22,7 +23,13 @@ SPEC = StrategySpec(
     allowed_regimes=frozenset({MarketRegime.RANGE, MarketRegime.TRANSITION}),
     candle_requirements=(
         CandleRequirement(Timeframe.H1, 264, 3600.0, GapPolicy.REJECT),
-        CandleRequirement(Timeframe.M15, 15, 900.0, GapPolicy.REJECT),
+        CandleRequirement(
+            Timeframe.M15,
+            wilder_lookback(14),
+            900.0,
+            GapPolicy.REJECT,
+            indicator_period_parameters=("npoc_atr_period",),
+        ),
     ),
     parameters={
         "npoc_atr_period": 14.0,

@@ -8,7 +8,7 @@ import hashlib
 import logging
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
@@ -24,6 +24,8 @@ from auto_trade.execute.models import (
     OrderKind,
     WorkingType,
     legacy_contract_payload_digest,
+    pre_source_management_payload_digest,
+    pre_source_management_intent_digest,
 )
 from auto_trade.execute.lifecycle import (
     _TERMINAL,
@@ -41,6 +43,13 @@ from auto_trade.execute.protection import (
 )
 from auto_trade.execute.queue_model import PassiveTapeState, advance_passive_fill
 from auto_trade.infra.kill import AuthorityVersionSnapshot, AuthorityVersionStore
+from auto_trade.infra.capture_receipts import (
+    CapturePlane,
+    CaptureReceipt,
+    CaptureReceiptIntent,
+    install_capture_receipt_schema,
+    record_capture_receipt,
+)
 from auto_trade.infra.ownership import OwnerLease, OwnershipConflict
 # S7: the SignalFlow plane's row + aggregate VALUE types. Same direction as the ``execute`` /
 # ``scenario`` / ``risk`` imports above — this store persists upper layers' frozen records and owns no
@@ -48,7 +57,11 @@ from auto_trade.infra.ownership import OwnerLease, OwnershipConflict
 # one-way by construction).
 from auto_trade.manage.signal_flow import SignalArrival, SignalFlowCensus
 from auto_trade.manage.secondary import SecondaryRelation
-from auto_trade.observe.models import PublicAggregateTrade
+from auto_trade.observe.models import (
+    FundingScheduleFact,
+    FundingSettlementFact,
+    PublicAggregateTrade,
+)
 from auto_trade.risk.models import ReservationState, RiskReservation
 from auto_trade.risk.units import fill_risk_drift
 from auto_trade.scenario.edge import CellKey
@@ -299,12 +312,25 @@ class ShadowFillRecord:
     net_pnl: float | None
     net_r: float | None
     observed_at: datetime
+    available_at: datetime | None = None
     # Liquidity role and the fill-model's own fee. fee_quote (above) is the fee
     # actually accounted; simulated_fee_quote is what the maker/taker fill model
     # reported, kept distinct so a divergence (fee dualization) is auditable.
     # Legacy rows and events without simulated economics leave both NULL.
     liquidity_role: str | None = None
     simulated_fee_quote: float | None = None
+    allocated_funding_quote: float = 0.0
+    fill_risk_drift: float | None = None
+    slippage_bps: float | None = None
+    source_frame_id: str | None = None
+    book_observed_at: datetime | None = None
+    book_available_at: datetime | None = None
+    benchmark_price: float | None = None
+    book_digest: str | None = None
+    economics_digest: str | None = None
+    # False means an expected venue settlement was not yet available when the exit was written.
+    # Learning/review consumers must wait for the exact-rate reconciliation revision.
+    funding_complete: bool = False
     #: B7+B3-①: WHY the close-side fill exists (order-facts lineage). None = entry/add or legacy.
     close_reason: str | None = None
 
@@ -653,6 +679,94 @@ class PendingExitEffect:
 
 
 @dataclass(frozen=True)
+class ExecutionTraceV1:
+    """One read-transaction projection of an order's execution lineage.
+
+    ``state_clock_quality`` is deliberately ``current_state_only`` until approvals/outbox/projection
+    carry complete transition clocks.  Consumers must not use those mutable states as historical
+    point-in-time truth; fill rows remain individually bounded by ``as_of``.
+    """
+
+    client_order_id: str
+    source_decision_id: Optional[str]
+    source_intent_id: Optional[str]
+    source_intent_digest: Optional[str]
+    source_approval_id: Optional[str]
+    source_reservation_id: Optional[str]
+    actual_approval_id: Optional[str]
+    actual_reservation_id: Optional[str]
+    parent_client_order_id: Optional[str]
+    action: OrderAction
+    order_kind: OrderKind
+    approval_state: Optional[str]
+    effect_id: Optional[str]
+    effect_state: Optional[str]
+    projection_status: Optional[str]
+    position_id: str
+    position_open: bool
+    fill_event_ids: tuple[str, ...]
+    fill_economics_refs: tuple[tuple[str, str, bool], ...] = ()
+    approved_at: Optional[datetime] = None
+    prepared_at: Optional[datetime] = None
+    reference_price: Optional[float] = None
+    feasibility_digest: Optional[str] = None
+    requested_quantity: float = 0.0
+    cumulative_filled_quantity: float = 0.0
+    active_protection_quantities: tuple[tuple[str, float], ...] = ()
+    state_clock_quality: str = "current_state_only"
+    schema_version: int = 1
+
+
+@dataclass(frozen=True)
+class EffectTransitionV1:
+    """Append-only state transition with separate event/availability/write clocks."""
+
+    transition_id: str
+    entity_kind: str
+    entity_id: str
+    client_order_id: str
+    from_state: Optional[str]
+    to_state: str
+    source_event_id: str
+    source_digest: str
+    event_observed_at: datetime
+    available_at: datetime
+    written_at: datetime
+    visible_at: Optional[datetime] = None
+    transition_ordinal: Optional[int] = None
+    schema_version: int = 1
+
+
+@dataclass(frozen=True)
+class PostRiskDispositionV1:
+    """Durable 07 refusal after a 06 ALLOWED verdict but before effect prepare."""
+
+    decision_id: str
+    intent_id: str
+    intent_digest: str
+    approval_id: str
+    reservation_id: str
+    action: OrderAction
+    reason: str
+    available_at: datetime
+
+    @property
+    def semantic_digest(self) -> str:
+        payload = {
+            "decision_id": self.decision_id,
+            "intent_id": self.intent_id,
+            "intent_digest": self.intent_digest,
+            "approval_id": self.approval_id,
+            "reservation_id": self.reservation_id,
+            "action": self.action.value,
+            "reason": self.reason,
+        }
+        return hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+
+
+@dataclass(frozen=True)
 class OpenProtectedPosition:
     """An open shadow position plus its live protective bracket (exit-tick material).
 
@@ -802,6 +916,7 @@ class SqliteEffectStore:
         shadow_fee_rate: float = 0.0005,
         shadow_peak_sanity_max: float = 0.25,
         fill_observer: Optional[Callable[["RecordedFill"], None]] = None,
+        knowledge_clock: Optional[Callable[[], datetime]] = None,
         initialize: bool = True,
         read_only: bool = False,
     ) -> None:
@@ -822,6 +937,7 @@ class SqliteEffectStore:
         # fill (entry/add/reduce/protect-close). None by default -> byte-identical behavior; the
         # runtime wires a fail-soft Telegram notifier here (never on the durable write path).
         self._fill_observer: Optional[Callable[["RecordedFill"], None]] = fill_observer
+        self._knowledge_clock = knowledge_clock or (lambda: datetime.now(timezone.utc))
         if initialize:
             self._initialize()
 
@@ -1023,6 +1139,24 @@ class SqliteEffectStore:
                     event_digest TEXT NOT NULL,
                     event_kind TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS effect_transitions_v1 (
+                    transition_id TEXT PRIMARY KEY,
+                    entity_kind TEXT NOT NULL,
+                    entity_id TEXT NOT NULL,
+                    client_order_id TEXT NOT NULL,
+                    from_state TEXT,
+                    to_state TEXT NOT NULL,
+                    source_event_id TEXT NOT NULL,
+                    source_digest TEXT NOT NULL,
+                    event_observed_at REAL NOT NULL,
+                    available_at REAL NOT NULL,
+                    written_at REAL NOT NULL,
+                    visible_at REAL,
+                    transition_ordinal INTEGER,
+                    schema_version INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_effect_transitions_cut
+                    ON effect_transitions_v1 (available_at, written_at, client_order_id);
                 CREATE TABLE IF NOT EXISTS execution_order_facts (
                     client_order_id TEXT PRIMARY KEY,
                     scenario_id TEXT NOT NULL,
@@ -1043,7 +1177,27 @@ class SqliteEffectStore:
                     parent_client_order_id TEXT,
                     planned_add_leg_id TEXT
                 ,
-                    close_reason TEXT
+                    close_reason TEXT,
+                    source_decision_id TEXT,
+                    source_intent_id TEXT,
+                    source_intent_digest TEXT,
+                    source_approval_id TEXT,
+                    source_reservation_id TEXT,
+                    approved_at TEXT,
+                    prepared_at TEXT,
+                    reference_price REAL,
+                    feasibility_digest TEXT
+                );
+                CREATE TABLE IF NOT EXISTS post_risk_dispositions (
+                    semantic_digest TEXT PRIMARY KEY,
+                    decision_id TEXT NOT NULL,
+                    intent_id TEXT NOT NULL,
+                    intent_digest TEXT NOT NULL,
+                    approval_id TEXT NOT NULL,
+                    reservation_id TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    available_at TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS shadow_account_state (
                     singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
@@ -1089,11 +1243,26 @@ class SqliteEffectStore:
                     net_pnl REAL,
                     net_r REAL,
                     observed_at TEXT NOT NULL,
+                    available_at TEXT,
                     liquidity_role TEXT,
                     simulated_fee_quote REAL,
                     allocated_funding_quote REAL NOT NULL DEFAULT 0,
                     close_reason TEXT,
                     fill_risk_drift REAL
+                    ,slippage_bps REAL
+                    ,source_frame_id TEXT
+                    ,book_observed_at TEXT
+                    ,book_available_at TEXT
+                    ,benchmark_price REAL
+                    ,book_digest TEXT
+                    ,economics_digest TEXT
+                    ,funding_complete INTEGER NOT NULL DEFAULT 0
+                    ,base_allocated_funding_quote REAL
+                    ,base_net_pnl REAL
+                    ,base_net_r REAL
+                    ,base_economics_digest TEXT
+                    ,base_funding_complete INTEGER
+                    ,visible_at REAL
                 );
                 CREATE TABLE IF NOT EXISTS binding_telemetry (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1128,7 +1297,39 @@ class SqliteEffectStore:
                     mark REAL NOT NULL,
                     funding_rate REAL NOT NULL,
                     observed_at TEXT NOT NULL,
+                    settlement_at TEXT,
+                    available_at TEXT,
+                    written_at TEXT,
+                    source_digest TEXT,
                     PRIMARY KEY (position_id, settlement_grid)
+                );
+                CREATE TABLE IF NOT EXISTS shadow_funding_coverage_v1 (
+                    position_id TEXT PRIMARY KEY,
+                    symbol TEXT NOT NULL,
+                    interval_hours INTEGER NOT NULL,
+                    anchor_settlement_at TEXT NOT NULL,
+                    schedule_digest TEXT NOT NULL,
+                    schedule_available_at TEXT NOT NULL,
+                    opened_at TEXT NOT NULL,
+                    checked_through TEXT NOT NULL,
+                    expected_grids_json TEXT NOT NULL,
+                    complete INTEGER NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS shadow_fill_economics_revisions_v1 (
+                    revision_id TEXT PRIMARY KEY,
+                    event_id TEXT NOT NULL,
+                    position_id TEXT NOT NULL,
+                    prior_economics_digest TEXT,
+                    economics_digest TEXT NOT NULL,
+                    allocated_funding_quote REAL NOT NULL,
+                    net_pnl REAL,
+                    net_r REAL,
+                    funding_complete INTEGER NOT NULL,
+                    source_settlement_digest TEXT NOT NULL,
+                    available_at TEXT NOT NULL,
+                    written_at TEXT NOT NULL,
+                    visible_at REAL
                 );
                 -- S7 SignalFlow arrivals (설계 §5.2-5): the fresh scenarios that arrived while a
                 -- position was open. ONE row per (position, scenario evidence); the PK is the dedup.
@@ -1253,6 +1454,7 @@ class SqliteEffectStore:
                 );
                 """
             )
+            install_capture_receipt_schema(connection)
             connection.execute("BEGIN IMMEDIATE")
             try:
                 reservation_columns = {
@@ -1435,6 +1637,21 @@ class SqliteEffectStore:
                         connection.execute(
                             f"ALTER TABLE execution_order_facts ADD COLUMN {name} TEXT"
                         )
+                for name, sql_type in (
+                    ("source_decision_id", "TEXT"),
+                    ("source_intent_id", "TEXT"),
+                    ("source_intent_digest", "TEXT"),
+                    ("source_approval_id", "TEXT"),
+                    ("source_reservation_id", "TEXT"),
+                    ("approved_at", "TEXT"),
+                    ("prepared_at", "TEXT"),
+                    ("reference_price", "REAL"),
+                    ("feasibility_digest", "TEXT"),
+                ):
+                    if name not in fact_columns:
+                        connection.execute(
+                            f"ALTER TABLE execution_order_facts ADD COLUMN {name} {sql_type}"
+                        )
                 outbox_columns = {
                     row["name"]
                     for row in connection.execute("PRAGMA table_info(effect_outbox)")
@@ -1470,11 +1687,54 @@ class SqliteEffectStore:
                     # risk-INCREASING fill (NULL on close-side rows and wherever the approval row
                     # carries no usable stop — a NULL means "not measurable", never "1.0").
                     ("fill_risk_drift", "REAL"),
+                    # Physical/source knowledge clock. Legacy NULL rows remain distinguishable and
+                    # cannot be promoted to point-in-time evidence by inventing a backfill clock.
+                    ("available_at", "TEXT"),
+                    ("slippage_bps", "REAL"),
+                    ("source_frame_id", "TEXT"),
+                    ("book_observed_at", "TEXT"),
+                    ("book_available_at", "TEXT"),
+                    ("benchmark_price", "REAL"),
+                    ("book_digest", "TEXT"),
+                    ("economics_digest", "TEXT"),
+                    ("funding_complete", "INTEGER NOT NULL DEFAULT 0"),
+                    # Immutable birth economics.  The compatibility projection above may advance
+                    # after a late exact funding settlement, but PIT readers must still be able to
+                    # reconstruct what was knowable before that revision became available.
+                    ("base_allocated_funding_quote", "REAL"),
+                    ("base_net_pnl", "REAL"),
+                    ("base_net_r", "REAL"),
+                    ("base_economics_digest", "TEXT"),
+                    ("base_funding_complete", "INTEGER"),
+                    ("visible_at", "REAL"),
                 ):
                     if name not in fill_columns:
                         connection.execute(
                             f"ALTER TABLE shadow_account_fills ADD COLUMN {name} {declaration}"
                         )
+                connection.execute(
+                    "UPDATE shadow_account_fills SET "
+                    "base_allocated_funding_quote = allocated_funding_quote, "
+                    "base_net_pnl = net_pnl, base_net_r = net_r, "
+                    "base_economics_digest = economics_digest, "
+                    "base_funding_complete = funding_complete "
+                    "WHERE base_allocated_funding_quote IS NULL "
+                    "OR base_economics_digest IS NULL OR base_funding_complete IS NULL"
+                )
+                # Legacy/unchecked close rows have no defensible exact-funding coverage proof.
+                # Keep them readable, but never promote them as complete merely because the old
+                # schema defaulted this bit to one.  A checked close always writes a completed
+                # funding window in the same transaction, including the legitimate zero-boundary
+                # case.
+                connection.execute(
+                    "UPDATE shadow_account_fills SET funding_complete = 0, "
+                    "base_funding_complete = 0 "
+                    "WHERE action IN (?, ?) AND NOT EXISTS ("
+                    "SELECT 1 FROM shadow_funding_coverage_v1 w "
+                    "WHERE w.position_id = shadow_account_fills.position_id "
+                    "AND w.complete = 1)",
+                    (OrderAction.REDUCE.value, OrderAction.PROTECT.value),
+                )
                 # 2026-07-27 라이브 부팅사고 봉합: this index MUST be created AFTER the
                 # close_reason column migration above. It originally lived in _initialize's
                 # CREATE-TABLE script, which is a no-op on a pre-lineage LIVE database — the
@@ -1484,6 +1744,52 @@ class SqliteEffectStore:
                 connection.execute(
                     "CREATE INDEX IF NOT EXISTS idx_shadow_fills_close_reason "
                     "ON shadow_account_fills (close_reason, observed_at)"
+                )
+                funding_columns = {
+                    row["name"]
+                    for row in connection.execute(
+                        "PRAGMA table_info(shadow_funding_settlements)"
+                    )
+                }
+                for name in ("settlement_at", "available_at", "written_at", "source_digest"):
+                    if name not in funding_columns:
+                        connection.execute(
+                            f"ALTER TABLE shadow_funding_settlements ADD COLUMN {name} TEXT"
+                        )
+                connection.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_shadow_funding_exact_source "
+                    "ON shadow_funding_settlements(position_id, source_digest) "
+                    "WHERE source_digest IS NOT NULL"
+                )
+                transition_columns = {
+                    row["name"]
+                    for row in connection.execute(
+                        "PRAGMA table_info(effect_transitions_v1)"
+                    )
+                }
+                if "transition_ordinal" not in transition_columns:
+                    connection.execute(
+                        "ALTER TABLE effect_transitions_v1 ADD COLUMN transition_ordinal INTEGER"
+                    )
+                if "visible_at" not in transition_columns:
+                    connection.execute(
+                        "ALTER TABLE effect_transitions_v1 ADD COLUMN visible_at REAL"
+                    )
+                revision_columns = {
+                    row["name"]
+                    for row in connection.execute(
+                        "PRAGMA table_info(shadow_fill_economics_revisions_v1)"
+                    )
+                }
+                if "visible_at" not in revision_columns:
+                    connection.execute(
+                        "ALTER TABLE shadow_fill_economics_revisions_v1 "
+                        "ADD COLUMN visible_at REAL"
+                    )
+                connection.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_effect_transition_ordinal "
+                    "ON effect_transitions_v1(client_order_id, transition_ordinal) "
+                    "WHERE transition_ordinal IS NOT NULL"
                 )
                 shadow_columns = {
                     row["name"]
@@ -1775,7 +2081,7 @@ class SqliteEffectStore:
             connection.execute("BEGIN IMMEDIATE")
             candidates = connection.execute(
                 """
-                SELECT r.reservation_id, r.expires_at
+                SELECT r.reservation_id, r.expires_at, a.client_order_id
                 FROM risk_reservations r
                 JOIN effect_approvals a
                   ON a.reservation_id = r.reservation_id
@@ -1795,16 +2101,16 @@ class SqliteEffectStore:
                     EffectState.CLAIMED.value,
                 ),
             ).fetchall()
-            expired_ids = []
+            expired_rows = []
             for row in candidates:
                 expires_at = datetime.fromisoformat(row["expires_at"])
                 if expires_at.tzinfo is None or expires_at.utcoffset() is None:
                     raise ValueError("stored reservation expiry must be timezone-aware")
                 if expires_at < now:
-                    expired_ids.append(row["reservation_id"])
+                    expired_rows.append(row)
             released = 0
-            for reservation_id in expired_ids:
-                released += connection.execute(
+            for row in expired_rows:
+                updated = connection.execute(
                     """
                     UPDATE risk_reservations
                     SET state = ?
@@ -1812,10 +2118,22 @@ class SqliteEffectStore:
                     """,
                     (
                         ReservationState.RELEASED.value,
-                        reservation_id,
+                        row["reservation_id"],
                         ReservationState.RESERVED.value,
                     ),
                 ).rowcount
+                if updated == 1:
+                    self._append_operational_transition(
+                        connection,
+                        entity_kind="reservation",
+                        entity_id=row["reservation_id"],
+                        client_order_id=row["client_order_id"],
+                        from_state=ReservationState.RESERVED.value,
+                        to_state=ReservationState.RELEASED.value,
+                        reason="reservation_expired",
+                        available_at=now,
+                    )
+                released += updated
             connection.execute("COMMIT")
             return released
         except Exception:
@@ -3170,22 +3488,61 @@ class SqliteEffectStore:
             ).rowcount
             if updated != 1:
                 raise ApprovalConflict("passive abandon CAS lost")
-            connection.execute(
+            outbox_changed = connection.execute(
                 "UPDATE effect_outbox SET state = ?, reason = ? WHERE approval_id = ?",
                 (outbox_target, reason, row["approval_id"]),
-            )
-            connection.execute(
+            ).rowcount
+            if outbox_changed != 1:
+                raise ApprovalConflict("passive conflict outbox CAS lost")
+            approval_changed = connection.execute(
                 "UPDATE effect_approvals SET state = ?, reason = ? WHERE approval_id = ?",
                 (approval_target, reason, row["approval_id"]),
-            )
+            ).rowcount
+            if approval_changed != 1:
+                raise ApprovalConflict("passive conflict approval CAS lost")
+            reservation_from = None
             if row["reservation_id"] is not None:
-                connection.execute(
+                current_reservation = connection.execute(
+                    "SELECT state FROM risk_reservations WHERE reservation_id = ?",
+                    (row["reservation_id"],),
+                ).fetchone()
+                reservation_from = (
+                    None if current_reservation is None else current_reservation["state"]
+                )
+                reservation_changed = connection.execute(
                     """
                     UPDATE risk_reservations SET state = ?, residual_risk_cash = NULL,
                         residual_notional = NULL, residual_initial_margin = NULL
-                    WHERE reservation_id = ?
+                    WHERE reservation_id = ? AND state != ?
                     """,
-                    (reservation_target, row["reservation_id"]),
+                    (reservation_target, row["reservation_id"], reservation_target),
+                ).rowcount == 1
+            else:
+                reservation_changed = False
+            for entity_kind, entity_id in (
+                ("approval", row["approval_id"]),
+                ("effect", f"effect:{row['approval_id']}"),
+            ):
+                self._append_operational_transition(
+                    connection,
+                    entity_kind=entity_kind,
+                    entity_id=entity_id,
+                    client_order_id=row["client_order_id"],
+                    from_state=EffectState.CLAIMED.value,
+                    to_state=outbox_target,
+                    reason=reason,
+                    available_at=now,
+                )
+            if reservation_changed and reservation_from is not None:
+                self._append_operational_transition(
+                    connection,
+                    entity_kind="reservation",
+                    entity_id=row["reservation_id"],
+                    client_order_id=row["client_order_id"],
+                    from_state=reservation_from,
+                    to_state=reservation_target,
+                    reason=reason,
+                    available_at=now,
                 )
             # scenario intents share runtime.sqlite3 with effects. Keeping this transition in
             # the same transaction prevents a crash from leaving a terminal economic effect
@@ -3908,6 +4265,29 @@ class SqliteEffectStore:
             )
             statements += 1
             self._inject_failure(statements, fail_after_statement)
+            prepared_row = connection.execute(
+                "SELECT prepared_at FROM execution_order_facts WHERE client_order_id = ?",
+                (order.client_order_id,),
+            ).fetchone()
+            prepared_at = datetime.fromisoformat(prepared_row["prepared_at"])
+            for entity_kind, entity_id, to_state in (
+                ("approval", order.approval_id, EffectState.READY.value),
+                ("effect", f"effect:{order.approval_id}", EffectState.READY.value),
+                ("reservation", reservation.reservation_id, ReservationState.RESERVED.value),
+                ("execution_projection", order.client_order_id, ExecutionStatus.PREPARED.value),
+            ):
+                self._append_effect_transition(
+                    connection,
+                    entity_kind=entity_kind,
+                    entity_id=entity_id,
+                    client_order_id=order.client_order_id,
+                    from_state=None,
+                    to_state=to_state,
+                    source_event_id=f"prepare:{order.approval_id}",
+                    source_digest=order.payload_digest,
+                    event_observed_at=order.approved_at,
+                    available_at=prepared_at,
+                )
             connection.execute("COMMIT")
             return EffectOutcome(True, EffectState.READY, "prepared")
         except Exception:
@@ -3947,6 +4327,12 @@ class SqliteEffectStore:
                 if order.working_type is WorkingType.CONTRACT_PRICE:
                     legacy_digest = legacy_contract_payload_digest(order)
                     allowed_digests += ({legacy_digest},)
+                pre_source_digest = pre_source_management_payload_digest(order)
+                allowed_digests += ({pre_source_digest},)
+                if order.working_type is WorkingType.CONTRACT_PRICE:
+                    allowed_digests += ({
+                        pre_source_management_payload_digest(order, legacy_compat=True)
+                    },)
                 if (
                     row["approval_id"] != order.approval_id
                     or row["client_order_id"] != order.client_order_id
@@ -3955,7 +4341,7 @@ class SqliteEffectStore:
                     or stored_digests not in allowed_digests
                 ):
                     raise ApprovalConflict("approval or client order payload conflict")
-                if legacy_digest is not None and stored_digests == {legacy_digest}:
+                if stored_digests != {order.payload_digest}:
                     legacy_parent = connection.execute(
                         "SELECT parent_client_order_id FROM execution_order_facts "
                         "WHERE client_order_id = ?",
@@ -4046,6 +4432,28 @@ class SqliteEffectStore:
                 """,
                 self._projection_values(projection),
             )
+            prepared_row = connection.execute(
+                "SELECT prepared_at FROM execution_order_facts WHERE client_order_id = ?",
+                (order.client_order_id,),
+            ).fetchone()
+            prepared_at = datetime.fromisoformat(prepared_row["prepared_at"])
+            for entity_kind, entity_id, to_state in (
+                ("approval", order.approval_id, EffectState.READY.value),
+                ("effect", f"effect:{order.approval_id}", EffectState.READY.value),
+                ("execution_projection", order.client_order_id, ExecutionStatus.PREPARED.value),
+            ):
+                self._append_effect_transition(
+                    connection,
+                    entity_kind=entity_kind,
+                    entity_id=entity_id,
+                    client_order_id=order.client_order_id,
+                    from_state=None,
+                    to_state=to_state,
+                    source_event_id=f"prepare:{order.approval_id}",
+                    source_digest=order.payload_digest,
+                    event_observed_at=order.approved_at,
+                    available_at=prepared_at,
+                )
             connection.execute("COMMIT")
             return EffectOutcome(True, EffectState.READY, "prepared")
         except Exception:
@@ -4179,12 +4587,15 @@ class SqliteEffectStore:
             ).rowcount
             if updated != 1:
                 raise RuntimeError("effect outbox CAS did not update exactly one row")
-            connection.execute(
+            approval_updated = connection.execute(
                 "UPDATE effect_approvals SET state = ?, reason = ? WHERE approval_id = ?",
                 (next_state.value, next_reason, order.approval_id),
-            )
+            ).rowcount
+            if approval_updated != 1:
+                raise RuntimeError("effect approval CAS did not update exactly one row")
+            reservation_released = False
             if reason is not None and row["reservation_id"] is not None:
-                connection.execute(
+                reservation_released = connection.execute(
                     """
                     UPDATE risk_reservations
                     SET state = ?
@@ -4195,7 +4606,7 @@ class SqliteEffectStore:
                         row["reservation_id"],
                         ReservationState.RESERVED.value,
                     ),
-                )
+                ).rowcount == 1
             # 구조확정 5: every deny is durable telemetry, not only an outbox reason — so
             # the learning loop observes every entry deny by reading binding_telemetry
             # alone (prepare records approve/soft-deny telemetry; this covers the durable
@@ -4211,6 +4622,35 @@ class SqliteEffectStore:
                         arming_state=order.arming_state,
                         observed_at=context.now,
                     ),
+                )
+            for entity_kind, entity_id in (
+                ("approval", order.approval_id),
+                ("effect", f"effect:{order.approval_id}"),
+            ):
+                self._append_effect_transition(
+                    connection,
+                    entity_kind=entity_kind,
+                    entity_id=entity_id,
+                    client_order_id=order.client_order_id,
+                    from_state=EffectState.READY.value,
+                    to_state=next_state.value,
+                    source_event_id=f"claim:{order.approval_id}:{next_state.value}",
+                    source_digest=order.payload_digest,
+                    event_observed_at=context.now,
+                    available_at=context.now,
+                )
+            if reservation_released:
+                self._append_effect_transition(
+                    connection,
+                    entity_kind="reservation",
+                    entity_id=row["reservation_id"],
+                    client_order_id=order.client_order_id,
+                    from_state=ReservationState.RESERVED.value,
+                    to_state=ReservationState.RELEASED.value,
+                    source_event_id=f"claim:{order.approval_id}:{next_state.value}",
+                    source_digest=order.payload_digest,
+                    event_observed_at=context.now,
+                    available_at=context.now,
                 )
             connection.execute("COMMIT")
             return EffectOutcome(reason is None, next_state, next_reason)
@@ -4366,7 +4806,7 @@ class SqliteEffectStore:
             else:
                 connection.execute("COMMIT")
                 return None
-            connection.execute(
+            outbox_updated = connection.execute(
                 """
                 UPDATE effect_outbox
                 SET state = ?, reason = ?
@@ -4378,13 +4818,18 @@ class SqliteEffectStore:
                     row["approval_id"],
                     outbox_state.value,
                 ),
-            )
-            connection.execute(
+            ).rowcount
+            if outbox_updated != 1:
+                raise ApprovalConflict("resume abandon outbox CAS lost")
+            approval_updated = connection.execute(
                 "UPDATE effect_approvals SET state = ?, reason = ? WHERE approval_id = ?",
                 (EffectState.DENIED.value, reason, row["approval_id"]),
-            )
+            ).rowcount
+            if approval_updated != 1:
+                raise ApprovalConflict("resume abandon approval CAS lost")
+            reservation_released = False
             if reservation_active and row["reservation_id"] is not None:
-                connection.execute(
+                reservation_released = connection.execute(
                     """
                     UPDATE risk_reservations
                     SET state = ?
@@ -4395,6 +4840,31 @@ class SqliteEffectStore:
                         row["reservation_id"],
                         ReservationState.RESERVED.value,
                     ),
+                ).rowcount == 1
+            for entity_kind, entity_id in (
+                ("approval", row["approval_id"]),
+                ("effect", f"effect:{row['approval_id']}"),
+            ):
+                self._append_operational_transition(
+                    connection,
+                    entity_kind=entity_kind,
+                    entity_id=entity_id,
+                    client_order_id=client_order_id,
+                    from_state=outbox_state.value,
+                    to_state=EffectState.DENIED.value,
+                    reason=reason,
+                    available_at=now,
+                )
+            if reservation_released:
+                self._append_operational_transition(
+                    connection,
+                    entity_kind="reservation",
+                    entity_id=row["reservation_id"],
+                    client_order_id=client_order_id,
+                    from_state=ReservationState.RESERVED.value,
+                    to_state=ReservationState.RELEASED.value,
+                    reason=reason,
+                    available_at=now,
                 )
             if row["binding_cell_key"] is not None:
                 raw_key = json.loads(row["binding_cell_key"])
@@ -4552,7 +5022,7 @@ class SqliteEffectStore:
             updated = self._record_lifecycle_event_in_transaction(
                 connection, cancel_event, protection=False
             )
-            connection.execute(
+            outbox_changed = connection.execute(
                 """
                 UPDATE effect_outbox
                 SET state = ?, reason = ?
@@ -4564,13 +5034,26 @@ class SqliteEffectStore:
                     row["approval_id"],
                     EffectState.CLAIMED.value,
                 ),
-            )
-            connection.execute(
+            ).rowcount
+            if outbox_changed != 1:
+                raise ApprovalConflict("passive abandon outbox CAS lost")
+            approval_changed = connection.execute(
                 "UPDATE effect_approvals SET state = ?, reason = ? WHERE approval_id = ?",
                 (EffectState.DENIED.value, reason, row["approval_id"]),
-            )
+            ).rowcount
+            if approval_changed != 1:
+                raise ApprovalConflict("passive abandon approval CAS lost")
+            reservation_from = None
+            reservation_changed = False
             if row["reservation_id"] is not None:
-                connection.execute(
+                current_reservation = connection.execute(
+                    "SELECT state FROM risk_reservations WHERE reservation_id = ?",
+                    (row["reservation_id"],),
+                ).fetchone()
+                reservation_from = (
+                    None if current_reservation is None else current_reservation["state"]
+                )
+                reservation_changed = connection.execute(
                     """
                     UPDATE risk_reservations
                     SET state = ?
@@ -4582,7 +5065,7 @@ class SqliteEffectStore:
                         ReservationState.RESERVED.value,
                         ReservationState.RELEASE_PENDING.value,
                     ),
-                )
+                ).rowcount == 1
             if row["binding_cell_key"] is not None:
                 raw_key = json.loads(row["binding_cell_key"])
                 self._append_binding_telemetry(
@@ -4599,6 +5082,31 @@ class SqliteEffectStore:
                         arming_state=row["binding_arming_state"],
                         observed_at=now,
                     ),
+                )
+            for entity_kind, entity_id in (
+                ("approval", row["approval_id"]),
+                ("effect", f"effect:{row['approval_id']}"),
+            ):
+                self._append_operational_transition(
+                    connection,
+                    entity_kind=entity_kind,
+                    entity_id=entity_id,
+                    client_order_id=cancel_event.client_order_id,
+                    from_state=EffectState.CLAIMED.value,
+                    to_state=EffectState.DENIED.value,
+                    reason=reason,
+                    available_at=now,
+                )
+            if reservation_changed and reservation_from is not None:
+                self._append_operational_transition(
+                    connection,
+                    entity_kind="reservation",
+                    entity_id=row["reservation_id"],
+                    client_order_id=cancel_event.client_order_id,
+                    from_state=reservation_from,
+                    to_state=ReservationState.RELEASED.value,
+                    reason=reason,
+                    available_at=now,
                 )
             connection.execute("COMMIT")
             return updated
@@ -4628,6 +5136,12 @@ class SqliteEffectStore:
                 raise ValueError("reason must be non-empty when provided")
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            identity = connection.execute(
+                "SELECT a.reservation_id, a.approval_id FROM effect_approvals a "
+                "JOIN passive_order_projections pp ON pp.client_order_id = a.client_order_id "
+                "WHERE a.client_order_id = ? AND pp.working = 0",
+                (client_order_id.strip(),),
+            ).fetchone()
             updated = connection.execute(
                 """
                 UPDATE risk_reservations
@@ -4668,6 +5182,29 @@ class SqliteEffectStore:
                     raise RuntimeError(
                         "passive residual settlement did not terminalize one claimed effect"
                     )
+                if identity is None or identity["reservation_id"] is None:
+                    raise ApprovalConflict("passive residual settlement identity is missing")
+                changed_at = datetime.now(timezone.utc)
+                self._append_operational_transition(
+                    connection,
+                    entity_kind="reservation",
+                    entity_id=identity["reservation_id"],
+                    client_order_id=client_order_id.strip(),
+                    from_state=ReservationState.PARTIALLY_CONSUMED.value,
+                    to_state=ReservationState.CONSUMED.value,
+                    reason=reason or "passive_residual_settled",
+                    available_at=changed_at,
+                )
+                self._append_operational_transition(
+                    connection,
+                    entity_kind="effect",
+                    entity_id=f"effect:{identity['approval_id']}",
+                    client_order_id=client_order_id.strip(),
+                    from_state=EffectState.CLAIMED.value,
+                    to_state=EffectState.TERMINAL.value,
+                    reason=reason or "passive_residual_settled",
+                    available_at=changed_at,
+                )
             else:
                 converged = connection.execute(
                     """
@@ -4811,6 +5348,20 @@ class SqliteEffectStore:
                 "UPDATE effect_approvals SET state = ?, reason = ? WHERE approval_id = ?",
                 (EffectState.DENIED.value, reason, row["approval_id"]),
             )
+            for entity_kind, entity_id in (
+                ("approval", row["approval_id"]),
+                ("effect", f"effect:{row['approval_id']}"),
+            ):
+                self._append_operational_transition(
+                    connection,
+                    entity_kind=entity_kind,
+                    entity_id=entity_id,
+                    client_order_id=client_order_id,
+                    from_state=row["outbox_state"],
+                    to_state=EffectState.DENIED.value,
+                    reason=reason,
+                    available_at=now,
+                )
             connection.execute("COMMIT")
             return True
         except Exception:
@@ -4871,6 +5422,301 @@ class SqliteEffectStore:
                 ).fetchone()[0],
             }
 
+    @staticmethod
+    def _append_effect_transition(
+        connection: sqlite3.Connection,
+        *,
+        entity_kind: str,
+        entity_id: str,
+        client_order_id: str,
+        from_state: Optional[str],
+        to_state: str,
+        source_event_id: str,
+        source_digest: str,
+        event_observed_at: datetime,
+        available_at: datetime,
+    ) -> str:
+        if available_at < event_observed_at:
+            raise ValueError("effect transition available_at cannot precede event time")
+        written_at = datetime.now(timezone.utc)
+        if written_at < available_at:
+            written_at = available_at
+        semantic = {
+            "schema_version": 1,
+            "entity_kind": entity_kind,
+            "entity_id": entity_id,
+            "client_order_id": client_order_id,
+            "from_state": from_state,
+            "to_state": to_state,
+            "source_event_id": source_event_id,
+            "source_digest": source_digest,
+            "event_observed_at": event_observed_at.astimezone(timezone.utc).isoformat(),
+            "available_at": available_at.astimezone(timezone.utc).isoformat(),
+        }
+        transition_id = hashlib.sha256(
+            json.dumps(semantic, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        existing = connection.execute(
+            "SELECT source_digest FROM effect_transitions_v1 WHERE transition_id = ?",
+            (transition_id,),
+        ).fetchone()
+        if existing is not None:
+            if existing["source_digest"] != source_digest:
+                raise ApprovalConflict("effect transition payload conflict")
+            return transition_id
+        ordinal = int(
+            connection.execute(
+                "SELECT COALESCE(MAX(transition_ordinal), 0) AS last_ordinal "
+                "FROM effect_transitions_v1 WHERE client_order_id = ?",
+                (client_order_id,),
+            ).fetchone()["last_ordinal"]
+        ) + 1
+        connection.execute(
+            """
+            INSERT INTO effect_transitions_v1 (
+                transition_id, entity_kind, entity_id, client_order_id, from_state, to_state,
+                source_event_id, source_digest, event_observed_at, available_at, written_at,
+                transition_ordinal, schema_version
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 2)
+            """,
+            (
+                transition_id,
+                entity_kind,
+                entity_id,
+                client_order_id,
+                from_state,
+                to_state,
+                source_event_id,
+                source_digest,
+                event_observed_at.timestamp(),
+                available_at.timestamp(),
+                written_at.timestamp(),
+                ordinal,
+            ),
+        )
+        return transition_id
+
+    @classmethod
+    def _append_operational_transition(
+        cls,
+        connection: sqlite3.Connection,
+        *,
+        entity_kind: str,
+        entity_id: str,
+        client_order_id: str,
+        from_state: str,
+        to_state: str,
+        reason: str,
+        available_at: datetime,
+    ) -> str:
+        """Journal one non-market state CAS in the same transaction as the mutation.
+
+        Operational sweeps (expiry, abandonment and reconciliation) do not own an
+        ``ExecutionEvent``.  They still need a stable, typed source identity so the PIT
+        fold cannot silently stop at READY/CLAIMED after the current-state row moved on.
+        """
+        if available_at.tzinfo is None or available_at.utcoffset() is None:
+            raise ValueError("operational transition clock must be timezone-aware")
+        payload = {
+            "entity_kind": entity_kind,
+            "entity_id": entity_id,
+            "client_order_id": client_order_id,
+            "from_state": from_state,
+            "to_state": to_state,
+            "reason": reason,
+            "available_at": available_at.astimezone(timezone.utc).isoformat(),
+        }
+        source_digest = hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        source_event_id = (
+            f"operational:{entity_kind}:{entity_id}:{from_state}:{to_state}:"
+            f"{source_digest[:16]}"
+        )
+        return cls._append_effect_transition(
+            connection,
+            entity_kind=entity_kind,
+            entity_id=entity_id,
+            client_order_id=client_order_id,
+            from_state=from_state,
+            to_state=to_state,
+            source_event_id=source_event_id,
+            source_digest=source_digest,
+            event_observed_at=available_at,
+            available_at=available_at,
+        )
+
+    def read_effect_transitions(self, *, as_of: datetime) -> tuple[EffectTransitionV1, ...]:
+        """Return only transitions both known and physically written by the requested PIT cut."""
+        if as_of.tzinfo is None or as_of.utcoffset() is None:
+            raise ValueError("as_of must be timezone-aware")
+        with self._connect() as connection:
+            self._seal_effect_transition_visibility(connection)
+            rows = connection.execute(
+                """
+                SELECT * FROM effect_transitions_v1
+                WHERE available_at <= ? AND written_at <= ?
+                  AND visible_at IS NOT NULL AND visible_at <= ?
+                ORDER BY client_order_id,
+                         CASE WHEN transition_ordinal IS NULL THEN 1 ELSE 0 END,
+                         transition_ordinal, written_at, transition_id
+                """,
+                (as_of.timestamp(), as_of.timestamp(), as_of.timestamp()),
+            ).fetchall()
+        return tuple(
+            EffectTransitionV1(
+                transition_id=row["transition_id"],
+                entity_kind=row["entity_kind"],
+                entity_id=row["entity_id"],
+                client_order_id=row["client_order_id"],
+                from_state=row["from_state"],
+                to_state=row["to_state"],
+                source_event_id=row["source_event_id"],
+                source_digest=row["source_digest"],
+                event_observed_at=datetime.fromtimestamp(
+                    float(row["event_observed_at"]), tz=timezone.utc
+                ),
+                available_at=datetime.fromtimestamp(float(row["available_at"]), tz=timezone.utc),
+                written_at=datetime.fromtimestamp(float(row["written_at"]), tz=timezone.utc),
+                visible_at=(
+                    None
+                    if row["visible_at"] is None
+                    else datetime.fromtimestamp(float(row["visible_at"]), tz=timezone.utc)
+                ),
+                transition_ordinal=(
+                    None
+                    if row["transition_ordinal"] is None
+                    else int(row["transition_ordinal"])
+                ),
+                schema_version=int(row["schema_version"]),
+            )
+            for row in rows
+        )
+
+    def _seal_effect_transition_visibility(self, connection: sqlite3.Connection) -> None:
+        """Seal committed transitions at a later, defensible knowledge instant.
+
+        ``written_at`` is assigned inside the source transaction, so by itself it cannot prove
+        COMMIT visibility.  A crash leaves ``visible_at`` NULL; the next writable read seals it at
+        that later clock.  Read-only consumers never fabricate a legacy visibility time.
+        """
+        if self._read_only:
+            return
+        visible_at = self._knowledge_clock()
+        if visible_at.tzinfo is None or visible_at.utcoffset() is None:
+            raise ValueError("knowledge_clock must return a timezone-aware datetime")
+        connection.execute(
+            "UPDATE effect_transitions_v1 "
+            "SET visible_at = MAX(?, available_at, written_at) WHERE visible_at IS NULL",
+            (visible_at.timestamp(),),
+        )
+        fill_rows = connection.execute(
+            "SELECT event_id, available_at FROM shadow_account_fills WHERE visible_at IS NULL"
+        ).fetchall()
+        for row in fill_rows:
+            source_available = (
+                visible_at
+                if row["available_at"] is None
+                else datetime.fromisoformat(row["available_at"])
+            )
+            connection.execute(
+                "UPDATE shadow_account_fills SET visible_at = ? WHERE event_id = ?",
+                (max(visible_at, source_available).timestamp(), row["event_id"]),
+            )
+        revision_rows = connection.execute(
+            "SELECT revision_id, available_at, written_at "
+            "FROM shadow_fill_economics_revisions_v1 WHERE visible_at IS NULL"
+        ).fetchall()
+        for row in revision_rows:
+            source_available = datetime.fromisoformat(row["available_at"])
+            source_written = datetime.fromisoformat(row["written_at"])
+            connection.execute(
+                "UPDATE shadow_fill_economics_revisions_v1 SET visible_at = ? "
+                "WHERE revision_id = ?",
+                (
+                    max(visible_at, source_available, source_written).timestamp(),
+                    row["revision_id"],
+                ),
+            )
+        connection.commit()
+
+    @property
+    def capture_source_path(self) -> str:
+        return self._path
+
+    @property
+    def capture_source_store(self) -> str:
+        return Path(self._path).name
+
+    @staticmethod
+    def _record_execution_capture_receipts(
+        connection: sqlite3.Connection,
+        events: tuple[ExecutionEvent, ...],
+        expectations: tuple[CaptureReceiptIntent, ...],
+        *,
+        written: bool,
+    ) -> None:
+        if not expectations:
+            return
+        events_by_id = {event.event_id: event for event in events}
+        for expectation in expectations:
+            event = events_by_id[expectation.scope_key]
+            durable_event = connection.execute(
+                "SELECT event_digest FROM execution_events WHERE event_id = ?",
+                (event.event_id,),
+            ).fetchone()
+            if durable_event is None:
+                raise ValueError("execution capture receipt requires the durable event row")
+            transition = connection.execute(
+                "SELECT source_digest, available_at FROM effect_transitions_v1 "
+                "WHERE source_event_id = ? AND entity_kind = 'execution_projection' "
+                "ORDER BY written_at ASC LIMIT 1",
+                (event.event_id,),
+            ).fetchone()
+            if expectation.plane is CapturePlane.EFFECT:
+                source_digest = str(durable_event["event_digest"])
+                source_available_at = (
+                    None
+                    if transition is None
+                    else datetime.fromtimestamp(
+                        float(transition["available_at"]), tz=timezone.utc
+                    )
+                )
+            else:
+                fill = connection.execute(
+                    "SELECT economics_digest, available_at FROM shadow_account_fills "
+                    "WHERE event_id = ?",
+                    (event.event_id,),
+                ).fetchone()
+                if fill is None or not fill["economics_digest"]:
+                    raise ValueError("fill capture expectation requires a positive durable fill")
+                source_digest = fill["economics_digest"]
+                source_available_at = datetime.fromisoformat(fill["available_at"])
+            committed_at = datetime.now(timezone.utc)
+            if source_available_at is None:
+                # A pre-transition legacy event has no defensible first-known clock.  The
+                # recapture instant is honest; backdating it to the incoming replay payload is not.
+                source_available_at = committed_at
+            if committed_at < source_available_at:
+                committed_at = source_available_at
+            record_capture_receipt(
+                connection,
+                CaptureReceipt(
+                    attempt_id=expectation.attempt_id,
+                    plane=expectation.plane,
+                    source_store=expectation.source_store,
+                    source_key=event.event_id,
+                    source_digest=source_digest,
+                    expectation_digest=expectation.expectation_digest,
+                    written=int(written),
+                    duplicate=int(not written),
+                    conflict=0,
+                    error=0,
+                    committed_at=committed_at,
+                    source_available_at=source_available_at,
+                ),
+            )
+
     def record_execution(
         self,
         event: ExecutionEvent,
@@ -4878,6 +5724,9 @@ class SqliteEffectStore:
         *,
         position_markers: tuple["PositionMarker", ...] = (),
         passive_cancel_cutoff_at: datetime | None = None,
+        capture_expectations: tuple[CaptureReceiptIntent, ...] = (),
+        funding_schedule: FundingScheduleFact | None = None,
+        funding_schedule_checked: bool = False,
     ) -> ExecutionProjection:
         """Record ONE execution event (+ any durable position markers) in one transaction."""
         return self.record_execution_batch(
@@ -4885,6 +5734,9 @@ class SqliteEffectStore:
             lease,
             position_markers=position_markers,
             passive_cancel_cutoff_at=passive_cancel_cutoff_at,
+            capture_expectations=capture_expectations,
+            funding_schedule=funding_schedule,
+            funding_schedule_checked=funding_schedule_checked,
         )[0]
 
     def record_execution_batch(
@@ -4894,6 +5746,9 @@ class SqliteEffectStore:
         *,
         position_markers: tuple["PositionMarker", ...] = (),
         passive_cancel_cutoff_at: datetime | None = None,
+        capture_expectations: tuple[CaptureReceiptIntent, ...] = (),
+        funding_schedule: FundingScheduleFact | None = None,
+        funding_schedule_checked: bool = False,
     ) -> tuple[ExecutionProjection, ...]:
         normalized = tuple(events)
         if not normalized:
@@ -4902,6 +5757,20 @@ class SqliteEffectStore:
             raise ValueError("execution batch accepts ExecutionEvent values only")
         if len({event.client_order_id for event in normalized}) != len(normalized):
             raise ValueError("execution batch requires one event per client order id")
+        expectations = tuple(capture_expectations)
+        if any(
+            item.plane not in (CapturePlane.EFFECT, CapturePlane.FILL)
+            or item.expected != 1
+            or item.scope_key not in {event.event_id for event in normalized}
+            for item in expectations
+        ):
+            raise ValueError("execution capture expectations must bind one event and effect/fill plane")
+        if len({item.attempt_id for item in expectations}) != len(expectations):
+            raise ValueError("execution capture expectation attempt ids must be unique")
+        if funding_schedule is not None and not isinstance(funding_schedule, FundingScheduleFact):
+            raise TypeError("funding_schedule must be FundingScheduleFact")
+        if not isinstance(funding_schedule_checked, bool):
+            raise TypeError("funding_schedule_checked must be a boolean")
         markers = tuple(position_markers)
         if any(not isinstance(marker, PositionMarker) for marker in markers):
             raise ValueError("position_markers accepts PositionMarker values only")
@@ -4925,7 +5794,7 @@ class SqliteEffectStore:
                 existing_count += 1
                 if (
                     existing["client_order_id"] != event.client_order_id
-                    or existing["event_digest"] != event.digest
+                    or existing["event_digest"] not in {event.digest, event.legacy_digest}
                     or existing["event_kind"] != "execution"
                 ):
                     raise ApprovalConflict("execution event id payload conflict")
@@ -4939,7 +5808,16 @@ class SqliteEffectStore:
             if existing_count:
                 if existing_count != len(normalized):
                     raise ApprovalConflict("execution batch cannot partially replay")
+                self._record_execution_capture_receipts(
+                    connection, normalized, expectations, written=False
+                )
                 connection.execute("COMMIT")
+                try:
+                    self._seal_effect_transition_visibility(connection)
+                except Exception:
+                    # Evidence sealing is fail-soft.  The committed source rows remain durable and
+                    # the next writable reader will seal them at a later, defensible clock.
+                    pass
                 return tuple(replayed)
             self._assert_protective_batch_completeness(connection, normalized)
             for event in normalized:
@@ -4951,6 +5829,8 @@ class SqliteEffectStore:
                     protection=False,
                     notify_sink=notify_sink,
                     passive_cancel_cutoff_at=passive_cancel_cutoff_at,
+                    funding_schedule=funding_schedule,
+                    funding_schedule_checked=funding_schedule_checked,
                 )
                 for event in normalized
             )
@@ -4960,7 +5840,15 @@ class SqliteEffectStore:
             # are never re-applied out of band.
             for marker in markers:
                 self._apply_position_marker(connection, marker)
+            self._record_execution_capture_receipts(
+                connection, normalized, expectations, written=True
+            )
             connection.execute("COMMIT")
+            try:
+                self._seal_effect_transition_visibility(connection)
+            except Exception:
+                # Never turn an evidence-clock failure into a false execution failure after COMMIT.
+                pass
         except Exception:
             # Only roll back a transaction that actually began — if BEGIN IMMEDIATE itself failed
             # (SQLITE_BUSY), no transaction is active and an unconditional ROLLBACK would raise
@@ -5512,6 +6400,170 @@ class SqliteEffectStore:
         finally:
             connection.close()
 
+    def accrue_exact_position_funding(
+        self,
+        position_id: str,
+        *,
+        settlements: Sequence[FundingSettlementFact],
+        now: datetime,
+        capture_expectations: tuple[CaptureReceiptIntent, ...] = (),
+    ) -> float:
+        """Accrue only venue-published funding charges with exact rate/mark/time provenance.
+
+        No missing boundary is synthesized from the current premium-index value.  Facts not
+        physically available by ``now`` are ignored; a later tick can apply them exactly once.
+        """
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        normalized = tuple(settlements)
+        if any(not isinstance(item, FundingSettlementFact) for item in normalized):
+            raise TypeError("settlements must contain FundingSettlementFact values")
+        eligible = tuple(
+            item
+            for item in normalized
+            if item.settlement_at <= now and item.available_at <= now
+        )
+        if not eligible:
+            return 0.0
+        if len({item.digest for item in eligible}) != len(eligible):
+            raise ValueError("funding settlements must be unique")
+        expectations = tuple(capture_expectations)
+        expected_by_scope = {item.scope_key: item for item in expectations}
+        if len(expected_by_scope) != len(expectations) or any(
+            item.plane is not CapturePlane.FUNDING_SETTLEMENT
+            or item.expected != 1
+            or item.source_store != self.capture_source_store
+            for item in expectations
+        ):
+            raise ValueError("funding capture expectations must bind exact settlement facts")
+
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            position = connection.execute(
+                "SELECT side FROM shadow_account_positions WHERE position_id = ?",
+                (position_id,),
+            ).fetchone()
+            if position is None:
+                connection.execute("COMMIT")
+                return 0.0
+            entry_row = connection.execute(
+                "SELECT MIN(observed_at) AS opened_at FROM shadow_account_fills "
+                "WHERE position_id = ? AND action = ?",
+                (position_id, OrderAction.ENTRY.value),
+            ).fetchone()
+            if entry_row is None or entry_row["opened_at"] is None:
+                connection.execute("COMMIT")
+                return 0.0
+            opened_at = datetime.fromisoformat(entry_row["opened_at"])
+            fills = connection.execute(
+                "SELECT action, quantity, observed_at FROM shadow_account_fills "
+                "WHERE position_id = ? AND action IN (?, ?, ?)",
+                (
+                    position_id,
+                    OrderAction.ENTRY.value,
+                    OrderAction.ADD.value,
+                    OrderAction.REDUCE.value,
+                ),
+            ).fetchall()
+            fill_deltas = tuple(
+                (
+                    datetime.fromisoformat(row["observed_at"]),
+                    -float(row["quantity"])
+                    if row["action"] == OrderAction.REDUCE.value
+                    else float(row["quantity"]),
+                )
+                for row in fills
+            )
+            side = Side(position["side"])
+            accrued = 0.0
+            written_at = datetime.now(timezone.utc)
+            if written_at < now:
+                written_at = now
+            for fact in sorted(eligible, key=lambda item: item.settlement_at):
+                if fact.settlement_at < opened_at:
+                    continue
+                quantity = sum(
+                    delta
+                    for observed_at, delta in fill_deltas
+                    if observed_at <= fact.settlement_at
+                )
+                if quantity <= 0:
+                    continue
+                signed_quantity = quantity if side is Side.LONG else -quantity
+                amount = -signed_quantity * fact.mark_price * fact.funding_rate
+                if not math.isfinite(amount):
+                    raise ValueError("funding settlement amount must be finite")
+                settlement_grid = int(fact.settlement_at.timestamp())
+                existing_settlement = connection.execute(
+                    "SELECT source_digest FROM shadow_funding_settlements "
+                    "WHERE position_id = ? AND settlement_grid = ?",
+                    (position_id, settlement_grid),
+                ).fetchone()
+                if existing_settlement is not None:
+                    if existing_settlement["source_digest"] != fact.digest:
+                        raise ApprovalConflict(
+                            "funding settlement grid carries a different exact source digest"
+                        )
+                    inserted = False
+                else:
+                    connection.execute(
+                        """
+                        INSERT INTO shadow_funding_settlements (
+                            position_id, settlement_grid, funding_amount, mark, funding_rate,
+                            observed_at, settlement_at, available_at, written_at, source_digest
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            position_id,
+                            settlement_grid,
+                            amount,
+                            fact.mark_price,
+                            fact.funding_rate,
+                            fact.settlement_at.isoformat(),
+                            fact.settlement_at.isoformat(),
+                            fact.available_at.isoformat(),
+                            written_at.isoformat(),
+                            fact.digest,
+                        ),
+                    )
+                    inserted = True
+                if inserted:
+                    connection.execute(
+                        "UPDATE shadow_account_state SET funding_pnl = funding_pnl + ? "
+                        "WHERE singleton_id = 1",
+                        (amount,),
+                    )
+                    accrued += amount
+                scope_key = f"{position_id}:{fact.digest}"
+                expectation = expected_by_scope.get(scope_key)
+                if expectation is not None:
+                    record_capture_receipt(
+                        connection,
+                        CaptureReceipt(
+                            attempt_id=expectation.attempt_id,
+                            plane=CapturePlane.FUNDING_SETTLEMENT,
+                            source_store=expectation.source_store,
+                            source_key=scope_key,
+                            source_digest=fact.digest,
+                            expectation_digest=expectation.expectation_digest,
+                            written=int(inserted),
+                            duplicate=int(not inserted),
+                            conflict=0,
+                            error=0,
+                            committed_at=written_at,
+                            source_available_at=fact.available_at,
+                        ),
+                    )
+            connection.execute("COMMIT")
+            return accrued
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
     def accrue_position_funding(
         self,
         position_id: str,
@@ -5680,10 +6732,19 @@ class SqliteEffectStore:
                     """
                     INSERT OR IGNORE INTO shadow_funding_settlements (
                         position_id, settlement_grid, funding_amount, mark,
-                        funding_rate, observed_at
-                    ) VALUES (?, ?, ?, ?, ?, ?)
+                        funding_rate, observed_at, settlement_at, available_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (position_id, grid, amount, mark, funding_rate, now.isoformat()),
+                    (
+                        position_id,
+                        grid,
+                        amount,
+                        mark,
+                        funding_rate,
+                        now.isoformat(),
+                        datetime.fromtimestamp(boundary_ts, tz=timezone.utc).isoformat(),
+                        now.isoformat(),
+                    ),
                 )
                 if cursor.rowcount > 0:
                     connection.execute(
@@ -6003,7 +7064,8 @@ class SqliteEffectStore:
             connection.execute("BEGIN IMMEDIATE")
             rows = connection.execute(
                 """
-                SELECT o.client_order_id AS client_order_id, p.status AS status
+                SELECT o.client_order_id AS client_order_id, o.approval_id AS approval_id,
+                       p.status AS status
                 FROM effect_outbox o
                 LEFT JOIN execution_projections p
                   ON p.client_order_id = o.client_order_id
@@ -6016,9 +7078,27 @@ class SqliteEffectStore:
                 status = row["status"]
                 resolved = status is not None and ExecutionStatus(status) in _TERMINAL
                 if resolved:
-                    connection.execute(
-                        "UPDATE effect_outbox SET state = ? WHERE client_order_id = ?",
-                        (EffectState.TERMINAL.value, row["client_order_id"]),
+                    changed_at = datetime.now(timezone.utc)
+                    updated = connection.execute(
+                        "UPDATE effect_outbox SET state = ? WHERE client_order_id = ? "
+                        "AND state = ?",
+                        (
+                            EffectState.TERMINAL.value,
+                            row["client_order_id"],
+                            EffectState.UNKNOWN_RECONCILE.value,
+                        ),
+                    ).rowcount
+                    if updated != 1:
+                        raise ApprovalConflict("unknown-order terminalization CAS lost")
+                    self._append_operational_transition(
+                        connection,
+                        entity_kind="effect",
+                        entity_id=f"effect:{row['approval_id']}",
+                        client_order_id=row["client_order_id"],
+                        from_state=EffectState.UNKNOWN_RECONCILE.value,
+                        to_state=EffectState.TERMINAL.value,
+                        reason="unknown_projection_terminal",
+                        available_at=changed_at,
                     )
                 else:
                     unresolved += 1
@@ -6142,7 +7222,8 @@ class SqliteEffectStore:
             connection.execute("BEGIN IMMEDIATE")
             rows = connection.execute(
                 """
-                SELECT o.client_order_id AS client_order_id, p.status AS status
+                SELECT o.client_order_id AS client_order_id, o.approval_id AS approval_id,
+                       p.status AS status
                 FROM effect_outbox o
                 JOIN execution_projections p
                   ON p.client_order_id = o.client_order_id
@@ -6156,9 +7237,26 @@ class SqliteEffectStore:
                 status = row["status"]
                 if status is None or ExecutionStatus(status) not in _TERMINAL:
                     continue  # still in-flight (a live resting stop) — never touched
-                connection.execute(
-                    "UPDATE effect_outbox SET state = ? WHERE client_order_id = ?",
-                    (EffectState.TERMINAL.value, row["client_order_id"]),
+                changed_at = datetime.now(timezone.utc)
+                updated = connection.execute(
+                    "UPDATE effect_outbox SET state = ? WHERE client_order_id = ? AND state = ?",
+                    (
+                        EffectState.TERMINAL.value,
+                        row["client_order_id"],
+                        EffectState.READY.value,
+                    ),
+                ).rowcount
+                if updated != 1:
+                    raise ApprovalConflict("settled-order terminalization CAS lost")
+                self._append_operational_transition(
+                    connection,
+                    entity_kind="effect",
+                    entity_id=f"effect:{row['approval_id']}",
+                    client_order_id=row["client_order_id"],
+                    from_state=EffectState.READY.value,
+                    to_state=EffectState.TERMINAL.value,
+                    reason=f"projection_{status.lower()}",
+                    available_at=changed_at,
                 )
                 terminalized += 1
             connection.execute("COMMIT")
@@ -6189,7 +7287,7 @@ class SqliteEffectStore:
             connection.execute("BEGIN IMMEDIATE")
             rows = connection.execute(
                 """
-                SELECT o.client_order_id, o.approval_id
+                SELECT o.client_order_id, o.approval_id, o.state AS outbox_state
                 FROM effect_outbox o
                 JOIN execution_projections p
                   ON p.client_order_id = o.client_order_id
@@ -6213,6 +7311,7 @@ class SqliteEffectStore:
                 ),
             ).fetchall()
             for row in rows:
+                changed_at = datetime.now(timezone.utc)
                 updated = connection.execute(
                     "UPDATE effect_outbox SET state = ?, reason = ? "
                     "WHERE client_order_id = ? AND state IN (?, ?)",
@@ -6239,6 +7338,20 @@ class SqliteEffectStore:
                 if approval_updated != 1:
                     raise RuntimeError(
                         "orphan management-exit reconcile did not update exactly one approval row"
+                    )
+                for entity_kind, entity_id in (
+                    ("approval", row["approval_id"]),
+                    ("effect", f"effect:{row['approval_id']}"),
+                ):
+                    self._append_operational_transition(
+                        connection,
+                        entity_kind=entity_kind,
+                        entity_id=entity_id,
+                        client_order_id=row["client_order_id"],
+                        from_state=row["outbox_state"],
+                        to_state=EffectState.DENIED.value,
+                        reason="position_absent_orphan_reconciled",
+                        available_at=changed_at,
                     )
             connection.execute("COMMIT")
             return len(rows)
@@ -6483,6 +7596,16 @@ class SqliteEffectStore:
                             raise RuntimeError(
                                 "expired READY ADD reservation release lost serialization"
                             )
+                        self._append_operational_transition(
+                            connection,
+                            entity_kind="reservation",
+                            entity_id=latest["reservation_id"],
+                            client_order_id=latest["client_order_id"],
+                            from_state=ReservationState.RESERVED.value,
+                            to_state=ReservationState.RELEASED.value,
+                            reason="add_attempt_expired",
+                            available_at=now,
+                        )
                         advance = True
                     # Missing durable expiry is corrupt legacy evidence. Keep the same fail-closed
                     # attempt; never mint a retry while an unbounded RESERVED row still consumes cap.
@@ -6669,21 +7792,15 @@ class SqliteEffectStore:
         """
         if since.tzinfo is None or as_of.tzinfo is None:
             raise ValueError("since/as_of must be timezone-aware")
-        pattern = f"%:{symbol.upper()}:{side.lower()}"
-        with self._connect() as connection:
-            row = connection.execute(
-                """
-                SELECT 1 FROM shadow_account_fills
-                WHERE close_reason = 'protective_stop'
-                  AND net_r < 0
-                  AND position_id LIKE ?
-                  AND observed_at >= ?
-                  AND observed_at <= ?
-                LIMIT 1
-                """,
-                (pattern, since.isoformat(), as_of.isoformat()),
-            ).fetchone()
-        return row is not None
+        suffix = f":{symbol.upper()}:{side.lower()}"
+        return any(
+            fill.close_reason == "protective_stop"
+            and fill.net_r is not None
+            and fill.net_r < 0
+            and fill.position_id.endswith(suffix)
+            and since <= fill.observed_at <= as_of
+            for fill in self.read_shadow_fills(as_of=as_of)
+        )
 
     def read_shadow_fills(
         self, *, as_of: datetime
@@ -6691,6 +7808,7 @@ class SqliteEffectStore:
         if as_of.tzinfo is None or as_of.utcoffset() is None:
             raise ValueError("as_of must be timezone-aware")
         with self._connect() as connection:
+            self._seal_effect_transition_visibility(connection)
             rows = connection.execute(
                 """
                 SELECT s.*, f.strategy_id, f.regime, f.position_side, f.style,
@@ -6701,11 +7819,44 @@ class SqliteEffectStore:
                 ORDER BY s.observed_at, s.event_id
                 """
             ).fetchall()
+            revision_rows = connection.execute(
+                "SELECT * FROM shadow_fill_economics_revisions_v1"
+            ).fetchall()
         rows = tuple(
             row
             for row in rows
-            if datetime.fromisoformat(row["observed_at"]) <= as_of
+            if row["available_at"] is not None
+            and datetime.fromisoformat(row["observed_at"]) <= as_of
+            and datetime.fromisoformat(row["available_at"]) <= as_of
+            and row["visible_at"] is not None
+            and datetime.fromtimestamp(float(row["visible_at"]), tz=timezone.utc) <= as_of
         )
+        latest_revision: dict[str, sqlite3.Row] = {}
+        latest_revision_key: dict[str, tuple[datetime, datetime, str]] = {}
+        for revision in revision_rows:
+            available = datetime.fromisoformat(revision["available_at"])
+            written = datetime.fromisoformat(revision["written_at"])
+            visible = (
+                None
+                if revision["visible_at"] is None
+                else datetime.fromtimestamp(
+                    float(revision["visible_at"]), tz=timezone.utc
+                )
+            )
+            if available > as_of or written > as_of or visible is None or visible > as_of:
+                continue
+            key = (available, written, str(revision["revision_id"]))
+            event_id = str(revision["event_id"])
+            if event_id not in latest_revision_key or key > latest_revision_key[event_id]:
+                latest_revision[event_id] = revision
+                latest_revision_key[event_id] = key
+
+        def economic_value(row: sqlite3.Row, name: str):
+            revision = latest_revision.get(str(row["event_id"]))
+            if revision is not None:
+                return revision[name]
+            return row[f"base_{name}"]
+
         return tuple(
             ShadowFillRecord(
                 event_id=row["event_id"],
@@ -6726,15 +7877,60 @@ class SqliteEffectStore:
                 fee_quote=float(row["fee_quote"]),
                 initial_risk_cash=float(row["initial_risk_cash"]),
                 allocated_entry_fee_quote=float(row["allocated_entry_fee_quote"]),
-                net_pnl=None if row["net_pnl"] is None else float(row["net_pnl"]),
-                net_r=None if row["net_r"] is None else float(row["net_r"]),
+                net_pnl=(
+                    None
+                    if economic_value(row, "net_pnl") is None
+                    else float(economic_value(row, "net_pnl"))
+                ),
+                net_r=(
+                    None
+                    if economic_value(row, "net_r") is None
+                    else float(economic_value(row, "net_r"))
+                ),
                 observed_at=datetime.fromisoformat(row["observed_at"]),
+                available_at=(
+                    None
+                    if row["available_at"] is None
+                    else datetime.fromisoformat(row["available_at"])
+                ),
                 liquidity_role=row["liquidity_role"],
                 simulated_fee_quote=(
                     None
                     if row["simulated_fee_quote"] is None
                     else float(row["simulated_fee_quote"])
                 ),
+                allocated_funding_quote=float(
+                    economic_value(row, "allocated_funding_quote")
+                ),
+                fill_risk_drift=(
+                    None
+                    if row["fill_risk_drift"] is None
+                    else float(row["fill_risk_drift"])
+                ),
+                slippage_bps=(
+                    None
+                    if row["slippage_bps"] is None
+                    else float(row["slippage_bps"])
+                ),
+                source_frame_id=row["source_frame_id"],
+                book_observed_at=(
+                    None
+                    if row["book_observed_at"] is None
+                    else datetime.fromisoformat(row["book_observed_at"])
+                ),
+                book_available_at=(
+                    None
+                    if row["book_available_at"] is None
+                    else datetime.fromisoformat(row["book_available_at"])
+                ),
+                benchmark_price=(
+                    None
+                    if row["benchmark_price"] is None
+                    else float(row["benchmark_price"])
+                ),
+                book_digest=row["book_digest"],
+                economics_digest=economic_value(row, "economics_digest"),
+                funding_complete=bool(economic_value(row, "funding_complete")),
                 close_reason=row["close_reason"],
             )
             for row in rows
@@ -6865,6 +8061,8 @@ class SqliteEffectStore:
         protection: bool,
         notify_sink: "Optional[list]" = None,  # raw fill facts staged for post-commit emit
         passive_cancel_cutoff_at: datetime | None = None,
+        funding_schedule: FundingScheduleFact | None = None,
+        funding_schedule_checked: bool = False,
     ) -> ExecutionProjection:
         row = connection.execute(
             "SELECT * FROM execution_projections WHERE client_order_id = ?",
@@ -6880,7 +8078,14 @@ class SqliteEffectStore:
         if existing is not None:
             if (
                 existing["client_order_id"] != event.client_order_id
-                or existing["event_digest"] != event.digest
+                or (
+                    isinstance(event, ExecutionEvent)
+                    and existing["event_digest"] not in {event.digest, event.legacy_digest}
+                )
+                or (
+                    not isinstance(event, ExecutionEvent)
+                    and existing["event_digest"] != event.digest
+                )
             ):
                 raise ApprovalConflict("execution event id payload conflict")
             return projection
@@ -6899,6 +8104,22 @@ class SqliteEffectStore:
             if protection
             else apply_execution_event(projection, event)
         )
+
+        event_available_at = (
+            getattr(event, "available_at", None) or event.observed_at
+        )
+        self._append_effect_transition(
+            connection,
+            entity_kind="execution_projection",
+            entity_id=event.client_order_id,
+            client_order_id=event.client_order_id,
+            from_state=projection.status.value,
+            to_state=updated.status.value,
+            source_event_id=event.event_id,
+            source_digest=event.digest,
+            event_observed_at=event.observed_at,
+            available_at=event_available_at,
+        )
         if not protection:
             self._assert_fill_reservation_not_released(
                 connection,
@@ -6911,6 +8132,8 @@ class SqliteEffectStore:
                 before=projection,
                 after=updated,
                 notify_sink=notify_sink,
+                funding_schedule=funding_schedule,
+                funding_schedule_checked=funding_schedule_checked,
             )
         automatic_retirement = None
         if not protection and isinstance(event, ExecutionEvent):
@@ -6930,7 +8153,7 @@ class SqliteEffectStore:
         )
         self._write_projection(connection, updated)
         if not protection:
-            self._transition_reservation_for_projection(connection, updated)
+            self._transition_reservation_for_projection(connection, updated, event=event)
         if automatic_retirement is not None:
             retirement_event, parent_updated = automatic_retirement
             existing_retirement = connection.execute(
@@ -6950,6 +8173,17 @@ class SqliteEffectStore:
             )
             self._write_projection(connection, parent_updated)
         return updated
+
+    def has_shadow_fill_event(self, event_id: str) -> bool:
+        """Return whether the durable source WAL already contains this exact fill event."""
+        key = str(event_id).strip()
+        if not key:
+            raise ValueError("event_id must be non-empty")
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT 1 FROM shadow_account_fills WHERE event_id = ? LIMIT 1", (key,)
+            ).fetchone()
+        return row is not None
 
     @staticmethod
     def _assert_fill_reservation_not_released(
@@ -6977,10 +8211,13 @@ class SqliteEffectStore:
                 "fill recorded against a released reservation cap"
             )
 
-    @staticmethod
+    @classmethod
     def _transition_reservation_for_projection(
+        cls,
         connection: sqlite3.Connection,
         projection: ExecutionProjection,
+        *,
+        event: ExecutionEvent,
     ) -> None:
         # A PARTIALLY_FILLED entry is a single-shot X6 market fill that opened a real
         # (partial) shadow position — the reservation converted to that position, exactly
@@ -7024,8 +8261,16 @@ class SqliteEffectStore:
         else:
             return
         placeholders = ", ".join("?" for _ in previous_states)
+        reservation_row = connection.execute(
+            """
+            SELECT r.reservation_id, r.state FROM risk_reservations r
+            JOIN effect_approvals a ON a.reservation_id = r.reservation_id
+            WHERE a.client_order_id = ?
+            """,
+            (projection.client_order_id,),
+        ).fetchone()
         if residual_fraction is not None:
-            connection.execute(
+            updated_rows = connection.execute(
                 f"""
                 UPDATE risk_reservations
                 SET state = ?,
@@ -7047,28 +8292,41 @@ class SqliteEffectStore:
                     projection.client_order_id,
                     *(state.value for state in previous_states),
                 ),
+            ).rowcount
+        else:
+            updated_rows = connection.execute(
+                f"""
+                UPDATE risk_reservations
+                SET state = ?,
+                    residual_risk_cash = NULL,
+                    residual_notional = NULL,
+                    residual_initial_margin = NULL
+                WHERE reservation_id = (
+                    SELECT reservation_id
+                    FROM effect_approvals
+                    WHERE client_order_id = ?
+                )
+                  AND state IN ({placeholders})
+                """,
+                (
+                    next_state.value,
+                    projection.client_order_id,
+                    *(state.value for state in previous_states),
+                ),
+            ).rowcount
+        if updated_rows and reservation_row is not None:
+            cls._append_effect_transition(
+                connection,
+                entity_kind="reservation",
+                entity_id=reservation_row["reservation_id"],
+                client_order_id=projection.client_order_id,
+                from_state=reservation_row["state"],
+                to_state=next_state.value,
+                source_event_id=event.event_id,
+                source_digest=event.digest,
+                event_observed_at=event.observed_at,
+                available_at=event.available_at or event.observed_at,
             )
-            return
-        connection.execute(
-            f"""
-            UPDATE risk_reservations
-            SET state = ?,
-                residual_risk_cash = NULL,
-                residual_notional = NULL,
-                residual_initial_margin = NULL
-            WHERE reservation_id = (
-                SELECT reservation_id
-                FROM effect_approvals
-                WHERE client_order_id = ?
-            )
-              AND state IN ({placeholders})
-            """,
-            (
-                next_state.value,
-                projection.client_order_id,
-                *(state.value for state in previous_states),
-            ),
-        )
 
     @staticmethod
     def _assert_protective_batch_completeness(
@@ -7603,6 +8861,8 @@ class SqliteEffectStore:
         before: ExecutionProjection,
         after: ExecutionProjection,
         notify_sink: "Optional[list]" = None,  # raw fill facts staged for post-commit emit
+        funding_schedule: FundingScheduleFact | None = None,
+        funding_schedule_checked: bool = False,
     ) -> None:
         # LIVE-PAPER ONLY: this operational accounting journal is not a
         # replay/learning input. Reuse requires observed_at <= watermark filtering.
@@ -7662,6 +8922,9 @@ class SqliteEffectStore:
         net_pnl = None
         net_r = None
         is_full_close = False
+        # Open-side rows do not require settlement coverage.  Every close-side row starts
+        # incomplete and is released only by the explicit, exact funding-schedule proof below.
+        funding_complete = action in (OrderAction.ENTRY, OrderAction.ADD)
         drift = None
         if action in (OrderAction.ENTRY, OrderAction.ADD):
             order_quantity = order["order_quantity"]
@@ -7762,6 +9025,79 @@ class SqliteEffectStore:
                 if position_side is Side.LONG
                 else (entry_price - fill_price) * delta_quantity
             )
+            if funding_schedule_checked:
+                fill_available_at = event.available_at or event.observed_at
+                if (
+                    funding_schedule is None
+                    or funding_schedule.available_at > fill_available_at
+                ):
+                    funding_complete = False
+                else:
+                    entry_clock_row = connection.execute(
+                        "SELECT MIN(observed_at) AS opened_at FROM shadow_account_fills "
+                        "WHERE position_id = ? AND action IN (?, ?)",
+                        (position_id, OrderAction.ENTRY.value, OrderAction.ADD.value),
+                    ).fetchone()
+                    opened_raw = None if entry_clock_row is None else entry_clock_row["opened_at"]
+                    if opened_raw is None:
+                        funding_complete = False
+                    else:
+                        opened_at = datetime.fromisoformat(opened_raw)
+                        try:
+                            expected = funding_schedule.expected_between(
+                                opened_at, event.observed_at
+                            )
+                        except ValueError:
+                            # Missing historical schedule coverage may delay learning, but it must
+                            # never block a protective/risk-reducing fill from being recorded.
+                            expected = ()
+                            schedule_covered = False
+                        else:
+                            schedule_covered = True
+                        expected_grids = tuple(int(item.timestamp()) for item in expected)
+                        present_grids = {
+                            int(row["settlement_grid"])
+                            for row in connection.execute(
+                                "SELECT settlement_grid FROM shadow_funding_settlements "
+                                "WHERE position_id = ? AND source_digest IS NOT NULL",
+                                (position_id,),
+                            ).fetchall()
+                        }
+                        funding_complete = schedule_covered and set(expected_grids) <= present_grids
+                        coverage_written_at = event.available_at or event.observed_at
+                        connection.execute(
+                            """
+                            INSERT INTO shadow_funding_coverage_v1 (
+                                position_id, symbol, interval_hours, anchor_settlement_at,
+                                schedule_digest, schedule_available_at, opened_at, checked_through,
+                                expected_grids_json, complete, updated_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            ON CONFLICT(position_id) DO UPDATE SET
+                                symbol=excluded.symbol,
+                                interval_hours=excluded.interval_hours,
+                                anchor_settlement_at=excluded.anchor_settlement_at,
+                                schedule_digest=excluded.schedule_digest,
+                                schedule_available_at=excluded.schedule_available_at,
+                                opened_at=excluded.opened_at,
+                                checked_through=excluded.checked_through,
+                                expected_grids_json=excluded.expected_grids_json,
+                                complete=excluded.complete,
+                                updated_at=excluded.updated_at
+                            """,
+                            (
+                                position_id,
+                                order["symbol"],
+                                funding_schedule.interval_hours,
+                                funding_schedule.anchor_settlement_at.isoformat(),
+                                funding_schedule.digest,
+                                funding_schedule.available_at.isoformat(),
+                                opened_at.isoformat(),
+                                event.observed_at.isoformat(),
+                                json.dumps(expected_grids, separators=(",", ":")),
+                                int(funding_complete),
+                                coverage_written_at.isoformat(),
+                            ),
+                        )
             # Learning-side BLENDED net-R unit (42i-f note, lead judgment 1): net-R divides realized
             # P&L by the SUM of every ENTRY+ADD leg's immutable ``initial_risk_cash`` (blended,
             # quantity-weighted attribution). This is DELIBERATELY a different unit from the 08
@@ -7887,16 +9223,9 @@ class SqliteEffectStore:
                         "SET funding_pnl = funding_pnl - ? WHERE singleton_id = 1",
                         (future_funding_after_close,),
                     )
-                # Slice-5: the funding for this position has now been fully attributed into the
-                # exit fills' allocated_funding_quote, so its settlement ledger + baseline are dead
-                # weight — retire them in the SAME transaction as the position row so the funding
-                # tables never grow past the set of OPEN positions. (funding_pnl already carries the
-                # equity effect; the fills carry the learning effect — neither is re-derived from
-                # these rows after close.)
-                connection.execute(
-                    "DELETE FROM shadow_funding_settlements WHERE position_id = ?",
-                    (position_id,),
-                )
+                # Preserve per-grid settlements as immutable economic provenance.  The mutable
+                # accrual cursor is retired, but deleting the source rows would make the closing
+                # fill's allocated funding impossible to audit or replay.
                 connection.execute(
                     "DELETE FROM shadow_funding_accrual WHERE position_id = ?",
                     (position_id,),
@@ -7936,15 +9265,53 @@ class SqliteEffectStore:
                     """,
                     (remaining, next_peak, position_id),
                 )
+        birth_economics_digest = hashlib.sha256(
+            json.dumps(
+                {
+                    "event_id": event.event_id,
+                    "position_id": position_id,
+                    "action": action.value,
+                    "position_side": order["position_side"],
+                    "quantity": delta_quantity,
+                    "price": fill_price,
+                    "realized_pnl": realized_pnl,
+                    "fee_quote": fee_quote,
+                    "initial_risk_cash": initial_risk_cash,
+                    "allocated_entry_fee_quote": allocated_entry_fee_quote,
+                    "simulated_fee_quote": simulated_fee_quote,
+                    "liquidity_role": liquidity_role,
+                    "allocated_funding_quote": allocated_funding_quote,
+                    "net_pnl": net_pnl,
+                    "net_r": net_r,
+                    "fill_risk_drift": drift,
+                    "slippage_bps": event.slippage_bps,
+                    "source_frame_id": event.source_frame_id,
+                    "book_observed_at": None
+                    if event.book_observed_at is None
+                    else event.book_observed_at.isoformat(),
+                    "book_available_at": None
+                    if event.book_available_at is None
+                    else event.book_available_at.isoformat(),
+                    "benchmark_price": event.benchmark_price,
+                    "book_digest": event.book_digest,
+                    "funding_complete": bool(funding_complete),
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()
         connection.execute(
             """
             INSERT INTO shadow_account_fills (
                 event_id, client_order_id, position_id, action, side, quantity,
                 price, realized_pnl, fee_quote, initial_risk_cash,
                 allocated_entry_fee_quote, net_pnl, net_r, observed_at,
-                liquidity_role, simulated_fee_quote, allocated_funding_quote,
-                close_reason, fill_risk_drift
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                available_at, liquidity_role, simulated_fee_quote, allocated_funding_quote,
+                close_reason, fill_risk_drift, slippage_bps, source_frame_id,
+                book_observed_at, book_available_at, benchmark_price, book_digest,
+                economics_digest, funding_complete, base_allocated_funding_quote,
+                base_net_pnl, base_net_r, base_economics_digest, base_funding_complete
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 event.event_id,
@@ -7961,11 +9328,29 @@ class SqliteEffectStore:
                 net_pnl,
                 net_r,
                 event.observed_at.isoformat(),
+                (event.available_at or event.observed_at).isoformat(),
                 liquidity_role,
                 simulated_fee_quote,
                 allocated_funding_quote,
                 order["close_reason"],
                 drift,
+                event.slippage_bps,
+                event.source_frame_id,
+                None
+                if event.book_observed_at is None
+                else event.book_observed_at.isoformat(),
+                None
+                if event.book_available_at is None
+                else event.book_available_at.isoformat(),
+                event.benchmark_price,
+                event.book_digest,
+                birth_economics_digest,
+                int(funding_complete),
+                allocated_funding_quote,
+                net_pnl,
+                net_r,
+                birth_economics_digest,
+                int(funding_complete),
             ),
         )
         connection.execute(
@@ -8253,6 +9638,694 @@ class SqliteEffectStore:
             row["scenario_id"], row["leg_id"], row["symbol"], row["position_side"]
         )
 
+    def record_post_risk_disposition(
+        self, order: ApprovedOrder, *, reason: str, available_at: datetime
+    ) -> bool:
+        """Record a typed prepare refusal without rewriting the 06 ALLOWED verdict."""
+        if order.action not in (OrderAction.ENTRY, OrderAction.ADD):
+            raise ValueError("post-risk disposition belongs to ENTRY/ADD only")
+        if available_at.tzinfo is None or available_at.utcoffset() is None:
+            raise ValueError("available_at must be timezone-aware")
+        record = PostRiskDispositionV1(
+            decision_id=order.decision_id,
+            intent_id=order.intent_id,
+            intent_digest=order.intent_payload_digest,
+            approval_id=order.approval_id,
+            reservation_id=order.reservation_id,
+            action=order.action,
+            reason=str(reason).strip(),
+            available_at=available_at,
+        )
+        if not record.reason:
+            raise ValueError("post-risk disposition reason is required")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            written = connection.execute(
+                """INSERT OR IGNORE INTO post_risk_dispositions(
+                       semantic_digest, decision_id, intent_id, intent_digest,
+                       approval_id, reservation_id, action, reason, available_at
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    record.semantic_digest,
+                    record.decision_id,
+                    record.intent_id,
+                    record.intent_digest,
+                    record.approval_id,
+                    record.reservation_id,
+                    record.action.value,
+                    record.reason,
+                    record.available_at.isoformat(),
+                ),
+            ).rowcount > 0
+            connection.execute("COMMIT")
+            return written
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    def reconcile_exact_funding_for_symbol(
+        self,
+        symbol: str,
+        *,
+        settlements: Sequence[FundingSettlementFact],
+        schedule: FundingScheduleFact | None,
+        now: datetime,
+        capture_expectations: tuple[CaptureReceiptIntent, ...] = (),
+    ) -> int:
+        """Repair funding-incomplete exits from later venue-published exact facts.
+
+        Risk reduction never waits for a market-data endpoint.  If a close races the exchange's
+        publication of the boundary row, the fill is written with ``funding_complete=0``.  This
+        method revisits only those rows, inserts exact settlement provenance, writes an append-only
+        economics revision, and advances the compatibility fill projection.  No rate/mark is ever
+        synthesized from the current premium index.
+        """
+        key = symbol.strip().upper()
+        if not key:
+            raise ValueError("symbol must be non-empty")
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        if schedule is None:
+            return 0
+        if schedule.available_at > now:
+            return 0
+        normalized = tuple(
+            item
+            for item in settlements
+            if item.available_at <= now and item.settlement_at <= now
+        )
+        if len({item.digest for item in normalized}) != len(normalized):
+            raise ValueError("funding settlements must be unique")
+        by_grid = {int(item.settlement_at.timestamp()): item for item in normalized}
+        expectations = tuple(capture_expectations)
+        expected_by_scope = {item.scope_key: item for item in expectations}
+        if len(expected_by_scope) != len(expectations) or any(
+            item.plane is not CapturePlane.FUNDING_SETTLEMENT
+            or item.expected != 1
+            or item.source_store != self.capture_source_store
+            for item in expectations
+        ):
+            raise ValueError("funding capture expectations must bind exact settlement facts")
+        connection = self._connect()
+        completed = 0
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            position_rows = connection.execute(
+                """
+                SELECT DISTINCT s.position_id
+                FROM shadow_account_fills s
+                JOIN execution_order_facts f ON f.client_order_id = s.client_order_id
+                WHERE f.symbol = ? AND s.action IN (?, ?) AND s.funding_complete = 0
+                """,
+                (key, OrderAction.REDUCE.value, OrderAction.PROTECT.value),
+            ).fetchall()
+            for position_row in position_rows:
+                position_id = str(position_row["position_id"])
+                fills = connection.execute(
+                    "SELECT * FROM shadow_account_fills WHERE position_id = ? "
+                    "ORDER BY observed_at, event_id",
+                    (position_id,),
+                ).fetchall()
+                entries = [
+                    row for row in fills
+                    if row["action"] in (OrderAction.ENTRY.value, OrderAction.ADD.value)
+                ]
+                exits = [
+                    row for row in fills
+                    if row["action"] in (OrderAction.REDUCE.value, OrderAction.PROTECT.value)
+                ]
+                if not entries or not exits:
+                    continue
+                opened_at = min(datetime.fromisoformat(row["observed_at"]) for row in entries)
+                checked_through = max(
+                    datetime.fromisoformat(row["observed_at"]) for row in exits
+                )
+                expected = schedule.expected_between(opened_at, checked_through)
+                expected_grids = tuple(int(item.timestamp()) for item in expected)
+                side = Side(entries[0]["side"])
+                deltas = tuple(
+                    (
+                        datetime.fromisoformat(row["observed_at"]),
+                        -float(row["quantity"])
+                        if row["action"] in (
+                            OrderAction.REDUCE.value,
+                            OrderAction.PROTECT.value,
+                        )
+                        else float(row["quantity"]),
+                    )
+                    for row in fills
+                )
+                for grid in expected_grids:
+                    fact = by_grid.get(grid)
+                    if fact is None:
+                        continue
+                    existing = connection.execute(
+                        "SELECT source_digest FROM shadow_funding_settlements "
+                        "WHERE position_id = ? AND settlement_grid = ?",
+                        (position_id, grid),
+                    ).fetchone()
+                    if existing is not None:
+                        if existing["source_digest"] != fact.digest:
+                            raise ApprovalConflict(
+                                "funding settlement grid carries a different exact source digest"
+                            )
+                        inserted = False
+                    else:
+                        quantity = sum(
+                            delta for observed_at, delta in deltas
+                            if observed_at <= fact.settlement_at
+                        )
+                        if quantity <= 0:
+                            continue
+                        signed_quantity = quantity if side is Side.LONG else -quantity
+                        amount = -signed_quantity * fact.mark_price * fact.funding_rate
+                        written_at = max(now, fact.available_at)
+                        connection.execute(
+                            """
+                            INSERT INTO shadow_funding_settlements (
+                                position_id, settlement_grid, funding_amount, mark, funding_rate,
+                                observed_at, settlement_at, available_at, written_at, source_digest
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                position_id,
+                                grid,
+                                amount,
+                                fact.mark_price,
+                                fact.funding_rate,
+                                fact.settlement_at.isoformat(),
+                                fact.settlement_at.isoformat(),
+                                fact.available_at.isoformat(),
+                                written_at.isoformat(),
+                                fact.digest,
+                            ),
+                        )
+                        connection.execute(
+                            "UPDATE shadow_account_state SET funding_pnl = funding_pnl + ? "
+                            "WHERE singleton_id = 1",
+                            (amount,),
+                        )
+                        inserted = True
+                    scope_key = f"{position_id}:{fact.digest}"
+                    expectation = expected_by_scope.get(scope_key)
+                    if expectation is not None:
+                        record_capture_receipt(
+                            connection,
+                            CaptureReceipt(
+                                attempt_id=expectation.attempt_id,
+                                plane=CapturePlane.FUNDING_SETTLEMENT,
+                                source_store=expectation.source_store,
+                                source_key=scope_key,
+                                source_digest=fact.digest,
+                                expectation_digest=expectation.expectation_digest,
+                                written=int(inserted),
+                                duplicate=int(not inserted),
+                                conflict=0,
+                                error=0,
+                                committed_at=max(now, fact.available_at),
+                                source_available_at=fact.available_at,
+                            ),
+                        )
+                present = {
+                    int(row["settlement_grid"]): row
+                    for row in connection.execute(
+                        "SELECT settlement_grid, funding_amount, source_digest "
+                        "FROM shadow_funding_settlements WHERE position_id = ? "
+                        "AND source_digest IS NOT NULL",
+                        (position_id,),
+                    ).fetchall()
+                }
+                is_complete = set(expected_grids) <= set(present)
+                connection.execute(
+                    """
+                    INSERT INTO shadow_funding_coverage_v1 (
+                        position_id, symbol, interval_hours, anchor_settlement_at,
+                        schedule_digest, schedule_available_at, opened_at, checked_through,
+                        expected_grids_json, complete, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(position_id) DO UPDATE SET
+                        symbol=excluded.symbol,
+                        interval_hours=excluded.interval_hours,
+                        anchor_settlement_at=excluded.anchor_settlement_at,
+                        schedule_digest=excluded.schedule_digest,
+                        schedule_available_at=excluded.schedule_available_at,
+                        opened_at=excluded.opened_at,
+                        checked_through=excluded.checked_through,
+                        expected_grids_json=excluded.expected_grids_json,
+                        complete=excluded.complete,
+                        updated_at=excluded.updated_at
+                    """,
+                    (
+                        position_id,
+                        key,
+                        schedule.interval_hours,
+                        schedule.anchor_settlement_at.isoformat(),
+                        schedule.digest,
+                        schedule.available_at.isoformat(),
+                        opened_at.isoformat(),
+                        checked_through.isoformat(),
+                        json.dumps(expected_grids, separators=(",", ":")),
+                        int(is_complete),
+                        now.isoformat(),
+                    ),
+                )
+                if not is_complete:
+                    continue
+
+                allocated_prior = 0.0
+                reduced_prior = 0.0
+                source_digest = hashlib.sha256(
+                    json.dumps(
+                        [present[grid]["source_digest"] for grid in expected_grids],
+                        separators=(",", ":"),
+                    ).encode("utf-8")
+                ).hexdigest()
+                for row in exits:
+                    exit_at = datetime.fromisoformat(row["observed_at"])
+                    opened_before_exit = sum(
+                        float(entry["quantity"])
+                        for entry in entries
+                        if datetime.fromisoformat(entry["observed_at"]) <= exit_at
+                    )
+                    current_quantity = opened_before_exit - reduced_prior
+                    if current_quantity <= 0:
+                        raise ApprovalConflict("funding reconciliation found over-closed position")
+                    allocation_fraction = min(1.0, float(row["quantity"]) / current_quantity)
+                    eligible_total = sum(
+                        float(present[grid]["funding_amount"])
+                        for grid in expected_grids
+                        if datetime.fromtimestamp(grid, tz=timezone.utc) <= exit_at
+                    )
+                    new_funding = (eligible_total - allocated_prior) * allocation_fraction
+                    old_funding = float(row["allocated_funding_quote"])
+                    old_net_pnl = None if row["net_pnl"] is None else float(row["net_pnl"])
+                    new_net_pnl = (
+                        None
+                        if old_net_pnl is None
+                        else old_net_pnl - old_funding + new_funding
+                    )
+                    initial_risk = float(row["initial_risk_cash"])
+                    new_net_r = (
+                        None
+                        if new_net_pnl is None or initial_risk <= 0
+                        else new_net_pnl / initial_risk
+                    )
+                    economics_digest = hashlib.sha256(
+                        json.dumps(
+                            {
+                                "event_id": row["event_id"],
+                                "prior_economics_digest": row["economics_digest"],
+                                "allocated_funding_quote": new_funding,
+                                "net_pnl": new_net_pnl,
+                                "net_r": new_net_r,
+                                "funding_complete": True,
+                                "source_settlement_digest": source_digest,
+                            },
+                            sort_keys=True,
+                            separators=(",", ":"),
+                            allow_nan=False,
+                        ).encode("utf-8")
+                    ).hexdigest()
+                    revision_id = hashlib.sha256(
+                        f"{row['event_id']}|{economics_digest}".encode("utf-8")
+                    ).hexdigest()
+                    connection.execute(
+                        """
+                        INSERT OR IGNORE INTO shadow_fill_economics_revisions_v1 (
+                            revision_id, event_id, position_id, prior_economics_digest,
+                            economics_digest, allocated_funding_quote, net_pnl, net_r,
+                            funding_complete, source_settlement_digest, available_at, written_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+                        """,
+                        (
+                            revision_id,
+                            row["event_id"],
+                            position_id,
+                            row["economics_digest"],
+                            economics_digest,
+                            new_funding,
+                            new_net_pnl,
+                            new_net_r,
+                            source_digest,
+                            now.isoformat(),
+                            now.isoformat(),
+                        ),
+                    )
+                    connection.execute(
+                        "UPDATE shadow_account_fills SET allocated_funding_quote = ?, "
+                        "net_pnl = ?, net_r = ?, economics_digest = ?, funding_complete = 1 "
+                        "WHERE event_id = ?",
+                        (new_funding, new_net_pnl, new_net_r, economics_digest, row["event_id"]),
+                    )
+                    allocated_prior += new_funding
+                    reduced_prior += float(row["quantity"])
+                completed += 1
+            connection.execute("COMMIT")
+            return completed
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    def read_incomplete_funding_windows(
+        self, symbol: str
+    ) -> tuple[tuple[str, datetime, datetime], ...]:
+        """Return incomplete ``(position_id, opened_at, checked_through)`` windows."""
+        key = symbol.strip().upper()
+        if not key:
+            raise ValueError("symbol must be non-empty")
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT s.position_id,
+                       MIN(CASE WHEN s.action IN (?, ?) THEN s.observed_at END) AS opened_at,
+                       MAX(CASE WHEN s.action IN (?, ?) THEN s.observed_at END) AS checked_through
+                FROM shadow_account_fills s
+                JOIN execution_order_facts f ON f.client_order_id = s.client_order_id
+                WHERE f.symbol = ?
+                GROUP BY s.position_id
+                HAVING SUM(CASE WHEN s.action IN (?, ?) AND s.funding_complete = 0
+                                THEN 1 ELSE 0 END) > 0
+                """,
+                (
+                    OrderAction.ENTRY.value,
+                    OrderAction.ADD.value,
+                    OrderAction.REDUCE.value,
+                    OrderAction.PROTECT.value,
+                    key,
+                    OrderAction.REDUCE.value,
+                    OrderAction.PROTECT.value,
+                ),
+            ).fetchall()
+        return tuple(
+            (
+                str(row["position_id"]),
+                datetime.fromisoformat(row["opened_at"]),
+                datetime.fromisoformat(row["checked_through"]),
+            )
+            for row in rows
+            if row["opened_at"] is not None and row["checked_through"] is not None
+        )
+
+    def read_post_risk_dispositions(
+        self, *, as_of: datetime
+    ) -> tuple[PostRiskDispositionV1, ...]:
+        if as_of.tzinfo is None or as_of.utcoffset() is None:
+            raise ValueError("as_of must be timezone-aware")
+        connection = self._connect()
+        try:
+            rows = connection.execute(
+                "SELECT * FROM post_risk_dispositions ORDER BY rowid"
+            ).fetchall()
+        finally:
+            connection.close()
+        results = []
+        for row in rows:
+            available_at = datetime.fromisoformat(row["available_at"])
+            if available_at > as_of:
+                continue
+            record = PostRiskDispositionV1(
+                decision_id=row["decision_id"],
+                intent_id=row["intent_id"],
+                intent_digest=row["intent_digest"],
+                approval_id=row["approval_id"],
+                reservation_id=row["reservation_id"],
+                action=OrderAction(row["action"]),
+                reason=row["reason"],
+                available_at=available_at,
+            )
+            if record.semantic_digest != row["semantic_digest"]:
+                raise ApprovalConflict("post-risk disposition digest mismatch")
+            results.append(record)
+        return tuple(results)
+
+    def read_execution_traces(self, *, as_of: datetime) -> tuple[ExecutionTraceV1, ...]:
+        """Read execution provenance and current projection in one SQLite snapshot.
+
+        Immutable provenance and fill membership are point-in-time bounded. Mutable approval /
+        outbox / projection states still lack complete transition clocks, so their quality remains
+        explicit and historical consumers must not call them PIT-complete.
+        """
+        if as_of.tzinfo is None or as_of.utcoffset() is None:
+            raise ValueError("as_of must be timezone-aware")
+        connection = self._connect()
+        try:
+            self._seal_effect_transition_visibility(connection)
+            connection.execute("BEGIN")
+            rows = connection.execute(
+                """
+                SELECT f.*, a.approval_id AS actual_approval_id,
+                       a.reservation_id AS actual_reservation_id,
+                       a.state AS approval_state, o.effect_id, o.state AS effect_state,
+                       o.action AS effect_action, p.status AS projection_status,
+                       p.requested_quantity AS projection_requested_quantity,
+                       p.cumulative_filled_quantity AS projection_filled_quantity,
+                       p.active_protection_quantities AS projection_active_protections
+                FROM execution_order_facts f
+                LEFT JOIN effect_approvals a ON a.client_order_id = f.client_order_id
+                LEFT JOIN effect_outbox o ON o.client_order_id = f.client_order_id
+                LEFT JOIN execution_projections p ON p.client_order_id = f.client_order_id
+                ORDER BY f.client_order_id
+                """
+            ).fetchall()
+            fill_rows = connection.execute(
+                """
+                SELECT client_order_id, event_id, position_id, action, quantity,
+                       observed_at, available_at, visible_at,
+                       base_economics_digest, base_funding_complete
+                FROM shadow_account_fills
+                ORDER BY client_order_id, observed_at, event_id
+                """
+            ).fetchall()
+            revision_rows = connection.execute(
+                """
+                SELECT * FROM shadow_fill_economics_revisions_v1
+                WHERE available_at <= ? AND written_at <= ?
+                  AND visible_at IS NOT NULL AND visible_at <= ?
+                ORDER BY event_id, available_at, written_at, revision_id
+                """,
+                (as_of.isoformat(), as_of.isoformat(), as_of.timestamp()),
+            ).fetchall()
+            transition_rows = connection.execute(
+                """
+                SELECT * FROM effect_transitions_v1
+                WHERE available_at <= ? AND written_at <= ?
+                  AND visible_at IS NOT NULL AND visible_at <= ?
+                ORDER BY client_order_id,
+                         CASE WHEN transition_ordinal IS NULL THEN 1 ELSE 0 END,
+                         transition_ordinal, written_at, transition_id
+                """,
+                (as_of.timestamp(), as_of.timestamp(), as_of.timestamp()),
+            ).fetchall()
+            connection.execute("COMMIT")
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+        fills_by_order: dict[str, list[str]] = {}
+        fill_economics_by_order: dict[str, list[tuple[str, str, bool]]] = {}
+        filled_quantity_by_order: dict[str, float] = {}
+        position_quantities: dict[str, float] = {}
+        latest_revision_by_event: dict[str, sqlite3.Row] = {}
+        for revision in revision_rows:
+            latest_revision_by_event[str(revision["event_id"])] = revision
+        for row in fill_rows:
+            observed_at = datetime.fromisoformat(str(row["observed_at"]))
+            available_at = (
+                None
+                if row["available_at"] is None
+                else datetime.fromisoformat(str(row["available_at"]))
+            )
+            visible_at = (
+                None
+                if row["visible_at"] is None
+                else datetime.fromtimestamp(float(row["visible_at"]), tz=timezone.utc)
+            )
+            if observed_at.tzinfo is None or observed_at.utcoffset() is None:
+                continue
+            if (
+                available_at is not None
+                and available_at.tzinfo is not None
+                and available_at.utcoffset() is not None
+                and visible_at is not None
+                and observed_at <= as_of
+                and available_at <= as_of
+                and visible_at <= as_of
+            ):
+                fills_by_order.setdefault(row["client_order_id"], []).append(row["event_id"])
+                revision = latest_revision_by_event.get(str(row["event_id"]))
+                economics_digest = (
+                    row["base_economics_digest"]
+                    if revision is None
+                    else revision["economics_digest"]
+                )
+                funding_complete = (
+                    row["base_funding_complete"]
+                    if revision is None
+                    else revision["funding_complete"]
+                )
+                if economics_digest is not None and funding_complete is not None:
+                    fill_economics_by_order.setdefault(
+                        row["client_order_id"], []
+                    ).append(
+                        (
+                            str(row["event_id"]),
+                            str(economics_digest),
+                            bool(funding_complete),
+                        )
+                    )
+                filled_quantity_by_order[row["client_order_id"]] = (
+                    filled_quantity_by_order.get(row["client_order_id"], 0.0)
+                    + float(row["quantity"])
+                )
+                signed = (
+                    float(row["quantity"])
+                    if row["action"] in (OrderAction.ENTRY.value, OrderAction.ADD.value)
+                    else -float(row["quantity"])
+                )
+                position_quantities[row["position_id"]] = (
+                    position_quantities.get(row["position_id"], 0.0) + signed
+                )
+        transition_groups: dict[tuple[str, str], list[sqlite3.Row]] = {}
+        for transition in transition_rows:
+            transition_groups.setdefault(
+                (transition["client_order_id"], transition["entity_kind"]), []
+            ).append(transition)
+        transition_states: dict[tuple[str, str], str] = {}
+        invalid_transition_clients: set[str] = set()
+        for key, group in transition_groups.items():
+            client_order_id, _entity_kind = key
+            if any(item["transition_ordinal"] is None for item in group):
+                invalid_transition_clients.add(client_order_id)
+                continue
+            if len({item["entity_id"] for item in group}) != 1:
+                invalid_transition_clients.add(client_order_id)
+                continue
+            prior = None
+            valid = True
+            prior_ordinal = 0
+            for item in group:
+                ordinal = int(item["transition_ordinal"])
+                if ordinal <= prior_ordinal or item["from_state"] != prior:
+                    valid = False
+                    break
+                prior = item["to_state"]
+                prior_ordinal = ordinal
+            if not valid:
+                invalid_transition_clients.add(client_order_id)
+                continue
+            transition_states[key] = str(prior)
+        traces = []
+        for row in rows:
+            approved_at = (
+                None if row["approved_at"] is None else datetime.fromisoformat(row["approved_at"])
+            )
+            prepared_at = (
+                None if row["prepared_at"] is None else datetime.fromisoformat(row["prepared_at"])
+            )
+            # ``approved_at`` is a decision/event clock and can predate the durable prepare by
+            # minutes or an entire restart.  Only the first-write clock may admit a row to a PIT cut.
+            # Legacy NULL stays excluded: inventing a present-day backfill would itself be lookahead.
+            if prepared_at is None or prepared_at > as_of:
+                continue
+            position_id = self._position_id_from_row(row)
+            action_value = row["effect_action"]
+            if action_value is None:
+                action_value = (
+                    OrderAction.ENTRY.value
+                    if row["parent_client_order_id"] is None
+                    else OrderAction.PROTECT.value
+                )
+            approval_state = transition_states.get((row["client_order_id"], "approval"))
+            effect_state = transition_states.get((row["client_order_id"], "effect"))
+            projection_status = transition_states.get(
+                (row["client_order_id"], "execution_projection")
+            )
+            required_transition_kinds = ["approval", "effect", "execution_projection"]
+            if row["actual_reservation_id"] is not None:
+                required_transition_kinds.append("reservation")
+            pit_complete = row["client_order_id"] not in invalid_transition_clients and all(
+                value is not None
+                for value in (
+                    transition_states.get((row["client_order_id"], kind))
+                    for kind in required_transition_kinds
+                )
+            )
+            traces.append(
+                ExecutionTraceV1(
+                    client_order_id=row["client_order_id"],
+                    source_decision_id=row["source_decision_id"],
+                    source_intent_id=row["source_intent_id"],
+                    source_intent_digest=row["source_intent_digest"],
+                    source_approval_id=row["source_approval_id"],
+                    source_reservation_id=row["source_reservation_id"],
+                    actual_approval_id=row["actual_approval_id"],
+                    actual_reservation_id=row["actual_reservation_id"],
+                    parent_client_order_id=row["parent_client_order_id"],
+                    action=OrderAction(action_value),
+                    order_kind=OrderKind(row["order_kind"]),
+                    approval_state=approval_state,
+                    effect_id=row["effect_id"],
+                    effect_state=effect_state,
+                    projection_status=projection_status,
+                    position_id=position_id,
+                    position_open=position_quantities.get(position_id, 0.0) > 1e-12,
+                    fill_event_ids=tuple(fills_by_order.get(row["client_order_id"], ())),
+                    fill_economics_refs=tuple(
+                        fill_economics_by_order.get(row["client_order_id"], ())
+                    ),
+                    approved_at=approved_at,
+                    prepared_at=prepared_at,
+                    reference_price=(
+                        None if row["reference_price"] is None else float(row["reference_price"])
+                    ),
+                    feasibility_digest=row["feasibility_digest"],
+                    requested_quantity=(
+                        0.0 if row["order_quantity"] is None else float(row["order_quantity"])
+                    ),
+                    cumulative_filled_quantity=filled_quantity_by_order.get(
+                        row["client_order_id"], 0.0
+                    ),
+                    active_protection_quantities=(),
+                    state_clock_quality=(
+                        "pit_complete" if pit_complete else "legacy_unverified"
+                    ),
+                )
+            )
+        # Reconstruct protection topology from child order facts + their PIT transition fold.  The
+        # mutable parent projection is deliberately not consulted: future ACK/rearm/retirement must
+        # not rewrite an earlier ``as_of`` closure.
+        active_by_parent: dict[str, list[tuple[str, float]]] = {}
+        for trace in traces:
+            if (
+                trace.action is OrderAction.PROTECT
+                and trace.order_kind is OrderKind.STOP_MARKET
+                and trace.parent_client_order_id is not None
+                and trace.projection_status
+                in {ExecutionStatus.NEW.value, ExecutionStatus.PARTIALLY_FILLED.value}
+                and trace.requested_quantity > 0
+            ):
+                active_by_parent.setdefault(trace.parent_client_order_id, []).append(
+                    (trace.client_order_id, trace.requested_quantity)
+                )
+        return tuple(
+            replace(
+                trace,
+                active_protection_quantities=tuple(
+                    sorted(active_by_parent.get(trace.client_order_id, ()))
+                ),
+            )
+            for trace in traces
+        )
+
     @classmethod
     def _ensure_order_facts(
         cls,
@@ -8315,6 +10388,22 @@ class SqliteEffectStore:
             order.parent_client_order_id,
             order.close_reason,
         )
+
+        provenance_values = (
+            order.source_decision_id
+            or (
+                order.decision_id
+                if order.action in (OrderAction.ENTRY, OrderAction.ADD)
+                else None
+            ),
+            order.intent_id,
+            order.intent_payload_digest,
+            order.approval_id,
+            order.reservation_id,
+            order.approved_at.isoformat(),
+            order.reference_price,
+            order.feasibility_digest,
+        )
         existing = connection.execute(
             "SELECT * FROM execution_order_facts WHERE client_order_id = ?",
             (order.client_order_id,),
@@ -8332,10 +10421,16 @@ class SqliteEffectStore:
                     stop_price, take_profit_price,
                     correlation_cluster, working_type, order_quantity,
                     initial_risk_cash, parent_client_order_id, close_reason,
-                    planned_add_leg_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    planned_add_leg_id, source_decision_id, source_intent_id,
+                    source_intent_digest, source_approval_id, source_reservation_id,
+                    approved_at, prepared_at, reference_price, feasibility_digest
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                values + (planned_add_leg_id,),
+                values
+                + (planned_add_leg_id,)
+                + provenance_values[:6]
+                + (datetime.now(timezone.utc).isoformat(),)
+                + provenance_values[6:],
             )
             return
         actual = tuple(
@@ -8405,6 +10500,32 @@ class SqliteEffectStore:
             comparison_values = values[:5] + (None, None, None) + values[8:]
         if actual != comparison_values:
             raise ApprovalConflict("execution order facts conflict")
+        provenance_columns = (
+            "source_decision_id",
+            "source_intent_id",
+            "source_intent_digest",
+            "source_approval_id",
+            "source_reservation_id",
+            "approved_at",
+            "reference_price",
+            "feasibility_digest",
+        )
+        stored_provenance = tuple(existing[name] for name in provenance_columns)
+        for stored, proposed, name in zip(
+            stored_provenance, provenance_values, provenance_columns
+        ):
+            if (
+                name == "source_intent_digest"
+                and existing["source_decision_id"] is None
+                and order.source_decision_id is not None
+                and stored == pre_source_management_intent_digest(order)
+            ):
+                continue
+            if stored is not None and proposed is not None and stored != proposed:
+                raise ApprovalConflict(f"execution order provenance conflict: {name}")
+        # Provenance is first-write truth.  Replaying a legacy/existing order may validate a value
+        # that was already present, but must never backfill a formerly-NULL lineage under the old
+        # prepare clock: that would make information learned later visible at an earlier PIT cut.
 
     @staticmethod
     def _positive_config(value: float, name: str) -> float:

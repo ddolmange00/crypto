@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -600,7 +601,7 @@ class AuthorityVersionStore:
 
     def _initialize(self) -> None:
         try:
-            with self._connect() as connection:
+            with closing(self._connect()) as connection, connection:
                 connection.execute("PRAGMA journal_mode=WAL")
                 # #6 atomicity: the schema migration (ALTER + reason MOVE) must be all-or-nothing so a
                 # crash cannot strand a half-migrated row. The mutation callers already wrap
@@ -1222,7 +1223,7 @@ class AuthorityVersionStore:
         first boot and clear a real kill (정책3). Only genuine row absence is fresh here.
         """
         try:
-            with self._connect() as connection:
+            with closing(self._connect()) as connection, connection:
                 rows = self._rows(connection)
         except (OSError, sqlite3.Error) as error:
             raise AuthorityStoreUnavailable(_UNREADABLE_REASON) from error
@@ -1236,7 +1237,7 @@ class AuthorityVersionStore:
 
     def read(self) -> AuthorityVersionSnapshot:
         try:
-            with self._connect() as connection:
+            with closing(self._connect()) as connection, connection:
                 return self.read_from_connection(connection)
         except (OSError, sqlite3.Error):
             return self.fail_closed_snapshot()

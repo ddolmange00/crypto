@@ -41,6 +41,8 @@ PREMIUM_PATH = "/fapi/v1/premiumIndex"
 OPEN_INTEREST_PATH = "/fapi/v1/openInterest"
 LSR_PATH = "/futures/data/globalLongShortAccountRatio"
 TAKER_PATH = "/futures/data/takerlongshortRatio"
+FUNDING_HISTORY_PATH = "/fapi/v1/fundingRate"
+FUNDING_INFO_PATH = "/fapi/v1/fundingInfo"
 
 # Fixture source timestamps (ms epoch, verified live probe 2026-07-18).
 PREMIUM_TS = datetime.fromtimestamp(1784319146000 / 1000.0, tz=timezone.utc)
@@ -124,6 +126,134 @@ def test_all_requests_are_allowlisted_public_get_only() -> None:
         assert request.url.startswith("https://fapi.binance.com/")
         query_keys = {key for key, _ in parse_qsl(urlsplit(request.url).query)}
         assert query_keys <= {"symbol", "period", "limit"}
+
+
+def test_funding_history_preserves_exact_charge_time_mark_and_receive_clock() -> None:
+    first_ms = int((RECEIVED_AT - timedelta(hours=8)).timestamp() * 1000)
+    second_ms = int((RECEIVED_AT - timedelta(minutes=5)).timestamp() * 1000)
+    transport = RecordingTransport(
+        {
+            FUNDING_HISTORY_PATH: _response(
+                json.dumps(
+                    [
+                        {
+                            "symbol": "BTCUSDT",
+                            "fundingRate": "0.0001",
+                            "fundingTime": first_ms,
+                            "markPrice": "65000.5",
+                        },
+                        {
+                            "symbol": "BTCUSDT",
+                            "fundingRate": "-0.0002",
+                            "fundingTime": second_ms,
+                            "markPrice": "65123.0",
+                        },
+                    ]
+                )
+            )
+        }
+    )
+
+    facts = BinancePublicRestSource(transport=transport).funding_rate_history("BTCUSDT")
+
+    assert [item.funding_rate for item in facts] == pytest.approx([0.0001, -0.0002])
+    assert [item.mark_price for item in facts] == pytest.approx([65000.5, 65123.0])
+    assert [item.settlement_at for item in facts] == [
+        datetime.fromtimestamp(first_ms / 1000, tz=timezone.utc),
+        datetime.fromtimestamp(second_ms / 1000, tz=timezone.utc),
+    ]
+    assert all(item.available_at == RECEIVED_AT for item in facts)
+
+
+def test_funding_schedule_uses_adjusted_interval_and_exact_history_anchor() -> None:
+    settled_at = RECEIVED_AT - timedelta(hours=4, minutes=5)
+    history = BinancePublicRestSource(
+        transport=RecordingTransport(
+            {
+                FUNDING_HISTORY_PATH: _response(
+                    json.dumps(
+                        [
+                            {
+                                "symbol": "BTCUSDT",
+                                "fundingRate": "0.0001",
+                                "fundingTime": int(
+                                    (settled_at - timedelta(hours=4)).timestamp() * 1000
+                                ),
+                                "markPrice": "64900.0",
+                            },
+                            {
+                                "symbol": "BTCUSDT",
+                                "fundingRate": "0.0001",
+                                "fundingTime": int(settled_at.timestamp() * 1000),
+                                "markPrice": "65000.5",
+                            },
+                        ]
+                    )
+                )
+            }
+        )
+    ).funding_rate_history("BTCUSDT")
+    source = BinancePublicRestSource(
+        transport=RecordingTransport(
+            {
+                FUNDING_INFO_PATH: _response(
+                    json.dumps([{"symbol": "BTCUSDT", "fundingIntervalHours": 4}])
+                )
+            }
+        )
+    )
+
+    schedule = source.funding_schedule("BTCUSDT", history)
+
+    assert schedule is not None
+    assert schedule.interval_hours == 4
+    assert schedule.anchor_settlement_at == settled_at
+    assert schedule.expected_between(
+        settled_at - timedelta(minutes=1), settled_at + timedelta(hours=8)
+    ) == (settled_at, settled_at + timedelta(hours=4), settled_at + timedelta(hours=8))
+
+
+def test_successful_funding_info_absence_means_the_venue_default_interval() -> None:
+    settled_at = RECEIVED_AT - timedelta(hours=8)
+    from auto_trade.observe.models import FundingSettlementFact
+
+    schedule = BinancePublicRestSource(
+        transport=RecordingTransport({FUNDING_INFO_PATH: _response("[]")})
+    ).funding_schedule(
+        "BTCUSDT",
+        (
+            FundingSettlementFact(
+                settlement_at=settled_at,
+                funding_rate=0.0001,
+                mark_price=65000.0,
+                available_at=RECEIVED_AT,
+            ),
+        ),
+    )
+
+    assert schedule is not None and schedule.interval_hours == 8
+
+
+def test_funding_schedule_preserves_historical_cadence_changes() -> None:
+    from auto_trade.observe.models import FundingScheduleFact
+
+    opened_at = RECEIVED_AT.replace(hour=12, minute=3, second=0, microsecond=0)
+    at_12 = opened_at.replace(minute=0)
+    at_16 = at_12 + timedelta(hours=4)
+    at_20 = at_16 + timedelta(hours=4)
+    next_04 = at_20 + timedelta(hours=8)
+    schedule = FundingScheduleFact(
+        interval_hours=8,
+        anchor_settlement_at=next_04,
+        available_at=next_04 + timedelta(minutes=1),
+        historical_settlements=(at_12, at_16, at_20, next_04),
+    )
+
+    assert schedule.expected_between(opened_at, next_04 + timedelta(minutes=1)) == (
+        at_16,
+        at_20,
+        next_04,
+    )
 
 
 def test_depth_stamps_the_fresh_transport_receive_time_no_cache_backdate() -> None:

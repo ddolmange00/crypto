@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import ClassVar, Optional
@@ -13,22 +12,10 @@ from auto_trade.observe.models import CandleBar, MarketRegime, Timeframe
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
 from auto_trade.strategy.primitives import candles, clamp01, detection, integer_parameter, parameter, usable
 from auto_trade.strategy.models import AnchorBand, AnchorKind, EvidenceGroup, MicroAnchor, Side, SignalDetection
+from auto_trade.strategy.pattern_primitives import warmed_wilder_atr, wilder_lookback
 
 
 _STRATEGY = "L2_naked_poc_magnet_scalp"
-
-
-def _atr(series: tuple[CandleBar, ...], period: int) -> Optional[float]:
-    if len(series) < period + 1:
-        return None
-    ranges = tuple(
-        max(current.high - current.low, abs(current.high - previous.close), abs(current.low - previous.close))
-        for previous, current in zip(series, series[1:])
-    )
-    value = sum(ranges[:period]) / period
-    for item in ranges[period:]:
-        value = ((period - 1) * value + item) / period
-    return value if math.isfinite(value) and value > 0 else None
 
 
 def _poc_pretouched_after_fact(series: tuple[CandleBar, ...], fact) -> bool:
@@ -104,10 +91,10 @@ class NakedPocMagnetDetector:
         ):
             return None
         atr_period = integer_parameter(context, "npoc_atr_period", 14, lower=5, upper=50)
-        series = candles(context, Timeframe.M15, atr_period + 1)
+        series = candles(context, Timeframe.M15, wilder_lookback(atr_period))
         if series is None:
             return None
-        atr = _atr(series, atr_period)
+        atr = warmed_wilder_atr(series, atr_period)
         if atr is None:
             return None
         minimum = parameter(context, "npoc_min_distance_atr", 0.30, lower=0.0, upper=3.0)

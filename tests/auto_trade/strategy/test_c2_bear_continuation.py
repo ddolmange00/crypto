@@ -16,6 +16,7 @@ from auto_trade.weapons.C2_bear_continuation_swing.detectors import (
 )
 from auto_trade.weapons.C2_bear_continuation_swing.manifest import WEAPON
 from tests.auto_trade.strategy.test_pilot_detectors import NOW, _book, _snapshot
+from tests.auto_trade.strategy.warmup_support import prepend_flat_history
 
 
 def _bars(closes, highs=None, lows=None, volumes=None):
@@ -75,7 +76,12 @@ def _context(series, *, parameters=None):
         merged.update(parameters)
         spec = replace(spec, parameters=merged)
     return DetectionContext(
-        _snapshot(regime=MarketRegime.TREND, m15=series),
+        _snapshot(
+            regime=MarketRegime.TREND,
+            m15=prepend_flat_history(
+                series, WEAPON.spec.candle_requirements[0].minimum_bars
+            ),
+        ),
         _book(),
         spec,
         NOW,
@@ -134,7 +140,9 @@ def test_bear_flag_requires_prior_decline_up_or_flat_parallel_channel_and_strict
 
 def test_c2_adx_threshold_is_inclusive_and_parameter_owned() -> None:
     series = _bear_flag()
-    adx = _wilder_adx(series[:-1], 14)
+    adx = _wilder_adx(
+        prepend_flat_history(series[:-1], 140), 14
+    )
     assert adx is not None
     detector = BearFlagStructureDetector()
 

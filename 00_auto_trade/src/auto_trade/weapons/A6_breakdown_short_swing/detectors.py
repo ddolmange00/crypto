@@ -51,8 +51,9 @@ from auto_trade.strategy.pattern_primitives import (
     classify_approach_character,
     directional_reversal_pattern,
     short_bounce_vol_state,
-    wilder_atr,
-    wilder_rsi,
+    warmed_wilder_atr,
+    warmed_wilder_rsi,
+    wilder_lookback,
 )
 from auto_trade.strategy.primitives import (
     candles,
@@ -163,7 +164,15 @@ class BreakdownShortStructureDetector:
 
         # H4 is declared as a first-class CandleRequirement; if the producer has not
         # yet supplied it (Stage 3 wiring), this fails closed here — never silently.
-        available_15m = candles(context, Timeframe.M15, max(lookback_15m, ema_window_15m))
+        indicator_window_15m = max(
+            wilder_lookback(atr_period) + 1,
+            wilder_lookback(rsi_period),
+        )
+        available_15m = candles(
+            context,
+            Timeframe.M15,
+            max(lookback_15m, ema_window_15m, indicator_window_15m),
+        )
         available_1h = candles(context, Timeframe.H1, lookback_1h)
         available_4h = candles(context, Timeframe.H4, lookback_4h)
         if available_15m is None or available_1h is None or available_4h is None:
@@ -208,7 +217,7 @@ class BreakdownShortStructureDetector:
             return None
         prior_15m, trigger = bars_15m[:-1], bars_15m[-1]
         previous = prior_15m[-1]  # legacy bar[-2]
-        atr = wilder_atr(prior_15m, atr_period)
+        atr = warmed_wilder_atr(available_15m[:-1], atr_period)
         if atr is None or atr <= 0:
             return None
         breakdown = trigger.close < ema20_15m  # legacy :152 (prev.low break relaxed away)
@@ -249,7 +258,9 @@ class BreakdownShortStructureDetector:
             return None  # nothing bounced — there is no dead cat to reject
 
         # RSI oversold floor (legacy :158-160): a too-oversold 15m is a bounce risk.
-        rsi_value = wilder_rsi(closes_15m, rsi_period)
+        rsi_value = warmed_wilder_rsi(
+            tuple(bar.close for bar in available_15m), rsi_period
+        )
         if rsi_value is None or rsi_value < rsi_short_min:
             return None
 
@@ -301,7 +312,7 @@ class BreakdownShortStructureDetector:
         # with this chain's dead-cat geometry (a trigger closing below the 15m EMA20).
         # The two are near-disjoint in practice, not provably impossible, so the gate
         # is kept as a live belt; the classification itself is proven at the organ level.
-        approach = classify_approach_character(bars_15m, Side.SHORT)
+        approach = classify_approach_character(available_15m, Side.SHORT)
         if (
             approach is not None
             and approach.character == "panic"

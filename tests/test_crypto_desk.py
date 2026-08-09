@@ -192,7 +192,11 @@ def test_desk_graduation_apply_arms_the_cell_end_to_end(tmp_path, monkeypatch):
     # 조회 시각도 벽시계 기준이어야 전이가 보인다(과거 시각 조회 = 전이 이전 = PIT 정상).
     from datetime import datetime, timezone
 
-    real_now = datetime.now(timezone.utc)
+    # Calibration transitions are intentionally causal at a strict cut: a transition cannot affect
+    # a decision stamped at the exact same instant.  Windows' coarse wall clock can return the very
+    # transition timestamp here, so query the first representable instant after it instead of making
+    # this E2E test depend on clock resolution.
+    real_now = datetime.now(timezone.utc) + timedelta(microseconds=1)
     edge = store.lookup(
         candidate.cell_key,
         real_now,

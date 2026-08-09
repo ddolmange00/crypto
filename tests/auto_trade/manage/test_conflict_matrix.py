@@ -151,7 +151,7 @@ def test_signal_decay_wins_the_p3_partial_tiebreak_over_regime_transition() -> N
 # these can never co-fire live. The resolver still handles them (locked below); this is the
 # "생산자 부재로 범위 밖" declaration.
 NO_PRODUCER: frozenset[Situation] = frozenset(
-    {Situation.EVENT_WINDOW_APPROACHING, Situation.SECONDARY_SIGNAL_SUPPORTS}
+    {Situation.EVENT_WINDOW_APPROACHING}
 )
 
 # Two producible situations that a classifier structurally cannot emit on the SAME tick, each with a
@@ -248,15 +248,13 @@ def test_pair_matrix_coverage_partitions_into_feasible_and_documented_infeasible
 
 
 def test_no_producer_situations_are_policy_only():
-    """EVENT_WINDOW_APPROACHING / SECONDARY_SIGNAL_SUPPORTS have no live producer (42j scope note).
+    """EVENT_WINDOW_APPROACHING remains policy-only.
 
-    They are ranked in _POLICY (so the resolver handles them if ever produced) but no classifier emits
-    them — the whole-suite grep for their enum members outside the enum/policy/test files is empty.
+    SECONDARY_SIGNAL_SUPPORTS is now owned by the versioned ``manage.secondary`` evaluator, so it
+    must not remain in this historical test-local absence list.
     """
-    assert NO_PRODUCER == {
-        Situation.EVENT_WINDOW_APPROACHING,
-        Situation.SECONDARY_SIGNAL_SUPPORTS,
-    }
+    assert NO_PRODUCER == {Situation.EVENT_WINDOW_APPROACHING}
+    assert Situation.SECONDARY_SIGNAL_SUPPORTS not in NO_PRODUCER
     for situation in NO_PRODUCER:
         assert situation in _POLICY  # still ranked, just unproduced
 

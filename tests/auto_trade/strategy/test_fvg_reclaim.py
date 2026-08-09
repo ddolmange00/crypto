@@ -16,7 +16,7 @@ from tests.auto_trade.weapon_fixtures import activated_spec, all_blueprints, all
 
 # ATR(14) needs period+1 closed bars, and the L1 blueprint now requires a real ATR to enforce its
 # gap noise floor — so these fixtures carry a full ATR window with the signal pattern at the END.
-_TOTAL_BARS = 16
+_TOTAL_BARS = 140
 _SIGNAL_OFFSET = _TOTAL_BARS - 6  # the six pattern bars stay the most recent six
 
 

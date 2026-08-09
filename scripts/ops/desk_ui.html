@@ -549,9 +549,10 @@ let showTv = true, scenarioFilter = 'live', tradeTab = 'pos', perfPeriod = 'all'
 let tradeView = 'ops';   // 자동매매 3뷰: ops(운영) | strat(보유 전략) | perf(성과 — 구 성과 페이지 통합)
 let curSym = 'BTCUSDT', curTf = '15m', tvLoaded = null, tvKey = '', lastWatch = null, watchTimer = null;
 const SYMS = ['BTCUSDT','ETHUSDT','SOLUSDT','XRPUSDT','BNBUSDT','DOGEUSDT'];
-const TF_KR = { '15m': '15분', '1h': '1시간', '4h': '4시간' };
-const TF_MS = { '15m': 900000, '1h': 3600000, '4h': 14400000 };
-const TV_INTERVAL = { '15m': '15', '1h': '60', '4h': '240' };
+// 활성 무기고 요구 시간축: M1(cascade), M3(L4), M5(BM3), M15/H1/H4.
+const TF_KR = { '1m': '1분', '3m': '3분', '5m': '5분', '15m': '15분', '1h': '1시간', '4h': '4시간' };
+const TF_MS = { '1m': 60000, '3m': 180000, '5m': 300000, '15m': 900000, '1h': 3600000, '4h': 14400000 };
+const TV_INTERVAL = { '1m': '1', '3m': '3', '5m': '5', '15m': '15', '1h': '60', '4h': '240' };
 
 function toast(msg) {
   const el = $('toast'); el.textContent = msg; el.classList.add('on');
@@ -967,11 +968,27 @@ function renderMacroCalendar(events, guide) {
 }
 
 /* ══ 브리핑 ══ */
-async function loadBrief() {
-  let brief = null, markets = null;
+async function refreshLlm(btn) {
+  if (btn) { btn.disabled = true; btn.textContent = '갱신 시작…'; }
   try {
-    const [rb, rm] = await Promise.all([fetch('/api/briefing'), fetch('/api/markets')]);
-    brief = await rb.json(); markets = await rm.json();
+    const r = await fetch('/api/llm/refresh', { method: 'POST', headers: H, body: '{}' });
+    const j = await r.json();
+    toast(j.started ? '로컬 AI 브리핑·복기 갱신을 시작했습니다.' : '로컬 AI 갱신이 이미 실행 중입니다.');
+    setTimeout(loadBrief, 2500);
+  } catch (e) {
+    toast('로컬 AI 갱신 요청 실패 — ' + e);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '지금 갱신'; }
+  }
+}
+
+async function loadBrief() {
+  let brief = null, markets = null, llmState = null;
+  try {
+    const [rb, rm, rl] = await Promise.all([
+      fetch('/api/briefing'), fetch('/api/markets'), fetch('/api/llm/status')
+    ]);
+    brief = await rb.json(); markets = await rm.json(); llmState = await rl.json();
   } catch (e) { dataFail('brief-left', '브리핑', 'loadBrief'); return; }
   if (!brief || !brief.available) { dataFail('brief-left', '브리핑', 'loadBrief'); return; }
 
@@ -1016,7 +1033,11 @@ async function loadBrief() {
       || '<div class="line" style="color:var(--secondary)">서사를 조립할 시세가 아직 없습니다.</div>'}</div>`;
 
   const ai = brief.ai;
-  const aiCard = ai ? `<div class="card t2"><h3>AI 데스크 해석 <span class="note">관측 전용 · 매매 미사용${ai.model ? ' · ' + ai.model : ''}</span></h3>` +
+  const lc = (llmState || brief.llm || {}).connection || {};
+  const llmLabel = lc.ready ? `연결됨 · ${lc.model || '로컬 모델'}`
+    : `연결 안 됨 · ${lc.reason || '상태 확인 중'}`;
+  const aiCard = ai ? `<div class="card t2"><h3>AI 데스크 해석 <span class="note">관측 전용 · 매매 미사용 · ${esc(llmLabel)}</span>` +
+    `<button class="btn mini grow" onclick="refreshLlm(this)">지금 갱신</button></h3>` +
     (ai.thesis
       ? `<div class="line">${ai.thesis}</div>` +
         (ai.us_impact ? `<div class="line">${ai.us_impact}</div>` : '') +
@@ -1580,6 +1601,7 @@ function buildWatchSkeleton() {
       <div id="side-ai"></div>
     </div>
     <div id="side-dirpanel"></div>
+    <div id="side-datahealth"></div>
     <div class="card t1">
       <h3>봇 시야 차트 <span class="note" id="chart-note"></span>
         <span class="grow btnrow">
@@ -1600,36 +1622,66 @@ function buildWatchSkeleton() {
       </div>
       <div class="col">
         <div class="cols half" style="gap:10px">
-          <div class="col"><div class="card t2"><h3>모멘텀 RSI(14)</h3><div id="side-momentum"></div></div></div>
+          <div class="col"><div class="card t2"><h3>모멘텀 RSI(14) <span class="note">진행봉 포함 · 전략 조건부 도구</span></h3><div id="side-momentum"></div></div></div>
           <div class="col"><div id="side-deriv"></div></div>
         </div>
-        <div class="card t3"><h3>TF 수급 <span class="note">체결 델타 — 방향 판독의 재료</span></h3><div id="side-flow"></div></div>
+        <div class="card t3"><h3>TF 수급 <span class="note">봇이 마지막으로 저장한 확정봉 기록 · 현재 관측은 상단 방향 카드</span></h3><div id="side-flow"></div></div>
+        <div id="side-facts"></div>
         <div class="card t3"><h3>봇 판정 근거 <span class="note">마지막 관측</span></h3><div id="side-evidence"></div></div>
       </div>
     </div>`;
 }
-let aiFetchedFor = '';
-async function loadWatchAi() {
+const watchAiState = new Map();      // symbol -> { payload, fetchedAt, lastChecked }; DOM 복원용
+const watchAiRequests = new Map();   // symbol -> Promise; 동일 심볼 중복 생성 방지
+const WATCH_AI_RECHECK_MS = 10000;   // backend evidence-digest cache를 주기적으로 확인
+function renderWatchAi(j) {
+  const host = $('side-ai');
+  if (!host) return;
+  if (j && j.available) {
+    host.innerHTML = `<div class="card t1" style="height:100%"><h3>AI 근거 설명 <span class="note">${esc(j.model || '로컬 AI')} · 읽기 전용</span>
+      <button class="btn mini grow" onclick="loadWatchAi(true)">다시 확인</button></h3>
+      <div style="font-size:13px;line-height:1.65;padding:2px 0">${esc(j.text || '').replace(/\n/g, '<br>')}</div>
+      <div style="font-size:11px;color:var(--tertiary);margin-top:6px">${esc(j.caveat || '')}</div></div>`;
+    return;
+  }
+  host.innerHTML = `<div class="card t3" style="height:100%"><h3>AI 근거 설명
+    <button class="btn mini grow" onclick="loadWatchAi(true)">재시도</button></h3>
+    <div class="line" style="color:var(--secondary)">${esc((j && j.blank_reason) || '생성 실패')}</div></div>`;
+}
+function renderWatchAiLoading() {
+  const host = $('side-ai');
+  if (host) host.innerHTML = `<div class="card t1" style="height:100%"><h3>AI 근거 설명 <span class="note">로컬 AI · 읽기 전용</span></h3>
+    <div class="line" style="color:var(--secondary)">결정론적 증거를 읽고 설명을 쓰는 중… (최대 1~2분)</div></div>`;
+}
+async function loadWatchAi(force = false) {
+  const symbol = curSym;  // 늦은 응답이 다른 심볼 DOM을 덮지 않도록 요청 시점 캡처
   if (!$('side-ai')) return;
-  if (aiFetchedFor === curSym) return;   // 심볼당 1회(서버 캐시 5분 — 폴링마다 재요청 안 함)
-  aiFetchedFor = curSym;
-  $('side-ai').innerHTML = `<div class="card t1" style="height:100%"><h3>AI 방향 판독 <span class="note">로컬 AI · 참고용</span></h3>
-    <div class="line" style="color:var(--secondary)">전 축 데이터를 읽고 판독을 쓰는 중… (최대 1~2분, 로컬 모델)</div></div>`;
+  const cached = watchAiState.get(symbol);
+  if (cached) {
+    renderWatchAi(cached.payload);  // skeleton이 새 DOM을 만들어도 실제 payload로 즉시 복원
+    if (!force && Date.now() - cached.lastChecked < WATCH_AI_RECHECK_MS) return;
+    cached.lastChecked = Date.now();
+  }
+  if (!cached) renderWatchAiLoading();
+  let request = watchAiRequests.get(symbol);
+  if (!request) {
+    request = fetch('/api/observe/ai?symbol=' + encodeURIComponent(symbol)).then(async r => {
+      const payload = await r.json();
+      if (!r.ok) throw new Error(payload.blank_reason || `HTTP ${r.status}`);
+      return payload;
+    });
+    watchAiRequests.set(symbol, request);
+  }
   try {
-    const r = await fetch('/api/observe/ai?symbol=' + curSym);
-    const j = await r.json();
-    if (aiFetchedFor !== curSym) return;  // 그 사이 심볼이 바뀌었으면 버린다
-    if (j.available) {
-      $('side-ai').innerHTML = `<div class="card t1" style="height:100%"><h3>AI 방향 판독 <span class="note">${j.model || '로컬 AI'} · 참고용</span></h3>
-        <div style="font-size:13px;line-height:1.65;padding:2px 0">${(j.text || '').replace(/\n/g, '<br>')}</div>
-        <div style="font-size:11px;color:var(--tertiary);margin-top:6px">${j.caveat || ''}</div></div>`;
-    } else {
-      $('side-ai').innerHTML = `<div class="card t3"><h3>AI 방향 판독</h3>
-        <div class="line" style="color:var(--secondary)">${j.blank_reason || '생성 실패'}</div></div>`;
-    }
+    const payload = await request;
+    if (payload.available) watchAiState.set(symbol, {
+      payload, fetchedAt: Date.now(), lastChecked: Date.now()
+    });
+    if (curSym === symbol) renderWatchAi(payload);
   } catch (e) {
-    if (aiFetchedFor === curSym)
-      $('side-ai').innerHTML = `<div class="card t3"><h3>AI 방향 판독</h3><div class="line" style="color:var(--secondary)">요청 실패 — ${e}</div></div>`;
+    if (curSym === symbol) renderWatchAi({available: false, blank_reason: '요청 실패 — ' + e});
+  } finally {
+    if (watchAiRequests.get(symbol) === request) watchAiRequests.delete(symbol);
   }
 }
 function toggleTv() {
@@ -1645,7 +1697,19 @@ function flashSet(id, html) {
   if (el.innerHTML !== html) { el.innerHTML = html; el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash'); }
 }
 function fillWatch(j, silent) {
-  const live = j.live && j.live.last !== undefined ? j.live : null;
+  const live = j.live || {};
+  const livePrice = Number(live.last);
+  const livePriceOk = Number.isFinite(livePrice) && livePrice > 0;
+  const liveMark = Number(live.mark);
+  const planReferencePrice = Number.isFinite(liveMark) && liveMark > 0
+    ? liveMark : (livePriceOk ? livePrice : null);
+  const tickerOk = livePriceOk
+    && Number.isFinite(Number(live.high))
+    && Number.isFinite(Number(live.low))
+    && Number.isFinite(Number(live.volume_quote));
+  const fundingOk = live.funding_rate != null && Number.isFinite(Number(live.funding_rate));
+  const oiOk = live.open_interest != null
+    && Number.isFinite(Number(live.open_interest)) && Number(live.open_interest) > 0;
   const o = j.observed || {};
   const lv = o.levels || {};
   const botEye = o.available
@@ -1655,32 +1719,44 @@ function fillWatch(j, silent) {
   const overlayCell = (o.overlays || []).length
     ? `<div class="cell"><span class="k">경보</span><span class="v sm">${o.overlays.map(x => `<span class="chip warn">${x}</span>`).join(' ')}</span></div>` : '';
   const stripHtml =
-    cell(j.name || curSym, `<span id="w-price">${live ? num(live.last, 4) : '—'}</span> <span style="font-size:14px">${live ? pct(live.change_pct) : ''}</span>`, true) +
-    cell('24h 고/저', live ? `${num(live.high, 4)} / ${num(live.low, 4)}` : '미확인') +
-    cell('거래대금', live ? num(live.volume_quote / 1e6, 0) + 'M' : '미확인') +
-    cell('펀딩(8h)', live ? pct(live.funding_rate * 100, 4) : '미확인') +
-    cell('OI', live ? num(live.open_interest, 0) : '미확인') +
+    cell(j.name || curSym, `<span id="w-price">${livePriceOk ? num(livePrice, 4) : '—'}</span> <span style="font-size:14px">${livePriceOk ? pct(live.change_pct) : ''}</span>`, true) +
+    cell('24h 고/저', tickerOk ? `${num(live.high, 4)} / ${num(live.low, 4)}` : '미확인') +
+    cell('거래대금', tickerOk ? num(live.volume_quote / 1e6, 0) + 'M' : '미확인') +
+    cell('펀딩(8h)', fundingOk ? pct(live.funding_rate * 100, 4) : '미확인') +
+    cell('OI', oiOk ? num(live.open_interest, 0) : '미확인') +
     `<div class="cell"><span class="k">봇 관측</span><span class="v sm">${botEye}</span></div>` + overlayCell;
   if (silent) flashSet('watch-strip', stripHtml); else $('watch-strip').innerHTML = stripHtml;
   // 심볼 설명 전문 — 심볼(스트립) 바로 아래(대표님 2026-08-01: "뭐하는 코인인지 설명 누락 복구")
   $('watch-desc').textContent = j.description || '';
   $('watch-meta').textContent = '';
 
-  // 방향 판독 카드 — 롱/숏/관망 우위 + 근거 전체(규칙 기반, 봇 판정 아님)
+  // 근거 기반 방향 해석 — 미검증 다수결 대신 독립 그룹·신선도·모순·무효화를 그대로 표시.
   const d = j.direction;
   if (d) {
-    const vCls = d.verdict === '롱 우위' ? 'r' : (d.verdict === '숏 우위' ? 'f' : '');
-    const vChip = d.verdict === '관망' ? '<span class="chip dim" style="font-size:15px;padding:4px 12px">관망</span>'
-      : `<span class="${vCls}" style="font-size:22px;font-weight:700">${d.verdict}</span>`;
-    const rl = (d.reasons || []).map(x =>
+    const vCls = d.decision === 'LONG_BIAS' ? 'r' : (d.decision === 'SHORT_BIAS' ? 'f' : '');
+    const vChip = d.decision === 'ABSTAIN'
+      ? `<span class="chip dim" style="font-size:15px;padding:4px 12px">${esc(d.verdict || '판독 보류')}</span>`
+      : `<span class="${vCls}" style="font-size:22px;font-weight:700">${esc(d.verdict)}</span>`;
+    const rl = (d.groups || d.reasons || []).map(x =>
       `<div class="line" style="display:flex;gap:8px;align-items:baseline">
         <span class="chip ${x.side === '롱' ? 'good' : (x.side === '숏' ? 'bad' : 'dim')}" style="flex:none">${x.side}</span>
-        <span style="font-size:12.5px">${x.text}</span></div>`).join('');
-    $('side-direction').innerHTML = `<div class="card t1" style="height:100%"><h3>방향 판독 <span class="note">규칙 기반 · 참고용 — 봇 판정 아님</span></h3>
+        <span style="font-size:12.5px"><b>${esc(x.label || '')}</b>${x.label ? ' · ' : ''}${esc(x.text || '')}</span></div>`).join('');
+    const detailRows = (label, rows) => (rows || []).length
+      ? `<div style="font-size:11px;color:var(--tertiary);margin-top:6px"><b>${label}</b> · ${(rows || []).map(esc).join(' · ')}</div>` : '';
+    const cal = d.calibration || {};
+    const balance = Number(d.evidence_balance || 0);
+    const balanceLabel = `${balance > 0 ? '+' : ''}${balance.toFixed(2)}`;
+    $('side-direction').innerHTML = `<div class="card t1" style="height:100%"><h3>근거 기반 방향 해석 <span class="note">${esc(d.target_horizon || '')} · 읽기 전용</span></h3>
       <div style="display:flex;align-items:baseline;gap:12px;padding:4px 0 8px">${vChip}
-        <span style="font-size:12px;color:var(--tertiary)">롱 ${d.long_score} · 숏 ${d.short_score}</span></div>
+        <span style="font-size:12px;color:var(--tertiary)">근거 균형 ${balanceLabel} · 독립 기여 ${d.decisive_group_count || 0}그룹</span></div>
+      <div style="font-size:11px;color:var(--secondary);margin-bottom:5px">${esc(cal.note || '검증 신뢰도 미산출')}</div>
       ${rl || '<div class="line" style="color:var(--secondary)">판독 근거가 아직 없습니다(봇 관측 대기).</div>'}
-      <div style="font-size:11px;color:var(--tertiary);margin-top:6px">${d.note || ''}</div></div>`;
+      ${detailRows('왜 보류인가', d.abstain_reasons)}
+      ${detailRows('모순', d.contradictions)}
+      ${detailRows('데이터 상태', d.missing_or_stale)}
+      ${detailRows('무효화', d.invalidation)}
+      ${d.plan_context ? `<div style="font-size:11px;color:var(--tertiary);margin-top:6px"><b>봇 의견(점수 제외)</b> · ${esc(d.plan_context)}</div>` : ''}
+      <div style="font-size:11px;color:var(--tertiary);margin-top:6px">${esc(d.note || '')}</div></div>`;
   } else if ($('side-direction')) $('side-direction').innerHTML = '';
 
   // 방향 데이터 패널 — 풀폭 축 타일 그리드(2026-08-04 가독성 개편). 한 타일 = 한 축의 전부:
@@ -1731,18 +1807,23 @@ function fillWatch(j, silent) {
     };
     const sideTx = (lean) => lean === 'long' ? '<span class="side r">롱</span>'
       : (lean === 'short' ? '<span class="side f">숏</span>' : '');
-    const tile = (a) => `<div class="axis" title="${(a.read || '').replace(/"/g, '&quot;')}">
-      <div class="hd"><span class="dot ${a.lean}"></span><span class="lb">${a.label}</span></div>
-      <div class="vl">${a.value}${sideTx(a.lean)}</div>
+    const axisQ = { current: '현재', received_only: '수신시각만', stale: '오래됨', unusable: '사용 불가' };
+    const tile = (a) => {
+      const lean = a.lean === 'long' || a.lean === 'short' ? a.lean : 'neutral';
+      return `<div class="axis" title="${esc(a.read || '')}">
+      <div class="hd"><span class="dot ${lean}"></span><span class="lb">${esc(a.label || '')}</span></div>
+      <div class="vl">${esc(a.value == null ? '—' : a.value)}${sideTx(lean)}</div>
       ${meterHtml(a)}
-      <div class="rd">${a.read || ''}</div></div>`;
+      <div class="rd">${esc(a.read || '')}</div>
+      <div style="font-size:9.5px;color:var(--tertiary);margin-top:4px">${esc(a.source || '원천 미표기')} · ${esc(axisQ[a.quality] || a.quality || '품질 미표기')}</div></div>`;
+    };
     const byLabel = new Map(axes.map(a => [a.label, a]));
     const used = new Set();
     let grid = '';
     for (const [gname, labels] of GROUPS) {
       const present = labels.filter(l => byLabel.has(l));
       if (!present.length) continue;
-      grid += `<div class="axgroup">${gname}<span class="ln"></span></div>`;
+      grid += `<div class="axgroup">${esc(gname)}<span class="ln"></span></div>`;
       grid += present.map(l => { used.add(l); return tile(byLabel.get(l)); }).join('');
     }
     const rest = axes.filter(a => !used.has(a.label));
@@ -1752,11 +1833,11 @@ function fillWatch(j, silent) {
     const t = dp.tally || { long: 0, short: 0, neutral: 0 };
     const tot = Math.max(1, t.long + t.short + t.neutral);
     const fails = (dp.failures || []).length
-      ? `<div style="font-size:11px;color:var(--warn);margin-top:8px">수집 실패 축: ${dp.failures.join(', ')}</div>` : '';
+      ? `<div style="font-size:11px;color:var(--warn);margin-top:8px">수집 실패 축: ${esc(dp.failures.join(', '))}</div>` : '';
     flashSet('side-dirpanel', `<div class="card t2"><h3>방향 데이터
-        <span class="note">수급·파생·옵션·심리 — 전 축 무키 공개 데이터 · 타일에 마우스를 올리면 판독 전문</span>
+        <span class="note">수급·파생·옵션·심리 — 공개 API + 봇 coherent facts · 호버 시 판독 전문</span>
         <span class="grow" style="display:flex;align-items:center;gap:10px;font-weight:400;font-size:12px">
-          <span>집계 <b style="font-size:13px">${dp.tilt}</b></span>
+          <span>라벨 수(미보정) <b style="font-size:13px">${dp.tilt}</b></span>
           <span class="tiltbar" style="width:120px">
             <i class="L" style="width:${t.long / tot * 100}%"></i><i class="N" style="width:${t.neutral / tot * 100}%"></i><i class="S" style="width:${t.short / tot * 100}%"></i></span>
           <span style="color:var(--tertiary)">롱 ${t.long} · 중립 ${t.neutral} · 숏 ${t.short}</span>
@@ -1766,9 +1847,52 @@ function fillWatch(j, silent) {
   } else if ($('side-dirpanel')) {
     // 전 축 실패여도 서버는 failures[] 로 사유를 준다 — 패널을 지워 실패를 숨기지 않는다(T2 검수).
     const fails = (dp && dp.failures && dp.failures.length)
-      ? `<div style="font-size:11px;color:var(--warn);margin-top:8px">수집 실패 축: ${dp.failures.join(', ')}</div>` : '';
+      ? `<div style="font-size:11px;color:var(--warn);margin-top:8px">수집 실패 축: ${esc(dp.failures.join(', '))}</div>` : '';
     $('side-dirpanel').innerHTML = `<div class="card t2"><h3>방향 데이터</h3>
-      <div class="empty">방향 축을 수집하지 못했습니다${dp && dp.reason ? ' — ' + dp.reason : ''}</div>${fails}</div>`;
+      <div class="empty">방향 축을 수집하지 못했습니다${dp && dp.reason ? ' — ' + esc(dp.reason) : ''}</div>${fails}</div>`;
+  }
+
+  // 원천별 사실 검증표 — 값보다 source/event/received/window/quality를 먼저 보여준다.
+  const catalog = j.data_catalog;
+  if (catalog && $('side-datahealth')) {
+    const items = catalog.items || [];
+    const groups = [...new Set(items.map(x => x.group || '기타'))];
+    const qkr = { current: '현재', provisional: '진행 중', received_only: '수신시각만',
+      stale: '오래됨', unusable: '사용 불가', missing: '누락' };
+    const age = (v) => {
+      if (v == null || !isFinite(v)) return '시각 없음';
+      const n = Number(v);
+      if (n < 0) return `미래 ${Math.abs(n).toFixed(0)}초`;
+      return n < 90 ? `${n.toFixed(0)}초 전`
+        : n < 86400 ? `${(n / 60).toFixed(1)}분 전`
+        : `${(n / 86400).toFixed(1)}일 전`;
+    };
+    const at = (v) => v == null || !isFinite(v) ? '미확인'
+      : new Date(Number(v) * 1000).toLocaleString('ko-KR', { hour12:false, month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit' });
+    const clock = (x) => {
+      const window = x.window_start != null || x.window_end != null
+        ? ` · 창 ${at(x.window_start)}~${at(x.window_end)}` : '';
+      return `event ${age(x.event_age_s)} · 수신 ${age(x.received_age_s)}${window}`;
+    };
+    const state = (x) => x.status === 'forming'
+      ? `형성 ${Number(x.progress_pct || 0).toFixed(0)}%`
+      : ({ closed: '확정', point: '현재값', published: '발표값', rolling_24h: '24h 이동창',
+          closed_facts: '확정 사실' }[x.status] || x.status || '상태 없음');
+    const block = (g, idx) => {
+      const rows = items.filter(x => (x.group || '기타') === g).map(x => `<tr>
+        <td><b>${esc(x.label || '')}</b><div style="font-size:10px;color:var(--tertiary)">${esc(x.role || '')}</div></td>
+        <td>${esc(x.source || '')}<div style="font-size:10px;color:var(--tertiary)">${esc(x.endpoint || '')}</div></td>
+        <td>${esc(state(x))}<div style="font-size:10px;color:var(--tertiary)">${esc(clock(x))}</div></td>
+        <td><span class="chip ${x.quality === 'current' ? 'good' : (x.quality === 'provisional' || x.quality === 'received_only' ? 'dim' : 'warn')}">${esc(qkr[x.quality] || x.quality || '미확인')}</span>
+          ${x.quality_reason ? `<div style="font-size:10px;color:var(--tertiary)">${esc(x.quality_reason)}</div>` : ''}</td></tr>`).join('');
+      return `<details ${idx === 0 ? 'open' : ''}><summary style="cursor:pointer;padding:7px 0;color:var(--secondary)">${esc(g)} · ${items.filter(x => (x.group || '기타') === g).length}개</summary>
+        <table class="zb"><tr><th>항목·용도</th><th>원천</th><th>창·시계</th><th>품질</th></tr>${rows}</table></details>`;
+    };
+    const c = catalog.counts || {};
+    $('side-datahealth').innerHTML = `<div class="card t2"><h3>관측 데이터 검증표
+      <span class="note">원천·사건시각·수신시각·봉 상태를 분리</span>
+      <span class="grow" style="font-size:11px;color:var(--tertiary)">현재 ${c.current || 0} · 진행 ${c.provisional || 0} · 시각제한 ${c.received_only || 0} · 문제 ${(c.stale || 0) + (c.unusable || 0) + (c.missing || 0)}</span></h3>
+      ${groups.map(block).join('')}<div style="font-size:10.5px;color:var(--tertiary);margin-top:7px">${esc(catalog.note || '')}</div></div>`;
   }
   loadWatchAi();
 
@@ -1804,30 +1928,56 @@ function fillWatch(j, silent) {
   $('lv-micro').innerHTML = mkTable(allRows.filter(x => !x.structural));
 
   const mom = j.momentum || {};
+  const momMeta = j.momentum_meta || {};
   $('side-momentum').innerHTML = Object.keys(TF_KR).map(tf => {
     const v = mom[tf];
+    const m = momMeta[tf] || {};
     const w = v == null ? 0 : Math.max(2, Math.min(100, v));
     const col = v == null ? 'var(--tertiary)' : (v >= 70 ? 'var(--rise)' : (v <= 30 ? 'var(--fall)' : 'var(--secondary)'));
-    const tag = v == null ? '' : (v >= 70 ? ' 과열' : (v <= 30 ? ' 과매도' : ''));
+    const tag = v == null ? '' : (v >= 70 ? ' 과매수권' : (v <= 30 ? ' 과매도권' : ''));
+    const clockBase = m.state === 'forming'
+      ? ` · 측정 진행 ${Number(m.elapsed_min || 0).toFixed(0)}/${Number(m.target_min || 0).toFixed(0)}분 (${Number(m.progress_pct || 0).toFixed(0)}%)`
+      : (m.state === 'closed' ? ' · 확정봉' : '');
+    const clock = clockBase + (m.age_s != null ? ` · 관측 ${Number(m.age_s).toFixed(0)}초 전` : '');
     return `<div class="kv"><span class="k" style="white-space:nowrap">${TF_KR[tf]}</span>
       <span class="v" style="display:flex;align-items:center;gap:8px;min-width:170px;justify-content:flex-end">
         <span style="flex:0 0 90px;height:3px;border-radius:2px;background:var(--surface-2);position:relative;overflow:hidden">
           <span style="position:absolute;left:0;top:0;bottom:0;width:${w}%;background:${col}"></span></span>
-        <span style="color:${col}">${v == null ? '—' : v}${tag}</span></span></div>`;
-  }).join('');
+        <span style="color:${col}">${v == null ? '—' : v}${tag}</span></span></div>
+        <div style="font-size:10.5px;color:var(--tertiary);text-align:right;margin-top:-4px">${clock || '관측 시각 미확인'}</div>`;
+  }).join('') + `<div style="font-size:10.5px;color:var(--tertiary);margin-top:7px">RSI는 단독 롱·숏 표가 아닙니다. 평균회귀 반전, 재진입 확인, 과열 추격 차단처럼 전략별 동반조건과 함께 해석합니다.</div>`;
 
   // CVD 기울기·가격-델타 괴리 컬럼 복원(2026-08-01 그록 개편에서 소실 — 수급 판단의 핵심 재료)
   const flowRows = (o.bar_flow || []).map(f =>
     `<tr><td>${f.tf}</td><td>${f.delta_ratio != null ? pct(f.delta_ratio * 100, 1) : '—'}</td>` +
     `<td>${f.delta_z != null ? Number(f.delta_z).toFixed(2) : '—'}</td>` +
     `<td>${f.cvd_slope != null ? Number(f.cvd_slope).toFixed(3) : '—'}</td>` +
-    `<td>${f.divergence != null ? Number(f.divergence).toFixed(3) : '—'}</td></tr>`).join('');
+    `<td>${f.divergence != null ? Number(f.divergence).toFixed(3) : '—'}</td>` +
+    `<td>${f.baseline_bars ?? '—'}/${f.window_bars ?? '—'}</td></tr>`).join('');
   $('side-flow').innerHTML = flowRows
-    ? `<table class="zb"><tr><th>TF</th><th>순매수</th><th>z</th><th>CVD 기울기</th><th>괴리</th></tr>${flowRows}</table>`
+    ? `<table class="zb"><tr><th>확정 TF</th><th>순매수</th><th>z</th><th>CVD 기울기</th><th>괴리</th><th>기준/창</th></tr>${flowRows}</table>
+       <div style="font-size:10.5px;color:var(--tertiary);margin-top:6px">아래 값은 봇 스냅샷${o.age_min != null ? `(${esc(o.age_min)}분 전)` : ''}의 마지막 확정봉 기록이며 현재 형성봉 값이 아닙니다.</div>`
     : '<div class="line" style="color:var(--secondary)">봇 관측 없음 — 시세는 살아 있어도 근거·수급은 봇 스냅샷입니다.</div>';
 
-  const planDist = (j.plan && live && j.plan.entry_low != null)
-    ? ((j.plan.entry_low + (j.plan.entry_high ?? j.plan.entry_low)) / 2 / live.last - 1) * 100 : null;
+  const volRows = (o.range_vol || []).map(x => `<tr><td>${esc(x.tf)}</td>
+    <td>${x.gk_vol == null ? '—' : Number(x.gk_vol).toFixed(5)}</td>
+    <td>${x.rs_vol == null ? '—' : Number(x.rs_vol).toFixed(5)}</td>
+    <td>${x.gk_pct == null ? '—' : Number(x.gk_pct).toFixed(1)}</td>
+    <td>${x.samples ?? '—'}/${x.baseline_bars ?? '—'}/${x.window_bars ?? '—'}</td></tr>`).join('');
+  const trendRows = (o.trend || []).map(x => {
+    const emas = Object.entries(x.ema || {}).map(([p, v]) => `E${esc(p)} ${v == null ? '—' : num(v, 4)}`).join(' · ');
+    return `<tr><td>${esc(x.tf)}</td><td>${emas || '—'}</td>
+      <td>${x.slope_atr_per_bar == null ? '—' : Number(x.slope_atr_per_bar).toFixed(4)}</td>
+      <td>${x.slope_lookback ?? '—'}/${x.window_bars ?? '—'}</td></tr>`;
+  }).join('');
+  $('side-facts').innerHTML = (volRows || trendRows) ? `<div class="card t3"><h3>저장 파생 팩트
+      <span class="note">봇 coherent 확정봉 계산 · 스냅샷 ${o.age_min != null ? esc(o.age_min) + '분 전' : '시각 미확인'}</span></h3>
+    ${volRows ? `<div style="font-size:11px;color:var(--secondary);margin:4px 0">범위 변동성</div><table class="zb"><tr><th>TF</th><th>GK</th><th>RS</th><th>GK 백분위</th><th>표본/기준/창</th></tr>${volRows}</table>` : ''}
+    ${trendRows ? `<div style="font-size:11px;color:var(--secondary);margin:9px 0 4px">추세 팩트</div><table class="zb"><tr><th>TF</th><th>EMA</th><th>기울기(ATR/봉)</th><th>기울기창/전체창</th></tr>${trendRows}</table>` : ''}
+    <div style="font-size:10.5px;color:var(--tertiary);margin-top:6px">현재 전략 판정이 아니라 저장된 관측 사실입니다. null은 0이 아니라 해당 계산의 기권입니다.</div></div>` : '';
+
+  const planDist = (j.plan && planReferencePrice != null && j.plan.entry_low != null)
+    ? ((j.plan.entry_low + (j.plan.entry_high ?? j.plan.entry_low)) / 2 / planReferencePrice - 1) * 100 : null;
   const pendingLegRows = (j.plan?.pending_legs || []).slice(1).map(x =>
     `<div class="kv"><span class="k">추가 진입 (${x.role || x.leg_id})</span>` +
     `<span class="v">${num(x.entry_low, 4)} ~ ${num(x.entry_high, 4)} · ${fmtTtl(x.ttl_min)}</span></div>`

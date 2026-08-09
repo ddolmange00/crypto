@@ -63,6 +63,11 @@ from typing import List, Mapping, Optional
 from auto_trade.manage.charter import effective_be_earn_r
 from auto_trade.manage.lifecycle import _DEFAULT_GIVEBACK_CAP, _DEFAULT_PROOF_R
 from auto_trade.manage.models import Situation, SituationFact
+from auto_trade.manage.evaluations import (
+    PredicateState,
+    ProducerEvaluationBatchV1,
+    build_producer_batch,
+)
 from auto_trade.manage.payoff import (
     PayoffConfig,
     net_breakeven_price,
@@ -236,7 +241,7 @@ def _is_resolvable_regime(regime: Optional[MarketRegime]) -> bool:
     return regime is not None and regime is not MarketRegime.UNKNOWN
 
 
-def classify_soft_situations(
+def _classify_soft_facts(
     frame: ManageFrame,
     *,
     favorable_r: Optional[float],
@@ -399,4 +404,145 @@ def classify_soft_situations(
     return tuple(facts)
 
 
-__all__ = ["BREAKEVEN_EARNED_R_KEY", "SoftFactConfig", "classify_soft_situations"]
+_SOFT_SITUATIONS = (
+    Situation.BREAKEVEN_EARNED,
+    Situation.EXHAUSTION_GIVEBACK,
+    Situation.TREND_ALIVE,
+    Situation.HEALTHY_PULLBACK,
+    Situation.REGIME_TRANSITION,
+    Situation.MACRO_FAVORABLE_HOLD,
+)
+
+
+def evaluate_soft_situations(
+    frame: ManageFrame,
+    *,
+    favorable_r: Optional[float],
+    max_favorable_r: Optional[float],
+    momentum_value: Optional[float],
+    structure_value: Optional[float],
+    current_regime: Optional[MarketRegime],
+    birth_regime: Optional[MarketRegime],
+    config: SoftFactConfig,
+    payoff_config: PayoffConfig,
+    macro_context: Optional[MarketContext] = None,
+    risk_score_config: Optional[RiskScoreConfig] = None,
+    proof_r: Optional[float] = None,
+    giveback_cap_r: Optional[float] = None,
+) -> ProducerEvaluationBatchV1:
+    """Evaluate each soft predicate once with explicit missing-input states."""
+    facts = _classify_soft_facts(
+        frame,
+        favorable_r=favorable_r,
+        max_favorable_r=max_favorable_r,
+        momentum_value=momentum_value,
+        structure_value=structure_value,
+        current_regime=current_regime,
+        birth_regime=birth_regime,
+        config=config,
+        payoff_config=payoff_config,
+        macro_context=macro_context,
+        risk_score_config=risk_score_config,
+        proof_r=proof_r,
+        giveback_cap_r=giveback_cap_r,
+    )
+    by_situation = {fact.situation: fact for fact in facts}
+    fav = _finite(favorable_r)
+    peak = _finite(max_favorable_r)
+    momentum = _finite(momentum_value)
+    structure = _finite(structure_value)
+    regime_missing = not (
+        _is_resolvable_regime(birth_regime) and _is_resolvable_regime(current_regime)
+    )
+    macro_missing = macro_context is None or fav is None
+    if macro_context is not None and synthesize_risk_score(
+        macro_context.us_market, risk_score_config
+    ) is None:
+        macro_missing = True
+    unavailable = {
+        Situation.BREAKEVEN_EARNED: fav is None,
+        Situation.EXHAUSTION_GIVEBACK: fav is None or peak is None,
+        Situation.TREND_ALIVE: fav is None or peak is None or momentum is None,
+        Situation.HEALTHY_PULLBACK: (
+            fav is None or peak is None or momentum is None or structure is None
+        ),
+        Situation.REGIME_TRANSITION: regime_missing,
+        Situation.MACRO_FAVORABLE_HOLD: macro_missing,
+    }
+    rows = []
+    for situation in _SOFT_SITUATIONS:
+        fact = by_situation.get(situation)
+        if fact is not None:
+            state, reason, refs = (
+                PredicateState.FIRED,
+                "predicate_true",
+                fact.evidence_refs,
+            )
+        elif unavailable[situation]:
+            state, reason, refs = PredicateState.UNEVALUABLE, "required_input_missing", ()
+        else:
+            state, reason, refs = PredicateState.NOT_FIRED, "predicate_false", ()
+        rows.append((situation.value, situation, state, reason, refs))
+    return build_producer_batch(
+        producer_id="manage.soft",
+        producer_version="soft.v1",
+        observed_at=frame.observed_at,
+        input_payload={
+            "frame": frame,
+            "favorable_r": favorable_r,
+            "max_favorable_r": max_favorable_r,
+            "momentum_value": momentum_value,
+            "structure_value": structure_value,
+            "current_regime": current_regime,
+            "birth_regime": birth_regime,
+            "config": config,
+            "payoff_config": payoff_config,
+            "macro_context": macro_context,
+            "risk_score_config": risk_score_config,
+            "proof_r": proof_r,
+            "giveback_cap_r": giveback_cap_r,
+        },
+        rows=rows,
+    )
+
+
+def classify_soft_situations(
+    frame: ManageFrame,
+    *,
+    favorable_r: Optional[float],
+    max_favorable_r: Optional[float],
+    momentum_value: Optional[float],
+    structure_value: Optional[float],
+    current_regime: Optional[MarketRegime],
+    birth_regime: Optional[MarketRegime],
+    config: SoftFactConfig,
+    payoff_config: PayoffConfig,
+    macro_context: Optional[MarketContext] = None,
+    risk_score_config: Optional[RiskScoreConfig] = None,
+    proof_r: Optional[float] = None,
+    giveback_cap_r: Optional[float] = None,
+) -> tuple[SituationFact, ...]:
+    """Compatibility projection of the canonical three-state soft evaluation."""
+    return evaluate_soft_situations(
+        frame,
+        favorable_r=favorable_r,
+        max_favorable_r=max_favorable_r,
+        momentum_value=momentum_value,
+        structure_value=structure_value,
+        current_regime=current_regime,
+        birth_regime=birth_regime,
+        config=config,
+        payoff_config=payoff_config,
+        macro_context=macro_context,
+        risk_score_config=risk_score_config,
+        proof_r=proof_r,
+        giveback_cap_r=giveback_cap_r,
+    ).facts
+
+
+__all__ = [
+    "BREAKEVEN_EARNED_R_KEY",
+    "SoftFactConfig",
+    "classify_soft_situations",
+    "evaluate_soft_situations",
+]

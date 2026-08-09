@@ -2,7 +2,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from auto_trade.manage.classifier import classify_hard_situations
+from auto_trade.manage.classifier import classify_hard_situations, evaluate_hard_situations
+from auto_trade.manage.evaluations import PredicateState
 from auto_trade.manage.models import ManageAction, Priority, Situation
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.manage.priority import resolve_manage_action
@@ -65,6 +66,19 @@ def test_missing_upside_boundaries_abstain_conservatively():
     )
     facts = classify_hard_situations(_frame(mark_price=60.0, position=pos))
     assert {f.situation for f in facts} == {Situation.NO_MATERIAL_CHANGE}
+
+
+def test_hard_evaluation_distinguishes_missing_boundary_from_false_predicate():
+    pos = _position(
+        liquidation_guard_price=50.0,
+        invalidation_price=None,
+        take_profit_1=120.0,
+    )
+    batch = evaluate_hard_situations(_frame(mark_price=100.0, position=pos))
+    states = {item.situation: item.state for item in batch.evaluations}
+    assert states[Situation.STRUCTURAL_INVALIDATION] is PredicateState.UNEVALUABLE
+    assert states[Situation.TP1_REACHED] is PredicateState.NOT_FIRED
+    assert states[Situation.NO_MATERIAL_CHANGE] is PredicateState.FIRED
 
 
 def test_missing_guard_on_open_position_emits_degraded():

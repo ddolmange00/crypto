@@ -1,5 +1,6 @@
 """Manifest for the active A5_htf_day_pullback weapon."""
 
+from auto_trade.observe.indicators import wilder_lookback
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
@@ -21,6 +22,7 @@ _EMA_FAST_15M = 20
 _EMA_FAST_1H = 20
 _EMA_SLOW_1H = 50
 _M15_EMA_BARS = ema_lookback(_EMA_FAST_15M) + 1
+_M15_REQUIRED_BARS = max(_M15_EMA_BARS, wilder_lookback(14) + 1)
 _H1_EMA_BARS = ema_lookback(_EMA_SLOW_1H)
 
 SPEC = StrategySpec(
@@ -40,16 +42,19 @@ SPEC = StrategySpec(
     candle_requirements=(
         CandleRequirement(
             Timeframe.M15,
-            _M15_EMA_BARS,  # was legacy _MIN_BARS_15M 30 (day_15m_signal.py:52)
+            _M15_REQUIRED_BARS,
             900.0,
             GapPolicy.REJECT,
             lookback_parameter="a5_lookback_bars_15m",
+            indicator_period_parameters=("a5_atr_period",),
+            trigger_excluded_indicator_parameters=("a5_atr_period",),
         ),
         CandleRequirement(
             Timeframe.H1,
             _H1_EMA_BARS,  # was legacy _MIN_BARS_1H 50 (day_15m_signal.py:53)
             3600.0,
             GapPolicy.REJECT,
+            indicator_period_parameters=("a5_atr_period_1h",),
         ),
     ),
     parameters={

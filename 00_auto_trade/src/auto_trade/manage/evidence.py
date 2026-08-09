@@ -63,7 +63,9 @@ from auto_trade.observe.indicators import (
     confirmed_swing_highs,
     confirmed_swing_lows,
     hurst_exponent,
+    wilder_adx_lookback,
     wilder_adx,
+    wilder_lookback,
     wilder_atr,
 )
 from auto_trade.observe.models import CandleBar, Timeframe
@@ -77,6 +79,11 @@ from auto_trade.strategy.models import Side
 # here and drift-locked by a unit test asserting membership in CORE_FIELD_NAMES.
 _TAKER_FIELD = "taker_buy_sell_ratio"
 _LSR_FIELD = "long_short_ratio"
+
+# Production manage runs on M3 irrespective of the selected weapon bundle.  Keep its
+# closed-candle suffix and fetch floor outside the weapon roster so single-weapon replay
+# cannot silently remove or resize the management evidence window.
+MANAGE_CANDLE_WINDOW_BARS = max(wilder_lookback(14), wilder_adx_lookback(14))
 
 # Only VPVR high-volume nodes are "major" enough to anchor a structural read (parity with
 # payoff.py::_MAJOR_ANCHOR_KINDS — thinner kinds are noise). POC was carried here as a "harmless
@@ -586,4 +593,8 @@ def build_group_evidence(
     return evidence
 
 
-__all__ = ["ManageEvidenceConfig", "build_group_evidence"]
+__all__ = [
+    "MANAGE_CANDLE_WINDOW_BARS",
+    "ManageEvidenceConfig",
+    "build_group_evidence",
+]

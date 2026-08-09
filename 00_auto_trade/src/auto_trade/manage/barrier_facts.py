@@ -140,7 +140,8 @@ def _panic_break_suppresses_bank(
     approach forfeits the statistically dominant continuation. Only that one measured cell suppresses
     the bank:
 
-    * ``approach is None`` — MISSING (fewer than 21 H1 bars OR an uncomputable RSI), never a
+    * ``approach is None`` — MISSING (fewer than the 140-bar RSI14 warm-up OR an
+      uncomputable RSI), never a
       judgment: fire as today.
     * ``approaching`` must be the face this position banks against (LONG banks at resistance, SHORT
       at support). NOTE (quant REFUTE, tautology made explicit): for the REAL organ this face check

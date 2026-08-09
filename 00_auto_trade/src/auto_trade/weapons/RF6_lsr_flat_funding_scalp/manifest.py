@@ -16,6 +16,7 @@ Freshness dials (cadence facts, not profit constants):
   + 30s scan worst case, capped at the 180s scalp frame dial).
 """
 
+from auto_trade.observe.indicators import wilder_adx_lookback, wilder_lookback
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.observe.source_fields import SOURCE_NAME
 from auto_trade.strategy.manifest import WeaponManifest
@@ -72,16 +73,19 @@ SPEC = StrategySpec(
         # one closed bar of the respective timeframe.
         CandleRequirement(
             Timeframe.M15,
-            50,
+            max(50, wilder_lookback(14) + 1),
             900.0,
             GapPolicy.REJECT,
             lookback_parameter="rf6_lookback_15m",
+            indicator_period_parameters=("rf6_rsi_period", "rf6_atr_period"),
+            trigger_excluded_indicator_parameters=("rf6_atr_period",),
         ),
         CandleRequirement(
             Timeframe.H1,
-            52,
+            max(52, wilder_adx_lookback(14)),
             3600.0,
             GapPolicy.REJECT,
+            indicator_period_parameters=("rf6_adx_period",),
             lookback_parameter="rf6_lookback_1h",
         ),
     ),

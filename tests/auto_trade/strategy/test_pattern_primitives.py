@@ -10,10 +10,43 @@ from auto_trade.strategy.pattern_primitives import (
     PatternLineRole,
     PatternPivot,
     PatternPivotKind,
+    supertrend_lookback,
+    warmed_supertrend,
+    warmed_wilder_rsi,
 )
 
 
 NOW = datetime(2026, 7, 18, 12, tzinfo=timezone.utc)
+
+
+def test_warmed_rsi_and_supertrend_use_fixed_prefix_independent_windows() -> None:
+    values = tuple(100.0 + i + (0.5 if i % 3 == 0 else -0.25) for i in range(120))
+    values = values + tuple(100.0 + i for i in range(120, 160))
+    assert warmed_wilder_rsi(values[-139:], 14) is None
+    assert warmed_wilder_rsi(values, 14) == warmed_wilder_rsi(values[-140:], 14)
+    assert supertrend_lookback(10) == 100
+
+    from auto_trade.observe.models import CandleBar
+
+    bars = tuple(
+        CandleBar(
+            open_time=NOW + timedelta(minutes=5 * i),
+            close_time=NOW + timedelta(minutes=5 * (i + 1)),
+            open=values[i], high=values[i] + 1.0, low=values[i] - 1.0,
+            close=values[i] + 0.2, volume=10.0,
+        )
+        for i in range(120)
+    )
+    assert warmed_supertrend(bars[-99:], 10, 3.0) is None
+    assert warmed_supertrend(bars, 10, 3.0) == warmed_supertrend(bars[-100:], 10, 3.0)
+
+
+def test_trigger_exclusion_keeps_prior_organs_causal() -> None:
+    values = tuple(100.0 + 0.1 * i + (0.4 if i % 2 else -0.4) for i in range(141))
+    changed = values[:-1] + (values[-1] + 20.0,)
+
+    assert warmed_wilder_rsi(values[:-1], 14) == warmed_wilder_rsi(changed[:-1], 14)
+    assert warmed_wilder_rsi(values, 14) != warmed_wilder_rsi(changed, 14)
 
 
 def _pivot(kind: PatternPivotKind, price: float, index: int) -> PatternPivot:

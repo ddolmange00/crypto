@@ -319,10 +319,23 @@ def test_x10_corrupt_store_boot_fails_closed(tmp_path) -> None:
     # (which would clear the kill and arm entries). The runtime fails CLOSED — it cannot even
     # open the durable store (raises), so it never reaches a state where it could arm entries.
     main_db = tmp_path / "runtime.sqlite3"
-    main_db.write_bytes(b"not a sqlite database at all -- corrupt bytes" * 64)
+    # Simulate corruption AFTER the old process has exited.  Overwriting Runtime A's live path
+    # is not that scenario: on Windows a still-open WAL handle may checkpoint after the write
+    # and legitimately restore the main DB, making this test depend on GC timing.  Checkpoint
+    # the durable truth, copy it to a handle-isolated restart path, then corrupt that copy.
+    connection = sqlite3.connect(main_db)
+    try:
+        connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    finally:
+        connection.close()
+    restart_dir = tmp_path / "corrupt-restart"
+    restart_dir.mkdir()
+    restart_db = restart_dir / "runtime.sqlite3"
+    restart_db.write_bytes(main_db.read_bytes())
+    restart_db.write_bytes(b"not a sqlite database at all -- corrupt bytes" * 64)
 
     with pytest.raises(sqlite3.DatabaseError):
-        b, _, _ = _build(tmp_path, transport=transport)
+        b, _, _ = _build(restart_dir, transport=transport)
         asyncio.run(_boot_authority(b))
 
 

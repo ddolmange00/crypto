@@ -157,8 +157,10 @@ def test_identical_price_touches_survive_float_mean_drift() -> None:
     틱 그리드에서 동일가 이중 고점은 흔한 시장 상태이지 호출자 버그가 아니다.
     """
     price = BASE + 0.1
-    assert sum([price] * 6) / 6 < price, "픽스처 전제: 이 가격·터치 수가 1 ULP 낙하를 재현해야 한다"
-    candles = _resistance_touch_series((price,) * 6)
+    touch_count = next(
+        count for count in range(2, 65) if sum([price] * count) / count < price
+    )
+    candles = _resistance_touch_series((price,) * touch_count)
 
     facts = build_swing_levels(
         candles, timeframe="1h", watermark=candles[-1].close_time, config=CONFIG
@@ -166,7 +168,7 @@ def test_identical_price_touches_survive_float_mean_drift() -> None:
 
     assert len(facts) == 1, "동일가 터치들은 raise 가 아니라 수평선 하나가 되어야 한다"
     level = facts[0]
-    assert level.touch_count == 6
+    assert level.touch_count == touch_count
     assert (level.low, level.high) == (price, price)
     assert level.low <= level.price <= level.high
 

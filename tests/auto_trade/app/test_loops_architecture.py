@@ -117,7 +117,7 @@ def test_passive_tape_tick_outlives_one_public_rest_timeout() -> None:
 
 def _imports(path: Path) -> tuple[str, ...]:
     names: list[str] = []
-    tree = ast.parse(path.read_text())
+    tree = ast.parse(path.read_text(encoding="utf-8"))
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             names.extend(alias.name for alias in node.names)

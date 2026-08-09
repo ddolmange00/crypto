@@ -29,6 +29,7 @@ from datetime import datetime
 from typing import Optional, Sequence
 
 from auto_trade.observe.models import CandleBar
+from auto_trade.observe.indicators import wilder_lookback
 from auto_trade.observe.sources.binance_ws import (
     CASCADE_NOTIONAL_FLOOR_USDT,
     ForceOrderRead,
@@ -38,12 +39,13 @@ from auto_trade.observe.sources.binance_ws import (
 CASCADE_RANGE_ATR15_MULT = 2.0
 #: ATR period for the 15m yardstick — the shared Wilder default every other consumer uses.
 CASCADE_ATR15_PERIOD = 14
-#: PINNED input window for that ATR (bars): period + 1 (Wilder minimum) + 5 (the pipeline's
-#: still-forming-bar margin). 퀀트 S2-2/S2-3: wilder_atr has infinite memory, so an
+#: PINNED closed-bar input window for that ATR. It uses the shared conservative
+#: ten-period Wilder convergence policy; the fetch layer adds its own forming-bar margin.
+#: 퀀트 S2-2/S2-3: wilder_atr has infinite memory, so an
 #: arsenal-dependent window silently moved the 2x threshold whenever a weapon's M15 requirement
 #: changed and left zero headroom on the floor path — the capture site slices the LAST this-many
 #: bars so the yardstick is roster-independent and replay-stable.
-CASCADE_ATR15_WINDOW_BARS = CASCADE_ATR15_PERIOD + 1 + 5
+CASCADE_ATR15_WINDOW_BARS = wilder_lookback(CASCADE_ATR15_PERIOD)
 
 
 @dataclass(frozen=True)

@@ -41,7 +41,13 @@ from auto_trade.strategy.models import (
     Side,
     SignalDetection,
 )
-from auto_trade.strategy.pattern_primitives import wilder_adx, wilder_atr, wilder_rsi
+from auto_trade.strategy.pattern_primitives import (
+    warmed_wilder_adx,
+    warmed_wilder_atr,
+    warmed_wilder_rsi,
+    wilder_adx_lookback,
+    wilder_lookback,
+)
 from auto_trade.strategy.primitives import (
     candles,
     clamp01,
@@ -158,8 +164,18 @@ class FundingContrarianFadeDetector:
             raise DetectorConfigurationError("rf4 1h lookback is shorter than configured indicators")
         ema_window_1h = ema_lookback(ema_slow_period)  # covers the fast EMA too (fast < slow)
 
-        available_15m = candles(context, Timeframe.M15, lookback_15m)
-        available_1h = candles(context, Timeframe.H1, max(lookback_1h, ema_window_1h))
+        indicator_window_15m = max(
+            wilder_lookback(atr_period) + 1,
+            wilder_lookback(rsi_period),
+        )
+        available_15m = candles(
+            context, Timeframe.M15, max(lookback_15m, indicator_window_15m)
+        )
+        available_1h = candles(
+            context,
+            Timeframe.H1,
+            max(lookback_1h, ema_window_1h, wilder_adx_lookback(adx_period)),
+        )
         if available_15m is None or available_1h is None:
             return None
         bars_15m = available_15m[-lookback_15m:]
@@ -171,7 +187,7 @@ class FundingContrarianFadeDetector:
             return None
 
         adx_max = parameter(context, "rf4_adx_max", 25.0, lower=1.0, upper=100.0)
-        adx_value = wilder_adx(bars_1h, adx_period)
+        adx_value = warmed_wilder_adx(available_1h, adx_period)
         if adx_value is None or adx_value >= adx_max:  # legacy :84 — strong trend blocked
             return None
 
@@ -180,10 +196,12 @@ class FundingContrarianFadeDetector:
         ema_slow_1h = ema(closes_1h, ema_slow_period)
 
         prior, trigger = bars_15m[:-1], bars_15m[-1]
-        atr = wilder_atr(prior, atr_period)  # prior-window: trigger excluded
+        atr = warmed_wilder_atr(available_15m[:-1], atr_period)
         if atr is None or atr <= 0:
             return None
-        rsi_value = wilder_rsi(tuple(bar.close for bar in bars_15m), rsi_period)
+        rsi_value = warmed_wilder_rsi(
+            tuple(bar.close for bar in available_15m), rsi_period
+        )
         if rsi_value is None:
             return None
 

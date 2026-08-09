@@ -95,6 +95,41 @@ class ClampedManagementProposal:
     proposal_id: Optional[str]
 
 
+@dataclass(frozen=True)
+class LLMClampReplayV1:
+    """Exact, versioned inputs and output for deterministic clamp replay.
+
+    The LLM text/model call is intentionally outside semantic replay.  Only its typed proposal and
+    every deterministic clamp input are durable; replay recomputes ``expected`` and refuses a packet
+    whose stored result does not match.  This keeps model nondeterminism out of the decision proof.
+    """
+
+    proposal: LLMManagementProposal
+    side: Side
+    current_stop: float
+    mark_price: float
+    now: datetime
+    confidence_floor: float
+    max_stop_distance_fraction: float
+    expected: ClampedManagementProposal
+    schema_version: int = 1
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.proposal, LLMManagementProposal):
+            raise ValueError("proposal must be LLMManagementProposal")
+        if not isinstance(self.side, Side):
+            raise ValueError("side must be Side")
+        if not isinstance(self.expected, ClampedManagementProposal):
+            raise ValueError("expected must be ClampedManagementProposal")
+        _aware(self.now, "now")
+        if not math.isfinite(self.current_stop) or self.current_stop <= 0:
+            raise ValueError("current_stop must be finite and positive")
+        if not math.isfinite(self.mark_price) or self.mark_price <= 0:
+            raise ValueError("mark_price must be finite and positive")
+        if self.schema_version != 1:
+            raise ValueError("unsupported LLM clamp replay schema")
+
+
 def _fallback(
     decision: ManageDecision,
     source: ProposalSource,
@@ -187,6 +222,7 @@ def clamp_management_proposal(
 
 __all__ = [
     "ClampedManagementProposal",
+    "LLMClampReplayV1",
     "LLMManagementProposal",
     "ProposalSource",
     "clamp_management_proposal",

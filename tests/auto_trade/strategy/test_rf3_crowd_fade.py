@@ -42,6 +42,7 @@ from auto_trade.weapons.RF3_crowd_fade_scalp.detectors import (
     _stop_band,
 )
 from auto_trade.weapons.RF3_crowd_fade_scalp.manifest import SPEC, WEAPON
+from tests.auto_trade.strategy.warmup_support import prepend_flat_history
 from tests.auto_trade.strategy.test_pilot_detectors import NOW, _book
 from tests.auto_trade.weapon_fixtures import all_blueprints, assembly, manifests
 
@@ -130,7 +131,12 @@ def _snapshot(*, fields, m15=None, side=Side.SHORT, regime=MarketRegime.RANGE):
         captured_at=NOW,
         coherent_watermark=NOW,
         fields=fields,
-        candles={Timeframe.M15: m15 if m15 is not None else _m15_series(side)},
+        candles={
+            Timeframe.M15: prepend_flat_history(
+                m15 if m15 is not None else _m15_series(side),
+                SPEC.candle_requirements[0].minimum_bars,
+            )
+        },
         data_health=DataHealth(DataHealthState.HEALTHY),
         market_conditions=MarketConditionSet(regime, frozenset(), ("fixture",), NOW, 1),
     )

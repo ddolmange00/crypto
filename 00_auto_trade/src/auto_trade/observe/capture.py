@@ -50,7 +50,7 @@ from auto_trade.observe.cascade import (
 from auto_trade.observe.event_window import EventWindowFact
 import logging
 
-from auto_trade.observe.indicators import wilder_atr
+from auto_trade.observe.indicators import warmed_wilder_atr
 from auto_trade.observe.sources.binance_ws import ForceOrderRead
 from auto_trade.observe.health import FieldRequirement
 from auto_trade.observe.models import CandleBar, SymbolSnapshot, Timeframe
@@ -222,6 +222,34 @@ def build_symbol_frame(
     produced.update(source.top_long_short_ratio_field(symbol))
     produced.update(source.positioning_divergence_fields(symbol))
 
+    # Exact funding-charge facts are optional accounting evidence.  They never pull
+    # the coherent market watermark backwards and a transport/parser failure degrades
+    # to an empty batch (funding accrual defers rather than pricing a past boundary with
+    # the current premiumIndex value).
+    try:
+        funding_settlements = source.funding_rate_history(symbol)
+    except Exception:  # noqa: BLE001 - optional accounting plane, fail closed
+        logger.warning(
+            "funding history fetch failed symbol=%s — settlement accrual deferred",
+            symbol,
+            exc_info=True,
+        )
+        funding_settlements = ()
+    try:
+        schedule_reader = getattr(source, "funding_schedule", None)
+        funding_schedule = (
+            schedule_reader(symbol, funding_settlements)
+            if callable(schedule_reader)
+            else None
+        )
+    except Exception:  # noqa: BLE001 - optional accounting plane, fail closed
+        logger.warning(
+            "funding schedule fetch failed symbol=%s — completeness remains unknown",
+            symbol,
+            exc_info=True,
+        )
+        funding_schedule = None
+
     # Funding for O5: pass the raw observation regardless of grade (classify_market_
     # conditions handles a non-VALID sample by not firing DERIVATIVE_DISLOCATION), so the
     # overlay decision is independent of whether funding is kept in the snapshot fields.
@@ -279,7 +307,7 @@ def build_symbol_frame(
             candles_1m=truncated_m1,
             # PINNED window (퀀트 S2-2): the last CASCADE_ATR15_WINDOW_BARS bars only, so the
             # yardstick does not drift with the arsenal's M15 requirement (replay-stable).
-            atr_15m=wilder_atr(
+            atr_15m=warmed_wilder_atr(
                 truncated_m15[-CASCADE_ATR15_WINDOW_BARS:], CASCADE_ATR15_PERIOD
             )
             if truncated_m15
@@ -308,6 +336,8 @@ def build_symbol_frame(
         captured_at=captured_at,
         monotonic_now=monotonic_now,
         klines_received_times=klines_received,
+        funding_settlements=funding_settlements,
+        funding_schedule=funding_schedule,
     )
 
 

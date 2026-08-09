@@ -56,6 +56,8 @@ class CandleRequirement:
     gap_policy: GapPolicy = GapPolicy.REJECT
     lookback_parameter: str | None = None
     lookback_offset: int = 0
+    indicator_period_parameters: Tuple[str, ...] = ()
+    trigger_excluded_indicator_parameters: Tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.timeframe, Timeframe):
@@ -76,6 +78,25 @@ class CandleRequirement:
                 "lookback_parameter",
                 _required(self.lookback_parameter, "lookback parameter"),
             )
+        indicator_parameters = tuple(
+            _required(name, "indicator period parameter")
+            for name in self.indicator_period_parameters
+        )
+        if len(set(indicator_parameters)) != len(indicator_parameters):
+            raise ValueError("duplicate indicator period parameter")
+        supported_tokens = ("_rsi_period", "_atr_period", "_adx_period", "_st_period")
+        if any(not any(token in name for token in supported_tokens) for name in indicator_parameters):
+            raise ValueError("unsupported recursive indicator period parameter")
+        trigger_excluded = tuple(
+            _required(name, "trigger-excluded indicator parameter")
+            for name in self.trigger_excluded_indicator_parameters
+        )
+        if len(set(trigger_excluded)) != len(trigger_excluded):
+            raise ValueError("duplicate trigger-excluded indicator parameter")
+        if not set(trigger_excluded).issubset(indicator_parameters):
+            raise ValueError("trigger-excluded indicator must be a declared indicator parameter")
+        object.__setattr__(self, "indicator_period_parameters", indicator_parameters)
+        object.__setattr__(self, "trigger_excluded_indicator_parameters", trigger_excluded)
         if not math.isfinite(self.max_close_age_seconds) or self.max_close_age_seconds < 0:
             raise ValueError("candle freshness must be finite and non-negative")
 
@@ -153,14 +174,15 @@ class StrategySpec:
             if not math.isfinite(float(value)):
                 raise ValueError("strategy parameter values must be finite")
         for requirement in candle_requirements:
-            name = requirement.lookback_parameter
-            if name is None:
-                continue
-            value = parameters.get(name)
-            if value is None:
-                raise ValueError("candle lookback parameter is not declared")
-            if float(value) <= 0 or not float(value).is_integer():
-                raise ValueError("candle lookback parameter must be a positive integer")
+            names = tuple(requirement.indicator_period_parameters)
+            if requirement.lookback_parameter is not None:
+                names = (requirement.lookback_parameter, *names)
+            for name in names:
+                value = parameters.get(name)
+                if value is None:
+                    raise ValueError("candle window parameter is not declared")
+                if float(value) <= 0 or not float(value).is_integer():
+                    raise ValueError("candle window parameter must be a positive integer")
         object.__setattr__(self, "detector_ids", detector_ids)
         object.__setattr__(self, "required_evidence", required_evidence)
         object.__setattr__(self, "parameters", MappingProxyType(parameters))

@@ -22,10 +22,15 @@ from __future__ import annotations
 import argparse
 import json
 import sqlite3
-import urllib.request
+import sys
 from pathlib import Path
 
-_OLLAMA_URL = "http://localhost:11434/api/generate"
+_ROOT = Path(__file__).resolve().parents[2]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from scripts.llm.ollama_client import generate_json, ollama_model  # noqa: E402
+
 _STORE_NAME = "ollama_reviews.sqlite3"
 
 _SYSTEM = (
@@ -120,14 +125,7 @@ def _call_ollama(model: str, trades: list[dict]) -> dict:
         for t in trades
     ]
     prompt = _SYSTEM + "\n\nTRADES:\n" + json.dumps(facts, ensure_ascii=False)
-    body = json.dumps(
-        {"model": model, "prompt": prompt, "stream": False, "format": "json",
-         "options": {"temperature": 0.2}}
-    ).encode()
-    req = urllib.request.Request(_OLLAMA_URL, data=body, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=600) as resp:
-        payload = json.loads(resp.read())
-    return json.loads(payload["response"])  # format=json guarantees parseable JSON
+    return generate_json(prompt, model=model, timeout=600.0, temperature=0.2)
 
 
 def _clamp(v) -> float | None:
@@ -142,7 +140,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-dir", default="data/auto_trade_runtime")
     ap.add_argument("--limit", type=int, default=20)
-    ap.add_argument("--model", default="qwen2.5:14b")
+    ap.add_argument("--model", default=ollama_model())
     ap.add_argument("--force", action="store_true", help="이미 채점된 것도 재채점")
     args = ap.parse_args()
     dd = Path(args.data_dir)
@@ -152,6 +150,7 @@ def main() -> int:
     trades = _load_trades(dd, args.limit)
     todo = trades if args.force else [t for t in trades if t["position_id"] not in done]
     if not todo:
+        con.close()
         print(f"복기 대상 없음 (최근 {len(trades)}건 모두 이미 채점됨).")
         return 0
     print(f"Ollama({args.model}) 배치 채점: {len(todo)}건 ...")
@@ -161,13 +160,21 @@ def main() -> int:
     now = _now_iso(dd)
     n = 0
     for t in todo:
-        r = by_pid.get(t["position_id"]) or {}
+        r = by_pid.get(t["position_id"])
+        if not isinstance(r, dict):
+            print(f"missing LLM response for {t['position_id']} — empty review not stored")
+            continue
+        signal_score = _clamp(r.get("signal_quality_score"))
+        exit_score = _clamp(r.get("exit_timing_score"))
+        if signal_score is None or exit_score is None:
+            print(f"invalid LLM scores for {t['position_id']} — row not stored")
+            continue
         con.execute(
             "INSERT OR REPLACE INTO ollama_reviews VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 t["position_id"], t["symbol"], t["side"], t["engine"], t["regime"],
                 t["net_r"], t["verdict"], t["regret_kind"],
-                _clamp(r.get("signal_quality_score")), _clamp(r.get("exit_timing_score")),
+                signal_score, exit_score,
                 str(r.get("note") or "")[:120],
                 args.model, t["closed_at"], now,
             ),

@@ -15,11 +15,15 @@ import pytest
 
 from auto_trade.manage.flow_facts import (
     AdverseFlowConfig,
+    FactorEvaluationState,
     FlowReads,
     ReversalConfig,
     bar_flow_evidence,
     classify_adverse_situation,
     classify_reversal_situation,
+    evaluate_flow_factors,
+    evaluate_reversal_categories,
+    validate_flow_factor_evaluations,
 )
 from auto_trade.observe.indicators import build_bar_flow_facts
 from auto_trade.manage.models import Priority, Situation
@@ -189,6 +193,90 @@ def test_adverse_maps_to_p2_partial_exit_policy() -> None:
     assert entry.priority is Priority.P2_FORCED_REDUCE
 
 
+def test_flow_factor_evaluations_preserve_fired_not_fired_and_unevaluable() -> None:
+    evaluations = {
+        item.factor_id: item
+        for item in evaluate_flow_factors(
+            _frame(),
+            FlowReads(
+                oi_delta_z=-3.0,
+                price_change_frac=-0.01,
+                taker_ratio_run_signed=-2,
+                taker_ratio_z=-2.0,
+            ),
+            _ADVERSE,
+        )
+    }
+    assert evaluations["oi_unwind"].state is FactorEvaluationState.FIRED
+    assert evaluations["taker_flip"].state is FactorEvaluationState.NOT_FIRED
+    assert evaluations["funding_crowding"].state is FactorEvaluationState.UNEVALUABLE
+    assert "funding_pct_rank" in evaluations["funding_crowding"].reason
+
+
+def test_classifier_can_reuse_one_flow_factor_evaluation_without_recomputing() -> None:
+    reads = FlowReads(
+        oi_delta_z=-3.0,
+        price_change_frac=-0.01,
+        taker_ratio_run_signed=-4,
+        taker_ratio_z=-2.0,
+    )
+    evaluations = evaluate_flow_factors(_frame(), reads, _ADVERSE)
+    facts = classify_adverse_situation(
+        _frame(),
+        flow_reads=reads,
+        config=_ADVERSE,
+        factor_evaluations=evaluations,
+    )
+    assert _situations(facts) == {Situation.ADVERSE_LIQUIDITY_SHIFT}
+
+
+def test_one_fired_factor_with_multiple_refs_does_not_fake_two_factor_gate() -> None:
+    reads = FlowReads(oi_delta_z=-3.0, price_change_frac=-0.01)
+    evaluations = list(evaluate_flow_factors(_frame(), reads, _ADVERSE))
+    evaluations[0] = replace(
+        evaluations[0], evidence_refs=(*evaluations[0].evidence_refs, "extra-annotation")
+    )
+    assert classify_adverse_situation(
+        _frame(),
+        flow_reads=reads,
+        config=_ADVERSE,
+        factor_evaluations=tuple(evaluations),
+    ) == ()
+
+
+def test_injected_factor_evaluations_require_exact_ids_and_matching_inputs() -> None:
+    reads = FlowReads(oi_delta_z=-3.0, price_change_frac=-0.01)
+    evaluations = evaluate_flow_factors(_frame(), reads, _ADVERSE)
+    duplicated = (evaluations[0], evaluations[0], evaluations[2])
+    with pytest.raises(ValueError, match="canonical factor"):
+        classify_adverse_situation(
+            _frame(),
+            flow_reads=reads,
+            config=_ADVERSE,
+            factor_evaluations=duplicated,
+        )
+    with pytest.raises(ValueError, match="do not match"):
+        classify_adverse_situation(
+            _frame(),
+            flow_reads=replace(reads, price_change_frac=-0.02),
+            config=_ADVERSE,
+            factor_evaluations=evaluations,
+        )
+
+
+def test_durable_factor_validation_rejects_wrong_state_with_right_input_digest() -> None:
+    reads = FlowReads(oi_delta_z=-3.0, price_change_frac=-0.01)
+    evaluations = list(evaluate_flow_factors(_frame(), reads, _ADVERSE))
+    evaluations[0] = replace(
+        evaluations[0],
+        state=FactorEvaluationState.NOT_FIRED,
+        evidence_refs=(),
+        reason="threshold_not_met",
+    )
+    with pytest.raises(ValueError, match="canonical recomputation"):
+        validate_flow_factor_evaluations(_frame(), reads, _ADVERSE, evaluations)
+
+
 # ----------------------------------------------------------------- REVERSAL
 
 
@@ -223,6 +311,23 @@ def test_reversal_abstains_on_two_categories_no_flow() -> None:
         momentum_value=-0.7,
     )
     assert facts == ()
+
+
+def test_reversal_quorum_keeps_missing_flow_and_opposite_as_unevaluable() -> None:
+    categories = evaluate_reversal_categories(
+        _frame(),
+        htf_candles=_bearish_reversal_htf(),
+        momentum_value=-0.7,
+        flow_reads=FlowReads(),
+        reversal_config=_REVERSAL,
+        flow_config=_ADVERSE,
+        opposite_flow_excess=None,
+    )
+    states = {item.category_id: item.state for item in categories}
+    assert states["htf_pattern"] is FactorEvaluationState.FIRED
+    assert states["momentum"] is FactorEvaluationState.FIRED
+    assert states["flow"] is FactorEvaluationState.UNEVALUABLE
+    assert states["opposite_flow"] is FactorEvaluationState.UNEVALUABLE
 
 
 def test_reversal_abstains_without_momentum_collapse() -> None:

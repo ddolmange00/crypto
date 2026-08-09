@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -34,7 +34,9 @@ from tests.auto_trade.risk.test_engine import _bracket, _edge, _feasibility, _po
 
 
 def _all_shadow_fills(store: SqliteEffectStore):
-    return store.read_shadow_fills(as_of=NOW + timedelta(days=1))
+    # This helper means "all facts known to this test process", not a historical PIT cut.  The
+    # physical visibility clock is deliberately independent from the fixtures' July event clock.
+    return store.read_shadow_fills(as_of=datetime.now(timezone.utc) + timedelta(days=1))
 
 
 def _lease(path):
@@ -62,7 +64,15 @@ def _claim_entry(store, order, decision, lease) -> None:
     assert store.claim(order, _context(decision), lease).acquired
 
 
-def _fill(order, *, event_id: str, price: float, sequence: int = 1, observed_at=None):
+def _fill(
+    order,
+    *,
+    event_id: str,
+    price: float,
+    sequence: int = 1,
+    observed_at=None,
+    available_at=None,
+):
     return ExecutionEvent(
         event_id=event_id,
         client_order_id=order.client_order_id,
@@ -74,6 +84,7 @@ def _fill(order, *, event_id: str, price: float, sequence: int = 1, observed_at=
         observed_at=(
             observed_at if observed_at is not None else NOW + timedelta(seconds=sequence)
         ),
+        available_at=available_at,
     )
 
 
@@ -546,6 +557,32 @@ def test_first_fill_at_is_the_earliest_entry_fill(tmp_path) -> None:
     assert pos.entry_projection.last_observed_at == last_at  # contrast: the LAST observation
 
 
+def test_shadow_fill_as_of_excludes_late_available_backdated_fill(tmp_path) -> None:
+    path = tmp_path / "fill-availability.sqlite3"
+    available_at = NOW + timedelta(minutes=10)
+    store = SqliteEffectStore(
+        path, shadow_fee_rate=0.0, knowledge_clock=lambda: available_at
+    )
+    order, decision = _entry_order_qty_10("late-backfill-entry")
+    store.prepare(order, decision.reservation)
+    lease = _lease(path)
+    _claim_entry(store, order, decision, lease)
+    event_time = NOW + timedelta(seconds=1)
+    store.record_execution(
+        _fill(
+            order,
+            event_id="late-backfill-fill",
+            price=100.0,
+            observed_at=event_time,
+            available_at=available_at,
+        ),
+        lease,
+    )
+
+    assert store.read_shadow_fills(as_of=NOW + timedelta(minutes=5)) == ()
+    assert store.read_shadow_fills(as_of=available_at)[0].event_id == "late-backfill-fill"
+
+
 def test_fill_accounting_is_exactly_once_durable_and_charges_positive_fees(tmp_path) -> None:
     path = tmp_path / "account.sqlite3"
     seed = 1_000.0
@@ -738,6 +775,12 @@ def test_simulated_protective_fill_records_fee_inclusive_net_r_exactly_once(tmp_
     assert close.net_pnl == pytest.approx(realized - entry_fee - exit_fee)
     assert close.net_r == pytest.approx(expected_net_r)
     assert close.net_r < 0
+    assert close.slippage_bps == pytest.approx(0.0)
+    assert close.source_frame_id == "trade:net-r-stop-trade"
+    assert close.book_observed_at == NOW + timedelta(seconds=2)
+    assert close.economics_digest is not None
+    assert len(close.economics_digest) == 64
+    assert close.allocated_funding_quote == pytest.approx(0.0)
 
     with pytest.raises(ValueError, match="as_of must be timezone-aware"):
         store.read_shadow_fills(as_of=NOW.replace(tzinfo=None))

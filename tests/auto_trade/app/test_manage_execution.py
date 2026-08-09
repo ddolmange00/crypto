@@ -30,6 +30,7 @@ from auto_trade.learn.events import build_event
 from auto_trade.learn.ledger import EventConflict
 from auto_trade.levels.models import LevelBookQuality
 from auto_trade.manage.conviction import Conviction
+from auto_trade.manage.evidence import MANAGE_CANDLE_WINDOW_BARS
 from auto_trade.manage.intent import DUST_RESIDUAL_FRACTION
 from auto_trade.manage.payoff import PayoffConfig, runner_trail_stop
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
@@ -1750,8 +1751,10 @@ def _rich_snapshot(symbol, mark, *, bullish, with_m3=False):
     if with_m3:
         # An M3 window (rising, so a confirmed swing low sits below the mark) ending at the
         # watermark — the ATR/swing source the trail reads via _closed_candles.
-        m3_closes = [64000.0 + i * 60.0 for i in range(20)]
-        candles[Timeframe.M3] = _bars(20, timedelta(minutes=3), m3_closes)
+        m3_closes = [64000.0 + i * 60.0 for i in range(MANAGE_CANDLE_WINDOW_BARS)]
+        candles[Timeframe.M3] = _bars(
+            MANAGE_CANDLE_WINDOW_BARS, timedelta(minutes=3), m3_closes
+        )
 
     def _obs(value):
         return Observed(
@@ -1919,6 +1922,23 @@ def test_real_level_book_is_usable_and_trail_consumable(tmp_path) -> None:
     assert 62000.0 < trail < 67000.0  # improves on the current stop, below the mark
 
 
+def test_manage_candle_window_fails_closed_until_recursive_warmup_is_complete(tmp_path) -> None:
+    assembled, intent, _, _ = _open_bracketed_position(tmp_path)
+    snapshot = _rich_snapshot(intent.symbol, 67000.0, bullish=True, with_m3=True)
+    pipeline = _manage_pipeline(assembled)
+
+    short = replace(
+        snapshot,
+        candles={
+            **snapshot.candles,
+            Timeframe.M3: snapshot.candles[Timeframe.M3][-(MANAGE_CANDLE_WINDOW_BARS - 1) :],
+        },
+    )
+
+    assert pipeline._closed_candles(short) == ()
+    assert len(pipeline._closed_candles(snapshot)) == MANAGE_CANDLE_WINDOW_BARS
+
+
 def test_regime_from_stored_maps_the_taxonomy_and_abstains_on_absent_or_unknown() -> None:
     # 42i-d mapping helper: the durable birth-regime string round-trips through the enum; a legacy /
     # absent stamp OR an unrecognized string maps to None so REGIME_TRANSITION abstains (판정 불가).
@@ -2057,6 +2077,7 @@ def _recording_pipeline(assembled, *, decision_journal=None, event_ledger=None):
         latency_adverse_move_bps=0.0,
         decision_journal=decision_journal if decision_journal is not None else assembled.decision_journal,
         event_ledger=event_ledger if event_ledger is not None else assembled.event_ledger,
+        runtime_config_digest="test-runtime-config",
     )
 
 
@@ -2089,6 +2110,15 @@ def test_manage_tick_durably_records_the_elected_decision_and_reference_event(tm
     assert record.route == "risk_reduce"
     assert record.directive_action == "reduce"
     assert record.directive_full_close is True
+    context = assembled.decision_journal.read_context(record.decision_id)
+    assert context is not None
+    assert context.runtime_config_digest == "test-runtime-config"
+    assert context.policy_version
+    assert context.flow_reads.source_status == "unwired"
+    assert {fact.situation for fact in context.firing_facts} >= {
+        record.situation,
+        *record.suppressed_situations,
+    }
 
     # M9-b: the 09 event ledger holds ONE point-in-time reference event — the digest link back to the
     # M9-a record (no content copy = the dualization boundary) + routing labels + decision reference.
@@ -2377,6 +2407,89 @@ def test_decision_journal_conflict_is_surfaced_as_a_divergence_event(tmp_path) -
     # OMITTED rather than published with a link to a record the journal does not hold. Pre-fix it was
     # appended carrying the UNSTORED divergent payload's digest — a dangling reference.
     assert not any(e.event_type == "manage.decision" for e in events)
+
+
+class _ContextConflictingJournal:
+    """A stable parent whose separately-digested DC1 child diverges."""
+
+    def __init__(self) -> None:
+        self.parent = None
+        self.stored_context = None
+
+    def record_bundle(self, record, context):
+        from auto_trade.infra.decision_journal import DecisionContextConflict
+
+        self.parent = record
+        self.stored_context = replace(context, runtime_config_digest="stored-config")
+        raise DecisionContextConflict("decision context differs")
+
+    def read_context(self, decision_id):
+        return self.stored_context
+
+
+def test_context_conflict_has_its_own_durable_divergence_event(tmp_path, caplog) -> None:
+    from auto_trade.manage.journal import decision_context_semantic_digest
+
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
+    journal = _ContextConflictingJournal()
+
+    report = _recording_pipeline(assembled, decision_journal=journal).run_once(_WATERMARK)
+    assembled.snapshot_registry.publish(
+        _mark_snapshot(
+            intent.symbol, 63500.0, captured_at=_WATERMARK + timedelta(seconds=30)
+        )
+    )
+    second = _recording_pipeline(assembled, decision_journal=journal).run_once(
+        _WATERMARK + timedelta(seconds=60)
+    )
+
+    assert report.position_errors == ()
+    assert second.position_errors == ()
+    events = assembled.event_ledger.events()
+    context_events = [
+        event for event in events if event.event_type == "manage.decision_context_divergence"
+    ]
+    assert len(context_events) == 1
+    event = context_events[0]
+    assert event.payload["conflict_kind"] == "different_child"
+    assert event.payload["existing_context_digest"] == decision_context_semantic_digest(
+        journal.stored_context
+    )
+    assert event.payload["new_context_digest"] != event.payload["existing_context_digest"]
+    assert event.payload["context_digest_scope"] == "semantic_without_availability"
+    assert not any(event.event_type == "manage.decision_divergence" for event in events)
+    assert "context conflict surfacing failed" not in caplog.text
+
+
+def test_context_omitted_retries_emit_one_semantic_missing_event(tmp_path, caplog) -> None:
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
+    pipeline = _recording_pipeline(assembled)
+    first = pipeline.run_once(_WATERMARK)
+    assert first.position_errors == ()
+    assert assembled.decision_journal.read_context(
+        assembled.decision_journal.records()[0].decision_id
+    ) is not None
+
+    # Simulate a later DC1 assembly outage after an atomic parent+child already exists.
+    pipeline._runtime_config_digest = None
+    for seconds in (30, 60):
+        assembled.snapshot_registry.publish(
+            _mark_snapshot(
+                intent.symbol, 63500.0, captured_at=_WATERMARK + timedelta(seconds=seconds)
+            )
+        )
+        assert pipeline.run_once(_WATERMARK + timedelta(seconds=seconds)).position_errors == ()
+
+    missing = [
+        event
+        for event in assembled.event_ledger.events()
+        if event.event_type == "manage.decision_context_missing"
+    ]
+    assert len(missing) == 1
+    assert missing[0].payload["conflict_kind"] == "omitted_retry"
+    assert "context conflict surfacing failed" not in caplog.text
 
 
 class _ConflictingJournalWithStored:

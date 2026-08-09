@@ -1,4 +1,4 @@
-# Replay 백테스트 런북 — 새 컴퓨터 이식·즉시 실행 (2026-08-02)
+# Replay 백테스트 런북 — 새 컴퓨터 이식·즉시 실행 (2026-08-09)
 
 > 대표님 결정: 백테스트 실행은 새 컴퓨터 구입 후. 이 문서 = 그날 터미널에서 위에서부터
 > 순서대로 실행하면 끝나는 완결 절차. 코드는 전부 커밋돼 있고(transport 사전파싱 캐시 포함),
@@ -13,6 +13,29 @@
 | `data/replay/batches/`·`strategy_history/` | (선택) 복사 | 기존 성적표·변천사 보존용 |
 
 ## 1. 데이터셋 준비 (다운로드만 — 공개 아카이브, 키 불필요)
+
+### Windows PowerShell 7 (이 컴퓨터 권장 경로)
+
+```powershell
+Set-Location C:\path\to\CRYPTO_PROJECT
+$Py = if (Test-Path .\.venv-win\Scripts\python.exe) {
+  (Resolve-Path .\.venv-win\Scripts\python.exe).Path
+} else {
+  (Get-Command python).Source
+}
+$env:PYTHONPATH = (Resolve-Path .\00_auto_trade\src).Path
+
+# 5년 창. 공개 아카이브만 읽고 받은 파일은 재실행 시 재사용한다.
+foreach ($Symbol in @('BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT')) {
+  & $Py -X utf8 -m auto_trade.replay.dataset --symbol $Symbol --end 2026-07-30 --days 1825
+  if ($LASTEXITCODE -ne 0) { throw "dataset build failed: $Symbol (exit=$LASTEXITCODE)" }
+}
+```
+
+`.venv-win`을 우선하고 모든 Python 프로세스를 UTF-8 모드로 실행한다. 기존 파일은
+`skip_existing`으로 재사용하므로 다운로드 창이 중단돼도 같은 명령을 다시 실행하면 된다.
+
+### Bash/macOS/Linux
 
 ```bash
 cd CRYPTO_PROJECT
@@ -31,6 +54,26 @@ PYTHONPATH=00_auto_trade/src python3 -m auto_trade.replay.dataset --symbol XRPUS
 
 transport 사전파싱 캐시(`5b50d133`)는 replay 테스트 120건 PASS 상태지만, **풀런
 byte-identical 프로브는 실행 보류 중**(로컬 렉 금지로 중단). 새 컴 첫 작업으로 이것부터:
+
+### Windows PowerShell 7
+
+```powershell
+@'
+import json, time
+from pathlib import Path
+from auto_trade.replay.driver import run_replay
+runs = Path("data/replay/verify_runs")
+t0 = time.monotonic()
+r = run_replay("data/replay/datasets/BTCUSDT_2026-07-01_2026-07-30_3c5a186bee3f", runs_root=runs)
+new = r.as_document()
+old = json.load(open("data/replay/runs/replay-3f5f31eb120629d2/report.json", encoding="utf-8"))
+print("소요(s):", round(time.monotonic()-t0), "| run_id 동일:", new["run_id"] == old["run_id"])
+print("economics 동일:", new["economics"] == old["economics"], "| funnel 동일:", new["funnel"] == old["funnel"])
+'@ | & $Py -X utf8 -
+if ($LASTEXITCODE -ne 0) { throw "replay identity probe failed (exit=$LASTEXITCODE)" }
+```
+
+### Bash/macOS/Linux
 
 ```bash
 PYTHONPATH=00_auto_trade/src python3 - <<'EOF'
@@ -52,6 +95,48 @@ EOF
   동일한지로 갈음.)
 
 ## 3. 본 실행 — 전판 성적표
+
+### Windows PowerShell 7 — 8코어/16스레드 기본값
+
+```powershell
+$Datasets = @(
+  Get-ChildItem .\data\replay\datasets -Directory |
+    Where-Object Name -Like 'BTCUSDT_2021-*_2026-07-30_*'
+  Get-ChildItem .\data\replay\datasets -Directory |
+    Where-Object Name -Like 'ETHUSDT_2021-*_2026-07-30_*'
+  Get-ChildItem .\data\replay\datasets -Directory |
+    Where-Object Name -Like 'SOLUSDT_2021-*_2026-07-30_*'
+  Get-ChildItem .\data\replay\datasets -Directory |
+    Where-Object Name -Like 'XRPUSDT_2021-*_2026-07-30_*'
+)
+if ($Datasets.Count -ne 4) { throw "expected 4 datasets, found $($Datasets.Count)" }
+
+# 먼저 경로·manifest·4청크 명령만 검증한다(프로세스/네트워크/5년 실행 0).
+& .\scripts\replay\run_batch_pipeline.ps1 -DryRun -Dataset $Datasets.FullName `
+  -Step 5m -RunsRoot data/replay/runs `
+  -BatchOutputRoot data/replay/batches -LogRoot data/replay/logs/batch_pipeline
+if ($LASTEXITCODE -ne 0) { throw "batch dry-run failed (exit=$LASTEXITCODE)" }
+
+# 실제 실행: 데이터셋은 순차, 각 데이터셋의 전략은 최대 4개 Python 프로세스로 병렬 실행한다.
+& .\scripts\replay\run_batch_pipeline.ps1 -Dataset $Datasets.FullName `
+  -Step 5m -RunsRoot data/replay/runs `
+  -BatchOutputRoot data/replay/batches -LogRoot data/replay/logs/batch_pipeline
+if ($LASTEXITCODE -ne 0) { throw "batch pipeline failed (exit=$LASTEXITCODE)" }
+```
+
+- PowerShell 창을 닫으면 작업도 중단되므로 실행 중에는 창을 유지한다. 각 실행의 로그는
+  `data/replay/logs/batch_pipeline/<timestamp>/pipeline.log` 및 청크별 stdout/stderr에 남는다.
+  다른 창에서 `Get-Content <pipeline.log> -Wait`로 추적할 수 있다.
+- 재실행 시 `--runs-root` 아래 **완료된 `report.json`만** 결정론적 run id로 재사용한다. 중단 시점의
+  불완전 run 디렉터리는 CLI가 자동 삭제하거나 재사용하지 않는다. 기존 증거를 지우지 말고 새
+  `-RunsRoot data/replay/runs_retry_<timestamp>`로 재시작한다.
+- 최종 출력은 기본값 `data/replay/batches/<dataset_id>__5m.json`에 쓴다.
+  실행기는 병렬 청크의 중간 JSON을 각 로그 하위 경로로 격리하고 최종 취합만
+  `-BatchOutputRoot`에 쓴다. 본실행 검증을 기존 성적표와 격리하려면 새 루트를 명시한다. 청크/취합 종료 코드 또는
+  최종 19행 JSON 검증이 실패하면 이전 완성본을 복원하고 실패 종료한다.
+- 이 실행기는 공개 과거 데이터 리플레이만 수행한다. mainnet 주문·서명·라이브 runtime을 시작하지 않는다.
+
+### Bash/macOS/Linux (기존 경로 유지)
 
 ```bash
 # 데이터셋 순차 × 전략 4청크 병렬 · step=5m(병목 실측 판정값 — 15m 은 8종 전멸시킴)

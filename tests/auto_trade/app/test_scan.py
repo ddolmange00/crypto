@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
+from dataclasses import replace
 from urllib.parse import urlsplit
 
 import pytest
@@ -137,26 +138,49 @@ def test_end_to_end_materializing_strategy_reaches_materialized() -> None:
 # ── fetch-limit derivation (arsenal-driven, replaces the old static map) ──
 
 
-def test_derive_fetch_limits_matches_the_prior_static_arsenal_map() -> None:
+def test_derive_fetch_limits_matches_active_warmup_contract() -> None:
     # The kline window is now derived from the active arsenal's CandleRequirements (each
     # timeframe's max effective bars, folded with lookback params/offsets), floored for H1
     # at the O5 VOL_SHOCK history and topped with the truncation margin. On the current
-    # arsenal the result must reproduce the exact values the hand-maintained static map
-    # carried — and only those timeframes.
+    # arsenal the result must reproduce the recursive-indicator warm-up contract — and
+    # only those timeframes.  The final +5 remains a forming/watermark truncation margin,
+    # not indicator history.
     limits = _derive_fetch_limits(assemble_weapons())
 
     assert {tf.value: limits[tf] for tf in limits} == {
-        "3m": 31,
-        "5m": 45,
+        "3m": 146,
+        "5m": 145,
         # B1 (2026-07-27): cascade floors in _derive_fetch_limits itself — M1 judged bar 3 + margin.
         "1m": 8,
-        "15m": 105,
+        "15m": 146,
         "1h": 269,
         # EMA warm-up 계약(quant S2-7, 2026-08-01): A6가 유일한 H4 선언자 — ema_lookback(50)=150 + margin 5.
         "4h": 155,
     }
     # H1 is always present (the O5 classifier needs it even if no weapon requires H1).
     assert Timeframe.H1 in limits
+
+
+def test_narrow_weapon_bundle_keeps_manage_m3_floor() -> None:
+    limits = _derive_fetch_limits(assemble_weapons(["A_pullback_swing"]))
+
+    # A_pullback declares no M3 candles.  M3 still exists because manage owns that
+    # cadence independently of the selected opinion producer.
+    assert limits[Timeframe.M3] == 145
+
+
+def test_period_change_expands_the_same_fetch_contract_used_by_the_gate() -> None:
+    base = assemble_weapons(["A5_htf_day_pullback"])
+    spec = base.strategy_registry.active_specs[0]
+    parameters = dict(spec.parameters)
+    parameters["a5_atr_period"] = 21.0
+    changed_spec = replace(spec, parameters=parameters)
+    changed_registry = replace(base.strategy_registry, specs=(changed_spec,))
+    changed = replace(base, strategy_registry=changed_registry)
+
+    # ATR21 needs 210 warmed bars plus one trigger-exclusion bar, then the public
+    # collector requests five more rows for forming/watermark truncation.
+    assert _derive_fetch_limits(changed)[Timeframe.M15] == 216
 
 
 # ── per-tick deadline consumption (was a decorative TickContext field) ──
