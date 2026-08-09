@@ -1157,6 +1157,14 @@ class SqliteEffectStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_effect_transitions_cut
                     ON effect_transitions_v1 (available_at, written_at, client_order_id);
+                -- The sealing sweep probes ``visible_at IS NULL`` on every write (and on the crash
+                -- fallback read). These three tables are append-only with no prune path, so without a
+                -- PARTIAL index that predicate degrades into a full scan that grows forever — the same
+                -- O(rows)-per-tick class the 2026-07-25 scenario_store stall came from. Partial on the
+                -- NULL set only, so in steady state (write-time sealing keeps it near-empty) the index
+                -- costs almost nothing and the sweep becomes a probe instead of a scan.
+                CREATE INDEX IF NOT EXISTS idx_effect_transitions_unsealed
+                    ON effect_transitions_v1 (visible_at) WHERE visible_at IS NULL;
                 CREATE TABLE IF NOT EXISTS execution_order_facts (
                     client_order_id TEXT PRIMARY KEY,
                     scenario_id TEXT NOT NULL,
@@ -1264,6 +1272,8 @@ class SqliteEffectStore:
                     ,base_funding_complete INTEGER
                     ,visible_at REAL
                 );
+                CREATE INDEX IF NOT EXISTS idx_shadow_fills_unsealed
+                    ON shadow_account_fills (visible_at) WHERE visible_at IS NULL;
                 CREATE TABLE IF NOT EXISTS binding_telemetry (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     cell_key TEXT NOT NULL,
@@ -1331,6 +1341,8 @@ class SqliteEffectStore:
                     written_at TEXT NOT NULL,
                     visible_at REAL
                 );
+                CREATE INDEX IF NOT EXISTS idx_fill_economics_revisions_unsealed
+                    ON shadow_fill_economics_revisions_v1 (visible_at) WHERE visible_at IS NULL;
                 -- S7 SignalFlow arrivals (설계 §5.2-5): the fresh scenarios that arrived while a
                 -- position was open. ONE row per (position, scenario evidence); the PK is the dedup.
                 -- Read by NOTHING on a decision path in this slice — the census below feeds the
@@ -2135,6 +2147,7 @@ class SqliteEffectStore:
                     )
                 released += updated
             connection.execute("COMMIT")
+            self._seal_after_commit(connection, "reap_expired_reservations")
             return released
         except Exception:
             # Only roll back a transaction that actually began — if BEGIN IMMEDIATE itself failed
@@ -3622,6 +3635,7 @@ class SqliteEffectStore:
                 ),
             )
             connection.execute("COMMIT")
+            self._seal_after_commit(connection, "apply_passive_conflict_abandon")
             return True
         except Exception:
             if connection.in_transaction:
@@ -4289,6 +4303,7 @@ class SqliteEffectStore:
                     available_at=prepared_at,
                 )
             connection.execute("COMMIT")
+            self._seal_after_commit(connection, "prepare")
             return EffectOutcome(True, EffectState.READY, "prepared")
         except Exception:
             # Only roll back a transaction that actually began — if BEGIN IMMEDIATE itself failed
@@ -4455,6 +4470,7 @@ class SqliteEffectStore:
                     available_at=prepared_at,
                 )
             connection.execute("COMMIT")
+            self._seal_after_commit(connection, "prepare_management")
             return EffectOutcome(True, EffectState.READY, "prepared")
         except Exception:
             # Only roll back a transaction that actually began — if BEGIN IMMEDIATE itself failed
@@ -4653,6 +4669,7 @@ class SqliteEffectStore:
                     available_at=context.now,
                 )
             connection.execute("COMMIT")
+            self._seal_after_commit(connection, "claim")
             return EffectOutcome(reason is None, next_state, next_reason)
         except Exception:
             # Only roll back a transaction that actually began — if BEGIN IMMEDIATE itself failed
@@ -4884,6 +4901,7 @@ class SqliteEffectStore:
                     ),
                 )
             connection.execute("COMMIT")
+            self._seal_after_commit(connection, "resume_entry_or_abandon")
             return reason
         except Exception:
             # Only roll back a transaction that actually began — if BEGIN IMMEDIATE itself failed
@@ -5109,6 +5127,7 @@ class SqliteEffectStore:
                     available_at=now,
                 )
             connection.execute("COMMIT")
+            self._seal_after_commit(connection, "abandon")
             return updated
         except Exception:
             if connection.in_transaction:
@@ -5232,6 +5251,7 @@ class SqliteEffectStore:
                         "passive residual disposition did not economically converge"
                     )
             connection.execute("COMMIT")
+            self._seal_after_commit(connection, "settle_passive_residual")
         return updated == 1
 
     def abandon_stale_management_exit(
@@ -5363,6 +5383,7 @@ class SqliteEffectStore:
                     available_at=now,
                 )
             connection.execute("COMMIT")
+            self._seal_after_commit(connection, "abandon_stale_management_exit")
             return True
         except Exception:
             if connection.in_transaction:
@@ -5593,6 +5614,39 @@ class SqliteEffectStore:
             for row in rows
         )
 
+    def _seal_after_commit(self, connection: sqlite3.Connection, context: str) -> None:
+        """Seal this write's evidence rows immediately after ITS OWN commit (2026-08-10).
+
+        WHY EVERY WRITE PATH MUST DO THIS. ``visible_at`` proves COMMIT visibility, and the reader
+        filters on ``visible_at <= as_of``. If only the READ path seals, the seal clock is by
+        construction later than the caller's ``as_of`` (the caller reads its clock, then the read seals
+        with a clock read afterwards), so a reader can never see the rows it just sealed — one clock
+        tick between the two reads is enough to blank the result. That is not a test artifact: the
+        manage/exit/calibration ticks and the scan lane all derive ``as_of`` from the same
+        ``exchange_clock`` this store gets as its ``knowledge_clock``, so they were paying a one-tick
+        visibility lag on every read, and the scan lane's ``recent_protective_loss_close`` reads with an
+        ``as_of`` that is strictly in the past (``snapshot.captured_at``).
+
+        Sealing at write time makes the read-path seal what its docstring always claimed it was — a
+        CRASH fallback for rows whose process died before sealing — instead of the normal path. This
+        mirrors the sibling stores, which have always sealed at write:
+        ``learn/capture_completeness`` (expect/reconcile/fail), ``learn/calibration`` (fold),
+        ``learn/exit_review`` (record).
+
+        Fail-soft but never silent: the source rows are already durable, so a sealing failure must not
+        turn into a false write failure — but it IS logged, because a silent ``except: pass`` here would
+        hide a store fault that quietly degrades every downstream PIT read (§3-O②).
+        """
+        try:
+            self._seal_effect_transition_visibility(connection)
+        except Exception:
+            logger.warning(
+                "evidence visibility seal failed after commit (%s); the committed rows stay durable "
+                "and the next writable reader seals them at a later, defensible clock",
+                context,
+                exc_info=True,
+            )
+
     def _seal_effect_transition_visibility(self, connection: sqlite3.Connection) -> None:
         """Seal committed transitions at a later, defensible knowledge instant.
 
@@ -5812,12 +5866,7 @@ class SqliteEffectStore:
                     connection, normalized, expectations, written=False
                 )
                 connection.execute("COMMIT")
-                try:
-                    self._seal_effect_transition_visibility(connection)
-                except Exception:
-                    # Evidence sealing is fail-soft.  The committed source rows remain durable and
-                    # the next writable reader will seal them at a later, defensible clock.
-                    pass
+                self._seal_after_commit(connection, "record_execution_batch:replay")
                 return tuple(replayed)
             self._assert_protective_batch_completeness(connection, normalized)
             for event in normalized:
@@ -5844,11 +5893,7 @@ class SqliteEffectStore:
                 connection, normalized, expectations, written=True
             )
             connection.execute("COMMIT")
-            try:
-                self._seal_effect_transition_visibility(connection)
-            except Exception:
-                # Never turn an evidence-clock failure into a false execution failure after COMMIT.
-                pass
+            self._seal_after_commit(connection, "record_execution_batch")
         except Exception:
             # Only roll back a transaction that actually began — if BEGIN IMMEDIATE itself failed
             # (SQLITE_BUSY), no transaction is active and an unconditional ROLLBACK would raise
@@ -6050,7 +6095,8 @@ class SqliteEffectStore:
         legs, so the boot re-arm sweep could never reach it and the runtime stuck DEGRADED
         (protective-only) forever. This returns exactly those orphans (``protective_legs=()``; the
         shared builder computes a 0 protection credit) so the boot reconcile can reconstruct a stop
-        from the scenario invalidation coordinate and re-arm. Only positions with an open ENTRY order
+        from 06's own approved geometry (``read_approved_stop_price`` over the position's funded
+        parents — NOT the thesis invalidation, 2026-08-10) and re-arm. Only positions with an open ENTRY order
         are surfaced; a position with ANY active protective leg is excluded (it is the protective
         reader's domain).
         """
@@ -7103,6 +7149,7 @@ class SqliteEffectStore:
                 else:
                     unresolved += 1
             connection.execute("COMMIT")
+            self._seal_after_commit(connection, "terminalize_unknown_orders")
             return unresolved
         except Exception:
             if connection.in_transaction:
@@ -7260,6 +7307,7 @@ class SqliteEffectStore:
                 )
                 terminalized += 1
             connection.execute("COMMIT")
+            self._seal_after_commit(connection, "terminalize_settled_orders")
             return terminalized
         except Exception:
             if connection.in_transaction:
@@ -7354,6 +7402,7 @@ class SqliteEffectStore:
                         available_at=changed_at,
                     )
             connection.execute("COMMIT")
+            self._seal_after_commit(connection, "terminalize_orphaned_management_exits")
             return len(rows)
         except Exception:
             if connection.in_transaction:
@@ -7417,6 +7466,84 @@ class SqliteEffectStore:
                 (OrderAction.ADD.value, scenario_id, leg_id, symbol, side.value),
             ).fetchone()
         return float(row["filled"] if row is not None else 0.0)
+
+    def read_last_armed_protective_stop(
+        self,
+        scenario_id: str,
+        leg_id: str,
+        symbol: str,
+        side: Side,
+        *,
+        not_before: Optional[datetime] = None,
+    ) -> Optional[float]:
+        """The stop price of the LAST protective STOP this position actually armed — terminal included.
+
+        The boot reconstruction source of record (2026-08-10). ``execution_order_facts`` is append-only
+        (no ``DELETE`` path exists for it), so every stop this position ever armed — including the ones a
+        later tighten superseded and CANCELED — is still on disk; only the live-leg readers hide them
+        behind ``p.status IN (NEW, PARTIALLY_FILLED)``. A fully-orphaned position has no live leg BY
+        DEFINITION, so without this reader its last armed geometry looks lost and boot has to re-derive
+        one — which is how the invalidation-boundary re-derivation got in.
+
+        ONLY STATES THAT PROVE THE ORDER REACHED THE VENUE COUNT. The filter is an allowlist
+        (NEW / PARTIALLY_FILLED / FILLED / CANCELED), not "anything but PREPARED": ``PREPARED`` may
+        transition straight to ``UNKNOWN`` / ``REJECTED`` / ``EXPIRED``, and every one of those means the
+        stop never protected anything while the row still carries its ``stop_price``. Since the scan
+        takes the NEWEST row, a failed arm attempt would otherwise BEAT the older row that really was
+        armed — resurrecting a stop the position never had.
+
+        ``not_before`` (the caller passes ``first_fill_at``) bounds the scan to THIS position's lifetime
+        — ``execution_order_facts`` has no DELETE path, so an identity (scenario/leg/symbol/side) reused
+        by a later position would otherwise inherit the previous generation's stop ladder, the same
+        hazard ``protective_eval_watermarks`` deletion guards against. The caller refuses to arm at all
+        when it cannot supply a lifetime.
+
+        Ordered by ``prepared_at`` (approval-time), newest first: every 08 stop move is monotone
+        tightening, so the newest armed row IS the most protective one the position actually held, and
+        taking "newest" rather than "tightest price" refuses to resurrect a stale generation's coordinate.
+        ``None`` when this position never armed a contract-price STOP.
+        """
+        armed_states = (
+            ExecutionStatus.NEW.value,
+            ExecutionStatus.PARTIALLY_FILLED.value,
+            ExecutionStatus.FILLED.value,
+            ExecutionStatus.CANCELED.value,
+        )
+        parameters: list[object] = [
+            scenario_id,
+            leg_id,
+            symbol,
+            side.value,
+            OrderAction.PROTECT.value,
+            WorkingType.CONTRACT_PRICE.value,
+            *armed_states,
+        ]
+        lifetime_clause = ""
+        if not_before is not None:
+            lifetime_clause = " AND f.prepared_at >= ?"
+            parameters.append(not_before.isoformat())
+        with self._connect() as connection:
+            row = connection.execute(
+                f"""
+                SELECT f.stop_price AS stop_price
+                FROM execution_order_facts f
+                JOIN effect_outbox o ON o.client_order_id = f.client_order_id
+                JOIN execution_projections p ON p.client_order_id = f.client_order_id
+                WHERE f.scenario_id = ? AND f.leg_id = ? AND f.symbol = ? AND f.position_side = ?
+                  AND o.action = ?
+                  AND f.working_type = ?
+                  AND p.status IN (?, ?, ?, ?)
+                  AND f.stop_price IS NOT NULL
+                  {lifetime_clause}
+                ORDER BY f.prepared_at DESC, f.client_order_id DESC
+                LIMIT 1
+                """,
+                tuple(parameters),
+            ).fetchone()
+        if row is None or row["stop_price"] is None:
+            return None
+        value = float(row["stop_price"])
+        return value if math.isfinite(value) and value > 0 else None
 
     def read_position_funded_orders(
         self, scenario_id: str, leg_id: str, symbol: str, side: Side
@@ -7615,6 +7742,7 @@ class SqliteEffectStore:
                     else latest["client_order_id"]
                 )
             connection.execute("COMMIT")
+            self._seal_after_commit(connection, "resolve_add_attempt_client_order_id")
             return result
         except Exception:
             if connection.in_transaction:
@@ -8042,6 +8170,7 @@ class SqliteEffectStore:
                 protection=protection,
             )
             connection.execute("COMMIT")
+            self._seal_after_commit(connection, "record_lifecycle_event")
             return updated
         except Exception:
             # Only roll back a transaction that actually began — if BEGIN IMMEDIATE itself failed
@@ -9985,6 +10114,7 @@ class SqliteEffectStore:
                     reduced_prior += float(row["quantity"])
                 completed += 1
             connection.execute("COMMIT")
+            self._seal_after_commit(connection, "reconcile_exact_funding")
             return completed
         except Exception:
             if connection.in_transaction:

@@ -201,6 +201,56 @@ def test_execution_trace_preserves_entry_provenance_and_is_pit_bounded(tmp_path)
     assert order.approved_at <= trace.prepared_at <= known_after_prepare
 
 
+def _unsealed_transition_count(path) -> int:
+    """Rows still awaiting a visibility seal, read WITHOUT going through a sealing reader.
+
+    Every public read API seals on the way in, so asserting through one cannot tell write-time sealing
+    from read-time sealing. This goes straight at the table.
+    """
+    connection = sqlite3.connect(path)
+    try:
+        return connection.execute(
+            "SELECT COUNT(*) FROM effect_transitions_v1 WHERE visible_at IS NULL"
+        ).fetchone()[0]
+    finally:
+        connection.close()
+
+
+def test_write_paths_seal_visibility_at_commit_without_any_read(tmp_path) -> None:
+    # THE contract behind ``_seal_after_commit`` (2026-08-10). Sealing used to happen only inside the
+    # READ path, which made ``visible_at >= as_of`` structural: the caller reads its clock to build
+    # ``as_of``, then the read seals with a clock read AFTERWARDS, so a reader could never see the rows
+    # it had just sealed (one clock tick was enough to blank the result). Every write now seals at its
+    # own COMMIT, leaving the read-path seal as the crash fallback its docstring always claimed.
+    #
+    # This asserts through raw SQL on purpose: any public read API seals on the way in, so an assertion
+    # made through one passes whether the write sealed or not — which is exactly why the pre-existing
+    # seal test (fixed ``knowledge_clock``) could not lock this.
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+
+    store.prepare(order, decision.reservation)
+
+    assert _unsealed_transition_count(path) == 0
+
+
+def test_terminalization_sweeps_seal_visibility_at_commit(tmp_path) -> None:
+    # §3-K: the class is "every write path that touches a sealed table", not "the one that showed up in
+    # a failing test". The terminalization sweeps write operational transitions through a different
+    # helper than ``prepare`` does, and they run on the calibration tick, so an unsealed sweep would
+    # keep re-introducing the blind window the write-time seal exists to close.
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+
+    store.terminalize_settled_orders()
+    store.terminalize_unknown_orders()
+
+    assert _unsealed_transition_count(path) == 0
+
+
 def test_effect_transitions_preserve_event_available_and_physical_write_clocks(tmp_path) -> None:
     order, decision = _order()
     store = SqliteEffectStore(tmp_path / "runtime.sqlite3")
