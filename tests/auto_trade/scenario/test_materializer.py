@@ -37,6 +37,7 @@ from auto_trade.strategy.models import (
     SignalDetection,
     StrategyOpinion,
 )
+from tests.auto_trade.weapon_fixtures import repartition_by_mark
 
 
 NOW = datetime(2026, 7, 16, 12, tzinfo=timezone.utc)
@@ -85,6 +86,16 @@ def _book(quality=LevelBookQuality.VALID):
         nodes=(),
         quality=quality,
     )
+
+
+def _book_at_mark(mark, quality=LevelBookQuality.VALID):
+    """``_book()`` with the partition ``build_level_book`` would emit at ``mark``.
+
+    ``_book()``'s pinned roles are only truthful for a mark in ``(100, 110]``; used with any other
+    mark it describes a state the producer cannot reach. The rule and why it matters live in
+    ``weapon_fixtures.repartition_by_mark``.
+    """
+    return repartition_by_mark(_book(quality), mark)
 
 
 def _snapshot(
@@ -457,6 +468,72 @@ def test_breakout_blueprint_rejects_exact_anchor_that_price_has_not_broken():
 
     assert result.action is MaterializationAction.REJECT
     assert result.code == "opinion_anchor_not_broken"
+
+
+def test_breakout_materializes_only_on_a_book_the_producer_could_have_emitted():
+    """재발 감사 (2026-08-10) — B_breakout_day 를 라이브에서 0건으로 만든 **픽스처 모양**을 잠근다.
+
+    ``LevelBook`` 은 role 을 마크로 배정한다. 그러므로 수용된 돌파는 자기 레벨을 마크 **아래**로
+    보내고 책은 그것을 ``supports`` 에 넣는다. 그 레벨을 ``resistances`` 에 고정한 픽스처는 생산자가
+    도달할 수 없는 상태이고, 구 무기는 **오직 그 상태에서만** 재료화됐다 — 스위트는 초록인데 라이브
+    시나리오는 0건이었다.
+
+    두 방향을 모두 못박는다:
+      * 마크 정합 책(프로덕션이 넘길 수 있는 유일한 모양) -> MATERIALIZED
+      * 마크 불일치 책(구 픽스처 모양)                    -> 앵커 조회 실패
+
+    두 번째가 **재발 신호**다. 누군가 role 을 마크와 무관하게 다시 고정하면, 초록이 증거이기를
+    멈춘 그 순간 이 테스트가 그렇다고 말한다.
+    """
+    mark = 115.0
+    base = replace(
+        _book(),
+        supports=(
+            _level("old-support", LevelRole.SUPPORT, 99.0, 100.0, 101.0),
+            _level("broken-resistance", LevelRole.SUPPORT, 109.0, 110.0, 111.0),
+            _level("breakout-target", LevelRole.SUPPORT, 119.0, 120.0, 121.0),
+        ),
+        resistances=(),
+    )
+    producible = repartition_by_mark(base, mark)
+    # 전제 실증: 규칙이 실제로 돌파된 레벨만 마크 아래로 내린다.
+    assert {level.id for level in producible.supports} == {
+        "old-support",
+        "broken-resistance",
+    }
+    assert {level.id for level in producible.resistances} == {"breakout-target"}
+
+    broken = next(
+        level for level in producible.supports if level.id == "broken-resistance"
+    )
+    impossible = replace(
+        producible,
+        supports=tuple(
+            level for level in producible.supports if level.id != "broken-resistance"
+        ),
+        resistances=tuple(
+            sorted(
+                producible.resistances
+                + (replace(broken, role=LevelRole.RESISTANCE),),
+                key=lambda level: level.mid,
+            )
+        ),
+    )
+
+    opinion = _opinion(
+        strategy_id="B_breakout_day",
+        blueprint_id="B_BREAKOUT_DAY_V1",
+        situation_hint="breakout_retest",
+    )
+    snapshot = _snapshot(regime=MarketRegime.TRANSITION, mark_value=mark)
+
+    live = materialize_scenario(opinion, producible, snapshot, _registry())
+    assert live.action is MaterializationAction.MATERIALIZED
+    assert live.candidate.legs[0].anchor_id == "broken-resistance"
+
+    masked = materialize_scenario(opinion, impossible, snapshot, _registry())
+    assert masked.action is MaterializationAction.REJECT
+    assert masked.code == "opinion_anchor_missing"
 
 
 def test_breakdown_blueprint_rejects_exact_anchor_that_price_has_not_broken():

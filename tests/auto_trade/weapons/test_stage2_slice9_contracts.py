@@ -18,6 +18,7 @@ from tests.auto_trade.strategy.test_pilot_detectors import (
     NOW,
     _bars,
     _book,
+    _book_at_mark,
     _candidate,
     _opinions,
     _snapshot,
@@ -149,7 +150,14 @@ def test_bs_4500_contract_reaches_fourth_subsequent_m15_close(
 ) -> None:
     source = source_factory()
     opinion = _candidate(_opinions(strategy_id, source), side)
-    materialized = materialize_scenario(opinion, _book(), source, all_blueprints())
+    # 03 이 의견을 낸 그 책으로 04 를 돌린다. ``_opinions`` 는 이미 마크 기준 파티션
+    # (``_book_at_mark``)을 쓰므로, 여기서 role 고정 ``_book()`` 을 넘기면 detector 와
+    # blueprint 가 서로 다른 세계를 보게 된다 — B 의 돌파 앵커는 마크 아래(=supports)에 있는데
+    # 고정 책에서는 resistances 에 남아 blueprint 가 영영 못 찾는다(2026-08-10 라이브 0건의 자리).
+    # 마크가 레벨 구간 안에 있는 S 계열은 같은 파티션이 나와 거동이 바뀌지 않는다.
+    materialized = materialize_scenario(
+        opinion, _book_at_mark(source), source, all_blueprints()
+    )
 
     assert materialized.action is MaterializationAction.MATERIALIZED
     scenario = materialized.candidate
@@ -263,8 +271,12 @@ def test_bs_rejects_ttl_that_cannot_reach_fourth_m15_close(
         parameters={**spec.parameters, parameter_name: 3600.0},
     )
 
+    # 이 테스트의 뜻 = "TTL 다이얼이 4번째 M15 종가에 못 닿으면 설정 오류로 기권한다". 그 오류는
+    # 셋업이 **성립한 뒤** TTL 을 읽을 때만 발생하므로, 셋업이 성립할 수 있는 책 — 즉 마크 기준
+    # 파티션 — 을 줘야 한다. 고정 role 책에서는 B 의 돌파 앵커가 잘못된 파티션에 있어 셋업 자체가
+    # 안 서고, 테스트는 "기권했다"만 보고 통과해 다이얼 가드를 전혀 시험하지 못한다.
     opinions = StrategyEvaluator(all_detectors()).evaluate(
-        DetectionContext(source, _book(), unsafe, NOW),
+        DetectionContext(source, _book_at_mark(source), unsafe, NOW),
         situation_hint=(
             "breakout_retest"
             if strategy_id == "B_breakout_day"

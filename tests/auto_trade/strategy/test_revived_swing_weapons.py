@@ -115,7 +115,18 @@ def _bars(closes, *, minutes, lows=None, highs=None, volumes=None):
     return tuple(result)
 
 
-def _snapshot(*, regime, m15, h1=None, mark=100.0):
+def _snapshot(*, regime, m15, h1=None, mark=None):
+    """마크의 기본값은 **이 프레임의 마지막 종가**다 — 임의 상수가 아니다.
+
+    구 기본값 100.0 은 봉이 102.0 에 닫힌 프레임에도 그대로 붙어, 마크가 자기 봉과 모순되는 상태를
+    만들었다. role 은 마크의 함수이므로(levels/book.py) 그 모순은 곧 파티션의 모순이다: mid 100.0
+    짜리 레벨이 마크 100.0 에서는 RESISTANCE 인데 픽스처는 SUPPORT 로 두었고, A 검출기가 발화한
+    것은 오직 그 불가능한 배치 덕이었다(2026-08-10 실측 — 마크를 규칙대로 되돌리면 두 테스트가
+    빨강이 된다). 마크를 종가로 묶으면 그 모순이 원천 제거된다. 명시 마크를 넘기던 기존 호출들은
+    이미 전부 마지막 종가와 같은 값이라 거동이 바뀌지 않는다.
+    """
+    if mark is None:
+        mark = m15[-1].close
     candles = {Timeframe.M15: m15}
     if h1 is not None:
         candles[Timeframe.H1] = h1
@@ -261,6 +272,14 @@ def test_pullback_detector_ignores_vpvr_geometry() -> None:
 
 
 def test_breakout_detector_ignores_vpvr_geometry() -> None:
+    """B 는 같은 좌표라도 kind 가 VPVR 이면 발화하지 않는다 — 이 테스트의 뜻은 **kind 격리**다.
+
+    파티션은 뜻이 아니라 전제다: 이 봉들은 100.6 짜리 레벨을 이미 위로 돌파해 마크가 101.5 이므로
+    프로덕션 ``LevelBook`` 은 그 레벨을 **supports** 에 넣는다(role = mid < mark, levels/book.py).
+    구 픽스처는 같은 레벨을 ``resistances`` 에 고정해 두었는데, 그건 실제 book 이 만들 수 없는 상태
+    였고 바로 그 상태에서만 구 detector(=resistances 순회)가 통과했다 — 라이브 발화 0 을 가려온
+    자리가 여기다(2026-08-10). 좌표·봉·kind 대비는 그대로 두고 파티션만 규칙에 맞춘다.
+    """
     m15 = _bars(
         [100.0] * 20 + [100.5, 102.0, 101.5],
         minutes=15,
@@ -270,10 +289,10 @@ def test_breakout_detector_ignores_vpvr_geometry() -> None:
     )
     snapshot = _snapshot(regime=MarketRegime.TRANSITION, m15=m15, mark=101.5)
     spec = activated_spec("B_breakout_day")
-    coords = ("r", LevelRole.RESISTANCE, 100.2, 100.6, 101.0)
+    coords = ("r", LevelRole.SUPPORT, 100.2, 100.6, 101.0)
 
-    swing_book = _book(resistances=(_level(*coords),))
-    vpvr_book = _book(resistances=(_vpvr(*coords),))
+    swing_book = _book(supports=(_level(*coords),))
+    vpvr_book = _book(supports=(_vpvr(*coords),))
 
     assert BreakoutAcceptanceDetector().evaluate(
         DetectionContext(snapshot, swing_book, spec, NOW)

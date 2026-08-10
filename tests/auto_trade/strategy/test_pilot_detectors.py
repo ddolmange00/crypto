@@ -27,7 +27,12 @@ from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.evaluator import StrategyEvaluator
 from auto_trade.strategy.models import EvidenceGroup, OpinionDisposition, Side
 from auto_trade.strategy.primitives import ema_lookback
-from tests.auto_trade.weapon_fixtures import activated_spec, all_detectors, assembly
+from tests.auto_trade.weapon_fixtures import (
+    activated_spec,
+    all_detectors,
+    assembly,
+    repartition_by_mark,
+)
 
 
 NOW = datetime(2026, 7, 16, 12, tzinfo=timezone.utc)
@@ -173,28 +178,13 @@ def _snapshot(
 def _book_at_mark(snapshot: SymbolSnapshot) -> LevelBook:
     """``_book()`` 의 레벨 집합을 이 스냅샷의 마크 기준으로 다시 나눈다.
 
-    프로덕션 ``LevelBook`` 은 role 을 마크로 배정한다(levels/book.py): 마크 이상이면 RESISTANCE,
-    아래면 SUPPORT. 그런데 이 파일의 ``_book()`` 은 마크와 무관하게 role 을 고정해 두어, 테스트마다
-    마크가 다른데 파티션은 그대로였다 — 즉 실제 book 이 만들 수 없는 세계를 만들어 왔다.
-
-    그 괴리가 B_breakout_day 의 불능을 가렸다(2026-08-10). 이 무기는 "가격이 former resistance 위로
-    수용됐다" 를 논제로 하므로 그 레벨은 관측 시점에 마크 아래 = SUPPORT 인데, 고정 픽스처에서는
-    RESISTANCE 로 남아 detector 가 발화했다. 프로덕션에서는 같은 레벨이 SUPPORT 파티션에 있어
-    resistances 순회가 그것을 영영 못 찾았고, 라이브 시나리오 산출이 0 이었다.
+    규칙과 그 근거(왜 role 을 픽스처가 고정하면 안 되는가)는 ``weapon_fixtures.repartition_by_mark``
+    가 단일 출처로 갖는다 — 여기서는 이 파일의 스냅샷에서 마크를 뽑아 그것을 적용할 뿐이다.
 
     레벨 집합은 그대로 두고 파티션만 규칙대로 다시 나눈다 — 마크가 낮은 다른 전략 테스트들은
     같은 결과를 얻고(무변경), 마크가 레벨을 넘은 돌파 시나리오만 현실과 일치하게 된다.
     """
-    mark = float(snapshot.fields["mark"].value)
-    base = _book()
-    levels = tuple(base.supports) + tuple(base.resistances)
-    supports = tuple(
-        replace(level, role=LevelRole.SUPPORT) for level in levels if level.mid < mark
-    )
-    resistances = tuple(
-        replace(level, role=LevelRole.RESISTANCE) for level in levels if level.mid >= mark
-    )
-    return replace(base, supports=supports, resistances=resistances)
+    return repartition_by_mark(_book(), float(snapshot.fields["mark"].value))
 
 
 def _opinions(strategy_id: str, snapshot: SymbolSnapshot, *, evaluated_at=NOW):

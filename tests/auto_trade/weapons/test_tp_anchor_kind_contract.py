@@ -26,6 +26,7 @@ from auto_trade.scenario.materializer import MaterializationAction, materialize_
 from auto_trade.strategy.models import Side
 from tests.auto_trade.strategy.test_pilot_detectors import (
     _book,
+    _book_at_mark,
     _candidate,
     _level,
     _opinions,
@@ -84,8 +85,12 @@ def test_swing_only_weapon_skips_a_nearer_qualifying_vpvr_level() -> None:
     source = _breakout_source()
     opinion = _candidate(_opinions("B_breakout_day", source), Side.LONG)
     mark = source.fields["mark"].value
+    # 돌파 후 마크(112.5)에서 프로덕션 책이 실제로 내놓는 파티션. 진입 앵커(돌파된 110)는 마크
+    # 아래라 supports 로 내려가고 저항은 120 하나만 남는다 — 이 테스트가 "더 가까운 HVN 을
+    # 건너뛴다"를 시험하려면 애초에 재료화가 성립해야 하므로 책은 마크와 정합해야 한다.
+    book = _book_at_mark(source)
 
-    baseline, baseline_anchor = _materialized_tp_anchor(opinion, _book(), source)
+    baseline, baseline_anchor = _materialized_tp_anchor(opinion, book, source)
     assert baseline_anchor == "resistance-120"  # mark 112.5 위 유일 SWING 저항
 
     # B 의 방향 필터(mid > mark)와 비용 하한을 둘 다 넘되 기준선(lo 119)보다 가까운 HVN.
@@ -96,5 +101,5 @@ def test_swing_only_weapon_skips_a_nearer_qualifying_vpvr_level() -> None:
     # 전제 실증: 이 HVN 은 비용 하한을 넘는 유효 목표다 — 아래 배제는 오직 kind 때문이다.
     assert target_clears_cost(hvn, reference=mark, side=Side.LONG)
 
-    _, anchor = _materialized_tp_anchor(opinion, _with_hvn_resistance(_book(), hvn), source)
+    _, anchor = _materialized_tp_anchor(opinion, _with_hvn_resistance(book, hvn), source)
     assert anchor == "resistance-120"  # swing 전용: 더 가까운 HVN 을 건너뛴다
