@@ -402,3 +402,81 @@ def test_s4_validate_policy_still_passes_at_import():
     # The two new conviction_action rows are in P2 (allowed — only P0/P1 are forbidden) and both
     # alternates are risk-reducing (rank <= HOLD). Re-run the guard explicitly.
     priority._validate_policy(_POLICY)
+
+
+# ── 소진된 PARTIAL 의 election 해제 (2026-08-11, c527 클래스의 두 번째 인스턴스) ──
+
+
+def _resolve(*situations, exhausted: bool = False, conviction: bool = False):
+    return resolve_manage_action(
+        "pos-1",
+        "frame-1",
+        1,
+        tuple(_fact(situation) for situation in situations),
+        degree_permits_alternate=conviction,
+        partial_budget_exhausted=exhausted,
+    )
+
+
+def test_a_spent_capped_partial_no_longer_starves_the_protective_trail():
+    """예산이 소진된 P3 PARTIAL 이 election 을 점유하면 러너 SL 이 영구 동결된다.
+
+    ZENO 가드(2026-07-20)가 첫 partial 에 durable 러너 floor 를 박은 뒤로, 지속 발화하는 사실
+    (REGIME_TRANSITION 은 current≠birth 인 동안 **매 틱** 발화)은 두 번째 틱부터 아무것도 줄이지
+    못하면서(exhausted → HOLD) **여전히 밴드를 이긴다.** 기하는 당선 액션에만 계산되므로 P4 트레일이
+    스톱 후보를 영영 못 내고, SL 이 포지션 잔여 수명 내내 얼어붙는다. ``barrier_facts.py:242`` 가
+    같은 클래스를 PROFIT_BARRIER_REJECTION 한 곳에서만 고쳤다.
+    """
+    frozen = _resolve(Situation.REGIME_TRANSITION, Situation.TREND_ALIVE)
+    assert frozen.situation is Situation.REGIME_TRANSITION
+    assert frozen.action is ManageAction.PARTIAL_EXIT  # 전제: 소진 전에는 P3 가 이긴다
+
+    released = _resolve(
+        Situation.REGIME_TRANSITION, Situation.TREND_ALIVE, exhausted=True
+    )
+    assert released.situation is Situation.TREND_ALIVE
+    assert released.action is ManageAction.TIGHTEN_STOP
+
+
+def test_the_released_partial_is_still_reported_as_a_firing_fact():
+    """해제는 **election** 에서만 일어난다 — 사실 자체는 남아야 한다.
+
+    두 사실 모두 ADD 차단 집합의 구성원이다(REGIME_TRANSITION 은 `_PYRAMID_BLOCK_SITUATIONS`,
+    ADVERSE_LIQUIDITY_SHIFT 는 P2 라 `blocking_fact_present` 까지). 생산자에 self-latch 를 다는
+    '간단한' 수정은 사실을 집합에서 지워 **레짐 전환·적대 유동성 국면에서 피라미드 ADD 를 풀어버린다**
+    (대표님 실패① 끝물 불타기) — 이익 보호 수정이 리스크 증가 부작용을 내는 형태다. 그래서 여기서
+    푸는 것은 election 뿐이고 telemetry 는 온전해야 한다.
+    """
+    released = _resolve(
+        Situation.REGIME_TRANSITION, Situation.TREND_ALIVE, exhausted=True
+    )
+    assert Situation.REGIME_TRANSITION in released.suppressed_situations
+
+
+def test_a_spent_partial_that_conviction_would_soften_keeps_its_election():
+    """확신이 살아 있으면 그 대체안(TIGHTEN_STOP)은 실제로 행동 가능하므로 강등하지 않는다 —
+    강등하면 같은 액션이 다른 situation 라벨로 기록돼 귀인만 흐려진다."""
+    softened = _resolve(
+        Situation.REGIME_TRANSITION,
+        Situation.TREND_ALIVE,
+        exhausted=True,
+        conviction=True,
+    )
+    assert softened.situation is Situation.REGIME_TRANSITION
+    assert softened.action is ManageAction.TIGHTEN_STOP
+
+
+def test_signal_decay_is_never_released_because_it_bypasses_the_cap():
+    """SIGNAL_DECAY 는 durable floor 를 우회하고 자기 runner_fraction 으로 self-limit 한다 —
+    소진 상태에서도 no-op 이 아니므로 강등 대상이 아니다."""
+    decided = _resolve(
+        Situation.SIGNAL_DECAY, Situation.TREND_ALIVE, exhausted=True
+    )
+    assert decided.situation is Situation.SIGNAL_DECAY
+    assert decided.action is ManageAction.PARTIAL_EXIT
+
+
+def test_every_fact_being_a_spent_partial_still_elects_the_base_lattice():
+    """아무것도 선택 못 하는 상태를 만들지 않는다(빈 election 금지)."""
+    only_spent = _resolve(Situation.REGIME_TRANSITION, exhausted=True)
+    assert only_spent.situation is Situation.REGIME_TRANSITION

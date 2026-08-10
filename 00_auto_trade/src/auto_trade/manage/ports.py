@@ -133,6 +133,14 @@ class PositionSnapshot:
     # ``not partial_episode_consumed`` makes it bank ONCE (opening the episode), then abstain so a
     # co-firing EXHAUSTION_GIVEBACK / trail ratchets the runner SL. ``False`` = no episode (기존 거동).
     partial_episode_consumed: bool = False
+    # The stronger sibling of the flag above: the episode is not merely OPEN, its capped budget is
+    # SPENT (``open_quantity - tp1_residual_floor <= tolerance``). The two differ whenever a first
+    # partial under-filled its approval — the floor is pinned but real reduction budget remains, and
+    # the situation must keep re-firing to finish the reduction
+    # (``test_partial_refire_never_over_closes_past_the_target``). Only the SPENT state may release
+    # the P3 election to the protective trail (``priority._PARTIAL_BUDGET_CAPPED_SITUATIONS``);
+    # releasing on merely-open would cancel the legitimate re-fire. ``False`` = 기존 거동.
+    partial_budget_exhausted: bool = False
     # S1 (2026-07-27) per-position management charter: the book's thresholds re-expressed in the units
     # of the geometry THIS position was born with (``manage/charter.py``), frozen at the entry fill and
     # carried here like every other birth fact — 08 reads it, never re-derives or revises it (§3-J, the

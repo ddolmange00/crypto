@@ -299,6 +299,63 @@ _REALIZED_REDUCE_SOFTEN_SITUATIONS = frozenset(
     {Situation.ADVERSE_LIQUIDITY_SHIFT, Situation.REVERSAL_EVIDENCE}
 )
 
+# PARTIAL facts whose reduction is bounded by the durable runner floor (``tp1_residual_floor``), and
+# which PERSIST for many ticks rather than firing once (2026-08-11).
+#
+# The ZENO guard (2026-07-20) pinned that floor on the FIRST partial of any situation so a latching
+# fact could not mint one dust fill per tick. Its comment concluded the second tick "exhausts to
+# HOLD, leaving the runner on its protective stop" — but exhausting to HOLD does not release the
+# ELECTION. The spent fact keeps winning its band every tick, and geometry is computed for the
+# elected action only, so the P4 ``TREND_ALIVE`` / ``HEALTHY_PULLBACK`` trail never gets to propose a
+# stop: the runner's SL FREEZES for the rest of the position's life. That is the c527 class this
+# lattice exists to prevent, and ``manage/barrier_facts.py:242`` already names it — it fixed
+# ``PROFIT_BARRIER_REJECTION`` by self-latching the PRODUCER on ``partial_episode_consumed``.
+#
+# The producer-latch is the WRONG remedy for these two. Both are also members of the ADD-blocking
+# sets (``service._PYRAMID_BLOCK_SITUATIONS``; ADVERSE is P2, so it also feeds the <=P2
+# ``blocking_fact_present`` gate), so removing the fact would silently UNBLOCK pyramid ADDs into a
+# regime-shifted / adverse-flow tape — 대표님 실패① "끝물 불타기", a risk-INCREASING side effect of a
+# profit-protection fix. The fact must stay in the set; only its claim on the ELECTION is released.
+#
+# SIGNAL_DECAY is deliberately absent: it bypasses the cap entirely (``manage_execution`` skips
+# ``_cap_partial_reduce`` for it) and self-limits at ``runner_fraction``, so it is never a no-op.
+# PROFIT_BARRIER_REJECTION is absent because its producer already self-latches — it cannot reach
+# here spent. EVENT_WINDOW_APPROACHING has no producer today; it is listed so that adding one cannot
+# reintroduce the freeze silently.
+_PARTIAL_BUDGET_CAPPED_SITUATIONS = frozenset(
+    {
+        Situation.REGIME_TRANSITION,
+        Situation.ADVERSE_LIQUIDITY_SHIFT,
+        Situation.EVENT_WINDOW_APPROACHING,
+    }
+)
+
+
+def _alternate_permitted(
+    situation: Situation,
+    entry: "_PolicyEntry",
+    *,
+    degree_permits_alternate: bool,
+    time_axis_hold_permitted: bool,
+    realized_reduce_soften_permitted: bool,
+    risk_increase_conviction_permits: bool,
+) -> bool:
+    """Whether this situation's ``conviction_action`` alternate may replace its base action.
+
+    Extracted so the election filter and the action resolution below cannot drift into two answers
+    (the filter must know whether a spent PARTIAL would have softened into an ACTIONABLE tighten).
+    """
+    if situation in _TIME_AXIS_HOLD_SITUATIONS:
+        return time_axis_hold_permitted
+    if situation in _REALIZED_REDUCE_SOFTEN_SITUATIONS:
+        return degree_permits_alternate and realized_reduce_soften_permitted
+    if (
+        entry.conviction_action is not None
+        and ACTION_ROUTE[entry.conviction_action] is DownstreamRoute.RISK_INCREASE
+    ):
+        return degree_permits_alternate and risk_increase_conviction_permits
+    return degree_permits_alternate
+
 
 def is_exit_substitute_tighten(situation: Situation) -> bool:
     """True when a TIGHTEN_STOP for this situation is STANDING IN FOR A FLATTEN, not protecting profit.
@@ -334,6 +391,7 @@ def resolve_manage_action(
     realized_reduce_soften_permitted: bool = False,
     p1_full_exit_overrides_protection_debt: bool = False,
     manual_kill_overrides_degraded: bool = False,
+    partial_budget_exhausted: bool = False,
     proposed_geometry: Optional[ProposedGeometry] = None,
     lifecycle_before: Optional[LifecycleState] = None,
     lifecycle_after: Optional[LifecycleState] = None,
@@ -424,7 +482,35 @@ def resolve_manage_action(
             fact.situation.value,
         ),
     )
-    selected = ranked[0]
+    # SPENT-PARTIAL ELECTION RELEASE (2026-08-11 — see ``_PARTIAL_BUDGET_CAPPED_SITUATIONS``).
+    # ``partial_budget_exhausted`` says the durable runner floor is already reached, so a CAPPED
+    # PARTIAL_EXIT can no longer reduce anything — it can only occupy the election and starve the
+    # trail. Drop such facts from SELECTION only; ``others`` is still derived from the full ``ranked``
+    # below, so suppressed telemetry and every fact-set consumer (ADD blocking) are untouched. A fact
+    # whose conviction alternate WOULD be taken is not dropped: that alternate is an actionable
+    # TIGHTEN_STOP, and dropping it would silently relabel the same action under another situation.
+    # If every fact is a spent partial the base lattice is kept verbatim — never elect nothing.
+    selectable = ranked
+    if partial_budget_exhausted:
+        remaining = [
+            fact
+            for fact in ranked
+            if not (
+                fact.situation in _PARTIAL_BUDGET_CAPPED_SITUATIONS
+                and _POLICY[fact.situation].action is ManageAction.PARTIAL_EXIT
+                and not _alternate_permitted(
+                    fact.situation,
+                    _POLICY[fact.situation],
+                    degree_permits_alternate=degree_permits_alternate,
+                    time_axis_hold_permitted=time_axis_hold_permitted,
+                    realized_reduce_soften_permitted=realized_reduce_soften_permitted,
+                    risk_increase_conviction_permits=risk_increase_conviction_permits,
+                )
+            )
+        ]
+        if remaining:
+            selectable = remaining
+    selected = selectable[0]
     # 42j-d #1 carve-out (lead judgment, opt-in; 42j-c batch-2 generalized to every P1 FULL_EXIT per
     # grok MAJOR): when the service permits it and the base lattice elected PROTECTION_DEBT (P0 REARM)
     # while any P1 FULL_EXIT fact (kill / structural / disqualifier) co-fired, re-elect that flatten — it
@@ -493,29 +579,16 @@ def resolve_manage_action(
     #    below still forces FULL_EXIT on any co-firing reversal/adverse peer (a dying thesis exits).
     #  • every OTHER situation: by ``degree_permits_alternate`` (unchanged — a risk-increasing ADD
     #    upgrade / a non-time reduce-vs-hold must still have live conviction).
-    if selected.situation in _TIME_AXIS_HOLD_SITUATIONS:
-        alternate_permitted = time_axis_hold_permitted
-    elif selected.situation in _REALIZED_REDUCE_SOFTEN_SITUATIONS:
-        # S4: BOTH gates — live conviction (the judgment) AND a proven winner (the trail the soften
-        # stands on actually works). Either failing keeps the unconditional base reduce.
-        alternate_permitted = (
-            degree_permits_alternate and realized_reduce_soften_permitted
-        )
-    elif (
-        entry.conviction_action is not None
-        and ACTION_ROUTE[entry.conviction_action] is DownstreamRoute.RISK_INCREASE
-    ):
-        # S10 (3채널 REFUTE 합류): a RISK-INCREASING alternate (HOLD -> ADD) keeps live conviction
-        # AS WELL as the picture — the degree judge may soften a reduce on the picture alone, but
-        # putting NEW risk on needs the evidence layer alive too (the pre-S10 "neutral conviction
-        # never permits" bar, kept exactly for the one direction where dropping it would have
-        # EXPANDED the risk-increase permission set). Structural key: the alternate's own route,
-        # not a hand-kept situation list.
-        alternate_permitted = (
-            degree_permits_alternate and risk_increase_conviction_permits
-        )
-    else:
-        alternate_permitted = degree_permits_alternate
+    # The three-way rule lives in ``_alternate_permitted`` so the election filter above and this
+    # resolution share ONE definition (S4 realized-reduce double gate; S10 risk-increase double gate).
+    alternate_permitted = _alternate_permitted(
+        selected.situation,
+        entry,
+        degree_permits_alternate=degree_permits_alternate,
+        time_axis_hold_permitted=time_axis_hold_permitted,
+        realized_reduce_soften_permitted=realized_reduce_soften_permitted,
+        risk_increase_conviction_permits=risk_increase_conviction_permits,
+    )
     if alternate_permitted and entry.conviction_action is not None:
         alt = entry.conviction_action
         # Suppressed-peer mitigation floor: the strongest POSITION risk reduction any suppressed fact

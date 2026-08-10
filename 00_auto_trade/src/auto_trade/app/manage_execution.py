@@ -3289,6 +3289,14 @@ class ManageExecutionPipeline:
             # SIGNAL_DECAY / barrier). Non-None => an episode is open => the barrier producer abstains
             # so it banks once and then yields the P3 election to the protective trail (quant S1 fix).
             partial_episode_consumed=position.tp1_residual_floor is not None,
+            # SPENT, not merely open — the same arithmetic ``_cap_partial_reduce`` uses to decide
+            # ``exhausted``. A spent capped partial can no longer reduce anything, so it must stop
+            # occupying the P3 election and starving the P4 trail (2026-08-11 c527 second instance).
+            partial_budget_exhausted=(
+                position.tp1_residual_floor is not None
+                and (position.open_quantity - position.tp1_residual_floor)
+                <= _QTY_TOLERANCE
+            ),
             # The immutable per-position threshold document stamped at the entry fill. Decoded ONCE per
             # tick here: S2's consumers read their payoff-core thresholds off it (proof / giveback cap +
             # ladder / breakeven R / breakeven bar delay) and the decision journal records its birth

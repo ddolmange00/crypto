@@ -1464,6 +1464,15 @@ def run_manage_tick(
         # prefix) now yields to EXCHANGE_DEGRADED's conservative protect-or-exit. Under the default
         # flatten allowlist ({``manual:``}) every KILL_EXIT is manual-origin, so this is byte-identical.
         manual_kill_overrides_degraded=frame.kill_exit_manual_origin,
+        # SPENT-PARTIAL ELECTION RELEASE (2026-08-11): once the capped partial budget is SPENT, the
+        # fact can no longer reduce anything, and an un-released election starves the P4 trail — the
+        # runner's SL then freezes for the rest of the position's life (c527 class).
+        # This is deliberately the SPENT signal, not ``partial_episode_consumed`` (= episode merely
+        # OPEN, which is what barrier_facts self-latches on). Releasing on merely-open cancels a
+        # legitimate re-fire when the first partial under-filled its approval — caught by
+        # ``test_partial_refire_never_over_closes_past_the_target`` (0.0528 left against a 0.033
+        # target).
+        partial_budget_exhausted=position.partial_budget_exhausted,
         proposed_geometry=None,
         lifecycle_before=lifecycle.before,
         lifecycle_after=lifecycle_after,
@@ -1630,6 +1639,8 @@ def run_manage_tick(
             realized_reduce_soften_permitted=realized_reduce_soften_permitted,
             p1_full_exit_overrides_protection_debt=True,
             manual_kill_overrides_degraded=frame.kill_exit_manual_origin,
+            # Must match the prelim resolve verbatim — the two differ only by geometry.
+            partial_budget_exhausted=position.partial_budget_exhausted,
             proposed_geometry=proposed_geometry,
             lifecycle_before=lifecycle.before,
             lifecycle_after=lifecycle_after,
