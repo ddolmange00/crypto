@@ -1,8 +1,8 @@
 ---
 type: session-result
 date: 2026-08-10
-scope: 섀도우 준비 캠페인 2일차 — wip 완결·머지(1) + Hurst 보정·창·밴드(2)
-status: 우선순위 1·2 착지 · 3·4 미착수 · 5 보류(4 선행)
+scope: 섀도우 준비 캠페인 2일차 — 우선순위 1~4 전부 착지
+status: 1·2·3·4 완료 · 5 는 대표님 승인 대기
 ---
 
 # 2026-08-10 (2) — B_breakout 머지와 Hurst 축 복구
@@ -10,12 +10,12 @@ status: 우선순위 1·2 착지 · 3·4 미착수 · 5 보류(4 선행)
 ## 0. 다음 세션이 여기서 이어받는다
 
 ```
-main : 66561560 · pytest tests/auto_trade -> 5,608 / 0 failures / 1 skipped / exit 0
+main : 4a6b0f1 계열(최신) · pytest tests/auto_trade -> 5,633 / 0 failures / 1 skipped / exit 0
 우선순위 1 (wip 완결·머지)   ✅
 우선순위 2 (Hurst AL+창+밴드) ✅
-우선순위 3 (트리거↔체결 밴드) ⬜ 미착수 — §4 에 진단 근거만 확보
-우선순위 4 (익절 종결 경로)   ⬜ 미착수 — §5 에 전제 재검증 결과
-우선순위 5 (봇 기동·센서스)   🔒 4 선행 후 대표님 승인
+우선순위 3 (트리거↔체결 밴드) ✅ — 적대검수 1회전 S1 반영까지 완료
+우선순위 4 (익절 종결 경로)   ✅ — 원인 재확정 후 election seam + 관측 대칭
+우선순위 5 (봇 기동·센서스)   🔒 대표님 승인 대기 (정책상 runtime 시작은 명시 승인 필요)
 ```
 
 ## 1. 우선순위 1 — wip 완결 후 main 머지 (c4578bb3)
@@ -99,41 +99,9 @@ A/B/S 6곳뿐이고 나머지 파티션 읽기는 기하 필터라 이 방식으
 
 ## 3. 검증
 
-```
-pytest tests/auto_trade   ->  5,608 tests / 0 failures / 0 errors / 1 skipped / exit 0
-```
+우선순위 2 시점: `pytest tests/auto_trade` -> 5,608 / 0 failures / 1 skipped / exit 0.
 뮤테이션 검증 3건(F1 재현 프로브·F2 reclaim 연언·F5 SHORT kind 필터) 전부 대상 테스트 빨강 확인 후
-복원, `git status` 클린 대조 완료.
-
-## 4. 우선순위 3 준비 — 트리거↔체결 밴드 (미착수, 진단 근거만)
-
-`build_single_leg_candidate` 는 진입 밴드를 앵커 레벨의 밴드 그대로 쓴다(`PriceBand(entry.lo,
-entry.hi, entry.mid)`, single_leg.py:70). 그런데 집행 게이트는 `entry_band.low <= book_mid <=
-entry_band.high` 를 요구한다(`app/entry_execution.py:746`). B_breakout 의 트리거 확정 조건은
-"close_accepts_beyond_broken_level" = 종가가 `level.hi` **위**이므로, **확정되는 순간 마크는 밴드
-밖**이고 다음 틱마다 `BAND_DRIFTED` 로 보류된다. 구조적 상호배타가 맞다.
-
-**남은 일** = 19무기 각각에 대해 (트리거 확정 술어) ∩ (마크 ∈ 진입밴드) = ∅ 인지 판정해 11무기를
-확정하고, 밴드 정의와 트리거 정의 중 어느 쪽을 옮길지 결정. 이건 04 도면 계약 변경이라
-`build_single_leg_candidate` 소비자 전수(§3-O①)가 딸린다.
-
-## 5. 우선순위 4 준비 — 익절 종결 경로 (전제 재검증 결과)
-
-인계문서의 "`exit_policy` 항상 non-None → 보호 TP 영구 미무장 → 원장 손실 편향" 중 **앞 절반은
-사실이고 뒤 절반은 아직 미검증**이다.
-
-- 사실: `entry_execution.py:2172` 가 `exit_policy is None` 일 때만 TP 주문을 낸다. 전 무기가
-  `thesis_kind`+`runner_fraction` 을 선언하므로 거래소에 대기하는 익절 주문은 없다. 이것은 결함이
-  아니라 S6 설계("TP 제거 — 청산은 신호가 죽어서지 좌표 도달이 아니다")다.
-- 미검증: "그래서 원장이 손실 편향된다". 익절 경로는 존재한다 — `SIGNAL_DECAY` ·
-  `PROFIT_BARRIER_REJECTION` 이 P3_PROFIT_PROTECT/PARTIAL_EXIT 로 배선돼 있고 러너는 트레일 SL 이
-  받는다. 다만 **FULL_EXIT 로 가는 상황 6종(LIQUIDATION_IMMINENT·STRUCTURAL_INVALIDATION·
-  KILL_EXIT·THESIS_DISQUALIFIER·SCENARIO_EXPIRED·TIME_BUDGET) 중 익절 종결은 하나도 없다.**
-  즉 승자의 종결은 트레일 SL 아니면 시간 만료뿐이다.
-
-**남은 일** = "승자가 실제로 이익 상태로 종결될 수 있는가"를 코드가 아니라 **실측**으로 확정.
-`manage/stops.py` 트레일이 SL 을 이익 구간으로 실제로 래칫하는지, 그 래칫이 어떤 조건에서 발화하는지
-추적해야 한다. 판정 전에 센서스를 돌리면 원장을 못 쓰게 될 위험이 남는다.
+복원, `git status` 클린 대조 완료. (세션 최종 = 5,633, 아래 우선순위 3·4 절 참조.)
 
 ## 6. 시크릿 (대표님 지적 사항 확인 결과)
 
@@ -141,3 +109,84 @@ entry_band.high` 를 요구한다(`app/entry_execution.py:746`). B_breakout 의 
 - **git 이력 전체에 한 번도 없음** (`git log --all -- <경로>` 0건) · 현재 untracked ·
   `.gitignore:7,8` 등재됨 → **저장소 누수 없음.** 디스크에만 존재.
 - 삭제는 비가역이라 대표님 명시 지시 없이 수행하지 않았다.
+
+
+---
+
+# 우선순위 3 — 트리거↔체결 밴드 상호배타 (`10317f83` → `0dab6bf4`)
+
+## 원인
+집행 게이트가 `book mid ∈ entry_band` 를 요구했는데, **그 주석이 스스로 밝히듯** 그 술어는
+mark-inside-band 트리거를 거울로 삼은 것이다. closed-reclaim 트리거의 확정 조건은 종가가 밴드
+**밖**이다(LONG `close > band.high`). "확정됨"과 "밴드 안"이 구조적으로 동시 성립 불가.
+
+**11무기 실측 계수**(평가기 매핑 전수): A·A5·A6·B·BM1·C1·C2·L3·L4(leg2)·R_gex·S.
+나머지 8은 `mark_inside_band` 라 정합. 인계문서의 11이 맞았다.
+
+## 수정
+무기별 분기 대신 **트리거가 자기 확정 위치를 선언**한다(`TriggerAssessment.confirmed_beyond_band`
+→ `TriggerEvidence` → intent, durable). 집행 영역은 새 상수 없이 fill 게이트가 이미 쓰던
+`max_fill_risk_drift` 천장에서 유도한다.
+
+**구현 중 발견**: 같은 파일에 **두 번째 inside-band 펜스**(`_fill_time_gate_reason`)가 있었다.
+pre-claim 만 고치면 intent 가 claim 된 뒤 fill 펜스에서 죽는데 그 경로는 보류가 아니라 **소비**다 —
+반쪽 수정이 "재시도 가능한 보류"를 "비가역 포기"로 바꿔 이전보다 나빠진다(replay 3테스트가 실증).
+
+## 적대검수가 잡은 것 (S1 — 내 설계 결함)
+근단을 stop 에 둔 것이 틀렸다. `(stop, band.low)` = 밴드 위로 수용됐다가 **그 밴드 아래로 되돌아온**
+구간이 통째로 허용된다 — 반증된 논지다. 실측: mid 95.05 → 95.16 체결, realized `entry_cost_r`
+**0.597 vs 상한 0.33**. 06 은 못 잡는다(전부 `entry_band.reference` 로 값을 매기고 호가를 안 봄).
+→ 영역을 **밴드의 상위집합**으로 재정의. 동반 S2 둘도 닫음:
+얇은 경계에서 천장이 밴드 안으로 함몰(→ `max(band.high, stop+span)`), pre-claim 이 mid 를·fill 이
+fill 을 보는 반스프레드 함정(→ 천장 비교를 테이커 실지불가로).
+
+**가장 아픈 지적**: 이 수정 전체가 초록인 채로 되돌려질 수 있었다(watcher 배선을 `False` 로 바꿔도
+전 스위트 통과 — 모든 watcher 테스트가 test-owned 스텁을 씀). 프로덕션 평가기를 실제로 태우는
+테스트 신설, 뮤테이션 red 확인.
+
+# 우선순위 4 — 익절 종결 경로 (`dd8fba85` · `65be2233` · `aa2801b7`)
+
+## 원인 재확정 — 인계문서 전제는 과했다
+"익절 종결 경로 부재 → 원장 손실 편향" 중 **앞 절반만 사실**이고 결론은 틀렸다. 대기 TP 가 없는
+것은 S6 설계이고, **대기 보호 스톱 자체가 익절 종결 경로**다 — 트레일이 진입가를 넘는 것을 막는
+클램프가 없다(`stops.py:27-34` no-retreat 는 현재 스톱만 비교 · `payoff.py:672-688` floor 는 mark
+상대 · `manage_execution.py:4832-4843` 은 fill 상대 side 체크를 *"profit-lock 은 유효한 보호 이동"*
+이라며 의도적으로 끈다). 문서화된 실측도 post-S1 코호트 +2.89R·승률 65%.
+학습 상태 의존도 없다 — 익절 경로 어디도 calibration/graduation 을 읽지 않는다.
+
+## 실재한 결함 2개
+**(a) 트레일 동결.** ZENO 가드(2026-07-20)가 첫 partial 에 durable 러너 floor 를 박은 뒤로, 지속
+발화 사실(REGIME_TRANSITION 은 current≠birth 인 동안 매 틱)은 두 번째 틱부터 아무것도 못 줄이면서
+(`exhausted → HOLD`) **여전히 election 을 이긴다.** 기하는 당선 액션에만 계산되므로 P4 트레일이
+스톱 후보를 영영 못 내고 SL 이 잔여 수명 내내 얼어붙는다. ZENO 주석은 "러너를 보호 스톱에 남긴다"고
+결론지었으나 **election 을 놓지 않는다는 것**을 계산에 넣지 않았다. `barrier_facts.py:242` 가 같은
+클래스를 "the c527 class" 라 명명하고 `PROFIT_BARRIER_REJECTION` **한 곳만** 고쳐뒀다.
+
+클래스 전수(정책표 기계 추출): base=PARTIAL_EXIT 이면서 self-latch 없는 지속 사실 =
+REGIME_TRANSITION(P3) · ADVERSE_LIQUIDITY_SHIFT(P2, 라이브 102회) · EVENT_WINDOW_APPROACHING(생산자
+부재, 선제 포함). SIGNAL_DECAY 는 cap 을 우회하므로 no-op 이 될 수 없어 제외.
+
+⚠️ **생산자 self-latch(조사 권고)는 기각했다.** 그러면 사실이 fact set 에서 사라지는데, 두 사실 모두
+ADD 차단 집합 구성원이라 **레짐 전환·적대 유동성 국면에서 피라미드 ADD 를 푼다**(실패① 끝물 불타기).
+이익 보호 수정이 리스크 증가 부작용을 내는 형태. → **election 층에만** seam
+(`resolve_manage_action(partial_budget_exhausted=...)`). 사실은 남고 선택에서만 빠진다.
+
+신호도 한 번 틀렸다: 처음 쓴 `partial_episode_consumed`(에피소드 개시)는 "예산 소진"과 다르다 —
+첫 partial 이 승인량보다 적게 체결되면 재발화가 정당하다. 기존 테스트가 목표 0.033 인데 0.0528 에서
+멈춘 것을 잡았고, `_cap_partial_reduce` 와 같은 산술의 신호로 교체.
+
+**(b) 관측 비대칭.** 보호 스톱은 확정봉 low/high 로 **연속** 판정되는데(`shadow.py:295`),
+`max_favorable_r` 의 재료인 peak 은 ~45초 mark **점표본**뿐이었다. 두 축을 다른 경로로 재면 모든
+트레일이 늦는다 — 스캔 사이의 유리한 이탈은 존재한 적 없는 일이 된다. → 같은 확정봉의 유리한
+극값을 peak 에 접는다(트레일이 쓰는 `_closed_candles` 그대로 · 룩어헤드 아님).
+
+그 수정에서 **내가 낸 2차 결함도 스스로 잡아 고쳤다**: 창을 manage suffix 전체(140봉 ≈ 7시간)로
+두면 **포지션이 없던 시간의 가격**이 MFE 로 크레딧된다 → `first_fill_at` 이후 **열린** 봉만 접도록
+한정(체결에 걸친 봉은 통째로 버림 = fail-closed).
+
+## 남은 위험 (조치 완료 아님이 아니라, 판정이 필요한 것)
+- 4번 슬라이스의 적대검수가 **진행 중**(3렌즈+refuter). 결과 반영 후 종결.
+- `test_download_writes_verified_bytes_and_reuses_them_on_a_second_run` 이 전체 스위트에서 **1회**
+  실패 후 격리·재실행 4회 통과. 출력을 못 남겨 재현 불가이고 `.part` 경로·digest 정렬 모두 결정론임을
+  확인했다. 원인 미확정으로 남긴다(추정으로 고치지 않는다). replay 데이터셋은 이 기기에 0건이라
+  섀도우 센서스 경로 밖이다.
