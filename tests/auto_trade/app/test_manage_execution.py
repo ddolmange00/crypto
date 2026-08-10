@@ -4381,3 +4381,65 @@ def test_boot_rearm_defers_on_gap_but_arms_an_orphan_immediately(tmp_path) -> No
         if not leg.projection.terminal
     }
     assert any(coid.startswith("mng-protect:boot-rearm:") for coid in live_now)
+
+
+def _m3_window(*, high: float, low: float, close: float, bars: int = None):
+    """A full confirmed M3 suffix ending at the watermark (``_closed_candles`` needs the whole one).
+
+    The LAST bar carries the favorable wick; every earlier bar is flat and unremarkable, so the
+    assertion below can only be satisfied by the wick, never by the filler.
+    """
+    from auto_trade.manage.evidence import MANAGE_CANDLE_WINDOW_BARS
+
+    count = bars or MANAGE_CANDLE_WINDOW_BARS
+    series = []
+    for index in range(count):
+        end = _WATERMARK - timedelta(minutes=3 * (count - 1 - index))
+        last = index == count - 1
+        series.append(
+            CandleBar(
+                open_time=end - timedelta(minutes=3),
+                close_time=end,
+                open=close,
+                high=high if last else close,
+                low=low if last else close,
+                close=close,
+                volume=10.0,
+            )
+        )
+    return tuple(series)
+
+
+def test_the_favorable_peak_reads_the_confirmed_bars_not_only_the_sampled_mark(tmp_path):
+    """관측 비대칭 봉합 (2026-08-11): 이익 쪽도 손실 쪽과 **같은 가격 경로**로 재야 한다.
+
+    보호 스톱은 확정봉의 low/high 로 결판난다(``execute/shadow.py`` — 봉 안 꼬리 하나면 손실이
+    실현된다). 그런데 ``max_favorable_r`` 은 스캔이 45초마다 발행하는 mark 점표본의 최댓값만으로
+    만들어졌다. 두 축을 다른 경로로 재면 모든 트레일이 늦는다 — peak 이 트레일의 proof 문턱을
+    쥐고 있으므로, 스캔과 스캔 사이에 일어난 유리한 이탈은 **존재한 적 없는 일**이 된다.
+
+    같은 확정봉을 접으면 그 비대칭이 사라진다. 룩어헤드가 아니다: 스톱 레인이 판정하는 바로 그
+    워터마크 절단 확정봉이다.
+    """
+    assembled, intent, _client_order_id, _ = _open_bracketed_position(tmp_path)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    assert position.position_side is Side.LONG  # 전제: 이 픽스처는 LONG 이다
+
+    mark = 67000.0
+    wick_high = 69000.0  # 스캔이 한 번도 보지 못한 유리한 이탈
+    assembled.snapshot_registry.publish(
+        _mark_snapshot(
+            intent.symbol,
+            mark,
+            extra_candles={
+                Timeframe.M3: _m3_window(high=wick_high, low=66000.0, close=mark)
+            },
+        )
+    )
+
+    _manage_pipeline(assembled).run_once(_EXIT_NOW)
+
+    peak = assembled.effect_store.read_open_protective_positions()[0].peak_favorable_price
+    assert peak == pytest.approx(wick_high), (
+        "peak 이 mark 점표본에 머물렀다 — 확정봉의 유리한 극값이 접히지 않았다"
+    )

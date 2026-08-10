@@ -1468,6 +1468,22 @@ class ManageExecutionPipeline:
         # unfresh kill-exit frame (B: the future/stale mark must not enter the MFE ledger).
         if not skip_state_mutation:
             self._effect_store.note_position_mark(self._position_id(position), mark)
+            # SYMMETRY WITH THE LOSS SIDE (2026-08-11). The mark alone made this peak a ~45s POINT
+            # SAMPLE (its only producer is the scan publish, ``app/scan.py``), while the protective
+            # stop is resolved against the CONTINUOUS path — ``execute/shadow.py`` fires it on a
+            # closed bar's low/high, so any wick inside the bar realises the loss. Measuring the two
+            # sides on different price paths biases every trail: ``max_favorable_r`` gates the proof
+            # bar the trail needs, so profit protection was systematically LATE relative to loss
+            # realisation, and a favorable excursion that happened between two scans simply never
+            # existed. Folding the same closed bars' favorable extreme in removes that asymmetry —
+            # it is not a lookahead: these are the identical watermark-truncated confirmed bars the
+            # stop lane resolves against (``SymbolSnapshot`` admits closed bars only), so both sides
+            # now read one price path with one PIT provenance.
+            favorable_extreme = self._closed_favorable_extreme(snapshot, position)
+            if favorable_extreme is not None:
+                self._effect_store.note_position_mark(
+                    self._position_id(position), favorable_extreme
+                )
         # Slice-5 perpetual-funding accrual: settle any 8h funding boundary this open position has
         # crossed since the last tick, from the SAME coherent mark + the current VALID funding rate
         # (computed ONCE here and reused for the disqualifier input below — no dual read, §3-J). A
@@ -4116,6 +4132,27 @@ class ManageExecutionPipeline:
         if len(available) < MANAGE_CANDLE_WINDOW_BARS:
             return ()
         return available[-MANAGE_CANDLE_WINDOW_BARS:]
+
+    def _closed_favorable_extreme(self, snapshot, position) -> Optional[float]:
+        """The best price this position's side actually traded at, over the confirmed manage bars.
+
+        LONG -> the highest confirmed high; SHORT -> the lowest confirmed low. ``None`` when the
+        fixed suffix is not yet available (the same fail-closed stance as every other manage organ)
+        — an absent read leaves the peak on the mark path rather than inventing an excursion.
+
+        Reads the SAME window (``_closed_candles``) the payoff trail consumes, so the peak, the
+        trail and the stop lane cannot disagree about what the price did.
+        """
+        candles = self._closed_candles(snapshot)
+        if not candles:
+            return None
+        if position.position_side is Side.LONG:
+            extreme = max(candle.high for candle in candles)
+        else:
+            extreme = min(candle.low for candle in candles)
+        if not math.isfinite(extreme) or extreme <= 0:
+            return None
+        return float(extreme)
 
     def _level_book(self, snapshot: SymbolSnapshot) -> LevelBook:
         # The real VPVR level book, rebuilt from the published coherent snapshot via the shared
