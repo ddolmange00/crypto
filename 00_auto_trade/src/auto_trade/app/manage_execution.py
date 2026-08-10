@@ -834,6 +834,26 @@ class _AddEvaluationCapture:
     book_received_at: Optional[datetime] = None
 
 
+
+def _partial_budget_exhausted(position) -> bool:
+    """Is the durable runner floor already reached, i.e. can a CAPPED partial still reduce anything?
+
+    The SAME arithmetic ``ManageExecutionPipeline._cap_partial_reduce`` uses for its ``exhausted``
+    return, named once so the manage lattice's release seam and the executor cannot drift apart.
+
+    Deliberately STRONGER than ``tp1_residual_floor is not None`` (= the episode is merely OPEN,
+    which is what ``manage/barrier_facts.py`` self-latches on): a first partial that UNDER-FILLED its
+    approval leaves the floor pinned while real reduction budget remains, and that situation must
+    keep re-firing to finish the reduction
+    (``test_partial_refire_never_over_closes_past_the_target``). Releasing on merely-open cancels
+    that legitimate re-fire.
+    """
+    floor = position.tp1_residual_floor
+    if floor is None:
+        return False
+    return (position.open_quantity - floor) <= _QTY_TOLERANCE
+
+
 class ManageExecutionPipeline:
     """Concrete manage tick — assembles the 08 judgment lane from injected parts."""
 
@@ -3308,11 +3328,7 @@ class ManageExecutionPipeline:
             # SPENT, not merely open — the same arithmetic ``_cap_partial_reduce`` uses to decide
             # ``exhausted``. A spent capped partial can no longer reduce anything, so it must stop
             # occupying the P3 election and starving the P4 trail (2026-08-11 c527 second instance).
-            partial_budget_exhausted=(
-                position.tp1_residual_floor is not None
-                and (position.open_quantity - position.tp1_residual_floor)
-                <= _QTY_TOLERANCE
-            ),
+            partial_budget_exhausted=_partial_budget_exhausted(position),
             # The immutable per-position threshold document stamped at the entry fill. Decoded ONCE per
             # tick here: S2's consumers read their payoff-core thresholds off it (proof / giveback cap +
             # ladder / breakeven R / breakeven bar delay) and the decision journal records its birth
@@ -4142,8 +4158,24 @@ class ManageExecutionPipeline:
 
         Reads the SAME window (``_closed_candles``) the payoff trail consumes, so the peak, the
         trail and the stop lane cannot disagree about what the price did.
+
+        BOUNDED AT THE ENTRY FILL. The manage suffix is 140 M3 bars = ~7 hours, so the raw extreme
+        over it is mostly price action from BEFORE this position existed — and ``note_position_mark``
+        is a monotone high-water write, so once such a price lands it never rewinds. Crediting it
+        would invent a favorable excursion the position never held, and ``max_favorable_r`` gates
+        every trail proof bar, the giveback ladder and the 09 MFE ledger. Only bars that OPENED at or
+        after ``first_fill_at`` count; a bar straddling the fill is dropped whole rather than
+        pro-rated, because its high may have printed before the entry (fail-closed — never credit an
+        excursion we cannot prove the position was in).
         """
-        candles = self._closed_candles(snapshot)
+        first_fill_at = position.first_fill_at
+        if first_fill_at is None:
+            return None
+        candles = [
+            candle
+            for candle in self._closed_candles(snapshot)
+            if candle.open_time >= first_fill_at
+        ]
         if not candles:
             return None
         if position.position_side is Side.LONG:

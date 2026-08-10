@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from dataclasses import replace
 from typing import Mapping, NamedTuple, Optional
 
 from auto_trade.manage.lifecycle import LifecycleState
@@ -379,7 +380,7 @@ def situation_priority(situation: Situation) -> Priority:
     return _POLICY[situation].priority
 
 
-def resolve_manage_action(
+def _resolve_once(
     position_id: str,
     frame_id: str,
     position_version: int,
@@ -391,7 +392,6 @@ def resolve_manage_action(
     realized_reduce_soften_permitted: bool = False,
     p1_full_exit_overrides_protection_debt: bool = False,
     manual_kill_overrides_degraded: bool = False,
-    partial_budget_exhausted: bool = False,
     proposed_geometry: Optional[ProposedGeometry] = None,
     lifecycle_before: Optional[LifecycleState] = None,
     lifecycle_after: Optional[LifecycleState] = None,
@@ -482,35 +482,7 @@ def resolve_manage_action(
             fact.situation.value,
         ),
     )
-    # SPENT-PARTIAL ELECTION RELEASE (2026-08-11 — see ``_PARTIAL_BUDGET_CAPPED_SITUATIONS``).
-    # ``partial_budget_exhausted`` says the durable runner floor is already reached, so a CAPPED
-    # PARTIAL_EXIT can no longer reduce anything — it can only occupy the election and starve the
-    # trail. Drop such facts from SELECTION only; ``others`` is still derived from the full ``ranked``
-    # below, so suppressed telemetry and every fact-set consumer (ADD blocking) are untouched. A fact
-    # whose conviction alternate WOULD be taken is not dropped: that alternate is an actionable
-    # TIGHTEN_STOP, and dropping it would silently relabel the same action under another situation.
-    # If every fact is a spent partial the base lattice is kept verbatim — never elect nothing.
-    selectable = ranked
-    if partial_budget_exhausted:
-        remaining = [
-            fact
-            for fact in ranked
-            if not (
-                fact.situation in _PARTIAL_BUDGET_CAPPED_SITUATIONS
-                and _POLICY[fact.situation].action is ManageAction.PARTIAL_EXIT
-                and not _alternate_permitted(
-                    fact.situation,
-                    _POLICY[fact.situation],
-                    degree_permits_alternate=degree_permits_alternate,
-                    time_axis_hold_permitted=time_axis_hold_permitted,
-                    realized_reduce_soften_permitted=realized_reduce_soften_permitted,
-                    risk_increase_conviction_permits=risk_increase_conviction_permits,
-                )
-            )
-        ]
-        if remaining:
-            selectable = remaining
-    selected = selectable[0]
+    selected = ranked[0]
     # 42j-d #1 carve-out (lead judgment, opt-in; 42j-c batch-2 generalized to every P1 FULL_EXIT per
     # grok MAJOR): when the service permits it and the base lattice elected PROTECTION_DEBT (P0 REARM)
     # while any P1 FULL_EXIT fact (kill / structural / disqualifier) co-fired, re-elect that flatten — it
@@ -674,6 +646,74 @@ def resolve_manage_action(
         policy_version=MANAGE_POLICY_VERSION,
         lifecycle_before=lifecycle_before,
         lifecycle_after=lifecycle_after,
+    )
+
+
+def resolve_manage_action(
+    position_id: str,
+    frame_id: str,
+    position_version: int,
+    facts: tuple[SituationFact, ...],
+    *,
+    partial_budget_exhausted: bool = False,
+    **options,
+) -> ManageDecision:
+    """The lattice election, plus the SPENT-PARTIAL RELEASE.
+
+    ``partial_budget_exhausted`` says the durable runner floor is already reached, so a CAPPED
+    ``PARTIAL_EXIT`` can no longer reduce anything (``_cap_partial_reduce`` -> ``_HOLD``). Left
+    elected it starves the P4 trail — geometry is computed for the elected action only — and the
+    runner SL freezes for the rest of the position's life (the c527 class; see
+    ``_PARTIAL_BUDGET_CAPPED_SITUATIONS``).
+
+    The release runs AFTER a full resolution, never as a pre-selection filter. Two 2026-08-11 review
+    findings are why:
+
+      * the ELECTED ACTION is what tells us the election is a no-op, and it is only known after the
+        conviction alternate AND the suppressed-peer mitigation floor have both been applied — a
+        pre-filter that consulted ``_alternate_permitted`` alone still left a spent
+        ``ADVERSE_LIQUIDITY_SHIFT`` elected as ``PARTIAL_EXIT`` (the floor reinstates the base
+        because ``TIGHTEN_STOP`` outranks it), i.e. the fix was a no-op exactly where it was needed.
+      * dropping a risk-REDUCING fact can promote a risk-INCREASING one. Measured: releasing a spent
+        ``REGIME_TRANSITION`` handed the election to P5 ``PLANNED_LADDER_READY`` (ADD_PARTIAL), and
+        the LADDER branch carries no adverse-context term while ``blocking_fact_present`` is <=P2 —
+        so the lattice WAS the only thing holding that rung. Releasing the trail must never buy an
+        ADD; the retry is therefore rejected whenever it routes RISK_INCREASE, and the original
+        conservative election stands.
+
+    The released fact stays in ``suppressed_situations`` (and never leaves the caller's fact set),
+    so ADD-blocking consumers and attribution see exactly what fired.
+    """
+    decision = _resolve_once(
+        position_id, frame_id, position_version, facts, **options
+    )
+    if not partial_budget_exhausted:
+        return decision
+    remaining = tuple(facts)
+    released: set = set()
+    while (
+        decision.situation in _PARTIAL_BUDGET_CAPPED_SITUATIONS
+        and decision.action is ManageAction.PARTIAL_EXIT
+        and len(remaining) > 1
+    ):
+        candidates = tuple(
+            fact for fact in remaining if fact.situation is not decision.situation
+        )
+        retry = _resolve_once(
+            position_id, frame_id, position_version, candidates, **options
+        )
+        if retry.required_downstream_route is DownstreamRoute.RISK_INCREASE:
+            break
+        released.add(decision.situation)
+        remaining = candidates
+        decision = retry
+    if not released:
+        return decision
+    return replace(
+        decision,
+        suppressed_situations=tuple(
+            sorted(set(decision.suppressed_situations) | released, key=lambda s: s.value)
+        ),
     )
 
 

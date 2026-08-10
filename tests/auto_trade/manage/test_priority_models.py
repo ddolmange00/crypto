@@ -4,6 +4,7 @@ import pytest
 
 from auto_trade.manage import llm, models, priority
 from auto_trade.manage.models import (
+    DownstreamRoute,
     ACTION_RISK_ORDER,
     ManageAction,
     Priority,
@@ -480,3 +481,120 @@ def test_every_fact_being_a_spent_partial_still_elects_the_base_lattice():
     """아무것도 선택 못 하는 상태를 만들지 않는다(빈 election 금지)."""
     only_spent = _resolve(Situation.REGIME_TRANSITION, exhausted=True)
     assert only_spent.situation is Situation.REGIME_TRANSITION
+
+
+def test_the_release_never_buys_an_add_with_the_freed_election():
+    """적대검수 F2: 트레일을 풀어주려다 **ADD 를 사면 안 된다**.
+
+    소진된 REGIME_TRANSITION 을 놓으면 그 밑에서 P5 PLANNED_LADDER_READY(ADD_PARTIAL,
+    RISK_INCREASE)가 올라온다. LADDER 갈래에는 adverse-context 항이 없고 blocking_fact_present 는
+    ≤P2 라, 레짐 전환 틱에서 그 rung 을 막고 있던 것은 **lattice 뿐이었다.** 즉 순진한 해제는 확신이
+    죽은 틱에 불타기를 켠다(실패① 끝물 불타기) — 이익 보호 수정이 리스크 증가 부작용을 내는 형태다.
+    재시도가 RISK_INCREASE 로 라우팅되면 해제를 포기하고 보수적 원 election 을 유지한다.
+    """
+    decided = _resolve(
+        Situation.REGIME_TRANSITION,
+        Situation.PLANNED_LADDER_READY,
+        exhausted=True,
+    )
+    assert decided.required_downstream_route is not DownstreamRoute.RISK_INCREASE
+    assert decided.situation is Situation.REGIME_TRANSITION
+
+
+def test_the_release_uses_the_final_action_not_the_pre_floor_one():
+    """적대검수 F3: 완화 하한(suppressed-peer mitigation floor)까지 적용된 **최종** 액션으로 판정해야 한다.
+
+    ADVERSE_LIQUIDITY_SHIFT(P2)는 확신이 살아 있으면 TIGHTEN_STOP 으로 부드러워지지만, 동시 발화한
+    peer 가 요구하는 완화 하한이 base PARTIAL_EXIT 를 되살린다(TIGHTEN rank 6 > PARTIAL 3). 해제
+    판정을 conviction 단계에서만 하면 이 자리에서 fix 가 **아무 일도 하지 않고**, cap 이 HOLD 를
+    돌려 러너 SL 이 수정 전과 똑같이 얼어붙는다.
+    """
+    frozen = _resolve(
+        Situation.ADVERSE_LIQUIDITY_SHIFT,
+        Situation.SIGNAL_DECAY,
+        conviction=True,
+    )
+    assert frozen.action is ManageAction.PARTIAL_EXIT  # 전제: 하한이 base 를 되살린다
+
+    released = _resolve(
+        Situation.ADVERSE_LIQUIDITY_SHIFT,
+        Situation.SIGNAL_DECAY,
+        conviction=True,
+        exhausted=True,
+    )
+    assert released.situation is Situation.SIGNAL_DECAY
+    assert Situation.ADVERSE_LIQUIDITY_SHIFT in released.suppressed_situations
+
+
+def test_every_capped_partial_situation_is_actually_a_capped_partial():
+    """적대검수 F5: 집합에서 원소를 지워도 초록이면 그 집합은 계약이 아니다.
+
+    형제 집합 ``_PYRAMID_BLOCK_SITUATIONS`` 는 기계 유도 assertion 을 갖는다. 여기도 같은 것을 둔다 —
+    구성원은 (a) base 가 PARTIAL_EXIT 이고 (b) 생산자에 self-latch 가 없어 지속 발화할 수 있는 것뿐이다.
+    SIGNAL_DECAY 는 cap 을 우회하므로, PROFIT_BARRIER_REJECTION 은 생산자가 이미 self-latch 하므로 제외.
+    """
+    from auto_trade.manage.priority import _PARTIAL_BUDGET_CAPPED_SITUATIONS
+
+    for situation in _PARTIAL_BUDGET_CAPPED_SITUATIONS:
+        assert _POLICY[situation].action is ManageAction.PARTIAL_EXIT, situation
+    assert Situation.SIGNAL_DECAY not in _PARTIAL_BUDGET_CAPPED_SITUATIONS
+    assert Situation.PROFIT_BARRIER_REJECTION not in _PARTIAL_BUDGET_CAPPED_SITUATIONS
+    # 라이브에서 실제로 지속 발화하는 두 축이 반드시 들어 있어야 한다(102회 발화 실측 ADVERSE 포함).
+    assert {
+        Situation.REGIME_TRANSITION,
+        Situation.ADVERSE_LIQUIDITY_SHIFT,
+    } <= _PARTIAL_BUDGET_CAPPED_SITUATIONS
+
+
+# ── 적대검수 F4: seam 이 반증 가능해야 한다 (배선·유도 둘 다) ──
+
+
+def test_the_spent_budget_derivation_distinguishes_open_from_spent():
+    """에피소드 '개시'와 예산 '소진'은 다르다 — 이걸 혼동하면 정당한 재발화를 취소한다."""
+    from types import SimpleNamespace
+
+    from auto_trade.app.manage_execution import _partial_budget_exhausted
+
+    # floor 미설정 = 아직 partial 을 태운 적 없음.
+    assert not _partial_budget_exhausted(
+        SimpleNamespace(tp1_residual_floor=None, open_quantity=1.0)
+    )
+    # floor 는 박혔지만 잔여 예산이 실재 = 첫 partial 이 승인량보다 적게 체결된 경우.
+    assert not _partial_budget_exhausted(
+        SimpleNamespace(tp1_residual_floor=0.6, open_quantity=1.0)
+    )
+    # 잔량이 floor 에 닿음 = 소진.
+    assert _partial_budget_exhausted(
+        SimpleNamespace(tp1_residual_floor=0.6, open_quantity=0.6)
+    )
+
+
+def test_both_manage_resolves_receive_the_same_spent_budget_signal():
+    """service 의 두 resolve(예비/기하 확정)는 기하만 다르고 나머지는 같아야 한다.
+
+    최종 실행 결정은 두 번째 resolve 다. 한쪽에만 seam 이 전달되면 예비 판정과 실제 실행 판정이
+    갈리는데, 그 어긋남은 어떤 테스트도 잡지 못한 채(둘 다 초록) 라이브에서만 드러난다 —
+    직전 라운드에 두 번째 호출이 주석 하나로만 지켜지고 있었다.
+    """
+    import ast
+    import inspect
+
+    from auto_trade.manage import service
+
+    tree = ast.parse(inspect.getsource(service))
+    passed = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        target = node.func
+        if not (isinstance(target, ast.Name) and target.id == "resolve_manage_action"):
+            continue
+        seam = [kw for kw in node.keywords if kw.arg == "partial_budget_exhausted"]
+        # facts=scale_in_facts 로 도는 ADD/CANCEL 전용 resolve 들은 포지션 축소 lattice 가 아니다.
+        supplies_position_facts = any(
+            isinstance(arg, ast.Name) and arg.id == "facts" for arg in node.args
+        )
+        if supplies_position_facts:
+            passed.append(ast.unparse(seam[0].value) if seam else None)
+    assert len(passed) == 2, f"포지션 fact 로 도는 resolve 가 2개가 아니다: {passed}"
+    assert passed == ["position.partial_budget_exhausted"] * 2, passed
