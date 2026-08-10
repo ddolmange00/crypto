@@ -54,6 +54,13 @@ _IS_WINDOWS = sys.platform == "win32"
 _DESK_BOOT_LOG = PROJECT_ROOT / "logs" / "crypto_desk_boot.log"
 _DESK_OWNER_FILE = PROJECT_ROOT / "logs" / ".crypto_desk_owner"
 _DESK_LIFECYCLE_LOCK = PROJECT_ROOT / "logs" / ".crypto_desk_lifecycle.lock"
+# 자동매매 토글 = 봇 수명주기의 SSOT (대표님 계약 2026-08-10).
+#   ON  → 앱을 꺼도 봇은 계속 돈다 (teardown 이 봇을 남긴다)
+#   OFF → 앱을 끄면 전부 꺼진다   (teardown 이 봇까지 정리한다)
+# 앱 수명주기가 아니라 이 토글이 봇을 소유한다. 파일은 재부팅을 견디는 durable 상태이고,
+# 존재 자체가 ON 이다(내용은 사람이 읽을 기록용). logs/ 가 아니라 런타임 데이터 옆에 두는 이유는
+# 로그 로테이션·정리가 매매 의사를 지워서는 안 되기 때문이다.
+_AUTOTRADE_FLAG = PROJECT_ROOT / "data" / "auto_trade_runtime" / "autotrade_enabled"
 _LLM_REFRESH_SECONDS = int(os.environ.get("CRYPTO_LLM_REFRESH_SECONDS") or 1800)
 _LLM_PRODUCERS = (
     ("desk_brief", PROJECT_ROOT / "scripts" / "llm" / "ollama_desk_brief.py"),
@@ -69,6 +76,37 @@ _LLM_STATE: dict = {
 }
 
 _ALLOWED_CTL = {("bot", "start"), ("bot", "stop"), ("bot", "restart")}
+
+
+def autotrade_enabled() -> bool:
+    """자동매매 토글 상태. 파일 존재 = ON."""
+    try:
+        return _AUTOTRADE_FLAG.is_file()
+    except OSError:
+        # 판정 불가는 OFF 로 읽지 않는다 — OFF 로 읽으면 teardown 이 돌던 봇을 죽인다.
+        # 켜져 있다고 보고 봇을 남기는 쪽이 안전하다(대표님이 앱에서 다시 끌 수 있다).
+        return True
+
+
+def set_autotrade(enabled: bool) -> None:
+    """토글을 durable 하게 기록한다. 앱 종료·재부팅을 넘어 유지된다."""
+    if enabled:
+        _AUTOTRADE_FLAG.parent.mkdir(parents=True, exist_ok=True)
+        _AUTOTRADE_FLAG.write_text(
+            f"on\n# 자동매매 ON — 앱을 꺼도 봇은 계속 돕니다 ({_now_iso()})\n",
+            encoding="utf-8",
+        )
+        return
+    try:
+        _AUTOTRADE_FLAG.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def _now_iso() -> str:
+    from datetime import datetime as _dt, timezone as _tz
+
+    return _dt.now(_tz.utc).astimezone().isoformat(timespec="seconds")
 
 
 def _win_helpers():
@@ -808,6 +846,24 @@ def _save_bundle_draft(text: str) -> dict:
     return {"draft_id": record["draft_id"]}
 
 
+def _set_autotrade(enabled: bool) -> dict:
+    """자동매매 토글을 세우고 봇 상태를 그에 맞춘다 — 토글이 봇 수명주기의 SSOT 다.
+
+    ON  : 토글을 durable 하게 기록하고 봇이 없으면 기동한다. 이후 앱을 꺼도 teardown 이 봇을 남긴다.
+    OFF : 토글을 지우고 봇을 정지한다. 이후 앱을 끄면 전부 꺼진다.
+
+    토글을 **먼저** 기록하는 순서가 중요하다. 기동/정지 도중 프로세스가 죽어도 대표님의 의사는
+    디스크에 남아 다음 ensure 가 그 의사대로 복원한다(반대 순서면 의사가 유실된다).
+    """
+    set_autotrade(enabled)
+    result = _run_ctl("bot", "start" if enabled else "stop")
+    return {
+        "enabled": autotrade_enabled(),
+        "code": result.get("code"),
+        "output": result.get("output"),
+    }
+
+
 def _run_ctl(target: str, action: str) -> dict:
     if _IS_WINDOWS:
         proc = _win_helpers().run_hidden(
@@ -1141,6 +1197,11 @@ class DeskHandler(BaseHTTPRequestHandler):
             self._json(200, {
                 "data_ok": admin is not None,
                 "bot_alive": bot_alive,
+                # 자동매매 토글 = 봇 수명주기의 SSOT. bot_alive 와 별개로 보고한다:
+                # ON 인데 bot_alive=False 는 "복원 대상"(다음 ensure 가 되살린다)이지 정상이 아니고,
+                # OFF 인데 bot_alive=True 는 "앱 종료 시 정리 대상"이다. 둘을 한 값으로 접으면
+                # 그 두 상태가 화면에서 사라진다.
+                "autotrade_enabled": autotrade_enabled(),
                 "kill_active": kill_active,
                 "kill_reason": kill.get("kill_reason"),
                 "kill_tripped_at": kill.get("kill_tripped_at"),
@@ -1254,6 +1315,9 @@ class DeskHandler(BaseHTTPRequestHandler):
                     self._json(400, {"error": f"disallowed: {target} {action}"})
                     return
                 self._json(200, _run_ctl(target, action))
+                return
+            if self.path == "/api/autotrade":
+                self._json(200, _set_autotrade(bool(payload.get("enabled"))))
                 return
             if self.path == "/api/kill":
                 self._json(200, _run_kill(str(payload.get("op", "")), str(payload.get("reason", ""))))
@@ -1388,22 +1452,30 @@ def _teardown(owner_token: str | None = None) -> int:
             return 0
 
         exit_code = 0
-        positions = crypto_ctl.open_positions()
-        if positions is None:
-            # fail-closed: None = 포지션 "미확인"(DB 부재/잠금/오류)이지 0건이 아니다.
+        # 봇 수명주기의 소유자는 자동매매 토글이지 앱이 아니다 (대표님 계약 2026-08-10):
+        #   ON  → 앱을 꺼도 봇은 계속 돈다
+        #   OFF → 앱을 끄면 전부 꺼진다
+        # 열린 포지션은 더 이상 판정 기준이 아니다. OFF 인데 포지션이 남아 있으면 그것은
+        # 대표님이 자동매매를 끈 것이므로, 봇을 정지하되 그 사실을 반드시 표면화한다
+        # (보호 스톱이 사라지는 상태이므로 침묵하면 안 된다).
+        if autotrade_enabled():
             print(
-                "teardown: 열린 포지션 확인 실패(미확인) — 봇은 보호 지속을 위해 남깁니다"
-                " (runtime DB 확인 후 ./ctl bot stop)",
-                file=sys.stderr,
-            )
-            exit_code |= 1
-        elif positions:
-            print(
-                f"teardown: 열린 포지션 {positions}건 — 봇은 보호 지속을 위해 남깁니다"
-                " (포지션 정리 후 ./ctl bot stop)",
+                "teardown: 자동매매 ON — 봇은 계속 돕니다 (앱만 종료)",
                 file=sys.stderr,
             )
         else:
+            positions = crypto_ctl.open_positions()
+            if positions:
+                print(
+                    f"teardown: 자동매매 OFF 인데 열린 포지션 {positions}건 — 봇을 정지합니다."
+                    " 정지 중에는 보호 스톱이 관리되지 않습니다(자동매매를 다시 켜면 재개).",
+                    file=sys.stderr,
+                )
+            elif positions is None:
+                print(
+                    "teardown: 자동매매 OFF — 봇을 정지합니다 (열린 포지션 미확인)",
+                    file=sys.stderr,
+                )
             exit_code |= crypto_ctl.stop_bot(crypto_ctl.DEFAULT_GRACE_SEC, False)
         exit_code |= crypto_ctl.stop_dash(crypto_ctl.DEFAULT_GRACE_SEC, False)
 
@@ -1453,14 +1525,18 @@ def _teardown(owner_token: str | None = None) -> int:
 
 
 def _ensure_observe_mode_bot(owner_token: str | None = None) -> None:
-    """앱 실행 시 관측모드 자동 기동 (대표님 명시 지시 2026-08-01: "앱 켜면 봇 실행 안 되고
-    있었으면 관측모드로 자동 봇 실행").
+    """앱 기동 시 봇 상태를 자동매매 토글에 맞춘다 (대표님 계약 2026-08-10).
 
-    안전 계약(자동 경로가 매매를 시작시키는 일은 구조적으로 불가):
+    토글이 봇 수명주기를 소유한다:
     * 봇이 이미 가동 중 → 불간섭(kill 상태 그대로 — 매매 중이면 매매 유지).
-    * 봇 미가동 + **kill 래치 활성** → ``./ctl bot start`` = 관측모드(진입 차단·관측/시나리오 가동).
-    * 봇 미가동 + kill 래치 없음/미확인 → 자동 기동 **안 함**(켜는 순간 매매 가능 상태이므로
-      앱의 '봇 시작' 버튼 = 대표님 수동 확인 채널만). 실패는 전부 조용히 무시하지 않고 stderr 1줄.
+    * 봇 미가동 + **자동매매 ON** → ``./ctl bot start``. 대표님이 켜둔 의사가 durable 하게 남아
+      있으므로, 재부팅·크래시 뒤 앱을 켜면 매매가 스스로 재개된다. 이것이 "ON 이면 앱을 꺼도
+      봇이 돈다"의 나머지 절반이다.
+    * 봇 미가동 + 자동매매 OFF + **kill 래치 활성** → 관측모드로만 기동(진입 차단·관측/시나리오 가동).
+      매매 의사 없이 데이터만 쌓는 기존 거동을 보존한다.
+    * 봇 미가동 + 자동매매 OFF + kill 없음/미확인 → 자동 기동 **안 함**(켜는 순간 매매 가능
+      상태이므로 대표님의 명시 조작만이 그것을 연다).
+    실패는 전부 조용히 무시하지 않고 stderr 1줄.
     """
     # Status and possible start are one lifecycle transition. Whichever side wins the lease is
     # deterministic: helper-first means the following teardown stops it; teardown-first removes
@@ -1479,7 +1555,9 @@ def _ensure_observe_mode_bot(owner_token: str | None = None) -> None:
             return
         if status.get("bot_alive") is True:
             return
-        if status.get("kill_active") is not True:
+        if autotrade_enabled():
+            print("autotrade ON — restoring the bot the toggle owns", file=sys.stderr)
+        elif status.get("kill_active") is not True:
             print("observe-mode autostart skipped: kill latch not active — manual start only", file=sys.stderr)
             return
         try:

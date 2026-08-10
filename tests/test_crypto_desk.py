@@ -221,3 +221,78 @@ def test_desk_graduation_apply_rejects_malformed_and_forged(tmp_path, monkeypatc
     )
     assert forged["ok"] is False
     assert "거부" in forged["error"]
+
+
+# ── 자동매매 토글 = 봇 수명주기 SSOT (대표님 계약 2026-08-10) ──
+#   ON  → 앱을 꺼도 봇은 계속 돈다
+#   OFF → 앱을 끄면 전부 꺼진다
+# 앱 수명주기가 봇을 소유하던 구 계약(열린 포지션 유무로 판정)을 대체한다.
+
+
+@pytest.fixture()
+def toggle(tmp_path, monkeypatch):
+    """토글 파일을 tmp 로 격리 — 실제 런타임 상태를 건드리지 않는다."""
+    flag = tmp_path / "autotrade_enabled"
+    monkeypatch.setattr(desk, "_AUTOTRADE_FLAG", flag)
+    return flag
+
+
+def test_autotrade_toggle_is_durable_and_defaults_off(toggle):
+    assert desk.autotrade_enabled() is False
+    desk.set_autotrade(True)
+    assert toggle.is_file()          # 재부팅을 견디는 디스크 상태
+    assert desk.autotrade_enabled() is True
+    desk.set_autotrade(False)
+    assert not toggle.exists()
+    assert desk.autotrade_enabled() is False
+
+
+def test_teardown_keeps_the_bot_while_autotrade_is_on(toggle, monkeypatch):
+    """ON 이면 앱을 꺼도 봇은 남는다 — 열린 포지션 유무와 무관하다."""
+    desk.set_autotrade(True)
+    calls = _stub_ctl(monkeypatch, open_positions=0)
+
+    desk._teardown(owner_token=None)
+
+    assert "stop_bot" not in calls, "자동매매 ON 인데 teardown 이 봇을 정지시켰다"
+    assert "stop_dash" in calls, "앱 표면(대시보드)은 정리되어야 한다"
+
+
+def test_teardown_stops_the_bot_when_autotrade_is_off(toggle, monkeypatch):
+    """OFF 면 앱 종료가 전부 정리한다 — 포지션이 남아 있어도 대표님 의사가 우선이다."""
+    desk.set_autotrade(False)
+    calls = _stub_ctl(monkeypatch, open_positions=3)
+
+    desk._teardown(owner_token=None)
+
+    assert "stop_bot" in calls, "자동매매 OFF 인데 teardown 이 봇을 남겼다"
+
+
+def _stub_ctl(monkeypatch, *, open_positions):
+    """crypto_ctl 의 부작용을 전부 가로채고 호출 이름만 수집한다(실제 프로세스 조작 0)."""
+    import crypto_ctl
+
+    calls: list[str] = []
+
+    def _record(name, result=0):
+        def _fn(*_args, **_kwargs):
+            calls.append(name)
+            return result
+        return _fn
+
+    monkeypatch.setattr(crypto_ctl, "stop_bot", _record("stop_bot"))
+    monkeypatch.setattr(crypto_ctl, "stop_dash", _record("stop_dash"))
+    monkeypatch.setattr(crypto_ctl, "open_positions", lambda: open_positions)
+    monkeypatch.setattr(crypto_ctl, "port_listener_pids", lambda _port: [])
+    monkeypatch.setattr(desk, "_port_in_use", lambda _port: False)
+    monkeypatch.setattr(desk, "_owner_is_current", lambda _token: True)
+
+    class _NullLease:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+    monkeypatch.setattr(desk, "_lifecycle_lease", lambda: _NullLease())
+    return calls

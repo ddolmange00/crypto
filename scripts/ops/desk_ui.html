@@ -460,9 +460,8 @@ td, th { line-height: 1.45; }
       <div class="toolbar">
         <button class="btn mini" type="button" onclick="go('hub')">‹ 홈</button><h1>자동매매</h1>
         <div class="meta">
-          <button class="btn mini" onclick="ctl('bot','start','봇을 시작합니까? KILL이 켜져 있으면 관측 모드(실시간 관측·시나리오 산출, 진입 차단)로 돕니다.')">봇 시작</button>
+          <button class="btn mini" id="autotrade-toggle" onclick="autotrade()">자동매매 —</button>
           <button class="btn mini" onclick="ctl('bot','restart','봇을 재시작합니까?')">재시작</button>
-          <button class="btn mini" style="color:var(--rise)" onclick="ctl('bot','stop','봇을 정지합니까?')">정지</button>
           <button class="btn mini" style="color:var(--rise)" onclick="killOp('manual','KILL: 전 포지션 청산 + 신규 진입 차단(관측은 계속). 실행합니까?')">KILL</button>
           <button class="btn mini" onclick="killOp('clear','KILL 래치를 해제해 자동매매(진입)를 켭니까?')">매매 ON</button>
         </div>
@@ -804,6 +803,19 @@ function renderStatus(s) {
   // kill_active === null = "미확인"(판독 실패) — '해제'로 위장하지 않는다 (codex T2 S1, statusChips와 동일 계약).
   const kill = s.kill_active === null ? '미확인' : (s.kill_active ? (s.kill_reason || '활성') : '해제');
   const pos = s.open_positions === null ? '?' : s.open_positions;
+  // 자동매매 토글 = 봇 수명주기의 SSOT. 버튼은 "다음에 무엇이 일어나는가"가 아니라 "지금 무엇인가"를
+  // 보여준다 — ON 인데 봇이 정지면 그 불일치를 숨기지 않고 그대로 띄운다(다음 앱 기동이 복원한다).
+  const at = document.getElementById('autotrade-toggle');
+  if (at) {
+    const on = s.autotrade_enabled === true;
+    at.textContent = on ? '자동매매 ON' : '자동매매 OFF';
+    at.style.color = on ? 'var(--label)' : '';
+    at.title = on
+      ? '자동매매 ON — 앱을 꺼도 봇은 계속 돕니다. 누르면 끕니다.'
+      : '자동매매 OFF — 앱을 끄면 봇도 함께 꺼집니다. 누르면 켭니다.';
+    at.dataset.on = on ? '1' : '0';
+    if (on && s.bot_alive === false) at.textContent = '자동매매 ON (봇 정지 — 복원 대기)';
+  }
   if (foot) foot.innerHTML = `봇 <b style="color:var(--label)">${bot}</b><br>KILL ${s.kill_active ? `<b style="color:var(--rise)">${kill}</b>` : kill}<br>포지션 ${pos}`;
   if (hubSt) {
     hubSt.innerHTML =
@@ -865,6 +877,23 @@ async function ctl(target, action, msg) {
     const r = await fetch('/api/ctl', { method: 'POST', headers: H, body: JSON.stringify({ target, action }) });
     const j = await r.json();
     toast(j.error ? '실패 — ' + j.error : '완료');
+  } catch (e) { toast('실패 — ' + e); }
+  setTimeout(refresh, 1500); setTimeout(() => { if (curPage === 'trade') loadTrade(); }, 1600);
+}
+async function autotrade() {
+  // 토글은 봇 수명주기의 SSOT — 여기서 켜면 앱을 꺼도 봇이 살아 있고, 끄면 앱 종료가 전부 정리한다.
+  const btn = document.getElementById('autotrade-toggle');
+  const on = btn && btn.dataset.on === '1';
+  const next = !on;
+  const msg = next
+    ? '자동매매를 켭니까?\n\n봇이 기동하고, 앱을 꺼도 봇은 계속 돕니다.'
+    : '자동매매를 끕니까?\n\n봇이 정지하고, 이후 앱을 끄면 전부 꺼집니다.\n열린 포지션이 있으면 정지 중 보호 스톱이 관리되지 않습니다.';
+  if (!confirm(msg)) return;
+  toast('실행 중…');
+  try {
+    const r = await fetch('/api/autotrade', { method: 'POST', headers: H, body: JSON.stringify({ enabled: next }) });
+    const j = await r.json();
+    toast(j.error ? '실패 — ' + j.error : (j.enabled ? '자동매매 ON' : '자동매매 OFF'));
   } catch (e) { toast('실패 — ' + e); }
   setTimeout(refresh, 1500); setTimeout(() => { if (curPage === 'trade') loadTrade(); }, 1600);
 }
