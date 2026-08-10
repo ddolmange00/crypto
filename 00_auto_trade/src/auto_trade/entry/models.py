@@ -36,6 +36,11 @@ class TriggerEvidence:
     observed_at: datetime
     evidence_refs: Tuple[str, ...]
     facts: Mapping[str, object] = field(default_factory=dict)
+    #: 05 트리거가 선언한 확정 위치(`entry/trigger.py` `TriggerAssessment.confirmed_beyond_band`
+    #: 를 그대로 운반) — 진입 레인의 집행시점 영역 재확인이 소비하는 계약. True = 확정이
+    #: "밴드 바깥(확정 방향)"을 의미하는 closed-reclaim 계열. 기본 False = 보수적 inside-band
+    #: 계약이라, 이 필드가 없던 시절에 저장된 durable intent 행도 종전 거동으로 복원된다.
+    confirmed_beyond_band: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "frame_id", _text(self.frame_id, "frame_id"))
@@ -45,6 +50,10 @@ class TriggerEvidence:
             raise ValueError("evidence_refs must be non-empty and unique")
         if any(not str(key).strip() for key in self.facts):
             raise ValueError("trigger fact keys must be non-empty")
+        # 진입 허용 영역을 고르는 술어라 truthy 값(1·"true"·None)을 bool 로 관대하게 해석하지
+        # 않는다 — 잘못 실린 값이 조용히 넓은 영역을 여는 대신 fail-closed 로 터진다.
+        if not isinstance(self.confirmed_beyond_band, bool):
+            raise ValueError("confirmed_beyond_band must be a bool")
         object.__setattr__(self, "evidence_refs", refs)
         object.__setattr__(self, "facts", MappingProxyType(dict(self.facts)))
 

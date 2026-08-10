@@ -18,6 +18,15 @@ class TriggerAssessment:
     confirmed: bool
     evidence_refs: Tuple[str, ...]
     facts: Mapping[str, object]
+    #: WHERE this evaluator's confirmation places the market relative to the entry band —
+    #: the trigger's OWN declaration, consumed downstream by the entry lane's execution-time
+    #: region check (``app/entry_execution.py`` BAND RE-CHECK). ``False`` (default) = the
+    #: confirmation means "inside the band" (``mark_inside_band_evaluator``); ``True`` = the
+    #: confirmation means "closed strictly BEYOND the band on the confirmed side"
+    #: (``_closed_reclaim_after_boundary``), where inside-band and confirmed are mutually
+    #: exclusive by construction. Conservative default so an evaluator that says nothing
+    #: keeps the strict inside-band contract.
+    confirmed_beyond_band: bool = False
 
     def __post_init__(self) -> None:
         refs = tuple(value.strip() for value in self.evidence_refs if value.strip())
@@ -25,6 +34,8 @@ class TriggerAssessment:
             raise ValueError("confirmed trigger must also be approached")
         if self.confirmed and not refs:
             raise ValueError("confirmed trigger requires evidence refs")
+        if self.confirmed_beyond_band and not self.confirmed:
+            raise ValueError("beyond-band placement requires a confirmed trigger")
         object.__setattr__(self, "evidence_refs", refs)
         object.__setattr__(self, "facts", MappingProxyType(dict(self.facts)))
 
@@ -104,6 +115,8 @@ def mark_inside_band_evaluator(
     mark = float(mark_observed.value)
     inside = leg.band.low <= mark <= leg.band.high
     refs = (f"mark:{snapshot.frame_id}", leg.anchor_id) if inside else ()
+    # confirmed_beyond_band stays False (the default): this evaluator's confirmation IS
+    # mark-inside-band, so the entry lane's acceptable region is the band itself.
     return TriggerAssessment(inside, inside, refs, {"mark": mark})
 
 
@@ -161,6 +174,12 @@ def _closed_reclaim_after_boundary(
         approached=leg.band.low <= mark <= leg.band.high or touched,
         confirmed=confirmed,
         evidence_refs=refs,
+        # A confirmation here means the closed bar's close is strictly OUTSIDE the band on the
+        # confirmed side (LONG close > band.high / SHORT close < band.low), so "confirmed" and
+        # "mark inside band" can never both hold. Declare that placement to the entry lane —
+        # only when the bar actually confirmed (the no-candles early return above keeps the
+        # default False, as does a touched-but-not-reclaimed bar).
+        confirmed_beyond_band=confirmed,
         facts={
             "mark": mark,
             "bar_low": candle.low,

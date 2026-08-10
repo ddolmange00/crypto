@@ -1794,3 +1794,266 @@ def test_fill_book_outside_the_band_is_abandoned_not_filled(tmp_path):
     assert (state, reason) == ("denied", "entry_band_departed_at_fill")
     assert reservation_state == "released"
     assert harness.effect_store.read_shadow_account().open_positions == ()
+
+
+# ── 트리거가 선언한 확정 위치별 집행 영역 (closed-reclaim 확정의 영구 보류 회귀) ──
+#
+# Fixture geometry (tests.auto_trade.risk.test_engine._intent / _short_intent):
+#   entry band            = [99, 101] (reference 100)
+#   approved stop         = invalidation.boundary = 95 (LONG) / 105 (SHORT)
+#   risk_per_unit         = |100 - stop| = 5.0
+#   RiskLimits().max_fill_risk_drift = 1.8  ->  span = 9.0
+# 따라서 reclaim 확정의 허용 영역은 LONG (95, 104], SHORT [96, 105) 이다. 결정 quote 와
+# 집행 depth 는 이 하네스에서 서로 다른 늦은 읽기라(위 test_fill_book_outside_the_band...
+# 와 같은 축) quote 만 밴드 밖으로 옮겨 **결정 시점 영역 술어 하나**를 격리 검증한다.
+
+
+def _reclaim_confirmed(intent):
+    """같은 intent 를 'closed-reclaim 이 확정한' 것으로 표시 — 기하는 한 글자도 바뀌지 않는다."""
+    reclaimed = replace(
+        intent,
+        trigger_evidence=replace(intent.trigger_evidence, confirmed_beyond_band=True),
+    )
+    return replace(
+        reclaimed, payload_digest=expected_entry_intent_payload_digest(reclaimed)
+    )
+
+
+def _quoted(harness, *, bid: float, ask: float):
+    harness.pipeline._book_source.quote = replace(
+        _quote(), bid_price=bid, ask_price=ask
+    )
+    return harness
+
+
+def test_a_reclaim_confirmed_long_just_past_its_band_is_not_held(tmp_path):
+    """라이브 진입 차단의 재현·회귀: closed-reclaim 계열(11 무기)은 '닫힌 봉 종가가 밴드 밖'
+    일 때만 확정한다 — 확정과 inside-band 가 상호배타라 종전 술어에서는 모든 확정이
+    BAND_DRIFTED 로 영구 보류됐다. 확정 방향으로 조금 벗어난 시장은 보류 대상이 아니다."""
+    harness = _quoted(
+        _build(tmp_path, intent=_reclaim_confirmed(_intent())),
+        bid=101.1,
+        ask=101.3,  # mid 101.2 — 밴드 [99,101] 위, 드리프트 천장 104 아래
+    )
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.band_drifted == 0
+    assert report.filled == 1
+    assert report.consumed == 1
+
+
+def test_a_reclaim_confirmed_short_just_past_its_band_is_not_held(tmp_path):
+    """SHORT 미러: 확정 방향은 아래쪽(종가 < band.low)이고 허용 영역은 스톱(105) 아래로 열린다."""
+    harness = _quoted(
+        _build(
+            tmp_path,
+            intent=_reclaim_confirmed(_short_intent()),
+            edge=_edge(side=Side.SHORT),
+        ),
+        bid=98.7,
+        ask=98.9,  # mid 98.8 — 밴드 [99,101] 아래, 드리프트 바닥 96 위
+    )
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.band_drifted == 0
+    assert report.filled == 1
+    assert report.consumed == 1
+
+
+def test_a_reclaim_confirmed_long_past_the_drift_ceiling_is_still_held(tmp_path):
+    """영역은 무제한이 아니다 — 상한은 체결 게이트가 이미 집행하는 바로 그 max_fill_risk_drift
+    다(새 상수 없음). 천장(95 + 1.8*5 = 104) 밖이면 종전과 같은 BAND_DRIFTED 보류·재시도."""
+    harness = _quoted(
+        _build(tmp_path, intent=_reclaim_confirmed(_intent())),
+        bid=104.4,
+        ask=104.6,  # mid 104.5 > 104
+    )
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.band_drifted == 1
+    assert report.filled == 0 and report.consumed == 0  # 비소비 — 다음 틱 재평가
+    assert harness.effect_store.outbox_state(harness.client_order_id) is None
+    assert harness.effect_store.read_shadow_account().open_positions == ()
+
+
+def test_a_reclaim_confirmed_short_past_the_drift_ceiling_is_still_held(tmp_path):
+    harness = _quoted(
+        _build(
+            tmp_path,
+            intent=_reclaim_confirmed(_short_intent()),
+            edge=_edge(side=Side.SHORT),
+        ),
+        bid=95.4,
+        ask=95.6,  # mid 95.5 < 105 - 1.8*5 = 96
+    )
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.band_drifted == 1
+    assert report.filled == 0 and report.consumed == 0
+    assert harness.effect_store.outbox_state(harness.client_order_id) is None
+    assert harness.effect_store.read_shadow_account().open_positions == ()
+
+
+def test_a_reclaim_confirmed_long_on_the_wrong_side_of_the_stop_is_held(tmp_path):
+    """영역의 아래 끝은 승인 스톱이고 배타적이다 — 스톱에 정확히 닿은 mid 는 진입이 아니라
+    무효화 지점이라 보류된다. 스톱을 완전히 관통한 mid 는 그보다 앞선 관문
+    (``_intent_refusal`` = entry_boundary_breached_unconfirmed)이 이미 소유한다."""
+    at_stop = _quoted(
+        _build(tmp_path, intent=_reclaim_confirmed(_intent())),
+        bid=94.9,
+        ask=95.1,  # mid 95.0 == 승인 스톱
+    )
+
+    report = at_stop.pipeline.run_once(NOW)
+
+    assert report.band_drifted == 1
+    assert report.filled == 0 and report.consumed == 0
+    assert at_stop.effect_store.read_shadow_account().open_positions == ()
+
+    through_dir = tmp_path / "through"
+    through_dir.mkdir()
+    through = _quoted(
+        _build(through_dir, intent=_reclaim_confirmed(_intent())),
+        bid=93.9,
+        ask=94.1,  # mid 94.0 < 스톱 — 노출은 어느 관문에서든 생기지 않는다
+    )
+
+    through_report = through.pipeline.run_once(NOW)
+
+    assert through_report.filled == 0
+    assert through_report.risk_denied == 1
+    assert through.effect_store.read_shadow_account().open_positions == ()
+
+
+def test_a_reclaim_confirmed_long_beyond_its_band_clears_both_gates(tmp_path):
+    """두 집행 관문(결정 quote·집행 book)이 **같은** 영역을 써야 한다 — 갈라지면 pre-claim 이
+    통과시킨 reclaim 진입을 체결 관문이 terminal 로 버려(보류 아님·소비됨) 확정이 그대로 죽는다.
+    시장이 실제로 밴드 위에 있는(quote·depth 가 일치하는) 프로덕션 모양의 케이스."""
+    beyond = _drift_book(101.7, NOW + timedelta(seconds=3))  # 두 북 모두 mid 101.6
+    harness = _quoted(
+        _build(
+            tmp_path,
+            intent=_reclaim_confirmed(_intent()),
+            depth_books=[beyond, beyond],
+        ),
+        bid=101.5,
+        ask=101.7,
+    )
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.band_drifted == 0
+    assert report.filled == 1
+    assert report.consumed == 1
+    assert harness.effect_store.read_shadow_account().open_positions != ()
+
+
+def test_a_reclaim_confirmed_short_beyond_its_band_clears_both_gates(tmp_path):
+    beyond = _short_fill_book(98.3, NOW + timedelta(seconds=3))  # 두 북 모두 mid 98.4
+    harness = _quoted(
+        _build(
+            tmp_path,
+            intent=_reclaim_confirmed(_short_intent()),
+            edge=_edge(side=Side.SHORT),
+            depth_books=[beyond, beyond],
+        ),
+        bid=98.3,
+        ask=98.5,
+    )
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.band_drifted == 0
+    assert report.filled == 1
+    assert report.consumed == 1
+    assert harness.effect_store.read_shadow_account().open_positions != ()
+
+
+@pytest.mark.parametrize(
+    "name, intent_factory, edge_side, exec_book",
+    (
+        ("long", _intent, Side.LONG, _drift_book(104.2, NOW + timedelta(seconds=3))),
+        (
+            "short",
+            _short_intent,
+            Side.SHORT,
+            _short_fill_book(95.8, NOW + timedelta(seconds=3)),
+        ),
+    ),
+)
+def test_a_reclaim_confirmed_execution_book_past_the_ceiling_is_abandoned(
+    tmp_path, name, intent_factory, edge_side, exec_book
+):
+    """체결 관문의 영역도 무제한이 아니다 — 결정 시점에는 영역 안이었지만(기본 quote mid 100)
+    집행북이 드리프트 천장(LONG 104 / SHORT 96)을 넘어가면 형제 재검들과 동일하게 terminal
+    abandon. 사유 토큰·소비 거동은 종전 그대로다."""
+    directory = tmp_path / name
+    directory.mkdir()
+    harness = _build(
+        directory,
+        intent=_reclaim_confirmed(intent_factory()),
+        edge=_edge(side=edge_side),
+        depth_books=[_deep_book(), exec_book],
+    )
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.filled == 0
+    assert report.claim_denied == 1
+    assert report.consumed == 1
+    with sqlite3.connect(harness.path) as connection:
+        state, reason = connection.execute(
+            "SELECT state, reason FROM effect_outbox WHERE client_order_id = ?",
+            (harness.client_order_id,),
+        ).fetchone()
+        reservation_state = connection.execute(
+            "SELECT state FROM risk_reservations"
+        ).fetchone()[0]
+    assert (state, reason) == ("denied", "entry_band_departed_at_fill")
+    assert reservation_state == "released"
+    assert harness.effect_store.read_shadow_account().open_positions == ()
+
+
+@pytest.mark.parametrize(
+    "name, intent_factory, edge_side, inside, outside",
+    (
+        ("long", _intent, Side.LONG, (99.9, 100.1), (101.1, 101.3)),
+        ("short", _short_intent, Side.SHORT, (99.9, 100.1), (98.7, 98.9)),
+    ),
+)
+def test_a_mark_inside_band_intent_keeps_the_strict_band_predicate(
+    tmp_path, name, intent_factory, edge_side, inside, outside
+):
+    """mark-inside-band 계열(8 무기)은 확정이 곧 inside-band 라 종전 술어가 그대로 옳다 —
+    같은 좌표에서 reclaim 확정본은 통과하고(위 테스트) 이쪽은 보류된다. 차이는 트리거의
+    선언 하나뿐이라는 것이 이 짝의 요지."""
+    inside_dir = tmp_path / f"{name}-inside"
+    inside_dir.mkdir()
+    inside_harness = _quoted(
+        _build(
+            inside_dir, intent=intent_factory(), edge=_edge(side=edge_side)
+        ),
+        bid=inside[0],
+        ask=inside[1],
+    )
+    inside_report = inside_harness.pipeline.run_once(NOW)
+    assert inside_report.band_drifted == 0
+    assert inside_report.filled == 1
+
+    outside_dir = tmp_path / f"{name}-outside"
+    outside_dir.mkdir()
+    outside_harness = _quoted(
+        _build(
+            outside_dir, intent=intent_factory(), edge=_edge(side=edge_side)
+        ),
+        bid=outside[0],
+        ask=outside[1],
+    )
+    outside_report = outside_harness.pipeline.run_once(NOW)
+    assert outside_report.band_drifted == 1
+    assert outside_report.filled == 0 and outside_report.consumed == 0
+    assert outside_harness.effect_store.read_shadow_account().open_positions == ()

@@ -671,6 +671,56 @@ def test_a_pullback_trigger_ignores_reclaim_bars_closed_before_the_scenario_boun
     assert registry.evaluate(leg, scenario.side, post).confirmed is True
 
 
+def test_each_evaluator_declares_where_its_confirmation_places_the_market() -> None:
+    """확정 위치는 트리거가 선언한다 — 진입 레인의 집행시점 영역 재확인이 소비하는 계약.
+
+    closed-reclaim 계열은 "닫힌 봉 종가가 밴드 **밖**"일 때만 확정하므로 확정과 inside-band 가
+    구조적으로 상호배타다. mark-inside-band 계열은 그 반대다. 두 계열을 하나의 술어로 보면
+    reclaim 확정이 전부 BAND_DRIFTED 로 묶인다(라이브 진입 차단) — 그 혼동의 재발 방지 잠금."""
+    from auto_trade.entry.trigger import (
+        mark_inside_band_evaluator,
+        new_closed_reclaim_evaluator,
+    )
+    from tests.auto_trade.scenario.test_materializer import _opinion
+
+    scenario = _scenario()
+    leg = scenario.legs[0]
+    boundary = max(detection.observed_at for detection in _opinion().detections)
+    band_high = leg.band.high
+
+    reclaimed = new_closed_reclaim_evaluator(
+        leg,
+        scenario.side,
+        _reclaim_snapshot(close_time=boundary + timedelta(hours=1), band_high=band_high),
+    )
+    assert reclaimed.confirmed is True
+    assert reclaimed.confirmed_beyond_band is True
+
+    # 확정하지 않은 같은 evaluator 는 위치를 선언하지 않는다(보수 기본값).
+    pending = new_closed_reclaim_evaluator(
+        leg, scenario.side, _reclaim_snapshot(close_time=boundary, band_high=band_high)
+    )
+    assert pending.confirmed is False
+    assert pending.confirmed_beyond_band is False
+
+    # mark-inside-band 확정 = 밴드 안이 곧 확정이라 beyond 아님(밴드 [99,101], mark 100.5).
+    inside = mark_inside_band_evaluator(leg, scenario.side, _snapshot())
+    assert inside.confirmed is True
+    assert inside.confirmed_beyond_band is False
+
+
+def test_a_beyond_band_placement_cannot_be_declared_without_a_confirmation() -> None:
+    """위치 선언은 확정의 속성이다 — 미확정 assessment 에 실리면 fail-closed 로 거부."""
+    with pytest.raises(ValueError, match="beyond-band placement"):
+        TriggerAssessment(
+            approached=True,
+            confirmed=False,
+            evidence_refs=(),
+            facts={},
+            confirmed_beyond_band=True,
+        )
+
+
 # ── S2a quarter-boundary cooloff (:00/:15/:30/:45 직후 진입 지연 — skip 아님) ──
 
 

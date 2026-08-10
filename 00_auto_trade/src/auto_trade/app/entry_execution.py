@@ -733,29 +733,67 @@ class EntryExecutionPipeline:
             raise ValueError("intent risk_per_unit must be finite and positive")
 
         quote = self._book_source.book_ticker(intent.symbol)
-        # BAND RE-CHECK AT EXECUTION TIME (05-4/07-4): the MARKET must still be inside the
-        # entry band the strategy priced. The predicate mirrors the trigger's
-        # mark-inside-band but on the freshest location we have here — the book mid. The
-        # far touch is deliberately NOT the operand: a taker crossing the spread from
-        # inside the zone legitimately pays one half-spread outside it (holding that
-        # starves every top-edge trigger), while a market that has LEFT the zone
-        # (07-28 incident: fill above its own band top, then price kept running) is held
-        # and retried next tick, never chased. Runaway economics past the mid stay capped
-        # by the fill risk-drift ceiling downstream.
+        # BAND RE-CHECK AT EXECUTION TIME (05-4/07-4): the MARKET must still be where the
+        # TRIGGER said it had to be, measured on the freshest location we have here — the book
+        # mid. WHICH region that is comes from the trigger's own declaration
+        # (``TriggerEvidence.confirmed_beyond_band``), not from one hard-coded predicate:
+        #
+        #   * mark-inside-band triggers confirm ONLY while the mark is inside the band, so the
+        #     acceptable region IS the band — the original predicate, verbatim.
+        #   * closed-reclaim triggers (``entry/trigger.py`` ``_closed_reclaim_after_boundary``)
+        #     confirm ONLY when the closed bar's close is strictly OUTSIDE the band on the
+        #     confirmed side (LONG close > band.high / SHORT close < band.low). For those,
+        #     "confirmed" and "mid inside band" are mutually exclusive BY CONSTRUCTION — so the
+        #     old comment's claim that this predicate "mirrors the trigger's mark-inside-band"
+        #     was false for them, and every confirmation they produced was held here as
+        #     BAND_DRIFTED forever. That was the lane's own blocker, not a market condition.
+        #
+        # A reclaim's acceptable region therefore runs from the approved stop (crossing it is
+        # the invalidation, never an entry) out to the SAME ``max_fill_risk_drift`` ceiling the
+        # fill gate already enforces on the realized fill (``_fill_time_gate_reason``). One
+        # definition, two enforcement points: no new "how far past the band is too far"
+        # constant is invented (the risk budget already answers it), and this pre-claim hold
+        # cannot admit an entry whose economics the fill gate would then refuse.
+        #
+        # The far touch is deliberately NOT the operand in either region: a taker crossing the
+        # spread from inside the zone legitimately pays one half-spread outside it (holding
+        # that starves every top-edge trigger), while a market that has LEFT the acceptable
+        # region (07-28 incident: fill above its own band top, then price kept running) is held
+        # and retried next tick, never chased.
         mid_price = (float(quote.bid_price) + float(quote.ask_price)) / 2.0
-        if not intent.entry_band.low <= mid_price <= intent.entry_band.high:
+        stop_price = intent.invalidation.boundary
+        if intent.trigger_evidence.confirmed_beyond_band:
+            span = self._limits.max_fill_risk_drift * risk_per_unit
+            # Strict at the stop end (a mid AT the stop is already the invalidation, not an
+            # entry), inclusive at the ceiling (mirrors the fill gate's ``drift > cap``).
+            if intent.side is Side.LONG:
+                region_low, region_high = stop_price, stop_price + span
+                acceptable = region_low < mid_price <= region_high
+            else:
+                region_low, region_high = stop_price - span, stop_price
+                acceptable = region_low <= mid_price < region_high
+            region_label = "post-reclaim stop..drift-ceiling"
+        else:
+            region_low, region_high = intent.entry_band.low, intent.entry_band.high
+            acceptable = region_low <= mid_price <= region_high
+            region_label = "entry band"
+        if not acceptable:
             logger.info(
-                "entry held: %s %s book mid %.8g outside band [%.8g, %.8g] — retrying "
-                "next tick (band_drifted)",
-                intent.symbol, intent.side.value, mid_price,
-                intent.entry_band.low, intent.entry_band.high,
+                "entry held: %s %s book mid %.8g outside the %s region [%.8g, %.8g] — "
+                "retrying next tick (band_drifted)",
+                intent.symbol, intent.side.value, mid_price, region_label,
+                region_low, region_high,
             )
             return EntryExecutionOutcome.BAND_DRIFTED, None
         # maker E — 05 resolver: 04 선언(execution_preference)을 freshest quote·잔여 TTL 로
         # 집행 계획으로 해석한다(pure, 전략 ID 무관). AGGRESSIVE_REQUIRED(로스터 전체 기본)
-        # 는 무조건 TAKER 라 이 호출은 기존 경로에 어떤 분기도 더하지 않는다. 밴드 중앙
-        # 보장(mid in band)은 바로 위 BAND_DRIFTED 게이트가 소유한다 — resolver 의 join
-        # 클램프 전제조건.
+        # 는 무조건 TAKER 라 이 호출은 기존 경로에 어떤 분기도 더하지 않는다.
+        # DOC-LOCK (§3-J latent coupling, S2): resolver 의 join 클램프는 "mid in band" 를
+        # 전제로 밴드를 벗어나지 않는 post-only 가격을 만든다 — 그 보장은 이제 위 게이트의
+        # inside-band 영역에서만 성립하고, reclaim 확정 intent 에서는 성립하지 않는다. 현재
+        # 로스터 전 무기가 AGGRESSIVE_REQUIRED 라 passive 경로 자체가 도달 불가능하므로
+        # 라이브 무해하나, passive 를 켜기 전에 resolver 의 클램프를 reclaim 영역에 맞춰
+        # 재유도해야 한다(그 전에 켜면 밴드 밖 post-only join 이 생긴다).
         plan = resolve_entry_execution(
             preference=intent.execution_preference,
             side=intent.side,
@@ -972,7 +1010,8 @@ class EntryExecutionPipeline:
         2. 승인 stop/unit-risk 판독 불가(fail closed) — ``entry_risk_budget_unreadable_at_fill``
         3. wrong-side fill(승인 stop 관통 — drift 비율은 V-형이라 표현 불가, 별도 사유 선행)
            — ``entry_fill_crosses_approved_stop``
-        4. 집행 호가 band fence(집행 book mid 가 밴드 밖) — ``entry_band_departed_at_fill``
+        4. 집행 호가 영역 fence(집행 book mid 가 트리거 선언 영역 밖 — mark-inside-band 는
+           entry band, closed-reclaim 은 승인 stop~drift 천장) — ``entry_band_departed_at_fill``
         5. fill risk drift 상한(리사이즈 금지 — 06 미승인 수량 위조 방지)
            — ``entry_risk_drift_exceeded_at_fill``
 
@@ -1012,13 +1051,36 @@ class EntryExecutionPipeline:
                 average_price, approved_stop,
             )
             return "entry_fill_crosses_approved_stop"
+        # 집행 호가 band fence — 허용 영역은 pre-claim 게이트(``_prepare_and_claim``)와 **같은
+        # 트리거 선언**에서 나온다. 두 지점이 서로 다른 영역을 쓰면 pre-claim 이 통과시킨 진입을
+        # 이 게이트가 terminal 로 버려(보류 아님·소비됨) reclaim 계열 확정이 그대로 죽는다.
+        # reclaim 영역의 두 끝은 바로 위·아래 형제 재검이 realized fill 에 이미 집행하는 것과
+        # 동일하다(아래 = ``entry_fill_crosses_approved_stop``, 위 = ``max_fill_risk_drift``) —
+        # 여기서는 그 영역을 집행 book mid 에 적용할 뿐 새 상수는 없다. 기준 기하는 durable
+        # 승인값(보호주문이 무장하는 바로 그 stop·unit risk)이고 pre-claim 은 intent 의
+        # invalidation 기하를 쓴다 — 06 이 stop 을 넓히면 두 영역도 같이 넓어지므로 정의는
+        # 하나이고, 각 지점은 그 시점에 존재하는 최상위 권위를 쓴다(06 은 pre-claim 시점엔
+        # 아직 판정하지 않았다).
         exec_mid = (book.bids[0].price + book.asks[0].price) / 2.0
-        if not intent.entry_band.low <= exec_mid <= intent.entry_band.high:
+        if intent.trigger_evidence.confirmed_beyond_band:
+            span = self._limits.max_fill_risk_drift * budgeted_risk_per_unit
+            if intent.side is Side.LONG:
+                region_low, region_high = approved_stop, approved_stop + span
+                acceptable = region_low < exec_mid <= region_high
+            else:
+                region_low, region_high = approved_stop - span, approved_stop
+                acceptable = region_low <= exec_mid < region_high
+            region_label = "post-reclaim stop..drift-ceiling"
+        else:
+            region_low, region_high = intent.entry_band.low, intent.entry_band.high
+            acceptable = region_low <= exec_mid <= region_high
+            region_label = "entry band"
+        if not acceptable:
             logger.info(
-                "entry fill abandoned: %s %s executing-book mid %.8g outside band "
+                "entry fill abandoned: %s %s executing-book mid %.8g outside the %s region "
                 "[%.8g, %.8g] (band_departed_at_fill)",
-                intent.symbol, intent.side.value, exec_mid,
-                intent.entry_band.low, intent.entry_band.high,
+                intent.symbol, intent.side.value, exec_mid, region_label,
+                region_low, region_high,
             )
             return "entry_band_departed_at_fill"
         drift = fill_risk_drift(

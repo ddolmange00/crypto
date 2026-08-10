@@ -590,6 +590,7 @@ def _trigger_evidence_payload(evidence: TriggerEvidence) -> dict:
         "observed_at": evidence.observed_at.isoformat(),
         "evidence_refs": list(evidence.evidence_refs),
         "facts": dict(evidence.facts),
+        "confirmed_beyond_band": evidence.confirmed_beyond_band,
     }
 
 
@@ -599,6 +600,9 @@ def _trigger_evidence_from(payload: dict) -> TriggerEvidence:
         observed_at=datetime.fromisoformat(payload["observed_at"]),
         evidence_refs=tuple(payload["evidence_refs"]),
         facts=payload["facts"],
+        # 구 저장 intent 에는 키가 없다 → 보수적 inside-band 기본값. durable outbox 는
+        # 업그레이드를 가로질러 읽혀야 하고, 없던 사실을 넓은 쪽으로 추정하지 않는다.
+        confirmed_beyond_band=payload.get("confirmed_beyond_band", False),
     )
 
 

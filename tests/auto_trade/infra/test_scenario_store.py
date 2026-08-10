@@ -536,6 +536,45 @@ def test_intent_payload_covers_every_dataclass_field() -> None:
     }
 
 
+def test_intent_round_trip_preserves_the_trigger_confirmation_placement() -> None:
+    """트리거가 선언한 확정 위치는 durable outbox 를 건너서도 살아남아야 한다 — 이 사실이
+    복원되지 않으면 재시작 후 reclaim 확정 intent 가 inside-band 영역으로 재판정된다(영구 보류)."""
+    candidate = _candidate()
+    leg = next(item for item in candidate.legs if item.leg_id == "leg-1")
+    evidence = replace(
+        _intent_for(candidate).trigger_evidence, confirmed_beyond_band=True
+    )
+    intent = build_entry_intent(
+        candidate,
+        leg,
+        evidence,
+        decision_id="dec-1",
+        cell_key=CellKey(
+            strategy_id=candidate.strategy_id,
+            regime="trend",
+            side=candidate.side,
+            style=candidate.style,
+        ),
+    )
+
+    decoded = deserialize_intent(serialize_intent(intent))
+
+    assert decoded.trigger_evidence.confirmed_beyond_band is True
+    assert decoded == intent
+    assert serialize_intent(decoded) == serialize_intent(intent)
+
+
+def test_stored_intent_without_the_placement_key_reads_as_inside_band() -> None:
+    """구 durable outbox 호환: 키 없는 저장 intent = 보수적 inside-band 로 복원(넓은 쪽 추정 금지)."""
+    intent = _intent_for(_candidate())
+    legacy_payload = json.loads(serialize_intent(intent))
+    legacy_payload["trigger_evidence"].pop("confirmed_beyond_band")
+
+    legacy = deserialize_intent(json.dumps(legacy_payload))
+
+    assert legacy.trigger_evidence.confirmed_beyond_band is False
+
+
 def test_landed_cas_persists_the_intent_atomically(tmp_path) -> None:
     store = _store(tmp_path)
     candidate = _candidate()

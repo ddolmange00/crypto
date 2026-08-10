@@ -356,6 +356,9 @@ def watch_leg(
         observed_at=snapshot.captured_at,
         evidence_refs=assessment.evidence_refs,
         facts=assessment.facts,
+        # 트리거가 선언한 확정 위치를 intent 로 관통시킨다 — 진입 레인은 evaluator 를 다시
+        # 부를 수 없으므로(그 순간의 스냅샷이 없다) 이 사실은 여기서만 실릴 수 있다.
+        confirmed_beyond_band=assessment.confirmed_beyond_band,
     )
     # Include the arming revision (matches the INTENT_EMITTED event revision below)
     # so a re-armed leg derives a distinct intent_id instead of colliding a fresh
