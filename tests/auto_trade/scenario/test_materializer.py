@@ -37,6 +37,7 @@ from auto_trade.strategy.models import (
     SignalDetection,
     StrategyOpinion,
 )
+from tests.auto_trade.weapon_fixtures import repartition_by_mark
 
 
 NOW = datetime(2026, 7, 16, 12, tzinfo=timezone.utc)
@@ -85,6 +86,16 @@ def _book(quality=LevelBookQuality.VALID):
         nodes=(),
         quality=quality,
     )
+
+
+def _book_at_mark(mark, quality=LevelBookQuality.VALID):
+    """``_book()`` with the partition ``build_level_book`` would emit at ``mark``.
+
+    ``_book()``'s pinned roles are only truthful for a mark in ``(100, 110]``; used with any other
+    mark it describes a state the producer cannot reach. The rule and why it matters live in
+    ``weapon_fixtures.repartition_by_mark``.
+    """
+    return repartition_by_mark(_book(quality), mark)
 
 
 def _snapshot(
@@ -325,9 +336,18 @@ def test_breakout_blueprint_retests_broken_resistance_not_pullback_support() -> 
         as_of=NOW,
         watermark=NOW,
         config_fingerprint="levels-v1",
-        supports=(_level("old-support", LevelRole.SUPPORT, 99.0, 100.0, 101.0),),
+        # ROLE FOLLOWS THE MARK (levels/book.py). At mark=115 a level at 110 is BELOW the mark, so a
+        # real LevelBook files it under ``supports`` — it is a FORMER resistance that the accepted
+        # break flipped. The previous fixture put it in ``resistances``, a state the production book
+        # cannot produce, and that impossible state is what let the weapon's role requirement look
+        # satisfiable while it materialised nothing live (2026-08-10).
+        # ``old-support`` stays in the same partition on purpose: the assertion below now proves the
+        # blueprint picks the level the OPINION anchored, not merely "some support".
+        supports=(
+            _level("old-support", LevelRole.SUPPORT, 99.0, 100.0, 101.0),
+            _level("broken-resistance", LevelRole.SUPPORT, 109.0, 110.0, 111.0),
+        ),
         resistances=(
-            _level("broken-resistance", LevelRole.RESISTANCE, 109.0, 110.0, 111.0),
             _level("breakout-target", LevelRole.RESISTANCE, 119.0, 120.0, 121.0),
         ),
         nodes=(),
@@ -419,9 +439,16 @@ def test_breakout_blueprint_rejects_exact_anchor_that_price_has_not_broken():
         as_of=NOW,
         watermark=NOW,
         config_fingerprint="levels-v1",
-        supports=(_level("old-support", LevelRole.SUPPORT, 99.0, 100.0, 101.0),),
+        # "아직 돌파되지 않음" 을 실제 LevelBook 이 만들 수 있는 상태로 표현한다: 밴드가 마크를
+        # 걸친 레벨. mark=115 에서 hi=116 이면 종가가 그 위로 수용된 적이 없다는 뜻이므로 blueprint 의
+        # ``entry.hi >= mark`` 가드가 정확히 이것을 거부해야 한다. (구 픽스처는 마크 위 레벨을
+        # 앵커로 줬는데, 그건 진짜 LevelBook 에서는 애초에 SUPPORT 파티션에 없어 이 가드가 아니라
+        # 앵커 조회에서 걸린다 — 가드를 검증하지 못하는 배치였다.)
+        supports=(
+            _level("old-support", LevelRole.SUPPORT, 99.0, 100.0, 101.0),
+            _level("straddling-level", LevelRole.SUPPORT, 112.0, 114.0, 116.0),
+        ),
         resistances=(
-            _level("broken-resistance", LevelRole.RESISTANCE, 109.0, 110.0, 111.0),
             _level("future-resistance", LevelRole.RESISTANCE, 119.0, 120.0, 121.0),
         ),
         nodes=(),
@@ -432,7 +459,7 @@ def test_breakout_blueprint_rejects_exact_anchor_that_price_has_not_broken():
             strategy_id="B_breakout_day",
             blueprint_id="B_BREAKOUT_DAY_V1",
             situation_hint="breakout_retest",
-            anchor_hints=("future-resistance",),
+            anchor_hints=("straddling-level",),
         ),
         book,
         _snapshot(regime=MarketRegime.TRANSITION, mark_value=115.0),
@@ -443,6 +470,72 @@ def test_breakout_blueprint_rejects_exact_anchor_that_price_has_not_broken():
     assert result.code == "opinion_anchor_not_broken"
 
 
+def test_breakout_materializes_only_on_a_book_the_producer_could_have_emitted():
+    """재발 감사 (2026-08-10) — B_breakout_day 를 라이브에서 0건으로 만든 **픽스처 모양**을 잠근다.
+
+    ``LevelBook`` 은 role 을 마크로 배정한다. 그러므로 수용된 돌파는 자기 레벨을 마크 **아래**로
+    보내고 책은 그것을 ``supports`` 에 넣는다. 그 레벨을 ``resistances`` 에 고정한 픽스처는 생산자가
+    도달할 수 없는 상태이고, 구 무기는 **오직 그 상태에서만** 재료화됐다 — 스위트는 초록인데 라이브
+    시나리오는 0건이었다.
+
+    두 방향을 모두 못박는다:
+      * 마크 정합 책(프로덕션이 넘길 수 있는 유일한 모양) -> MATERIALIZED
+      * 마크 불일치 책(구 픽스처 모양)                    -> 앵커 조회 실패
+
+    두 번째가 **재발 신호**다. 누군가 role 을 마크와 무관하게 다시 고정하면, 초록이 증거이기를
+    멈춘 그 순간 이 테스트가 그렇다고 말한다.
+    """
+    mark = 115.0
+    base = replace(
+        _book(),
+        supports=(
+            _level("old-support", LevelRole.SUPPORT, 99.0, 100.0, 101.0),
+            _level("broken-resistance", LevelRole.SUPPORT, 109.0, 110.0, 111.0),
+            _level("breakout-target", LevelRole.SUPPORT, 119.0, 120.0, 121.0),
+        ),
+        resistances=(),
+    )
+    producible = repartition_by_mark(base, mark)
+    # 전제 실증: 규칙이 실제로 돌파된 레벨만 마크 아래로 내린다.
+    assert {level.id for level in producible.supports} == {
+        "old-support",
+        "broken-resistance",
+    }
+    assert {level.id for level in producible.resistances} == {"breakout-target"}
+
+    broken = next(
+        level for level in producible.supports if level.id == "broken-resistance"
+    )
+    impossible = replace(
+        producible,
+        supports=tuple(
+            level for level in producible.supports if level.id != "broken-resistance"
+        ),
+        resistances=tuple(
+            sorted(
+                producible.resistances
+                + (replace(broken, role=LevelRole.RESISTANCE),),
+                key=lambda level: level.mid,
+            )
+        ),
+    )
+
+    opinion = _opinion(
+        strategy_id="B_breakout_day",
+        blueprint_id="B_BREAKOUT_DAY_V1",
+        situation_hint="breakout_retest",
+    )
+    snapshot = _snapshot(regime=MarketRegime.TRANSITION, mark_value=mark)
+
+    live = materialize_scenario(opinion, producible, snapshot, _registry())
+    assert live.action is MaterializationAction.MATERIALIZED
+    assert live.candidate.legs[0].anchor_id == "broken-resistance"
+
+    masked = materialize_scenario(opinion, impossible, snapshot, _registry())
+    assert masked.action is MaterializationAction.REJECT
+    assert masked.code == "opinion_anchor_missing"
+
+
 def test_breakdown_blueprint_rejects_exact_anchor_that_price_has_not_broken():
     book = LevelBook(
         symbol="BTCUSDT",
@@ -450,11 +543,16 @@ def test_breakdown_blueprint_rejects_exact_anchor_that_price_has_not_broken():
         as_of=NOW,
         watermark=NOW,
         config_fingerprint="levels-v1",
+        # SHORT 대칭: 붕괴된 레벨은 마크 위로 올라가 RESISTANCE 파티션에 들어간다. "아직 붕괴되지
+        # 않음" = 밴드가 마크를 걸친 상태(lo=104 <= mark=105)이고, blueprint 의 ``entry.lo <= mark``
+        # 가드가 그것을 거부해야 한다.
         supports=(
-            _level("future-support", LevelRole.SUPPORT, 99.0, 100.0, 101.0),
             _level("lower-support", LevelRole.SUPPORT, 89.0, 90.0, 91.0),
         ),
-        resistances=(_level("old-resistance", LevelRole.RESISTANCE, 109.0, 110.0, 111.0),),
+        resistances=(
+            _level("straddling-level", LevelRole.RESISTANCE, 104.0, 106.0, 108.0),
+            _level("old-resistance", LevelRole.RESISTANCE, 109.0, 110.0, 111.0),
+        ),
         nodes=(),
         quality=LevelBookQuality.VALID,
     )
@@ -464,7 +562,7 @@ def test_breakdown_blueprint_rejects_exact_anchor_that_price_has_not_broken():
             blueprint_id="B_BREAKOUT_DAY_V1",
             situation_hint="breakout_retest",
             side=Side.SHORT,
-            anchor_hints=("future-support",),
+            anchor_hints=("straddling-level",),
         ),
         book,
         _snapshot(regime=MarketRegime.TRANSITION, mark_value=105.0),

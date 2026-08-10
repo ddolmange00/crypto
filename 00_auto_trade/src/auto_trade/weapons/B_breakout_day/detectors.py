@@ -56,11 +56,38 @@ def _setup(context: DetectionContext):
     max_extension = parameter(
         context, "breakout_max_close_extension_fraction", 0.02, lower=0.0, upper=0.10
     )
+    # ROLE FOLLOWS THE MARK, SO AN ACCEPTED BREAK HAS ALREADY FLIPPED THE LEVEL (2026-08-10).
+    # ``LevelBook`` partitions by the current mark: at-or-above → ``resistances``, below → ``supports``
+    # (levels/book.py). This weapon's thesis is "price ACCEPTED above a former resistance", so by the
+    # time acceptance is observable the level sits BELOW the mark and the book files it under
+    # ``supports``. Scanning ``resistances`` for a LONG break therefore searched a partition that
+    # cannot contain the level being described — the geometric predicate wants the close above the
+    # level while the partition wants the level at or above the mark. Live result: zero scenarios.
+    # Search the partition the flipped level actually lands in.
+    #
+    # BUT THE ROLE WAS ALSO CARRYING THE "FORMER" IN "FORMER RESISTANCE", so swapping the partition
+    # alone widened the weapon onto a thesis that is not its own (2026-08-10 적대검수, 실측 재현):
+    # ``supports`` holds EVERY level under the mark, and the 3-bar crossing test admits a price that
+    # merely dipped INTO the band and closed back above it. Reproduced: a 23-bar window whose lowest
+    # low never reached ``level.lo`` — the level was never overhead, it was the floor price stood on
+    # — materialised as "accepted breakout retests former resistance as support". That is
+    # A_pullback_swing's setup wearing B's claim, and since ``CellKey`` carries no thesis axis
+    # (learn/calibration.py) the two populations would pool into one edge cell and the census would
+    # be measuring a mixture.
+    #
+    # So the partition is replaced by the FACT it used to stand for, stated directly and
+    # symmetrically: before the break bar, price must have traded past the level's FAR edge (below
+    # ``lo`` for a LONG, above ``hi`` for a SHORT). The break bar itself is excluded from that
+    # lookback — one wick through the band is an event, not a history of the level being overhead.
+    prior = series[:-2]
+    lowest_before_break = min(bar.low for bar in prior)
+    highest_before_break = max(bar.high for bar in prior)
     candidates = []
-    for level in context.level_book.resistances:
+    for level in context.level_book.supports:
         if level.kind is not _LEVEL_KIND:
             continue
-        crossed = before.close <= level.hi and broken.close > level.hi
+        was_overhead = lowest_before_break < level.lo
+        crossed = was_overhead and before.close <= level.hi and broken.close > level.hi
         extension = (retest.close - level.hi) / level.hi
         accepted = (
             retest.low <= level.hi * (1.0 + tolerance)
@@ -69,10 +96,11 @@ def _setup(context: DetectionContext):
         )
         if crossed and accepted:
             candidates.append((abs(broken.close - level.hi), level, Side.LONG))
-    for level in context.level_book.supports:
+    for level in context.level_book.resistances:
         if level.kind is not _LEVEL_KIND:
             continue
-        crossed = before.close >= level.lo and broken.close < level.lo
+        was_underfoot = highest_before_break > level.hi
+        crossed = was_underfoot and before.close >= level.lo and broken.close < level.lo
         extension = (level.lo - retest.close) / level.lo
         accepted = (
             retest.high >= level.lo * (1.0 - tolerance)

@@ -27,7 +27,12 @@ from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.evaluator import StrategyEvaluator
 from auto_trade.strategy.models import EvidenceGroup, OpinionDisposition, Side
 from auto_trade.strategy.primitives import ema_lookback
-from tests.auto_trade.weapon_fixtures import activated_spec, all_detectors, assembly
+from tests.auto_trade.weapon_fixtures import (
+    activated_spec,
+    all_detectors,
+    assembly,
+    repartition_by_mark,
+)
 
 
 NOW = datetime(2026, 7, 16, 12, tzinfo=timezone.utc)
@@ -170,11 +175,23 @@ def _snapshot(
     )
 
 
+def _book_at_mark(snapshot: SymbolSnapshot) -> LevelBook:
+    """``_book()`` 의 레벨 집합을 이 스냅샷의 마크 기준으로 다시 나눈다.
+
+    규칙과 그 근거(왜 role 을 픽스처가 고정하면 안 되는가)는 ``weapon_fixtures.repartition_by_mark``
+    가 단일 출처로 갖는다 — 여기서는 이 파일의 스냅샷에서 마크를 뽑아 그것을 적용할 뿐이다.
+
+    레벨 집합은 그대로 두고 파티션만 규칙대로 다시 나눈다 — 마크가 낮은 다른 전략 테스트들은
+    같은 결과를 얻고(무변경), 마크가 레벨을 넘은 돌파 시나리오만 현실과 일치하게 된다.
+    """
+    return repartition_by_mark(_book(), float(snapshot.fields["mark"].value))
+
+
 def _opinions(strategy_id: str, snapshot: SymbolSnapshot, *, evaluated_at=NOW):
     spec = activated_spec(strategy_id)
     evaluator = StrategyEvaluator(all_detectors())
     return evaluator.evaluate(
-        DetectionContext(snapshot, _book(), spec, evaluated_at),
+        DetectionContext(snapshot, _book_at_mark(snapshot), spec, evaluated_at),
         situation_hint={
             "A_pullback_swing": "trend_pullback",
             "B_breakout_day": "breakout_retest",
@@ -302,8 +319,13 @@ def test_sweep_requires_edge_penetration_reclaim_and_rejection_quality() -> None
     }
     assert opinion.anchor_hints == ("support-100",)
 
+    # 반증 케이스는 **reclaim 조건 하나만** 어긋나야 뜻이 선다. 구 값 98.5 는 마크까지 끌어내려
+    # support-100(mid 100)을 마크 기준 파티션에서 resistances 로 보내버렸고, 그러면 LONG 후보가
+    # 애초에 0 이라 "재탈환 못하면 기권한다"가 아니라 "볼 레벨이 없다"를 시험하게 된다(2026-08-10
+    # 적대검수: reclaim 연언을 지워도 이 테스트가 통과했다). 100.5 는 레벨을 supports 에 남기고
+    # (mid 100 < 100.5) 밴드 상단 101 은 넘지 못하므로, 기권 사유가 reclaim 하나로 좁혀진다.
     no_reclaim = list(closes)
-    no_reclaim[-1] = 98.5
+    no_reclaim[-1] = 100.5
     abstain = _candidate(
         _opinions(
             "S_sweep_reversal_swing",

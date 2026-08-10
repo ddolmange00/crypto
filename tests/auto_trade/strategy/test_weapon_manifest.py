@@ -57,6 +57,7 @@ from auto_trade.strategy.models import EvidenceGroup, Side
 from auto_trade.strategy.spec import StrategySpec, StrategyState
 from tests.auto_trade.scenario.test_materializer import (
     _book as _scenario_book,
+    _book_at_mark as _scenario_book_at_mark,
     _opinion as _scenario_opinion,
     _registry as _scenario_registry,
     _snapshot as _scenario_snapshot,
@@ -431,6 +432,10 @@ def _factual_materialization_case(strategy_id: str):
     if strategy_id == "A_pullback_swing":
         return _scenario_opinion(), _scenario_book(), _scenario_snapshot()
     if strategy_id == "B_breakout_day":
+        # 이 케이스의 뜻은 "선언한 trigger/invalidation 키가 **실제 재료화 산출**과 일치한다" 이므로
+        # 재료화가 성립해야 검사가 성립한다. 붕괴된 레벨은 마크(98) 위로 올라가 RESISTANCE 파티션에
+        # 들어간다(levels/book.py: role = mid < mark ? SUPPORT : RESISTANCE) — role 을 고정한 책은
+        # 여기서 앵커 조회 실패로 죽고, 그 실패가 계약 검사 자체를 무력화한다(2026-08-10).
         return (
             _scenario_opinion(
                 strategy_id=strategy_id,
@@ -438,7 +443,7 @@ def _factual_materialization_case(strategy_id: str):
                 side=Side.SHORT,
                 situation_hint="breakout_retest",
             ),
-            _scenario_book(),
+            _scenario_book_at_mark(98.0),
             _scenario_snapshot(regime=MarketRegime.TRANSITION, mark_value=98.0),
         )
     if strategy_id == "S_sweep_reversal_swing":
