@@ -1843,6 +1843,47 @@ def test_a_reclaim_confirmed_long_just_past_its_band_is_not_held(tmp_path):
     assert report.consumed == 1
 
 
+def test_a_reclaim_confirmed_long_that_fell_back_below_its_band_is_held(tmp_path):
+    """적대검수 S1 회귀: 되돌파가 **반증된** 구간은 싼 진입이 아니라 죽은 논지다.
+
+    최초 구현은 허용 영역의 근단을 stop 에 뒀다. 그러면 (stop, band.low) — 밴드 위로 수용됐다가
+    그 밴드 **아래로** 되돌아온 구간 — 이 통째로 허용된다. 실측된 대가: mid 95.05 에서 95.16 에
+    체결되어 realized ``entry_cost_r`` 0.597, 정책 상한 0.33 의 1.8배다. 06 은 이걸 못 잡는다 —
+    ``evaluate_entry_intent`` 는 전부 ``entry_band.reference`` 로 값을 매기고 호가를 보지 않는다.
+    영역은 밴드를 **확정 방향으로만** 넓힌 상위집합이어야 한다.
+    """
+    harness = _quoted(
+        _build(tmp_path, intent=_reclaim_confirmed(_intent())),
+        bid=94.95,
+        ask=95.15,  # mid 95.05 — 스톱(95) 위이지만 밴드 하단(99) 아래 = 되돌파 반증
+    )
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.band_drifted == 1
+    assert report.filled == 0
+    assert report.consumed == 0  # 보류이지 소비가 아니다 — 다음 틱에 재시도한다
+
+
+def test_a_reclaim_confirmed_short_that_rallied_back_above_its_band_is_held(tmp_path):
+    """SHORT 미러: 붕괴가 반증된 구간(band.high 위)은 허용 영역 밖이다."""
+    harness = _quoted(
+        _build(
+            tmp_path,
+            intent=_reclaim_confirmed(_short_intent()),
+            edge=_edge(side=Side.SHORT),
+        ),
+        bid=104.85,
+        ask=105.05,  # mid 104.95 — 스톱(105) 아래이지만 밴드 상단(101) 위
+    )
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.band_drifted == 1
+    assert report.filled == 0
+    assert report.consumed == 0
+
+
 def test_a_reclaim_confirmed_short_just_past_its_band_is_not_held(tmp_path):
     """SHORT 미러: 확정 방향은 아래쪽(종가 < band.low)이고 허용 영역은 스톱(105) 아래로 열린다."""
     harness = _quoted(

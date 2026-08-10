@@ -136,6 +136,45 @@ def _registry():
     )
 
 
+def _production_reclaim_registry():
+    """The REAL ``new_closed_reclaim_evaluator``, not the orchestration stub.
+
+    적대검수 S2 (2026-08-11): every other watcher test wires ``_touch_reclaim_stub``, which never
+    sets ``confirmed_beyond_band`` — so mutating the production wire in ``watcher.py`` to a literal
+    ``False`` left the WHOLE suite green while silently reinstating the live entry blocker (11 무기가
+    확정될 때마다 BAND_DRIFTED). A green suite must not be able to mean that, so exactly one test
+    drives the production evaluator through ``watch_leg`` all the way to the emitted intent.
+    """
+    from auto_trade.entry.trigger import new_closed_reclaim_evaluator
+
+    return TriggerEvaluatorRegistry(
+        {("touch_anchor", "close_reclaims_anchor"): new_closed_reclaim_evaluator}
+    )
+
+
+def test_a_production_reclaim_confirmation_marks_the_intent_beyond_band() -> None:
+    """트리거의 확정 위치 선언이 실제로 intent 까지 실려 나가는가 (배선 실증)."""
+    scenario = _scenario()
+    leg = scenario.legs[0]
+    # 실제 평가기는 스텁과 달리 봉 cadence 를 검사한다 — 1h 트리거에는 1h 정렬 확정봉이 필요하다.
+    # 이 봉은 밴드 상단(101)을 아래로 찍고 그 위에서 닫는다 = closed-reclaim 확정 형태.
+    snapshot = _snapshot(at=NOW + timedelta(hours=1))
+
+    result = watch_leg(
+        scenario,
+        leg,
+        _runtime(scenario, LegState.ARMED),
+        snapshot,
+        _production_reclaim_registry(),
+        _invalidation_registry(),
+    )
+
+    assert result.action is WatchAction.INTENT
+    assert result.intent is not None
+    # 이 확정은 '닫힌 봉 종가가 밴드 밖' 이므로 집행 영역이 밴드가 아니라 그 바깥이어야 한다.
+    assert result.intent.trigger_evidence.confirmed_beyond_band is True
+
+
 def _invalidation_registry():
     try:
         module = __import__(

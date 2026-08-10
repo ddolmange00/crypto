@@ -748,31 +748,55 @@ class EntryExecutionPipeline:
         #     was false for them, and every confirmation they produced was held here as
         #     BAND_DRIFTED forever. That was the lane's own blocker, not a market condition.
         #
-        # A reclaim's acceptable region therefore runs from the approved stop (crossing it is
-        # the invalidation, never an entry) out to the SAME ``max_fill_risk_drift`` ceiling the
-        # fill gate already enforces on the realized fill (``_fill_time_gate_reason``). One
-        # definition, two enforcement points: no new "how far past the band is too far"
-        # constant is invented (the risk budget already answers it), and this pre-claim hold
-        # cannot admit an entry whose economics the fill gate would then refuse.
+        # A reclaim's acceptable region is therefore the band EXTENDED outward on the confirmed
+        # side — a strict SUPERSET of the band, never a translation of it (적대검수 S1, 2026-08-11):
         #
-        # The far touch is deliberately NOT the operand in either region: a taker crossing the
-        # spread from inside the zone legitimately pays one half-spread outside it (holding
-        # that starves every top-edge trigger), while a market that has LEFT the acceptable
-        # region (07-28 incident: fill above its own band top, then price kept running) is held
-        # and retried next tick, never chased.
+        #   * NEAR edge = the band itself. Anchoring it on the stop admitted the whole
+        #     (stop, band.low) zone — price that broke out and then fell back BELOW the band it
+        #     was supposed to have reclaimed. That thesis is FALSIFIED, not merely cheap, and the
+        #     measured cost proves it is not a bargain: band [99,101] / stop 95 / mid 95.05 filled
+        #     at 95.16 for a realized ``entry_cost_r`` of 0.597 against the 0.33 policy cap. 06
+        #     cannot catch it — ``evaluate_entry_intent`` prices everything off
+        #     ``entry_band.reference`` and never sees the book — so the location question belongs
+        #     to this predicate.
+        #   * FAR edge = the band top, or the ``max_fill_risk_drift`` ceiling if that is further.
+        #     The ``max`` matters: the ceiling is derived from the THESIS invalidation while the
+        #     band is anchor geometry, so for a tight boundary (headroom = W·(1.8u − 0.6), negative
+        #     for u < 1/3) the ceiling can land INSIDE the band and exclude the entire declared
+        #     beyond-band area — re-creating the very blocker this change exists to remove.
+        #
+        # The ceiling is the SAME ``max_fill_risk_drift`` the fill gate enforces, so no new "how
+        # far past the band is too far" constant is invented — the risk budget already answers it.
         mid_price = (float(quote.bid_price) + float(quote.ask_price)) / 2.0
         stop_price = intent.invalidation.boundary
         if intent.trigger_evidence.confirmed_beyond_band:
             span = self._limits.max_fill_risk_drift * risk_per_unit
-            # Strict at the stop end (a mid AT the stop is already the invalidation, not an
-            # entry), inclusive at the ceiling (mirrors the fill gate's ``drift > cap``).
+            # The ceiling is compared against the price a TAKER WOULD ACTUALLY PAY, not the mid.
+            # The fill gate measures the realized fill; comparing the mid here let a mid sitting
+            # exactly at the ceiling be admitted and then refused downstream — and that refusal
+            # CONSUMES the intent instead of holding it, converting a retryable hold into an
+            # irreversible abandon (적대검수 S2, reproduced: quote 103.9/104.1, mid 104.0 →
+            # admitted → entry_risk_drift_exceeded_at_fill, no position). Projecting the crossing
+            # price makes pre-claim strictly the more conservative of the two, which is the
+            # property the "one definition, two enforcement points" claim actually needs.
+            # The NEAR edge keeps the mid: a taker crossing from inside the zone legitimately pays
+            # a half-spread, and holding on that would starve every edge trigger (07-28 contract).
+            crossing_price = float(
+                quote.ask_price if intent.side is Side.LONG else quote.bid_price
+            ) * (
+                1.0 + self._latency_adverse_move_bps / 10_000.0
+                if intent.side is Side.LONG
+                else 1.0 - self._latency_adverse_move_bps / 10_000.0
+            )
             if intent.side is Side.LONG:
-                region_low, region_high = stop_price, stop_price + span
-                acceptable = region_low < mid_price <= region_high
+                region_low = intent.entry_band.low
+                region_high = max(intent.entry_band.high, stop_price + span)
+                acceptable = region_low <= mid_price and crossing_price <= region_high
             else:
-                region_low, region_high = stop_price - span, stop_price
-                acceptable = region_low <= mid_price < region_high
-            region_label = "post-reclaim stop..drift-ceiling"
+                region_high = intent.entry_band.high
+                region_low = min(intent.entry_band.low, stop_price - span)
+                acceptable = mid_price <= region_high and crossing_price >= region_low
+            region_label = "post-reclaim band..drift-ceiling"
         else:
             region_low, region_high = intent.entry_band.low, intent.entry_band.high
             acceptable = region_low <= mid_price <= region_high
@@ -1061,16 +1085,22 @@ class EntryExecutionPipeline:
         # invalidation 기하를 쓴다 — 06 이 stop 을 넓히면 두 영역도 같이 넓어지므로 정의는
         # 하나이고, 각 지점은 그 시점에 존재하는 최상위 권위를 쓴다(06 은 pre-claim 시점엔
         # 아직 판정하지 않았다).
+        # 영역 모양은 pre-claim 과 동일하다: **밴드를 확정 방향으로 넓힌 상위집합**이지 stop 기준
+        # 평행이동이 아니다. 근단을 stop 에 두면 (stop, band.low) — 되돌파가 **반증된** 구간 — 이
+        # 통째로 허용된다(적대검수 S1). 원단에 ``max`` 를 쓰는 이유도 같다: 천장은 논지 무효화선에서
+        # 나오고 밴드는 앵커 기하라, 얇은 경계에서는 천장이 밴드 안으로 들어와 선언된 영역을 통째로
+        # 배제해 버린다.
         exec_mid = (book.bids[0].price + book.asks[0].price) / 2.0
         if intent.trigger_evidence.confirmed_beyond_band:
             span = self._limits.max_fill_risk_drift * budgeted_risk_per_unit
             if intent.side is Side.LONG:
-                region_low, region_high = approved_stop, approved_stop + span
-                acceptable = region_low < exec_mid <= region_high
+                region_low = intent.entry_band.low
+                region_high = max(intent.entry_band.high, approved_stop + span)
             else:
-                region_low, region_high = approved_stop - span, approved_stop
-                acceptable = region_low <= exec_mid < region_high
-            region_label = "post-reclaim stop..drift-ceiling"
+                region_high = intent.entry_band.high
+                region_low = min(intent.entry_band.low, approved_stop - span)
+            acceptable = region_low <= exec_mid <= region_high
+            region_label = "post-reclaim band..drift-ceiling"
         else:
             region_low, region_high = intent.entry_band.low, intent.entry_band.high
             acceptable = region_low <= exec_mid <= region_high
