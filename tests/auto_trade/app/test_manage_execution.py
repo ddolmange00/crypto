@@ -4443,3 +4443,30 @@ def test_the_favorable_peak_reads_the_confirmed_bars_not_only_the_sampled_mark(t
     assert peak == pytest.approx(wick_high), (
         "peak 이 mark 점표본에 머물렀다 — 확정봉의 유리한 극값이 접히지 않았다"
     )
+
+
+def test_a_favorable_excursion_from_before_the_entry_fill_is_not_this_positions_mfe(tmp_path):
+    """진입 **전** 이탈은 이 포지션의 MFE 가 아니다.
+
+    manage suffix 는 140 M3봉 = 약 7시간이라, 그 위의 극값을 그대로 접으면 포지션이 존재하지도
+    않던 시간의 가격을 MFE 로 크레딧하게 된다. MFE 는 트레일의 proof 문턱을 쥐고 있으므로 그건
+    겪은 적 없는 이탈로 스톱을 조이는 것이다 — 진입 체결(``first_fill_at``) 이후 **열린** 봉만 센다
+    (체결에 걸친 봉은 고가가 진입 전에 찍혔을 수 있으므로 통째로 버린다 = fail-closed).
+    """
+    assembled, intent, _client_order_id, _ = _open_bracketed_position(tmp_path)
+    mark = 67000.0
+    stale_high = 69000.0  # 진입 전 구간에서만 발생한 이탈
+
+    window = list(_m3_window(high=mark, low=66000.0, close=mark))
+    # 가장 오래된 봉(= 진입보다 한참 전)에만 유리한 꼬리를 둔다.
+    window[0] = replace(window[0], high=stale_high)
+    assembled.snapshot_registry.publish(
+        _mark_snapshot(intent.symbol, mark, extra_candles={Timeframe.M3: tuple(window)})
+    )
+
+    _manage_pipeline(assembled).run_once(_EXIT_NOW)
+
+    peak = assembled.effect_store.read_open_protective_positions()[0].peak_favorable_price
+    assert peak == pytest.approx(mark), (
+        f"진입 전 이탈 {stale_high} 이 MFE 로 새어 들어왔다 (peak={peak})"
+    )
