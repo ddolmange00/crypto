@@ -325,9 +325,18 @@ def test_breakout_blueprint_retests_broken_resistance_not_pullback_support() -> 
         as_of=NOW,
         watermark=NOW,
         config_fingerprint="levels-v1",
-        supports=(_level("old-support", LevelRole.SUPPORT, 99.0, 100.0, 101.0),),
+        # ROLE FOLLOWS THE MARK (levels/book.py). At mark=115 a level at 110 is BELOW the mark, so a
+        # real LevelBook files it under ``supports`` — it is a FORMER resistance that the accepted
+        # break flipped. The previous fixture put it in ``resistances``, a state the production book
+        # cannot produce, and that impossible state is what let the weapon's role requirement look
+        # satisfiable while it materialised nothing live (2026-08-10).
+        # ``old-support`` stays in the same partition on purpose: the assertion below now proves the
+        # blueprint picks the level the OPINION anchored, not merely "some support".
+        supports=(
+            _level("old-support", LevelRole.SUPPORT, 99.0, 100.0, 101.0),
+            _level("broken-resistance", LevelRole.SUPPORT, 109.0, 110.0, 111.0),
+        ),
         resistances=(
-            _level("broken-resistance", LevelRole.RESISTANCE, 109.0, 110.0, 111.0),
             _level("breakout-target", LevelRole.RESISTANCE, 119.0, 120.0, 121.0),
         ),
         nodes=(),
@@ -419,9 +428,16 @@ def test_breakout_blueprint_rejects_exact_anchor_that_price_has_not_broken():
         as_of=NOW,
         watermark=NOW,
         config_fingerprint="levels-v1",
-        supports=(_level("old-support", LevelRole.SUPPORT, 99.0, 100.0, 101.0),),
+        # "아직 돌파되지 않음" 을 실제 LevelBook 이 만들 수 있는 상태로 표현한다: 밴드가 마크를
+        # 걸친 레벨. mark=115 에서 hi=116 이면 종가가 그 위로 수용된 적이 없다는 뜻이므로 blueprint 의
+        # ``entry.hi >= mark`` 가드가 정확히 이것을 거부해야 한다. (구 픽스처는 마크 위 레벨을
+        # 앵커로 줬는데, 그건 진짜 LevelBook 에서는 애초에 SUPPORT 파티션에 없어 이 가드가 아니라
+        # 앵커 조회에서 걸린다 — 가드를 검증하지 못하는 배치였다.)
+        supports=(
+            _level("old-support", LevelRole.SUPPORT, 99.0, 100.0, 101.0),
+            _level("straddling-level", LevelRole.SUPPORT, 112.0, 114.0, 116.0),
+        ),
         resistances=(
-            _level("broken-resistance", LevelRole.RESISTANCE, 109.0, 110.0, 111.0),
             _level("future-resistance", LevelRole.RESISTANCE, 119.0, 120.0, 121.0),
         ),
         nodes=(),
@@ -432,7 +448,7 @@ def test_breakout_blueprint_rejects_exact_anchor_that_price_has_not_broken():
             strategy_id="B_breakout_day",
             blueprint_id="B_BREAKOUT_DAY_V1",
             situation_hint="breakout_retest",
-            anchor_hints=("future-resistance",),
+            anchor_hints=("straddling-level",),
         ),
         book,
         _snapshot(regime=MarketRegime.TRANSITION, mark_value=115.0),
@@ -450,11 +466,16 @@ def test_breakdown_blueprint_rejects_exact_anchor_that_price_has_not_broken():
         as_of=NOW,
         watermark=NOW,
         config_fingerprint="levels-v1",
+        # SHORT 대칭: 붕괴된 레벨은 마크 위로 올라가 RESISTANCE 파티션에 들어간다. "아직 붕괴되지
+        # 않음" = 밴드가 마크를 걸친 상태(lo=104 <= mark=105)이고, blueprint 의 ``entry.lo <= mark``
+        # 가드가 그것을 거부해야 한다.
         supports=(
-            _level("future-support", LevelRole.SUPPORT, 99.0, 100.0, 101.0),
             _level("lower-support", LevelRole.SUPPORT, 89.0, 90.0, 91.0),
         ),
-        resistances=(_level("old-resistance", LevelRole.RESISTANCE, 109.0, 110.0, 111.0),),
+        resistances=(
+            _level("straddling-level", LevelRole.RESISTANCE, 104.0, 106.0, 108.0),
+            _level("old-resistance", LevelRole.RESISTANCE, 109.0, 110.0, 111.0),
+        ),
         nodes=(),
         quality=LevelBookQuality.VALID,
     )
@@ -464,7 +485,7 @@ def test_breakdown_blueprint_rejects_exact_anchor_that_price_has_not_broken():
             blueprint_id="B_BREAKOUT_DAY_V1",
             situation_hint="breakout_retest",
             side=Side.SHORT,
-            anchor_hints=("future-support",),
+            anchor_hints=("straddling-level",),
         ),
         book,
         _snapshot(regime=MarketRegime.TRANSITION, mark_value=105.0),

@@ -56,8 +56,17 @@ def _setup(context: DetectionContext):
     max_extension = parameter(
         context, "breakout_max_close_extension_fraction", 0.02, lower=0.0, upper=0.10
     )
+    # ROLE FOLLOWS THE MARK, SO AN ACCEPTED BREAK HAS ALREADY FLIPPED THE LEVEL (2026-08-10).
+    # ``LevelBook`` partitions by the current mark: at-or-above → ``resistances``, below → ``supports``
+    # (levels/book.py). This weapon's thesis is "price ACCEPTED above a former resistance", so by the
+    # time acceptance is observable the level sits BELOW the mark and the book files it under
+    # ``supports``. Scanning ``resistances`` for a LONG break therefore searched a partition that
+    # cannot contain the level being described — the geometric predicate wants the close above the
+    # level while the partition wants the level at or above the mark. Live result: zero scenarios.
+    # Search the partition the flipped level actually lands in; "which level" is still pinned by the
+    # detector's own break test below, not by the role.
     candidates = []
-    for level in context.level_book.resistances:
+    for level in context.level_book.supports:
         if level.kind is not _LEVEL_KIND:
             continue
         crossed = before.close <= level.hi and broken.close > level.hi
@@ -69,7 +78,7 @@ def _setup(context: DetectionContext):
         )
         if crossed and accepted:
             candidates.append((abs(broken.close - level.hi), level, Side.LONG))
-    for level in context.level_book.supports:
+    for level in context.level_book.resistances:
         if level.kind is not _LEVEL_KIND:
             continue
         crossed = before.close >= level.lo and broken.close < level.lo

@@ -65,7 +65,14 @@ class BreakoutDayBlueprint(ScenarioBlueprint):
                 for level in level_book.resistances
                 if level.kind is _LEVEL_KIND and level.mid > mark
             ]
-            entry = require_opinion_anchor(opinion, level_book, LevelRole.RESISTANCE)
+            # The broken level is BELOW the mark now, so the book files it under SUPPORT — which is
+            # exactly what the claim below says ("former resistance as support"). Asking for the
+            # RESISTANCE partition contradicted that claim and, because role is assigned by the mark,
+            # could only return a level at or above it — which this very guard then rejected. Both
+            # sides were unsatisfiable and the weapon materialised nothing live (2026-08-10).
+            # "Former resistance, not an ordinary pullback support" is still enforced — by the opinion's
+            # anchor id, which only the break detector emits.
+            entry = require_opinion_anchor(opinion, level_book, LevelRole.SUPPORT)
             if entry.hi >= mark:
                 raise BlueprintCannotMaterialize("opinion_anchor_not_broken")
             # 비용 하한 위 최근접 목표(SSOT=structural_target) — 하한 안쪽은 수수료가 먹는다.
@@ -81,7 +88,9 @@ class BreakoutDayBlueprint(ScenarioBlueprint):
                 for level in level_book.supports
                 if level.kind is _LEVEL_KIND and level.mid < mark
             ]
-            entry = require_opinion_anchor(opinion, level_book, LevelRole.SUPPORT)
+            # Mirror of the LONG side: a broken-down level sits ABOVE the mark, so the book files it
+            # under RESISTANCE — which is what "former support as resistance" means.
+            entry = require_opinion_anchor(opinion, level_book, LevelRole.RESISTANCE)
             if entry.lo <= mark:
                 raise BlueprintCannotMaterialize("opinion_anchor_not_broken")
             # 비용 하한 위 최근접 목표(SSOT=structural_target) — 하한 안쪽은 수수료가 먹는다.
