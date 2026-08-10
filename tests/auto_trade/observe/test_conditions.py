@@ -4,6 +4,7 @@ Hurst parity, dial coherence and the no-policy boundary."""
 from __future__ import annotations
 
 import math
+import random
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -13,10 +14,20 @@ from auto_trade.infra.config import NUMERIC_TUNING_BOUNDS, NUMERIC_TUNING_KEYS
 from auto_trade.observe import conditions
 from auto_trade.observe.conditions import (
     CONDITION_DIAL_DEFAULTS,
+    _HURST_BAND_Z,
+    _HURST_NULL_SIGMA,
+    _HURST_RANGE,
+    _HURST_RETURN_WINDOW,
+    _HURST_TREND,
     _hysteresis_step,
     classify_market_conditions,
 )
-from auto_trade.observe.indicators import hurst_exponent, wilder_adx
+from auto_trade.observe.indicators import (
+    anis_lloyd_expected_rs,
+    hurst_exponent,
+    hurst_from_closes,
+    wilder_adx,
+)
 from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime
 from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
 
@@ -76,11 +87,17 @@ def _funding(value, quality=FieldQuality.VALID):
     )
 
 
-# Regime cell fixtures (validated: strong uptrend adx=100 hurst=1.0; sine oscillation
-# adx=15.7 hurst=0.20; drift+sine adx=21.9(mid) hurst=0.60(trend)=disagree; n=10 -> both None).
-_TREND = [100.0 + i * 0.7 for i in range(130)]
-_RANGE = [100.0 + 4.0 * math.sin(i / 2.0) for i in range(130)]
-_TRANSITION = [100.0 + 0.05 * i + 2.0 * math.sin(i / 3.0) for i in range(130)]
+# Regime cell fixtures. 520 bars because the Hurst axis reads a PINNED 480-return suffix
+# (conditions._HURST_RETURN_WINDOW) and abstains below it — the band is derived from the null sigma
+# measured at exactly that length, so judging a shorter window against it would be silently wrong.
+# Re-validated 2026-08-10 under the Anis-Lloyd-corrected estimator and the derived band:
+#   uptrend      adx=100.0  hurst=0.913 -> both trend
+#   sine         adx=15.5   hurst=0.097 -> both range
+#   drift+sine   adx=23.4   hurst=0.380 -> middle vs range = disagree -> TRANSITION
+#   n=10         both axes uncomputable -> UNKNOWN
+_TREND = [100.0 + i * 0.7 for i in range(520)]
+_RANGE = [100.0 + 4.0 * math.sin(i / 2.0) for i in range(520)]
+_TRANSITION = [100.0 + 0.05 * i + 2.0 * math.sin(i / 3.0) for i in range(520)]
 _TINY = [100.0 + i for i in range(10)]
 
 
@@ -110,7 +127,7 @@ def test_hurst_reads_increments_not_price_levels():
 
     rng = random.Random(7)
     closes = [100.0]
-    for _ in range(200):
+    for _ in range(520):
         closes.append(max(1.0, closes[-1] + rng.gauss(0, 0.8)))
     def _hurst_from_evidence(conditions) -> float:
         line = next(e for e in conditions.evidence if e.startswith("regime="))
@@ -139,39 +156,104 @@ def test_regime_unknown_only_on_inability_not_disagreement():
     assert result.primary_regime is not MarketRegime.UNKNOWN
 
 
-def test_regime_single_axis_when_adx_needs_more_bars_than_hurst():
-    # n=28: ADX(14) needs 29 bars (None) but Hurst is computable -> single-axis label,
-    # not UNKNOWN.
+def test_regime_single_axis_when_hurst_needs_more_bars_than_adx():
+    """축 요구량의 비대칭은 UNKNOWN 이 아니라 단일축 판정이어야 한다.
+
+    2026-08-10 이전에는 반대였다(ADX 29봉 > Hurst). 이제 Hurst 가 480 수익률 고정창을 요구하고
+    warmed ADX 는 140봉이면 되므로, 200봉 창에서는 **ADX 만** 계산된다. 이 경우 UNKNOWN 을 내면
+    (= 계산 불능 선언) 하위 무기가 전부 침묵하므로, 단일축 라벨이 유지되는지 못박는다.
+    """
     result = classify_market_conditions(
-        candles_1h=_candles_from_closes([100.0 + i * 0.5 for i in range(28)]),
+        candles_1h=_candles_from_closes([100.0 + i * 0.5 for i in range(200)]),
         funding=None,
         captured_at=CAPTURED_AT,
     )
     assert result.primary_regime is not MarketRegime.UNKNOWN
+    line = next(e for e in result.evidence if e.startswith("regime="))
+    assert "hurst=none" in line.lower(), f"Hurst 가 고정창 미만에서 기권하지 않았다: {line}"
 
 
-# ── Hurst parity: legacy R/S values recomputed by hand this session (byte-port proof) ──
-def test_hurst_parity_against_legacy_hand_calc():
-    trend = [100.0 + i * 0.7 + 3.0 * math.sin(i / 5.0) for i in range(100)]
-    revert = [100.0 + 5.0 * math.sin(i / 2.0) for i in range(100)]
-    monotone26 = [100.0 + i * 0.5 for i in range(26)]
-    short25 = [100.0 + i * 0.5 for i in range(25)]
+def test_hurst_axis_abstains_below_the_pinned_window_it_was_calibrated_on():
+    """밴드는 n=480 에서 잰 귀무 sigma 로 유도됐다 — 다른 길이에 그 임계를 대면 조용히 틀린다.
 
-    def adaptive(series):
-        n = len(series)
-        return hurst_exponent(series, max_lag=min(50, max(1, n // 2)))
+    그래서 짧은 창은 '대충 계산해서 판정'이 아니라 **기권**이다(fail-closed). 경계 바로 위/아래를
+    같이 못박아, 창 상수를 누가 낮추면 이 테스트가 먼저 말하게 한다.
+    """
+    short = _candles_from_closes(
+        [100.0 + 4.0 * math.sin(i / 2.0) for i in range(_HURST_RETURN_WINDOW)]
+    )
+    long_enough = _candles_from_closes(
+        [100.0 + 4.0 * math.sin(i / 2.0) for i in range(_HURST_RETURN_WINDOW + 2)]
+    )
 
-    assert adaptive(trend) == pytest.approx(1.0, abs=1e-12)
-    assert adaptive(revert) == pytest.approx(0.19994112873308903, abs=1e-12)
-    assert adaptive(monotone26) == pytest.approx(0.9810053403183232, abs=1e-12)
-    assert adaptive(short25) is None  # 3 usable lags < 4 -> insufficient
+    def _hurst_token(candles):
+        result = classify_market_conditions(
+            candles_1h=candles, funding=None, captured_at=CAPTURED_AT
+        )
+        line = next(e for e in result.evidence if e.startswith("regime="))
+        return next(part for part in line.split() if part.startswith("hurst="))
+
+    assert _hurst_token(short).lower() == "hurst=none"
+    assert _hurst_token(long_enough).lower() != "hurst=none"
+
+
+# ── Anis-Lloyd correction contract (replaces the pre-2026-08-10 raw-R/S parity pins) ──
+#
+# The old test here pinned the LEGACY byte-port's outputs to 1e-12. Those values are obsolete BY
+# DESIGN: the estimator was deliberately changed because its i.i.d. zero point was ~0.586, which made
+# the RANGE half of the regime axis arithmetically unreachable. Pinning the biased numbers would lock
+# the defect in. What replaces them is the property the correction is supposed to deliver.
+def test_expected_rs_matches_the_published_table():
+    """E[R/S] vs Couillard & Davison (2005) Physica A 348:404-418 Table 1 (log10).
+
+    This is the guard against the mangled summand: a widely-circulated PDF extraction of Kristoufek
+    (arXiv:1201.3511) renders the term as ``sqrt((n-1)/i)`` instead of ``sqrt((n-r)/r)``, and the two
+    agree closely enough at small m that only a table comparison separates them.
+    """
+    for length, published_log10 in (
+        (10, 0.4805),
+        (20, 0.6638),
+        (25, 0.7208),
+        (40, 0.8382),
+        (50, 0.8928),
+    ):
+        assert math.log10(anis_lloyd_expected_rs(length)) == pytest.approx(
+            published_log10, abs=5e-5
+        )
+
+
+def test_corrected_estimator_zero_point_is_one_half_on_pure_noise():
+    """재발 감사: 추정기가 다시 편향되면 여기서 잡힌다.
+
+    i.i.d. 가우시안은 정의상 H=0.5 다. 보정 전 이 창에서 중앙값은 0.584 였고, 그것이 RANGE 0건의
+    산술적 원인이었다. 200 draw 는 sigma 0.046 에서 중앙값 표준오차 ~0.004 이므로 0.02 허용폭은
+    노이즈가 아니라 편향을 잡는 폭이다(고정 seed = 결정론).
+    """
+    rng = random.Random(20260810)
+    draws = [
+        hurst_exponent(
+            [rng.gauss(0.0, 1.0) for _ in range(_HURST_RETURN_WINDOW)], max_lag=50
+        )
+        for _ in range(200)
+    ]
+    values = sorted(value for value in draws if value is not None)
+    assert len(values) == 200
+    assert values[len(values) // 2] == pytest.approx(0.5, abs=0.02)
+
+
+def test_regime_band_is_derived_from_the_measured_null_not_quoted():
+    """임계가 상수로 하드코딩되면 적응형 lag/창 변경에서 조용히 틀린다 — 유도식을 못박는다."""
+    assert _HURST_TREND == pytest.approx(0.5 + _HURST_BAND_Z * _HURST_NULL_SIGMA)
+    assert _HURST_RANGE == pytest.approx(0.5 - _HURST_BAND_Z * _HURST_NULL_SIGMA)
+    # 문헌 밴드보다 넓어야 한다 — 좁았다는 것이 2026-08-10 의 결함이다.
+    assert _HURST_TREND > 0.55 and _HURST_RANGE < 0.45
 
 
 def test_hurst_classification_boundaries():
-    trend = [100.0 + i * 0.7 + 3.0 * math.sin(i / 5.0) for i in range(100)]
-    revert = [100.0 + 5.0 * math.sin(i / 2.0) for i in range(100)]
-    assert hurst_exponent(trend, max_lag=50) > 0.55
-    assert hurst_exponent(revert, max_lag=50) < 0.45
+    trend = [100.0 + i * 0.7 + 3.0 * math.sin(i / 5.0) for i in range(520)]
+    revert = [100.0 + 5.0 * math.sin(i / 2.0) for i in range(520)]
+    assert hurst_from_closes(trend) > _HURST_TREND
+    assert hurst_from_closes(revert) < _HURST_RANGE
 
 
 # ── ADX re-export: strategy path must resolve to the byte-same observe organ ──
@@ -358,21 +440,28 @@ def test_lookahead_guard_rejects_candle_closing_after_captured_at():
 
 
 def test_revision_counts_only_flips_inside_the_48_bar_window():
-    # A single VOL_SHOCK ON->OFF flip lands at ATR candle_index 132->133. It is counted in
-    # ``revision`` only while the ON bar 132 sits inside the trailing _REPLAY_WINDOW (48)
-    # ATR bars; appending one more calm bar slides bar 132 out of the window, dropping the
+    # A single VOL_SHOCK ON->OFF flip lands at ATR candle_index 192->193. It is counted in
+    # ``revision`` only while the ON bar 192 sits inside the trailing _REPLAY_WINDOW (48)
+    # ATR bars; appending one more calm bar slides bar 192 out of the window, dropping the
     # flip from revision, while entered_at (the window-local final-run start) stays pinned
-    # to bar 133 in both cases.
-    candles = _vol_candles([0.2] * 100 + [5.0] * 22 + [0.2] * 90)
+    # to bar 193 in both cases.
+    #
+    # The calm prefix is 160 bars, not 100, since 2026-08-10: the transition timeline re-derives
+    # the REGIME per bar (``_transition_timeline`` -> ``_classify_regime``), and the ADX axis is now
+    # warmed (``wilder_adx_lookback(14)`` = 140 bars) instead of computing from bar 29. With the old
+    # prefix the 48-bar window straddled that warm-up boundary, so an UNKNOWN->labelled regime step
+    # was counted as a second transition and this test measured the warm-up rather than the vol flip.
+    # Production is unaffected — the H1 window is ~499 bars, so the trailing 48 sit far past 140.
+    candles = _vol_candles([0.2] * 160 + [5.0] * 22 + [0.2] * 90)
     inside = classify_market_conditions(
-        candles_1h=candles[:180], funding=None, captured_at=CAPTURED_AT
+        candles_1h=candles[:240], funding=None, captured_at=CAPTURED_AT
     )
     outside = classify_market_conditions(
-        candles_1h=candles[:181], funding=None, captured_at=CAPTURED_AT
+        candles_1h=candles[:241], funding=None, captured_at=CAPTURED_AT
     )
     assert inside.revision == 1
     assert outside.revision == 0
-    assert inside.entered_at == outside.entered_at == candles[133].close_time
+    assert inside.entered_at == outside.entered_at == candles[193].close_time
 
 
 # ── Dial coherence: every consumer default sits inside its registered config bounds ──

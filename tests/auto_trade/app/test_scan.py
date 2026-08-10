@@ -153,7 +153,13 @@ def test_derive_fetch_limits_matches_active_warmup_contract() -> None:
         # B1 (2026-07-27): cascade floors in _derive_fetch_limits itself — M1 judged bar 3 + margin.
         "1m": 8,
         "15m": 146,
-        "1h": 269,
+        # 2026-08-10: 269 -> 500. The H1 floor is no longer only the VOL_SHOCK seed depth — the
+        # Hurst regime axis reads a pinned 480-return suffix and its band is derived from the null
+        # sigma measured at exactly that length, so the floor must guarantee it with headroom.
+        # 500 is also the top of Binance's cheapest kline weight tier, so the longer window costs
+        # no extra rate limit. Every other H1 organ is suffix-pinned (warmed ADX/ATR), so this
+        # lifts the Hurst window and the VOL_SHOCK seed depth and nothing else.
+        "1h": 500,
         # EMA warm-up 계약(quant S2-7, 2026-08-01): A6가 유일한 H4 선언자 — ema_lookback(50)=150 + margin 5.
         "4h": 155,
     }

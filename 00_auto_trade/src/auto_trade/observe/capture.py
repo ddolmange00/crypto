@@ -76,16 +76,23 @@ FUNDING_FIELD = "funding_rate"
 #
 #   CLOSED_BAR_FETCH_MARGIN — extra bars covering the still-forming last bar the builder
 #     truncates against the coherent watermark (builder.py:99-102).
-#   O5_H1_MIN_HISTORY_BARS  — an H1-only history floor for the O5 VOL_SHOCK reconstruction,
-#     applied independent of weapon requirements. conditions.py "Wiring contract" #2 sets a
-#     bare ~160 closed-H1 minimum (percentile prior 100 + ATR period 14 + margin) and
-#     recommends feeding *more* than the bare minimum so a VOL_SHOCK that entered before the
-#     window can still be reconstructed; 264 is that generous floor. It also matches the
-#     current L2_naked_poc_magnet_scalp requirement, but the floor guarantees the O5 window
-#     even if that weapon is later disabled. Only H1 feeds the O5 classifier, so only H1
-#     carries such a floor.
+#   O5_H1_MIN_HISTORY_BARS  — an H1-only history floor for the O5 classifier, applied independent
+#     of weapon requirements. Two consumers set it and the LARGER wins:
+#       * VOL_SHOCK reconstruction — conditions.py "Wiring contract" #2 puts the bare minimum at
+#         ~160 closed H1 (percentile prior 100 + ATR period 14 + margin) and recommends feeding
+#         more, so a shock that entered before the window is still reconstructable.
+#       * the Hurst regime axis — ``conditions._HURST_RETURN_WINDOW`` (480 returns = 481 closed
+#         bars) is a PINNED suffix, and the axis abstains below it rather than being judged
+#         against a band calibrated for a different length.
+#     495 is the Hurst pin plus headroom for gaps; +CLOSED_BAR_FETCH_MARGIN lands the raw fetch on
+#     exactly 500, which is also the top of Binance's cheapest kline weight tier (limit <= 500 costs
+#     weight 2; 501..1000 costs 5), so the longer window is free in rate-limit terms.
+#     WAS 264 until 2026-08-10. At that length the corrected Hurst estimator's null sigma is 0.063
+#     and 44% of pure random walks earn a non-random label — the window, not the threshold, is the
+#     first-order lever on that axis. Both other H1 organs are suffix-pinned (warmed ADX/ATR), so
+#     raising this moves the Hurst axis and the VOL_SHOCK seed depth and nothing else.
 CLOSED_BAR_FETCH_MARGIN = 5
-O5_H1_MIN_HISTORY_BARS = 264
+O5_H1_MIN_HISTORY_BARS = 495
 
 # ── mark price freshness (the single universal builder requirement) ──────────────────
 # The mark price is the one field the whole pipeline structurally needs (the level book

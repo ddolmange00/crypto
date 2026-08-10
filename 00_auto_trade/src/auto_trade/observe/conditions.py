@@ -16,10 +16,15 @@ Primary regime (2-axis consensus, ported from the legacy
 only — the ER/VR 4-axis extension is deliberately *not* ported, it is a later
 calibration candidate):
 
-    axis           source                        trend        range
-    -------------- ----------------------------- ------------ ------------
-    Wilder ADX(14) observe.indicators.wilder_adx a > 25       a < 20
-    Hurst R/S      observe.indicators.hurst_exp  h > 0.55     h < 0.45
+    axis            source                              trend        range
+    --------------- ----------------------------------- ------------ ------------
+    Wilder ADX(14)  observe.indicators.warmed_wilder_adx a > 25       a < 20
+    Hurst R/S (AL)  observe.indicators.hurst_from_closes h > 0.5759   h < 0.4241
+
+    The Hurst band is DERIVED, not quoted: the estimator is Anis-Lloyd bias-corrected and the band
+    is 0.5 +/- 1.645 * (its measured null sigma at the pinned window) = a declared 10% two-sided
+    false-positive rate. See ``_HURST_NULL_SIGMA`` for why the literature 0.45/0.55 is not usable
+    here. Both axes read a PINNED suffix, so neither moves when the fetched window changes.
 
     both axes agree -> TREND / RANGE ; disagree or middle -> TRANSITION ;
     neither axis computable (too few bars / non-finite) -> UNKNOWN.
@@ -109,7 +114,11 @@ from auto_trade.observe.event_window import (
     EventWindowFact,
     EventWindowSourceStatus,
 )
-from auto_trade.observe.indicators import hurst_exponent, midrank_percentile, wilder_adx
+from auto_trade.observe.indicators import (
+    hurst_from_closes,
+    midrank_percentile,
+    warmed_wilder_adx,
+)
 from auto_trade.observe.macro_calendar import EventWindow
 from auto_trade.observe.models import (
     CandleBar,
@@ -122,8 +131,31 @@ from auto_trade.observe.quality import FieldQuality, Observed
 # ── Regime axis thresholds (typed dials; config keys in infra.config.NUMERIC_TUNING_KEYS) ──
 _ADX_TREND = 25.0    # regime_classifier.py:61 _ADX_TREND — Wilder ADX > 25 strong trend
 _ADX_RANGE = 20.0    # regime_classifier.py:62 _ADX_RANGE — ADX < 20 range/chop
-_HURST_TREND = 0.55  # regime_classifier.py:63 _HURST_TREND / hurst.py:91 — H > 0.55 persistent
-_HURST_RANGE = 0.45  # regime_classifier.py:64 _HURST_RANGE / hurst.py:91 — H < 0.45 mean-reverting
+# ── Hurst regime band: DERIVED from the estimator's own null, not copied from the literature ──
+#
+# 0.45/0.55 is the textbook band and it was wrong here twice over. The estimator was biased (fixed
+# 2026-08-10 by the Anis-Lloyd correction in ``indicators.anis_lloyd_expected_rs``), and even with
+# the bias gone the band is far narrower than the estimator's own sampling noise: at the pinned
+# window it is 1.08 sigma wide, so **28% of pure random walks get a non-random label** (실측, 6,000
+# i.i.d. draws). A threshold tighter than the measurement's own error bar is not a threshold.
+#
+# So the band is a declared FALSE-POSITIVE RATE instead. ``_HURST_NULL_SIGMA`` is the measured
+# standard deviation of the corrected estimator under i.i.d. Gaussian input AT EXACTLY the pinned
+# configuration below (n=480 returns, lags 10..50): 0.04615 +/- 0.00042 (MC se), 6,000 draws,
+# median 0.49825. ``_HURST_BAND_Z`` then buys a two-sided rate: 1.645 -> 10% (실측 10.33%).
+#
+# ⚠️ The sigma is only valid at that configuration. That is precisely why the window is PINNED
+# rather than "whatever was fetched" — see ``_HURST_RETURN_WINDOW``.
+#
+# Cost of the wider band, measured on the same draws so the trade is visible rather than assumed:
+# detection of genuine dynamics falls from ~82% (literature band) to ~62-66% (AR(1) phi=-0.4 and
+# fractional d=+/-0.15). We buy that with the project's standing preference — a leak costs more than
+# a missed opportunity for direction/quality gates (PRINCIPLES §7-3) — and with the fact that regime
+# is a two-axis CONSENSUS, so a Hurst false positive alone cannot produce a RANGE/TREND label.
+_HURST_NULL_SIGMA = 0.04615
+_HURST_BAND_Z = 1.645
+_HURST_TREND = 0.5 + _HURST_BAND_Z * _HURST_NULL_SIGMA  # 0.5759
+_HURST_RANGE = 0.5 - _HURST_BAND_Z * _HURST_NULL_SIGMA  # 0.4241
 
 # ── VOL_SHOCK overlay thresholds (ATR%/price percentile hysteresis) ──
 _VOL_SHOCK_ENTER_PCT = 85.0  # vol_state.py:31 _P_ELEVATED — PANIC boundary (enter)
@@ -207,6 +239,14 @@ _VOL_LOOKBACK = 100     # vol_state.py:33 _DEFAULT_LOOKBACK — prior distributi
 _VOL_MIN_SAMPLE = 20    # vol_state.py:35 _MIN_SAMPLE — prior sample floor (new-listing guard)
 _HURST_MIN_LAG = 10     # hurst.py:25 default min_lag
 _HURST_MAX_LAG_CAP = 50  # regime_classifier.py:145 min(50, n//2) adaptive cap
+#: PINNED Hurst input length in log returns — the axis abstains below it rather than being judged
+#: against a band calibrated for a different window (``_HURST_NULL_SIGMA``). 480 returns of H1 = 20
+#: days. The capture floor (``observe/capture.O5_H1_MIN_HISTORY_BARS``) is sized to keep this
+#: satisfied with headroom for gaps; a pinned suffix also means a later fetch-depth change cannot
+#: move the axis, the same discipline ``levels/book.LEVEL_BOOK_STRUCTURAL_WINDOW_BARS`` applies to
+#: geometry. 268 (the pre-2026-08-10 incidental length) gives sigma 0.063 and a 44% false-positive
+#: rate even after the bias correction — the window, not the threshold, is the primary lever.
+_HURST_RETURN_WINDOW = 480
 # Bounded window for the hysteresis transition timeline (entered_at / revision). 48 bars
 # = 2 days of 1h candles; the window bounds re-derivation cost regardless of how many
 # candles the caller supplies, and entered_at is attributed within this window.
@@ -330,29 +370,29 @@ def _classify_regime(
     dials: _Dials,
 ) -> Tuple[MarketRegime, Optional[float], Optional[float]]:
     """2-axis ADX+Hurst consensus at the last bar. Returns ``(regime, adx, hurst)``."""
-    adx_value = wilder_adx(candles, _ADX_PERIOD)
+    # WARMED ADX (2026-08-10): the raw organ smooths recursively over EVERY bar handed in, so this
+    # axis used to be a function of the fetch depth. That was harmless only while the depth never
+    # moved — and it was about to move, because the Hurst axis needed a longer window. Pinning ADX
+    # to its own declared warm-up suffix (``wilder_adx_lookback``) means the two axes can be sized
+    # independently, which is the whole point of the 2026-08-09 warm-up contract.
+    adx_value = warmed_wilder_adx(candles, _ADX_PERIOD)
     if adx_value is not None and not math.isfinite(adx_value):
         adx_value = None
-    closes = [candle.close for candle in candles]
     # Hurst 입력 = **로그수익률**(증분). 가격 레벨은 적분 계열이라 R/S 가 무엇이든 H≈1 을
     # 내는 수학 결함이었다(2026-08-02 교정 실측: 합성 랜덤워크/평균회귀/추세 = 1.000/1.000/0.991
-    # 로 무변별 · 실봉 BTC/ETH 1h = 정확히 1.0 고정 → 수익률 입력 시 0.567/0.330/0.819 로 교과서
-    # 방향 변별, 실봉 0.61/0.59). 레거시 이식부터의 결함이라 hurst_state 가 항상 "trend" 였고,
-    # 합의제 특성상 RANGE 합의가 구조적으로 불가능했다(replay 30d 분포 range 12/2880 의 정체).
-    # 0.45/0.55 임계는 증분 기준 문헌값이므로 이제야 선언대로 동작한다.
-    returns = [
-        math.log(closes[i] / closes[i - 1])
-        for i in range(1, len(closes))
-        if closes[i - 1] > 0 and closes[i] > 0
-    ]
-    count = len(returns)
-    hurst_value = (
-        hurst_exponent(returns, max_lag=min(_HURST_MAX_LAG_CAP, max(1, count // 2)))
-        if count >= 4
-        else None
-    )
-    if hurst_value is not None and not math.isfinite(hurst_value):
+    # 로 무변별 · 실봉 BTC/ETH 1h = 정확히 1.0 고정). 변환·lag 정책의 SSOT 는 이제
+    # ``indicators.hurst_from_closes`` 하나이며(세 번째 오용 자리를 만들지 않는다), 이 층은
+    # **창 길이만** 소유한다.
+    #
+    # 창은 고정 suffix 다. 밴드(``_HURST_TREND``/``_HURST_RANGE``)가 이 길이에서 측정한 귀무 sigma
+    # 로 유도됐으므로, 창이 흔들리면 임계가 조용히 틀린다 — 짧으면 판정 대신 기권한다(fail-closed).
+    if len(candles) <= _HURST_RETURN_WINDOW:
         hurst_value = None
+    else:
+        hurst_value = hurst_from_closes(
+            [candle.close for candle in candles[-(_HURST_RETURN_WINDOW + 1):]],
+            max_lag_cap=_HURST_MAX_LAG_CAP,
+        )
     if adx_value is None and hurst_value is None:
         return MarketRegime.UNKNOWN, None, None
     adx_state = (

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from functools import lru_cache
 from typing import Optional, Tuple
 
 from auto_trade.observe.models import BarFlowFacts, CandleBar, RangeVolFacts, TrendFacts
@@ -277,6 +278,52 @@ def average_trade_size(bar: CandleBar) -> Optional[float]:
     return bar.volume / bar.trade_count
 
 
+#: Anis & Lloyd's exact expression uses a Gamma ratio that the authors replace with its asymptotic
+#: form above this length; both branches are the SAME curve to ~0.2% at the crossover (실측
+#: 2026-08-10: rel. diff 2.2e-3 at n=340), so the switch is a numerical convenience, not a policy.
+_ANIS_LLOYD_EXACT_MAX_LENGTH = 340
+
+
+@lru_cache(maxsize=512)
+def anis_lloyd_expected_rs(length: int) -> float:
+    """``E[R/S]_n`` for an i.i.d. series of ``length`` n — the R/S null under H = 1/2.
+
+    Anis & Lloyd (1976), in the corrected form Couillard & Davison (2005) Physica A 348:404-418
+    publish:
+
+        n <= 340:  E[R/S]_n = [Γ((n−1)/2) / (√π · Γ(n/2))] · Σ_{r=1}^{n−1} √((n−r)/r)
+        n >  340:  E[R/S]_n = [1 / √(nπ/2)]               · Σ_{r=1}^{n−1} √((n−r)/r)
+
+    ⚠️ The summand is ``√((n−r)/r)``. A widely-circulated PDF text extraction of Kristoufek
+    (arXiv:1201.3511) mangles the subscript into ``√((n−1)/i)``; the form above is the one that
+    reproduces the paper's own table, which is why the table check is a contract test rather than a
+    comment. The Gamma ratio is evaluated through ``lgamma`` so a long window cannot overflow.
+
+    WHY THIS EXISTS: the raw R/S estimator is upward-biased in finite samples. At the live window
+    (n=268, lags 10..50) the i.i.d. Gaussian median was **0.584**, not 0.5, while
+    ``observe/conditions.py`` compared it against literature thresholds written for an unbiased
+    estimator — so ``H < 0.45`` (RANGE) was arithmetically unreachable and the RANGE-only weapons
+    (L4, RF1) could never fire. Live evidence: RANGE 0 frames out of 239.
+
+    ⚠️ Do NOT swap this for the Peters (1994) ``(n − 0.5)/n`` variant that ships as the default in
+    common PyPI R/S packages: 실측(2026-08-10) it overshoots in the other direction (i.i.d. median
+    0.4753 at n=268) and is further from the paper's simulated truth at BOTH ends of our lag grid
+    (m=10: 0.4582 vs truth 0.4805; m=50: 0.8885 vs 0.8928).
+    """
+    if isinstance(length, bool) or not isinstance(length, int) or length < 2:
+        raise ValueError("R/S expected-value length must be an integer of at least two")
+    tail = math.fsum(math.sqrt((length - r) / r) for r in range(1, length))
+    if length <= _ANIS_LLOYD_EXACT_MAX_LENGTH:
+        factor = math.exp(
+            math.lgamma((length - 1) / 2.0)
+            - 0.5 * math.log(math.pi)
+            - math.lgamma(length / 2.0)
+        )
+    else:
+        factor = 1.0 / math.sqrt(length * math.pi / 2.0)
+    return factor * tail
+
+
 def hurst_exponent(
     series: Sequence[float], *, min_lag: int = 10, max_lag: int = 100
 ) -> Optional[float]:
@@ -289,11 +336,24 @@ def hurst_exponent(
     increments scored 0.567/0.330/0.819, the textbook directions). The legacy port carried
     this misuse and pinned live H at exactly 1.0.
 
-    Algorithm (byte-parity port of the legacy ``trade/observe/analysis/hurst.py``
-    :25-88): partition the series into ``lag``-length chunks for each lag, average the
-    per-chunk rescaled range ``R/S``, and take the least-squares slope of
-    ``log(R/S)`` vs ``log(lag)``; the slope is clamped to ``[0, 1]``. H > 0.55 =
-    persistent/trending, H < 0.45 = mean-reverting, 0.45..0.55 = random walk.
+    Algorithm: partition the series into ``lag``-length chunks for each lag, average the per-chunk
+    rescaled range ``R/S``, subtract the i.i.d. null ``log E[R/S]_lag``
+    (:func:`anis_lloyd_expected_rs`), take the least-squares slope of the residual against
+    ``log(lag)``, and return ``H = 0.5 + slope`` clamped to ``[0, 1]``.
+
+    The subtraction is the ANIS-LLOYD FINITE-SAMPLE CORRECTION and it is what makes the returned
+    number mean what the name says. Without it (the legacy byte-parity port of
+    ``trade/observe/analysis/hurst.py``:25-88) this returned the raw slope, whose i.i.d. expectation
+    at our lag grid is ~0.586, not 0.5. 실측 2026-08-10, i.i.d. Gaussian n=268, 600 draws:
+    raw median 0.5844 -> corrected 0.4981. At a FIXED lag grid the correction is a pure constant
+    shift (lags 10..50 -> exactly 0.0863, MC sd 5e-17), but the grid is adaptive
+    (``max_lag = min(50, n // 2)``), so a hardcoded offset would be silently wrong on a short
+    window while this follows the grid. It also leaves the variance untouched — see
+    ``observe/conditions.py``, which sizes its regime band from the estimator's own null sigma
+    rather than from literature constants, because location was only half the defect.
+
+    H is now on the textbook scale: 0.5 = random walk, > 0.5 persistent/trending,
+    < 0.5 mean-reverting. The regime BAND is the classifier's business, not this organ's.
 
     ``None`` when the data is insufficient (``n < 2 * max_lag`` or fewer than four
     usable lags/points) — surfaced explicitly so the caller fails closed rather than
@@ -339,7 +399,7 @@ def hurst_exponent(
         avg_rs = sum(rs_chunk) / len(rs_chunk)
         if avg_rs <= 0:
             continue
-        rs_values.append(math.log(avg_rs))
+        rs_values.append(math.log(avg_rs) - math.log(anis_lloyd_expected_rs(lag)))
         log_lags.append(math.log(lag))
 
     if len(rs_values) < 4:
@@ -353,7 +413,39 @@ def hurst_exponent(
     if den == 0:
         return None
     slope = num / den
-    return max(0.0, min(1.0, slope))
+    return max(0.0, min(1.0, 0.5 + slope))
+
+
+def hurst_from_closes(
+    closes: Sequence[float], *, max_lag_cap: int = 50
+) -> Optional[float]:
+    """The ONE blessed way to read a Hurst exponent off a close series.
+
+    :func:`hurst_exponent` takes INCREMENTS. Handing it price levels is a category error that does
+    not raise — a price path is the integral of its increments, so R/S saturates at H≈1 whatever the
+    underlying dynamics (2026-08-02 실측: synthetic random-walk / mean-reverting / trending PRICE
+    levels scored 1.000/1.000/0.991 = zero discrimination). ``observe/conditions.py`` was fixed for
+    this in 2026-08-02 but ``manage/evidence.py`` kept feeding closes until 2026-08-10, where the
+    resulting quality term sat at exactly 1.0 for 300/300 draws — a dead constant wearing the name
+    of a measurement. A shared entry point is why that can no longer happen in a third place:
+    conversion and lag policy live here, not at each call site.
+
+    ``max_lag_cap`` bounds the adaptive grid the same way the legacy classifier did
+    (``max_lag = min(cap, n // 2)``). ``None`` whenever the window cannot support the estimate.
+    """
+    returns = [
+        math.log(closes[index] / closes[index - 1])
+        for index in range(1, len(closes))
+        if closes[index - 1] > 0 and closes[index] > 0
+    ]
+    if len(returns) < 4:
+        return None
+    value = hurst_exponent(
+        returns, max_lag=min(max_lag_cap, max(1, len(returns) // 2))
+    )
+    if value is None or not math.isfinite(value):
+        return None
+    return value
 
 
 # ─────────────────────────── EMA stack + 빗각 (DC-4) ───────────────────────────
@@ -494,6 +586,14 @@ def build_trend_facts(
         ema_periods=tuple(ema_periods),
         ema_values=ema_stack(closes, ema_periods),
         slope_lookback=atr_period,
+        # ⚠️ LATENT COUPLING, deliberately left (2026-08-10, §3-J — flagged rather than half-fixed):
+        # this ATR is RAW, and ``candles()`` hands over the whole fetched window, so this recorded
+        # fact is a function of fetch DEPTH. Raising the H1 floor to 495 therefore shifts the H1
+        # ``trend_facts`` rows at that boundary. Tolerated here because the block has zero judgment
+        # consumers (2026-08-10 감사) — it is a census record, not a decision input. The obvious
+        # patch (``warmed_wilder_atr``) is NOT the right one: it imposes a 140-bar floor on EVERY
+        # timeframe, which would silently abstain the M1 block and leave M5 with 4 bars of headroom.
+        # The real fix is a pinned per-timeframe suffix for this producer — its own slice.
         slope_atr_per_bar=normalized_slope(
             closes, wilder_atr(series, atr_period), atr_period
         ),
@@ -920,7 +1020,9 @@ __all__ = [
     "ema_series",
     "ema_stack",
     "garman_klass_variance",
+    "anis_lloyd_expected_rs",
     "hurst_exponent",
+    "hurst_from_closes",
     "midrank_percentile",
     "normalized_slope",
     "rogers_satchell_variance",

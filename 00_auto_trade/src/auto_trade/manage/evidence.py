@@ -62,7 +62,7 @@ from auto_trade.observe.capture import FUNDING_FIELD
 from auto_trade.observe.indicators import (
     confirmed_swing_highs,
     confirmed_swing_lows,
-    hurst_exponent,
+    hurst_from_closes,
     wilder_adx_lookback,
     wilder_adx,
     wilder_lookback,
@@ -333,7 +333,15 @@ def _momentum_evidence(
     adx = wilder_adx(candles, config.adx_period)
     if adx is not None:
         quals.append(_clip01(adx / config.adx_trend_ref))
-    hurst = hurst_exponent(closes)
+    # PRICE LEVELS -> LOG RETURNS (2026-08-10). This call passed ``closes`` straight in, which is the
+    # category error ``indicators.py`` warns about at its own docstring and which ``conditions.py``
+    # had already fixed: R/S on an integrated series saturates, so this read was ~1.0 for every
+    # dynamic and the quality term below was pinned at exactly 1.0 in 300/300 draws — a dead constant
+    # dressed as a measurement, silently fail-OPEN (it always claimed maximum trend quality).
+    # ``hurst_from_closes`` owns the conversion and the lag policy so a fourth call site cannot
+    # reintroduce it. The 0.5/0.55 band below only became meaningful with the same day's Anis-Lloyd
+    # correction; before it the estimator's i.i.d. zero point was ~0.58, above the band's top.
+    hurst = hurst_from_closes(closes)
     if hurst is not None:
         quals.append(
             _clip01((hurst - config.hurst_random) / (config.hurst_trend - config.hurst_random))
