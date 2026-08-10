@@ -302,6 +302,32 @@ def test_breakout_detector_ignores_vpvr_geometry() -> None:
     ) is None
 
 
+def test_breakdown_detector_ignores_vpvr_geometry() -> None:
+    """SHORT 거울도 같은 kind 격리를 갖는가 (2026-08-10 적대검수 F5).
+
+    LONG 쪽만 계약으로 잠겨 있어서, ``resistances`` 순회의 kind 필터를 지워도 스위트가 초록이었다.
+    거울을 명시적으로 시험해 두 순회가 같은 계보 규율을 지게 한다. 좌표는 마크(98.5) 위 =
+    프로덕션이 실제로 RESISTANCE 파티션에 넣는 자리다(무너진 지지선).
+    """
+    m15 = _bars(
+        [100.0] * 20 + [99.5, 98.0, 98.5],
+        minutes=15,
+        lows=[99.5] * 20 + [99.0, 97.5, 98.0],
+        highs=[100.5] * 20 + [100.0, 99.5, 99.2],
+        volumes=[100.0] * 20 + [100.0, 400.0, 150.0],
+    )
+    snapshot = _snapshot(regime=MarketRegime.TRANSITION, m15=m15, mark=98.5)
+    spec = activated_spec("B_breakout_day")
+    coords = ("s", LevelRole.RESISTANCE, 99.0, 99.4, 99.8)
+
+    assert BreakoutAcceptanceDetector().evaluate(
+        DetectionContext(snapshot, _book(resistances=(_level(*coords),)), spec, NOW)
+    ) is not None
+    assert BreakoutAcceptanceDetector().evaluate(
+        DetectionContext(snapshot, _book(resistances=(_vpvr(*coords),)), spec, NOW)
+    ) is None
+
+
 def test_sweep_detector_ignores_vpvr_geometry() -> None:
     m15 = _bars(
         [104.0] * 20 + [103.0, 101.5],
@@ -323,39 +349,89 @@ def test_sweep_detector_ignores_vpvr_geometry() -> None:
 
 
 def test_a_book_of_only_vpvr_levels_materializes_no_swing_weapon_scenario() -> None:
-    """계약의 최종 형태: VPVR 만 담긴 책에서는 세 무기 중 어느 것도 의견을 내지 못한다."""
-    m15 = _bars(
-        [104.0] * 20 + [103.0, 101.5],
-        minutes=15,
-        lows=[103.5] * 20 + [97.5, 100.0],
-        highs=[104.5] * 20 + [103.5, 102.0],
-        volumes=[100.0] * 20 + [240.0, 90.0],
-    )
+    """계약의 최종 형태: VPVR 만 담긴 책에서는 세 무기 중 어느 것도 앵커를 잡지 못한다.
+
+    **양성 대조가 이 테스트의 핵심이다**(2026-08-10 적대검수 F4). 구 버전은 세 무기가 한 m15
+    픽스처를 공유했는데 그 봉으로는 A·B 가 애초에 발화할 수 없었다 — B 는 22봉짜리 창이 detector
+    요구치(23봉)에 미달해 kind 필터에 닿기도 전에 중단됐고, A 는 마지막 봉이 음봉이라 reclaim 이
+    성립하지 않았다. 즉 두 arm 은 "VPVR 을 거부했다"가 아니라 "아무것도 안 했다"를 통과로 셌다.
+
+    그래서 arm 마다 **자기 봉**을 갖고, 같은 좌표의 SWING 책에서는 반드시 앵커가 잡히는 것을 먼저
+    증명한 뒤 VPVR 책에서 사라지는 것을 본다. 픽스처가 무기를 못 몰면 양성 대조가 먼저 빨강이 되므로
+    이 테스트는 다시는 조용히 공허해질 수 없다.
+    """
     h1 = _bars([90.0 + index * 0.4 for index in range(_H1_WARMUP_BARS)], minutes=60)
-    vpvr_only = _book(
-        supports=(_vpvr("v-sup", LevelRole.SUPPORT, 99.0, 100.0, 101.0),),
-        resistances=(_vpvr("v-res", LevelRole.RESISTANCE, 109.0, 110.0, 111.0),),
+    arms = (
+        (
+            "A_pullback_swing",
+            MarketRegime.TREND,
+            "trend_pullback",
+            _bars(
+                [100.5, 100.2, 102.0],
+                minutes=15,
+                lows=[100.0, 99.5, 101.0],
+                highs=[101.0, 101.0, 102.5],
+            ),
+            h1,
+            ("a-edge", LevelRole.SUPPORT, 99.95, 100.0, 100.05),
+        ),
+        (
+            "B_breakout_day",
+            MarketRegime.TRANSITION,
+            "breakout_retest",
+            _bars(
+                [100.0] * 20 + [100.5, 102.0, 101.5],
+                minutes=15,
+                lows=[99.5] * 20 + [100.0, 101.0, 100.8],
+                highs=[100.5] * 20 + [101.0, 102.5, 102.0],
+                volumes=[100.0] * 20 + [100.0, 400.0, 150.0],
+            ),
+            None,
+            ("b-edge", LevelRole.SUPPORT, 100.2, 100.6, 101.0),
+        ),
+        (
+            "S_sweep_reversal_swing",
+            MarketRegime.RANGE,
+            "liquidity_sweep_reclaim",
+            _bars(
+                [104.0] * 20 + [103.0, 101.5],
+                minutes=15,
+                lows=[103.5] * 20 + [97.5, 100.0],
+                highs=[104.5] * 20 + [103.5, 102.0],
+                volumes=[100.0] * 20 + [240.0, 90.0],
+            ),
+            None,
+            ("s-edge", LevelRole.SUPPORT, 99.0, 100.0, 101.0),
+        ),
     )
-    for strategy_id, regime, hint in (
-        ("A_pullback_swing", MarketRegime.TREND, "trend_pullback"),
-        ("B_breakout_day", MarketRegime.TRANSITION, "breakout_retest"),
-        ("S_sweep_reversal_swing", MarketRegime.RANGE, "liquidity_sweep_reclaim"),
-    ):
+
+    def _anchored(strategy_id, regime, hint, m15, warmup, book):
         opinions = StrategyEvaluator(all_detectors()).evaluate(
             DetectionContext(
-                _snapshot(regime=regime, m15=m15, h1=h1, mark=101.5),
-                vpvr_only,
+                _snapshot(regime=regime, m15=m15, h1=warmup),
+                book,
                 activated_spec(strategy_id),
                 NOW,
             ),
             situation_hint=hint,
         )
-        structural = [
+        return [
             opinion
             for opinion in opinions
             if opinion.strategy_id == strategy_id and opinion.anchor_hints
         ]
-        assert structural == [], f"{strategy_id} 가 VPVR 기하로 앵커를 잡았다"
+
+    for strategy_id, regime, hint, m15, warmup, coords in arms:
+        swing_only = _book(supports=(_level(*coords),))
+        vpvr_only = _book(supports=(_vpvr(*coords),))
+
+        assert _anchored(strategy_id, regime, hint, m15, warmup, swing_only), (
+            f"{strategy_id} 양성 대조 실패 — 이 픽스처는 SWING 기하로도 앵커를 못 잡으므로 "
+            "아래 음성 판정이 공허하다"
+        )
+        assert _anchored(strategy_id, regime, hint, m15, warmup, vpvr_only) == [], (
+            f"{strategy_id} 가 VPVR 기하로 앵커를 잡았다"
+        )
 
 
 # ── ③ S 순위키 무차원화 ───────────────────────────────────────────────────────────

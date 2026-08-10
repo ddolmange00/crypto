@@ -319,8 +319,13 @@ def test_sweep_requires_edge_penetration_reclaim_and_rejection_quality() -> None
     }
     assert opinion.anchor_hints == ("support-100",)
 
+    # 반증 케이스는 **reclaim 조건 하나만** 어긋나야 뜻이 선다. 구 값 98.5 는 마크까지 끌어내려
+    # support-100(mid 100)을 마크 기준 파티션에서 resistances 로 보내버렸고, 그러면 LONG 후보가
+    # 애초에 0 이라 "재탈환 못하면 기권한다"가 아니라 "볼 레벨이 없다"를 시험하게 된다(2026-08-10
+    # 적대검수: reclaim 연언을 지워도 이 테스트가 통과했다). 100.5 는 레벨을 supports 에 남기고
+    # (mid 100 < 100.5) 밴드 상단 101 은 넘지 못하므로, 기권 사유가 reclaim 하나로 좁혀진다.
     no_reclaim = list(closes)
-    no_reclaim[-1] = 98.5
+    no_reclaim[-1] = 100.5
     abstain = _candidate(
         _opinions(
             "S_sweep_reversal_swing",
