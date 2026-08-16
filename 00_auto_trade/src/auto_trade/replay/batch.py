@@ -1,12 +1,19 @@
 """R2 전략 성적표 배치 러너 — 무기고 전 전략을 한 데이터셋에 1전략 1런으로 재생한다.
 
 대전환 계약(대표님 2026-08-01): "전략은 백테스트 돌리면서 하나하나 수립" — 그 성적표 생산기.
-각 전략은 빈 매뉴얼 번들(= 순수 전략 필터)로 재생되므로 성적은 '현행 관리 로직 그대로의
-그 전략 단독' 성적이다. 관리 매뉴얼 비교(A/B)는 번들에 스텝을 넣어 같은 CLI로 돌리면 된다.
+실행 단위는 **묶음**(전략+시나리오+관리매뉴얼)이므로 배치도 매뉴얼 없이 채점하지 않는다:
+번들이 매뉴얼을 주지 않은 전략은 :data:`BASELINE_SCORING_PLAYBOOK`(선언된 기준 매뉴얼)로
+채점되고, 어떤 매뉴얼이 그 행을 채점했는지가 성적표에 **적힌다**(``playbook_id``/
+``playbook_digest``/``playbook_source``). 매뉴얼 A/B 는 ``playbooks=`` 인자로 스텝을 실은
+매뉴얼을 전략별로 주면 같은 러너가 돌린다.
 
 재현성 규율: run_id 가 입력 결정론이므로 이미 존재하는 런(report.json)은 재실행하지 않고
 읽어 온다(같은 입력 = 같은 결과 — R1-8 실측 계약). 산출 = ``data/replay/batches/<dataset_id>.json``
 (전략별 핵심 지표 + 각 run_id/디렉터리 포인터 — desk 전략 카드의 '백테스트' 슬롯이 소비).
+
+산출 호환: ``batch_version`` 3 부터 위 playbook 필드가 존재한다. 그 필드가 없는 기존 성적표
+(version 2)는 **매뉴얼이 선언되지 않은 채** 채점된 런이라 새 성적표와 구분된다 — 옛 파일은
+고쳐 쓰지 않는다(그 런이 무엇을 채점했는지는 그 파일이 말하는 그대로다).
 
 사용:
     PYTHONPATH=00_auto_trade/src python3 -m auto_trade.replay.batch \
@@ -22,7 +29,7 @@ import logging
 import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Mapping, Optional, Sequence
 
 from auto_trade.app.composition import assemble_weapons
 from auto_trade.manage.playbook import ManagementPlaybook
@@ -34,6 +41,41 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_BATCHES_ROOT = "data/replay/batches"
 DEFAULT_HISTORY_ROOT = "data/replay/strategy_history"
+#: 성적표 스키마 판 — 3 = playbook identity(어떤 매뉴얼이 이 행을 채점했는가)를 싣는 첫 판.
+BATCH_VERSION = 3
+
+#: 배치 성적표의 **기준 관리 매뉴얼** — 번들이 매뉴얼을 주지 않은 전략은 이것으로 채점된다.
+#:
+#: 정의 = 선언 스텝 0개, 즉 "시나리오가 곧 관리"다. 중간 선언이 없으므로 이 런의 청산 좌표는
+#: 전부 그 전략의 도면이 소유한다 — 손절 = 무기가 그린 invalidation 경계, 익절 = 도면이 선언한
+#: TP 좌표. 매뉴얼이 그 사이에 끼워 넣는 규칙은 없다.
+#:
+#: 근거(대표님 확정):
+#: * ``01_flow_V3/11_replay/Goal.md`` §0 [확정] "포지션관리는 그냥 정해진 시나리오 안에서
+#:   돌아가게 … 너무 동적인거 조기청산 조기익절 이딴거 다 가져다 버리고 그냥 미리 정해진
+#:   시나리오 안에서 매매"(Goal.md:19-21).
+#: * 같은 문서 §1-B [확정] "동적 관리 폐기: 조기청산·조기익절 등 시나리오 밖 동적 개입 없음 —
+#:   관리는 매뉴얼(사전 선언)이 전부"(Goal.md:45-46).
+#: * 선행 측정 설계도 같은 축이다 — ``01_flow_V3/SYSTEM_AUDIT.md`` §15 "관리층을 의도적으로
+#:   전부 제거한 상태에서 진입 좌표의 품질만 잰다 · 손절 = 무기가 그린 invalidation.boundary
+#:   그대로 · 조기청산 **없음**"(SYSTEM_AUDIT.md:1913-1920). 한 축만 다르다: §15 는 익절을
+#:   **2R 고정으로 덮어썼고**(:1919) baseline 은 도면이 선언한 TP 를 그대로 쓴다 — 스키마가
+#:   TP 좌표를 다시 그릴 수단을 주지 않고, 확정 문구도 "정해진 시나리오 안에서"이기 때문이다.
+#:
+#: 왜 스텝을 넣지 않는가(0-A): :class:`~auto_trade.manage.playbook.PlaybookStep` 의 좌표계는
+#: 진입 대비 **R 하나**뿐이고 도면의 TP 좌표를 참조할 수 없다(``manage/playbook.py:70-99``).
+#: 그래서 "TP1 에서 X% / 나머지 TP2" 같은 *시나리오 자신의 사다리*는 이 스키마로 표현되지 않고,
+#: 전량 청산도 표현되지 않는다(fraction 합 < 1 — 전량은 시나리오 종결 소유). 임의의 R 좌표
+#: (예: 1R 30%)를 기준선으로 삼으면 백테스트 근거 없는 수치가 19 전략 전부의 성적표에 고정된다.
+#: 스텝을 가진 매뉴얼은 그것을 **선언한 번들**이 들고 오고(``playbooks=``), 그 성적표는 아래
+#: playbook 필드로 baseline 런과 구분된다.
+#:
+#: 한계(정직 표기 — 이 상수가 해결하지 못하는 것): 매뉴얼 실행기는 08 격자를 *대체*하지 않고
+#: 유휴 틱에 **얹힌다**(``manage/playbook.overlay_playbook`` 계약). 따라서 baseline 으로 채점한
+#: 성적표는 "08 동적 격자 + 선언 매뉴얼"의 성적이지 "매뉴얼만"의 성적이 아니다. 격자를 매뉴얼
+#: 실행기로 대체하는 것은 Goal.md §1-B 가 *백테스트 검증 뒤*로 명시해 둔 별도 작업이다
+#: ("라이브 08_manage의 동적 격자는 이 방향이 백테스트로 검증된 뒤 매뉴얼 실행기로 대체된다").
+BASELINE_SCORING_PLAYBOOK = ManagementPlaybook.hold_to_scenario()
 
 
 def _weapons_root() -> Path:
@@ -76,17 +118,31 @@ def _append_history(
     strategy_id: str,
     entry: Dict[str, object],
 ) -> None:
-    """전략 변천사 원장 — append-only jsonl. 같은 (source_sha256, dataset, step) 중복은 스킵."""
+    """전략 변천사 원장 — append-only jsonl.
+
+    같은 (source_sha256, dataset, step, **playbook_digest**) 중복은 스킵한다. 매뉴얼이 키에
+    들어가는 이유: 같은 코드·같은 창을 다른 관리 매뉴얼로 재채점한 것은 중복이 아니라 **다른
+    측정**이다(키에서 빼면 두 번째 매뉴얼의 성적이 원장에서 조용히 사라진다).
+    """
     history_root.mkdir(parents=True, exist_ok=True)
     path = history_root / f"{strategy_id}.jsonl"
-    key = (entry.get("source_sha256"), entry.get("dataset_id"), entry.get("step_interval"))
+
+    def _key(record: Dict[str, object]) -> tuple:
+        return (
+            record.get("source_sha256"),
+            record.get("dataset_id"),
+            record.get("step_interval"),
+            record.get("playbook_digest"),
+        )
+
+    key = _key(entry)
     if path.exists():
         for line in path.read_text(encoding="utf-8").splitlines():
             try:
                 old = json.loads(line)
             except Exception:
                 continue
-            if (old.get("source_sha256"), old.get("dataset_id"), old.get("step_interval")) == key:
+            if _key(old) == key:
                 return
     with path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
@@ -96,12 +152,38 @@ def _all_strategy_ids() -> List[str]:
     return sorted(assemble_weapons().active_weapon_ids)
 
 
-def _empty_bundle(strategy_id: str) -> StrategyBundle:
+def _scoring_bundle(strategy_id: str, playbook: ManagementPlaybook) -> StrategyBundle:
+    """이 전략을 채점할 묶음 — 매뉴얼이 번들 identity(=run_id)에 들어간다.
+
+    ``bundle_id`` 에 매뉴얼 id 를 적어 두면 런 디렉터리·리포트만 봐도 "어떤 매뉴얼로 채점한
+    런인가"가 읽힌다(digest 는 대조용, id 는 사람이 읽는 이름).
+    """
     return StrategyBundle(
-        bundle_id=f"r2-batch-{strategy_id}",
+        bundle_id=f"r2-batch-{strategy_id}@{playbook.playbook_id}",
         strategy_id=strategy_id,
-        playbook=ManagementPlaybook(playbook_id="r2-none", steps=()),
+        playbook=playbook,
     )
+
+
+def _playbook_document(playbook: ManagementPlaybook) -> Dict[str, object]:
+    """매뉴얼 그대로의 기록 — id·digest 만이 아니라 선언 스텝 전량을 싣는다.
+
+    digest 는 대조용이지 내용이 아니다: 성적표를 나중에 읽는 사람이 "이 매뉴얼이 무엇을
+    선언했나"를 다른 파일 없이 알 수 있어야 한다(스텝 0개면 빈 배열 = 시나리오가 곧 관리).
+    """
+    return {
+        "playbook_id": playbook.playbook_id,
+        "digest": playbook.digest,
+        "steps": [
+            {
+                "trigger_r": step.trigger_r,
+                "action": step.action.value,
+                "fraction": step.fraction,
+                "stop_to_r": step.stop_to_r,
+            }
+            for step in playbook.steps
+        ],
+    }
 
 
 def _existing_report(runs_root: Path, run_id: str) -> Optional[dict]:
@@ -118,24 +200,48 @@ def run_batch(
     dataset_dir: str | Path,
     *,
     strategy_ids: Optional[Sequence[str]] = None,
+    playbooks: Optional[Mapping[str, ManagementPlaybook]] = None,
     runs_root: str | Path = DEFAULT_RUNS_ROOT,
     batches_root: str | Path = DEFAULT_BATCHES_ROOT,
     seed_capital: float | None = None,
     step_interval: str = "5m",
 ) -> Path:
+    """전략별 1런 성적표를 쓰고 그 JSON 경로를 돌려준다.
+
+    ``playbooks`` = 전략별 관리 매뉴얼(번들이 선언한 것). 키가 있는 전략은 그 매뉴얼로,
+    없는 전략은 :data:`BASELINE_SCORING_PLAYBOOK` 으로 채점한다 — **번들 매뉴얼이 baseline 을
+    이긴다**. 이 창에서 돌지 않는 전략의 매뉴얼을 넘기면 조용히 무시하지 않고 거절한다
+    (성적표에 반영되지 않은 입력은 "반영된 척"의 씨앗이다).
+    """
     dataset_dir = Path(dataset_dir)
     runs_root = Path(runs_root)
     batches_root = Path(batches_root)
     snapshots_root = batches_root / "strategy_snapshots"
     history_root = batches_root.parent / "strategy_history"
     ids = list(strategy_ids) if strategy_ids else _all_strategy_ids()
+    supplied = dict(playbooks or {})
+    unknown = sorted(set(supplied) - set(ids))
+    if unknown:
+        raise ValueError(
+            f"playbooks carry strategies that this batch does not score: {unknown}"
+        )
 
     manifest = json.loads((dataset_dir / "manifest.json").read_text(encoding="utf-8"))
     rows: List[Dict[str, object]] = []
     for index, strategy_id in enumerate(ids, start=1):
-        row: Dict[str, object] = {"strategy_id": strategy_id}
+        playbook = supplied.get(strategy_id, BASELINE_SCORING_PLAYBOOK)
+        # 어떤 매뉴얼이 이 행을 채점했는가 — 성공·실패·재사용 무관하게 먼저 적는다(런이 죽어도
+        # "무엇을 채점하려 했는지"는 남아야 한다).
+        playbook_document = _playbook_document(playbook)
+        row: Dict[str, object] = {
+            "strategy_id": strategy_id,
+            "playbook_id": playbook.playbook_id,
+            "playbook_digest": playbook_document["digest"],
+            "playbook_steps": playbook_document["steps"],
+            "playbook_source": "supplied" if strategy_id in supplied else "baseline",
+        }
         try:
-            bundle = _empty_bundle(strategy_id)
+            bundle = _scoring_bundle(strategy_id, playbook)
             try:
                 report = run_replay(
                     dataset_dir, bundle=bundle, runs_root=runs_root,
@@ -198,6 +304,10 @@ def run_batch(
                     "source_snapshot": snap["path"],
                     "dataset_id": manifest["dataset_id"],
                     "step_interval": step_interval,
+                    # 변천사는 "이 코드로 이 결과"의 원장이다 — 관리 매뉴얼도 그 결과를 만드는
+                    # 입력이므로 같이 적히고, 중복 판정 키에도 들어간다(다른 매뉴얼 = 다른 항목).
+                    "playbook_id": playbook.playbook_id,
+                    "playbook_digest": playbook.digest,
                     "window": {"start": manifest.get("start_date"), "end": manifest.get("end_date")},
                     "symbol": manifest.get("symbol"),
                     "run_id": row.get("run_id"),
@@ -222,12 +332,15 @@ def run_batch(
     out_root.mkdir(parents=True, exist_ok=True)
     out_path = out_root / f"{manifest['dataset_id']}__{step_interval}.json"
     out_path.write_text(json.dumps({
-        "batch_version": 2,
+        "batch_version": BATCH_VERSION,
         "dataset_id": manifest["dataset_id"],
         "dataset_digest": manifest["digest"],
         "step_interval": step_interval,
         "symbol": manifest.get("symbol"),
         "window": {"start": manifest.get("start_date"), "end": manifest.get("end_date")},
+        # 이 성적표의 기준 매뉴얼 — 행마다 playbook_id 가 있지만, 헤더에도 baseline 을 적어
+        # "매뉴얼을 안 준 행은 무엇으로 채점됐나"를 파일 하나로 답할 수 있게 한다.
+        "baseline_playbook": _playbook_document(BASELINE_SCORING_PLAYBOOK),
         "rows": rows,
     }, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
     print(f"batch written: {out_path} ({len(rows)} strategies)", flush=True)

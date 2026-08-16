@@ -3,8 +3,57 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
+from auto_trade.manage.playbook import (
+    ManagementPlaybook,
+    PlaybookAction,
+    PlaybookStep,
+)
 from auto_trade.replay import batch
+from auto_trade.replay import driver as driver_module
 from auto_trade.replay.driver import ReplayStoreExists
+from tests.auto_trade.replay.test_driver import _BUNDLE_WEAPON, build_dataset
+
+#: 번들이 선언한 매뉴얼의 대역 — baseline(스텝 0)과 구분되는 실물 스텝 1개.
+_SUPPLIED_MANUAL = ManagementPlaybook(
+    playbook_id="supplied-manual-v1",
+    steps=(PlaybookStep(trigger_r=1.0, action=PlaybookAction.PARTIAL_EXIT, fraction=0.3),),
+)
+
+
+#: 패치 이전의 진짜 함수 — 한 테스트에서 두 번 감쌀 때 스파이가 스파이를 감싸지 않게 한다.
+_REAL_RUN_REPLAY = batch.run_replay
+_REAL_BUILD_RUNTIME = driver_module.build_runtime
+
+
+def _short_runs(monkeypatch, *, ticks: int = 2) -> dict:
+    """배치가 부르는 real ``run_replay`` 를 짧은 창으로만 돌린다(엔진은 진짜, 창만 2틱).
+
+    ``max_ticks`` 는 배치의 공개 인자가 아니다 — 테스트를 위해 프로덕션 API 를 넓히는 대신
+    호출 지점을 감싼다. 조립·판정·매뉴얼 주입은 전부 실제 경로 그대로 실행된다.
+    """
+    captured: dict = {}
+    real_run_replay = _REAL_RUN_REPLAY
+    real_build_runtime = _REAL_BUILD_RUNTIME
+
+    def _spy_build_runtime(*args, **kwargs):
+        runtime = real_build_runtime(*args, **kwargs)
+        captured["runtime"] = runtime
+        return runtime
+
+    def _short_replay(dataset_dir, **kwargs):
+        kwargs.setdefault("max_ticks", ticks)
+        return real_run_replay(dataset_dir, **kwargs)
+
+    monkeypatch.setattr(driver_module, "build_runtime", _spy_build_runtime)
+    monkeypatch.setattr(batch, "run_replay", _short_replay)
+    return captured
+
+
+def _injected_playbook(captured: dict) -> ManagementPlaybook:
+    """이 런의 08 관리 레인이 실제로 들고 있는 매뉴얼(플래그가 아니라 실물)."""
+    return captured["runtime"].ticks._manage_pipeline._playbook
 
 
 def test_existing_report_reuse_does_not_parse_platform_path_separators(
@@ -41,7 +90,7 @@ def test_existing_report_reuse_does_not_parse_platform_path_separators(
         encoding="utf-8",
     )
 
-    monkeypatch.setattr(batch, "_empty_bundle", lambda _strategy_id: object())
+    monkeypatch.setattr(batch, "_scoring_bundle", lambda *_args, **_kwargs: object())
     monkeypatch.setattr(
         batch,
         "run_replay",
@@ -61,3 +110,115 @@ def test_existing_report_reuse_does_not_parse_platform_path_separators(
     assert row["run_id"] == existing.name
     assert row["reused"] is True
     assert "error" not in row
+    # 재사용 행도 무엇이 채점했는지 말한다(run_id 가 매뉴얼 digest 를 먹으므로 재사용 런은
+    # 반드시 같은 매뉴얼의 런이다 — 그 사실을 성적표가 스스로 적는다).
+    assert row["playbook_id"] == batch.BASELINE_SCORING_PLAYBOOK.playbook_id
+    assert row["playbook_source"] == "baseline"
+
+
+# ── 채점 매뉴얼 정렬 (A4 / B4) ────────────────────────────────────────────────────
+def test_the_baseline_manual_reaches_the_manage_lane_of_every_scored_run(
+    tmp_path, monkeypatch
+) -> None:
+    """매뉴얼 없는 전략은 **선언된 baseline** 으로 채점된다 — 08 레인이 그 실물을 들고 돈다.
+
+    필드가 적혔는지가 아니라 관리 레인이 실제로 그 객체를 받았는지를 본다(적히기만 하고
+    주입되지 않으면 성적표는 있지도 않은 관리자를 채점했다고 말하게 된다 — §3-O).
+    baseline 은 스텝 0 이라 청산 좌표를 도면에 남긴다: 그 사실이 ``bundle.effect`` 에 관리
+    축이 적히지 않는 것으로 확인된다("반영된 척" 금지).
+    """
+    captured = _short_runs(monkeypatch)
+    output = batch.run_batch(
+        build_dataset(tmp_path),
+        strategy_ids=[_BUNDLE_WEAPON],
+        runs_root=tmp_path / "runs",
+        batches_root=tmp_path / "batches",
+    )
+
+    assert _injected_playbook(captured) is batch.BASELINE_SCORING_PLAYBOOK
+
+    document = json.loads(output.read_text(encoding="utf-8"))
+    row = document["rows"][0]
+    assert "error" not in row
+    assert document["batch_version"] == 3
+    assert document["baseline_playbook"] == {
+        "playbook_id": "hold_to_scenario_v1",
+        "digest": batch.BASELINE_SCORING_PLAYBOOK.digest,
+        "steps": [],
+    }
+    assert row["playbook_id"] == "hold_to_scenario_v1"
+    assert row["playbook_digest"] == batch.BASELINE_SCORING_PLAYBOOK.digest
+    assert row["playbook_steps"] == []
+    assert row["playbook_source"] == "baseline"
+    assert row["bundle_effect"] == "strategy_filter"
+
+    report = json.loads(
+        (tmp_path / "runs" / row["run_id"] / "report.json").read_text(encoding="utf-8")
+    )
+    # 런 자신의 성적표도 같은 매뉴얼을 가리킨다(배치 JSON 과 런 store 가 갈라지지 않는다).
+    assert report["bundle"]["bundle_id"].endswith("@hold_to_scenario_v1")
+
+
+def test_a_supplied_manual_wins_over_the_baseline_and_is_a_different_run(
+    tmp_path, monkeypatch
+) -> None:
+    """번들이 매뉴얼을 선언하면 그것이 채점한다 — baseline 은 '없을 때'의 값이다.
+
+    같은 전략·같은 창인데 run_id 가 다르다는 것이 매뉴얼이 런 identity 안에 있다는 증거다
+    (두 성적표를 나중에 나란히 놓고 비교할 수 있는 근거).
+    """
+    dataset = build_dataset(tmp_path)
+
+    baseline_captured = _short_runs(monkeypatch)
+    baseline_output = batch.run_batch(
+        dataset,
+        strategy_ids=[_BUNDLE_WEAPON],
+        runs_root=tmp_path / "runs",
+        batches_root=tmp_path / "batches-baseline",
+    )
+    assert _injected_playbook(baseline_captured) is batch.BASELINE_SCORING_PLAYBOOK
+
+    supplied_captured = _short_runs(monkeypatch)
+    supplied_output = batch.run_batch(
+        dataset,
+        strategy_ids=[_BUNDLE_WEAPON],
+        playbooks={_BUNDLE_WEAPON: _SUPPLIED_MANUAL},
+        runs_root=tmp_path / "runs",
+        batches_root=tmp_path / "batches-supplied",
+    )
+    assert _injected_playbook(supplied_captured) is _SUPPLIED_MANUAL
+
+    baseline_row = json.loads(baseline_output.read_text(encoding="utf-8"))["rows"][0]
+    supplied_row = json.loads(supplied_output.read_text(encoding="utf-8"))["rows"][0]
+    assert supplied_row["playbook_id"] == "supplied-manual-v1"
+    assert supplied_row["playbook_source"] == "supplied"
+    assert supplied_row["playbook_steps"] == [
+        {"trigger_r": 1.0, "action": "partial_exit", "fraction": 0.3, "stop_to_r": 0.0}
+    ]
+    assert supplied_row["bundle_effect"] == "strategy_filter+playbook"
+    assert supplied_row["run_id"] != baseline_row["run_id"]
+
+    # 변천사 원장도 두 측정을 각각 보존한다(매뉴얼이 중복 판정 키 안에 있다).
+    ledger = (tmp_path / "strategy_history" / f"{_BUNDLE_WEAPON}.jsonl").read_text(
+        encoding="utf-8"
+    )
+    digests = {json.loads(line)["playbook_digest"] for line in ledger.splitlines()}
+    assert digests == {batch.BASELINE_SCORING_PLAYBOOK.digest, _SUPPLIED_MANUAL.digest}
+
+
+def test_a_manual_for_an_unscored_strategy_is_refused(tmp_path, monkeypatch) -> None:
+    """이 배치가 돌리지 않는 전략의 매뉴얼은 조용히 무시되지 않는다(반영 안 된 입력 = 거짓 성적표)."""
+    dataset = tmp_path / "dataset"
+    dataset.mkdir()
+    (dataset / "manifest.json").write_text(
+        json.dumps({"dataset_id": "d-1", "digest": "d" * 64}), encoding="utf-8"
+    )
+
+    with pytest.raises(ValueError, match="does not score"):
+        batch.run_batch(
+            dataset,
+            strategy_ids=["strategy-a"],
+            playbooks={"strategy-b": _SUPPLIED_MANUAL},
+            runs_root=tmp_path / "runs",
+            batches_root=tmp_path / "batches",
+        )
