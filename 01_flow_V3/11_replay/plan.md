@@ -104,12 +104,17 @@ code_target: 00_auto_trade/src/auto_trade/replay/
 ## R2. 전략 재수립 루프
 - [x] 전략 1개 파일럿(RF6) 종단 백테스트 → 성적표 양식 확정 — ✅2026-08-02: 979s/전략 실측.
   후보 0 진단 완주(§3-N — transport 5경로 probe 200·레짐 분포 건강·라이브 대조 RF6 후보 4,776건 중
-  BTC **0건**·LSR 실분포 min 0.988): **수급(RF·R_gex) 계열 = BTC 구조적 무발화 = 심볼 궁합, 버그 아님**
+  BTC **0건**·LSR 실분포 min 0.988): **수급(RF) 계열 = BTC 구조적 무발화 = 심볼 궁합, 버그 아님**
+  ⚠️ 재분류(2026-08-16 감사): **R_gex 는 이 그룹이 아님** — 리플레이는 격리 store 로 조립돼
+  (`replay/driver.py:416-421`) 빈 `gex_observations.sqlite3` 를 열고 gamma 생산자(macro_collector)는
+  미주입 → `context.gamma_pin` 항상 None = **구조적 발화 불가(unjudgeable:no_gamma_producer)**.
+  심볼을 바꿔도 0 이다. Deribit 스냅샷의 데이터셋 시리즈 편입 전까지 R_gex 성적은 판정불가로 취급
 - [x] 19 전략 일괄 성적표 — ✅2026-08-02: `replay/batch.py`(1전략 1런·기존 런 재사용·quant 병합,
   `ed4fa458`) 4병렬 청크+취합 → `data/replay/batches/BTCUSDT_…3c5a186bee3f.json`.
   결과 3그룹: **체결 2종**(A_pullback 15청산 −14.61R 승률 0% MDD 7.5% · C1_topping 4청산 −3.55R 승률 0%
   — 둘 다 small_sample) / **후보만 8종**(L1 68·A5 47·RF3 22·BM3 14·L3 8·A6 6·BM2 5·L2 3 — 진입 0,
-  트리거·게이트 미통과) / **후보 0 9종**(RF1/RF4/RF6/R_gex=심볼 궁합 · B/BM1/C2/L4/S=조건 미발생).
+  트리거·게이트 미통과) / **후보 0 9종**(RF1/RF4/RF6=심볼 궁합 · R_gex=**판정불가(no_gamma_producer,
+  2026-08-16 재분류 — 위 ⚠️)** · B/BM1/C2/L4/S=조건 미발생).
   desk 전략 카드 백테스트 슬롯 실배선(3분류 한글 표기, `9d5f5ac8`) — UI 실측 검증 완료
 - [x] 선행 3건 — ✅2026-08-02: ①병목 해부 완료 — 진입 0 근본 = step 15m ≫ 레그 대기(L1·L3 900s,
   A5 3600s, A6·B·S 4500s), 8종 전멸 사인 전수 계수 = 레그 expired(라이브는 30s 케이던스로 L1
