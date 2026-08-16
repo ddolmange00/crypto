@@ -249,6 +249,23 @@ class TrendlineBounceDetector:
             raise DetectorConfigurationError(
                 "trendline lookback is shorter than dependent detector windows"
             )
+        # 품질 형상(바닥 + 터치 수 + 볼륨 비율) 다이얼 — 종전 하드코드 0.45/0.08/5/0.15/2.0 은
+        # SPEC 밖이라 변주축이 만질 수 없었다(N9/N10). 레거시 값 그대로 승격.
+        quality_base = parameter(
+            context, "trendline_quality_base", 0.45, lower=0.0, upper=1.0
+        )
+        touch_weight = parameter(
+            context, "trendline_quality_touch_weight", 0.08, lower=0.0, upper=1.0
+        )
+        touch_cap = integer_parameter(
+            context, "trendline_quality_touch_cap", 5, lower=1, upper=50
+        )
+        volume_weight = parameter(
+            context, "trendline_quality_volume_weight", 0.15, lower=0.0, upper=1.0
+        )
+        volume_full_scale = parameter(
+            context, "trendline_quality_volume_full_scale", 2.0, lower=0.0, upper=100.0
+        )
         if len(fit) < volume_lookback:
             return None
         baseline = sum(bar.volume for bar in fit[-volume_lookback:]) / volume_lookback
@@ -296,9 +313,9 @@ class TrendlineBounceDetector:
                 continue
             volume_ratio = trigger.volume / baseline
             quality = clamp01(
-                0.45
-                + 0.08 * min(touches, 5)
-                + 0.15 * min((volume_ratio - 1.0) / 2.0, 1.0)
+                quality_base
+                + touch_weight * min(touches, touch_cap)
+                + volume_weight * min((volume_ratio - 1.0) / volume_full_scale, 1.0)
             )
             lines.append(
                 (

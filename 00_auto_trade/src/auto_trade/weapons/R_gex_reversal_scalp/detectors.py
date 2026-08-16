@@ -319,7 +319,11 @@ class GexExpiryPinFadeDetector:
             return None
 
         tf_seconds = int((trigger.close_time - trigger.open_time).total_seconds())
-        expires_at = trigger.close_time + timedelta(seconds=tf_seconds * _TIMEFRAME_TTL_BARS)
+        # 검출 수명(봉 수) 다이얼 — 모듈 상수 ``_TIMEFRAME_TTL_BARS`` 를 SPEC 로 승격(N9/N10).
+        ttl_bars = integer_parameter(
+            context, "gex_detection_ttl_bars", _TIMEFRAME_TTL_BARS, lower=1, upper=20
+        )
+        expires_at = trigger.close_time + timedelta(seconds=tf_seconds * ttl_bars)
         if expires_at <= context.evaluated_at:
             return None
 
@@ -327,7 +331,13 @@ class GexExpiryPinFadeDetector:
         # Conviction rises with how far price ran from the pin (more to revert), saturating at one
         # extra displacement unit — the RF1/RF3 excess-ratio shape, not a new curve.
         excess = (abs(displacement) - min_displacement) / min_displacement
-        strength = clamp01(0.50 + 0.15 * min(max(excess, 0.0), 1.0))
+        # RF1/RF3-inherited shape — 하드코드 0.50/0.15 승격(N9/N10). fingerprint 되는 config
+        # 딕트에는 넣지 않는다(앵커 식별자 결정론 보존).
+        strength = clamp01(
+            parameter(context, "gex_strength_base", 0.50, lower=0.0, upper=1.0)
+            + parameter(context, "gex_strength_span", 0.15, lower=0.0, upper=1.0)
+            * min(max(excess, 0.0), 1.0)
+        )
         config = {
             "timeframe": Timeframe.M15.value,
             "lookback_15m": lookback_15m,
@@ -440,7 +450,7 @@ class GexExpiryPinFadeDetector:
             anchor_id=None,
             micro_anchors=(pin_anchor, body_anchor, stop_anchor),
             invalidation_hint="a closed bar runs further away from the pin past the swing extreme",
-            ttl_seconds=max(1, tf_seconds * _TIMEFRAME_TTL_BARS),
+            ttl_seconds=max(1, tf_seconds * ttl_bars),
             expires_at=expires_at,
         )
 

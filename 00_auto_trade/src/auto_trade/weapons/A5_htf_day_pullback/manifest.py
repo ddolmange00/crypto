@@ -71,6 +71,9 @@ SPEC = StrategySpec(
         "a5_atr_stop_buffer": 0.5,  # legacy _ATR_SL_BUFFER (:47)
         "a5_detection_ttl_bars": 4.0,
         "a5_structure_reliability": 0.62,
+        # 검출 strength 형상 — detectors.py 하드코드 0.55/0.20 승격(N9/N10, 2026-08-16).
+        "a5_structure_strength_base": 0.55,
+        "a5_structure_strength_span": 0.20,
         "a5_ema_fast_1h": float(_EMA_FAST_1H),  # legacy _EMA_FAST_1H (:50)
         "a5_ema_slow_1h": float(_EMA_SLOW_1H),  # legacy _EMA_SLOW_1H (:51)
         "a5_atr_period_1h": 14.0,  # WPN-1 trend-strength unit (matches the 15m ATR period)
@@ -78,6 +81,10 @@ SPEC = StrategySpec(
         # ordering alone was "trend". Live A5 firings had a median gap of 0.35 ATR.
         "a5_htf_min_separation_atr": 1.0,
         "a5_trend_reliability": 0.72,
+        # 추세 strength 형상 — detectors.py 하드코드 0.55/0.30/0.04 승격(N9/N10, 2026-08-16).
+        "a5_trend_strength_base": 0.55,
+        "a5_trend_strength_span": 0.30,
+        "a5_trend_separation_full_scale": 0.04,
         "max_frame_age_seconds": 900.0,
     },
 )

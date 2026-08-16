@@ -108,6 +108,11 @@ SPEC = StrategySpec(
         "gex_non_panic_range_atr_mult": 2.0,
         "gex_stop_atr_mult": 0.25,
         "gex_reliability": 0.55,
+        # strength 형상 + 검출 수명(봉) — detectors.py 하드코드 0.50/0.15·_TIMEFRAME_TTL_BARS
+        # 승격(N9/N10, 2026-08-16). fingerprint 되는 config 딕트에는 넣지 않는다.
+        "gex_strength_base": 0.50,
+        "gex_strength_span": 0.15,
+        "gex_detection_ttl_bars": 2.0,
         "max_frame_age_seconds": 180.0,
     },
 )

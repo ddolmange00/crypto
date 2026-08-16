@@ -142,8 +142,14 @@ class BreakoutAcceptanceDetector:
         touch_distance = abs(touch_price - boundary) / max(
             level.hi - level.lo, boundary * tolerance
         )
+        # 품질 혼합 가중(레벨 기반강도 vs 리테스트 근접) — 하드코드 0.60/0.40 승격(N9/N10).
         quality = clamp01(
-            0.60 * level.base_strength + 0.40 * (1.0 - clamp01(touch_distance))
+            parameter(context, "breakout_level_strength_weight", 0.60, lower=0.0, upper=1.0)
+            * level.base_strength
+            + parameter(
+                context, "breakout_retest_proximity_weight", 0.40, lower=0.0, upper=1.0
+            )
+            * (1.0 - clamp01(touch_distance))
         )
         minimum = parameter(
             context, "minimum_acceptance_quality", 0.65, lower=0.0, upper=1.0
@@ -189,7 +195,13 @@ class BreakoutFlowQualityDetector:
         )
         if ratio < minimum_ratio:
             return None
-        strength = clamp01(0.55 + (ratio - minimum_ratio) / minimum_ratio * 0.45)
+        # strength 형상(바닥 + 초과 볼륨 비율) 다이얼 — 하드코드 0.55/0.45 승격(N9/N10).
+        strength = clamp01(
+            parameter(context, "breakout_volume_strength_base", 0.55, lower=0.0, upper=1.0)
+            + (ratio - minimum_ratio)
+            / minimum_ratio
+            * parameter(context, "breakout_volume_strength_span", 0.45, lower=0.0, upper=1.0)
+        )
         # reliability = manifest 선언 다이얼 (레거시 패리티 0.72 — 하드코드에서 승격, T3 투어)
         reliability = parameter(
             context, "breakout_volume_reliability", 0.72, lower=0.0, upper=1.0

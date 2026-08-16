@@ -49,9 +49,21 @@ class TrendlineBounceDayBlueprint(ScenarioBlueprint):
     thesis_kind = ThesisKind.CONTINUATION
     runner_fraction = 0.6
 
-    def __init__(self, *, invalidation_buffer_atr: float = 0.25) -> None:
+    def __init__(
+        self,
+        *,
+        invalidation_buffer_atr: float = 0.25,
+        entry_trigger_wait_seconds: int = 900,
+        ladder_add_wait_seconds: int = 900,
+    ) -> None:
         if not 0 < invalidation_buffer_atr <= 2:
             raise ValueError("trendline invalidation buffer must be in (0, 2]")
+        # 트리거 대기(1봉=900s)는 백테스트 변주축이 만져야 하는 다이얼이다 — 종전엔 materialize
+        # 본문에 900 이 박혀 있어 SPEC 밖이었다(N9/N10). 값은 manifest SPEC.parameters 가
+        # 소유하고 여기로 주입된다. WEAPON_FORMAT §3: 관측 기회 = wait / step.
+        for seconds in (entry_trigger_wait_seconds, ladder_add_wait_seconds):
+            if isinstance(seconds, bool) or not isinstance(seconds, int) or seconds <= 0:
+                raise ValueError("trendline trigger wait seconds must be a positive integer")
         super().__init__(
             blueprint_id="L3_TRENDLINE_BOUNCE_DAY_V1",
             version=1,
@@ -60,6 +72,8 @@ class TrendlineBounceDayBlueprint(ScenarioBlueprint):
             anchor_contract=AnchorContract(all_of=frozenset({AnchorKind.TRENDLINE.value})),
         )
         object.__setattr__(self, "invalidation_buffer_atr", invalidation_buffer_atr)
+        object.__setattr__(self, "entry_trigger_wait_seconds", entry_trigger_wait_seconds)
+        object.__setattr__(self, "ladder_add_wait_seconds", ladder_add_wait_seconds)
 
     def materialize(
         self,
@@ -151,7 +165,7 @@ class TrendlineBounceDayBlueprint(ScenarioBlueprint):
             trigger=TriggerSpec(
                 "trendline_retest_hold",
                 "closed_bar_rejects_projected_trendline_band",
-                900,
+                self.entry_trigger_wait_seconds,
                 geometry.timeframe.value,
                 target_close_time,
             ),
@@ -169,7 +183,7 @@ class TrendlineBounceDayBlueprint(ScenarioBlueprint):
             config=LadderConfig.from_target_policy(target_policy),
             add_trigger=ladder_add_trigger(
                 timeframe=geometry.timeframe.value,
-                max_wait_seconds=900,
+                max_wait_seconds=self.ladder_add_wait_seconds,
                 not_before=target_close_time,
             ),
             add_anchor_id=anchor.anchor_id,

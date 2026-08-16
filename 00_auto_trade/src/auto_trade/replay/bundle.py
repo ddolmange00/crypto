@@ -8,7 +8,13 @@
   여기서 재선언하지 않고 `strategy_id`로 참조한다(이원화 금지).
 * 관리매뉴얼 = `manage/playbook.ManagementPlaybook`(프로덕션 08 소유) 실물 포함.
 * `parameter_overrides` = 이 번들이 무기 기본 파라미터에 얹는 선언적 수치(백테스트 변주축).
-  키 존재·범위 검증은 조립 시점에 무기 spec이 수행한다(여기서는 형태만).
+  검증의 소유는 셋으로 나뉜다(여기서는 형태 = 유한 수치만 본다):
+  ① **조립**(`app/composition._apply_parameter_overrides`) = 키가 그 무기 SPEC 에 선언돼
+     있는지 · 유한 수치인지 · 생성자 바인딩 다이얼이 아닌지. **범위는 보지 않는다.**
+  ② **런타임 접근자**(`strategy/primitives.parameter` — detector 별 lower/upper·정수 요구)가
+     값의 도메인을 판정하고, 밖이면 `DetectorConfigurationError` 를 낸다.
+  ③ 그 오류는 셀 사유로 강등돼 런을 끝까지 돌게 두므로, 리플레이 드라이버가 런 종료 시 그
+     사유를 읽어 **성적표를 쓰지 않고** 크게 실패한다(`replay/driver.ReplayMisconfigured`).
 """
 
 from __future__ import annotations
@@ -134,9 +140,15 @@ def bundle_from_document(document: Mapping[str, object]) -> StrategyBundle:
         )
     else:
         raise BundleDocumentError("playbook must be an object or absent")
-    overrides = document.get("parameter_overrides") or {}
-    if not isinstance(overrides, Mapping):
-        raise BundleDocumentError("parameter_overrides must be an object")
+    # 키 부재만 "오버라이드 없음"이다 — ``or {}`` 는 ``[]``/``0``/``""`` 같은 falsy 오작성을
+    # 조용히 '없음'으로 강등해 의도와 다른 번들을 만든다(잘못은 잘못으로 보이게).
+    overrides = document.get("parameter_overrides")
+    if overrides is None:
+        overrides = {}
+    elif not isinstance(overrides, Mapping):
+        raise BundleDocumentError(
+            f"parameter_overrides must be an object: {type(overrides).__name__}"
+        )
     return StrategyBundle(
         bundle_id=str(document.get("bundle_id", "")),
         strategy_id=str(document.get("strategy_id", "")),

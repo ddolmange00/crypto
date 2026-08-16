@@ -59,6 +59,15 @@ class PullbackStructureDetector:
         minimum = parameter(
             context, "minimum_structure_quality", 0.60, lower=0.0, upper=1.0
         )
+        # 품질 혼합 가중(구조 기반강도 vs 되찾은 깊이) — 종전엔 0.55/0.45 가 식 안에 박혀 있어
+        # 백테스트 변주축(parameter_overrides)이 건드릴 수 없었다(quant S3-2). 값은 레거시
+        # 패리티 그대로 두고 다이얼로만 승격한다. 둘은 합 1.0 을 의도한 볼록결합이다.
+        level_weight = parameter(
+            context, "pullback_level_strength_weight", 0.55, lower=0.0, upper=1.0
+        )
+        reclaim_weight = parameter(
+            context, "pullback_reclaim_strength_weight", 0.45, lower=0.0, upper=1.0
+        )
         candidates = []
         for level in context.level_book.supports:
             if level.kind is not _LEVEL_KIND:
@@ -72,7 +81,9 @@ class PullbackStructureDetector:
             reclaimed = latest.close > level.hi and latest.close > latest.open
             if touched and reclaimed:
                 reclaim = (latest.close - level.hi) / max(level.mid * tolerance, level.hi - level.lo, 1e-12)
-                quality = clamp01(0.55 * level.base_strength + 0.45 * clamp01(reclaim))
+                quality = clamp01(
+                    level_weight * level.base_strength + reclaim_weight * clamp01(reclaim)
+                )
                 candidates.append((quality, level, Side.LONG))
         for level in context.level_book.resistances:
             if level.kind is not _LEVEL_KIND:
@@ -86,7 +97,9 @@ class PullbackStructureDetector:
             reclaimed = latest.close < level.lo and latest.close < latest.open
             if touched and reclaimed:
                 reclaim = (level.lo - latest.close) / max(level.mid * tolerance, level.hi - level.lo, 1e-12)
-                quality = clamp01(0.55 * level.base_strength + 0.45 * clamp01(reclaim))
+                quality = clamp01(
+                    level_weight * level.base_strength + reclaim_weight * clamp01(reclaim)
+                )
                 candidates.append((quality, level, Side.SHORT))
         if not candidates:
             return None
@@ -152,14 +165,21 @@ class TrendContinuationQualityDetector:
             side = Side.SHORT
         if side is None:
             return None
-        strength = clamp01(0.55 + separation / 0.04 * 0.45)
+        # strength 형상(바닥 + separation 정규화 * 폭)과 reliability 는 이 검출기의 다이얼이다 —
+        # 종전 하드코드(0.55/0.04/0.45/0.78)는 변주축에서 보이지 않았다(quant S3-2). 레거시 값 유지.
+        strength = clamp01(
+            parameter(context, "trend_strength_base", 0.55, lower=0.0, upper=1.0)
+            + separation
+            / parameter(context, "trend_separation_full_scale", 0.04, lower=0.0, upper=1.0)
+            * parameter(context, "trend_strength_span", 0.45, lower=0.0, upper=1.0)
+        )
         return detection(
             context,
             detector_id=self.detector_id,
             side=side,
             group=self.evidence_group,
             strength=strength,
-            reliability=0.78,
+            reliability=parameter(context, "trend_reliability", 0.78, lower=0.0, upper=1.0),
             facts={"event": "ema_trend_alignment", "fast_ema": fast_value, "slow_ema": slow_value},
             reason=f"H1 fast/slow trend alignment supports {side.value} continuation",
             anchor_id=None,

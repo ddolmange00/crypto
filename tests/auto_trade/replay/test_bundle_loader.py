@@ -52,6 +52,26 @@ def test_action_case_is_tolerated_but_vocabulary_is_not() -> None:
         bundle_from_document(doc)
 
 
+def test_falsy_parameter_overrides_are_rejected_not_degraded_to_none() -> None:
+    """키 **부재**만 '오버라이드 없음'이다 — ``[]``/``0``/``""`` 는 오작성이지 빈 매핑이 아니다.
+
+    종전 ``or {}`` 는 셋 다 조용히 '없음'으로 강등해, 대표님이 쓴 변주가 사라진 번들이 정상
+    저장·실행됐다(성적표는 그 사실을 말하지 않는다).
+    """
+    for degraded in ([], 0, "", 0.0):
+        doc = _document()
+        doc["parameter_overrides"] = degraded
+        with pytest.raises(BundleDocumentError, match="parameter_overrides must be an object"):
+            bundle_from_document(doc)
+
+    doc = _document()
+    doc.pop("parameter_overrides")
+    assert dict(bundle_from_document(doc).parameter_overrides) == {}
+    doc = _document()
+    doc["parameter_overrides"] = None
+    assert dict(bundle_from_document(doc).parameter_overrides) == {}
+
+
 def test_unknown_keys_are_rejected_loudly() -> None:
     doc = _document()
     doc["extra"] = 1

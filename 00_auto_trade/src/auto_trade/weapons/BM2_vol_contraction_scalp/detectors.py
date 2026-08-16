@@ -408,7 +408,20 @@ class VolatilityContractionStructureDetector:
             detector_id=self.detector_id,
             side=setup.side,
             group=self.evidence_group,
-            strength=clamp01(0.55 + 0.20 * squeeze_tightness + 0.10 * min(max(excursion_atr, 0.0), 1.0)),
+            # strength 형상(바닥 + 스퀴즈 tightness + 이탈 폭) 다이얼 — 하드코드 0.55/0.20/0.10
+            # 승격(N9/N10). ``_Config`` 는 anchor_id 에 들어가는 fingerprint 해시 입력이라
+            # 필드를 늘리면 앵커 식별자가 값과 무관하게 바뀐다 → 여기서 직접 읽는다.
+            strength=clamp01(
+                parameter(context, "bm2_structure_strength_base", 0.55, lower=0.0, upper=1.0)
+                + parameter(
+                    context, "bm2_structure_squeeze_weight", 0.20, lower=0.0, upper=1.0
+                )
+                * squeeze_tightness
+                + parameter(
+                    context, "bm2_structure_excursion_weight", 0.10, lower=0.0, upper=1.0
+                )
+                * min(max(excursion_atr, 0.0), 1.0)
+            ),
             reliability=config.structure_reliability,
             facts=facts,
             reason="closed 15m Bollinger squeeze breaks the band with a 1h-EMA-aligned bias",
@@ -455,7 +468,13 @@ class VolatilityContractionFlowDetector:
             detector_id=self.detector_id,
             side=setup.side,
             group=self.evidence_group,
-            strength=clamp01(0.55 + 0.45 * min((rvol - config.vol_mult) / config.vol_mult, 1.0)),
+            # strength 형상(바닥 + 초과 RVOL) 다이얼 — 하드코드 0.55/0.45 승격(N9/N10,
+            # fingerprint 결정론 때문에 _Config 밖에서 읽는다).
+            strength=clamp01(
+                parameter(context, "bm2_flow_strength_base", 0.55, lower=0.0, upper=1.0)
+                + parameter(context, "bm2_flow_strength_span", 0.45, lower=0.0, upper=1.0)
+                * min((rvol - config.vol_mult) / config.vol_mult, 1.0)
+            ),
             reliability=config.flow_reliability,
             facts={
                 "event": "closed_15m_squeeze_break_volume_expansion",

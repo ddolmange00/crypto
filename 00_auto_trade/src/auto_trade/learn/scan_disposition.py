@@ -110,6 +110,7 @@ from types import MappingProxyType
 from typing import Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from auto_trade.scenario.materializer import MaterializationAction
+from auto_trade.strategy.evaluator import DETECTOR_CONFIGURATION_ERROR_PREFIX
 from auto_trade.strategy.models import Side
 from auto_trade.strategy.spec import StrategySpec
 from auto_trade.infra.capture_receipts import (
@@ -180,7 +181,7 @@ OPINION_NOT_PRODUCED_REASON = "opinion_not_produced"
 # producer-supplied codes are listed too so that re-classifying a STORED reason set yields the same
 # disposition the producer stored (a consumer must never disagree with the row it is reading).
 EVALUATION_ERROR_REASON_PREFIXES: Tuple[str, ...] = (
-    "detector_configuration_error:",
+    DETECTOR_CONFIGURATION_ERROR_PREFIX,
     WEAPON_ERROR_REASON_PREFIX,
     FRAME_ERROR_REASON_PREFIX,
     OPINION_NOT_PRODUCED_REASON,

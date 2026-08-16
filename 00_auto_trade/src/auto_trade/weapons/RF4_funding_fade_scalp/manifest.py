@@ -100,6 +100,11 @@ SPEC = StrategySpec(
         "rf4_atr_period": 14.0,  # :90
         "rf4_stop_atr_mult": 1.2,  # :104,:140 SL = 1.2 x ATR
         "rf4_reliability": 0.55,  # RF1-inherited dial
+        # strength 형상 + 검출 수명(봉) — detectors.py 하드코드 0.50/0.15·_TIMEFRAME_TTL_BARS
+        # 승격(N9/N10, 2026-08-16). fingerprint 되는 config 딕트에는 넣지 않는다.
+        "rf4_strength_base": 0.50,
+        "rf4_strength_span": 0.15,
+        "rf4_detection_ttl_bars": 2.0,
         "max_frame_age_seconds": 180.0,  # RF1-inherited scalp frame dial
     },
 )

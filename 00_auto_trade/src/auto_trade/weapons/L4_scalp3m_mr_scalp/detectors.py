@@ -173,7 +173,12 @@ class Scalp3mMeanReversionDetector:
         config_fingerprint = hashlib.sha256(
             json.dumps(config, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
-        expires_at = trigger.close_time + timedelta(minutes=6)
+        # 검출 수명(2봉=360s) 다이얼 — 하드코드 timedelta(minutes=6)/ttl_seconds=360 승격
+        # (N9/N10). config fingerprint 입력에는 넣지 않는다(앵커 식별자 결정론 보존).
+        detection_ttl_seconds = integer_parameter(
+            context, "scalp3m_detection_ttl_seconds", 360, lower=60, upper=7200
+        )
+        expires_at = trigger.close_time + timedelta(seconds=detection_ttl_seconds)
         if expires_at <= context.evaluated_at:
             return None
         envelope_anchor = MicroAnchor(
@@ -226,7 +231,15 @@ class Scalp3mMeanReversionDetector:
             confirmed_at=trigger.close_time,
             expires_at=expires_at,
         )
-        strength = clamp01(0.50 + 0.15 * min(excursion_atr, 1.0) + 0.10 * (1.0 - trigger_range_atr / max_range_atr))
+        # strength 형상(바닥 + 이탈 폭 + 좁은 트리거 보너스) 다이얼 — 하드코드 0.50/0.15/0.10
+        # 승격(N9/N10).
+        strength = clamp01(
+            parameter(context, "scalp3m_strength_base", 0.50, lower=0.0, upper=1.0)
+            + parameter(context, "scalp3m_strength_excursion_weight", 0.15, lower=0.0, upper=1.0)
+            * min(excursion_atr, 1.0)
+            + parameter(context, "scalp3m_strength_range_weight", 0.10, lower=0.0, upper=1.0)
+            * (1.0 - trigger_range_atr / max_range_atr)
+        )
         return detection(
             context,
             detector_id=self.detector_id,
@@ -266,7 +279,7 @@ class Scalp3mMeanReversionDetector:
             anchor_id=None,
             micro_anchors=(envelope_anchor, body_anchor, stop_anchor),
             invalidation_hint="the rejection extreme fails beyond its prior-ATR noise buffer",
-            ttl_seconds=360,
+            ttl_seconds=detection_ttl_seconds,
             expires_at=expires_at,
         )
 

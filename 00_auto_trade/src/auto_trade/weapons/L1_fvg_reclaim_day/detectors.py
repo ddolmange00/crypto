@@ -84,7 +84,11 @@ class FVGReclaimDetector:
     def evaluate(self, context: DetectionContext) -> SignalDetection | None:
         if context.strategy.strategy_id != self.strategy_id:
             return None
-        max_age = float(context.strategy.parameters.get("max_frame_age_seconds", 900.0))
+        # 표준 접근자로 통일(2026-08-16 검수): 생 ``parameters.get`` 은 범위 검증도, 접근자
+        # default↔SPEC 드리프트 테스트도 우회한다. 값·default 는 그대로다.
+        max_age = parameter(
+            context, "max_frame_age_seconds", 900.0, lower=0.0, upper=86400.0
+        )
         if not usable(
             context,
             regimes=frozenset({MarketRegime.TREND, MarketRegime.TRANSITION}),
@@ -130,7 +134,17 @@ class FVGReclaimDetector:
             if side is Side.LONG
             else (high - series[-1].close) / width
         )
-        quality = clamp01(0.45 + 0.30 * clamp01(gap_share) + 0.25 * clamp01(reclaim_depth))
+        # 품질 형상(바닥 + gap 비중 + 되찾은 깊이) 다이얼 — 종전 하드코드 0.45/0.30/0.25 는
+        # SPEC 밖이라 변주축이 만질 수 없었다(N9/N10). 레거시 값 그대로 승격.
+        quality = clamp01(
+            parameter(context, "fvg_quality_base", 0.45, lower=0.0, upper=1.0)
+            + parameter(context, "fvg_quality_gap_share_weight", 0.30, lower=0.0, upper=1.0)
+            * clamp01(gap_share)
+            + parameter(
+                context, "fvg_quality_reclaim_depth_weight", 0.25, lower=0.0, upper=1.0
+            )
+            * clamp01(reclaim_depth)
+        )
         anchor = MicroAnchor(
             anchor_id=(
                 f"fvg:{context.snapshot.symbol}:{Timeframe.M15.value}:"

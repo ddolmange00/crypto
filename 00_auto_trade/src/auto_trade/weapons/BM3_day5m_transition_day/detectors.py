@@ -266,13 +266,17 @@ def _config_fingerprint(config: _Config) -> str:
     ).hexdigest()
 
 
-def _structural_stop(setup: _Setup) -> Optional[float]:
-    """Legacy day_5m SL: min(ST line, entry - 0.5*ATR) long / mirror short (:249,258)."""
+def _structural_stop(setup: _Setup, stop_buffer_atr: float) -> Optional[float]:
+    """Legacy day_5m SL: min(ST line, entry - buffer*ATR) long / mirror short (:249,258).
+
+    버퍼 배수는 manifest 다이얼(``bm3_stop_buffer_atr``)이다 — 종전 하드코드 0.5 는 SPEC 밖이라
+    백테스트 변주축이 만질 수 없었다(N9/N10). 레거시 기본값 0.5 그대로.
+    """
     close = setup.trigger.close
     if setup.side is Side.LONG:
-        stop = min(setup.st_line, close - 0.5 * setup.atr)
+        stop = min(setup.st_line, close - stop_buffer_atr * setup.atr)
         return stop if 0 < stop < close else None
-    stop = max(setup.st_line, close + 0.5 * setup.atr)
+    stop = max(setup.st_line, close + stop_buffer_atr * setup.atr)
     return stop if stop > close else None
 
 
@@ -299,7 +303,10 @@ class SupertrendFlipStructureDetector:
         if setup is None:
             return None
 
-        stop = _structural_stop(setup)
+        stop = _structural_stop(
+            setup,
+            parameter(context, "bm3_stop_buffer_atr", 0.5, lower=0.0, upper=5.0),
+        )
         if stop is None:
             return None
         trigger = setup.trigger
@@ -373,7 +380,15 @@ class SupertrendFlipStructureDetector:
             detector_id=self.detector_id,
             side=setup.side,
             group=self.evidence_group,
-            strength=clamp01(0.55 + 0.20 * min(max(excursion_atr, 0.0), 1.0)),
+            # strength 형상(바닥 + 이탈 폭) 다이얼 — 하드코드 0.55/0.20 승격(N9/N10). ``_Config``
+            # 는 anchor_id 에 들어가는 fingerprint 해시 입력이라 여기서 직접 읽는다.
+            strength=clamp01(
+                parameter(context, "bm3_structure_strength_base", 0.55, lower=0.0, upper=1.0)
+                + parameter(
+                    context, "bm3_structure_strength_span", 0.20, lower=0.0, upper=1.0
+                )
+                * min(max(excursion_atr, 0.0), 1.0)
+            ),
             reliability=config.structure_reliability,
             facts=facts,
             reason="a closed 5m Supertrend flip aligns with the 1h EMA bias outside chop",
@@ -420,7 +435,13 @@ class SupertrendFlipVolumeDetector:
             detector_id=self.detector_id,
             side=setup.side,
             group=self.evidence_group,
-            strength=clamp01(0.55 + 0.45 * min((rvol - config.vol_mult) / config.vol_mult, 1.0)),
+            # strength 형상(바닥 + 초과 RVOL) 다이얼 — 하드코드 0.55/0.45 승격(N9/N10,
+            # fingerprint 결정론 때문에 _Config 밖에서 읽는다).
+            strength=clamp01(
+                parameter(context, "bm3_flow_strength_base", 0.55, lower=0.0, upper=1.0)
+                + parameter(context, "bm3_flow_strength_span", 0.45, lower=0.0, upper=1.0)
+                * min((rvol - config.vol_mult) / config.vol_mult, 1.0)
+            ),
             reliability=config.flow_reliability,
             facts={
                 "event": "closed_5m_supertrend_flip_volume_expansion",

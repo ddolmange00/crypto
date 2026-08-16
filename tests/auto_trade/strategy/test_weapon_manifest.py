@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import FrozenInstanceError, dataclass
+from dataclasses import FrozenInstanceError, dataclass, replace
 from types import SimpleNamespace
 
 import pytest
@@ -254,6 +254,28 @@ def test_invariant_2_rejects_local_and_arsenal_blueprint_bijection_breaks() -> N
         item.invariant == 2 and "strategy id" in item.item
         for item in exc_info.value.violations
     )
+
+
+def test_invariant_2_requires_construction_bound_names_to_be_declared_dials() -> None:
+    """생성자-바인딩 선언은 SPEC 파라미터의 부분집합이어야 한다 (A3-b).
+
+    이름이 어긋나면 조립의 오버라이드 거절이 **아무 키도 막지 못한 채** 통과한다 — 선언이
+    실물과 붙어 있는지를 부팅 invariant 가 잡는다(오타 = 죽은 가드).
+    """
+    base = _manifest()
+    _assert_violation(
+        replace(base, construction_bound_parameters=frozenset({"not_a_declared_dial"})), 2
+    )
+    _assert_violation(replace(base, construction_bound_parameters=frozenset({"  "})), 2)
+
+    dialled = replace(
+        base,
+        spec=replace(base.spec, parameters={"dial": 1.0}),
+        construction_bound_parameters=frozenset({"dial"}),
+    )
+    validate_weapon(dialled)  # 선언된 다이얼이면 통과
+    assert dialled.construction_bound_parameters == frozenset({"dial"})
+    assert base.construction_bound_parameters == frozenset()  # 기본값 = 없음
 
 
 def test_invariant_3_requires_exact_detector_bijection_and_unique_arsenal_ids() -> None:

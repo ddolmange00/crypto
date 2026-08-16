@@ -45,6 +45,12 @@ SPEC = StrategySpec(
         "scalp3m_max_directional_run": 5.0,
         "scalp3m_stop_buffer_atr": 0.15,
         "scalp3m_reliability": 0.55,
+        # 검출 strength 형상 + 검출 수명 — detectors.py 하드코드 0.50/0.15/0.10·6분(=360s)
+        # 승격(N9/N10, 2026-08-16). config fingerprint 입력에는 넣지 않는다.
+        "scalp3m_strength_base": 0.50,
+        "scalp3m_strength_excursion_weight": 0.15,
+        "scalp3m_strength_range_weight": 0.10,
+        "scalp3m_detection_ttl_seconds": 360.0,
         "max_frame_age_seconds": 180.0,
     },
 )

@@ -75,11 +75,15 @@ def _setup(context: DetectionContext):
     # 빼면 고가 심볼에서 패널티가 강도를 압도해(BTC unc~10 vs strength<=1) **두꺼운 SWING 이 얇은
     # VPVR 에 상시 패배**한다. ``1 - level_precision`` = 같은 SSOT 로 정규화한 두께 비율이므로
     # 0.10 이라는 가중치가 "밴드 반폭이 최소 sweep 깊이만큼 두꺼우면 강도 0.10 손실"을 뜻한다.
+    # 두께 패널티 가중은 manifest 다이얼이다 — 하드코드 0.10 승격(N9/N10).
+    thickness_penalty = parameter(
+        context, "sweep_thickness_penalty_weight", 0.10, lower=0.0, upper=1.0
+    )
     depth, level, side = max(
         candidates,
         key=lambda item: (
             item[1].base_strength
-            - 0.10 * (1.0 - level_precision(item[1], scale_fraction=minimum)),
+            - thickness_penalty * (1.0 - level_precision(item[1], scale_fraction=minimum)),
             -abs(reclaim.close - item[1].mid),
             -item[0],
         ),
@@ -101,7 +105,14 @@ class RangeEdgeSweepDetector:
         if setup is None:
             return None
         _, _, _, level, side, depth = setup
-        strength = clamp01(0.60 * level.base_strength + 0.40 * depth / 0.02)
+        # 강도 혼합 가중 + 깊이 포화 스케일 다이얼 — 하드코드 0.60/0.40/0.02 승격(N9/N10).
+        strength = clamp01(
+            parameter(context, "sweep_level_strength_weight", 0.60, lower=0.0, upper=1.0)
+            * level.base_strength
+            + parameter(context, "sweep_depth_weight", 0.40, lower=0.0, upper=1.0)
+            * depth
+            / parameter(context, "sweep_depth_full_scale", 0.02, lower=0.0, upper=1.0)
+        )
         minimum = parameter(context, "sweep_min_depth_fraction", 0.001, lower=0.0, upper=0.03)
         return detection(
             context,
@@ -154,10 +165,18 @@ class SweepReclaimQualityDetector:
             return None
         if reclaim.volume >= sweep.volume:
             return None
+        # 품질 혼합 가중(합 1.0 의도) + 위 강도식과 같은 깊이 포화 스케일 — 하드코드
+        # 0.35/0.35/0.30/0.02 승격(N9/N10).
         quality = clamp01(
-            0.35 * clamp01(volume_ratio / minimum_volume)
-            + 0.35 * wick_ratio
-            + 0.30 * clamp01(depth / 0.02)
+            parameter(context, "sweep_quality_volume_weight", 0.35, lower=0.0, upper=1.0)
+            * clamp01(volume_ratio / minimum_volume)
+            + parameter(context, "sweep_quality_wick_weight", 0.35, lower=0.0, upper=1.0)
+            * wick_ratio
+            + parameter(context, "sweep_quality_depth_weight", 0.30, lower=0.0, upper=1.0)
+            * clamp01(
+                depth
+                / parameter(context, "sweep_depth_full_scale", 0.02, lower=0.0, upper=1.0)
+            )
         )
         threshold = parameter(
             context, "minimum_reclaim_quality", 0.65, lower=0.0, upper=1.0
@@ -170,7 +189,9 @@ class SweepReclaimQualityDetector:
             side=side,
             group=self.evidence_group,
             strength=quality,
-            reliability=0.74,
+            reliability=parameter(
+                context, "sweep_reclaim_reliability", 0.74, lower=0.0, upper=1.0
+            ),
             facts={
                 "event": "sweep_rejection_quality",
                 "volume_ratio": volume_ratio,

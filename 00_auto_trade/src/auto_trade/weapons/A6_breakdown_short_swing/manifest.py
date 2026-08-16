@@ -91,8 +91,8 @@ SPEC = StrategySpec(
             lookback_parameter="a6_lookback_bars_1h",
         ),
         # First H4 declaration in the arsenal — needed for the 4h EMA20/50 gate, whose
-        # slow EMA50 obliges 150 closed 4h bars. Producer supply deferred to Stage 3;
-        # fails closed until then.
+        # slow EMA50 obliges 150 closed 4h bars. Supply is auto-derived from
+        # candle_requirements (see module docstring); short windows fail closed.
         CandleRequirement(
             Timeframe.H4,
             _LOOKBACK_4H,
@@ -162,6 +162,9 @@ SPEC = StrategySpec(
         "a6_lookback_bars_4h": float(_LOOKBACK_4H),
         "a6_detection_ttl_bars": 5.0,  # 5 * 900s = 4500s swing patience (C1/C2 mirror)
         "a6_reliability": 0.60,  # C2 bear-family mirror (pattern_reliability 0.60)
+        # 검출 strength 형상 — detectors.py 하드코드 0.55/0.20 승격(N9/N10, 2026-08-16).
+        "a6_strength_base": 0.55,
+        "a6_strength_span": 0.20,
         "max_frame_age_seconds": 900.0,  # A5/C1/C2 swing frame dial
     },
 )

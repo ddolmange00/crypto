@@ -3311,19 +3311,29 @@ _BUNDLE_ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
 def _arsenal_specs() -> dict:
     """무기고 SPEC 요약(id → {label, style, sides, parameter keys}) — 조립 1회 캐시(불변 코드 기준).
 
-    생성기의 두 용도: ①프롬프트에 실존 전략·선언 파라미터만 제시 ②산출 번들의 strategy_id·
-    parameter_overrides 를 SPEC 로 선제 검증(드라이버 fail-closed 의 앞단 정직 오류).
+    생성기의 두 용도: ①프롬프트에 실존 전략·**오버라이드 가능한** 파라미터만 제시 ②산출 번들의
+    strategy_id 를 SPEC 로 선제 검증(드라이버 fail-closed 의 앞단 정직 오류).
+
+    ``parameters`` 는 SPEC 선언 전량이 아니라 **런타임에 읽히는 다이얼**만이다: 도면 생성자로
+    주입돼 인스턴스에 굳는 키(``construction_bound_parameters``)는 오버라이드해도 거동이 안 바뀌
+    므로 애초에 메뉴에 올리지 않는다(올리면 LLM 이 반드시 거절될 번들을 만든다).
     """
     def _produce():
-        from auto_trade.app.composition import assemble_weapons
-        weapons = assemble_weapons()
+        from auto_trade.app.composition import assemble_weapons, discover_weapon_manifests
+        weapons = assemble_weapons()  # 무기고 invariant 통과분만 메뉴에 올린다
+        bound = {
+            manifest.strategy_id: set(manifest.construction_bound_parameters)
+            for manifest in discover_weapon_manifests()
+        }
         out = {}
         for spec in weapons.strategy_registry.active_specs:
+            frozen = bound.get(spec.strategy_id, set())
             out[spec.strategy_id] = {
                 "label": spec.label,
                 "style": spec.style,
                 "sides": "/".join(sorted(s.value for s in spec.supported_sides)),
-                "parameters": sorted(spec.parameters.keys()),
+                "parameters": sorted(set(spec.parameters) - frozen),
+                "construction_bound": sorted(frozen),
             }
         return out
     return _cached("arsenal_specs", 600.0, _produce) or {}
@@ -3381,21 +3391,25 @@ def generate_bundle_from_draft(draft_id: int, draft_text: str) -> dict:
     sid = str(doc.get("strategy_id") or "")
     if sid not in specs:
         return {"error": f"strategy_id '{sid}' 는 보유 무기가 아님", "raw_head": raw[:200]}
-    declared = set(specs[sid]["parameters"])
-    overrides = doc.get("parameter_overrides") or {}
-    if not isinstance(overrides, dict):
+    # 키 부재만 "오버라이드 없음" — ``or {}`` 는 ``[]``/``0``/``""`` 를 조용히 '없음'으로 강등한다.
+    overrides = doc.get("parameter_overrides")
+    if overrides is None:
+        overrides = {}
+    elif not isinstance(overrides, dict):
         return {"error": f"parameter_overrides 는 객체여야 함 (수신 타입: {type(overrides).__name__})"}
-    unknown = sorted(set(overrides.keys()) - declared)
-    if unknown:
-        return {"error": f"선언되지 않은 파라미터 오버라이드 {unknown} — {sid} 의 parameters 만 가능"}
-    # capability handshake (codex T2 S2): replay driver 는 무기-파라미터 오버라이드 축이
-    # 미배선이라 non-empty overrides 번들을 전부 거절한다(driver.py:498-501) — 생성 성공
-    # 후 실행에서 반드시 죽는 번들을 만들지 않고, 여기서 같은 사실을 정직하게 앞당긴다.
+    # capability handshake (codex T2 S2): 생성 성공 후 실행에서 반드시 죽는 번들을 만들지 않는다.
+    # 오버라이드 축은 A3-b 로 배선됐으므로 거절 사유는 "미배선 축"이 아니라 **키**다 — 규칙은
+    # 조립이 소유하고(app/composition._apply_parameter_overrides: 선언되지 않은 키 · 생성자
+    # 바인딩 다이얼 · 비수치) 여기서는 같은 함수를 불러 같은 거절을 앞당길 뿐이다(이원화 금지).
     if overrides:
-        return {
-            "error": "parameter_overrides 는 아직 replay 가 소비하지 못함(무기-파라미터 축 미배선)"
-            " — 빈 객체 {} 로 다시 생성하거나 오버라이드 없이 초안을 표현하세요",
-        }
+        from auto_trade.app.composition import (
+            WeaponAssemblyError,
+            validate_parameter_overrides,
+        )
+        try:
+            validate_parameter_overrides((sid,), overrides)
+        except WeaponAssemblyError as exc:
+            return {"error": f"파라미터 오버라이드 거절: {exc}", "raw_head": raw[:200]}
 
     # ② 실물 검증 — 실패는 실물 예외 문장 그대로(자리 포함).
     try:

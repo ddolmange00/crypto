@@ -60,6 +60,7 @@ from auto_trade.replay.dataset import (
 from auto_trade.replay.driver import (
     DEFAULT_BOOK_MODEL,
     REPORT_FILENAME,
+    ReplayMisconfigured,
     ReplayRefused,
     run_replay,
 )
@@ -508,12 +509,13 @@ def test_end_to_end_report_carries_the_window_digests_and_fidelity(tmp_path) -> 
     assert document["fidelity"]["top_of_book"] == "MODELED"
     assert document["fidelity"]["order_book_depth"] == "MODELED"
     assert document["fidelity"]["book_model"] == dict(DEFAULT_BOOK_MODEL.parameters())
-    # 번들이 **실제로 적용한 축**만 적힌다: 이 매뉴얼은 스텝이 0 개라 관리 축은 아무것도 바꾸지
-    # 않았으므로 전략 필터만 실린다(반영된 척 금지).
+    # 번들이 **실제로 적용한 축**만 적힌다: 이 매뉴얼은 스텝이 0 개고 오버라이드도 없으므로 관리·
+    # 파라미터 축은 아무것도 바꾸지 않았고, 전략 필터만 실린다(반영된 척 금지).
     assert document["bundle"] == {
         "bundle_id": "mini-bundle",
         "digest": bundle.digest,
         "effect": "strategy_filter",
+        "parameter_overrides": {},
     }
     # 원장은 손대지 않았으므로 시드 그대로(합성 창에서 체결이 나지 않는 것 자체가 사실).
     assert document["economics"]["seed_equity"] > 0
@@ -916,15 +918,99 @@ def test_an_unknown_bundle_strategy_refuses_to_assemble(tmp_path) -> None:
         )
 
 
-def test_a_bundle_with_unwired_parameter_overrides_is_refused(tmp_path) -> None:
-    """미배선 축을 들고 돌면 '오버라이드된 digest 아래의 오버라이드 안 된 런'이 남는다."""
-    with pytest.raises(ReplayRefused, match="parameter_overrides"):
+def test_a_bundle_with_an_undeclared_override_is_refused_before_the_run(tmp_path) -> None:
+    """오타난 키는 **런 밖에서** 죽는다 — store 디렉터리도, 반쯤 돈 런도 남기지 않는다.
+
+    조립 안에서 처음 죽으면 이미 만들어진 빈 store 때문에 다음 실행이 ReplayStoreExists 로 또
+    죽는다(재실행이 막힌다). 사전 게이트가 그 상태를 애초에 만들지 않는다.
+    """
+    runs_root = tmp_path / "runs"
+    with pytest.raises(ReplayRefused, match="parameter_overrides") as exc_info:
         run_replay(
             build_dataset(tmp_path),
             bundle=_bundle(overrides={"entry.buffer_atr": 0.5}),
-            runs_root=tmp_path / "runs",
+            runs_root=runs_root,
             max_ticks=1,
         )
+
+    message = str(exc_info.value)
+    assert "entry.buffer_atr" in message
+    assert "a5_htf_min_separation_atr" in message  # 선언 키 전량 인용
+    assert not runs_root.exists()
+
+
+def test_a_construction_bound_override_is_refused_before_the_run(tmp_path) -> None:
+    """도면 생성자로 굳은 다이얼(L1 트리거 대기)은 조립이 못 바꾼다 — 사전 게이트가 그 사실을
+    런 시작 전에 말한다(그냥 돌면 digest 만 다른 같은 거동의 성적표가 남는다)."""
+    runs_root = tmp_path / "runs"
+    with pytest.raises(ReplayRefused, match="construction-bound") as exc_info:
+        run_replay(
+            build_dataset(tmp_path),
+            bundle=_bundle(
+                strategy_id="L1_fvg_reclaim_day",
+                overrides={"fvg_entry_trigger_wait_seconds": 1800.0},
+            ),
+            runs_root=runs_root,
+            max_ticks=1,
+        )
+
+    assert "fvg_entry_trigger_wait_seconds" in str(exc_info.value)
+    assert not runs_root.exists()
+
+
+def test_parameter_overrides_without_a_narrowed_strategy_cannot_be_expressed(tmp_path) -> None:
+    """번들은 전략 하나를 지목하므로 좁힘은 구조적이다 — 조립 seam 이 그 규칙의 소유자다."""
+    from auto_trade.app.composition import WeaponParameterOverrideError, assemble_weapons
+
+    with pytest.raises(WeaponParameterOverrideError, match="exactly one"):
+        assemble_weapons(parameter_overrides={"a5_htf_min_separation_atr": 2.0})
+
+
+def test_a_bundle_override_changes_the_run_identity_and_is_quoted_in_the_report(
+    tmp_path,
+) -> None:
+    """재현성 축: 같은 입력 = 같은 run_id, 다른 오버라이드 = 다른 run_id.
+
+    오버라이드는 번들 digest 안에 있으므로(bundle.py:56) 값이 달라지면 **다른 런**이다. 성적표는
+    적용값 전량을 인용한다 — digest 만 남으면 나중에 "무엇을 바꾼 런인가"를 알 수 없다.
+    """
+    dataset_root = build_dataset(tmp_path)
+    overrides = {"a5_htf_min_separation_atr": 2.0}
+
+    first = run_replay(
+        dataset_root,
+        bundle=_bundle(overrides=overrides),
+        runs_root=tmp_path / "runs-a",
+        max_ticks=1,
+    )
+    second = run_replay(
+        dataset_root,
+        bundle=_bundle(overrides=overrides),
+        runs_root=tmp_path / "runs-b",
+        max_ticks=1,
+    )
+    other = run_replay(
+        dataset_root,
+        bundle=_bundle(overrides={"a5_htf_min_separation_atr": 2.5}),
+        runs_root=tmp_path / "runs-c",
+        max_ticks=1,
+    )
+    plain = run_replay(
+        dataset_root,
+        bundle=_bundle(),
+        runs_root=tmp_path / "runs-d",
+        max_ticks=1,
+    )
+
+    assert first.run_id == second.run_id
+    assert first.to_json() == second.to_json()
+    assert len({first.run_id, other.run_id, plain.run_id}) == 3
+    document = json.loads(first.to_json())
+    assert document["bundle"]["parameter_overrides"] == {"a5_htf_min_separation_atr": 2.0}
+    assert document["bundle"]["effect"] == "strategy_filter+parameters"
+    # 오버라이드 없는 번들의 성적표는 그 축을 적지 않는다("반영된 척" 금지).
+    assert json.loads(plain.to_json())["bundle"]["parameter_overrides"] == {}
+    assert plain.bundle_effect == "strategy_filter"
 
 
 def test_the_injected_manual_banks_a_declared_step_inside_a_real_run(tmp_path) -> None:
@@ -989,6 +1075,69 @@ def test_the_filtered_arsenal_still_reaches_a_fill_end_to_end(tmp_path) -> None:
     assert report.funnel.entry_fills >= 1
     assert report.bundle_effect == "strategy_filter"
     assert report.bundle_id == "bundle-1"
+
+
+def test_an_out_of_domain_override_refuses_to_score_instead_of_writing_a_clean_report(
+    tmp_path,
+) -> None:
+    """조립을 통과하지만 detector 도메인 밖인 값은 **성적표를 남기지 않는다**.
+
+    ``a5_htf_min_separation_atr`` 는 SPEC 선언 키이고 유한하므로 조립은 통과한다. 하지만 접근자
+    하한은 배타(strategy/primitives.py:27-32)라 0.0 은 매 틱 ``DetectorConfigurationError`` 를
+    내고, evaluator 가 그것을 셀 사유로 강등해 런은 끝까지 돈다 — 종전이면 후보 0 인 **정상처럼
+    보이는** report.json 이 남아 "이 창엔 셋업이 없었다"와 구분되지 않았다.
+    """
+    dataset_root = build_scripted_dataset(tmp_path)
+    runs_root = tmp_path / "runs"
+
+    with pytest.raises(ReplayMisconfigured) as exc_info:
+        run_replay(
+            dataset_root,
+            bundle=_bundle(overrides={"a5_htf_min_separation_atr": 0.0}),
+            runs_root=runs_root,
+            step_interval=_SCRIPT_STEP,
+            warmup_ticks=_SCRIPT_WARMUP_TICKS,
+            max_ticks=_SCRIPT_TICKS,
+        )
+
+    message = str(exc_info.value)
+    assert "detector_configuration_error:a5_htf_trend_alignment" in message
+    assert isinstance(exc_info.value, ReplayRefused)  # 기존 거절 계보 유지
+    # 성적표가 없으므로 batch 재사용 경로(_existing_report)도 이 런을 주워 담지 않는다.
+    assert [path.name for path in runs_root.rglob(REPORT_FILENAME)] == []
+
+
+def test_an_override_reaches_the_detector_inside_a_real_run(tmp_path) -> None:
+    """종단: 오버라이드한 다이얼을 **detector 가 실제로 읽는다**.
+
+    같은 데이터셋·같은 창을 두 번 돌리되 바꾸는 것은 A5 의 HTF 추세강도 문턱
+    (``a5_htf_min_separation_atr``, weapons/A5.../detectors.py:289) 하나뿐이다. 선언값(1.0)에서는
+    이 창이 후보를 내고 체결까지 가지만, 문턱을 5 ATR 로 올리면 추세 정렬 detector 가 침묵하므로
+    합류가 성립하지 않아 후보가 0 이 된다 — 값이 조립을 지나 판정에 닿지 않으면 두 런은 같아야
+    한다(=이 테스트가 깨진다).
+    """
+    dataset_root = build_scripted_dataset(tmp_path)
+
+    def _run(overrides, runs_root):
+        return run_replay(
+            dataset_root,
+            bundle=_bundle(overrides=overrides),
+            runs_root=runs_root,
+            step_interval=_SCRIPT_STEP,
+            warmup_ticks=_SCRIPT_WARMUP_TICKS,
+            max_ticks=_SCRIPT_TICKS,
+        )
+
+    declared = _run(None, tmp_path / "runs-declared")
+    assert declared.funnel.scan_candidates >= 1
+    assert declared.funnel.entry_fills >= 1
+
+    raised = _run({"a5_htf_min_separation_atr": 5.0}, tmp_path / "runs-raised")
+    assert raised.funnel.scan_candidates == 0
+    assert raised.funnel.entry_fills == 0
+    assert raised.funnel.scan_errors == 0  # 침묵이지 설정 오류가 아니다
+    assert raised.bundle_effect == "strategy_filter+parameters"
+    assert raised.run_id != declared.run_id
 
 
 # ── 네트워크 0 (AST) ──────────────────────────────────────────────────────────────

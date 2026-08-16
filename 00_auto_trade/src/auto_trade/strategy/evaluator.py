@@ -16,6 +16,13 @@ from auto_trade.strategy.requirements import requirement_disqualifiers
 from auto_trade.strategy.spec import StrategyState
 
 
+#: 무기 다이얼이 detector 의 런타임 도메인 밖일 때(예: 하한이 배타인데 그 값을 줬을 때) 이
+#: 셀이 남기는 typed reason 의 접두사. 문자열 SSOT 는 **생산자인 이 모듈**이다 —
+#: ``learn/scan_disposition`` 의 분류표와 리플레이 드라이버의 오설정 게이트가 이 이름을 읽는다
+#: (세 곳이 각자 리터럴을 들면 하나만 고쳐도 조용히 어긋난다).
+DETECTOR_CONFIGURATION_ERROR_PREFIX = "detector_configuration_error:"
+
+
 class StrategyEvaluator:
     def __init__(self, detectors: Mapping[str, Detector]) -> None:
         copied = dict(detectors)
@@ -49,7 +56,7 @@ class StrategyEvaluator:
                 detection = detector.evaluate(context)
             except DetectorConfigurationError:
                 detector_failures.append(
-                    f"detector_configuration_error:{detector.detector_id}"
+                    f"{DETECTOR_CONFIGURATION_ERROR_PREFIX}{detector.detector_id}"
                 )
                 continue
             if detection is None:
@@ -78,4 +85,4 @@ class StrategyEvaluator:
         return tuple(opinions)
 
 
-__all__ = ["StrategyEvaluator"]
+__all__ = ["DETECTOR_CONFIGURATION_ERROR_PREFIX", "StrategyEvaluator"]

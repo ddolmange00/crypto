@@ -68,6 +68,13 @@ SPEC = StrategySpec(
         "bm1_max_counter_wick_ratio": 0.25,
         "bm1_stop_buffer_atr": 0.25,
         "bm1_reliability": 0.60,
+        # 검출 strength 형상 — detectors.py 하드코드 0.55/0.25/50.0(추세)·0.55/0.45(플로우)
+        # 승격(N9/N10, 2026-08-16). fingerprint 결정론 때문에 _Configuration 에는 넣지 않는다.
+        "bm1_trend_strength_base": 0.55,
+        "bm1_trend_strength_span": 0.25,
+        "bm1_trend_adx_full_scale": 50.0,
+        "bm1_flow_strength_base": 0.55,
+        "bm1_flow_strength_span": 0.45,
         "bm1_ttl_seconds": 1800.0,
         "max_frame_age_seconds": 900.0,
     },

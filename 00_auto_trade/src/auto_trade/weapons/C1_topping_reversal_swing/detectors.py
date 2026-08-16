@@ -368,7 +368,10 @@ def _emit(
         detector_id=detector_id,
         side=Side.SHORT,
         group=EvidenceGroup.STRUCTURE,
-        strength=0.78,
+        # 확정 패턴의 고정 strength 다이얼 — 하드코드 0.78 승격(N9/N10). ``_Configuration`` 은
+        # geometry.config_fingerprint 해시 입력이라 필드를 늘리면 패턴 식별자가 값과 무관하게
+        # 바뀐다 → 여기서 직접 읽는다.
+        strength=parameter(context, "pattern_strength", 0.78, lower=0.0, upper=1.0),
         reliability=config.reliability,
         facts={
             "event": "closed_m15_topping_breakdown",

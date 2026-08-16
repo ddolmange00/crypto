@@ -238,6 +238,131 @@ def test_active_weapon_missing_evaluators_fails_boot_with_typed_violations(
     assert "L2_naked_poc_magnet_scalp" in str(exc_info.value)
 
 
+# ── 파라미터 변주축 (A3-b: 번들 parameter_overrides → 무기 SPEC) ──────────────────
+_OVERRIDE_WEAPON = "A5_htf_day_pullback"
+
+
+def test_parameter_overrides_land_on_the_narrowed_weapon_spec() -> None:
+    """오버라이드는 SPEC 을 통해 흐른다 — registry 가 내주는 spec 자체가 바뀐 값이다.
+
+    detector 는 ``context.strategy.parameters`` 만 읽으므로(strategy/primitives.py:27), 이
+    한 좌표가 바뀌면 판정도 바뀐다. 나머지 다이얼은 선언값 그대로여야 한다(부분 주입 금지).
+    """
+    composition = _composition_module()
+    baseline = composition.assemble_weapons(
+        strategy_ids=(_OVERRIDE_WEAPON,)
+    ).strategy_registry.require(_OVERRIDE_WEAPON)
+
+    assembly = composition.assemble_weapons(
+        strategy_ids=(_OVERRIDE_WEAPON,),
+        parameter_overrides={"a5_htf_min_separation_atr": 2.5},
+    )
+    spec = assembly.strategy_registry.require(_OVERRIDE_WEAPON)
+
+    assert baseline.parameters["a5_htf_min_separation_atr"] == 1.0
+    assert spec.parameters["a5_htf_min_separation_atr"] == 2.5
+    assert {
+        key: value
+        for key, value in spec.parameters.items()
+        if key != "a5_htf_min_separation_atr"
+    } == {
+        key: value
+        for key, value in baseline.parameters.items()
+        if key != "a5_htf_min_separation_atr"
+    }
+    assert assembly.active_weapon_ids == frozenset({_OVERRIDE_WEAPON})
+
+
+def test_an_undeclared_parameter_override_is_refused_with_the_declared_keys() -> None:
+    """오타 하나가 조용히 무시되면 '오버라이드된 digest 아래의 오버라이드 안 된 런'이 된다."""
+    composition = _composition_module()
+    with pytest.raises(composition.WeaponParameterOverrideError) as exc_info:
+        composition.assemble_weapons(
+            strategy_ids=(_OVERRIDE_WEAPON,),
+            parameter_overrides={"a5_htf_min_separation": 2.0},
+        )
+
+    message = str(exc_info.value)
+    assert "a5_htf_min_separation" in message
+    assert "a5_htf_min_separation_atr" in message  # 선언 키 전량 인용(고칠 수 있는 오류)
+    assert exc_info.value.strategy_ids == frozenset({_OVERRIDE_WEAPON})
+
+
+def test_parameter_overrides_require_narrowing_to_exactly_one_strategy() -> None:
+    """무기고 전체·2개 이상에 얹으면 어느 무기의 성적인지 말할 수 없다 — 조립 자체를 거부."""
+    composition = _composition_module()
+    with pytest.raises(composition.WeaponParameterOverrideError, match="exactly one"):
+        composition.assemble_weapons(
+            parameter_overrides={"a5_htf_min_separation_atr": 2.0}
+        )
+    with pytest.raises(composition.WeaponParameterOverrideError, match="exactly one"):
+        composition.assemble_weapons(
+            strategy_ids=(_OVERRIDE_WEAPON, "B_breakout_day"),
+            parameter_overrides={"a5_htf_min_separation_atr": 2.0},
+        )
+
+
+def test_parameter_overrides_are_rejected_by_the_spec_when_the_window_breaks() -> None:
+    """창 파라미터(정수·양수) 계약은 SPEC 이 소유한다 — 조립이 그 거절을 그대로 올린다."""
+    composition = _composition_module()
+    with pytest.raises(composition.WeaponParameterOverrideError, match="rejected by the weapon spec"):
+        composition.assemble_weapons(
+            strategy_ids=(_OVERRIDE_WEAPON,),
+            parameter_overrides={"a5_atr_period": 14.5},  # 정수 아님
+        )
+    with pytest.raises(composition.WeaponParameterOverrideError, match="finite number"):
+        composition.assemble_weapons(
+            strategy_ids=(_OVERRIDE_WEAPON,),
+            parameter_overrides={"a5_atr_period": True},  # bool 은 수치가 아니다
+        )
+
+
+def test_a_construction_bound_dial_cannot_be_overridden() -> None:
+    """도면 생성자로 굳은 다이얼은 spec 교체가 닿지 않는다 — 무효 오버라이드를 침묵이 아니라
+    거절로 만든다(그대로 돌면 오버라이드된 digest 아래 오버라이드 안 된 거동이 남는다)."""
+    composition = _composition_module()
+    with pytest.raises(
+        composition.WeaponParameterOverrideError, match="construction-bound"
+    ) as exc_info:
+        composition.assemble_weapons(
+            strategy_ids=("L1_fvg_reclaim_day",),
+            parameter_overrides={"fvg_entry_trigger_wait_seconds": 1800.0},
+        )
+
+    assert "fvg_entry_trigger_wait_seconds" in str(exc_info.value)
+    # 같은 무기의 런타임-판독 다이얼은 여전히 열려 있다(축을 통째로 닫지 않는다).
+    spec = composition.assemble_weapons(
+        strategy_ids=("L1_fvg_reclaim_day",),
+        parameter_overrides={"fvg_reliability": 0.8},
+    ).strategy_registry.require("L1_fvg_reclaim_day")
+    assert spec.parameters["fvg_reliability"] == 0.8
+
+
+def test_an_empty_override_mapping_leaves_the_live_assembly_untouched() -> None:
+    """빈 매핑 = 축 없음 — 라이브 조립(전 무기고)이 그대로여야 한다(거절 아님)."""
+    composition = _composition_module()
+    assembly = composition.assemble_weapons(parameter_overrides={})
+
+    assert assembly.active_weapon_ids == ACTIVE_IDS
+
+
+def test_validate_parameter_overrides_shares_the_assembly_rules() -> None:
+    """드라이버 사전 게이트는 조립과 **같은 규칙**을 쓴다(이원화 금지)."""
+    composition = _composition_module()
+    composition.validate_parameter_overrides(
+        (_OVERRIDE_WEAPON,), {"a5_htf_min_separation_atr": 2.5}
+    )
+    composition.validate_parameter_overrides(None, {})
+    with pytest.raises(composition.WeaponParameterOverrideError):
+        composition.validate_parameter_overrides(
+            (_OVERRIDE_WEAPON,), {"nope": 1.0}
+        )
+    with pytest.raises(composition.WeaponAssemblyError, match="not discovered"):
+        composition.validate_parameter_overrides(
+            ("A_pullback",), {"a5_htf_min_separation_atr": 2.5}
+        )
+
+
 def test_weapon_layout_is_colocated_and_obsolete_defaults_are_absent() -> None:
     assert WEAPONS_ROOT.is_dir()
     assert {

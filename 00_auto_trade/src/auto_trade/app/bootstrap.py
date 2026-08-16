@@ -455,6 +455,7 @@ def build_runtime(
     notifier: Optional[TelegramNotifier] = None,
     macro_collector: Optional[MacroContextCollector] = None,
     strategy_ids: Optional[Collection[str]] = None,
+    parameter_overrides: Optional[Mapping[str, float]] = None,
     playbook: Optional[ManagementPlaybook] = None,
     quarter_cooloff_seconds: Optional[float] = None,
 ) -> AssembledRuntime:
@@ -475,13 +476,14 @@ def build_runtime(
     비활성); a test injects a spy. It is OBSERVATION-ONLY: attached post-commit / at the
     supervisor's critical-failure hook, it never touches the judgment or order path.
 
-    ``strategy_ids`` / ``playbook`` are the Replay Lab's per-bundle seams (11_replay R1-6), both
-    ``None`` on the live path so composition is byte-identical there. A StrategyBundle names one
-    strategy and carries one declarative management manual: ``strategy_ids`` narrows the assembled
-    arsenal to that weapon (``app/composition.assemble_weapons``) and ``playbook`` hands the manual
-    to the 08 manage lane, where its declared steps overlay the tick plan
-    (``manage/playbook.overlay_playbook``). With no playbook injected the manage lane never calls the
-    overlay at all.
+    ``strategy_ids`` / ``parameter_overrides`` / ``playbook`` are the Replay Lab's per-bundle seams
+    (11_replay R1-6), all ``None`` on the live path so composition is byte-identical there. A
+    StrategyBundle names one strategy, may re-dial that strategy's declared parameters, and carries
+    one declarative management manual: ``strategy_ids`` narrows the assembled arsenal to that weapon
+    and ``parameter_overrides`` re-dials its SPEC parameters (both
+    ``app/composition.assemble_weapons``), while ``playbook`` hands the manual to the 08 manage lane,
+    where its declared steps overlay the tick plan (``manage/playbook.overlay_playbook``). With no
+    playbook injected the manage lane never calls the overlay at all.
     """
     base = Path(base_path)
     base.mkdir(parents=True, exist_ok=True)
@@ -495,7 +497,9 @@ def build_runtime(
     capture_completeness_db = base / _CAPTURE_COMPLETENESS_DB_FILENAME
     process_lock_path = base / _PROCESS_LOCK_FILENAME
 
-    weapons = assemble_weapons(strategy_ids=strategy_ids)
+    weapons = assemble_weapons(
+        strategy_ids=strategy_ids, parameter_overrides=parameter_overrides
+    )
     # ONE TIMELINE (2026-07-20 시계 오차 사고). Every wall-clock instant the runtime compares
     # against an exchange-sourced ``event_time`` must be read from this clock, not from
     # ``datetime.now``. It corrects the local clock by the measured ``serverTime - local``

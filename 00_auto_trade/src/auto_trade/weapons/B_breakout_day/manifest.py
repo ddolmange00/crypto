@@ -28,6 +28,10 @@ SPEC = StrategySpec(
     parameters={
         "minimum_acceptance_quality": 0.65,
         "breakout_retest_tolerance_fraction": 0.003,
+        # 수용 품질 혼합 가중(합 1.0 의도) — detectors.py 하드코드 0.60/0.40 승격
+        # (N9/N10, 2026-08-16). 아래 볼륨 다이얼과 같은 계열.
+        "breakout_level_strength_weight": 0.60,
+        "breakout_retest_proximity_weight": 0.40,
         "breakout_max_close_extension_fraction": 0.02,
         "breakout_volume_ratio": 1.5,
         # 볼륨 evidence 의 reliability (T3 투어 2026-08-04, codex S2): 종전엔 detector 에
@@ -35,6 +39,9 @@ SPEC = StrategySpec(
         # 직관 수치 금지 계약 위반. 값은 레거시 패리티 그대로 두되 manifest 선언 다이얼로
         # 승격해 가시화한다(향후 표본·field quality 기반 산출로 교체 대상).
         "breakout_volume_reliability": 0.72,
+        # 볼륨 strength 형상 — detectors.py 하드코드 0.55/0.45 승격(N9/N10, 2026-08-16).
+        "breakout_volume_strength_base": 0.55,
+        "breakout_volume_strength_span": 0.45,
         "breakout_detection_ttl_seconds": 4500.0,
         "max_frame_age_seconds": 900.0,
     },

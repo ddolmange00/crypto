@@ -77,6 +77,13 @@ SPEC = StrategySpec(
         "bm2_detection_ttl_bars": 3.0,
         "bm2_structure_reliability": 0.60,
         "bm2_flow_reliability": 0.62,
+        # 검출 strength 형상 — detectors.py 하드코드 0.55/0.20/0.10(구조)·0.55/0.45(플로우)
+        # 승격(N9/N10, 2026-08-16). fingerprint 결정론 때문에 _Config 에는 넣지 않는다.
+        "bm2_structure_strength_base": 0.55,
+        "bm2_structure_squeeze_weight": 0.20,
+        "bm2_structure_excursion_weight": 0.10,
+        "bm2_flow_strength_base": 0.55,
+        "bm2_flow_strength_span": 0.45,
         "max_frame_age_seconds": 900.0,
     },
 )

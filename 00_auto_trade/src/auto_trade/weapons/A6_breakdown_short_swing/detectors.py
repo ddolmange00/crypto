@@ -427,7 +427,12 @@ class BreakdownShortStructureDetector:
             detector_id=self.detector_id,
             side=Side.SHORT,
             group=self.evidence_group,
-            strength=clamp01(0.55 + 0.20 * min(breakdown_depth_atr, 1.0)),
+            # strength 형상(바닥 + 붕괴 깊이) 다이얼 — 하드코드 0.55/0.20 승격(N9/N10).
+            strength=clamp01(
+                parameter(context, "a6_strength_base", 0.55, lower=0.0, upper=1.0)
+                + parameter(context, "a6_strength_span", 0.20, lower=0.0, upper=1.0)
+                * min(breakdown_depth_atr, 1.0)
+            ),
             reliability=parameter(context, "a6_reliability", 0.60, lower=0.0, upper=1.0),
             facts=facts,
             reason=(

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import importlib
+import math
 import pkgutil
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Collection, Mapping, Optional, Tuple
@@ -62,6 +63,16 @@ class WeaponAssemblyError(RuntimeError):
     @property
     def strategy_ids(self) -> frozenset[str]:
         return frozenset(item.strategy_id for item in self.violations)
+
+
+class WeaponParameterOverrideError(WeaponAssemblyError):
+    """번들이 얹은 ``parameter_overrides`` 가 무기 SPEC 과 어긋난다 (조립 fail-closed).
+
+    조립 실패와 같은 타입 계보를 쓰되(같은 violations 렌더), **오버라이드 축의 거절만**
+    구분할 수 있게 별도 타입이다: Replay 드라이버가 이 축의 거절만 사전 게이트에서
+    ``ReplayRefused`` 로 승격하고, 무기 선택(오타난 strategy_id) 거절은 종전 그대로
+    :class:`WeaponAssemblyError` 로 올라가야 하기 때문이다.
+    """
 
 
 def discover_weapon_manifests() -> Tuple[WeaponManifest, ...]:
@@ -187,8 +198,130 @@ def _select_weapons(
     return tuple(discovered[value] for value in requested)
 
 
+def _apply_parameter_overrides(
+    manifests: Tuple[WeaponManifest, ...], parameter_overrides: Mapping[str, float]
+) -> Tuple[WeaponManifest, ...]:
+    """무기 하나의 SPEC ``parameters`` 위에 번들 오버라이드를 얹는다 (백테스트 변주축).
+
+    오버라이드는 **SPEC 을 통해서만** 흐른다: 새 분기나 detector 전용 주입 경로를 만들지 않고
+    ``dataclasses.replace`` 로 spec 을 다시 만들어 ``__post_init__`` 재검증(유한 수치·창 파라미터
+    양의 정수)을 그대로 통과시킨다. 그 하나의 spec 이 registry·detector context·
+    ``effective_candle_bars`` 의 요구 창까지 전부 먹이므로, 바꾼 값이 어느 소비자에게는
+    닿고 어느 소비자에게는 안 닿는 이원화가 생기지 않는다.
+
+    세 fail-closed 규칙:
+
+    * **좁힘 필수** — 오버라이드는 "이 전략의 다이얼"이다. 무기고 전체(또는 2개 이상)에 같은 키를
+      얹으면 어느 무기의 성적인지 말할 수 없고, 같은 이름의 다른 무기 다이얼을 조용히 함께
+      바꾼다. ``strategy_ids`` 로 정확히 하나로 좁힌 조립에서만 허용한다.
+    * **선언된 키만** — SPEC 에 없는 키는 조용히 무시되면(=detector 기본값 그대로) "오버라이드된
+      digest 아래의 오버라이드 안 된 런"이 된다. 오타 하나가 성적표를 거짓말로 만들므로 선언 키
+      전량을 인용하며 거절한다.
+    * **런타임에 읽히는 키만** — 일부 다이얼은 임포트 시점에 도면 **생성자로 주입돼 인스턴스에
+      굳는다**(``WeaponManifest.construction_bound_parameters``). spec 을 갈아끼워도 그 인스턴스는
+      옛 값을 그대로 쓰므로 오버라이드가 무효인데 digest 만 달라진다 = 위와 정확히 같은 거짓
+      성적표다. 선언된 키라도 이 부류면 거절한다(축 미배선을 침묵이 아니라 오류로 말한다).
+    """
+    if len(manifests) != 1:
+        raise WeaponParameterOverrideError(
+            (
+                WeaponViolation(
+                    "<arsenal>",
+                    2,
+                    "parameter_overrides require narrowing to exactly one strategy "
+                    f"(strategy_ids selected {len(manifests)})",
+                ),
+            )
+        )
+    manifest = manifests[0]
+    declared = dict(manifest.spec.parameters)
+    unknown = tuple(sorted(key for key in parameter_overrides if key not in declared))
+    if unknown:
+        raise WeaponParameterOverrideError(
+            (
+                WeaponViolation(
+                    manifest.strategy_id,
+                    2,
+                    f"undeclared parameter override(s) {list(unknown)} — "
+                    f"declared parameters are {sorted(declared)}",
+                ),
+            )
+        )
+    construction_bound = tuple(
+        sorted(
+            key
+            for key in parameter_overrides
+            if key in manifest.construction_bound_parameters
+        )
+    )
+    if construction_bound:
+        raise WeaponParameterOverrideError(
+            (
+                WeaponViolation(
+                    manifest.strategy_id,
+                    2,
+                    f"construction-bound dial(s) {list(construction_bound)} — override axis "
+                    "not wired for these keys yet (they are injected into the blueprint "
+                    "instance at import time, so an override would change the bundle digest "
+                    "without changing the run); runtime-read dials only",
+                ),
+            )
+        )
+    for key, value in parameter_overrides.items():
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(float(value))
+        ):
+            raise WeaponParameterOverrideError(
+                (
+                    WeaponViolation(
+                        manifest.strategy_id,
+                        2,
+                        f"parameter override {key!r} must be a finite number: {value!r}",
+                    ),
+                )
+            )
+        declared[key] = float(value)
+    try:
+        spec = replace(manifest.spec, parameters=declared)
+    except ValueError as exc:  # spec __post_init__ 재검증(창 파라미터 등)
+        raise WeaponParameterOverrideError(
+            (
+                WeaponViolation(
+                    manifest.strategy_id,
+                    2,
+                    f"parameter override rejected by the weapon spec: {exc}",
+                ),
+            )
+        ) from exc
+    return (replace(manifest, spec=spec),)
+
+
+def validate_parameter_overrides(
+    strategy_ids: Optional[Collection[str]],
+    parameter_overrides: Mapping[str, float],
+) -> None:
+    """조립을 **하기 전에** 오버라이드 축만 같은 규칙으로 검증한다 (사전 게이트용).
+
+    :func:`assemble_weapons` 와 규칙을 공유한다(이원화 금지 — 같은 ``_apply_parameter_overrides``).
+    빈 매핑은 축이 없는 것이므로 아무것도 하지 않는다 = 라이브 경로 불변.
+
+    비대칭 1개(의도): 조립과 달리 무기의 ACTIVE 상태는 보지 않는다 — 비활성 무기의 조립 거절은
+    ``assemble_weapons`` 의 ``validate_arsenal`` 이 소유한다(현재 19 무기 전부 ACTIVE).
+    """
+    if not parameter_overrides:
+        return
+    manifests = discover_weapon_manifests()
+    if strategy_ids is not None:
+        manifests = _select_weapons(manifests, strategy_ids)
+    _apply_parameter_overrides(manifests, parameter_overrides)
+
+
 def assemble_weapons(
-    strategy_ids: Optional[Collection[str]] = None
+    strategy_ids: Optional[Collection[str]] = None,
+    *,
+    parameter_overrides: Optional[Mapping[str, float]] = None,
 ) -> WeaponAssembly:
     """Assemble the production weapon registries from the discovered arsenal.
 
@@ -199,10 +332,16 @@ def assemble_weapons(
     consume the same symbol/position slots and score the bundle against a portfolio it never had.
     A narrowed run keeps every downstream invariant (arsenal validation, blueprint bijection,
     detector ownership) because the SAME assembly path runs on the subset.
+
+    ``parameter_overrides`` (default ``None``/빈 매핑 = 무기 선언값 그대로, 라이브 조립) 는 그
+    좁혀진 무기의 SPEC ``parameters`` 에 얹는 백테스트 변주축이다 —
+    :func:`_apply_parameter_overrides` 가 규칙(좁힘 필수·선언 키만·유한 수치)을 소유한다.
     """
     copied = discover_weapon_manifests()
     if strategy_ids is not None:
         copied = _select_weapons(copied, strategy_ids)
+    if parameter_overrides:
+        copied = _apply_parameter_overrides(copied, parameter_overrides)
     active = tuple(
         manifest
         for manifest in copied
@@ -241,6 +380,8 @@ def assemble_weapons(
 __all__ = [
     "WeaponAssembly",
     "WeaponAssemblyError",
+    "WeaponParameterOverrideError",
     "assemble_weapons",
     "discover_weapon_manifests",
+    "validate_parameter_overrides",
 ]

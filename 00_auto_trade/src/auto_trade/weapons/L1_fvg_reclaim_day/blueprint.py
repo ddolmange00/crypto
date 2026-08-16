@@ -60,9 +60,18 @@ class FVGReclaimDayBlueprint(ScenarioBlueprint):
         *,
         invalidation_buffer_fraction: float = 0.25,
         min_width_atr_multiple: float = 0.5,
+        entry_trigger_wait_seconds: int = 900,
+        ladder_add_wait_seconds: int = 900,
     ) -> None:
         if not 0 < invalidation_buffer_fraction <= 1:
             raise ValueError("FVG invalidation buffer fraction must be in (0, 1]")
+        # 트리거 대기(1봉=900s)는 백테스트 변주축이 만져야 하는 다이얼이다 — 종전엔 materialize
+        # 본문에 900 이 박혀 있어 SPEC 밖이었다(N9/N10). 값은 manifest SPEC.parameters 가
+        # 소유하고 여기로 주입된다. WEAPON_FORMAT §3: 관측 기회 = wait / step 이므로 백테스트
+        # step 을 줄이지 않은 채 이 값만 낮추면 진입 빈도가 급감한다.
+        for seconds in (entry_trigger_wait_seconds, ladder_add_wait_seconds):
+            if isinstance(seconds, bool) or not isinstance(seconds, int) or seconds <= 0:
+                raise ValueError("FVG trigger wait seconds must be a positive integer")
         # 0.5 = the gap must span at least half a typical 15m bar's true range to count as a
         # displacement at all. Live calibration (2026-07-21): the day's L1 gaps ran ~0.46x ATR at
         # the median and 0.03x at the worst, so this floor removes the noise-scale tail — which was
@@ -78,6 +87,8 @@ class FVGReclaimDayBlueprint(ScenarioBlueprint):
         )
         object.__setattr__(self, "invalidation_buffer_fraction", invalidation_buffer_fraction)
         object.__setattr__(self, "min_width_atr_multiple", min_width_atr_multiple)
+        object.__setattr__(self, "entry_trigger_wait_seconds", entry_trigger_wait_seconds)
+        object.__setattr__(self, "ladder_add_wait_seconds", ladder_add_wait_seconds)
 
     def materialize(
         self,
@@ -183,7 +194,7 @@ class FVGReclaimDayBlueprint(ScenarioBlueprint):
             trigger=TriggerSpec(
                 "fvg_reclaim_entry_window",
                 "anchor_fresh_and_mark_inside_fvg_band",
-                900,
+                self.entry_trigger_wait_seconds,
                 "15m",
             ),
             allocation_frac=0.90,
@@ -199,7 +210,9 @@ class FVGReclaimDayBlueprint(ScenarioBlueprint):
             opinion=opinion,
             config=LadderConfig.from_target_policy(target_policy),
             add_trigger=ladder_add_trigger(
-                timeframe="15m", max_wait_seconds=900, not_before=None
+                timeframe="15m",
+                max_wait_seconds=self.ladder_add_wait_seconds,
+                not_before=None,
             ),
             add_anchor_id=anchor.anchor_id,
             fallback_reserve_frac=0.10,

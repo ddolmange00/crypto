@@ -431,7 +431,20 @@ class MomentumBurstTrendDetector:
             detector_id=self.detector_id,
             side=side,
             group=self.evidence_group,
-            strength=clamp01(0.55 + 0.25 * min(adx_value / 50.0, 1.0)),
+            # strength 형상(바닥 + ADX 정규화) 다이얼 — 하드코드 0.55/0.25/50.0 승격(N9/N10).
+            # 이 다이얼들은 ``_Configuration`` 밖에서 읽는다: config 는 fingerprint 해시 입력이라
+            # 필드를 늘리면 기존 detection fingerprint 가 값과 무관하게 바뀐다(식별자 결정론 보존).
+            strength=clamp01(
+                parameter(context, "bm1_trend_strength_base", 0.55, lower=0.0, upper=1.0)
+                + parameter(context, "bm1_trend_strength_span", 0.25, lower=0.0, upper=1.0)
+                * min(
+                    adx_value
+                    / parameter(
+                        context, "bm1_trend_adx_full_scale", 50.0, lower=0.0, upper=100.0
+                    ),
+                    1.0,
+                )
+            ),
             reliability=config.reliability,
             facts={
                 "event": "closed_m15_controlled_momentum_impulse",
@@ -501,7 +514,14 @@ class MomentumBurstFlowDetector:
             detector_id=self.detector_id,
             side=shape[0],
             group=self.evidence_group,
-            strength=clamp01(0.55 + 0.45 * (rvol - config.rvol_minimum) / (config.rvol_maximum - config.rvol_minimum)),
+            # strength 형상(바닥 + RVOL 밴드 위치) 다이얼 — 하드코드 0.55/0.45 승격(N9/N10,
+            # fingerprint 결정론 때문에 _Configuration 밖에서 읽는다).
+            strength=clamp01(
+                parameter(context, "bm1_flow_strength_base", 0.55, lower=0.0, upper=1.0)
+                + parameter(context, "bm1_flow_strength_span", 0.45, lower=0.0, upper=1.0)
+                * (rvol - config.rvol_minimum)
+                / (config.rvol_maximum - config.rvol_minimum)
+            ),
             reliability=config.reliability,
             facts={
                 "event": "closed_m15_bounded_relative_volume_expansion",

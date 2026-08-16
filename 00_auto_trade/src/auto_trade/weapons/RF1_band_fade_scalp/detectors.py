@@ -111,7 +111,12 @@ def _build_detection(
     config_fingerprint: str,
 ) -> Optional[SignalDetection]:
     tf_seconds = int((trigger.close_time - trigger.open_time).total_seconds())
-    expires_at = trigger.close_time + timedelta(seconds=tf_seconds * _TIMEFRAME_TTL_BARS)
+    # 검출 수명(봉 수) 다이얼 — 종전 모듈 상수 ``_TIMEFRAME_TTL_BARS`` 가 SPEC 밖이라 백테스트
+    # 변주축이 만질 수 없었다(N9/N10). 그 상수는 레거시 기본값으로 남는다.
+    ttl_bars = integer_parameter(
+        context, "rf1_detection_ttl_bars", _TIMEFRAME_TTL_BARS, lower=1, upper=20
+    )
+    expires_at = trigger.close_time + timedelta(seconds=tf_seconds * ttl_bars)
     if expires_at <= context.evaluated_at:
         return None
     envelope_anchor = MicroAnchor(
@@ -170,7 +175,7 @@ def _build_detection(
         anchor_id=None,
         micro_anchors=(envelope_anchor, body_anchor, stop_anchor),
         invalidation_hint="a closed bar breaks the band-fade extreme past its ATR noise buffer",
-        ttl_seconds=max(1, tf_seconds * _TIMEFRAME_TTL_BARS),
+        ttl_seconds=max(1, tf_seconds * ttl_bars),
         expires_at=expires_at,
     )
 
@@ -243,21 +248,28 @@ class KeltnerRsiBandReentryDetector:
 
         rsi_low = parameter(context, "rf1_rsi_low", 30.0, lower=0.0, upper=50.0)
         rsi_high = parameter(context, "rf1_rsi_high", 70.0, lower=50.0, upper=100.0)
-        if not 0 < rsi_low < rsi_high < 100:
+        # RSI 중앙선 문턱 다이얼 — 하드코드 50.0 승격(N9/N10). fingerprint 되는 config 딕트에는
+        # 넣지 않는다(앵커 식별자 결정론 보존).
+        rsi_midline = parameter(context, "rf1_rsi_midline", 50.0, lower=0.0, upper=100.0)
+        # 중앙선도 순서 불변식 안에 있다(2026-08-16 검수): 아래 두 분기는 각각
+        # ``rsi_prev <= midline < rsi_curr < rsi_high`` / ``rsi_prev >= midline > rsi_curr > rsi_low``
+        # 를 요구하므로 midline 이 밴드 밖이면 **두 분기 모두 영구 불성립** = 조용한 zero-fire 다.
+        # 오설정을 침묵이 아니라 오류로 말한다(기본 30<50<70 은 그대로 통과).
+        if not 0 < rsi_low < rsi_midline < rsi_high < 100:
             raise DetectorConfigurationError("rf1 RSI thresholds must be ordered")
         prev_close, curr_close = prior[-1].close, trigger.close
 
         if (
             prev_close < kc_low
             and curr_close >= kc_low
-            and rsi_prev <= 50.0 < rsi_curr < rsi_high
+            and rsi_prev <= rsi_midline < rsi_curr < rsi_high
         ):
             side = Side.LONG
             penetration_atr = (kc_low - prev_close) / atr
         elif (
             prev_close > kc_high
             and curr_close <= kc_high
-            and rsi_prev >= 50.0 > rsi_curr > rsi_low
+            and rsi_prev >= rsi_midline > rsi_curr > rsi_low
         ):
             side = Side.SHORT
             penetration_atr = (prev_close - kc_high) / atr
@@ -273,7 +285,12 @@ class KeltnerRsiBandReentryDetector:
             return None
         envelope = AnchorBand(kc_low, middle, kc_high)
         reliability = parameter(context, "rf1_keltner_reliability", 0.55, lower=0.0, upper=1.0)
-        strength = clamp01(0.50 + 0.15 * min(penetration_atr, 1.0))
+        # strength 형상(바닥 + 침투 폭) 다이얼 — 하드코드 0.50/0.15 승격(N9/N10).
+        strength = clamp01(
+            parameter(context, "rf1_keltner_strength_base", 0.50, lower=0.0, upper=1.0)
+            + parameter(context, "rf1_keltner_strength_span", 0.15, lower=0.0, upper=1.0)
+            * min(penetration_atr, 1.0)
+        )
         config = {
             "timeframe": Timeframe.M15.value,
             "lookback": lookback,
@@ -406,7 +423,12 @@ class VwapSigmaBandReversionDetector:
             return None
         envelope = AnchorBand(lower_band, vwap, upper_band)
         reliability = parameter(context, "rf1_vwap_reliability", 0.55, lower=0.0, upper=1.0)
-        strength = clamp01(0.50 + 0.15 * min(excursion_atr, 1.0))
+        # strength 형상(바닥 + 이탈 폭) 다이얼 — 하드코드 0.50/0.15 승격(N9/N10).
+        strength = clamp01(
+            parameter(context, "rf1_vwap_strength_base", 0.50, lower=0.0, upper=1.0)
+            + parameter(context, "rf1_vwap_strength_span", 0.15, lower=0.0, upper=1.0)
+            * min(excursion_atr, 1.0)
+        )
         config = {
             "timeframe": Timeframe.M15.value,
             "lookback": lookback,

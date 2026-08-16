@@ -234,7 +234,12 @@ class HtfDayPullbackStructureDetector:
             detector_id=self.detector_id,
             side=side,
             group=self.evidence_group,
-            strength=clamp01(0.55 + 0.20 * min(breakout_atr, 1.0)),
+            # strength 형상(바닥 + 돌파 폭) 다이얼 — 종전 하드코드 0.55/0.20 승격(N9/N10).
+            strength=clamp01(
+                parameter(context, "a5_structure_strength_base", 0.55, lower=0.0, upper=1.0)
+                + parameter(context, "a5_structure_strength_span", 0.20, lower=0.0, upper=1.0)
+                * min(breakout_atr, 1.0)
+            ),
             reliability=parameter(
                 context, "a5_structure_reliability", 0.62, lower=0.0, upper=1.0
             ),
@@ -321,7 +326,18 @@ class HtfTrendAlignmentDetector:
             detector_id=self.detector_id,
             side=side,
             group=self.evidence_group,
-            strength=clamp01(0.55 + 0.30 * min(separation / 0.04, 1.0)),
+            # strength 형상(바닥 + separation 정규화) 다이얼 — 하드코드 0.55/0.30/0.04 승격.
+            strength=clamp01(
+                parameter(context, "a5_trend_strength_base", 0.55, lower=0.0, upper=1.0)
+                + parameter(context, "a5_trend_strength_span", 0.30, lower=0.0, upper=1.0)
+                * min(
+                    separation
+                    / parameter(
+                        context, "a5_trend_separation_full_scale", 0.04, lower=0.0, upper=1.0
+                    ),
+                    1.0,
+                )
+            ),
             reliability=parameter(
                 context, "a5_trend_reliability", 0.72, lower=0.0, upper=1.0
             ),

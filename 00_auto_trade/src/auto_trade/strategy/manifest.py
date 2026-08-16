@@ -32,9 +32,25 @@ class WeaponManifest:
     blueprint: ScenarioBlueprint
     trigger_evaluators: Mapping[EvaluatorKey, Evaluator]
     invalidation_evaluators: Mapping[str, Evaluator]
+    #: SPEC 파라미터 중 **모듈 임포트 시점에 생성자로 주입돼 인스턴스에 굳는** 키들.
+    #:
+    #: 런타임에 ``context.strategy.parameters`` 로 읽히는 다이얼과 달리, 이 값들은 도면
+    #: 인스턴스가 만들어질 때 한 번 복사된다(예: ``FVGReclaimDayBlueprint(
+    #: entry_trigger_wait_seconds=int(SPEC.parameters[...]))``). 그래서 백테스트 조립이
+    #: spec 을 갈아끼워도(``dataclasses.replace``) 도면 인스턴스는 옛 값을 그대로 들고 있어
+    #: **오버라이드가 조용히 무시된다** — 오버라이드된 digest 아래 오버라이드 안 된 거동.
+    #: 그 구멍을 침묵이 아니라 거절로 만들기 위해, 각 무기가 자기 생성자-바인딩 키를 여기에
+    #: 선언하고 조립(``app/composition._apply_parameter_overrides``)이 그 키의 오버라이드를
+    #: fail-closed 로 막는다. 선언 누락은 아래 invariant 2 + 무기고 전수 AST 인구조사가 잡는다.
+    construction_bound_parameters: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "detectors", tuple(self.detectors))
+        object.__setattr__(
+            self,
+            "construction_bound_parameters",
+            frozenset(self.construction_bound_parameters),
+        )
         object.__setattr__(
             self,
             "trigger_evaluators",
@@ -118,6 +134,23 @@ def _collect_weapon_violations(manifest: WeaponManifest) -> Tuple[WeaponViolatio
                     f"manifest blueprint {blueprint.blueprint_id!r}",
                 )
             )
+    if isinstance(spec, StrategySpec):
+        bound = manifest.construction_bound_parameters
+        if any(not isinstance(item, str) or not item.strip() for item in bound):
+            violations.append(
+                _violation(manifest, 2, "construction-bound parameter names must be non-empty")
+            )
+        else:
+            undeclared = sorted(set(bound) - set(spec.parameters))
+            if undeclared:
+                violations.append(
+                    _violation(
+                        manifest,
+                        2,
+                        "construction-bound parameters are not declared in the spec: "
+                        f"{undeclared!r}",
+                    )
+                )
 
     detector_ids = []
     detector_anchors = set()

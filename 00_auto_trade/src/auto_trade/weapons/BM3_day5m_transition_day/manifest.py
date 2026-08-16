@@ -34,8 +34,10 @@ SPEC = StrategySpec(
     allowed_regimes=frozenset({MarketRegime.TREND, MarketRegime.TRANSITION}),
     candle_requirements=(
         # First-class M5 requirement (first weapon to consume 5m): a missing 5m
-        # series is fail-closed (no legacy 15m silent fallback). Producer wiring is
-        # a Stage 3 concern (session_20260718 slice21 lead call).
+        # series is fail-closed (no legacy 15m silent fallback). Supply is wired —
+        # _derive_fetch_limits unions active candle_requirements (app/scan.py) and
+        # replay serves 5m via DEFAULT_KLINE_INTERVALS. (Stale "Stage 3" wording
+        # removed 2026-08-16.)
         CandleRequirement(
             Timeframe.M5,
             # BM3's detector needs ST10/prior ATR10; every materialized scenario also
@@ -78,6 +80,13 @@ SPEC = StrategySpec(
         "bm3_detection_ttl_bars": 4.0,
         "bm3_structure_reliability": 0.60,
         "bm3_flow_reliability": 0.62,
+        # 검출 strength 형상 + 레거시 SL 버퍼 — detectors.py 하드코드 0.55/0.20·0.55/0.45·0.5
+        # 승격(N9/N10, 2026-08-16). fingerprint 결정론 때문에 _Config 에는 넣지 않는다.
+        "bm3_structure_strength_base": 0.55,
+        "bm3_structure_strength_span": 0.20,
+        "bm3_flow_strength_base": 0.55,
+        "bm3_flow_strength_span": 0.45,
+        "bm3_stop_buffer_atr": 0.5,
         "max_frame_age_seconds": 900.0,
     },
 )

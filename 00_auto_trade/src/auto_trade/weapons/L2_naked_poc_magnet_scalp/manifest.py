@@ -36,6 +36,14 @@ SPEC = StrategySpec(
         "npoc_min_distance_atr": 0.30,
         "npoc_max_distance_atr": 1.50,
         "npoc_min_reversal_wick_ratio": 0.35,
+        # 반전 봉 종가 위치 문턱 + strength 형상 + 앵커 수명 — detectors.py 하드코드
+        # 0.6/0.4·0.75/0.20/0.03·15분 승격(N9/N10, 2026-08-16).
+        "npoc_long_close_min_position": 0.6,
+        "npoc_short_close_max_position": 0.4,
+        "npoc_strength_base": 0.75,
+        "npoc_strength_distance_penalty": 0.20,
+        "npoc_strength_age_penalty": 0.03,
+        "npoc_anchor_expiry_seconds": 900.0,
         "npoc_reliability": 0.55,
         "max_frame_age_seconds": 900.0,
     },

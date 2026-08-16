@@ -99,6 +99,11 @@ SPEC = StrategySpec(
         "rf3_stop_atr_mult": 1.30,  # fade_sl_tp sl_mult default (setup_primitives.py:468)
         "rf3_wick_buffer_mult": 0.10,  # fade_sl_tp wick floor term (setup_primitives.py:482,491)
         "rf3_reliability": 0.55,  # RF1-inherited dial
+        # strength 형상 + 검출 수명(봉) — detectors.py 하드코드 0.50/0.15·_TIMEFRAME_TTL_BARS
+        # 승격(N9/N10, 2026-08-16). fingerprint 되는 config 딕트에는 넣지 않는다.
+        "rf3_strength_base": 0.50,
+        "rf3_strength_span": 0.15,
+        "rf3_detection_ttl_bars": 2.0,
         "max_frame_age_seconds": 180.0,  # RF1-inherited scalp frame dial
     },
 )

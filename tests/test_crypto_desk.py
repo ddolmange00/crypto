@@ -223,6 +223,109 @@ def test_desk_graduation_apply_rejects_malformed_and_forged(tmp_path, monkeypatc
     assert "거부" in forged["error"]
 
 
+# ── 초안 → 번들 생성기: 파라미터 변주축 (A3-b) ──
+#   오버라이드는 replay 조립이 SPEC 에 얹으므로(app/composition._apply_parameter_overrides)
+#   더 이상 "미배선"으로 거절하지 않는다. 남는 fail-closed 는 **선언되지 않은 키** 하나다.
+
+
+def _bundle_generator(tmp_path, monkeypatch, document):
+    """LLM 산출만 고정하고 나머지(무기고 SPEC 대조·실물 번들 검증·저장)는 실물 그대로."""
+    import sys
+
+    sys.path.insert(0, "scripts/ops")
+    import desk_data
+
+    monkeypatch.setattr(desk_data, "_BUNDLES_DIR", tmp_path / "bundles")
+    monkeypatch.setattr(
+        desk_data, "_ollama_generate_json", lambda *args, **kwargs: dict(document)
+    )
+    desk_data._CACHE.pop("arsenal_specs", None)
+    return desk_data
+
+
+def test_desk_bundle_generation_accepts_a_declared_parameter_override(
+    tmp_path, monkeypatch
+):
+    """선언된 다이얼을 바꾼 번들은 저장된다 — 실행에서 조립이 그대로 받는 형태다."""
+    document = {
+        "bundle_id": "a5-tighter-trend",
+        "strategy_id": "A5_htf_day_pullback",
+        "notes": "HTF 추세강도 문턱을 올린 변주",
+        "parameter_overrides": {"a5_htf_min_separation_atr": 1.5},
+        "playbook": {"playbook_id": "none", "steps": []},
+    }
+    desk_data = _bundle_generator(tmp_path, monkeypatch, document)
+
+    result = desk_data.generate_bundle_from_draft(7, "A5 를 더 강한 추세에서만")
+
+    assert result.get("ok") is True, result
+    saved = json.loads(
+        (tmp_path / "bundles" / result["file"]).read_text(encoding="utf-8")
+    )
+    assert saved["parameter_overrides"] == {"a5_htf_min_separation_atr": 1.5}
+    # 저장된 문서가 조립 seam 을 실제로 통과하는지 — 여기까지 와야 "실행 가능한 번들"이다.
+    from auto_trade.app.composition import assemble_weapons
+    from auto_trade.replay.bundle import load_bundle_file
+
+    bundle = load_bundle_file(tmp_path / "bundles" / result["file"])
+    spec = assemble_weapons(
+        strategy_ids=(bundle.strategy_id,),
+        parameter_overrides=bundle.parameter_overrides,
+    ).strategy_registry.require(bundle.strategy_id)
+    assert spec.parameters["a5_htf_min_separation_atr"] == 1.5
+
+
+def test_desk_bundle_generation_rejects_an_undeclared_parameter_override(
+    tmp_path, monkeypatch
+):
+    """SPEC 에 없는 키는 여기서 죽는다 — 실행에서 반드시 거절될 번들을 만들지 않는다."""
+    document = {
+        "bundle_id": "a5-typo",
+        "strategy_id": "A5_htf_day_pullback",
+        "notes": "오타난 다이얼",
+        "parameter_overrides": {"a5_htf_min_separation": 1.5},
+        "playbook": {"playbook_id": "none", "steps": []},
+    }
+    desk_data = _bundle_generator(tmp_path, monkeypatch, document)
+
+    result = desk_data.generate_bundle_from_draft(8, "A5 변주")
+
+    assert "ok" not in result
+    assert "a5_htf_min_separation" in result["error"]
+    assert not (tmp_path / "bundles").exists()  # 거절된 번들은 디스크에 남지 않는다
+
+
+def test_desk_bundle_generation_rejects_a_construction_bound_override(
+    tmp_path, monkeypatch
+):
+    """생성자로 굳은 다이얼도 여기서 죽는다 — 데스크와 조립이 같은 술어를 쓴다(이원화 금지).
+
+    메뉴 자체가 그 키를 제시하지 않으므로 정상 경로에선 나오지 않지만, LLM 이 지어내면
+    '저장은 됐는데 실행이 거절하는 번들'이 남는다.
+    """
+    document = {
+        "bundle_id": "l1-slower-trigger",
+        "strategy_id": "L1_fvg_reclaim_day",
+        "notes": "트리거 대기를 늘린 변주",
+        "parameter_overrides": {"fvg_entry_trigger_wait_seconds": 1800},
+        "playbook": {"playbook_id": "none", "steps": []},
+    }
+    desk_data = _bundle_generator(tmp_path, monkeypatch, document)
+
+    result = desk_data.generate_bundle_from_draft(9, "L1 대기 연장")
+
+    assert "ok" not in result
+    assert "construction-bound" in result["error"]
+    assert not (tmp_path / "bundles").exists()
+    # 메뉴(프롬프트 재료)는 애초에 그 키를 오버라이드 가능 다이얼로 제시하지 않는다.
+    specs = desk_data._arsenal_specs()
+    assert "fvg_entry_trigger_wait_seconds" not in specs["L1_fvg_reclaim_day"]["parameters"]
+    assert specs["L1_fvg_reclaim_day"]["construction_bound"] == [
+        "fvg_entry_trigger_wait_seconds",
+        "fvg_ladder_add_wait_seconds",
+    ]
+
+
 # ── 자동매매 토글 = 봇 수명주기 SSOT (대표님 계약 2026-08-10) ──
 #   ON  → 앱을 꺼도 봇은 계속 돈다
 #   OFF → 앱을 끄면 전부 꺼진다

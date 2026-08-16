@@ -56,6 +56,8 @@ SPEC = StrategySpec(
         "pattern_anchor_ttl_seconds": 4500.0,
         "pattern_detection_ttl_seconds": 4500.0,
         "pattern_reliability": 0.60,
+        # 확정 패턴 strength — detectors.py 하드코드 0.78 승격(N9/N10, 2026-08-16).
+        "pattern_strength": 0.78,
         "max_frame_age_seconds": 900.0,
         "c1_double_min_separation": 5.0,
         "c1_double_max_age": 40.0,

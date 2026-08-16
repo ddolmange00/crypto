@@ -45,8 +45,18 @@ SPEC = StrategySpec(
         "trendline_volume_lookback": 20.0,
         "trendline_volume_ratio": 1.2,
         "trendline_reliability": 0.60,
+        # 검출 품질 형상 — detectors.py 하드코드 0.45/0.08/5/0.15/2.0 승격(N9/N10, 2026-08-16).
+        "trendline_quality_base": 0.45,
+        "trendline_quality_touch_weight": 0.08,
+        "trendline_quality_touch_cap": 5.0,
+        "trendline_quality_volume_weight": 0.15,
+        "trendline_quality_volume_full_scale": 2.0,
         "trendline_anchor_expiry_seconds": 14400.0,
         "trendline_detection_ttl_seconds": 1800.0,
+        # 도면 트리거 대기(1봉=900s) — 종전 blueprint 하드코드를 SPEC 소유로 승격(N9/N10,
+        # 2026-08-16). 레거시 값 그대로이며 blueprint 생성자로 주입된다.
+        "trendline_entry_trigger_wait_seconds": 900.0,
+        "trendline_ladder_add_wait_seconds": 900.0,
         "max_frame_age_seconds": 900.0,
     },
 )
@@ -54,7 +64,17 @@ WEAPON = WeaponManifest(
     strategy_id=SPEC.strategy_id,
     spec=SPEC,
     detectors=(TrendlineBounceDetector(),),
-    blueprint=TrendlineBounceDayBlueprint(),
+    blueprint=TrendlineBounceDayBlueprint(
+        entry_trigger_wait_seconds=int(
+            SPEC.parameters["trendline_entry_trigger_wait_seconds"]
+        ),
+        ladder_add_wait_seconds=int(SPEC.parameters["trendline_ladder_add_wait_seconds"]),
+    ),
+    # 위 두 값은 임포트 시점에 도면 인스턴스로 굳는다 = 백테스트 spec 교체가 닿지 않는다.
+    # 선언해 두면 조립이 그 키의 오버라이드를 조용히 무시하는 대신 거절한다(A3-b).
+    construction_bound_parameters=frozenset(
+        {"trendline_entry_trigger_wait_seconds", "trendline_ladder_add_wait_seconds"}
+    ),
     trigger_evaluators=TRIGGER_EVALUATORS,
     invalidation_evaluators=INVALIDATION_EVALUATORS,
 )

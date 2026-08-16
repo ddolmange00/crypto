@@ -40,15 +40,31 @@ def _poc_pretouched_after_fact(series: tuple[CandleBar, ...], fact) -> bool:
     return False
 
 
-def _reversal(bar: CandleBar, side: Side, minimum_wick_ratio: float) -> bool:
+def _reversal(
+    bar: CandleBar,
+    side: Side,
+    minimum_wick_ratio: float,
+    long_close_position: float,
+    short_close_position: float,
+) -> bool:
+    """종가 위치 문턱은 manifest 다이얼이다 — 종전 하드코드 0.6/0.4 는 SPEC 밖이라 백테스트
+    변주축이 만질 수 없었다(N9/N10). 레거시 기본값 그대로."""
     span = bar.high - bar.low
     if span <= 0:
         return False
     if side is Side.LONG:
         wick = min(bar.open, bar.close) - bar.low
-        return bar.close > bar.open and wick / span >= minimum_wick_ratio and bar.close >= bar.low + 0.6 * span
+        return (
+            bar.close > bar.open
+            and wick / span >= minimum_wick_ratio
+            and bar.close >= bar.low + long_close_position * span
+        )
     wick = bar.high - max(bar.open, bar.close)
-    return bar.close < bar.open and wick / span >= minimum_wick_ratio and bar.close <= bar.low + 0.4 * span
+    return (
+        bar.close < bar.open
+        and wick / span >= minimum_wick_ratio
+        and bar.close <= bar.low + short_close_position * span
+    )
 
 
 @dataclass(frozen=True)
@@ -102,6 +118,12 @@ class NakedPocMagnetDetector:
         if minimum >= maximum:
             raise DetectorConfigurationError("npoc minimum distance must be below maximum distance")
         wick_ratio = parameter(context, "npoc_min_reversal_wick_ratio", 0.35, lower=0.0, upper=1.0)
+        long_close_position = parameter(
+            context, "npoc_long_close_min_position", 0.6, lower=0.0, upper=1.0
+        )
+        short_close_position = parameter(
+            context, "npoc_short_close_max_position", 0.4, lower=0.0, upper=1.0
+        )
         trigger = series[-1]
         current = trigger.close
         candidates = []
@@ -123,14 +145,21 @@ class NakedPocMagnetDetector:
             else:
                 continue
             distance_atr = distance / atr
-            if not minimum <= distance_atr <= maximum or not _reversal(trigger, side, wick_ratio):
+            if not minimum <= distance_atr <= maximum or not _reversal(
+                trigger, side, wick_ratio, long_close_position, short_close_position
+            ):
                 continue
             candidates.append((distance_atr, fact.profile_id, side, fact))
         if not candidates:
             return None
         distance_atr, _, side, fact = min(candidates, key=lambda item: (item[0], item[1]))
         band = AnchorBand(fact.poc_band.low, fact.poc_band.mid, fact.poc_band.high)
-        expires_at = context.evaluated_at + timedelta(minutes=15)
+        # 앵커 수명(1봉=900s) 다이얼 — 하드코드 timedelta(minutes=15) 승격(N9/N10).
+        expires_at = context.evaluated_at + timedelta(
+            seconds=parameter(
+                context, "npoc_anchor_expiry_seconds", 900.0, lower=0.0, upper=86400.0
+            )
+        )
         target_anchor = MicroAnchor(
             anchor_id=fact.profile_id,
             kind=AnchorKind.NAKED_POC,
@@ -174,7 +203,16 @@ class NakedPocMagnetDetector:
             confirmed_at=trigger.close_time,
             expires_at=expires_at,
         )
-        strength = clamp01(0.75 - 0.20 * distance_atr / maximum - 0.03 * fact.age_sessions)
+        # strength 형상(바닥 − 거리 페널티 − 세션 노후 페널티) 다이얼 — 하드코드 0.75/0.20/0.03
+        # 승격(N9/N10).
+        strength = clamp01(
+            parameter(context, "npoc_strength_base", 0.75, lower=0.0, upper=1.0)
+            - parameter(context, "npoc_strength_distance_penalty", 0.20, lower=0.0, upper=1.0)
+            * distance_atr
+            / maximum
+            - parameter(context, "npoc_strength_age_penalty", 0.03, lower=0.0, upper=1.0)
+            * fact.age_sessions
+        )
         reliability = parameter(context, "npoc_reliability", 0.55, lower=0.0, upper=1.0)
         return detection(
             context,

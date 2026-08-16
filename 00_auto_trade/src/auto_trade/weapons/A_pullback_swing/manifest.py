@@ -37,8 +37,17 @@ SPEC = StrategySpec(
     parameters={
         "minimum_structure_quality": 0.60,
         "pullback_level_tolerance_fraction": 0.003,
+        # 구조 품질 혼합 가중(합 1.0 의도) — detectors.py 의 하드코드 0.55/0.45 승격
+        # (quant S3-2, 2026-08-16): 레거시 값 그대로 두되 변주축에 노출한다.
+        "pullback_level_strength_weight": 0.55,
+        "pullback_reclaim_strength_weight": 0.45,
         "trend_fast_ema": 20.0,
         "trend_slow_ema": float(_TREND_SLOW_EMA),
+        # 추세 검출기 strength 형상 + reliability — 같은 승격(0.55/0.04/0.45/0.78).
+        "trend_strength_base": 0.55,
+        "trend_separation_full_scale": 0.04,
+        "trend_strength_span": 0.45,
+        "trend_reliability": 0.78,
         "max_frame_age_seconds": 900.0,
     },
 )

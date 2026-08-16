@@ -34,7 +34,15 @@ SPEC = StrategySpec(
     parameters={
         "fvg_lookback": 8.0,
         "fvg_reliability": 0.72,
+        # 검출 품질 형상 — detectors.py 하드코드 0.45/0.30/0.25 승격(N9/N10, 2026-08-16).
+        "fvg_quality_base": 0.45,
+        "fvg_quality_gap_share_weight": 0.30,
+        "fvg_quality_reclaim_depth_weight": 0.25,
         "fvg_anchor_expiry_seconds": 14400.0,
+        # 도면 트리거 대기(1봉=900s) — 종전 blueprint 하드코드를 SPEC 소유로 승격(N9/N10,
+        # 2026-08-16). 레거시 값 그대로이며 blueprint 생성자로 주입된다.
+        "fvg_entry_trigger_wait_seconds": 900.0,
+        "fvg_ladder_add_wait_seconds": 900.0,
         "max_frame_age_seconds": 900.0,
     },
 )
@@ -42,7 +50,15 @@ WEAPON = WeaponManifest(
     strategy_id=SPEC.strategy_id,
     spec=SPEC,
     detectors=(FVGReclaimDetector(),),
-    blueprint=FVGReclaimDayBlueprint(),
+    blueprint=FVGReclaimDayBlueprint(
+        entry_trigger_wait_seconds=int(SPEC.parameters["fvg_entry_trigger_wait_seconds"]),
+        ladder_add_wait_seconds=int(SPEC.parameters["fvg_ladder_add_wait_seconds"]),
+    ),
+    # 위 두 값은 임포트 시점에 도면 인스턴스로 굳는다 = 백테스트 spec 교체가 닿지 않는다.
+    # 선언해 두면 조립이 그 키의 오버라이드를 조용히 무시하는 대신 거절한다(A3-b).
+    construction_bound_parameters=frozenset(
+        {"fvg_entry_trigger_wait_seconds", "fvg_ladder_add_wait_seconds"}
+    ),
     trigger_evaluators=TRIGGER_EVALUATORS,
     invalidation_evaluators=INVALIDATION_EVALUATORS,
 )

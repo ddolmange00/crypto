@@ -71,6 +71,10 @@ from typing import Dict, Mapping, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
 from auto_trade.app.bootstrap import AssembledRuntime, build_runtime
+from auto_trade.app.composition import (
+    WeaponParameterOverrideError,
+    validate_parameter_overrides,
+)
 from auto_trade.app.types import TickContext
 from auto_trade.execute.models import OrderAction
 from auto_trade.infra.config import RuntimeConfig, RuntimeMode
@@ -79,6 +83,7 @@ from auto_trade.infra.market_data import PublicRestRequest
 from auto_trade.infra.notify import TelegramNotifier
 from auto_trade.learn.risk_decisions import RiskVerdict
 from auto_trade.learn.scan_disposition import ScanDisposition
+from auto_trade.strategy.evaluator import DETECTOR_CONFIGURATION_ERROR_PREFIX
 from auto_trade.observe.sources.base import TransportResponse
 from auto_trade.replay.book_model import MODELED_GRADE, ModeledBook
 from auto_trade.replay.bundle import StrategyBundle
@@ -119,9 +124,11 @@ EXECUTION_FIDELITY_GRADE = MODELED_GRADE
 ABSENT_FIDELITY_GRADE = "ABSENT"
 #: 리플레이 기본 호가 모델. 근거·보수성·한계는 ``replay/book_model.py`` 가 소유한다.
 DEFAULT_BOOK_MODEL = ModeledBook()
-#: 번들 적용 축 어휘 (리포트 ``bundle.effect``). 번들 없는 런 / 무기 조립 필터 / 선언 매뉴얼 오버레이.
+#: 번들 적용 축 어휘 (리포트 ``bundle.effect``). 번들 없는 런 / 무기 조립 필터 / 무기 파라미터
+#: 재다이얼 / 선언 매뉴얼 오버레이.
 BUNDLE_EFFECT_NONE = "none"
 BUNDLE_EFFECT_STRATEGY_FILTER = "strategy_filter"
+BUNDLE_EFFECT_PARAMETERS = "parameters"
 BUNDLE_EFFECT_PLAYBOOK = "playbook"
 #: 거래소 규칙(수량 격자) 등급 — 데이터셋 스냅샷을 서빙한 런.
 EXCHANGE_INFO_SNAPSHOT_GRADE = "SNAPSHOT_AT_DOWNLOAD"
@@ -131,6 +138,18 @@ EXCHANGE_INFO_FALLBACK_GRADE = "MEASURED_FALLBACK_BIASED"
 
 class ReplayRefused(RuntimeError):
     """리플레이를 시작·계속할 수 없다 — 조용한 부분 실행 대신 큰 실패."""
+
+
+class ReplayMisconfigured(ReplayRefused):
+    """무기 다이얼이 detector 의 런타임 도메인 밖이었다 — 이 런은 채점 대상이 아니다.
+
+    조립은 키 존재와 유한성만 본다(``app/composition._apply_parameter_overrides``). 값의 **범위**는
+    detector 접근자(``strategy/primitives.parameter`` — 하한 배타·정수 요구 등)가 판정하고, 그
+    위반은 ``DetectorConfigurationError`` → ``strategy/evaluator`` 가 셀 사유로 강등 →
+    ``ScanDisposition.ERROR`` 로 기록된다. 즉 **런은 끝까지 돌고 후보 0 짜리 정상 성적표를 남긴다**
+    — 오설정과 "이 창에 셋업이 없었다"가 구분되지 않는 거짓 성적표다. 그래서 드라이버가 그 사유를
+    런 종료 시 읽어 report.json 을 **쓰지 않고** 크게 실패한다(재사용 가능한 깨끗한 성적표 금지).
+    """
 
 
 class ReplayStoreExists(ReplayRefused):
@@ -274,10 +293,14 @@ class ReplayReport:
     bundle_id: str = ""
     bundle_digest: str = ""
     #: 번들이 이 런에 **실제로 무엇을 했는지** — 라벨이 아니라 적용된 축의 목록이다
-    #: (:data:`BUNDLE_EFFECT_NONE` / ``strategy_filter`` / ``strategy_filter+playbook``).
-    #: 매뉴얼에 스텝이 없으면 관리 축은 아무것도 바꾸지 않으므로 그 축은 적히지 않는다 —
-    #: 성적표가 "반영된 척"하지 않는다는 계약(§3-O②)이 이 필드의 존재 이유다.
+    #: (:data:`BUNDLE_EFFECT_NONE` / ``strategy_filter`` / ``strategy_filter+parameters`` /
+    #: ``strategy_filter+parameters+playbook`` …). 매뉴얼에 스텝이 없으면 관리 축은 아무것도
+    #: 바꾸지 않으므로 그 축은 적히지 않는다 — 성적표가 "반영된 척"하지 않는다는
+    #: 계약(§3-O②)이 이 필드의 존재 이유다.
     bundle_effect: str = "none"
+    #: 이 런의 무기에 **실제로 얹힌** 파라미터 값. digest 만으로는 무엇을 바꿨는지 알 수 없으므로
+    #: (같은 성적표를 나중에 다시 읽을 때 대조할 대상이 없다) 적용값 전량을 그대로 싣는다.
+    bundle_parameter_overrides: Mapping[str, float] = field(default_factory=dict)
     report_version: int = REPORT_VERSION
 
     def as_document(self) -> Dict[str, object]:
@@ -296,6 +319,9 @@ class ReplayReport:
                 "bundle_id": self.bundle_id,
                 "digest": self.bundle_digest,
                 "effect": self.bundle_effect,
+                "parameter_overrides": dict(
+                    sorted(self.bundle_parameter_overrides.items())
+                ),
             },
             "config_digest": self.config_digest,
             "funnel": self.funnel.as_document(),
@@ -335,12 +361,13 @@ def run_replay(
       그렇게 하지 않으면 런의 앞부분은 "요구 창 미달"이 확정된 스캔을 반복할 뿐이다.
     * ``max_ticks`` — warmup 이후 앞 N 개만 도는 스모크용 절단.
 
-    ``bundle`` = 실행 단위(전략+시나리오+관리매뉴얼). 주면 그 전략 **하나만** 조립하고, 매뉴얼을
-    08 레인에 주입한다(리포트 ``bundle.effect`` 가 적용된 축을 그대로 싣는다).
+    ``bundle`` = 실행 단위(전략+시나리오+관리매뉴얼). 주면 그 전략 **하나만** 조립하고, 선언한
+    ``parameter_overrides`` 를 그 무기의 SPEC 파라미터에 얹고, 매뉴얼을 08 레인에 주입한다
+    (리포트 ``bundle.effect`` 가 적용된 축을, ``bundle.parameter_overrides`` 가 적용값을 싣는다).
 
     리포트의 ``window_start``/``window_end`` 가 실제로 돈 구간을 말한다.
     """
-    _refuse_unapplied_bundle_axes(bundle)
+    _refuse_invalid_parameter_overrides(bundle)
     loaded = load_dataset(dataset_dir)
     manifest = loaded.manifest
     _refuse_incomplete_dataset(loaded)
@@ -421,9 +448,11 @@ def run_replay(
         notifier=notifier,
         # 번들 = 실행 단위 (R1-6). 전략은 **조립에서** 걸린다: 무기 하나만 조립해야 그 번들의
         # 성적표가 그 전략의 것이다(19 무기를 다 조립하고 사후 필터링하면 다른 무기의 시나리오가
-        # 같은 심볼·포지션 슬롯을 먹은 결과를 이 번들에 귀속시키게 된다). 관리매뉴얼은 08 레인에
-        # 주입되어 선언 스텝이 틱 플랜을 오버레이한다. 번들이 없으면 둘 다 None = 라이브 조립 그대로.
+        # 같은 심볼·포지션 슬롯을 먹은 결과를 이 번들에 귀속시키게 된다). 파라미터 변주도 같은
+        # 조립에서 그 무기의 SPEC 에 얹힌다(A3-b — 다른 주입 경로 없음). 관리매뉴얼은 08 레인에
+        # 주입되어 선언 스텝이 틱 플랜을 오버레이한다. 번들이 없으면 셋 다 None = 라이브 조립 그대로.
         strategy_ids=None if bundle is None else (bundle.strategy_id,),
+        parameter_overrides=None if bundle is None else bundle.parameter_overrides,
         playbook=None if bundle is None else bundle.playbook,
         quarter_cooloff_seconds=0.0,
     )
@@ -437,6 +466,7 @@ def run_replay(
         manifest.dataset_id,
     )
     asyncio.run(_drive(runtime, clock=clock, transport=transport, boundaries=boundaries))
+    _refuse_misconfigured_run(runtime, base_path=base_path)
     report = _build_report(
         runtime,
         loaded=loaded,
@@ -508,19 +538,58 @@ async def _drive(
 
 
 # ── 게이트 ────────────────────────────────────────────────────────────────────────
-def _refuse_unapplied_bundle_axes(bundle: Optional[StrategyBundle]) -> None:
-    """번들이 아직 배선되지 않은 축을 들고 있으면 런을 시작하지 않는다.
+def _refuse_invalid_parameter_overrides(bundle: Optional[StrategyBundle]) -> None:
+    """번들의 ``parameter_overrides`` 를 **런을 시작하기 전에** 무기 SPEC 과 대조한다 (A3-b).
 
-    ``parameter_overrides`` 는 번들 digest 안에 들어가므로, 적용하지 않은 채 돌리면 **다른
-    파라미터로 돌린 것처럼 보이는** 성적표가 나온다(digest 는 다르고 거동은 같다). 조용히
-    무시하는 대신 큰 실패로 드러낸다 — 무기 spec 검증과 함께 배선되는 후속 슬라이스 몫이다.
+    값 자체는 조립(``build_runtime`` → ``assemble_weapons``)이 적용하고 같은 규칙으로 다시
+    거절한다. 그런데 거기서 처음 죽으면 그 전에 이미 데이터셋을 로드하고 run store 디렉터리를
+    만든 뒤이고(``build_runtime`` 이 ``base_path`` 를 mkdir 한다), 오류도 리플레이 어휘가 아닌
+    조립 예외로 샌다. 그래서 오타 하나는 **런 밖에서, 부작용 0 으로**, ``ReplayRefused`` 로
+    말한다 — 규칙 자체는 조립이 소유한다(``app/composition.validate_parameter_overrides`` 가
+    조립과 같은 함수를 부른다: 두 곳이 다른 규칙을 갖는 이원화 금지).
     """
-    if bundle is not None and bundle.parameter_overrides:
+    if bundle is None or not bundle.parameter_overrides:
+        return
+    try:
+        validate_parameter_overrides((bundle.strategy_id,), bundle.parameter_overrides)
+    except WeaponParameterOverrideError as exc:
         raise ReplayRefused(
-            f"bundle {bundle.bundle_id} carries parameter_overrides "
-            f"{sorted(bundle.parameter_overrides)} but the weapon-parameter axis is not wired yet — "
-            "running it would score an un-overridden run under an overridden bundle digest"
-        )
+            f"bundle {bundle.bundle_id} carries parameter_overrides that the weapon "
+            f"refuses: {exc}"
+        ) from exc
+
+
+def _refuse_misconfigured_run(runtime: AssembledRuntime, *, base_path: Path) -> None:
+    """런이 남긴 셀 사유에 detector 설정 오류가 있으면 성적표를 쓰지 않고 실패한다.
+
+    이 게이트가 잡는 것은 **조립이 구조적으로 볼 수 없는 것**이다: 오버라이드 값이 SPEC 안에
+    있고 유한해도(조립 통과) detector 접근자의 도메인 밖이면(예: 하한 배타인 다이얼에 0.0,
+    정수만 받는 다이얼에 4.5) 매 틱 전 셀이 error 로 강등돼 **후보 0 인 정상 성적표**가 남는다.
+    사유는 셀 원장(``learn/scan_disposition``)에 typed 로 남아 있으므로, 여기서 그것을 읽어
+    "이 런은 채점 대상이 아니다"로 승격한다 — 조용한 0-후보 성적표는 오설정을 숨긴다.
+    """
+    store = runtime.scan_disposition_store
+    if store is None:
+        return
+    faults: Dict[Tuple[str, str], int] = {}
+    for run in store.runs():
+        for reason in run.reasons:
+            if reason.startswith(DETECTOR_CONFIGURATION_ERROR_PREFIX):
+                key = (run.strategy_id, reason)
+                faults[key] = faults.get(key, 0) + run.observation_count
+    if not faults:
+        return
+    rendered = ", ".join(
+        f"{strategy_id}/{reason} x{count}"
+        for (strategy_id, reason), count in sorted(faults.items())
+    )
+    raise ReplayMisconfigured(
+        f"run recorded detector configuration errors — no report was written because a "
+        f"0-candidate scorecard would look identical to 'this window had no setup': "
+        f"{rendered}. A dial is inside the spec but outside its detector's runtime domain "
+        f"(strategy/primitives.parameter bounds); fix the override and delete the run store "
+        f"at {base_path} before rerunning."
+    )
 
 
 def _refuse_incomplete_dataset(loaded: LoadedDataset) -> None:
@@ -598,20 +667,26 @@ def _build_report(
         bundle_id="" if bundle is None else bundle.bundle_id,
         bundle_digest="" if bundle is None else bundle.digest,
         bundle_effect=_bundle_effect(bundle),
+        bundle_parameter_overrides=(
+            {} if bundle is None else dict(bundle.parameter_overrides)
+        ),
     )
 
 
 def _bundle_effect(bundle: Optional[StrategyBundle]) -> str:
     """번들이 이 런에 적용한 축 (없으면 ``none``).
 
-    두 축은 조립에서 실제로 걸린 것만 적는다: 전략은 무기 조립 필터(``strategy_ids``), 관리는
-    08 레인에 주입된 선언 매뉴얼. **스텝이 0 개인 매뉴얼은 오버레이가 즉시 원 플랜을 돌려주므로
-    관리 축을 적지 않는다** — 그 런의 관리는 08 격자가 100% 한 것이고, 성적표가 그것을 매뉴얼의
-    성과로 읽히게 두면 안 된다.
+    세 축은 조립에서 실제로 걸린 것만 적는다: 전략은 무기 조립 필터(``strategy_ids``), 파라미터는
+    그 무기 SPEC 에 얹힌 오버라이드, 관리는 08 레인에 주입된 선언 매뉴얼. **비어 있는 오버라이드·
+    스텝이 0 개인 매뉴얼은 아무것도 바꾸지 않으므로 그 축을 적지 않는다** — 그 런의 파라미터는
+    무기 선언값이고 관리는 08 격자가 100% 한 것이라, 성적표가 그것을 번들의 성과로 읽히게 두면
+    안 된다.
     """
     if bundle is None:
         return BUNDLE_EFFECT_NONE
     effects = [BUNDLE_EFFECT_STRATEGY_FILTER]
+    if bundle.parameter_overrides:
+        effects.append(BUNDLE_EFFECT_PARAMETERS)
     if bundle.playbook.steps:
         effects.append(BUNDLE_EFFECT_PLAYBOOK)
     return "+".join(effects)
@@ -852,6 +927,7 @@ def _instant(epoch_ms: int) -> datetime:
 __all__ = [
     "ABSENT_FIDELITY_GRADE",
     "BUNDLE_EFFECT_NONE",
+    "BUNDLE_EFFECT_PARAMETERS",
     "BUNDLE_EFFECT_PLAYBOOK",
     "BUNDLE_EFFECT_STRATEGY_FILTER",
     "DEFAULT_BOOK_MODEL",
@@ -865,6 +941,7 @@ __all__ = [
     "ReplayEconomics",
     "ReplayFidelity",
     "ReplayFunnel",
+    "ReplayMisconfigured",
     "ReplayRefused",
     "ReplayReport",
     "run_replay",

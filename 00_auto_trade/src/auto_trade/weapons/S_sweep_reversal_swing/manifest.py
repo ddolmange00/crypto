@@ -31,6 +31,17 @@ SPEC = StrategySpec(
         "sweep_max_depth_fraction": 0.04,
         "sweep_volume_ratio": 1.5,
         "sweep_min_rejection_wick_ratio": 0.45,
+        # 후보 순위 두께 패널티 · 강도/품질 혼합 가중 · 깊이 포화 스케일 · reclaim reliability —
+        # detectors.py 하드코드 0.10·0.60/0.40·0.35/0.35/0.30·0.02·0.74 승격
+        # (N9/N10, 2026-08-16). 깊이 스케일은 두 식이 공유하는 단일 소스다.
+        "sweep_thickness_penalty_weight": 0.10,
+        "sweep_level_strength_weight": 0.60,
+        "sweep_depth_weight": 0.40,
+        "sweep_depth_full_scale": 0.02,
+        "sweep_quality_volume_weight": 0.35,
+        "sweep_quality_wick_weight": 0.35,
+        "sweep_quality_depth_weight": 0.30,
+        "sweep_reclaim_reliability": 0.74,
         "sweep_detection_ttl_seconds": 4500.0,
         "max_frame_age_seconds": 900.0,
     },
