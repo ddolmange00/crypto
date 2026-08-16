@@ -120,6 +120,7 @@ from auto_trade.infra.capture_receipts import (
     read_capture_receipt,
     record_capture_receipt,
 )
+from auto_trade.infra.sqlite_conn import SqliteConnectionPool
 from auto_trade.learn.capture_completeness import CaptureExpectation
 
 
@@ -742,14 +743,18 @@ class SqliteScanDispositionStore:
         self._path = str(path)
         self._connect_timeout = float(connect_timeout)
         self._max_gap = gap
+        self._pool = SqliteConnectionPool(
+            self._path, timeout=self._connect_timeout, name="scan_disposition"
+        )
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(
-            self._path, timeout=self._connect_timeout, isolation_level=None
-        )
-        connection.row_factory = sqlite3.Row
-        return connection
+        return self._pool.connect()
+
+    def close(self) -> None:
+        """Close the pooled connections this store opened (teardown; safe to repeat)."""
+
+        self._pool.close()
 
     def _initialize(self) -> None:
         connection = self._connect()

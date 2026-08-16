@@ -17,7 +17,7 @@ NOR the M9 ``learning.sqlite3`` (decision-attribution plane). The flow history h
 (the scan lane, ~2s/symbol) and cadence from both; isolating it on its own WAL file means a scan-side
 observation append never contends for the execution-truth write lock, and the manage-side read never
 blocks a decision-journal write. Same subordinate-plane discipline as the M9 sinks: WAL, a short
-connect timeout (fail-soft in ~1s under contention), a fresh connection per op. Writes are idempotent
+connect timeout (fail-soft in ~1s under contention), one connection per writer thread. Writes are idempotent
 (``INSERT OR IGNORE`` on ``(symbol, observed_at)``), so a crash-replayed scan tick is a no-op.
 
 Timestamps are stored as REAL epoch seconds (UTC), never ISO strings: epoch comparison is
@@ -38,6 +38,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+from auto_trade.infra.sqlite_conn import SqliteConnectionPool
 from auto_trade.observe.health import FUTURE_SKEW_TOLERANCE_SECONDS
 
 # Same subordinate-plane discipline as the M9 sinks (learn/ledger.py, infra/decision_journal.py): the
@@ -85,14 +86,18 @@ class SqliteFlowObservationStore:
         # trip the interval and double-prune.
         self._prune_lock = threading.Lock()
         self._last_prune_monotonic: Optional[float] = None
+        self._pool = SqliteConnectionPool(
+            self._path, timeout=self._connect_timeout, name="flow_observations"
+        )
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(
-            self._path, timeout=self._connect_timeout, isolation_level=None
-        )
-        connection.row_factory = sqlite3.Row
-        return connection
+        return self._pool.connect()
+
+    def close(self) -> None:
+        """Close the pooled connections this store opened (teardown; safe to repeat)."""
+
+        self._pool.close()
 
     def _initialize(self) -> None:
         with self._connect() as connection:

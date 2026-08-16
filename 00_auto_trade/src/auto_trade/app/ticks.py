@@ -501,8 +501,17 @@ class RuntimeTicks:
             return True
 
     def close(self) -> None:
-        """Shut down the dedicated reducer executor (called once at runtime stop)."""
-        self._reducer_executor.shutdown(wait=False)
+        """Shut down the dedicated reducer executor (called once at runtime stop).
+
+        JOINS the worker (``wait=True``): the callers that run right after this close the
+        stores' pooled SQLite handles (``boot.close_store`` / ``AssembledRuntime.close``),
+        and a reducer op still in flight would be holding one. The wait is bounded — one
+        worker, sub-second ops whose worst case is the stores' 10s sqlite busy timeout —
+        and cannot self-join: the only callers are the worker group's stop() and the replay
+        driver's teardown, both on the event-loop thread, and no reducer-side pipeline can
+        reach either (``run_once``/``_run_kill_sync`` never touch the lifecycle).
+        """
+        self._reducer_executor.shutdown(wait=True)
 
     def _reducer_guard(self) -> asyncio.Lock:
         # Lazy single-loop lock (Python 3.9): the first entry/kill tick creates it inside the

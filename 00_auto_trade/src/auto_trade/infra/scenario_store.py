@@ -50,6 +50,7 @@ from auto_trade.entry.lifecycle import (
     reduce_leg,
 )
 from auto_trade.entry.models import EntryIntent, TriggerEvidence
+from auto_trade.infra.sqlite_conn import SqliteConnectionPool
 from auto_trade.scenario.edge import CellKey
 from auto_trade.scenario.models import (
     EntryExecutionPreference,
@@ -732,12 +733,16 @@ class SqliteScenarioStore:
 
     def __init__(self, path: str | Path) -> None:
         self._path = str(path)
+        self._pool = SqliteConnectionPool(self._path, timeout=10, name="scenario_store")
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self._path, timeout=10, isolation_level=None)
-        connection.row_factory = sqlite3.Row
-        return connection
+        return self._pool.connect()
+
+    def close(self) -> None:
+        """Close the pooled connections this store opened (teardown; safe to repeat)."""
+
+        self._pool.close()
 
     def _initialize(self) -> None:
         with self._connect() as connection:

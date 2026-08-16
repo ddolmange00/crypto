@@ -175,8 +175,10 @@ class AppBoot:
         )
 
     async def close_store(self) -> None:
-        # SqliteEffectStore opens a fresh connection per call (no long-lived handle to close);
-        # closing is a no-op marker the controller sequences into cleanup.
+        # The store now keeps ONE pooled connection per thread (infra/sqlite_conn), so this is a
+        # real close: it runs after the workers stopped (runtime._release_resources), and the
+        # pool stays usable afterwards (a later read simply opens a fresh handle).
+        self._effect_store.close()
         return None
 
     async def set_weapon_ids(self, weapon_ids: frozenset[str]) -> None:

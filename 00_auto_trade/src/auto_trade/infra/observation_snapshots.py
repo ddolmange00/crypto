@@ -21,9 +21,9 @@ Placement (lead judgment, same rationale as :mod:`auto_trade.infra.flow_observat
 on the manage tick's critical write lock) NOR ``learning.sqlite3`` (decision attribution). The writer
 is the scan lane (~30s cadence, per-symbol executor threads); isolating it on its own WAL file means
 an observation append never contends for a trading write lock. Same subordinate-plane discipline as
-the flow sink: WAL, a short connect timeout (fail-soft in ~1s under contention), a fresh connection
-per op, idempotent ``INSERT OR IGNORE`` on ``(symbol, observed_at)`` so a crash-replayed scan tick is
-a no-op.
+the flow sink: WAL, a short connect timeout (fail-soft in ~1s under contention), one connection
+per writer thread, idempotent ``INSERT OR IGNORE`` on ``(symbol, observed_at)`` so a crash-replayed
+scan tick is a no-op.
 
 Timestamps are REAL epoch seconds (UTC), never ISO strings — unambiguous range/order, exactly the
 coordinate the "latest per symbol" read needs.
@@ -49,6 +49,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional, Tuple
+
+from auto_trade.infra.sqlite_conn import SqliteConnectionPool
 
 # Same subordinate-plane discipline as the flow sink: the observation plane is never on the tick's
 # critical path, so its connect timeout is short and it fails soft (~1s) under any residual
@@ -144,14 +146,18 @@ class SqliteObservationSnapshotStore:
         # trip the interval and double-prune.
         self._prune_lock = threading.Lock()
         self._last_prune_monotonic: Optional[float] = None
+        self._pool = SqliteConnectionPool(
+            self._path, timeout=self._connect_timeout, name="observation_snapshots"
+        )
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(
-            self._path, timeout=self._connect_timeout, isolation_level=None
-        )
-        connection.row_factory = sqlite3.Row
-        return connection
+        return self._pool.connect()
+
+    def close(self) -> None:
+        """Close the pooled connections this store opened (teardown; safe to repeat)."""
+
+        self._pool.close()
 
     def _initialize(self) -> None:
         with self._connect() as connection:

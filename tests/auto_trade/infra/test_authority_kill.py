@@ -294,7 +294,7 @@ def test_effect_store_claimed_at_migration_is_concurrency_safe(
     real_connect = sqlite3.connect
     migration_reads = Barrier(2)
 
-    class CoordinatedConnection(sqlite3.Connection):
+    class CoordinatedMixin:
         def execute(self, sql, parameters=()):
             cursor = super().execute(sql, parameters)
             if sql.strip() == "PRAGMA table_info(effect_outbox)":
@@ -305,7 +305,11 @@ def test_effect_store_claimed_at_migration_is_concurrency_safe(
             return cursor
 
     def coordinated_connect(*args, **kwargs):
-        return real_connect(*args, factory=CoordinatedConnection, **kwargs)
+        # The store asks for its own connection factory (the pooled handle in
+        # infra/sqlite_conn); coordinate ON TOP of it instead of replacing it.
+        base = kwargs.pop("factory", sqlite3.Connection)
+        factory = type("CoordinatedConnection", (CoordinatedMixin, base), {})
+        return real_connect(*args, factory=factory, **kwargs)
 
     monkeypatch.setattr(effect_store_module.sqlite3, "connect", coordinated_connect)
 

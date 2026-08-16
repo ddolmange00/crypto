@@ -21,7 +21,7 @@ A DEAD cycle is STILL recorded (values NULL, ``freshness='DEAD'``): the outage s
 instead of vanishing, which is what separates "we looked and the market is gamma-flat" from "we
 could not look".
 
-WAL, a short connect timeout (fail-soft under contention), a fresh connection per op, and
+WAL, a short connect timeout (fail-soft under contention), one connection per thread, and
 idempotent ``INSERT OR IGNORE`` on ``(currency, observed_at)``. No order path, no signing — a pure
 observation sink.
 """
@@ -38,6 +38,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, List, Optional, Sequence, Tuple
+
+from auto_trade.infra.sqlite_conn import SqliteConnectionPool
 
 logger = logging.getLogger(__name__)
 
@@ -112,14 +114,18 @@ class SqliteGexObservationStore:
         self._last_prune_monotonic: Optional[float] = None
         # Injected so the write-wired retention sweep is testable without sleeping an hour.
         self._monotonic = monotonic
+        self._pool = SqliteConnectionPool(
+            self._path, timeout=self._connect_timeout, name="gex_observations"
+        )
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(
-            self._path, timeout=self._connect_timeout, isolation_level=None
-        )
-        connection.row_factory = sqlite3.Row
-        return connection
+        return self._pool.connect()
+
+    def close(self) -> None:
+        """Close the pooled connections this store opened (teardown; safe to repeat)."""
+
+        self._pool.close()
 
     def _initialize(self) -> None:
         with self._connect() as connection:

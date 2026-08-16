@@ -317,6 +317,10 @@ cp config/runtime_tuning.example.json config/runtime_tuning.json   # 예시엔 �
   (실측 PID 65428, cwd=`/Users/ljm/STOCKBOT_V3`). CLI 는 cwd/lock/port 로 소유를 증명하고 남의 것은
   hard-exclude 한다 — 수동 `pkill -f` 는 **타 프로젝트를 죽인다**(scope red line 위반).
 - **중복 기동 방지** — 이미 살아 있으면 재사용하고 두 번 띄우지 않는다.
+- **스토어 파일을 교체·복원했으면 반드시 `./ctl bot restart`** — `runtime.sqlite3` 등 store 파일은 스레드당
+  연결 1개로 **풀링**된다(`infra/sqlite_conn.py`). 가동 중 파일을 바꿔치기하면 봇은 **교체 전 파일을 계속
+  읽는다**(kill authority `infra/kill.py` 만 비풀링이라 파일 소실을 감지해 fail-closed). 백업 복원·수동 편집
+  뒤 재시작 없이 "반영됐겠지" 로 넘어가지 않는다.
 
 > 봇 기동/재기동은 runtime 시작이므로 **대표님 명시 승인 후에만** 수행한다(정책 불변). CLI 는 승인 후의
 > *실행 방법*이지 승인 면제가 아니다.

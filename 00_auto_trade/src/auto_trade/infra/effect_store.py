@@ -51,6 +51,7 @@ from auto_trade.infra.capture_receipts import (
     record_capture_receipt,
 )
 from auto_trade.infra.ownership import OwnerLease, OwnershipConflict
+from auto_trade.infra.sqlite_conn import SqliteConnectionPool
 # S7: the SignalFlow plane's row + aggregate VALUE types. Same direction as the ``execute`` /
 # ``scenario`` / ``risk`` imports above — this store persists upper layers' frozen records and owns no
 # vocabulary of its own for them (``manage`` imports nothing from ``infra``, so the direction is
@@ -938,6 +939,14 @@ class SqliteEffectStore:
         # runtime wires a fail-soft Telegram notifier here (never on the durable write path).
         self._fill_observer: Optional[Callable[["RecordedFill"], None]] = fill_observer
         self._knowledge_clock = knowledge_clock or (lambda: datetime.now(timezone.utc))
+        # One reusable connection per thread behind ``_connect()`` (call sites unchanged):
+        # every store method used to pay a fresh connect+close, ~11 of the ~30 per replay tick.
+        self._pool = SqliteConnectionPool(
+            f"file:{Path(self._path).resolve()}?mode=ro" if read_only else self._path,
+            timeout=10,
+            uri=read_only,
+            name="effect_store",
+        )
         if initialize:
             self._initialize()
 
@@ -1041,14 +1050,12 @@ class SqliteEffectStore:
             return None
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(
-            f"file:{Path(self._path).resolve()}?mode=ro" if self._read_only else self._path,
-            timeout=10,
-            isolation_level=None,
-            uri=self._read_only,
-        )
-        connection.row_factory = sqlite3.Row
-        return connection
+        return self._pool.connect()
+
+    def close(self) -> None:
+        """Close the pooled connections this store opened (teardown; safe to repeat)."""
+
+        self._pool.close()
 
     def authority_store(self) -> AuthorityVersionStore:
         """Return the authority store bound to this effect store's SQLite file."""

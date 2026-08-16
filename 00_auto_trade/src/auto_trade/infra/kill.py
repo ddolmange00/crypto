@@ -595,6 +595,12 @@ class AuthorityVersionStore:
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
+        # DELIBERATELY UNPOOLED (unlike the other stores, infra/sqlite_conn): this authority's
+        # fail-closed contract includes "the durable store file was removed/replaced" —
+        # ``read``/``is_uninitialized`` must then raise and kill entries (tests
+        # test_kill_store_unreadable_fails_closed / test_is_uninitialized_raises_when_store_
+        # unreadable). A handle held open across calls keeps reading the old file instead, so
+        # the ~5 connects per tick this costs buy that detection.
         connection = sqlite3.connect(self._path, timeout=10, isolation_level=None)
         connection.row_factory = sqlite3.Row
         return connection

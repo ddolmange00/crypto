@@ -465,24 +465,30 @@ def run_replay(
         step_interval,
         manifest.dataset_id,
     )
-    asyncio.run(_drive(runtime, clock=clock, transport=transport, boundaries=boundaries))
-    _refuse_misconfigured_run(runtime, base_path=base_path)
-    report = _build_report(
-        runtime,
-        loaded=loaded,
-        transport=transport,
-        run_id=run_id,
-        config=config,
-        bundle=bundle,
-        step_interval=step_interval,
-        window_start=start,
-        window_end=_instant(boundaries[-1]),
-        ticks=len(boundaries),
-    )
-    # 성적표를 런 store 옆에 남긴다: 리포트가 호출자의 메모리에만 있으면 그 런의 결과는
-    # 프로세스가 끝나는 순간 사라진다(다음 슬라이스의 소비자 = 데스크 백테스트 화면).
-    # 내용에 벽시계가 없으므로 이 파일도 재현성 계약 안에 있다.
-    (base_path / REPORT_FILENAME).write_text(report.to_json() + "\n", encoding="utf-8")
+    try:
+        asyncio.run(_drive(runtime, clock=clock, transport=transport, boundaries=boundaries))
+        _refuse_misconfigured_run(runtime, base_path=base_path)
+        report = _build_report(
+            runtime,
+            loaded=loaded,
+            transport=transport,
+            run_id=run_id,
+            config=config,
+            bundle=bundle,
+            step_interval=step_interval,
+            window_start=start,
+            window_end=_instant(boundaries[-1]),
+            ticks=len(boundaries),
+        )
+        # 성적표를 런 store 옆에 남긴다: 리포트가 호출자의 메모리에만 있으면 그 런의 결과는
+        # 프로세스가 끝나는 순간 사라진다(다음 슬라이스의 소비자 = 데스크 백테스트 화면).
+        # 내용에 벽시계가 없으므로 이 파일도 재현성 계약 안에 있다.
+        (base_path / REPORT_FILENAME).write_text(report.to_json() + "\n", encoding="utf-8")
+    finally:
+        # 런의 sqlite 핸들을 런과 함께 반납한다 (스토어당 스레드별 1개, infra/sqlite_conn).
+        # 배치는 한 프로세스에서 런을 연달아 조립하므로, 여기서 닫지 않으면 끝난 런의 핸들이
+        # 그 run 디렉터리를 잡은 채(Windows) 다음 런들과 함께 쌓인다.
+        runtime.close()
     return report
 
 

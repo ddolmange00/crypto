@@ -499,8 +499,9 @@ class ScanPipeline:
         self._config = config
         self._target_policy = target_policy
         # When present, MATERIALIZED candidates are persisted (I-3b); each per-symbol scan
-        # runs in its own executor thread and the store opens a fresh connection per write,
-        # so concurrent symbol writes serialize on BEGIN IMMEDIATE without a shared handle.
+        # runs in its own executor thread and the store keeps one connection PER THREAD
+        # (infra/sqlite_conn), so concurrent symbol writes still serialize on BEGIN IMMEDIATE
+        # without sharing a handle.
         self._scenario_store = scenario_store
         # When present, each captured coherent SymbolSnapshot is published to the shared
         # latest-snapshot registry (I-4a) so the scenario-watch tick and the portfolio

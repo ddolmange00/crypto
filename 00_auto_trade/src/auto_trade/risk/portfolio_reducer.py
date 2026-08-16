@@ -20,6 +20,7 @@ from auto_trade.infra.kill import (
     KillPolicyTuning,
     claims_in_window,
 )
+from auto_trade.infra.sqlite_conn import SqliteConnectionPool
 from auto_trade.observe.health import (
     FUTURE_SKEW_TOLERANCE_SECONDS,
     DataHealthState,
@@ -204,6 +205,7 @@ class SqlitePortfolioSnapshotStore:
         self._kill_tuning = kill_tuning
         self._peak_guard_pending = True
         self._lock = threading.Lock()
+        self._pool = SqliteConnectionPool(self._path, timeout=10, name="portfolio_reducer")
 
     def current(self, watermark: datetime) -> PortfolioRiskSnapshot:
         # ENTRY-PATH read: DEFAULT mark tolerance (the 90s entry freshness / lookahead contract). The
@@ -260,9 +262,12 @@ class SqlitePortfolioSnapshotStore:
             return PortfolioReduction(snapshot, facts, account.peak_guard_reason)
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self._path, timeout=10, isolation_level=None)
-        connection.row_factory = sqlite3.Row
-        return connection
+        return self._pool.connect()
+
+    def close(self) -> None:
+        """Close the pooled connections this reducer opened (teardown; safe to repeat)."""
+
+        self._pool.close()
 
     def _reduce_account(
         self,

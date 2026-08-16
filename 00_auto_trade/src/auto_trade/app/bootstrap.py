@@ -188,9 +188,10 @@ _CAPTURE_COMPLETENESS_DB_FILENAME = "capture_completeness.sqlite3"
 # bookkeeping never touches an execution or learning write lock.
 _NOTIFY_LEDGER_FILENAME = "notify_sent_once.sqlite3"
 # The INN-1 dealer-gamma journal. Written by the SLOW macro worker (minutes, external venue) and
-# read here on the scan lane through a SEPARATE handle: this store opens a fresh connection per op,
-# so a reader instance never shares a transaction with the writer and an options-feed outage cannot
-# touch a trading lane. The filename must equal the writer's own (``macro_collector``'s private
+# read here on the scan lane through a SEPARATE handle: each store INSTANCE owns its connections
+# (one per thread, infra/sqlite_conn), so a reader instance never shares a transaction with the
+# writer and an options-feed outage cannot touch a trading lane. The filename must equal the
+# writer's own (``macro_collector``'s private
 # ``_GEX_DB_FILENAME``); restated rather than imported because it is private there, and pinned to it
 # by a contract test so the reader can never end up pointed at an empty file.
 _GEX_DB_FILENAME = "gex_observations.sqlite3"
@@ -226,6 +227,38 @@ class AssembledRuntime:
     risk_decision_store: Optional[SqliteRiskDecisionStore] = None
     capture_manifest: Optional[SqliteCaptureCompletenessManifest] = None
     telegram_desk: Optional[TelegramCommandDesk] = None
+    # Held only so ``close()`` can reach it: the scan lane consumes it through a closure.
+    gex_observation_store: Optional[SqliteGexObservationStore] = None
+
+    def close(self) -> None:
+        """Close every pooled SQLite handle this runtime opened (infra/sqlite_conn).
+
+        A batch caller composes runtime after runtime in ONE process (replay/batch), so the
+        handles a run's stores keep open must be released with the run — dropping the runtime
+        does NOT do it (sqlite3 connections are cyclic garbage, so they pin the run directory
+        on Windows until a GC pass). Call this after the run's last read.
+
+        Idempotent and non-destructive: a store whose pool was closed reopens on next use.
+        Callers must have stopped the worker threads first (``RuntimeTicks.close`` joins the
+        reducer worker; ``asyncio.run`` joins the loop's default executor).
+        """
+
+        for store in (
+            self.effect_store,
+            self.scenario_store,
+            self.portfolio_store,
+            self.flow_observation_store,
+            self.observation_snapshot_store,
+            self.scan_disposition_store,
+            self.capture_manifest,
+            self.gex_observation_store,
+        ):
+            if store is None:
+                continue
+            try:
+                store.close()
+            except Exception:  # noqa: BLE001 — teardown must never mask the run's outcome
+                logger.warning("store close failed during runtime teardown", exc_info=True)
 
 
 def _mark_freshness_policy() -> FreshnessPolicy:
@@ -773,10 +806,13 @@ def build_runtime(
     # graded into sign-free pin facts. Opening it is fail-soft — if the file cannot be opened the
     # scan lane runs with no reader and every option-chain symbol sees a reasoned abstain, which is
     # exactly the state a keyless deploy is already in.
+    gex_observation_store: Optional[SqliteGexObservationStore] = None
     try:
-        gamma_pin_reader = GammaPinReader(SqliteGexObservationStore(base / _GEX_DB_FILENAME)).read
+        gex_observation_store = SqliteGexObservationStore(base / _GEX_DB_FILENAME)
+        gamma_pin_reader = GammaPinReader(gex_observation_store).read
     except Exception:  # noqa: BLE001 — an observation plane must never block boot
         logger.warning("gamma pin store unavailable — pin facts stay unwired", exc_info=True)
+        gex_observation_store = None
         gamma_pin_reader = None
     scan_pipeline = ScanPipeline(
         source=source,
@@ -1189,6 +1225,7 @@ def build_runtime(
         counterfactual_outcome_store=counterfactual_outcome_store,
         graduation_proposal_store=graduation_proposal_store,
         telegram_desk=telegram_desk if telegram_desk.configured else None,
+        gex_observation_store=gex_observation_store,
     )
 
 
