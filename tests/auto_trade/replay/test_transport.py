@@ -366,6 +366,57 @@ def test_latest_row_selection_ignores_wire_order_and_future_rows() -> None:
     assert payload["time"] == _ms(5)
 
 
+def test_latest_row_cache_tracks_a_monotonic_now_exactly_and_survives_rewind() -> None:
+    """스탬프 시리즈 캐시는 now 를 좌표로 쓸 뿐 상태를 앞으로 흘리지 않는다.
+
+    ``_latest_row`` 는 premiumIndex(=매 프레임)와 bookTicker 를 떠받치는데, 종전에는 요청마다
+    시리즈 전 행을 훑어 최댓값을 찾았다(5년 창 fundingRate 5,478행 × 매 틱). 정렬 좌표 + bisect
+    로 바꾸면서 잠글 세 가지:
+
+    ① **경계 정확도** — 리플레이 시각은 단조 전진하므로 캐시가 데워진 transport 와 그 시각에
+       갓 만든 transport 의 응답이 매 경계에서 바이트 동일해야 한다(캐시가 값을 옮기지 않는다).
+    ② **역행 안전** — 시각이 뒤로 가도(같은 인스턴스가 과거 좌표로 조회된다: funding 경계 조회가
+       바로 그 경로다 — ``_funding_wire_row`` 는 now 가 아니라 *정산 시각*으로 봉을 묻는다)
+       앞선 조회의 결과가 새어 들어오면 안 된다.
+    ③ **같은 now 반복** — 한 틱 안에서 6개 레인이 같은 시각으로 여러 번 조회한다. 같은 좌표는
+       항상 같은 바이트여야 한다(레인 순서가 성적표를 바꾸면 재현성이 깨진다).
+    """
+    paths = (
+        _request(PREMIUM_INDEX_PATH, {"symbol": SYMBOL}),
+        _request(BOOK_TICKER_PATH, {"symbol": SYMBOL}),
+    )
+    warm_clock, warm = _wired(minutes=0.0)
+
+    # ① 단조 전진: 매 경계에서 cold 기준과 대조.
+    seen: dict = {}
+    for minutes in range(1, 10):
+        warm_clock.advance(60.0)
+        _cold_clock, cold = _wired(minutes=float(minutes))
+        for request in paths:
+            body = warm.fetch(request).body
+            assert body == cold.fetch(request).body
+            seen[(minutes, request.url)] = body
+
+    # ② 역행: 시계는 뒤로 못 가지만(VirtualClock.advance 가 음수를 거부한다) **좌표는 뒤로 온다** —
+    #    funding 경계 조회가 now 가 아니라 정산 시각으로 봉을 묻는 실제 경로다
+    #    (transport.py ``_funding_wire_row`` → ``_closed_bars(now_ms=funding_time)``).
+    #    그래서 "now 는 단조"라는 가정 위에 커서를 얹으면 이 경로에서 바로 깨진다.
+    for minutes in (8, 5, 2, 9):
+        past_ms = int((START + timedelta(minutes=minutes)).timestamp() * 1000)
+        _cold_clock, cold = _wired(minutes=float(minutes))
+        assert warm._premium_index_payload(
+            {"symbol": SYMBOL}, now_ms=past_ms
+        ) == cold._premium_index_payload({"symbol": SYMBOL}, now_ms=past_ms)
+        assert warm._book_ticker_payload(
+            {"symbol": SYMBOL}, now_ms=past_ms
+        ) == cold._book_ticker_payload({"symbol": SYMBOL}, now_ms=past_ms)
+
+    # ③ 같은 now 반복 = 한 틱 안 여러 레인.
+    for request in paths:
+        bodies = {warm.fetch(request).body for _lane in range(6)}
+        assert len(bodies) == 1
+
+
 def test_required_series_gap_fails_loudly_instead_of_faking_a_row() -> None:
     clock = VirtualClock(START - timedelta(minutes=1))  # 데이터셋 첫 행보다 앞선 시각
     transport = HistoricalTransport(clock=clock, dataset=dataset())

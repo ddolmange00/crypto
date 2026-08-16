@@ -377,6 +377,8 @@ class HistoricalTransport:
         self._funding_cache: Dict[SeriesKey, _FundingSeries] = {}
         self._boundary_cache: Dict[SeriesKey, Dict[int, object]] = {}
         self._ratio_cache: Dict[Tuple[str, SeriesKey], List[Optional[dict]]] = {}
+        # 스탬프 있는 비-봉 시리즈(fundingRate·bookTicker)의 정렬 좌표 — `_latest_row` 소유.
+        self._latest_cache: Dict[Tuple[SeriesKey, str], tuple] = {}
 
     @property
     def book_model(self) -> Optional[ModeledBook]:
@@ -892,24 +894,43 @@ class HistoricalTransport:
     def _latest_row(
         self, key: SeriesKey, *, timestamp_key: str, now_ms: int
     ) -> Mapping[str, object]:
-        """now 이하 타임스탬프 중 최신 행. 와이어 순서는 신뢰하지 않는다."""
-        best: Optional[Mapping[str, object]] = None
-        best_ms: Optional[int] = None
-        for row in self._rows(key):
-            if not isinstance(row, AbcMapping):
-                raise ValueError(f"{key.series} row must be a mapping")
-            if timestamp_key not in row:
-                raise ValueError(f"{key.series} row is missing {timestamp_key}")
-            stamp = _wire_int(row[timestamp_key])
-            if stamp > now_ms:
-                continue
-            if best_ms is None or stamp > best_ms:
-                best, best_ms = row, stamp
-        if best is None:
+        """now 이하 타임스탬프 중 최신 행. 와이어 순서는 신뢰하지 않는다.
+
+        사전 파싱 캐시(§__init__ 주석 — 봉·버킷과 같은 규율, 대상만 다르다): 종전에는 매 요청이
+        시리즈 전 행을 다시 훑어 ``isinstance``+``_wire_int`` 로 최대값을 찾았다. 5년 창의
+        fundingRate 는 5,478행이라 요청 1건이 그만큼의 ABC ``__instancecheck__`` 와 정수 파싱을
+        쓰고, premiumIndex 는 **매 프레임** 불리므로 이것이 5년 드라이브의 서빙 비용 중 가장 큰
+        항목이었다(600틱 실측 9.05s = 15.1ms/틱 = 드라이브의 12.6%). 결과는 동일하다 — 같은
+        정렬(안정)·같은 동점 규칙·같은 검증 시점.
+        """
+        cache_key = (key, timestamp_key)
+        cached = self._latest_cache.get(cache_key)
+        if cached is None:
+            # 종전 루프는 now 필터 **전에** 전 행을 검증했다 — 그 시점을 그대로 두려면 여기서도
+            # 전량을 검증한다. 실패 시 캐시를 심지 않으므로 다음 요청도 같은 자리에서 실패한다.
+            parsed: List[Tuple[int, Mapping[str, object]]] = []
+            for row in self._rows(key):
+                if not isinstance(row, AbcMapping):
+                    raise ValueError(f"{key.series} row must be a mapping")
+                if timestamp_key not in row:
+                    raise ValueError(f"{key.series} row is missing {timestamp_key}")
+                parsed.append((_wire_int(row[timestamp_key]), row))
+            # 안정 정렬 = 같은 스탬프면 provider 순서 유지. 종전 루프의 동점 규칙(``>`` 비교라
+            # 먼저 만난 행이 남는다)을 아래 bisect_left 가 그대로 재현한다.
+            parsed.sort(key=lambda item: item[0])
+            cached = (
+                tuple(item[0] for item in parsed),
+                tuple(item[1] for item in parsed),
+            )
+            self._latest_cache[cache_key] = cached
+        index, rows_tuple = cached
+        cut = bisect_right(index, now_ms)
+        if not cut:
             raise HistoricalDatasetGap(
                 f"no {key.series} row at or before {now_ms}ms for {key.symbol}"
             )
-        return best
+        # 최신 스탬프가 여럿이면 **처음 만난 행**(종전과 동일) — 그 구간의 시작을 집는다.
+        return rows_tuple[bisect_left(index, index[cut - 1], 0, cut)]
 
     def _rows(self, key: SeriesKey) -> Sequence[object]:
         rows = self._dataset(key)
