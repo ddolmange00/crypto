@@ -239,8 +239,12 @@ class AssembledRuntime:
         on Windows until a GC pass). Call this after the run's last read.
 
         Idempotent and non-destructive: a store whose pool was closed reopens on next use.
-        Callers must have stopped the worker threads first (``RuntimeTicks.close`` joins the
-        reducer worker; ``asyncio.run`` joins the loop's default executor).
+        Callers should still stop the worker threads first (``RuntimeTicks.close`` joins the
+        reducer worker), but that is hygiene, not a safety precondition: ``asyncio.run`` joins
+        the loop's DEFAULT executor only when the whole ``run()`` returns — long after a
+        ``stop()`` reaches here — and a cancelled tick cannot interrupt a callable already
+        inside it. Relying on that ordering is what faulted the process (2026-08-16); the pool
+        now waits an in-flight checkout out instead (``infra/sqlite_conn`` module docstring).
         """
 
         for store in (

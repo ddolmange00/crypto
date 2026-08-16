@@ -246,6 +246,110 @@ def test_close_releases_a_wal_database_held_by_another_thread(tmp_path) -> None:
         thread.join(timeout=30)
 
 
+def test_close_waits_out_a_checkout_in_flight_on_another_thread(tmp_path) -> None:
+    """``close()`` must never free a handle another thread is still inside.
+
+    This is the process-killer, not a tidiness point: ``sqlite3.Connection.close()`` frees
+    the native connection, so doing it under a live statement is a use-after-free. 실측
+    2026-08-16 (Windows 11 / CPython 3.12.10): 3 runs out of 3 took a ``Windows fatal
+    exception: access violation``, and the reported fault frame was arbitrary (the SELECT,
+    ``sqlite3.connect``, and in the runtime a pure-Python list comprehension in
+    ``observe/indicators.hurst_exponent``) because a freed sqlite object corrupts the heap.
+
+    The live trigger is real and unavoidable from the caller side: a tick cancelled by
+    ``loops.CadencedLoop``'s timeout or by ``supervisor._supervise`` at stop cannot
+    interrupt a callable already running in ``run_in_executor(None, ...)``, so
+    ``ticks._run_calibration_sync`` was still inside ``effect_store`` when
+    ``runtime._release_resources`` reached ``boot.close_store()``.
+    """
+
+    pool = _pool(tmp_path)
+    checked_out = threading.Event()
+    may_finish = threading.Event()
+    worked: list[object] = []
+    failures: list[BaseException] = []
+
+    def holder() -> None:
+        connection = pool.connect()
+        try:
+            checked_out.set()
+            assert may_finish.wait(timeout=30)
+            # The whole point: still usable AFTER close() was called and blocked.
+            worked.append(connection.execute("SELECT COUNT(*) FROM t").fetchone()[0])
+        except BaseException as error:  # noqa: BLE001 — the probe reports, never swallows
+            failures.append(error)
+        finally:
+            connection.close()
+
+    closed = threading.Event()
+
+    def teardown() -> None:
+        pool.close()
+        closed.set()
+
+    holder_thread = threading.Thread(target=holder, name="holder")
+    teardown_thread = threading.Thread(target=teardown, name="teardown")
+    holder_thread.start()
+    try:
+        assert checked_out.wait(timeout=30)
+        teardown_thread.start()
+        # It must BLOCK while the checkout is live rather than disposing underneath it.
+        assert not closed.wait(timeout=0.5)
+    finally:
+        may_finish.set()
+        holder_thread.join(timeout=30)
+        teardown_thread.join(timeout=30)
+
+    assert not failures
+    assert worked == [0]  # the statement ran on a live handle, after close() was pending
+    assert closed.is_set()  # and close() completed once the checkout ended
+
+
+def test_close_gives_up_on_a_stuck_checkout_instead_of_faulting(tmp_path, caplog) -> None:
+    """A checkout that outlasts the wait leaves the handle OPEN, logged, and retryable.
+
+    Leaking a file descriptor is recoverable (it is what every pre-pool unreachable store
+    already did); closing it under a live statement is not.
+    """
+
+    path = tmp_path / "probe.sqlite3"
+    pool = SqliteConnectionPool(str(path), timeout=0.05, name="stuck")
+    seed = pool.connect()
+    seed.execute("CREATE TABLE t (k TEXT)")
+    seed.close()
+
+    checked_out = threading.Event()
+    may_finish = threading.Event()
+    readings: list[object] = []
+
+    def holder() -> None:
+        connection = pool.connect()  # another thread: the case close() cannot barge into
+        try:
+            checked_out.set()
+            assert may_finish.wait(timeout=30)
+            readings.append(connection.execute("SELECT COUNT(*) FROM t").fetchone()[0])
+        finally:
+            connection.close()
+
+    thread = threading.Thread(target=holder, name="stuck-holder")
+    thread.start()
+    try:
+        assert checked_out.wait(timeout=30)
+        with caplog.at_level("ERROR"):
+            pool.close()
+        assert "still checked out" in caplog.text
+    finally:
+        may_finish.set()
+        thread.join(timeout=30)
+
+    assert readings == [0]  # the stranded handle stayed usable instead of being freed
+
+    # Still registered, so the next close() actually reclaims it.
+    pool.close()
+    path.unlink()
+    assert not path.exists()
+
+
 def test_dropping_a_pool_without_close_holds_the_file_until_gc(tmp_path) -> None:
     """The honest lifetime of an unclosed handle — do not claim refcount releases it.
 

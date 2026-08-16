@@ -40,12 +40,29 @@ Threading: one handle per thread, and each thread only ever touches its own — 
 (measured on CPython 3.12: the statement cache is ``functools.lru_cache(n)(connection)``,
 i.e. a self-reference cycle, so a dropped connection survives until a cyclic-GC pass),
 so a teardown that cannot close another thread's idle handle guarantees nothing — it
-would leave the run's files pinned on Windows for an unbounded time. Cross-thread close
-is safe here because the invariant is one handle per thread (no concurrent use), the
-runtime joins its worker threads before teardown (``RuntimeTicks.close`` waits), and this
-build reports ``sqlite3.threadsafety == 3`` (SQLite serialized mode). The cost is that
-Python's same-thread guard no longer catches a handle smuggled across threads; the pool
-logs an error if a release ever arrives from the wrong thread.
+would leave the run's files pinned on Windows for an unbounded time.
+
+Cross-thread close is only safe for an **idle** handle, and that is enforced here rather
+than assumed. A checkout holds the handle's ``_use_lock`` for its whole duration and
+``close()`` must acquire that lock before disposing, so a teardown can never free the
+native connection under a running statement. This is not a theoretical hazard: it is the
+crash. 실측 2026-08-16 (Windows 11 / CPython 3.12.10) — four threads looping
+``connect() -> SELECT -> close()`` while another thread called ``pool.close()`` took a
+``Windows fatal exception: access violation`` in 3 runs out of 3, and the reported fault
+frame was *arbitrary* (``worker``'s SELECT, ``_open``'s ``sqlite3.connect``, and in the
+runtime an unrelated pure-Python list comprehension in ``observe/indicators.py``) because
+a freed sqlite object corrupts the heap and the next allocation anywhere pays for it.
+The live trigger was real: ``loops.CadencedLoop.run`` cancels a tick on its timeout and
+``supervisor._supervise`` cancels it at stop, but neither can interrupt a callable already
+running in ``run_in_executor(None, ...)`` — so ``ticks._run_calibration_sync`` was still
+inside ``effect_store.terminalize_settled_orders`` when ``runtime._release_resources``
+reached ``boot.close_store()``.
+
+This build reports ``sqlite3.threadsafety == 3`` (SQLite serialized mode), so concurrent
+*use* is fine; it is concurrent use-and-free that is not. The remaining cost of
+``check_same_thread=False`` is that Python's same-thread guard no longer catches a handle
+smuggled across threads; the pool logs an error if a release ever arrives from the wrong
+thread.
 
 The registry is a ``WeakSet`` and a handle's back-reference to its pool is a
 ``weakref.proxy``, so the pool adds no cycle of its own: dropping a store drops its pool
@@ -78,6 +95,21 @@ class PooledConnection(sqlite3.Connection):
     """
 
     _pool: Optional["SqliteConnectionPool"] = None
+    #: Held for the whole checkout (``connect()`` acquires, ``release()`` drops) so a
+    #: teardown on another thread cannot dispose this handle mid-statement. Reentrant
+    #: because ``release()`` still holds it when it hands a sick handle to ``_discard``,
+    #: which must dispose under the same guard. ``None`` on the unpooled nested handles,
+    #: which no pool owns and no ``close()`` ever reaches.
+    _use_lock: Optional["threading._RLock"] = None
+    #: ``threading.get_ident()`` of the thread currently inside a checkout, else ``None``.
+    #: Checkout state lives on the HANDLE, not in the pool's thread-local map, because
+    #: ``close()`` replaces that map wholesale: a handle checked out while a teardown ran
+    #: would otherwise fail its own ``release()`` guard and strand ``_use_lock`` forever
+    #: (실측: every later ``close()`` then burned the full timeout and the process hung).
+    _checked_out_by: Optional[int] = None
+    #: Set by :meth:`dispose` so a thread that was waiting on ``_use_lock`` while a
+    #: teardown closed the handle takes a fresh one instead of a dead one.
+    _disposed: bool = False
 
     def close(self) -> None:
         pool = self._pool
@@ -104,9 +136,10 @@ class PooledConnection(sqlite3.Connection):
                     super().close()
 
     def dispose(self) -> None:
-        """Really close the handle (pool teardown only)."""
+        """Really close the handle. **Callers must hold ``_use_lock``** (module docstring)."""
 
         self._pool = None
+        self._disposed = True
         super().close()
 
 
@@ -149,7 +182,12 @@ class SqliteConnectionPool:
         """Return this thread's connection (opening it on first use)."""
 
         connection: Optional[PooledConnection] = getattr(self._local, "connection", None)
-        if connection is not None and getattr(self._local, "busy", False):
+        if connection is not None and connection._disposed:
+            # A teardown closed this thread's IDLE handle. (A busy one cannot land here:
+            # a checkout holds ``_use_lock``, which ``close()`` must take before disposing.)
+            self._local.connection = None
+            connection = None
+        if connection is not None and connection._checked_out_by is not None:
             # Reentrant checkout: the caller already holds this thread's handle. Hand out
             # an independent one so a nested transaction can never touch the outer one.
             streak = getattr(self._local, "nested_streak", 0) + 1
@@ -177,56 +215,90 @@ class SqliteConnectionPool:
             )
             self._discard(connection)
             connection = None
-        if connection is None:
-            connection = self._open(pooled=True)
-            self._local.connection = connection
-        self._local.busy = True
+        while True:
+            if connection is None:
+                connection = self._open(pooled=True)
+                self._local.connection = connection
+            # Taken for the whole checkout so a concurrent ``close()`` cannot free the
+            # native connection under the statements that follow (module docstring).
+            connection._use_lock.acquire()  # type: ignore[union-attr]
+            if not connection._disposed:
+                break
+            # A teardown won the race for this handle while we waited; take a fresh one.
+            connection._use_lock.release()  # type: ignore[union-attr]
+            self._local.connection = None
+            connection = None
+        connection._checked_out_by = threading.get_ident()
         self._local.nested_streak = 0
         return connection
 
     def release(self, connection: PooledConnection) -> None:
         """Return a pooled handle to its thread (idempotent)."""
 
-        if getattr(self._local, "connection", None) is not connection:
+        owner = connection._checked_out_by
+        if owner is None:
+            # Already released. The tree's ``with closing(self._connect()) as c, c:`` shape
+            # (kill.py) releases at BOTH exits, and dropping ``_use_lock`` twice would raise.
+            return
+        if owner != threading.get_ident():
             # Not this thread's handle — closing it here would be a cross-thread close.
             logger.error("%s: release of a foreign pooled connection ignored", self._name)
             return
-        if connection.in_transaction:
-            # The pre-pool ``close()`` rolled this back implicitly; do the same, but say so
-            # — a caller reaching here exited an open transaction on an abnormal path.
-            logger.error(
-                "%s: pooled connection released inside a transaction; rolling back",
-                self._name,
-            )
+        try:
+            if connection.in_transaction:
+                # The pre-pool ``close()`` rolled this back implicitly; do the same, but say
+                # so — a caller reaching here exited an open transaction on an abnormal path.
+                logger.error(
+                    "%s: pooled connection released inside a transaction; rolling back",
+                    self._name,
+                )
+                try:
+                    connection.rollback()
+                except sqlite3.Error:
+                    logger.exception(
+                        "%s: rollback of a released connection failed", self._name
+                    )
+                    self._discard(connection)
+                    return
             try:
-                connection.rollback()
+                self._restore_pragmas(connection)
             except sqlite3.Error:
-                logger.exception("%s: rollback of a released connection failed", self._name)
+                logger.exception("%s: could not restore connection pragmas", self._name)
                 self._discard(connection)
                 return
-        try:
-            self._restore_pragmas(connection)
-        except sqlite3.Error:
-            logger.exception("%s: could not restore connection pragmas", self._name)
-            self._discard(connection)
-            return
-        self._local.busy = False
+        finally:
+            # The checkout is over on every path, including the ``_discard`` ones (that
+            # dispose happens under this same reentrant lock, as ``dispose`` requires).
+            connection._checked_out_by = None
+            lock = connection._use_lock
+            if lock is not None:
+                lock.release()
 
     def close(self) -> None:
         """Close every handle this pool opened, including other threads' (teardown/tests).
 
         What is guaranteed: when this returns, every handle the pool knows about has had
-        ``sqlite3.Connection.close()`` called on it, so the OS file handles (and the WAL /
-        SHM sidecars) are released even though the Python objects may linger in the
+        ``sqlite3.Connection.close()`` called on it — bar the ones still checked out past the
+        wait below, which are logged and kept for a retry — so the OS file handles (and the
+        WAL / SHM sidecars) are released even though the Python objects may linger in the
         sqlite3 statement-cache cycle until a GC pass. Dropping the references alone would
         NOT do this — see the module docstring.
 
-        Correctness rests on the caller not racing an in-flight operation: the runtime path
-        joins the reducer worker (``RuntimeTicks.close``) and the loop's default executor
-        (``asyncio.run`` exit) before ``boot.close_store()`` / ``AssembledRuntime.close()``.
-        A thread parked *inside* a checkout would have its handle closed underneath it —
-        that is the same failure the pre-pool code had if someone closed its connection, and
-        no such caller exists (grep: the only ``close()`` callers are teardown paths).
+        Correctness does NOT rest on the caller having joined every thread first — that
+        assumption is what crashed the process (module docstring: the runtime joins only its
+        dedicated reducer executor, never the loop's default executor, and a cancelled tick
+        leaves its executor callable running). Each handle is disposed only while holding its
+        ``_use_lock``, so a checkout in flight is *waited out*, never freed underneath.
+
+        The wait is bounded by the pool's own sqlite busy timeout — the same order as the
+        longest single operation a handle can be inside. A handle still checked out after
+        that is left OPEN and kept registered for a later ``close()``: an open handle costs a
+        file descriptor until GC (exactly what every pre-pool unreachable store already did),
+        while closing it costs the process.
+
+        The lock is reentrant, so a thread that calls this while holding its OWN checkout
+        still disposes it — correctly: that thread is here, not inside a statement, so there
+        is nothing to free underneath. Only *other* threads' checkouts are waited out.
 
         Idempotent, and the pool stays usable: a later ``connect()`` opens a fresh handle.
         """
@@ -235,13 +307,30 @@ class SqliteConnectionPool:
             handles = tuple(self._handles)
             self._handles.clear()
         self._local = threading.local()
+        stranded: list[PooledConnection] = []
         for handle in handles:
+            lock = handle._use_lock
+            if lock is not None and not lock.acquire(timeout=self._timeout):
+                logger.error(
+                    "%s: pooled connection still checked out after %.1fs; leaving it open "
+                    "(freeing it under a live statement faults the process)",
+                    self._name,
+                    self._timeout,
+                )
+                stranded.append(handle)
+                continue
             try:
                 handle.dispose()
             except sqlite3.Error:
                 logger.warning(
                     "%s: pooled connection did not close cleanly", self._name, exc_info=True
                 )
+            finally:
+                if lock is not None:
+                    lock.release()
+        if stranded:
+            with self._lock:
+                self._handles.update(stranded)
 
     @property
     def nested_checkouts(self) -> int:
@@ -268,6 +357,7 @@ class SqliteConnectionPool:
         connection._foreign_keys = connection.execute("PRAGMA foreign_keys").fetchone()[0]
         # weakref: the handle must not keep its pool alive (see the class docstring).
         connection._pool = weakref.proxy(self)
+        connection._use_lock = threading.RLock()
         with self._lock:
             self._handles.add(connection)
         return connection
@@ -284,14 +374,22 @@ class SqliteConnectionPool:
             connection.execute(f"PRAGMA foreign_keys={int(opened_with)}")
 
     def _discard(self, connection: PooledConnection) -> None:
+        """Drop a sick handle. Disposes under ``_use_lock`` — reentrant for the ``release()``
+        callers, which are already inside the checkout."""
+
         self._local.connection = None
-        self._local.busy = False
         with self._lock:
             self._handles.discard(connection)
+        lock = connection._use_lock
+        if lock is not None:
+            lock.acquire()
         try:
             connection.dispose()
         except sqlite3.Error:
             logger.debug("%s: discard could not close the handle", self._name, exc_info=True)
+        finally:
+            if lock is not None:
+                lock.release()
 
 
 __all__ = ["PooledConnection", "SqliteConnectionPool"]
