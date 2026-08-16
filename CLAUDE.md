@@ -302,10 +302,10 @@ cp config/runtime_tuning.example.json config/runtime_tuning.json   # 예시엔 �
 (로직 SSOT = `scripts/ops/crypto_ctl.py`, `./ctl` 은 얇은 래퍼 — 어느 cwd 에서나 동작):
 
 ```bash
-./ctl all status      # 봇+대시보드 상태 (프로세스 생존만이 아니라 하트비트·kill래치·열린포지션까지)
+./ctl all status      # 봇+데스크 상태 (프로세스 생존만이 아니라 하트비트·kill래치·열린포지션까지)
 ./ctl bot restart     # 봇 재시작 (SIGTERM → 유예 폴링 → 필요시 SIGKILL 자동 escalate)
-./ctl bot start|stop  # 기동 / 종료
-./ctl dash restart    # 대시보드만 (:9102)
+./ctl bot start|stop  # 기동 / 종료 — 구 대시보드(:9102)는 더 이상 동반 기동하지 않음(--with-dash 명시 옵트인만)
+./ctl dash restart    # [은퇴 유예] 구 대시보드(:9102) — 데스크(:9103) 미이관 표면(LLM 복기 패널) 이관 완료 시 제거 예정
 ```
 
 이 CLI 를 써야 하는 이유(직접 실행이 만든 실사고):

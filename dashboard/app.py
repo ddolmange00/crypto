@@ -1,5 +1,17 @@
 """Read-only crypto dashboard -- a FastAPI app that RENDERS the V3 bot's durable state.
 
+**RETIRED SURFACE (2026-08-17, slice U-i).** The live UI is the desk (:9103,
+``scripts/ops/crypto_desk.py``), which imports ``dashboard.crypto_reader`` IN-PROCESS -- so this
+web-server shell is no longer part of the running system: ``ctl bot start`` does not start it any
+more (``--with-dash`` is an explicit manual opt-in). The file is kept only until the two panels
+that still exist nowhere else are migrated to the desk: the LLM trade-review aggregate and the
+manage-shadow comparison, both served by ``/api/crypto/analysis`` (stores
+``ollama_reviews.sqlite3`` / ``ollama_manage_shadow.sqlite3``, both 0 rows as of 2026-08-17,
+producers still scheduled by the desk's LLM cycle). Everything else here is already covered by the
+desk: v3_status / v3_account / v3_admin (incl. the recurrence audit) / v3_decisions / logs /
+daily_review / chart+markers. ``dashboard/crypto_reader.py`` is NOT retired -- it is the desk's
+data layer.
+
 **Data sources (2026-07-21).** The V2 bot's export snapshot (``crypto_dashboard.v2``, produced by
 ``trade.infra.ops.crypto_dashboard_state``) was deleted by the 2026-07-20 V2 purge, so ``/api/crypto``
 now permanently serves the honest offline snapshot. The live planes are the V3 runtime's own durable

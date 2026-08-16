@@ -1,5 +1,16 @@
 # 대시보드 — 운영/관리 (ops)
 
+> ## ⛔ 은퇴 (2026-08-17, U-i) — 아래 본문은 V2 시절 역사 기록입니다
+> - **라이브 UI = 데스크 :9103**(`scripts/ops/crypto_desk.py` + `desk_ui.html`). 데이터는
+>   `dashboard/crypto_reader.py` 를 **인프로세스로 직독**하므로 :9102 웹서버는 필요 없습니다.
+> - `./ctl bot start` 는 더 이상 :9102 를 동반 기동하지 않습니다(`--with-dash` 로만 명시 기동).
+> - 파일(`dashboard/app.py`·`templates/index.html`)은 **아직 삭제하지 않았습니다** — 데스크로
+>   이관되지 않은 패널 2개(LLM 청산복기 집계 `ollama_reviews`, 관리 섀도우 비교 `manage_shadow`,
+>   둘 다 `/api/crypto/analysis`)가 남아 있어 수동 탈출구로 보존합니다. 이관 후 삭제 예정.
+> - `dashboard/crypto_reader.py` 는 **은퇴 대상이 아닙니다**(데스크의 데이터 계층 — 삭제 금지).
+> - 본문에 나오는 `trade/infra/ops/*`·`crypto_dashboard.v2` export 는 2026-07-20 V2 purge
+>   (`5dbc104`)로 소멸했습니다. 현재 대시보드가 읽는 것은 V3 durable store(`mode=ro`)입니다.
+
 ## 무엇인가
 봇 상태·PnL·엔진·**진입 생각과정(observe_panel)**을 시각화. 봇이 `crypto_dashboard.v2` JSON 1개를
 export → 웹 UI가 passthrough 렌더.

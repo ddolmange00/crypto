@@ -9,7 +9,8 @@
 
 | 시스템 | 역할 | 관리문서 | 코드 위치(SSOT) | 실행 |
 |---|---|---|---|---|
-| 대시보드 | 상태/PnL/생각과정 시각화 | [dashboard.md](dashboard.md) | JSON=`trade/infra/ops/crypto_dashboard_state.py` · **웹UI=`dashboard/` :9102** (플로우맵 톤 리디자인) · V3 9101=레거시 | `python3 -m dashboard.app` / 봇 export 루프 |
+| 데스크(현행 UI) | 상태/PnL/관찰/백테스트 — 라이브 표면 | (문서 미분리 — 코드 주석이 SSOT) | `scripts/ops/crypto_desk.py` + `desk_ui.html` · 데이터=`dashboard/crypto_reader.py` 인프로세스 직독 · **:9103** | 데스크톱 앱 / `python3 scripts/ops/crypto_desk.py` |
+| 대시보드 (**은퇴 2026-08-17**) | 구 시각화 웹서버 — 데스크로 일원화 | [dashboard.md](dashboard.md) | `dashboard/app.py` + `templates/index.html` · **:9102** (봇 기동이 더 이상 동반 기동하지 않음) | 수동만: `./ctl dash start` |
 | 텔레그램 | 체결알림·명령봇 | [telegram.md](telegram.md) | `engine/infra/notify/telegram.py`·`telegram_bot.py` | `python3 bot.py` |
 | aibrain | 자율 OODA 뇌·자료분류·backlog SSOT | [aibrain.md](aibrain.md) | `project_brain/`(별도 루프) | `project_brain/engine/LOOP.md` |
 

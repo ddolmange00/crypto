@@ -8,8 +8,11 @@
 
 설계 원칙
 ---------
-1. **봇 기동 = 대시보드 동반 기동**(이미 살아 있으면 재사용, 중복 기동 금지).
-   `--no-dash` 로 봇만 기동 가능하고, `dash` 계열 명령으로 대시보드 독립 제어.
+1. **봇 기동 = 봇만**(2026-08-17 U-i, `:9102` 대시보드 은퇴 집행). 라이브 UI 는
+   데스크(`scripts/ops/crypto_desk.py`, :9103)이고 그것은 `dashboard/crypto_reader.py` 를
+   인프로세스로 직독하므로 웹서버 껍데기(:9102)를 띄울 이유가 없다. 구 대시보드는
+   `--with-dash` 또는 `dash`/`all` 명령으로만 **명시 기동**한다(수동 탈출구 — 아직
+   데스크로 이관되지 않은 패널이 남아 있어 파일은 보존한다).
 2. **`.env` 자동 소싱** — 봇 프로세스는 `infra/notify.py` 가 `os.getenv` 만 읽고
    `load_dotenv` 를 하지 않으므로(실코드 확인), `.env` 를 소싱하지 않고 기동하면
    텔레그램 알림 4종이 전부 silent no-op 이 된다. 이 CLI 가 소싱을 대행한다.
@@ -58,6 +61,13 @@ RUNTIME_DB = DATA_DIR / "runtime.sqlite3"
 OBSERVATIONS_DB = DATA_DIR / "observations.sqlite3"
 
 DASH_PORT = int(os.environ.get("CRYPTO_DASHBOARD_PORT") or 9102)
+# 라이브 UI = 데스크(:9103, scripts/ops/crypto_desk.py). 값 SSOT 는 그쪽이고 여기서는
+# 안내 문구용으로만 읽는다(같은 env 키를 그대로 존중해 두 표면이 어긋나지 않게).
+DESK_PORT = int(os.environ.get("CRYPTO_DESK_PORT") or 9103)
+DASH_RETIRED_NOTICE = (
+    f"⚠️ :{DASH_PORT} 대시보드는 **은퇴 표면**입니다 — 라이브 UI 는 데스크 "
+    f"http://127.0.0.1:{DESK_PORT} 이고, 봇 기동은 더 이상 이것을 동반 기동하지 않습니다."
+)
 
 # 봇 인자 = 라이브 프로세스(PID 5600, 2026-07-20 05:03:18 기동) 실측 형태와 동일.
 BOT_MODULE = "auto_trade.app"
@@ -720,7 +730,8 @@ def status_bot(log_lines: int) -> int:
 
 
 def status_dash(log_lines: int) -> int:
-    say("── 대시보드 ──")
+    say("── 대시보드 (은퇴 표면) ──")
+    say(f"  {DASH_RETIRED_NOTICE}")
     procs = find_processes("dash")
     _print_procs("dash", procs)
 
@@ -831,7 +842,8 @@ def python_bin() -> str:
 
 
 def start_dash(dry_run: bool) -> int:
-    say("── 대시보드 기동 ──")
+    say("── 대시보드 기동 (은퇴 표면 · 수동 전용) ──")
+    say(f"  {DASH_RETIRED_NOTICE}")
     procs = find_processes("dash")
     if procs:
         say(f"  이미 실행중 (PID {', '.join(str(p.pid) for p in procs)}) — 중복 기동하지 않고 재사용합니다.")
@@ -985,12 +997,13 @@ def dispatch(target: str, action: str, args: argparse.Namespace) -> int:
 
     순서 규칙: **전부 정지시킨 뒤 전부 기동**한다. (기동→정지→기동 처럼
     같은 대상을 한 명령 안에서 두 번 건드리지 않는다.)
-      - bot  start/restart : 봇 + (기본) 대시보드 동반 기동. `--no-dash` 로 봇만.
+      - bot  start/restart : **봇만**. 은퇴한 :9102 는 `--with-dash` 로만 동반 기동.
       - bot  stop          : 봇만. 대시보드는 그대로 둔다(독립 제어 원칙).
-      - all  restart       : 봇·대시보드 모두 정지 → 봇 기동(대시보드 동반).
+      - all  restart       : 봇·대시보드 모두 정지 → 봇 기동(대시보드 동반 —
+                             `all` 은 대시보드를 명시적으로 지목한 타깃이다).
     """
     grace, dry, lines = args.grace, args.dry_run, args.log_lines
-    bot_starts_dash = (target == "all") or not args.no_dash
+    bot_starts_dash = (target == "all") or args.with_dash
     rc = 0
 
     # ── status: 조회만, 순서 무관 ──
@@ -1039,8 +1052,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         help=f"SIGTERM 후 SIGKILL 까지 유예 초 (기본 {DEFAULT_GRACE_SEC:.0f})")
     parser.add_argument("--log-lines", type=int, default=DEFAULT_LOG_LINES,
                         help=f"status 에서 보여줄 로그 tail 줄수 (기본 {DEFAULT_LOG_LINES})")
-    parser.add_argument("--no-dash", action="store_true",
-                        help="`bot start` 시 대시보드를 함께 기동하지 않음")
+    parser.add_argument("--with-dash", action="store_true",
+                        help=f"`bot start/restart` 시 은퇴한 :{DASH_PORT} 대시보드도 함께 기동"
+                             f"(기본 off — 라이브 UI 는 데스크 :{DESK_PORT})")
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     say(f"CRYPTO_PROJECT ops :: {args.target} {args.action}"

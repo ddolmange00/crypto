@@ -6,14 +6,20 @@
 python3 scripts/ops/crypto_ctl.py <target> <action> [옵션]
 ```
 
+> **:9102 대시보드는 은퇴 표면입니다 (2026-08-17, U-i).** 라이브 UI 는 데스크
+> (`scripts/ops/crypto_desk.py`, :9103)이고 데스크는 `dashboard/crypto_reader.py` 를
+> 인프로세스로 직독합니다. 따라서 `bot start` 는 더 이상 대시보드를 동반 기동하지 않고
+> (`--with-dash` 로만 명시 기동), `dash` 계열 명령은 아직 데스크로 이관되지 않은 패널
+> (LLM 청산복기 집계·관리 섀도우 비교)을 볼 때만 쓰는 **수동 탈출구**입니다.
+
 | target | action | 동작 |
 |---|---|---|
-| `bot` | `start` | 봇 기동 **+ 대시보드 동반 기동**(이미 떠 있으면 재사용) |
+| `bot` | `start` | **봇만** 기동 (`--with-dash` 로 은퇴 대시보드 동반) |
 | `bot` | `stop` | 봇만 종료 (대시보드는 그대로 둠) |
-| `bot` | `restart` | 봇 종료 → 봇 기동(+대시보드 확보) |
+| `bot` | `restart` | 봇 종료 → 봇 기동 |
 | `bot` | `status` | 봇 상태 — 아래 §상태 판정 |
-| `dash` | `start`/`stop`/`restart`/`status` | 대시보드 독립 제어 |
-| `all` | `start` | = `bot start` |
+| `dash` | `start`/`stop`/`restart`/`status` | 은퇴 대시보드 독립 제어(수동 전용) |
+| `all` | `start` | 봇 + 대시보드(명시 지목 타깃이라 동반 기동 유지) |
 | `all` | `stop` | 봇·대시보드 모두 종료 |
 | `all` | `restart` | 모두 종료 → 모두 기동 |
 | `all` | `status` | 봇 + 대시보드 상태 |
@@ -25,7 +31,7 @@ python3 scripts/ops/crypto_ctl.py <target> <action> [옵션]
 | `--dry-run` | off | 실제로 기동·종료하지 않고 수행할 절차만 출력 |
 | `--grace SEC` | `20` | SIGTERM 후 SIGKILL 까지 유예 |
 | `--log-lines N` | `8` | `status` 로그 tail 줄수 |
-| `--no-dash` | off | `bot start/restart` 시 대시보드를 함께 띄우지 않음 |
+| `--with-dash` | off | `bot start/restart` 시 은퇴한 :9102 대시보드도 함께 띄움 |
 | `CRYPTO_OPS_PYTHON` (env) | `sys.executable` | 기동에 쓸 인터프리터 |
 
 ## Passive tape conflict 해소

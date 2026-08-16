@@ -181,6 +181,68 @@ def test_start_checks_the_actual_lock_not_a_reused_forensic_pid(monkeypatch) -> 
     assert spawned and spawned[0][-3:] == ["run", "--data-dir", "data/auto_trade_runtime"]
 
 
+def _capture_start_calls(monkeypatch):
+    """Replace both start lanes so dispatch decisions are observable without spawning."""
+    import scripts.ops.crypto_ctl as crypto_ctl
+
+    seen: dict = {"bot_with_dash": None, "dash_started": False}
+
+    def fake_start_bot(dry_run, with_dash):
+        seen["bot_with_dash"] = with_dash
+        if with_dash:
+            return crypto_ctl.start_dash(dry_run)
+        return 0
+
+    def fake_start_dash(dry_run):
+        seen["dash_started"] = True
+        return 0
+
+    monkeypatch.setattr(crypto_ctl, "start_bot", fake_start_bot)
+    monkeypatch.setattr(crypto_ctl, "start_dash", fake_start_dash)
+    return seen
+
+
+def test_bot_start_does_not_start_the_retired_dashboard(monkeypatch) -> None:
+    """U-i: `:9102` 는 은퇴 표면이다 — `bot start` 가 그것을 동반 기동하면 안 된다."""
+    import scripts.ops.crypto_ctl as crypto_ctl
+
+    seen = _capture_start_calls(monkeypatch)
+    assert crypto_ctl.main(["bot", "start", "--dry-run"]) == 0
+    assert seen["bot_with_dash"] is False
+    assert seen["dash_started"] is False
+
+
+def test_bot_start_with_dash_is_explicit_opt_in(monkeypatch) -> None:
+    import scripts.ops.crypto_ctl as crypto_ctl
+
+    seen = _capture_start_calls(monkeypatch)
+    assert crypto_ctl.main(["bot", "start", "--with-dash", "--dry-run"]) == 0
+    assert seen["bot_with_dash"] is True
+    assert seen["dash_started"] is True
+
+
+def test_all_start_still_covers_the_dash_target(monkeypatch) -> None:
+    """`all` 은 대시보드를 명시적으로 지목한 타깃이므로 여전히 함께 기동한다."""
+    import scripts.ops.crypto_ctl as crypto_ctl
+
+    seen = _capture_start_calls(monkeypatch)
+    assert crypto_ctl.main(["all", "start", "--dry-run"]) == 0
+    assert seen["bot_with_dash"] is True
+    assert seen["dash_started"] is True
+
+
+def test_dash_start_announces_retirement(monkeypatch, capsys) -> None:
+    """수동 기동은 남기되 은퇴 사실을 말한다(조용한 부활 금지)."""
+    import scripts.ops.crypto_ctl as crypto_ctl
+
+    monkeypatch.setattr(crypto_ctl, "find_processes", lambda _target: [])
+    monkeypatch.setattr(crypto_ctl, "port_listener_pids", lambda: [])
+    assert crypto_ctl.start_dash(dry_run=True) == 0
+    out = capsys.readouterr().out
+    assert "은퇴" in out and str(crypto_ctl.DASH_PORT) in out
+    assert str(crypto_ctl.DESK_PORT) in out  # 라이브 UI 로 안내
+
+
 def test_stop_returns_failure_when_process_survives_force(monkeypatch) -> None:
     import scripts.ops.crypto_ctl as crypto_ctl
 
