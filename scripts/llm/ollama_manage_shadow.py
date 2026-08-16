@@ -12,6 +12,11 @@
 LLM governance(컴퓨터/GPU 확보 후)의 **관측 선행단계**일 뿐, 지금 봇을 지배하지 않는다.
 대시보드=봇 거울: 봇 값(situation·action·favorable_r)은 인용, 제안/동의/근거만 LLM.
 
+컨텍스트 계약(2026-08-17, §2-D L1): 열린 포지션(=지금 상태)은 데스크와 **같은 조립**
+``desk_data.llm_context`` 에서 온다(자체 ``shadow_account_positions`` 직독 폐기 — 4중 조립의 한
+갈래 제거). 판정-단위 상세(decision_id·situation·favorable_r·suppressed)와 포지션 레짐은 공유
+컨텍스트에 없는 필드라 저널·주문사실 원장을 로컬로 읽는다.
+
 clamp 근사(``_approx_clamp_source``): 봇의 실제 안전 clamp(``clamp_management_proposal``)를
 오프라인 재구성하는 대신, 그 **2대 지배 규칙만** 실제 ``ACTION_RISK_ORDER`` 를 import 해 반영한다 —
 ① 하드우선 situation(structural_invalidation 등)이면 LLM 미참여(DETERMINISTIC_HARD),
@@ -83,13 +88,22 @@ def _ensure_store(path: Path) -> sqlite3.Connection:
     return con
 
 
-def _open_position_ids(runtime: Path) -> set[str]:
-    """현재 열린 포지션 id — 섀도우는 살아있는 포지션의 관리만 논평(닫힌 것 제외)."""
-    rc = sqlite3.connect(f"{runtime.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
+def _open_positions_from_context() -> list[dict]:
+    """열린 포지션 = 공유 컨텍스트 조립(§2-D L1) — 자체 shadow_account_positions 직독 폐기.
+
+    데스크와 같은 함수(``desk_data.llm_context``)를 인프로세스로 부른다(HTTP 아님 — 데스크가
+    꺼져 있어도 섀도우 관찰자는 돈다). 실패는 사유를 남기고 빈 목록으로 — 침묵 폴백 금지.
+    """
+    sys.path.insert(0, str(_ROOT / "scripts" / "ops"))
+    import desk_data
+
     try:
-        return {r[0] for r in rc.execute("SELECT position_id FROM shadow_account_positions")}
-    finally:
-        rc.close()
+        context = desk_data.llm_context(desk_data.build_reader())
+    except Exception as exc:  # noqa: BLE001 — 관찰자는 죽지 않는다(다음 주기 재시도)
+        print(f"공유 컨텍스트 조립 실패: {type(exc).__name__}: {exc}")
+        return []
+    account = (context.get("sections") or {}).get("account") or {}
+    return [row for row in (account.get("positions") or []) if row.get("position_id")]
 
 
 def _latest_decision_per_position(learning: Path, position_ids: set[str]) -> list[dict]:
@@ -112,16 +126,21 @@ def _latest_decision_per_position(learning: Path, position_ids: set[str]) -> lis
     return out
 
 
-def _engine_for(runtime: Path, position_id: str) -> tuple[str | None, str | None]:
-    """scenario_id → (strategy_id, regime) — 봇이 이 포지션에 쓴 엔진/레짐(논평 맥락)."""
+def _regime_for(runtime: Path, position_id: str) -> str | None:
+    """scenario_id → regime — 논평 맥락의 레짐.
+
+    엔진(strategy_id)은 공유 컨텍스트의 포지션 행이 이미 들고 있다. 레짐은 공유 조립의 포지션
+    meta 에 없어(리더의 meta 질의가 leverage/style/strategy 만 뽑는다) 이 한 컬럼만 로컬로
+    읽는다 — 없는 필드를 지어내지 않고, 있는 필드를 중복 조립하지도 않는다.
+    """
     scenario = str(position_id).split(":")[0]
     rc = sqlite3.connect(f"{runtime.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
     try:
         row = rc.execute(
-            "SELECT strategy_id, regime FROM execution_order_facts WHERE scenario_id=? LIMIT 1",
+            "SELECT regime FROM execution_order_facts WHERE scenario_id=? LIMIT 1",
             (scenario,),
         ).fetchone()
-        return (row[0], row[1]) if row else (None, None)
+        return row[0] if row else None
     finally:
         rc.close()
 
@@ -157,16 +176,21 @@ def _action_enum(value: str):
 def _build_targets(data_dir: Path) -> list[dict]:
     runtime = data_dir / "runtime.sqlite3"
     learning = data_dir / "learning.sqlite3"
-    pids = _open_position_ids(runtime)
-    decisions = _latest_decision_per_position(learning, pids)
+    # 열린 포지션(=지금 상태) = 공유 컨텍스트. 그 포지션의 **최신 관리 판정 원문**은 컨텍스트가
+    # 담지 않는 판정-단위 상세(decision_id·suppressed·favorable_r)라 저널을 직접 읽는다.
+    open_positions = {row["position_id"]: row for row in _open_positions_from_context()}
+    decisions = _latest_decision_per_position(learning, set(open_positions))
     targets = []
     for item in decisions:
         rec = item["record"]
         pid = rec.get("position_id")
-        eng, regime = _engine_for(runtime, pid or "")
-        side = str(pid).split(":")[-1] if pid and ":" in str(pid) else "?"
-        symbol = None
-        if pid and ":" in str(pid):
+        position = open_positions.get(pid) or {}
+        regime = _regime_for(runtime, pid or "")
+        side = position.get("side") or (
+            str(pid).split(":")[-1] if pid and ":" in str(pid) else "?"
+        )
+        symbol = position.get("symbol")
+        if not symbol and pid and ":" in str(pid):
             parts = str(pid).split(":")
             symbol = parts[-2] if len(parts) >= 2 else None
         targets.append(
@@ -175,7 +199,7 @@ def _build_targets(data_dir: Path) -> list[dict]:
                 "position_id": pid,
                 "symbol": symbol,
                 "side": side,
-                "engine": eng,
+                "engine": position.get("strategy_id"),
                 "regime": regime,
                 "situation": rec.get("situation"),
                 "bot_action": rec.get("action"),

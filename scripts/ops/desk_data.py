@@ -1102,11 +1102,21 @@ def _active_plans_from_store(*, now: datetime | None = None) -> dict:
     try:
         conn = sqlite3.connect(f"file:{_RUNTIME_DB}?mode=ro", uri=True, timeout=2.0)
         conn.row_factory = sqlite3.Row
+        # leg 상태 필터를 SQL 로 내린다 — 파이썬 쪽 ``state not in watchable_states`` 와 동일
+        # 술어이고(손상 blob 은 '{}' 로 대체돼 state NULL → 양쪽 다 제외), 표현식 인덱스
+        # ``idx_scenario_legs_state``(scenario_store._initialize)가 이 조건을 받는다.
+        # terminal leg 가 원장에 산처럼 쌓여도 대기 leg 만 읽는다.
+        # ⚠️ iif(json_valid(...)) 생략 금지: 맨 json_extract 는 테이블에 손상 blob 이 하나만
+        # 있어도 질의 전체를 "malformed JSON" 으로 죽인다(실측 sqlite 3.49.1) — 손상 leg 하나가
+        # 다른 심볼의 정직한 도면까지 지우는 per-row isolation 위반이 된다.
         rows = conn.execute(
             "SELECT s.scenario_id, s.candidate_json, s.created_at, s.expires_at, "
             "l.leg_id, l.runtime_json, l.revision "
             "FROM scenarios s JOIN scenario_legs l ON l.scenario_id=s.scenario_id "
-            "WHERE s.status='active' ORDER BY s.created_at DESC, l.leg_id"
+            "WHERE s.status='active' AND json_extract("
+            "iif(json_valid(l.runtime_json), l.runtime_json, '{}'),'$.state'"
+            ") IN ('waiting','approaching','armed') "
+            "ORDER BY s.created_at DESC, l.leg_id"
         ).fetchall()
         conn.close()
     except sqlite3.Error:
@@ -3387,6 +3397,11 @@ def generate_bundle_from_draft(draft_id: int, draft_text: str) -> dict:
     ``replay/bundle.bundle_from_document``(모르는 키·타입·no-retreat·오름차순 전부 거절)
     ③무기고 SPEC 대조(strategy_id 실존 + overrides 키가 선언된 파라미터인지). 실패는 사유
     문자열로 반환한다 — 거짓 성공 없음. 생성 기록은 초안 큐 JSONL 에 append(파생 view 재료).
+
+    컨텍스트 계약(2026-08-17, §2-D L1): 이 호출부는 "지금 상태"를 쓰지 않는다 — 재료는 무기고
+    **SPEC 메뉴**(전략별 선언 파라미터·sides·style)이고, 공유 컨텍스트 roster 섹션은 성적·가동
+    여부만 담지 오버라이드 가능한 파라미터 목록을 담지 않는다(담으면 예산이 SPEC 덤프로 찬다).
+    따라서 ``_arsenal_specs`` 로컬 추출을 유지한다.
     """
     text = (draft_text or "").strip()
     if not text:
@@ -3480,11 +3495,85 @@ def generate_bundle_from_draft(draft_id: int, draft_text: str) -> dict:
     }
 
 
+#: 방향 AI 산출 durable store — 나머지 LLM 산출 3종(desk_brief·manage_shadow·trade_review)과
+#: 같은 계약: 단일행(여기선 심볼당 1행) + 입력 digest. 종전엔 메모리 캐시뿐이라 데스크를 재시작하면
+#: 방금 만든 판독이 사라지고 같은 입력으로 로컬 LLM 을 다시 태웠다(§2-D L4).
+_DIRECTION_AI_DB = PROJECT_ROOT / "data" / "auto_trade_runtime" / "ollama_direction_ai.sqlite3"
+
+
+def _direction_ai_store(path: Path | None = None) -> sqlite3.Connection:
+    connection = sqlite3.connect(str(path or _DIRECTION_AI_DB), timeout=10.0)
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS direction_ai ("
+        "  symbol TEXT PRIMARY KEY,"
+        "  input_digest TEXT NOT NULL,"
+        "  payload_json TEXT NOT NULL,"
+        "  model TEXT,"
+        "  generated_at TEXT NOT NULL)"
+    )
+    return connection
+
+
+def direction_ai_stored(symbol: str, input_digest: str) -> dict | None:
+    """같은 입력 digest 의 durable 판독(재시작 생존). 없거나 digest 가 다르면 None."""
+    if not _DIRECTION_AI_DB.exists():
+        return None
+    try:
+        connection = sqlite3.connect(
+            f"file:{_DIRECTION_AI_DB}?mode=ro", uri=True, timeout=2.0
+        )
+        try:
+            row = connection.execute(
+                "SELECT payload_json, generated_at FROM direction_ai "
+                "WHERE symbol = ? AND input_digest = ?",
+                (symbol, input_digest),
+            ).fetchone()
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        return None
+    if row is None:
+        return None
+    try:
+        payload = json.loads(row[0])
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    payload["stored_at"] = row[1]
+    payload["from_store"] = True
+    return payload
+
+
+def _direction_ai_persist(symbol: str, input_digest: str, payload: dict) -> None:
+    """산출 저장(실패해도 판독 자체는 살린다 — 저장 실패가 화면을 죽이지 않게)."""
+    try:
+        _DIRECTION_AI_DB.parent.mkdir(parents=True, exist_ok=True)
+        connection = _direction_ai_store()
+        try:
+            connection.execute(
+                "INSERT OR REPLACE INTO direction_ai VALUES (?,?,?,?,?)",
+                (
+                    symbol,
+                    input_digest,
+                    json.dumps(payload, ensure_ascii=False),
+                    payload.get("model"),
+                    _utc_now().isoformat(),
+                ),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+    except (sqlite3.Error, OSError) as exc:
+        print(f"direction_ai persist failed: {type(exc).__name__}: {exc}", flush=True)
+
+
 def direction_ai(symbol: str, panel: dict, extras: dict) -> dict:
     """방향 데이터 전 축 + 관찰 스냅샷을 로컬 LLM 에 넣어 한국어 방향성 판독을 받는다.
 
     로컬 ollama 전용(유출 0) · 실패 = blank_reason 정직 표기 · 판독은 참고 서술이지
-    봇 판정이 아니다(캐비앳 고정 — desk_brief 와 같은 규율).
+    봇 판정이 아니다(캐비앳 고정 — desk_brief 와 같은 규율). 산출은 durable store 에 남는다
+    (입력 digest 로 잠금 — 재시작 후 같은 입력이면 LLM 을 다시 태우지 않는다).
     """
     direction = extras.get("direction") if isinstance(extras.get("direction"), dict) else {}
     packet = {
@@ -3559,6 +3648,9 @@ def direction_ai(symbol: str, panel: dict, extras: dict) -> dict:
     input_digest = hashlib.sha256(digest_json.encode("utf-8")).hexdigest()[:16]
 
     def _produce():
+        stored = direction_ai_stored(symbol, input_digest)
+        if stored is not None:
+            return stored          # durable 재사용 — 같은 증거로 LLM 을 다시 태우지 않는다
         prompt = (
             "너는 결정 엔진이 아니라 암호화폐 관찰 근거의 중요도 선택기다. "
             f"아래 JSON은 {symbol}의 읽기 전용 증거다.\n"
@@ -3611,11 +3703,13 @@ def direction_ai(symbol: str, panel: dict, extras: dict) -> dict:
             f"({direction.get('decision') or 'ABSTAIN'}). {calibration_note}."
         )
         text = " ".join([header, *(details or ["설명 가능한 신선한 방향 근거가 없습니다."])])
-        return {"available": True, "text": text, "model": ollama_model(),
-                "input_digest": input_digest,
-                "grounding": grounding,
-                "selected_evidence_ids": selected_ids,
-                "caveat": "결정론적 증거의 로컬 AI 설명 — 봇 판정·매매와 무관"}
+        result = {"available": True, "text": text, "model": ollama_model(),
+                  "input_digest": input_digest,
+                  "grounding": grounding,
+                  "selected_evidence_ids": selected_ids,
+                  "caveat": "결정론적 증거의 로컬 AI 설명 — 봇 판정·매매와 무관"}
+        _direction_ai_persist(symbol, input_digest, result)
+        return result
 
     result = _cached_or_failure(
         f"dir_ai:{symbol}:{input_digest}", _produce, ttl=300.0, failure_ttl=0.0
@@ -3627,7 +3721,8 @@ def direction_ai(symbol: str, panel: dict, extras: dict) -> dict:
                       "blank_reason": "생성 실패(캐시 미적중)"}
 
 
-__all__ = ["SYMBOLS", "direction_ai", "direction_panel", "markets_payload",
+__all__ = ["SYMBOLS", "build_reader", "direction_ai", "direction_panel", "llm_context",
+           "llm_context_cached", "manage_decision_mix", "markets_payload",
            "observe_payload", "perf_series"]
 
 
@@ -3787,3 +3882,506 @@ def graduation_apply(payload: dict) -> dict:
             else f"승인 처리됨 — 현재 상태 {state}"
         ),
     }
+
+
+# ── LLM 컨텍스트 단일 조립 (DESIGN_FLESH_AND_SKIN §2-D L1) ────────────────────────
+# 문제: 로컬 LLM 호출 5지점이 각자 sqlite 를 열어 "지금 상태"를 제 방식대로 추렸다(4중 조립,
+# 스키마 버전·토큰 예산·as_of 규약 0). 여기 하나가 그 조립의 **승격**이다 — 새 데이터 경로가
+# 아니라 데스크가 이미 UI 용으로 만들던 조립(trade_extras · daily_review · strategy_roster ·
+# _replay_scorecards · v3_admin/v3_status)을 LLM 스키마로 재배치한 것뿐이다(§7-8③ 이원화 금지).
+#
+# 계약:
+#   * 섹션마다 자기 ``as_of`` 와 ``source`` 를 들고 다닌다(어느 원장 어느 시각인지 없이 LLM 에
+#     먹이지 않는다).
+#   * ``token_budget`` 초과분은 **리스트 꼬리**만 잘라내고, 잘랐다는 사실을 섹션이 스스로
+#     선언한다(``truncated``·``omitted_count``) — 객체 중간을 자르거나 조용히 비우지 않는다.
+#   * 읽기 전용. 이 조립은 주문·kill·파라미터 어디에도 닿지 않는다.
+
+CONTEXT_SCHEMA_VERSION = 1
+CONTEXT_DEFAULT_TOKEN_BUDGET = 4000
+#: 토큰 추정 = 문자수/4 휴리스틱(모델 토크나이저 비의존 — 예산은 상한 가드지 정밀 회계가 아니다).
+_CONTEXT_CHARS_PER_TOKEN = 4
+_CONTEXT_MIN_TOKEN_BUDGET = 200
+_CONTEXT_MAX_TOKEN_BUDGET = 64_000
+_CONTEXT_DECISION_LIMIT = 20
+_CONTEXT_ROSTER_LIMIT = 24
+_CONTEXT_REPLAY_LIMIT = 12
+_CONTEXT_TTL = 15.0
+#: 예산 초과 시 꼬리를 먼저 잃는 순서 — 가장 늦게 잘리는 것이 "지금 상태"(계정·포지션)다.
+_CONTEXT_TRUNCATION_ORDER: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("replay", ("strategies",)),
+    ("roster", ("strategies",)),
+    ("data_health", ("signals", "observations")),
+    ("today", ("reject_top", "abstain_top", "zero_entry_symbols",
+               "risk_deny_top", "gate_top_reasons", "by_strategy")),
+    ("recent_decisions", ("items",)),
+    ("account", ("positions",)),
+)
+_CONTEXT_SECTION_ORDER = tuple(name for name, _ in _CONTEXT_TRUNCATION_ORDER)
+
+
+def build_reader():
+    """CryptoReader 인스턴스 팩토리 — 데스크·LLM 스크립트 공통(리더 생성 이원화 금지)."""
+    from config.settings import Settings
+    from dashboard.crypto_reader import CryptoReader
+
+    return CryptoReader(str(Settings.crypto_dashboard_path))
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _kst_iso(moment: datetime) -> str:
+    return moment.astimezone(timezone(timedelta(hours=9))).isoformat(timespec="seconds")
+
+
+def _symbol_of_position(position_id) -> str | None:
+    """position_id = ``scenario:leg:symbol:side`` (effect_store 규칙)."""
+    parts = str(position_id or "").split(":")
+    return parts[2] if len(parts) >= 4 else None
+
+
+def _est_tokens(payload) -> int:
+    return len(json.dumps(payload, ensure_ascii=False)) // _CONTEXT_CHARS_PER_TOKEN
+
+
+def _apply_token_budget(sections: dict, token_budget: int) -> dict:
+    """리스트 꼬리만 잘라 예산에 맞춘다 — 자른 사실은 섹션이 선언한다(조용한 소실 금지)."""
+    for name, _keys in _CONTEXT_TRUNCATION_ORDER:
+        section = sections.get(name)
+        if isinstance(section, dict):
+            section.setdefault("truncated", False)
+            section.setdefault("omitted_count", 0)
+    while _est_tokens(sections) > token_budget:
+        dropped = False
+        for name, keys in _CONTEXT_TRUNCATION_ORDER:
+            section = sections.get(name)
+            if not isinstance(section, dict):
+                continue
+            candidates = [
+                key for key in keys
+                if isinstance(section.get(key), list) and section[key]
+            ]
+            if not candidates:
+                continue
+            target = max(candidates, key=lambda key: len(section[key]))
+            section[target].pop()          # 꼬리 1건 — 객체 중간은 절대 자르지 않는다
+            section["truncated"] = True
+            section["omitted_count"] += 1
+            dropped = True
+            break
+        if not dropped:
+            break                          # 더 뺄 리스트가 없다 = 예산보다 뼈대가 크다
+    return sections
+
+
+def _context_account(reader, moment: datetime) -> dict:
+    """계정·포지션·kill — v3_account(효과 원장) + v3_admin(kill authority) 인용."""
+    raw = _cached("ins_account", 30.0, lambda: reader.v3_account(150)) or {}
+    admin = _cached("ins_admin", 10.0, lambda: reader.v3_admin()) or {}
+    kill = admin.get("kill") or {}
+    account = raw.get("account") or {}
+    positions = [
+        {
+            "position_id": row.get("position_id"),
+            "symbol": row.get("symbol"),
+            "side": row.get("side"),
+            "strategy_id": row.get("signal_engine"),
+            "style": row.get("trade_style"),
+            "quantity": row.get("qty"),
+            "entry_price": row.get("entry_price"),
+            "mark_price": row.get("mark_price"),
+            "unrealized_pnl_usdt": row.get("unrealized_pnl_usdt"),
+            "stop_loss": row.get("stop_loss"),
+            "take_profit_1": row.get("take_profit_1"),
+            "hold_min": row.get("hold_min"),
+        }
+        for row in (raw.get("open_positions") or [])
+    ]
+    return {
+        "as_of": moment.isoformat(),
+        "source": "runtime.sqlite3 shadow account (v3_account) + kill authority (v3_admin)",
+        "available": bool(raw.get("available")),
+        "reason": raw.get("reason"),
+        "equity": {
+            "seed": account.get("seed"),
+            "balance": account.get("balance"),
+            "total_realized_net": account.get("total_realized_net"),
+            "today_realized": account.get("today_realized"),
+            "fees_paid": account.get("fees_paid"),
+        },
+        "summary": raw.get("summary") or {},
+        "open_count": len(positions),
+        "kill": {
+            "available": kill.get("available"),
+            "kill_entries": kill.get("kill_entries"),
+            "kill_reason": kill.get("kill_reason"),
+            "kill_tripped_at": kill.get("kill_tripped_at"),
+            "reason": kill.get("reason"),
+        },
+        "positions": positions,
+    }
+
+
+def _context_today(reader, moment: datetime) -> dict:
+    """오늘(KST) 체결·성적·깔때기 — daily_review + trade_extras(게이트·리스크) + 일 롤업."""
+    review = _cached("ins_review", 30.0, lambda: reader.daily_review()) or {}
+    extras = _cached("ctx_trade_extras", 20.0, lambda: trade_extras(reader)) or {}
+    graded = review.get("graded") or {}
+    today = graded.get("today") or {}
+    entries = review.get("entries") or {}
+    missed = review.get("missed") or {}
+    risk = extras.get("risk") or {}
+    gate = extras.get("gate") or {}
+    kst_day = review.get("kst_day")
+    return {
+        "as_of": review.get("as_of") or moment.isoformat(),
+        "source": (
+            "daily_review(exit_reviews · shadow_account_fills · scan_dispositions) + "
+            "trade_extras(binding_telemetry · risk_decisions) + desk_rollups(daily_strategy_rollup)"
+        ),
+        "available": bool(graded.get("available") or entries.get("available")),
+        "reason": graded.get("reason") or entries.get("reason"),
+        "kst_day": kst_day,
+        "closes": today.get("count"),
+        "good": today.get("good"),
+        "regret": today.get("regret"),
+        "unevaluable": today.get("unevaluable"),
+        "net_r_sum": today.get("net_r_sum"),
+        "entry_count": (entries.get("today") or {}).get("count"),
+        "entry_symbols": (entries.get("today") or {}).get("symbols") or {},
+        "funnel": {
+            "available": missed.get("available"),
+            "reason": missed.get("reason"),
+            "cells_today": missed.get("cells_today"),
+            "abstain_total": missed.get("abstain_total"),
+            "scope_note": missed.get("scope_note"),
+        },
+        "abstain_top": [
+            {"reason": row.get("reason"), "label": row.get("label"), "count": row.get("count")}
+            for row in (missed.get("abstain_top") or [])
+        ],
+        "reject_top": [
+            {"reason": row.get("reason"), "label": row.get("label"), "count": row.get("count")}
+            for row in (missed.get("reject_top") or [])
+        ],
+        "zero_entry_symbols": list(missed.get("zero_entry_symbols") or []),
+        "risk_today": risk.get("today") or {},
+        "risk_deny_top": list(risk.get("deny_top") or []),
+        "gate_top_reasons": list(gate.get("top_reasons") or []),
+        "by_strategy": _context_rollup_rows(kst_day),
+    }
+
+
+def _context_rollup_rows(kst_day: str | None) -> list[dict]:
+    """오늘의 전략별 롤업 셀 — 원장 재스캔 대신 사전집계 테이블을 읽는다(L3 소비자)."""
+    try:
+        import daily_rollup
+    except ImportError:  # 패키지 경로로 로드된 경우
+        from scripts.ops import daily_rollup  # type: ignore[no-redef]
+    _cached("rollup_refresh", 60.0, daily_rollup.refresh_rollups)
+    rows = daily_rollup.daily_strategy_rows(kst_day=kst_day) if kst_day else []
+    return [
+        {
+            "strategy_id": row.get("strategy_id"),
+            "closes": row.get("closes"),
+            "wins": row.get("wins"),
+            "net_r_sum": row.get("net_r_sum"),
+            "fees_quote": row.get("fees_quote"),
+        }
+        for row in rows
+    ]
+
+
+def manage_decision_mix(*, now: datetime | None = None, learning_db: Path | None = None) -> dict:
+    """오늘(KST) 관리 판정의 상황·액션 분포 — blob 표현식 인덱스의 소비자.
+
+    ``manage_decisions.record_json`` 안의 situation/action 은 종전엔 전 행 파이썬 파싱이었다.
+    ``idx_manage_decisions_kst_day_situation``(KST일 · $.situation · $.action 표현식 인덱스)이
+    있으면 이 질의는 그 날 조각만 인덱스로 훑는다(decision_journal._initialize).
+
+    표현식은 인덱스 정의와 **글자 그대로 같아야** 한다(인덱스 사용 조건) — 그리고 손상 blob
+    한 행이 집계 전체를 죽이지 않도록 ``iif(json_valid(...))`` 로 감싼 형태가 그 정의다.
+    손상 행은 ``unreadable`` 버킷으로 정직하게 세어진다(조용히 사라지지 않는다).
+    """
+    db = Path(learning_db) if learning_db is not None else _LEARNING_DB
+    moment = now or _utc_now()
+    kst_day = moment.astimezone(timezone(timedelta(hours=9))).date().isoformat()
+    out: dict = {"available": False, "reason": None, "kst_day": kst_day,
+                 "total": 0, "by_situation": [], "by_action": []}
+    if not db.exists():
+        out["reason"] = f"관리 판정 저널 없음: {db.name}"
+        return out
+    day_expr = "substr(datetime(observed_at,'+9 hours'),1,10)"
+    safe_json = "iif(json_valid(record_json), record_json, '{}')"
+    try:
+        connection = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2.0)
+        try:
+            rows = connection.execute(
+                f"SELECT json_extract({safe_json},'$.situation') AS situation, "  # noqa: S608
+                f"json_extract({safe_json},'$.action') AS action, COUNT(*) AS n "
+                f"FROM manage_decisions WHERE {day_expr} = ? "
+                "GROUP BY situation, action",
+                (kst_day,),
+            ).fetchall()
+        finally:
+            connection.close()
+    except sqlite3.Error as exc:
+        out["reason"] = f"관리 판정 읽기 실패: {exc}"
+        return out
+    situations: dict[str, int] = {}
+    actions: dict[str, int] = {}
+    total = 0
+    for situation, action, count in rows:
+        total += int(count or 0)
+        situation_code = "unreadable" if situation is None else str(situation)
+        action_code = "unreadable" if action is None else str(action)
+        situations[situation_code] = situations.get(situation_code, 0) + int(count or 0)
+        actions[action_code] = actions.get(action_code, 0) + int(count or 0)
+    unreadable = "판독 불가(손상 기록)"
+    out.update({
+        "available": True,
+        "total": total,
+        "reason": None if total else "오늘(KST) 관리 판정 없음.",
+        "by_situation": [
+            {"code": code,
+             "label": unreadable if code == "unreadable" else SITUATION_KR.get(code, code),
+             "count": n}
+            for code, n in sorted(situations.items(), key=lambda kv: -kv[1])
+        ],
+        "by_action": [
+            {"code": code,
+             "label": unreadable if code == "unreadable" else ACTION_KR.get(code, code),
+             "count": n}
+            for code, n in sorted(actions.items(), key=lambda kv: -kv[1])
+        ],
+    })
+    return out
+
+
+def _context_recent_decisions(reader, moment: datetime) -> dict:
+    """최근 관리 판정 N건 — 상황·액션·사유 원문 인용(재판정 0)."""
+    raw = _cached(
+        "ctx_decisions", 15.0, lambda: reader.v3_decisions(_CONTEXT_DECISION_LIMIT)
+    ) or {}
+    items = [
+        {
+            "ts": row.get("ts"),
+            "position_id": row.get("position_id"),
+            "symbol": _symbol_of_position(row.get("position_id")),
+            "situation": row.get("situation"),
+            "situation_label": SITUATION_KR.get(row.get("situation"), row.get("situation")),
+            "action": row.get("action"),
+            "action_label": ACTION_KR.get(row.get("action"), row.get("action")),
+            "route": row.get("route"),
+            "reason": row.get("reason"),
+            "favorable_r": row.get("favorable_r"),
+            "max_favorable_r": row.get("max_favorable_r"),
+            "suppressed": list(row.get("suppressed") or []),
+        }
+        for row in (raw.get("decisions") or [])
+    ]
+    return {
+        "as_of": moment.isoformat(),
+        "source": "learning.sqlite3 manage_decisions (v3_decisions)",
+        "available": bool(raw.get("available")),
+        "reason": raw.get("reason"),
+        "requested": _CONTEXT_DECISION_LIMIT,
+        "items": items,
+        "today_mix": _cached("ctx_manage_mix", 30.0, manage_decision_mix) or {},
+    }
+
+
+def _context_roster(reader, moment: datetime) -> dict:
+    """가동 중인 무기 + 최신 성적표 판정(관리 매뉴얼·홀드아웃 라벨 포함)."""
+    roster = _cached("ctx_roster", 60.0, lambda: strategy_roster(reader)) or {}
+    rows = roster.get("rows") or []
+    active = [row for row in rows if row.get("active")]
+    strategies = []
+    for row in active[:_CONTEXT_ROSTER_LIMIT]:
+        card = (row.get("backtests") or [{}])[0]
+        strategies.append({
+            "id": row.get("id"),
+            "name": row.get("name"),
+            "style": row.get("style"),
+            "family": row.get("family"),
+            "live_closes": row.get("n"),
+            "live_win_pct": row.get("win_pct"),
+            "live_net_r": row.get("net_r"),
+            "low_sample": row.get("low_sample"),
+            "queued": row.get("queued"),
+            "last_backtest": {
+                "dataset": card.get("dataset"),
+                "verdict": card.get("verdict"),
+                "closes": card.get("closes"),
+                "net_r": card.get("net_r"),
+                "win_rate_pct": card.get("win_rate_pct"),
+                "playbook": card.get("playbook"),
+                "manage_mode": card.get("manage_mode"),
+                "holdout": card.get("holdout"),
+                "holdout_label": card.get("holdout_kr"),
+            } if card else None,
+        })
+    return {
+        "as_of": moment.isoformat(),
+        "source": "auto_trade.weapons manifests + replay batches + v3_account (strategy_roster)",
+        "available": bool(rows),
+        "reason": None if rows else "무기 매니페스트를 읽지 못했습니다.",
+        "active_count": len(active),
+        "disabled_count": len(rows) - len(active),
+        "strategies": strategies,
+    }
+
+
+def _context_data_health(reader, moment: datetime) -> dict:
+    """관측 신선도 · 레인 생존신호 · kill 래치 — 이 컨텍스트를 믿어도 되는지의 근거."""
+    status = _cached("ins_status", 10.0, lambda: reader.v3_status()) or {}
+    observations = status.get("observations") or {}
+    admin = _cached("ins_admin", 10.0, lambda: reader.v3_admin()) or {}
+    liveness = admin.get("liveness") or status.get("liveness") or {}
+    kill = status.get("kill") or {}
+    return {
+        "as_of": liveness.get("as_of") or moment.isoformat(),
+        "source": "observations.sqlite3 flow_observations + liveness signals + kill authority",
+        "available": bool(observations.get("available")),
+        "reason": observations.get("reason"),
+        "kill_latch": {
+            "available": kill.get("available"),
+            "kill_entries": kill.get("kill_entries"),
+            "kill_reason": kill.get("kill_reason"),
+            "kill_tripped_at": kill.get("kill_tripped_at"),
+        },
+        "today_counts": liveness.get("today") or {},
+        "signals": [
+            {
+                "label": signal.get("label"),
+                "lane": signal.get("lane"),
+                "last": signal.get("last"),
+                "age_min": signal.get("age_min"),
+                "error": signal.get("error"),
+            }
+            for signal in (liveness.get("signals") or [])
+        ],
+        "observations": [
+            {
+                "symbol": row.get("symbol"),
+                "age_min": row.get("age_min"),
+                "mark_price": row.get("mark_price"),
+                "funding_rate": row.get("funding_rate"),
+                "taker_ratio": row.get("taker_ratio"),
+            }
+            for row in (observations.get("symbols") or [])
+        ],
+    }
+
+
+def _replay_batches_as_of() -> str | None:
+    """성적표 파일 중 최신 수정 시각(UTC ISO) — 배치 성적의 나이를 숨기지 않는다."""
+    root = PROJECT_ROOT / "data" / "replay" / "batches"
+    if not root.is_dir():
+        return None
+    stamps = []
+    for path in root.glob("*.json"):
+        try:
+            stamps.append(path.stat().st_mtime)
+        except OSError:
+            continue
+    if not stamps:
+        return None
+    return datetime.fromtimestamp(max(stamps), timezone.utc).isoformat()
+
+
+def _context_replay(moment: datetime) -> dict:
+    """최신 배치 성적표 요약 — 전략 카드와 같은 조립(_replay_scorecards) 인용."""
+    cards = _cached("replay_scorecards", 300.0, _replay_scorecards) or {}
+    verdicts: dict[str, int] = {}
+    datasets: set[str] = set()
+    rows = []
+    for strategy_id, entries in cards.items():
+        for entry in entries:
+            verdict = str(entry.get("verdict") or "unknown")
+            verdicts[verdict] = verdicts.get(verdict, 0) + 1
+            if entry.get("dataset"):
+                datasets.add(str(entry["dataset"]))
+        best = entries[0] if entries else {}
+        rows.append({
+            "id": strategy_id,
+            "dataset": best.get("dataset"),
+            "verdict": best.get("verdict"),
+            "closes": best.get("closes"),
+            "net_r": best.get("net_r"),
+            "win_rate_pct": best.get("win_rate_pct"),
+            "profit_factor": best.get("profit_factor"),
+            "max_dd_pct": best.get("max_dd_pct"),
+            "manage_mode": best.get("manage_mode"),
+            "holdout": best.get("holdout"),
+            "holdout_label": best.get("holdout_kr"),
+        })
+    rows.sort(key=lambda row: (row["net_r"] is None, -(row["net_r"] or 0.0), str(row["id"])))
+    return {
+        "as_of": _replay_batches_as_of() or moment.isoformat(),
+        "source": "data/replay/batches/*.json (_replay_scorecards)",
+        "available": bool(cards),
+        "reason": None if cards else "배치 성적표 파일이 없습니다(백테스트 미실행).",
+        "datasets": sorted(datasets),
+        "verdict_counts": verdicts,
+        "strategies": rows[:_CONTEXT_REPLAY_LIMIT],
+    }
+
+
+def llm_context(reader, *, token_budget: int | None = None) -> dict:
+    """LLM 이 먹는 **단일** 컨텍스트 — 지금 상태 + 최근 판정 + 그 근거(스키마 버전·토큰 예산).
+
+    호출부(데스크 ``GET /api/context``·로컬 LLM 스크립트)는 전부 이 함수 하나를 통과한다 —
+    "지금 상태"의 조립은 프로젝트에 하나만 존재한다.
+    """
+    try:
+        budget = int(token_budget) if token_budget is not None else CONTEXT_DEFAULT_TOKEN_BUDGET
+    except (TypeError, ValueError):
+        budget = CONTEXT_DEFAULT_TOKEN_BUDGET
+    budget = max(_CONTEXT_MIN_TOKEN_BUDGET, min(_CONTEXT_MAX_TOKEN_BUDGET, budget))
+
+    moment = _utc_now()
+    sections = {
+        "account": _context_account(reader, moment),
+        "today": _context_today(reader, moment),
+        "recent_decisions": _context_recent_decisions(reader, moment),
+        "roster": _context_roster(reader, moment),
+        "data_health": _context_data_health(reader, moment),
+        "replay": _context_replay(moment),
+    }
+    sections = _apply_token_budget(sections, budget)
+    truncated = [name for name in _CONTEXT_SECTION_ORDER if sections[name].get("truncated")]
+    estimated = _est_tokens(sections)
+    payload = {
+        "schema_version": CONTEXT_SCHEMA_VERSION,
+        "as_of": {"utc": moment.isoformat(), "kst": _kst_iso(moment)},
+        "token_budget": budget,
+        "estimated_tokens": estimated,
+        "token_estimator": "len(json)/4 heuristic",
+        # 리스트를 전부 비워도 섹션 뼈대(상태·사유·출처)는 남는다 — 예산이 그 바닥보다
+        # 작으면 조용히 넘기지 않고 못 맞췄다고 말한다(§3-O⑤ 숨김 금지).
+        "budget_met": estimated <= budget,
+        "truncated_sections": truncated,
+        "sections": sections,
+        "note": (
+            "읽기 전용 관측 컨텍스트 — 봇 원장 인용(재판정 0). 이 문서는 주문·kill·파라미터를 "
+            "바꾸지 않는다. 섹션이 truncated=true 면 리스트 꼬리가 예산 때문에 빠진 것이다."
+        ),
+    }
+    if not payload["budget_met"]:
+        payload["budget_note"] = (
+            f"리스트를 전부 비워도 섹션 뼈대가 예산을 넘습니다(추정 {estimated} > {budget} 토큰) "
+            "— 예산을 올리거나 이 문서를 섹션 단위로 나눠 쓰십시오."
+        )
+    return payload
+
+
+def llm_context_cached(reader, *, token_budget: int | None = None) -> dict:
+    """짧은 TTL 캐시 — 같은 틱에 여러 소비자가 불러도 원장을 다시 훑지 않는다."""
+    budget = token_budget if token_budget is not None else CONTEXT_DEFAULT_TOKEN_BUDGET
+    return _cached(
+        f"llm_context:{budget}", _CONTEXT_TTL, lambda: llm_context(reader, token_budget=budget)
+    ) or {"schema_version": CONTEXT_SCHEMA_VERSION, "sections": {},
+          "reason": _cached_reason(f"llm_context:{budget}") or "컨텍스트 조립 실패"}

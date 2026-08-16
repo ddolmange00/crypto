@@ -218,6 +218,27 @@ class SqliteDecisionJournal:
                 -- Pure additive DDL (idempotent, no row rewrite, digests untouched).
                 CREATE INDEX IF NOT EXISTS idx_manage_decisions_position_seq
                     ON manage_decisions (position_id, seq);
+                -- L2 (2026-08-17): the blob is not queryable — every "what happened today"
+                -- read parses EVERY ``record_json`` row in Python (desk liveness count,
+                -- desk_data.manage_decision_mix). This expression index makes the KST-day
+                -- slice + situation/action tally an index seek instead of a full table scan
+                -- plus JSON parse. Same additive DDL contract as the index above: idempotent,
+                -- no row rewrite, digests untouched (``record_json`` is read, never modified).
+                --
+                -- ``iif(json_valid(...))`` is load-bearing: measured on this interpreter
+                -- (sqlite 3.49.1), a bare ``json_extract`` over a table containing ONE malformed
+                -- blob raises "malformed JSON" — aborting CREATE INDEX and therefore this
+                -- journal's construction, so a single tampered row would stop the bot from
+                -- booting. Wrapped, such a row indexes as NULL and the read reports it as
+                -- unreadable instead of losing the whole tally (the read guard in
+                -- ``_row_to_record`` still rejects tampered rows on the record path).
+                -- Requires expression indexes (SQLite >= 3.9), JSON1 (>= 3.38), iif() (>= 3.32).
+                CREATE INDEX IF NOT EXISTS idx_manage_decisions_kst_day_situation
+                    ON manage_decisions (
+                        substr(datetime(observed_at,'+9 hours'),1,10),
+                        json_extract(iif(json_valid(record_json), record_json, '{}'),'$.situation'),
+                        json_extract(iif(json_valid(record_json), record_json, '{}'),'$.action')
+                    );
                 """
             )
             install_capture_receipt_schema(connection)

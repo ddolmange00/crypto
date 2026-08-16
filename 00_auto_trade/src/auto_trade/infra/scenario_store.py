@@ -783,6 +783,25 @@ class SqliteScenarioStore:
                 -- to hold the write lock past ``timeout`` and starve concurrent ``write_candidate``.
                 CREATE INDEX IF NOT EXISTS idx_scenarios_expires_at
                     ON scenarios(expires_at);
+                -- L2 (2026-08-17): ``runtime_json.state`` is the one leg field every operator
+                -- projection filters on (desk_data._active_plans_from_store: waiting/approaching/
+                -- armed), and it lived only inside the blob — so that read parsed every leg row,
+                -- terminal ones included, and the terminal set grows without bound between reaps.
+                -- Additive expression index (idempotent DDL, no row rewrite): the filter becomes
+                -- an index lookup.
+                --
+                -- The ``iif(json_valid(...))`` wrapper is NOT decoration. Measured on this
+                -- interpreter (sqlite 3.49.1): a bare ``json_extract`` over a table holding ONE
+                -- malformed blob raises "malformed JSON" — which would abort CREATE INDEX and
+                -- therefore this store's construction, i.e. one corrupt leg row would stop the bot
+                -- from booting. Wrapped, a corrupt row indexes as NULL (excluded), exactly matching
+                -- the per-row isolation the projection already promises. Readers MUST use this same
+                -- expression (same reason + so the index is usable).
+                -- Requires expression indexes (SQLite >= 3.9), JSON1 (>= 3.38), iif() (>= 3.32).
+                CREATE INDEX IF NOT EXISTS idx_scenario_legs_state
+                    ON scenario_legs(
+                        json_extract(iif(json_valid(runtime_json), runtime_json, '{}'),'$.state')
+                    );
                 """
             )
             self._migrate_setup_columns(connection)

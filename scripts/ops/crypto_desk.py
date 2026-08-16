@@ -7,6 +7,7 @@
 * GET  ``/``            — 앱 UI(``desk_ui.html``: 로딩→홈/브리핑/자동매매/성과/백테스트).
 * GET  ``/api/status``  — 봇(프로세스 프로브)·kill·포지션 요약.
 * GET  ``/api/trade`` · ``/api/overview`` · ``/api/briefing`` — 구 대시보드 내용의 앱 자체 데이터면.
+* GET  ``/api/context`` — LLM 컨텍스트 단일 표면(스키마 버전·섹션별 as_of·토큰 예산·절단 선언).
 * POST ``/api/ctl``     — {target: bot, action: start|stop|restart} → ``./ctl`` 위임.
 * POST ``/api/kill``    — {op: manual|clear, reason} → ``python3 -m auto_trade.app kill-manual/clear``.
 * POST ``/api/bundle_draft`` — 자연어 전략 초안 큐(Replay Lab 입력 대기열).
@@ -294,10 +295,11 @@ def _reader():
     global _READER
     with _READER_LOCK:
         if _READER is None:
-            from config.settings import Settings
-            from dashboard.crypto_reader import CryptoReader
+            import desk_data
 
-            _READER = CryptoReader(str(Settings.crypto_dashboard_path))
+            # 리더 생성은 desk_data 팩토리 하나만 쓴다 — 데스크와 LLM 스크립트가 같은
+            # 조립(llm_context)을 같은 소스로 읽게 하기 위한 단일 진입점(이원화 금지).
+            _READER = desk_data.build_reader()
         return _READER
 
 
@@ -1116,6 +1118,20 @@ class DeskHandler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/llm/status":
             self._json(200, _llm_status(probe=True))
+            return
+        if self.path.startswith("/api/context"):
+            # LLM 컨텍스트 단일 표면 — "지금 상태 + 최근 판정 + 그 근거"를 스키마 버전·토큰
+            # 예산과 함께 한 번에 준다(§2-D L1). 읽기 전용이고 조립 SSOT 는 desk_data.llm_context
+            # 하나뿐이다 — 인프로세스 소비자(로컬 LLM 스크립트)는 같은 함수를 직접 부른다.
+            import urllib.parse
+            import desk_data
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            raw_budget = (query.get("token_budget") or [None])[0]
+            payload = _cached(
+                f"api_context:{raw_budget}",
+                lambda: desk_data.llm_context(_reader(), token_budget=raw_budget),
+            )
+            self._json(200, payload or _unavailable(f"api_context:{raw_budget}"))
             return
         if self.path == "/api/graduation":
             # 셀 졸업 승인 큐(read) — 봇 proof lane 의 제안을 quoted 로 표시(재유도 0).

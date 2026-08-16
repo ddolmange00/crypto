@@ -1824,3 +1824,58 @@ def test_execution_preference_change_is_not_the_same_trade(tmp_path):
     assert store.write_candidate(shifted) == WRITE_SUPERSEDED
     rows = store.active_scenarios(NOW)
     assert [row.candidate.scenario_id for row in rows] == ["scn-e2"]
+
+
+# ── L2 blob 질의 인덱스 (2026-08-17) — leg 상태가 SQL 로 걸러지게 한다 ──
+
+
+def test_initialize_installs_the_leg_state_expression_index(tmp_path) -> None:
+    """추가 전용 DDL: runtime_json.state 표현식 인덱스가 멱등하게 생긴다."""
+    store = _store(tmp_path)
+    SqliteScenarioStore(store._path)  # 재구성 = CREATE INDEX IF NOT EXISTS no-op
+
+    with sqlite3.connect(store._path) as connection:
+        indexes = {
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='scenario_legs'"
+            )
+        }
+    assert "idx_scenario_legs_state" in indexes
+
+
+def test_watchable_leg_filter_uses_the_state_index(tmp_path) -> None:
+    """데스크 도면 투영의 상태 필터(waiting/approaching/armed)가 인덱스를 탄다."""
+    store = _store(tmp_path)
+    query = (
+        "SELECT s.scenario_id FROM scenarios s JOIN scenario_legs l "
+        "ON l.scenario_id = s.scenario_id WHERE s.status='active' "
+        "AND json_extract(iif(json_valid(l.runtime_json), l.runtime_json, '{}'),'$.state') "
+        "IN ('waiting','approaching','armed')"
+    )
+    with sqlite3.connect(store._path) as connection:
+        plan = " ".join(str(row[-1]) for row in connection.execute(f"EXPLAIN QUERY PLAN {query}"))
+    assert "idx_scenario_legs_state" in plan
+
+
+def test_a_malformed_leg_blob_cannot_break_store_construction(tmp_path) -> None:
+    """손상 leg blob 한 행이 부팅을 막지 않는다(맨 json_extract 인덱스면 CREATE INDEX 가 죽는다).
+
+    실측(sqlite 3.49.1): 손상 JSON 행이 하나만 있어도 맨 ``json_extract`` 표현식 인덱스는
+    "malformed JSON" 으로 생성 실패한다 → 이 store 를 만드는 봇이 뜨지 못한다.
+    """
+    store = _store(tmp_path)
+    with sqlite3.connect(store._path) as connection:
+        connection.execute(
+            "INSERT INTO scenario_legs (scenario_id, leg_id, runtime_json, revision) "
+            "VALUES ('broken','leg-1','{broken',1)"
+        )
+
+    SqliteScenarioStore(store._path)  # 재구성(=봇 부팅 경로)이 손상 행에도 살아남는다
+
+    with sqlite3.connect(store._path) as connection:
+        rows = connection.execute(
+            "SELECT json_extract(iif(json_valid(runtime_json), runtime_json, '{}'),'$.state') "
+            "FROM scenario_legs"
+        ).fetchall()
+    assert rows == [(None,)]  # 손상 = 상태 NULL(투영에서 제외)이지 질의 전체 실패가 아니다

@@ -12,6 +12,11 @@
 결과는 dedicated store(``ollama_desk_brief.sqlite3``)에 단일 최신행 upsert, 대시보드가 mode=ro
 직독한다(``_read_ollama_desk_brief`` → ``_build_desk_brief`` SSOT).
 
+컨텍스트 계약(2026-08-17, §2-D L1): "지금 상태"(열린 포지션)는 **공유 조립**
+``desk_data.llm_context`` 에서 온다 — 이 스크립트가 shadow_account_positions 를 직접 열던
+4중 조립의 한 갈래를 제거했다. 미장 스냅샷(SPY/QQQ/VIX/10Y)과 매크로 캘린더는 공유 컨텍스트에
+없는 재료라 여기 로컬 추출을 유지한다(있지도 않은 필드를 상상해 쓰지 않는다).
+
 사용:
   python3 scripts/llm/ollama_desk_brief.py
   python3 scripts/llm/ollama_desk_brief.py --model qwen2.5:14b
@@ -76,26 +81,41 @@ def _gather_facts(data_dir: Path) -> dict:
         {"kind": e["kind"], "d_days": e["d_days"], "iso": e["iso"]}
         for e in (cal.get("events") or [])[:3]
     ]
-    positions = _open_positions(data_dir)
+    context = _shared_context()
+    account = (context.get("sections") or {}).get("account") or {}
+    positions = [
+        {"symbol": row.get("symbol"), "side": row.get("side")}
+        for row in (account.get("positions") or [])
+    ]
     # us_indices 에서 서사에 필요한 스칼라만 추린다(regime dict 등 잡음 제거)
     us_slim = {
         k: v for k, v in us.items()
         if isinstance(v, (int, float, str)) and ("price" in k or "change_pct" in k or "level" in k)
     }
-    return {"us_indices": us_slim, "upcoming": upcoming, "open_positions": positions}
+    return {
+        "us_indices": us_slim,
+        "upcoming": upcoming,
+        "open_positions": positions,
+        "context_as_of": (context.get("as_of") or {}).get("utc"),
+        "context_schema_version": context.get("schema_version"),
+    }
 
 
-def _open_positions(data_dir: Path) -> list[dict]:
-    runtime = data_dir / "runtime.sqlite3"
-    if not runtime.exists():
-        return []
+def _shared_context() -> dict:
+    """"지금 상태" 조립은 데스크와 **같은 함수** 하나뿐(§2-D L1) — 자체 sqlite 조립 금지.
+
+    이 스크립트는 데스크와 같은 프로세스가 아니므로 HTTP 가 아니라 인프로세스 호출로 쓴다
+    (데스크가 꺼져 있어도 브리핑이 죽지 않는다). 컨텍스트 조립이 실패하면 사유를 남기고
+    빈 상태로 진행한다 — 침묵 폴백 금지.
+    """
+    sys.path.insert(0, str(_ROOT / "scripts" / "ops"))
+    import desk_data
+
     try:
-        rc = sqlite3.connect(f"{runtime.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
-        rows = rc.execute("SELECT symbol, side FROM shadow_account_positions").fetchall()
-        rc.close()
-    except sqlite3.Error:
-        return []
-    return [{"symbol": r[0], "side": r[1]} for r in rows]
+        return desk_data.llm_context(desk_data.build_reader())
+    except Exception as exc:  # noqa: BLE001 — 브리핑은 컨텍스트 없이도 미장 서사를 낸다
+        print(f"공유 컨텍스트 조립 실패: {type(exc).__name__}: {exc}")
+        return {}
 
 
 def _call_ollama(model: str, facts: dict) -> dict:
@@ -111,7 +131,10 @@ def _now_iso() -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data-dir", default="data/auto_trade_runtime")
+    ap.add_argument(
+        "--data-dir", default="data/auto_trade_runtime",
+        help="산출 store + 미장 관측 원장 위치(열린 포지션 등 '지금 상태'는 공유 컨텍스트 소관)",
+    )
     ap.add_argument("--model", default=ollama_model())
     args = ap.parse_args()
     dd = Path(args.data_dir)

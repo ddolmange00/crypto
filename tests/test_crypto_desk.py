@@ -514,3 +514,455 @@ def test_the_strategy_card_renders_the_holdout_label():
     # 백테스트 콘솔의 분할 표는 **R 공간** 낙폭을 읽는다(견적 %는 비교 불가라 부기일 뿐).
     assert "x.max_drawdown_r" in ui and "재시작기준·비교불가" in ui
     assert "sp.learning_state" in ui
+
+
+# ══ LLM 컨텍스트 단일 표면 (§2-D L1) ══════════════════════════════════════════
+#   조립 SSOT = desk_data.llm_context. 잠그는 계약 3가지:
+#   ① 섹션마다 as_of·source 를 들고 다닌다 ② 토큰 예산 초과는 **리스트 꼬리**만 잘리고 그
+#   사실이 선언된다 ③ 데스크 GET /api/context 가 그 조립을 그대로 낸다(표면 이원화 0).
+
+
+class _ContextReader:
+    """리더 계약(v3_account·v3_admin·v3_status·daily_review·v3_decisions·risk_decisions_summary)
+    만 구현한 스텁 — 실 원장 상태에 의존하지 않고 조립 규약만 잠근다."""
+
+    def __init__(self, positions: int = 3, decisions: int = 3) -> None:
+        self._positions = positions
+        self._decisions = decisions
+
+    def v3_account(self, limit: int = 50) -> dict:
+        return {
+            "available": True,
+            "reason": None,
+            "account": {"seed": 10000.0, "balance": 10125.0, "total_realized_net": 125.0,
+                        "today_realized": 25.0, "fees_paid": 3.5},
+            "summary": {"total_closed": 4, "win_rate_real": 0.5, "avg_r_real": 0.2},
+            "open_positions": [
+                {
+                    "position_id": f"scn-{i}:leg-1:BTCUSDT:long",
+                    "symbol": "BTCUSDT", "side": "long", "signal_engine": "A_pullback_swing",
+                    "trade_style": "swing", "qty": 0.01, "entry_price": 60000.0,
+                    "mark_price": 60500.0, "unrealized_pnl_usdt": 5.0,
+                    "stop_loss": 59000.0, "take_profit_1": 62000.0, "hold_min": 12.0,
+                }
+                for i in range(self._positions)
+            ],
+            "exits": [], "daily": [], "growth": {}, "mtm": {},
+        }
+
+    def v3_admin(self) -> dict:
+        return {
+            "as_of": "2026-08-16T00:00:00+00:00",
+            "kill": {"available": True, "kill_entries": False, "kill_reason": None,
+                     "kill_tripped_at": None},
+            "liveness": {"as_of": "2026-08-16T00:00:00+00:00",
+                         "signals": [{"label": "시장 관측", "lane": "01 observe",
+                                      "last": "2026-08-16T00:00:00+00:00", "age_min": 0.4,
+                                      "error": None}],
+                         "today": {"fills": 2, "gate_decisions": 9, "manage_decisions": 4}},
+            "open_positions": self._positions,
+        }
+
+    def v3_status(self) -> dict:
+        admin = self.v3_admin()
+        return {
+            "kill": admin["kill"],
+            "liveness": admin["liveness"],
+            "gate_telemetry": {"available": True, "recent": [], "by_decision": [],
+                               "by_reason": [{"reasons": '["kill_entries"]', "count": 3}]},
+            "scenarios": {"scenarios": [], "by_state": []},
+            "observations": {"available": True, "reason": None,
+                             "symbols": [{"symbol": "BTCUSDT", "age_min": 0.3,
+                                          "mark_price": 60500.0, "funding_rate": 0.0001,
+                                          "taker_ratio": 0.51}]},
+            "calibration": {"reason": None},
+        }
+
+    def daily_review(self) -> dict:
+        return {
+            "as_of": "2026-08-16T00:00:00+00:00",
+            "kst_day": "2026-08-16",
+            "graded": {"available": True, "reason": None,
+                       "today": {"count": 2, "good": 1, "regret": 1, "unevaluable": 0,
+                                 "net_r_sum": 0.4, "by_symbol": {}, "regret_items": []}},
+            "entries": {"available": True, "today": {"count": 2, "symbols": {"BTCUSDT": 2}}},
+            "missed": {"available": True, "cells_today": 12, "abstain_total": 7,
+                       "scope_note": "durable 원장 KST 오늘 슬라이스",
+                       "abstain_top": [{"reason": f"r{i}", "label": f"사유{i}", "count": 3}
+                                       for i in range(5)],
+                       "reject_top": [{"reason": f"x{i}", "label": f"기각{i}", "count": 2}
+                                      for i in range(5)],
+                       "zero_entry_symbols": ["ETHUSDT", "SOLUSDT", "XRPUSDT"]},
+            "repeat_patterns": [],
+        }
+
+    def v3_decisions(self, limit: int = 50) -> dict:
+        return {
+            "available": True, "reason": None,
+            "decisions": [
+                {"ts": "2026-08-16T00:00:00+00:00",
+                 "position_id": f"scn-{i}:leg-1:BTCUSDT:long",
+                 "situation": "trend_alive", "action": "hold", "route": "observe",
+                 "reason": "hold", "favorable_r": 0.5, "max_favorable_r": 0.9,
+                 "suppressed": []}
+                for i in range(min(self._decisions, limit))
+            ],
+        }
+
+    def risk_decisions_summary(self, recent_limit: int = 12) -> dict:
+        return {"available": True, "kst_day": "2026-08-16",
+                "today": {"entry_allowed": 1, "entry_deny": 4},
+                "deny_reasons_top": [("edge_not_selectable", 4)], "recent": []}
+
+
+@pytest.fixture()
+def context_desk(monkeypatch):
+    """조립 규약만 보도록 원장 밖 재료(롤업·성적표·로스터·판정 mix)를 고정한다."""
+    desk_data = _desk_data()
+    with desk_data._CACHE_LOCK:
+        desk_data._CACHE.clear()
+        desk_data._CACHE_REASONS.clear()
+    monkeypatch.setattr(
+        desk_data, "_context_rollup_rows",
+        lambda day: [{"strategy_id": "A_pullback_swing", "closes": 2, "wins": 1,
+                      "net_r_sum": 0.4, "fees_quote": 1.2}],
+    )
+    monkeypatch.setattr(
+        desk_data, "manage_decision_mix",
+        lambda **_kwargs: {"available": True, "kst_day": "2026-08-16", "total": 4,
+                           "by_situation": [{"code": "trend_alive", "label": "추세 유효",
+                                             "count": 4}],
+                           "by_action": [{"code": "hold", "label": "보유 유지", "count": 4}]},
+    )
+    monkeypatch.setattr(
+        desk_data, "strategy_roster",
+        lambda reader: {"available": True, "count": 6, "rows": [
+            {"id": f"S{i}", "name": f"전략{i}", "style": "단타", "family": "모멘텀",
+             "active": True, "n": 3, "win_pct": 33.3, "net_r": -0.2, "low_sample": True,
+             "queued": 0, "backtests": [{"dataset": "BTCUSDT 2026-07", "verdict": "measured",
+                                         "closes": 20, "net_r": 1.5, "win_rate_pct": 45.0,
+                                         "playbook": "hold_to_scenario_v1",
+                                         "manage_mode": "playbook_only",
+                                         "holdout": "is+oos-", "holdout_kr": "학습구간만 +"}]}
+            for i in range(6)
+        ]},
+    )
+    monkeypatch.setattr(
+        desk_data, "_replay_scorecards",
+        lambda: {f"S{i}": [{"dataset": "BTCUSDT 2026-07", "verdict": "measured", "closes": 10,
+                            "net_r": 0.5, "win_rate_pct": 40.0, "profit_factor": 1.1,
+                            "max_dd_pct": 3.0, "manage_mode": "playbook_only",
+                            "holdout": "is+oos+", "holdout_kr": "두 구간 모두 +"}]
+                 for i in range(6)},
+    )
+    return desk_data
+
+
+def test_llm_context_sections_carry_their_own_as_of_and_source(context_desk):
+    """섹션마다 '언제·어느 원장'이 붙는다 — 출처 없는 사실을 LLM 에 먹이지 않는다."""
+    payload = context_desk.llm_context(_ContextReader())
+
+    assert payload["schema_version"] == context_desk.CONTEXT_SCHEMA_VERSION
+    assert payload["as_of"]["utc"].endswith("+00:00")
+    assert "+09:00" in payload["as_of"]["kst"]
+    assert set(payload["sections"]) == {
+        "account", "today", "recent_decisions", "roster", "data_health", "replay",
+    }
+    for name, section in payload["sections"].items():
+        assert section.get("as_of"), name
+        assert section.get("source"), name
+        assert "available" in section, name
+
+    account = payload["sections"]["account"]
+    assert account["open_count"] == 3
+    assert account["kill"]["kill_entries"] is False
+    assert payload["sections"]["today"]["by_strategy"][0]["strategy_id"] == "A_pullback_swing"
+    assert payload["sections"]["recent_decisions"]["items"][0]["situation_label"] == "추세 유효"
+    backtest = payload["sections"]["roster"]["strategies"][0]["last_backtest"]
+    assert backtest["manage_mode"] == "playbook_only"
+    assert backtest["holdout_label"] == "학습구간만 +"
+
+
+def test_llm_context_declares_every_budget_truncation(context_desk):
+    """예산 초과분은 리스트 **꼬리**만 잘리고, 자른 사실·건수를 섹션이 스스로 말한다."""
+    reader = _ContextReader(positions=25, decisions=25)
+    full = context_desk.llm_context(reader, token_budget=64_000)
+    tight = context_desk.llm_context(reader, token_budget=1200)
+
+    assert full["budget_met"] is True and not full["truncated_sections"]
+    assert tight["estimated_tokens"] <= tight["token_budget"]
+    assert tight["budget_met"] is True
+    assert tight["truncated_sections"], "예산을 넘겼는데 아무 섹션도 절단을 선언하지 않았다"
+    for name, section in tight["sections"].items():
+        reference = full["sections"][name]
+        assert section["truncated"] is (section["omitted_count"] > 0), name
+        dropped = 0
+        for key, value in section.items():
+            if not isinstance(value, list) or not isinstance(reference.get(key), list):
+                continue
+            original = reference[key]
+            # 꼬리만 잘린다 = 남은 것은 원본의 접두사이고, 객체는 통째로 살아 있다.
+            assert value == original[: len(value)], (name, key)
+            dropped += len(original) - len(value)
+        assert dropped == section["omitted_count"], name
+    # 가장 늦게 잘리는 것이 '지금 상태'다 — 꼬리를 잃는 순서는 replay/roster 가 먼저다.
+    assert tight["sections"]["replay"]["strategies"] == []
+    assert len(tight["sections"]["account"]["positions"]) > 0
+    assert tight["sections"]["account"]["equity"]["balance"] == 10125.0
+    assert tight["sections"]["account"]["kill"]["kill_entries"] is False
+
+
+def test_llm_context_says_so_when_the_skeleton_exceeds_the_budget(context_desk):
+    """리스트를 다 비워도 못 맞추면 조용히 넘기지 않고 못 맞췄다고 말한다(숨김 금지)."""
+    floor = context_desk.llm_context(_ContextReader(), token_budget=200)
+
+    assert floor["budget_met"] is False
+    assert "예산" in floor["budget_note"]
+    assert floor["sections"]["account"]["positions"] == []       # 리스트는 전부 비웠고
+    assert floor["sections"]["account"]["kill"]["kill_entries"] is False  # 뼈대는 남는다
+
+
+def test_api_context_serves_the_shared_assembly(desk_server, context_desk, monkeypatch):
+    """데스크 표면과 스크립트가 같은 조립을 본다 — 엔드포인트는 얇은 전달자다."""
+    monkeypatch.setattr(desk, "_reader", lambda: _ContextReader())
+    desk._CACHE.clear()
+    desk._CACHE_REASONS.clear()
+
+    with urllib.request.urlopen(
+        desk_server + "/api/context?token_budget=3000", timeout=15
+    ) as resp:
+        payload = json.loads(resp.read())
+        assert resp.headers["X-Crypto-Desk-Server"] == "1"
+    assert payload["schema_version"] == context_desk.CONTEXT_SCHEMA_VERSION
+    assert payload["token_budget"] == 3000
+    assert payload["sections"]["account"]["open_count"] == 3
+    assert payload["sections"]["data_health"]["signals"][0]["lane"] == "01 observe"
+
+
+def test_manage_decision_mix_reads_the_journal_through_the_blob_index(tmp_path):
+    """L2 소비자: record_json 안의 situation/action 이 SQL 집계로 나온다(전 행 파싱 아님)."""
+    from datetime import datetime, timezone
+
+    from auto_trade.infra.decision_journal import SqliteDecisionJournal
+    from tests.auto_trade.infra.test_decision_journal import _record
+
+    desk_data = _desk_data()
+    db = tmp_path / "learning.sqlite3"
+    journal = SqliteDecisionJournal(db)
+    journal.record(_record(decision_id="manage-1"))
+    journal.record(_record(decision_id="manage-2", position_id="scn-2:leg-1:ETHUSDT:short"))
+
+    mix = desk_data.manage_decision_mix(
+        now=datetime(2026, 7, 20, 12, tzinfo=timezone.utc), learning_db=db
+    )
+    assert mix["available"] is True
+    assert mix["kst_day"] == "2026-07-20"
+    assert mix["total"] == 2
+    assert mix["by_situation"] == [{"code": "tp1_reached", "label": "1차 목표 도달", "count": 2}]
+    assert mix["by_action"] == [{"code": "partial_exit", "label": "부분 청산", "count": 2}]
+
+
+# ══ LLM 산출 저장 통일 (§2-D L4) — 방향 AI 도 durable + 입력 digest ═════════════
+
+
+def test_direction_ai_output_survives_a_restart_via_the_durable_store(tmp_path, monkeypatch):
+    """메모리 캐시가 사라져도(재시작) 같은 증거면 로컬 LLM 을 다시 태우지 않는다."""
+    desk_data = _desk_data()
+    monkeypatch.setattr(desk_data, "_DIRECTION_AI_DB", tmp_path / "ollama_direction_ai.sqlite3")
+    with desk_data._CACHE_LOCK:
+        desk_data._CACHE.clear()
+    monkeypatch.setattr(
+        desk_data, "_ollama_generate_json", lambda *a, **k: {"evidence_ids": ["g1"]}
+    )
+    panel = {"axes": [], "failures": [], "tally": None}
+    extras = {
+        "direction": {
+            "verdict": "롱 우위", "decision": "LONG",
+            "groups": [{"id": "g1", "label": "모멘텀", "text": "1h 상승", "contribution": 1.0}],
+        },
+        "plan": {},
+    }
+
+    first = desk_data.direction_ai("BTCUSDT", panel, extras)
+    assert first["available"] is True
+    assert first.get("from_store") is not True
+
+    def _boom(*_args, **_kwargs):
+        raise AssertionError("durable 산출이 있는데 LLM 을 다시 불렀다")
+
+    with desk_data._CACHE_LOCK:
+        desk_data._CACHE.clear()          # 프로세스 재시작과 같은 상태(메모리 캐시 소멸)
+    monkeypatch.setattr(desk_data, "_ollama_generate_json", _boom)
+
+    second = desk_data.direction_ai("BTCUSDT", panel, extras)
+    assert second["from_store"] is True
+    assert second["text"] == first["text"]
+    assert second["input_digest"] == first["input_digest"]
+
+
+# ══ KST 일·전략 롤업 (§2-D L3) — 원장 재스캔 제거 + 증분 재계산 ═══════════════════
+
+
+def _rollup_sources(tmp_path):
+    """봇 원장의 **읽는 컬럼만** 재현한 최소 소스 2종.
+
+    스키마 근거(추정 0): ``learn/exit_review.py:915-926`` exit_reviews ·
+    ``infra/effect_store.py:1246-1266`` shadow_account_fills ·
+    ``infra/effect_store.py:1175-1183`` execution_order_facts.
+    """
+    import sqlite3 as _sqlite3
+
+    learning = tmp_path / "learning.sqlite3"
+    runtime = tmp_path / "runtime.sqlite3"
+    with _sqlite3.connect(learning) as connection:
+        connection.execute(
+            "CREATE TABLE exit_reviews (position_id TEXT PRIMARY KEY, symbol TEXT, "
+            "closed_at TEXT NOT NULL, verdict TEXT, regret_kind TEXT, realized_net_r REAL)"
+        )
+    with _sqlite3.connect(runtime) as connection:
+        connection.execute(
+            "CREATE TABLE shadow_account_fills (position_id TEXT NOT NULL, action TEXT, "
+            "fee_quote REAL NOT NULL)"
+        )
+        connection.execute(
+            "CREATE TABLE execution_order_facts (client_order_id TEXT PRIMARY KEY, "
+            "scenario_id TEXT NOT NULL, strategy_id TEXT)"
+        )
+    return learning, runtime
+
+
+def _close_position(learning, runtime, *, scenario, closed_at, net_r, strategy, fees=0.4):
+    import sqlite3 as _sqlite3
+
+    position_id = f"{scenario}:leg-1:BTCUSDT:long"
+    with _sqlite3.connect(learning) as connection:
+        connection.execute(
+            "INSERT INTO exit_reviews VALUES (?,?,?,?,?,?)",
+            (position_id, "BTCUSDT", closed_at, "good", "captured", net_r),
+        )
+    with _sqlite3.connect(runtime) as connection:
+        connection.execute(
+            "INSERT INTO execution_order_facts VALUES (?,?,?)",
+            (f"co-{scenario}", scenario, strategy),
+        )
+        connection.execute(
+            "INSERT INTO shadow_account_fills VALUES (?,?,?)", (position_id, "entry", fees)
+        )
+    return position_id
+
+
+def test_daily_rollup_materializes_per_day_per_strategy_cells(tmp_path):
+    """청산 원장 → (KST일 × 전략) 셀: closes·wins·net_r_sum·fees 인용 합산(재판정 0)."""
+    import sys
+    from datetime import datetime, timezone
+
+    sys.path.insert(0, "scripts/ops")
+    import daily_rollup
+
+    learning, runtime = _rollup_sources(tmp_path)
+    # 2026-08-10T05:00Z = KST 08-10 14:00 · 2026-08-10T16:00Z = KST 08-11 01:00
+    _close_position(learning, runtime, scenario="s1", closed_at="2026-08-10T05:00:00+00:00",
+                    net_r=1.2, strategy="A_pullback_swing")
+    _close_position(learning, runtime, scenario="s2", closed_at="2026-08-10T06:00:00+00:00",
+                    net_r=-0.8, strategy="A_pullback_swing")
+    _close_position(learning, runtime, scenario="s3", closed_at="2026-08-10T16:00:00+00:00",
+                    net_r=0.5, strategy="B_breakout_day")
+
+    result = daily_rollup.refresh_rollups(
+        learning_db=learning, runtime_db=runtime, rollup_db=tmp_path / "rollups.sqlite3",
+        now=datetime(2026, 8, 12, 3, tzinfo=timezone.utc),
+    )
+    assert result["available"] is True
+    assert result["recomputed_days"] == ["2026-08-10", "2026-08-11"]
+
+    rows = daily_rollup.daily_strategy_rows(
+        rollup_db=tmp_path / "rollups.sqlite3", kst_day="2026-08-10"
+    )
+    assert len(rows) == 1
+    assert rows[0]["strategy_id"] == "A_pullback_swing"
+    assert (rows[0]["closes"], rows[0]["wins"]) == (2, 1)
+    assert rows[0]["net_r_sum"] == pytest.approx(0.4)
+    assert rows[0]["fees_quote"] == pytest.approx(0.8)
+
+
+def test_daily_rollup_recomputes_only_the_day_whose_source_changed(tmp_path):
+    """증분 계약: 안 바뀐 날은 손대지 않는다(refreshed_at 불변) — 오늘만 항상 재계산."""
+    import sqlite3 as _sqlite3
+    import sys
+    from datetime import datetime, timezone
+
+    sys.path.insert(0, "scripts/ops")
+    import daily_rollup
+
+    learning, runtime = _rollup_sources(tmp_path)
+    rollup_db = tmp_path / "rollups.sqlite3"
+    _close_position(learning, runtime, scenario="s1", closed_at="2026-08-10T05:00:00+00:00",
+                    net_r=1.2, strategy="A_pullback_swing")
+    _close_position(learning, runtime, scenario="s3", closed_at="2026-08-10T16:00:00+00:00",
+                    net_r=0.5, strategy="B_breakout_day")
+    past = datetime(2026, 8, 12, 3, tzinfo=timezone.utc)
+    daily_rollup.refresh_rollups(
+        learning_db=learning, runtime_db=runtime, rollup_db=rollup_db, now=past
+    )
+
+    def _stamps() -> dict:
+        with _sqlite3.connect(rollup_db) as connection:
+            return dict(connection.execute(
+                "SELECT kst_day, refreshed_at FROM rollup_watermarks"
+            ).fetchall())
+
+    before = _stamps()
+
+    # ① 소스 무변화 + '오늘'이 원장에 없는 날 → 재계산 0
+    idle = daily_rollup.refresh_rollups(
+        learning_db=learning, runtime_db=runtime, rollup_db=rollup_db,
+        now=datetime(2026, 8, 12, 4, tzinfo=timezone.utc),
+    )
+    assert idle["recomputed_days"] == []
+    assert idle["unchanged_days"] == ["2026-08-10", "2026-08-11"]
+    assert _stamps() == before
+
+    # ② 08-11 에만 청산 1건 추가 → 그 날만 재계산
+    _close_position(learning, runtime, scenario="s4", closed_at="2026-08-10T17:00:00+00:00",
+                    net_r=-0.3, strategy="B_breakout_day")
+    changed = daily_rollup.refresh_rollups(
+        learning_db=learning, runtime_db=runtime, rollup_db=rollup_db,
+        now=datetime(2026, 8, 12, 5, tzinfo=timezone.utc),
+    )
+    assert changed["recomputed_days"] == ["2026-08-11"]
+    after = _stamps()
+    assert after["2026-08-10"] == before["2026-08-10"]      # 안 바뀐 날은 그대로
+    assert after["2026-08-11"] != before["2026-08-11"]
+    rows = daily_rollup.daily_strategy_rows(rollup_db=rollup_db, kst_day="2026-08-11")
+    assert {row["strategy_id"]: row["closes"] for row in rows} == {"B_breakout_day": 2}
+
+    # ③ 과거 날짜의 **수수료만** 제자리 변경(펀딩 정산) → 행 수·rowid 불변인데도 잡힌다
+    with _sqlite3.connect(runtime) as connection:
+        connection.execute(
+            "UPDATE shadow_account_fills SET fee_quote = 9.0 "
+            "WHERE position_id = 's1:leg-1:BTCUSDT:long'"
+        )
+    revised = daily_rollup.refresh_rollups(
+        learning_db=learning, runtime_db=runtime, rollup_db=rollup_db,
+        now=datetime(2026, 8, 12, 6, tzinfo=timezone.utc),
+    )
+    assert revised["recomputed_days"] == ["2026-08-10"]
+    assert daily_rollup.daily_strategy_rows(
+        rollup_db=rollup_db, kst_day="2026-08-10"
+    )[0]["fees_quote"] == pytest.approx(9.0)
+
+
+def test_daily_rollup_names_a_missing_ledger_instead_of_faking_zero(tmp_path):
+    """원장이 없으면 '성적 0'이 아니라 사유가 나온다(빈 롤업으로 위장 금지)."""
+    import sys
+
+    sys.path.insert(0, "scripts/ops")
+    import daily_rollup
+
+    result = daily_rollup.refresh_rollups(
+        learning_db=tmp_path / "nope.sqlite3", runtime_db=tmp_path / "nope2.sqlite3",
+        rollup_db=tmp_path / "rollups.sqlite3",
+    )
+    assert result["available"] is False
+    assert "nope.sqlite3" in result["reason"]
+    assert daily_rollup.daily_strategy_rows(rollup_db=tmp_path / "rollups.sqlite3") == []

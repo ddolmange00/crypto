@@ -561,3 +561,74 @@ def test_migration_is_a_no_op_on_a_fresh_db(tmp_path):
     record = _record(available_at=T0)
     assert journal.record(record) is True
     assert journal.read("manage-abc123") == record
+
+
+# ── L2 blob 질의 인덱스 (2026-08-17) — record_json 안의 필드가 SQL 로 걸러지게 한다 ──
+
+
+def test_initialize_installs_the_kst_day_situation_expression_index(tmp_path):
+    """추가 전용 DDL: 표현식 인덱스가 _initialize 에서 멱등하게 생긴다."""
+    path = tmp_path / "learning.sqlite3"
+    SqliteDecisionJournal(path)
+    SqliteDecisionJournal(path)  # 재구성해도 CREATE INDEX IF NOT EXISTS = 무해 no-op
+
+    with sqlite3.connect(path) as connection:
+        indexes = {
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='manage_decisions'"
+            )
+        }
+    assert "idx_manage_decisions_kst_day_situation" in indexes
+    assert "idx_manage_decisions_position_seq" in indexes  # 기존 인덱스 보존
+
+
+def test_the_kst_day_slice_query_uses_the_index_instead_of_scanning(tmp_path):
+    """소비자 질의(오늘 slice + situation/action 집계)가 실제로 그 인덱스를 탄다."""
+    path = tmp_path / "learning.sqlite3"
+    journal = SqliteDecisionJournal(path)
+    journal.record(_record())
+
+    day_expr = "substr(datetime(observed_at,'+9 hours'),1,10)"
+    safe = "iif(json_valid(record_json), record_json, '{}')"
+    query = (
+        f"SELECT json_extract({safe},'$.situation') AS situation, "
+        f"json_extract({safe},'$.action') AS action, COUNT(*) "
+        f"FROM manage_decisions WHERE {day_expr} = ? GROUP BY situation, action"
+    )
+    with sqlite3.connect(path) as connection:
+        plan = " ".join(
+            str(row[-1]) for row in connection.execute(f"EXPLAIN QUERY PLAN {query}", ("2026-07-20",))
+        )
+        rows = connection.execute(query, ("2026-07-20",)).fetchall()
+    assert "idx_manage_decisions_kst_day_situation" in plan
+    assert "SCAN manage_decisions" not in plan
+    # T0 = 2026-07-20 12:00Z → KST 2026-07-20 21:00 (같은 날짜 슬라이스)
+    assert rows == [("tp1_reached", "partial_exit", 1)]
+
+
+def test_a_malformed_blob_row_cannot_break_store_construction(tmp_path):
+    """손상 blob 한 행이 부팅을 막지 않는다.
+
+    실측(sqlite 3.49.1): 맨 ``json_extract`` 표현식 인덱스는 손상 JSON 행이 하나만 있어도
+    CREATE INDEX 자체가 "malformed JSON" 으로 죽는다 — 그러면 이 저널을 만드는 봇이 뜨지
+    못한다. 인덱스 정의의 ``iif(json_valid(...))`` 가 그 경로를 봉한다.
+    """
+    path = tmp_path / "learning.sqlite3"
+    journal = SqliteDecisionJournal(path)
+    journal.record(_record())
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "UPDATE manage_decisions SET record_json = '{broken' WHERE decision_id = ?",
+            ("manage-abc123",),
+        )
+
+    SqliteDecisionJournal(path)  # 재구성(=봇 부팅 경로)이 손상 행에도 살아남는다
+
+    safe = "iif(json_valid(record_json), record_json, '{}')"
+    with sqlite3.connect(path) as connection:
+        rows = connection.execute(
+            f"SELECT json_extract({safe},'$.situation'), COUNT(*) FROM manage_decisions "
+            "GROUP BY 1"
+        ).fetchall()
+    assert rows == [(None, 1)]  # 손상은 NULL(판독 불가)로 세어질 뿐 집계를 죽이지 않는다
