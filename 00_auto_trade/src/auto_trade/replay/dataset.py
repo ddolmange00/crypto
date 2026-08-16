@@ -26,6 +26,12 @@ URL을 아예 와이어에 올리지 않는다.
 발행되지 않은 파티션은 **MISSING으로 기록**한다(조용한 폴백·합성 금지 — 설계 §4.2 fidelity
 등급의 MISSING은 소비자가 런을 거부하거나 무기를 스킵할 근거이지, 숨길 대상이 아니다).
 
+**MISSING(구멍) ≠ 제외(의도)**: ``--skip-series`` 로 뺀 시리즈는 파일 행을 아예 만들지 않고
+manifest 의 ``excluded_series`` 로만 기록한다. MISSING 은 "받으려 했는데 아카이브가 안 냈다"이고
+제외는 "애초에 요청하지 않았다"라서, 둘을 같은 어휘로 적으면 성적표를 읽는 쪽이 실패한 다운로드로
+오독한다. 뺄 수 있는 것은 :data:`OPTIONAL_ARCHIVE_SERIES` 뿐이며(필수 시리즈는 드라이버가 런을
+거부한다), 제외한 데이터셋은 id·digest 가 갈라진 **다른 데이터셋**이다.
+
 **거래소 규칙 스냅샷(``exchangeInfo.json``)**: 아카이브에는 주문 수량 격자(LOT_SIZE·
 MARKET_LOT_SIZE·MIN_NOTIONAL)가 없다. 그 값의 유일한 소스는 라이브 공개 GET
 ``/fapi/v1/exchangeInfo`` 하나뿐이고(`app/venue_bracket.py:242-270`), 리플레이가 그것을 못 얻으면
@@ -161,6 +167,49 @@ ARCHIVE_SERIES: Tuple[ArchiveSeries, ...] = (
     FUNDING_RATE,
 )
 _SERIES_BY_NAME = {series.name: series for series in ARCHIVE_SERIES}
+_SERIES_ORDER = {series.name: index for index, series in enumerate(ARCHIVE_SERIES)}
+
+#: 데이터셋에서 **뺄 수 있는** 시리즈 = 리플레이 드라이버가 런 시작 전제로 요구하지 않는 것.
+#: 현재 그 하나는 ``bookTicker`` 다: 서빙 경로가 모델 북(`replay/book_model.py`)으로 덮이고
+#: 로더가 애초에 싣지 않으므로(열 규약 미실측 — `replay/loader.UNLOADED_SERIES`), 이 시리즈가
+#: 없어도 런의 체결 등급은 그대로 ``MODELED`` 다. 반대로 5년 창에서는 일 파티션이 ~150MB ×
+#: 970일 ≈ 150GB/심볼이라 받는 것 자체가 물리적으로 불가하다(2026-08-16 대표님 판정: 캠페인
+#: 데이터셋은 창 전체를 같은 MODELED 기준으로 채점한다).
+OPTIONAL_ARCHIVE_SERIES: Tuple[str, ...] = (BOOK_TICKER.name,)
+#: 그 여집합 = 소비자(`replay/driver.REQUIRED_SERIES`)가 없으면 런을 거부하는 시리즈.
+#: 어휘 SSOT 는 드라이버가 소유하고 여기서는 그것을 **역참조하지 않는다**(dataset → driver
+#: import 는 의존 방향 역전). 두 곳이 갈라지면 tests/auto_trade/replay/test_driver.py 의
+#: 계약 테스트가 먼저 깨진다.
+REQUIRED_ARCHIVE_SERIES: Tuple[str, ...] = tuple(
+    series.name for series in ARCHIVE_SERIES if series.name not in OPTIONAL_ARCHIVE_SERIES
+)
+
+
+def _normalize_excluded_series(values: Iterable[str]) -> Tuple[str, ...]:
+    """``--skip-series`` 입력 → 캐논 순서의 시리즈 이름 (fail-closed 검증 포함).
+
+    필수 시리즈는 **뺄 수 없다**: 그 구멍은 드라이버가 시작 전에 런을 거부하므로
+    (`replay/driver._refuse_incomplete_dataset`), 여기서 통과시키면 몇 시간짜리 다운로드가
+    끝난 뒤에야 못 쓰는 데이터셋임이 드러난다.
+    """
+    names = [str(value).strip() for value in values]
+    names = [name for name in names if name]
+    unknown = [name for name in names if name not in _SERIES_BY_NAME]
+    if unknown:
+        raise ValueError(
+            f"unknown archive series {unknown} "
+            f"(known: {[series.name for series in ARCHIVE_SERIES]})"
+        )
+    required = [name for name in names if name in REQUIRED_ARCHIVE_SERIES]
+    if required:
+        raise ValueError(
+            f"cannot exclude required series {required}: the replay driver refuses to start a "
+            f"run whose dataset lacks them (replay/driver.py REQUIRED_SERIES = "
+            f"{list(REQUIRED_ARCHIVE_SERIES)}). Only {list(OPTIONAL_ARCHIVE_SERIES)} may be "
+            f"skipped."
+        )
+    return tuple(sorted(set(names), key=_SERIES_ORDER.__getitem__))
+
 
 # 일 파티션 klines가 실제로 발행하는 interval 토큰(위 실측). Timeframe 어휘를 재사용하되
 # W1/MO1은 일 파티션에 없으므로(404) 제외한다 — 없는 걸 계획에 넣지 않는다.
@@ -232,12 +281,18 @@ class DatasetFilePlan:
 
 @dataclass(frozen=True)
 class DatasetSpec:
-    """데이터셋 하나의 선언 — 심볼·기간·kline interval. 계획과 id는 전부 여기서 결정된다."""
+    """데이터셋 하나의 선언 — 심볼·기간·kline interval·제외 시리즈. 계획과 id는 전부 여기서.
+
+    ``excluded_series`` 는 **의도적 미요청**이다(받으려다 실패한 MISSING 과 다르다):
+    :data:`OPTIONAL_ARCHIVE_SERIES` 만 넣을 수 있고, 넣는 순간 계획·id·digest 가 전부 달라진다
+    — bookTicker 없는 데이터셋은 *다른* 데이터셋이지 같은 것의 부분집합이 아니다.
+    """
 
     symbol: str
     start_date: date
     end_date: date
     intervals: Tuple[str, ...] = DEFAULT_KLINE_INTERVALS
+    excluded_series: Tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         symbol = str(self.symbol).strip().upper()
@@ -263,6 +318,9 @@ class DatasetSpec:
         # 입력 순서와 무관하게 같은 데이터셋이 되도록 캐논 순서로 고정한다(digest 결정론).
         object.__setattr__(self, "symbol", symbol)
         object.__setattr__(self, "intervals", tuple(sorted(intervals, key=_INTERVAL_ORDER.get)))
+        object.__setattr__(
+            self, "excluded_series", _normalize_excluded_series(self.excluded_series)
+        )
 
     @classmethod
     def for_recent_days(
@@ -272,6 +330,7 @@ class DatasetSpec:
         *,
         end_date: Optional[date] = None,
         intervals: Sequence[str] = DEFAULT_KLINE_INTERVALS,
+        excluded_series: Sequence[str] = (),
     ) -> "DatasetSpec":
         """마지막 ``days``일(양 끝 포함) 데이터셋. ``end_date`` 미지정 = 발행 랙 반영 기본값."""
         if days < 1:
@@ -284,6 +343,14 @@ class DatasetSpec:
             start_date=resolved_end - timedelta(days=days - 1),
             end_date=resolved_end,
             intervals=tuple(intervals),
+            excluded_series=tuple(excluded_series),
+        )
+
+    @property
+    def included_series(self) -> Tuple[ArchiveSeries, ...]:
+        """이 데이터셋이 **실제로 요청하는** 시리즈 — 계획·digest·manifest 가 전부 이것을 읽는다."""
+        return tuple(
+            series for series in ARCHIVE_SERIES if series.name not in self.excluded_series
         )
 
     @property
@@ -294,7 +361,9 @@ class DatasetSpec:
                 "start_date": self.start_date.isoformat(),
                 "end_date": self.end_date.isoformat(),
                 "intervals": list(self.intervals),
-                "series": [series.name for series in ARCHIVE_SERIES],
+                # 제외가 없으면 시리즈 전량이므로 이 목록은 구 데이터셋과 **바이트 단위로 같다**
+                # (기존 dataset_id 불변). 제외가 있으면 목록이 줄어 id 가 갈라진다 = 다른 데이터셋.
+                "series": [series.name for series in self.included_series],
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -325,7 +394,7 @@ class DatasetSpec:
     def plan(self) -> Tuple[DatasetFilePlan, ...]:
         """받아야 할 오브젝트 전량 — 순서까지 결정론적(같은 spec = 같은 계획)."""
         planned: list[DatasetFilePlan] = []
-        for series in ARCHIVE_SERIES:
+        for series in self.included_series:
             partitions = (
                 self.daily_partitions() if series.cadence == _DAILY else self.monthly_partitions()
             )
@@ -492,6 +561,12 @@ class DatasetManifest:
     데이터셋의 digest 는 이 필드가 생기기 전과 **바이트 단위로 같다**(하위호환). 붙이면 digest 가
     바뀌고, 그것이 옳다 — 규칙 스냅샷은 체결 수량 격자를 바꾸므로 다른 입력 = 다른 런이다
     (run_id 가 manifest digest 를 먹는다, `replay/driver.py`).
+
+    ``excluded_series`` 도 같은 규율의 가산 optional 이며, 의미는 **MISSING 과 다르다**:
+    MISSING = "받으려 했는데 아카이브가 안 냈다"(구멍), excluded = "애초에 요청하지 않았다"
+    (의도). 둘을 한 어휘로 뭉개면 성적표를 읽는 쪽이 "받다 실패한 데이터셋"으로 오독하므로
+    (§3-O 조용한 폴백 금지) 제외는 파일 행이 아니라 이 필드로만 기록하고, 제외된 시리즈의 파일
+    행이 하나라도 있으면 모순이므로 크게 실패한다.
     """
 
     dataset_id: str
@@ -503,6 +578,7 @@ class DatasetManifest:
     manifest_version: int = MANIFEST_VERSION
     source_base_url: str = BINANCE_PUBLIC_ARCHIVE_BASE_URL
     exchange_info: Optional[ExchangeInfoSnapshot] = None
+    excluded_series: Tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.dataset_id.strip():
@@ -511,9 +587,20 @@ class DatasetManifest:
             raise ValueError(f"unsupported manifest version: {self.manifest_version}")
         object.__setattr__(self, "intervals", tuple(self.intervals))
         object.__setattr__(self, "files", tuple(self.files))
+        object.__setattr__(
+            self, "excluded_series", _normalize_excluded_series(self.excluded_series)
+        )
         paths = [entry.relative_path for entry in self.files]
         if len(set(paths)) != len(paths):
             raise ValueError("manifest holds duplicate relative paths")
+        contradictory = sorted(
+            {entry.series for entry in self.files if entry.series in self.excluded_series}
+        )
+        if contradictory:
+            raise ValueError(
+                f"manifest excludes {contradictory} but still lists file rows for them "
+                "(excluded means never requested — a row would read as a download hole)"
+            )
 
     @property
     def digest(self) -> str:
@@ -534,6 +621,9 @@ class DatasetManifest:
             # 없을 때 키를 넣지 **않는** 것이 하위호환의 전부다: 스냅샷 이전에 만들어진
             # manifest 문서의 기록 digest 가 그대로 재계산돼 통과한다.
             document["exchange_info"] = self.exchange_info.as_payload()
+        if self.excluded_series:
+            # 같은 규율: 제외가 없으면 키가 없다 = 구 manifest 의 기록 digest 가 그대로 통과한다.
+            document["excluded_series"] = list(self.excluded_series)
         payload = json.dumps(document, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(payload.encode()).hexdigest()
 
@@ -551,6 +641,7 @@ class DatasetManifest:
             manifest_version=self.manifest_version,
             source_base_url=self.source_base_url,
             exchange_info=snapshot,
+            excluded_series=self.excluded_series,
         )
 
     @property
@@ -575,6 +666,8 @@ class DatasetManifest:
         }
         if self.exchange_info is not None:
             document["exchange_info"] = self.exchange_info.as_payload()
+        if self.excluded_series:
+            document["excluded_series"] = list(self.excluded_series)
         return document
 
     @classmethod
@@ -603,6 +696,9 @@ class DatasetManifest:
                 None
                 if document.get("exchange_info") is None
                 else ExchangeInfoSnapshot.from_payload(document["exchange_info"])
+            ),
+            excluded_series=tuple(
+                str(value) for value in document.get("excluded_series", ())
             ),
         )
         recorded = str(document.get("digest", ""))
@@ -794,17 +890,20 @@ def download_dataset(
         intervals=spec.intervals,
         files=tuple(entries),
         exchange_info=snapshot,
+        excluded_series=spec.excluded_series,
     )
     manifest.write(
         dataset_root / MANIFEST_FILENAME,
         built_at=built_at or datetime.now(timezone.utc),
     )
     logger.info(
-        "dataset ready: id=%s downloaded=%d reused=%d missing=%d exchange_info=%s digest=%s",
+        "dataset ready: id=%s downloaded=%d reused=%d missing=%d excluded=%s "
+        "exchange_info=%s digest=%s",
         manifest.dataset_id,
         downloaded,
         reused,
         len(manifest.missing_files),
+        ",".join(manifest.excluded_series) or "none",
         "present" if snapshot is not None else "absent",
         manifest.digest,
     )
@@ -921,6 +1020,15 @@ def _parse_args(argv: Optional[Sequence[str]]) -> argparse.Namespace:
         default=",".join(DEFAULT_KLINE_INTERVALS),
         help=f"kline interval 콤마 목록 (허용 {','.join(ARCHIVE_DAILY_KLINE_INTERVALS)})",
     )
+    parser.add_argument(
+        "--skip-series",
+        default="",
+        help=(
+            "받지 않을 시리즈 콤마 목록 (허용 "
+            f"{','.join(OPTIONAL_ARCHIVE_SERIES)} — 필수 {','.join(REQUIRED_ARCHIVE_SERIES)} 는 거부). "
+            "제외는 manifest 의 excluded_series 로 기록되고 dataset_id·digest 가 달라진다"
+        ),
+    )
     parser.add_argument("--root", default=DEFAULT_DATASET_ROOT, help="데이터셋 저장 루트")
     parser.add_argument(
         "--dry-run",
@@ -961,8 +1069,11 @@ def _log_plan(spec: DatasetSpec, plan: Iterable[DatasetFilePlan], root: Path) ->
     for planned in plan:
         counts[planned.series] = counts.get(planned.series, 0) + 1
         logger.info("  %s -> %s", planned.url, planned.relative_path)
-    for series in ARCHIVE_SERIES:
+    for series in spec.included_series:
         logger.info("plan count: series=%s files=%d", series.name, counts.get(series.name, 0))
+    for name in spec.excluded_series:
+        # 계획에 아예 없다는 사실을 0 건 카운트가 아니라 사유로 적는다(빈칸 ≠ 실패).
+        logger.info("plan excluded: series=%s files=0 (never requested — --skip-series)", name)
     logger.info("plan total: files=%d (dry-run — 다운로드 없음)", sum(counts.values()))
 
 
@@ -991,6 +1102,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         days=args.days,
         end_date=date.fromisoformat(args.end) if args.end else None,
         intervals=tuple(value.strip() for value in args.intervals.split(",") if value.strip()),
+        excluded_series=tuple(
+            value.strip() for value in args.skip_series.split(",") if value.strip()
+        ),
     )
     if args.dry_run:
         _log_plan(spec, spec.plan(), root)
@@ -1004,10 +1118,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ),
     )
     logger.info(
-        "manifest written: %s digest=%s missing=%d exchange_info=%s",
+        "manifest written: %s digest=%s missing=%d excluded=%s exchange_info=%s",
         root / spec.dataset_id / MANIFEST_FILENAME,
         manifest.digest,
         len(manifest.missing_files),
+        ",".join(manifest.excluded_series) or "none",
         "present" if manifest.exchange_info is not None else "absent",
     )
     return 0
@@ -1037,6 +1152,8 @@ __all__ = [
     "ExchangeInfoSnapshot",
     "FileStatus",
     "MANIFEST_FILENAME",
+    "OPTIONAL_ARCHIVE_SERIES",
+    "REQUIRED_ARCHIVE_SERIES",
     "UrllibArchiveFetcher",
     "attach_exchange_info",
     "capture_exchange_info",

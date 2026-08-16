@@ -28,6 +28,8 @@ from auto_trade.replay.dataset import (
     ExchangeInfoSnapshot,
     FileStatus,
     MANIFEST_FILENAME,
+    OPTIONAL_ARCHIVE_SERIES,
+    REQUIRED_ARCHIVE_SERIES,
     UrllibArchiveFetcher,
     ArchiveFetchError,
     attach_exchange_info,
@@ -306,6 +308,154 @@ def test_download_records_unpublished_partitions_as_missing(tmp_path: Path) -> N
     assert all(entry.sha256 == "" for entry in missing)
     # 없는 파티션은 디스크에도 없다 — 합성 파일을 만들지 않는다.
     assert not (tmp_path / spec.dataset_id / absent[0].relative_path).exists()
+
+
+# ── 시리즈 제외 (--skip-series) ──────────────────────────────────────────────────
+def test_excluding_an_optional_series_changes_the_dataset_identity_and_the_plan() -> None:
+    """제외는 같은 데이터셋의 부분집합이 아니라 **다른 데이터셋**이다(id·digest 가 갈라진다)."""
+    full = _spec()
+    lean = _spec(excluded_series=("bookTicker",))
+
+    assert lean.excluded_series == ("bookTicker",)
+    assert lean.dataset_id != full.dataset_id
+    assert lean.spec_digest != full.spec_digest
+    assert [series.name for series in lean.included_series] == [
+        "klines",
+        "markPriceKlines",
+        "metrics",
+        "fundingRate",
+    ]
+    assert not [planned for planned in lean.plan() if planned.series == "bookTicker"]
+    # 2일 창 × 2 interval × klines/markPrice = 8, metrics 2, fundingRate 1 (bookTicker 0)
+    assert len(lean.plan()) == 11
+    # 하위호환: 제외가 없으면 spec digest 입력이 이 기능 이전과 바이트 단위로 같다 — 이미
+    # 축복된 30일 프로브 데이터셋의 실제 디렉터리 이름(2026-08-16 디스크 실측)이 그대로 나온다.
+    assert (
+        DatasetSpec.for_recent_days("BTCUSDT", 30, end_date=date(2026, 7, 30)).dataset_id
+        == "BTCUSDT_2026-07-01_2026-07-30_3c5a186bee3f"
+    )
+
+
+def test_required_series_cannot_be_skipped() -> None:
+    """필수 시리즈 제외는 fail-closed — 다운로드가 끝난 뒤가 아니라 계획 전에 거부한다."""
+    for name in ("klines", "markPriceKlines", "fundingRate", "metrics"):
+        with pytest.raises(ValueError, match="cannot exclude required series"):
+            _spec(excluded_series=(name,))
+    with pytest.raises(ValueError, match="unknown archive series"):
+        _spec(excluded_series=("bookDepth",))
+    assert REQUIRED_ARCHIVE_SERIES == ("klines", "markPriceKlines", "metrics", "fundingRate")
+    assert OPTIONAL_ARCHIVE_SERIES == ("bookTicker",)
+
+
+def test_a_skipped_series_is_recorded_as_excluded_not_as_missing_holes(tmp_path: Path) -> None:
+    """의도(excluded) 와 구멍(MISSING) 은 다른 어휘로 남는다 — 성적표가 오독되지 않도록."""
+    spec = _spec(excluded_series=("bookTicker",))
+    fetcher = _RecordingFetcher(_bodies_for(spec))
+
+    manifest = download_dataset(spec, root=tmp_path, fetch=fetcher, built_at=BUILT_AT)
+
+    assert manifest.excluded_series == ("bookTicker",)
+    assert manifest.missing_files == ()
+    assert not [entry for entry in manifest.files if entry.series == "bookTicker"]
+    assert not [url for url in fetcher.calls if "bookTicker" in url]  # 와이어에 오르지 않는다
+    document = json.loads(
+        (tmp_path / spec.dataset_id / MANIFEST_FILENAME).read_text(encoding="utf-8")
+    )
+    assert document["excluded_series"] == ["bookTicker"]
+    reread = DatasetManifest.read(tmp_path / spec.dataset_id / MANIFEST_FILENAME)
+    assert reread.excluded_series == ("bookTicker",)
+    assert reread.digest == manifest.digest  # 제외가 digest 입력에 실려도 왕복 보존
+
+
+def test_a_manifest_cannot_both_exclude_a_series_and_list_its_files() -> None:
+    """모순 상태 금지: 제외했는데 파일 행이 있으면 그 행은 '실패한 다운로드'로 읽힌다."""
+    spec = _spec()
+    entry = DatasetFile(
+        series="bookTicker",
+        interval="",
+        partition="2025-06-01",
+        relative_path="daily/bookTicker/BTCUSDT/BTCUSDT-bookTicker-2025-06-01.zip",
+        status=FileStatus.PRESENT,
+        sha256=hashlib.sha256(b"a").hexdigest(),
+        size_bytes=1,
+    )
+
+    with pytest.raises(ValueError, match="still lists file rows"):
+        DatasetManifest(
+            dataset_id=spec.dataset_id,
+            symbol=spec.symbol,
+            start_date=spec.start_date,
+            end_date=spec.end_date,
+            intervals=spec.intervals,
+            files=(entry,),
+            excluded_series=("bookTicker",),
+        )
+
+
+def test_attaching_a_snapshot_preserves_the_exclusion(tmp_path: Path) -> None:
+    """규칙 스냅샷 소급 추가가 제외 사실을 지우지 않는다(불변 갱신의 전파 누락 방지)."""
+    spec = _spec(excluded_series=("bookTicker",))
+    manifest = download_dataset(
+        spec, root=tmp_path, fetch=_RecordingFetcher(_bodies_for(spec)), built_at=BUILT_AT
+    )
+    snapshot = ExchangeInfoSnapshot(
+        relative_path=EXCHANGE_INFO_FILENAME,
+        sha256=hashlib.sha256(EXCHANGE_INFO_BODY.encode()).hexdigest(),
+        size_bytes=len(EXCHANGE_INFO_BODY.encode()),
+    )
+
+    updated = manifest.with_exchange_info(snapshot)
+
+    assert updated.excluded_series == ("bookTicker",)
+    assert updated.digest != manifest.digest
+
+
+def test_cli_skip_series_plans_without_the_excluded_series(tmp_path: Path, caplog) -> None:
+    caplog.set_level(logging.INFO)
+
+    exit_code = main(
+        [
+            "--symbol",
+            "BTCUSDT",
+            "--days",
+            "2",
+            "--end",
+            "2025-06-02",
+            "--intervals",
+            "1m,1h",
+            "--skip-series",
+            "bookTicker",
+            "--root",
+            str(tmp_path),
+            "--dry-run",
+        ]
+    )
+
+    assert exit_code == 0
+    assert list(tmp_path.iterdir()) == []
+    messages = "\n".join(record.getMessage() for record in caplog.records)
+    assert "bookTicker" not in messages.replace(
+        "plan excluded: series=bookTicker files=0 (never requested — --skip-series)", ""
+    )
+    assert "plan excluded: series=bookTicker files=0" in messages
+    assert "plan total: files=11" in messages
+
+
+def test_cli_refuses_to_skip_a_required_series(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="REQUIRED_SERIES"):
+        main(
+            [
+                "--symbol",
+                "BTCUSDT",
+                "--days",
+                "1",
+                "--skip-series",
+                "klines",
+                "--root",
+                str(tmp_path),
+                "--dry-run",
+            ]
+        )
 
 
 def test_checksum_mismatch_fails_closed_and_leaves_no_file(tmp_path: Path) -> None:

@@ -43,7 +43,9 @@ create_time 파싱·버킷 PIT 판정은 transport 가 소유한다(이원화 �
 
 **``bookTicker`` 는 v1 이 싣지 않는다.** 아카이브 일 파티션이 수백 MB 급이고 열 규약을 이
 슬라이스에서 실측하지 못했다(2024-03-31 이후 미발행이라 최근 창 데이터셋에는 애초에 부재 —
-R1-4 실측). 추정한 열 이름으로 top-of-book 을 만들면 그 값으로 계산된 스프레드·capacity 가
+R1-4 실측 — 5년 창을 위해 아예 ``--skip-series bookTicker`` 로 요청조차 하지 않은 데이터셋도
+같은 자리에 떨어진다: manifest 에 파일 행이 없으므로 여기서 읽을 것도 없고, 서빙 경로는 그대로
+모델 북/부재 폴백이다). 추정한 열 이름으로 top-of-book 을 만들면 그 값으로 계산된 스프레드·capacity 가
 "측정된 사실"인 척 성과에 섞이므로(transport 의 합성 금지와 같은 판정) 싣지 않고, 부재는
 transport 가 라이브와 같은 404 로 정직하게 표현한다. 어떤 시리즈를 못 실었는지는
 :attr:`LoadedDataset.unloaded_series` 로 드러나고 리포트가 인용한다(숨김 금지 §3-O⑤).
@@ -209,6 +211,15 @@ def load_dataset(dataset_dir: str | Path) -> LoadedDataset:
     series = {
         key: tuple(_sorted_rows(key, rows)) for key, rows in rows_by_key.items()
     }
+    if manifest.excluded_series:
+        # 의도적 미요청이라 이 로더에게는 "안 실은 시리즈"가 아니다(unloaded 와 다른 사실).
+        # 그래도 침묵하지 않는다: 어떤 축이 데이터로 존재하지 않는 런인지 로그에 남긴다.
+        logger.info(
+            "replay dataset %s deliberately excludes %s (never requested at build time, not a "
+            "download hole) — those paths stay on their model/absent fallback",
+            manifest.dataset_id,
+            ", ".join(manifest.excluded_series),
+        )
     unloaded = tuple(
         name
         for name in UNLOADED_SERIES

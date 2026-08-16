@@ -50,6 +50,8 @@ from auto_trade.replay.dataset import (
     MANIFEST_FILENAME,
     MARK_PRICE_KLINES,
     METRICS,
+    OPTIONAL_ARCHIVE_SERIES,
+    REQUIRED_ARCHIVE_SERIES,
     DatasetFile,
     DatasetIntegrityError,
     DatasetManifest,
@@ -213,14 +215,20 @@ def build_dataset(
     drop: tuple = (),
     book_ticker_present: bool = False,
     exchange_info: bool = False,
+    excluded_series: tuple = (),
 ) -> Path:
     """실제 다운로드가 남기는 것과 같은 레이아웃의 미니 데이터셋을 tmp 에 만든다.
 
     ``drop`` = (series, partition) 쌍 — 그 파티션을 MISSING 으로 기록(부분 데이터셋 재현).
     ``exchange_info`` = 거래소 규칙 스냅샷도 함께 남긴다(빌드 시 취득한 데이터셋 재현).
+    ``excluded_series`` = ``--skip-series`` 로 애초에 요청하지 않은 시리즈(파일 행 자체가 없다).
     """
     spec = DatasetSpec(
-        symbol=SYMBOL, start_date=START_DATE, end_date=END_DATE, intervals=intervals
+        symbol=SYMBOL,
+        start_date=START_DATE,
+        end_date=END_DATE,
+        intervals=intervals,
+        excluded_series=excluded_series,
     )
 
     def _csv(planned):
@@ -297,6 +305,7 @@ def _write_dataset(
         intervals=spec.intervals,
         files=tuple(entries),
         exchange_info=snapshot,
+        excluded_series=spec.excluded_series,
     )
     manifest.write(
         dataset_root / MANIFEST_FILENAME,
@@ -373,6 +382,34 @@ def test_loader_never_invents_a_book_ticker_series(tmp_path) -> None:
     assert loaded.unloaded_series == (BOOK_TICKER.name,)
     with pytest.raises(Exception, match="bookTicker"):
         loaded.provider(SeriesKey("bookTicker", SYMBOL))
+
+
+def test_loader_serves_an_excluded_series_exactly_like_an_unpublished_one(
+    tmp_path, caplog
+) -> None:
+    """``--skip-series bookTicker`` 데이터셋은 미발행 창과 **같은 경로**로 흐른다.
+
+    5년 캠페인은 bookTicker 를 아예 받지 않는다(≈150GB/심볼, 2024-03 이후 미발행이라 창의
+    2/3 는 어차피 없다). 그 데이터셋의 로드 결과가 미발행 데이터셋과 다르면 채점 기준이
+    창마다 갈라지므로, 여기서 두 경로가 같은 사실(행 0 + 같은 예외)을 낸다는 것을 잠근다.
+    """
+    caplog.set_level(logging.INFO)
+    excluded = load_dataset(
+        build_dataset(tmp_path / "lean", excluded_series=(BOOK_TICKER.name,))
+    )
+    unpublished = load_dataset(build_dataset(tmp_path / "full"))
+
+    assert excluded.manifest.excluded_series == (BOOK_TICKER.name,)
+    assert excluded.manifest.missing_files == ()  # 구멍이 아니라 의도 — 어휘가 다르다
+    assert excluded.manifest.dataset_id != unpublished.manifest.dataset_id
+    assert excluded.unloaded_series == unpublished.unloaded_series == ()
+    assert set(excluded.series) == set(unpublished.series)
+    for loaded in (excluded, unpublished):
+        with pytest.raises(Exception, match="bookTicker"):
+            loaded.provider(SeriesKey("bookTicker", SYMBOL))
+    # 제외 사실은 로그로도 드러난다(숨김 금지) — 그리고 '구멍'이라 말하지 않는다.
+    messages = "\n".join(record.getMessage() for record in caplog.records)
+    assert "deliberately excludes bookTicker" in messages
 
 
 # ── 조립 게이트 ───────────────────────────────────────────────────────────────────
@@ -713,13 +750,14 @@ def _script_close_at(instant: datetime) -> float:
     return round(_script_minute_bar(minute)[3], 2)
 
 
-def build_scripted_dataset(root: Path) -> Path:
+def build_scripted_dataset(root: Path, *, excluded_series: tuple = ()) -> Path:
     """A5 셋업이 실제로 성립하는 9일 데이터셋(1m 시리즈에서 전 interval 집계)."""
     spec = DatasetSpec(
         symbol=SYMBOL,
         start_date=_SCRIPT_START_DATE,
         end_date=_SCRIPT_END_DATE,
         intervals=INTERVALS,
+        excluded_series=excluded_series,
     )
 
     def _csv(planned):
@@ -776,6 +814,49 @@ def test_the_modeled_book_lets_the_entry_lane_actually_fill(tmp_path) -> None:
     worst = ask * (1 + model.level_step_bps * (model.level_count - 1) / 10_000)
     assert ask <= fill.price <= worst * (1 + latency / 10_000)
     assert fill.quantity * fill.price < model.level_notional_quote  # 첫 레벨 안 = 워크 없음
+
+
+def test_a_dataset_that_excludes_book_ticker_still_fills_at_the_modeled_grade(
+    tmp_path,
+) -> None:
+    """5년 캠페인 기준: bookTicker 를 **요청조차 하지 않은** 데이터셋도 같은 등급으로 채점된다.
+
+    체결은 모델 북(마지막 확정 종가 ± 반스프레드) 위에서 나므로 bookTicker 행은 애초에 집행
+    경로의 입력이 아니다 — 그래서 등급은 그대로 MODELED 이고, 창 전체가 한 기준으로 채점된다.
+    다른 것은 데이터셋 정체(dataset_id·digest) 하나뿐이다.
+    """
+    lean_report = run_replay(
+        build_scripted_dataset(tmp_path / "lean", excluded_series=(BOOK_TICKER.name,)),
+        runs_root=tmp_path / "runs-lean",
+        step_interval=_SCRIPT_STEP,
+        warmup_ticks=_SCRIPT_WARMUP_TICKS,
+        max_ticks=_SCRIPT_TICKS,
+    )
+    document = json.loads(lean_report.to_json())
+
+    assert document["fidelity"]["execution"] == "MODELED"
+    assert document["fidelity"]["top_of_book"] == "MODELED"
+    assert document["fidelity"]["order_book_depth"] == "MODELED"
+    assert document["fidelity"]["book_model"] == dict(DEFAULT_BOOK_MODEL.parameters())
+    # 제외는 '로더가 못 실은 시리즈'가 아니다 — 그 목록은 비어 있어야 한다(어휘 혼동 방지).
+    assert document["fidelity"]["unloaded_series"] == []
+    assert lean_report.funnel.entry_fills >= 1
+    assert lean_report.economics.fees_paid > 0
+
+    full_report = run_replay(
+        build_scripted_dataset(tmp_path / "full"),
+        runs_root=tmp_path / "runs-full",
+        step_interval=_SCRIPT_STEP,
+        warmup_ticks=_SCRIPT_WARMUP_TICKS,
+        max_ticks=_SCRIPT_TICKS,
+    )
+
+    # 같은 창·같은 무기고 = 같은 깔때기. 바뀐 것은 데이터셋 정체뿐이다.
+    assert lean_report.funnel.as_document() == full_report.funnel.as_document()
+    assert lean_report.economics.as_document() == full_report.economics.as_document()
+    assert lean_report.dataset_id != full_report.dataset_id
+    assert lean_report.dataset_digest != full_report.dataset_digest
+    assert lean_report.run_id != full_report.run_id
 
 
 def test_without_the_model_the_same_window_cannot_fill(tmp_path) -> None:
@@ -1214,6 +1295,19 @@ def test_the_only_downloader_stays_in_the_dataset_module() -> None:
     assert "UrllibArchiveFetcher" not in inspect.getsource(driver_module)
     assert "UrllibArchiveFetcher" not in inspect.getsource(loader_module)
     assert {series.name for series in ARCHIVE_SERIES} >= set(driver_module.REQUIRED_SERIES)
+
+
+def test_skippable_series_are_exactly_the_ones_the_driver_does_not_require() -> None:
+    """제외 허용 목록의 SSOT 는 드라이버다 — dataset 층이 선언한 여집합이 갈라지면 여기서 깨진다.
+
+    dataset → driver import 는 의존 방향 역전이라 만들지 않았으므로(빌드 CLI 가 런타임 조립을
+    끌고 올 이유가 없다), 두 어휘를 묶는 것은 이 계약 테스트다. 드라이버가 새 시리즈를 필수로
+    올리면 그것은 더 이상 ``--skip-series`` 대상이 아니다.
+    """
+    assert set(REQUIRED_ARCHIVE_SERIES) == set(driver_module.REQUIRED_SERIES)
+    assert set(OPTIONAL_ARCHIVE_SERIES) == {
+        series.name for series in ARCHIVE_SERIES
+    } - set(driver_module.REQUIRED_SERIES)
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────────
