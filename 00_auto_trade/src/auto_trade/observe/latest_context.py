@@ -126,7 +126,8 @@ class LatestMarketContextHolder:
         window that opens or closes between two publications is seen exactly on its boundary rather
         than up to a staleness bound late. Never returns None and never raises: an unusable read
         comes back as a fact whose ``source_status`` says WHY (missing / stale / future / error /
-        schedule_exhausted), which is what keeps "no window" distinguishable from "no reading".
+        schedule_exhausted / before_coverage), which is what keeps "no window" distinguishable
+        from "no reading".
         """
         with self._lock:
             publication = self._event_publication

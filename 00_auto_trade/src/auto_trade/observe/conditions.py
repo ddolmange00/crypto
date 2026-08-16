@@ -64,7 +64,8 @@ set is minimal and conservative:
       enter condition  : a USABLE fact whose window is RELEASE (D-3h..D+1h) or POST_VOL
       exit condition   : the window's own geometry (the schedule is the state — no hysteresis)
       minimum evidence : a published, fresh, past-dated reading; every other status records
-                         the reason (missing / stale / future / error / schedule_exhausted)
+                         the reason (missing / stale / future / error / schedule_exhausted /
+                         before_coverage)
       missing-data     : overlay off + coverage evidence, never a measured "no event"
       revision rule    : the publisher's monotonic revision travels ON the fact, not in the
                          hysteresis timeline (this overlay is not path-dependent)

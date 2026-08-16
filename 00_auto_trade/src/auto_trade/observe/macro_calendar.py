@@ -7,15 +7,71 @@ window is a SIZE multiplier, never a hard block; re-litigating hard blocks is ou
 
 DATA PROVENANCE (no fabrication)
 ================================
-The FOMC / CPI / NFP dates are copied VERBATIM from the V2 hardcoded schedule
+The 2025-2026 dates are copied VERBATIM from the V2 hardcoded schedule
 (``git show 5dbc104^:trade/observe/scanner/event_calendar_client.py``, lines 35-120), the
-same schedule V2 shipped. Release times of day are the published standard:
+same schedule V2 shipped. The 2021-08 .. 2024-12 dates were BACKFILLED from the primary
+publishers on 2026-08-16 (see BACKFILL below). Release times of day are the published standard:
 
   * FOMC statement — 14:00 ET,
   * CPI / NFP (BLS)  — 08:30 ET,
 
 converted to UTC per date with ``zoneinfo("America/New_York")`` so the DST boundary is
 exact (V2 approximated this with a 18/19 & 12:30/13:30 UTC split).
+
+BACKFILL 2021-08 .. 2024-12 + 2025 CORRECTIONS (retrieved 2026-08-16, A5 slice D1)
+=================================================================================
+WHY — a 5-year replay (2021-08 .. 2026-07) ran ~3.4 years against tables that started at
+2025-01-29, so the whole pre-2025 stretch resolved to ``EventWindow.NONE``. That is not "no
+events", it is NO DATA, and it was reported as the former: the ×0.5 release-window size
+multiplier silently stayed 1.0 across every FOMC/CPI/NFP of the 2022 hiking cycle. The dates
+below close the data half; ``SCHEDULE_COVERAGE_START`` closes the honesty half.
+
+SOURCES (primary, retrieved 2026-08-16)
+  * FOMC — https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm ("Meeting calendars,
+    statements, and minutes (2021-2027)"). The stored date is the SECOND (decision) day of each
+    two-day meeting, i.e. the 14:00 ET statement, which is also the date encoded in that meeting's
+    minutes filename (``fomcminutes<YYYYMMDD>.pdf``) on the same page.
+    Cross-check — the statement press releases themselves, each carrying its own dateline and
+    "For release at 2:00 p.m. ET": ``.../newsevents/pressreleases/monetary<YYYYMMDD>a.htm``,
+    spot-checked for 2021-09-22, 2022-06-15 (the 75bp hike), 2023-02-01 and 2024-05-01.
+  * CPI — https://www.bls.gov/bls/news-release/cpi.htm (BLS "Consumer Price Index Archived News
+    Releases"). Each archived release is filed under its ACTUAL release date
+    (``cpi_<MMDDYYYY>.htm``), which is what a hazard window needs (the date the print hit the
+    tape), not the reference month.
+  * NFP — https://www.bls.gov/bls/news-release/empsit.htm (BLS "Employment Situation Archived
+    News Releases"), same ``empsit_<MMDDYYYY>.htm`` convention.
+  * Cross-check of the BLS filename -> release-date convention: the embargo dateline INSIDE four
+    releases spanning both series and four years — cpi_08112021 ("8:30 a.m. (ET) August 11,
+    2021"), cpi_09132022 ("Tuesday, September 13, 2022"), empsit_01062023 ("Friday, January 6,
+    2023"), empsit_11012024 ("Friday, November 1, 2024"). All four matched their filename, and all
+    four confirm the 08:30 ET constant above.
+
+EXCLUDED / KNOWN GAPS (recorded, not guessed — 0-A)
+  * FOMC 2025-08-22 "notation vote" (listed on the Fed calendar) is NOT in the table: a notation
+    vote has no 14:00 ET statement release, so it has no release window. Only the eight regularly
+    scheduled statement decisions per year are hazard events.
+  * 2025 US federal appropriations lapse — BLS states verbatim that the October 2025 CPI and the
+    October 2025 Employment Situation were "Not published because of 2025 lapse in federal
+    government appropriations", and the September prints were pushed back. The inherited V2 table
+    carried the ORIGINALLY SCHEDULED dates, which is wrong in both directions (a window on a day
+    with no print, and no window on the day the delayed print actually landed). Corrected against
+    the archives on 2026-08-16:
+      - CPI  2025-10-15 -> 2025-10-24 (September CPI); 2025-11-13 REMOVED (never published).
+      - NFP  2025-10-03 REMOVED (never published); 2025-11-07 -> 2025-11-20 (September ES).
+    2025-12-18 (CPI) and 2025-12-16 (NFP) were already correct.
+  * Nothing before 2021-08-01 was compiled. That is a DECLARED boundary, not silence — see
+    ``SCHEDULE_COVERAGE_START``.
+
+COVERAGE WINDOW (both ends now honest)
+======================================
+The tables answer for ``SCHEDULE_COVERAGE_START`` (2021-08-01) .. the last scheduled event, and
+BOTH edges report themselves:
+
+  * before the start — ``EventContext.before_coverage`` / ``EventWindowSourceStatus.BEFORE_COVERAGE``
+  * after the end    — ``EventContext.schedule_exhausted`` / ``...SCHEDULE_EXHAUSTED``
+
+Outside either edge the axis does not participate (multiplier 1.0, same number as before) but it is
+LABELLED as unknown instead of passing for a quiet tape.
 
 EXHAUSTION GUARD (design §3.5 — mandatory, not optional)
 ========================================================
@@ -41,22 +97,28 @@ This module is the SCHEDULE SSOT and it is a CONSTANT, so it needs a human refre
     ``merge_schedule`` (see ``observe/event_window.EventWindowPublisher``). It ENRICHES; it is never
     required, and its absence changes nothing.
 
-VERIFICATION STATE OF THE 2026 CONSTANTS (2026-07-26 review — do NOT "correct" by guessing)
+VERIFICATION STATE OF THE 2026 CONSTANTS (updated 2026-08-16 — do NOT "correct" by guessing)
 ==========================================================================================
-A review flagged four entries as convention-breaking (CPI usually Tue-Thu, NFP usually Friday):
+A 2026-07-26 review flagged four entries as convention-breaking (CPI usually Tue-Thu, NFP usually
+Friday) and could not check them: bls.gov blocked automated retrieval of /schedule/news_release/*
+at the time. The BLS *archive* pages (``/bls/news-release/{cpi,empsit}.htm``) ARE reachable and
+were used on 2026-08-16, which resolves every one of those flags against the primary publisher:
 
-  * VERIFIED CORRECT — CPI 2026-02-13 (Fri), 2026-03-11, 2026-04-10 (Fri), 2026-05-12, 2026-06-10,
-    2026-07-14. Checked 2026-07-26 against same-day CPI-release reporting (usinflationcalculator.com
-    article datelines: "January CPI" published 2026-02-13, "March CPI" published 2026-04-10, …), i.e.
-    the releases demonstrably HAPPENED on these dates. The "CPI is never on a Friday" heuristic is
-    simply wrong for 2026. Secondary source — corroboration, not the primary schedule.
-  * 미확인 (unverified, LEFT AS INHERITED) — NFP 2026-02-11 (Wed) and 2026-07-02 (Thu), plus every
-    CPI/NFP date after 2026-07-14 (e.g. CPI 2026-09-11, Fri). bls.gov blocks automated retrieval
-    ("Access Denied" to /schedule/news_release/*, probed 2026-07-26), FRED's release-date API needs a
-    credential this project does not add, and no secondary source was reachable that carries the
-    forward schedule. 2026-07-02 is at least CONSISTENT with BLS practice of pulling a release
-    forward off a holiday-adjacent Friday (2026-07-03), but that is an inference, not a check.
-  * FOMC 2025-2026 — all 16 dates are Wednesdays, consistent with the statement calendar.
+  * VERIFIED PAST (the release demonstrably happened on this date — BLS archive filename +, for the
+    four spot-checks listed under BACKFILL, the embargo dateline inside the release):
+      - CPI 2026-01-13 .. 2026-08-12, i.e. every 2026 CPI date up to and including 2026-08-12.
+        This SUPERSEDES the 2026-07-26 secondary-source check of the Feb/Mar/Apr/May/Jun/Jul dates
+        with the primary one, and confirms the Friday dates were right.
+      - NFP 2026-01-09 .. 2026-07-02 from the archive, and 2026-08-07 from the live release
+        (``/news.release/empsit.nr0.htm``: "embargoed until 8:30 a.m. (ET) Friday, August 7, 2026").
+        The two 미확인 entries of the previous review — NFP 2026-02-11 (Wed) and 2026-07-02 (Thu) —
+        are hereby CONFIRMED CORRECT as inherited; the Friday heuristic was simply wrong.
+  * STILL 미확인 (FUTURE dates, inherited, unverifiable by definition) — CPI 2026-09-11, 2026-10-14,
+    2026-11-10, 2026-12-10 and NFP 2026-09-04, 2026-10-02, 2026-11-06, 2026-12-04. These have not
+    happened yet, so no archive can confirm them; they are BLS's published forward schedule as V2
+    inherited it. Re-verify from the archive as each lands (that is what the runway alert is for).
+  * FOMC 2021-2026 — every date in the table is a scheduled meeting's decision day on the Fed
+    calendar page cited above (2027 is deliberately NOT loaded; see the refresh contract).
 
 Consequence of a wrong date, stated plainly: the window would fire ~2-7h off, i.e. one entry sized
 ×0.5 that should not have been (or not sized down when it should). It cannot block an entry
@@ -81,10 +143,26 @@ except Exception:  # pragma: no cover
     _ET = None
 
 
-# --- Schedule SSOT (verbatim from V2 5dbc104^ event_calendar_client.py) -----------------
+# --- Schedule SSOT ---------------------------------------------------------------------
+#
+# 2021-08 .. 2024-12 = backfilled 2026-08-16 from federalreserve.gov / bls.gov (see the BACKFILL
+# section of the module docstring for the exact URLs, the cross-checks and the excluded entries).
+# 2025-2026 = inherited from V2 5dbc104^ event_calendar_client.py, with the two 2025 shutdown
+# corrections per series that the BLS archive proved wrong (marked inline below).
 
 _FOMC_DATES = (
-    # 2025
+    # 2021 (from 2021-08-01; the Jul 27-28 meeting predates the coverage start)
+    "2021-09-22", "2021-11-03", "2021-12-15",
+    # 2022
+    "2022-01-26", "2022-03-16", "2022-05-04", "2022-06-15",
+    "2022-07-27", "2022-09-21", "2022-11-02", "2022-12-14",
+    # 2023
+    "2023-02-01", "2023-03-22", "2023-05-03", "2023-06-14",
+    "2023-07-26", "2023-09-20", "2023-11-01", "2023-12-13",
+    # 2024
+    "2024-01-31", "2024-03-20", "2024-05-01", "2024-06-12",
+    "2024-07-31", "2024-09-18", "2024-11-07", "2024-12-18",
+    # 2025 (2025-08-22 was a notation vote — no 14:00 ET statement, so no window)
     "2025-01-29", "2025-03-19", "2025-05-07", "2025-06-18",
     "2025-07-30", "2025-09-17", "2025-10-29", "2025-12-10",
     # 2026
@@ -93,10 +171,25 @@ _FOMC_DATES = (
 )
 
 _CPI_DATES = (
-    # 2025
+    # 2021 (from 2021-08-01)
+    "2021-08-11", "2021-09-14", "2021-10-13", "2021-11-10", "2021-12-10",
+    # 2022
+    "2022-01-12", "2022-02-10", "2022-03-10", "2022-04-12",
+    "2022-05-11", "2022-06-10", "2022-07-13", "2022-08-10",
+    "2022-09-13", "2022-10-13", "2022-11-10", "2022-12-13",
+    # 2023
+    "2023-01-12", "2023-02-14", "2023-03-14", "2023-04-12",
+    "2023-05-10", "2023-06-13", "2023-07-12", "2023-08-10",
+    "2023-09-13", "2023-10-12", "2023-11-14", "2023-12-12",
+    # 2024
+    "2024-01-11", "2024-02-13", "2024-03-12", "2024-04-10",
+    "2024-05-15", "2024-06-12", "2024-07-11", "2024-08-14",
+    "2024-09-11", "2024-10-10", "2024-11-13", "2024-12-11",
+    # 2025 — 11 releases, not 12: the September print slipped to 10-24 and the October print was
+    # never published (2025 appropriations lapse). Corrected 2026-08-16 from the BLS archive.
     "2025-01-15", "2025-02-12", "2025-03-12", "2025-04-10",
     "2025-05-13", "2025-06-11", "2025-07-15", "2025-08-12",
-    "2025-09-11", "2025-10-15", "2025-11-13", "2025-12-18",
+    "2025-09-11", "2025-10-24", "2025-12-18",
     # 2026
     "2026-01-13", "2026-02-13", "2026-03-11", "2026-04-10",
     "2026-05-12", "2026-06-10", "2026-07-14", "2026-08-12",
@@ -104,10 +197,25 @@ _CPI_DATES = (
 )
 
 _NFP_DATES = (
-    # 2025
+    # 2021 (from 2021-08-01)
+    "2021-08-06", "2021-09-03", "2021-10-08", "2021-11-05", "2021-12-03",
+    # 2022
+    "2022-01-07", "2022-02-04", "2022-03-04", "2022-04-01",
+    "2022-05-06", "2022-06-03", "2022-07-08", "2022-08-05",
+    "2022-09-02", "2022-10-07", "2022-11-04", "2022-12-02",
+    # 2023
+    "2023-01-06", "2023-02-03", "2023-03-10", "2023-04-07",
+    "2023-05-05", "2023-06-02", "2023-07-07", "2023-08-04",
+    "2023-09-01", "2023-10-06", "2023-11-03", "2023-12-08",
+    # 2024
+    "2024-01-05", "2024-02-02", "2024-03-08", "2024-04-05",
+    "2024-05-03", "2024-06-07", "2024-07-05", "2024-08-02",
+    "2024-09-06", "2024-10-04", "2024-11-01", "2024-12-06",
+    # 2025 — 11 releases, not 12: the September report slipped to 11-20 and the October report was
+    # never published (2025 appropriations lapse). Corrected 2026-08-16 from the BLS archive.
     "2025-01-10", "2025-02-07", "2025-03-07", "2025-04-04",
     "2025-05-02", "2025-06-06", "2025-07-03", "2025-08-01",
-    "2025-09-05", "2025-10-03", "2025-11-07", "2025-12-16",
+    "2025-09-05", "2025-11-20", "2025-12-16",
     # 2026
     "2026-01-09", "2026-02-11", "2026-03-06", "2026-04-03",
     "2026-05-08", "2026-06-05", "2026-07-02", "2026-08-07",
@@ -124,6 +232,14 @@ _POST_BUFFER = timedelta(hours=1.0)
 _VOL_WINDOW = timedelta(hours=6.0)
 
 _EXHAUSTION_THRESHOLD_DAYS = 60
+
+# Declared START of the tables' coverage (2026-08-16 backfill boundary). The FRONT counterpart of
+# ``_LAST_SCHEDULED``: it is what lets ``EventWindow.NONE`` before this instant be reported as "no
+# data" instead of "no event" (see ``EventContext.before_coverage`` and the docstring's COVERAGE
+# WINDOW section). It is a DECLARATION about this module's tables, not a derivation from them —
+# 2021-08-01 .. 2021-08-05 genuinely had no FOMC/CPI/NFP release, so deriving the start from the
+# first stored event (2021-08-06 NFP) would report those five real, known-quiet days as unknown.
+SCHEDULE_COVERAGE_START: datetime = datetime(2021, 8, 1, tzinfo=timezone.utc)
 
 
 class EventKind(str, Enum):
@@ -178,6 +294,24 @@ class EventContext:
         ``NONE`` from here on is "we do not know" rather than "there is nothing".
         """
         return self.next_event is None and self.window is EventWindow.NONE
+
+    @property
+    def before_coverage(self) -> bool:
+        """True when this instant PREDATES the tables — the mirror of ``schedule_exhausted``.
+
+        Same distinction at the other edge: before ``SCHEDULE_COVERAGE_START`` the module holds no
+        dates at all, so ``NONE`` there means "we cannot tell", not "there is no event". Without
+        this, a replay of 2019 (or of 2021-01) is measured as a permanently quiet tape and the
+        event-hazard size multiplier stays 1.0 with nothing recorded to say why — the silent-fallback
+        class this axis exists to refuse.
+
+        DECLARED, not derived: the constant describes THIS MODULE's tables, so a caller-supplied
+        schedule is graded against the same boundary rather than its own first entry. That is
+        deliberate — every production publication is built from ``all_events()`` and
+        ``merge_schedule`` can only extend the END, so the declared start stays true for them; a
+        wholly synthetic schedule (tests) is simply not making a coverage claim.
+        """
+        return self.resolved_at < SCHEDULE_COVERAGE_START
 
 
 def _et_to_utc(day: date, local: time) -> datetime:
@@ -376,6 +510,7 @@ def resolve_event_context(
 
 __all__ = [
     "LOCAL_SCHEDULE_SOURCE",
+    "SCHEDULE_COVERAGE_START",
     "SCHEDULE_DIGEST",
     "SUPPLEMENTED_SCHEDULE_SOURCE",
     "EventContext",

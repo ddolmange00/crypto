@@ -27,7 +27,8 @@ EVENT DOCTRINE (2026-07-15 판정, unchanged by this refactor)
     activated: raising size is a different risk class from lowering it, and under the inverted
     sizing it would also TIGHTEN the stop (×1/1.3) — the exact whipsaw failure mode fixed on
     2026-07-21 (0.35×ATR stops, 6% win rate). It stays 1.0 until live evidence justifies it.
-  * No usable reading (missing / stale / future / error / schedule_exhausted) -> 1.0. An absent
+  * No usable reading (missing / stale / future / error / schedule_exhausted / before_coverage)
+    -> 1.0. An absent
     reading is never a measured neutral and never a reason to shrink OR to block; the axis simply
     does not participate.
 

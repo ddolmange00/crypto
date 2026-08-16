@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
@@ -24,6 +25,7 @@ from auto_trade.observe.event_window import (
     EventWindowPublisher,
     EventWindowSourceStatus,
     grade_event_window,
+    reset_before_coverage_alert,
 )
 from auto_trade.observe.latest_context import LatestMarketContextHolder
 from auto_trade.observe.macro_calendar import (
@@ -39,6 +41,10 @@ from auto_trade.observe.macro_calendar import (
     resolve_event_context,
 )
 from auto_trade.observe.market_context import MacroField, MarketContext, UsMarketContext
+from auto_trade.risk.hazard_sizing_policy import (
+    EVENT_RELEASE_SIZE_MULTIPLIER,
+    event_size_multiplier,
+)
 from auto_trade.observe.us_session import MacroFreshness, UsSessionState
 
 # 2026-07-29 18:00Z = the FOMC statement (14:00 ET, DST-resolved). D-2h -> RELEASE window.
@@ -401,8 +407,85 @@ def test_every_status_is_distinguishable_by_one_token() -> None:
         EventWindowSourceStatus.FUTURE.value,
         EventWindowSourceStatus.ERROR.value,
         EventWindowSourceStatus.SCHEDULE_EXHAUSTED.value,
+        EventWindowSourceStatus.BEFORE_COVERAGE.value,
     }
-    assert len(labels) == 7  # 창 2종(release/none) + 사용불가 5종 = 서로 겹치지 않는다
+    assert len(labels) == 8  # 창 2종(release/none) + 사용불가 6종 = 서로 겹치지 않는다
+    assert labels == {"release", "none"} | {
+        status.value for status in EventWindowSourceStatus if status is not EventWindowSourceStatus.OK
+    }
+
+
+# ── 커버리지 앞단 = 여섯 번째 사용불가 상태 (A5 D1, 2026-08-16) ─────────────────
+#
+# 뒤쪽(schedule_exhausted)만 있고 앞쪽이 없어서, 표가 시작되기 전 시각은 건강한 ``none`` 으로
+# 채점됐다. 5년 리플레이의 앞 ~3.4년이 "이벤트 없는 조용한 장"으로 측정된 경로가 정확히 이것이다.
+
+
+def test_a_read_before_the_tables_is_before_coverage_not_a_quiet_none() -> None:
+    before = datetime(2019, 6, 15, 17, 0, tzinfo=timezone.utc)
+    holder = LatestMarketContextHolder()
+    holder.publish_event_window(_publication(before))
+
+    fact = holder.latest_event_window(before)
+
+    assert fact.source_status is EventWindowSourceStatus.BEFORE_COVERAGE
+    assert fact.label == "before_coverage"
+    assert fact.usable is False and fact.active is False
+    assert fact.window is EventWindow.NONE
+    assert "coverage_start" in (fact.fallback_reason or "")
+    assert "2021-08-01" in (fact.fallback_reason or "")
+    # 뒤쪽 소진과 섞이지 않는다 — 두 결손은 서로 다른 토큰이어야 추적된다.
+    assert fact.schedule_exhausted is False
+
+
+def test_the_before_coverage_alert_is_loud_but_fires_only_once(caplog) -> None:
+    """리플레이는 미커버 구간을 수천 틱 지난다 — 한 번은 반드시 시끄럽게, 그 뒤로는 조용히."""
+    reset_before_coverage_alert()
+    before = datetime(2019, 6, 15, 17, 0, tzinfo=timezone.utc)
+    holder = LatestMarketContextHolder()
+    holder.publish_event_window(_publication(before))
+
+    with caplog.at_level(logging.WARNING, logger="auto_trade.observe.event_window"):
+        facts = [
+            holder.latest_event_window(before + timedelta(minutes=i)) for i in range(5)
+        ]
+
+    warnings = [r for r in caplog.records if "PREDATES" in r.getMessage()]
+    assert len(warnings) == 1, "미커버 경보는 정확히 한 번(폭주 금지, 침묵 금지)"
+    assert "2021-08-01" in warnings[0].getMessage()
+    # 로그는 한 번이지만 결손은 매 fact 에 남는다 — 저널이 보는 것은 이쪽이다.
+    assert all(f.label == "before_coverage" for f in facts)
+    reset_before_coverage_alert()
+
+
+def test_a_2022_replay_instant_yields_a_usable_release_window_fact() -> None:
+    """리플레이 배선 확증: 가상 시계의 2022 시각이 EVENT_WINDOW 축을 실제로 켠다.
+
+    scan 이 가상 시계로 발행하고 소비 시각에 재판정(read-time grading)하므로, 백필된 표만 있으면
+    2022 시각도 라이브와 같은 경로로 RELEASE 창을 낸다. 백필 전에는 같은 시각이 ``none`` 이었고
+    ``event_size_multiplier`` 가 조용히 1.0 이었다.
+    """
+    fomc_2022 = datetime(2022, 6, 15, 18, 0, tzinfo=timezone.utc)  # 14:00 EDT 성명
+    inside = fomc_2022 - timedelta(hours=1)
+    holder = LatestMarketContextHolder()
+    holder.publish_event_window(_publication(inside))
+
+    fact = holder.latest_event_window(inside)
+
+    assert fact.usable is True
+    assert fact.window is EventWindow.RELEASE
+    assert fact.active is True
+    assert fact.event_kind is EventKind.FOMC
+    assert fact.scheduled_at == fomc_2022
+    assert fact.resolved_at == inside  # 발행 시각이 아니라 소비 시각에 재판정
+    assert event_size_multiplier(fact) == pytest.approx(EVENT_RELEASE_SIZE_MULTIPLIER)
+
+    # 대조군: 같은 리플레이 창의 조용한 시각은 여전히 usable/none 이고 배수는 1.0.
+    quiet_2022 = datetime(2022, 6, 22, 3, 0, tzinfo=timezone.utc)
+    holder.publish_event_window(_publication(quiet_2022))
+    quiet_fact = holder.latest_event_window(quiet_2022)
+    assert quiet_fact.usable is True and quiet_fact.window is EventWindow.NONE
+    assert event_size_multiplier(quiet_fact) == pytest.approx(1.0)
 
 
 # ── fact + publication invariants ───────────────────────────────────────────────

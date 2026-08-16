@@ -35,8 +35,13 @@ STATUS AXIS (the six distinctions the audit demanded)
     refused, never read ahead of our own clock.
   * ``error`` — resolving the schedule raised, or the producer itself failed and RECORDED that
     failure (so the scan frame and the entry lane report the identical fault).
-  * ``schedule_exhausted`` — the schedule ran past its last date, so ``NONE`` no longer means
+  * ``schedule_exhausted`` — the read is past the schedule's last date, so ``NONE`` no longer means
     "there is no event", it means "we cannot tell" (see ``EventContext.schedule_exhausted``).
+  * ``before_coverage`` — the read is BEFORE the schedule's first covered date
+    (``macro_calendar.SCHEDULE_COVERAGE_START``), the same "we cannot tell" at the other edge. Added
+    2026-08-16 with the 2021-08 backfill: a multi-year replay walks a virtual clock through instants
+    the tables may not cover, and without this edge those instants graded OK/``none`` — a measured
+    quiet tape fabricated out of missing data (the exact silent-fallback shape this axis refuses).
 
 Any status other than OK forces ``window = NONE`` and carries a ``fallback_reason``: an unusable
 read can only ever mean "this axis does not participate", never a fabricated neutral and never a
@@ -69,6 +74,7 @@ from typing import Callable, Optional, Sequence, Tuple
 
 from auto_trade.observe.macro_calendar import (
     LOCAL_SCHEDULE_SOURCE,
+    SCHEDULE_COVERAGE_START,
     SUPPLEMENTED_SCHEDULE_SOURCE,
     EventKind,
     EventWindow,
@@ -96,11 +102,40 @@ class EventWindowSourceStatus(str, Enum):
     FUTURE = "future"
     ERROR = "error"
     SCHEDULE_EXHAUSTED = "schedule_exhausted"
+    BEFORE_COVERAGE = "before_coverage"
 
 
 def _require_aware(moment: datetime, name: str) -> None:
     if moment.tzinfo is None or moment.utcoffset() is None:
         raise ValueError(f"{name} must be timezone-aware")
+
+
+# One-shot latch for the "read predates the tables" alert. A replay walks thousands of ticks through
+# an uncovered stretch, so the condition must be LOUD (it invalidates the event axis for that whole
+# stretch) but must not flood — the durable record is the fact itself (label ``before_coverage`` +
+# fallback_reason), which every journal row carries.
+_BEFORE_COVERAGE_WARNED = False
+
+
+def _warn_before_coverage_once(available_at: datetime) -> None:
+    global _BEFORE_COVERAGE_WARNED
+    if _BEFORE_COVERAGE_WARNED:
+        return
+    _BEFORE_COVERAGE_WARNED = True
+    logger.warning(
+        "event window read at %s PREDATES the macro schedule coverage start %s — the "
+        "FOMC/CPI/NFP tables hold no dates there, so this stretch is graded 'before_coverage' "
+        "(unknown) and the scheduled-hazard size multiplier is inert. It is NOT a quiet tape. "
+        "Backfill observe/macro_calendar to cover it if this window is being measured.",
+        available_at.isoformat(),
+        SCHEDULE_COVERAGE_START.isoformat(),
+    )
+
+
+def reset_before_coverage_alert() -> None:
+    """Re-arm the one-shot alert above. Test-support only — nothing in the runtime calls it."""
+    global _BEFORE_COVERAGE_WARNED
+    _BEFORE_COVERAGE_WARNED = False
 
 
 @dataclass(frozen=True)
@@ -304,6 +339,7 @@ def grade_event_window(
         window = events.window
         active = events.active_event
         exhausted = events.schedule_exhausted
+        before_coverage = events.before_coverage
         runway = events.runway_days
         if not isinstance(window, EventWindow):
             raise ValueError("resolved window must be an EventWindow")
@@ -311,6 +347,19 @@ def grade_event_window(
         return unusable_fact(
             source_status=EventWindowSourceStatus.ERROR,
             fallback_reason=f"schedule_unresolvable:{type(exc).__name__}",
+            **common,
+        )
+    if before_coverage:
+        # Checked BEFORE exhaustion for the same reason exhaustion is checked before OK: an instant
+        # the tables do not cover cannot yield a truthful window, and reporting the front edge as a
+        # healthy ``none`` is what made a 5-year replay measure 3.4 years of missing data as calm.
+        _warn_before_coverage_once(available_at)
+        return unusable_fact(
+            source_status=EventWindowSourceStatus.BEFORE_COVERAGE,
+            fallback_reason=(
+                f"read_predates_schedule_coverage_start_{SCHEDULE_COVERAGE_START.date().isoformat()}"
+            ),
+            runway_days=runway,
             **common,
         )
     if exhausted:
@@ -424,5 +473,6 @@ __all__ = [
     "EventWindowPublisher",
     "EventWindowSourceStatus",
     "grade_event_window",
+    "reset_before_coverage_alert",
     "unusable_fact",
 ]
