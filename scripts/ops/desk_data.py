@@ -2458,6 +2458,8 @@ HOLDOUT_CONSISTENCY_KR = {
     "insufficient_n": "홀드아웃 표본 부족 — 부호 미판독",
     "expectancy_unrecorded": "기대값 미기록",
     "unavailable": "분할 불가 — 데이터셋 창 미인용",
+    # 학습이 런 안에서 갱신된(또는 확인 못 한) 런은 부호가 같아도 가드가 아니다.
+    "learning_not_frozen": "학습 미고정 — 가드 무효",
 }
 
 

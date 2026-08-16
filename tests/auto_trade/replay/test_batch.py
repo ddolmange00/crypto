@@ -253,9 +253,14 @@ def test_every_row_carries_the_declared_holdout_split(tmp_path, monkeypatch) -> 
         fidelity={"execution": "MODELED"},
     )
     assert row["split_boundary_at"] == quant.split.boundary_at.isoformat()
+    # 리플레이 드라이버 틱 목록에 캘리브레이션 레인이 없으므로 학습은 얼어 있다(실측 프로브).
+    assert row["split_learning_state"] == report_module.LEARNING_STATE_FROZEN
     # 이 스모크 창은 체결이 없다 — 그 사실이 0 과 라벨로 정직하게 실린다(빈칸 아님).
     assert (row["split_is_closes"], row["split_oos_closes"]) == (0, 0)
     assert row["split_consistency"] == report_module.CONSISTENCY_INSUFFICIENT_N
+    # 낙폭은 R 공간만 행에 싣는다(견적 %는 코호트 간 비교 불가라 행에 없다 — quant REFUTE F1).
+    assert (row["split_is_max_drawdown_r"], row["split_oos_max_drawdown_r"]) == (0.0, 0.0)
+    assert "split_is_max_drawdown_pct" not in row
 
 
 def test_an_old_schema_report_is_not_reused_as_a_new_row(tmp_path) -> None:

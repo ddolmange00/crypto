@@ -71,8 +71,9 @@ from auto_trade.manage.models import Situation
 logger = logging.getLogger(__name__)
 
 
-#: 판 2 = IS/OOS 홀드아웃 분할 블록(``split``)을 싣는 첫 판. 판 1 성적표는 그 블록이 없으므로
-#: "과적합 가드 없이 읽힌 단일 창 성적"이다 — 새 성적표와 같은 잣대로 비교하지 않는다.
+#: 판 2 = IS/OOS 홀드아웃 분할 블록(``split`` — 코호트 R 공간 낙폭 · 학습상태 프로브 포함)을
+#: 싣는 첫 판. 판 1 성적표는 그 블록이 없으므로 "과적합 가드 없이 읽힌 단일 창 성적"이다 —
+#: 새 성적표와 같은 잣대로 비교하지 않는다.
 QUANT_REPORT_VERSION = 2
 #: 런 store 안의 성적표 파일명(드라이버의 ``report.json`` 과 별개 산출물).
 QUANT_REPORT_FILENAME = "quant_report.json"
@@ -126,6 +127,13 @@ DRAWDOWN_BASIS = (
     "realized close fills only — 보유 중 미실현 낙폭은 포함되지 않는다(시가평가 낙폭의 하한)."
 )
 
+#: 코호트 낙폭의 두 기준 — 문서에도 실어서 리포트만 보고 오해하지 않게 한다(quant REFUTE F1).
+COHORT_DRAWDOWN_NOTE = (
+    "max_drawdown_r = 코호트 net-R 누적곡선의 최대 낙폭(자본 규모 무관 · 코호트 간 비교는 이것으로만). "
+    "max_drawdown_pct_seed_restarted = 그 코호트 체결만 seed 에서 다시 굴린 견적 낙폭 — "
+    "체결 금액이 그 시점 복리 자본에 비례하므로 **코호트 간 비교 불가**."
+)
+
 # ── IS/OOS 홀드아웃 분할 (A6 · DESIGN_FLESH_AND_SKIN §2-C B5) ──────────────────────
 #: 창의 **마지막** 이 비율이 OOS 홀드아웃이다. 0.20 인 이유(직관 아님):
 #:
@@ -143,20 +151,47 @@ OOS_HOLDOUT_FRACTION = 0.20
 #: 트레이드가 어느 코호트로 가는가 — **진입 체결 시각**. 청산 시각이 아닌 이유:
 #: 경계를 걸쳐 열려 있던 포지션의 *결정*은 경계 이전 정보로 내려진 IS 결정이다. 청산 시각으로
 #: 배정하면 그 IS 결정이 OOS 성적에 섞여(= IS 정보가 홀드아웃으로 새어) 가드 자체가 무의미해진다.
-#: 이 모듈의 다른 진입-시점 축(레짐 라벨)과도 같은 좌표계다.
+#: 이 모듈의 다른 진입-시점 축(레짐 라벨)과도 같은 좌표계다(WFA 의 진입-배정 관례와 동일).
+#:
+#: **알려진 비대칭(관례로 선언)**: 경계 뒤에 붙은 ADD 는 OOS 정보로 내린 **새 리스크 결정**이지만
+#: 그 경제는 진입이 IS 인 포지션에 합산되어 IS 로 간다. 진입-배정을 택한 이상 피할 수 없는 귀결이고
+#: (포지션 하나를 두 코호트로 쪼개면 net-R 분모가 갈라진다), 경계 근처 소수 건에 한정된다 —
+#: 숨기지 않고 여기 적어 둔다.
 SPLIT_ATTRIBUTION = "entry_fill_time"
 
 #: 분할이 불가능한 사유(코드) — 조용히 빈 블록을 내지 않고 이유를 싣는다.
 SPLIT_REASON_WINDOW_UNRECORDED = "dataset_window_unrecorded"
 SPLIT_REASON_WINDOW_NOT_FORWARD = "dataset_window_not_forward"
 
+#: 학습 상태 — 이 분할이 **무엇에 대해** 홀드아웃인가의 전제. 리플레이 드라이버의 틱 목록에는
+#: 캘리브레이션 레인이 없으므로(``replay/driver.py:543-548`` = scan/watch/entry/exit/manage/kill)
+#: 무기 파라미터·셀 게이트는 런 내내 얼어 있고, 그때 OOS 는 "학습에 쓰이지 않은 구간"이다.
+#: 그 전제를 문서로만 두면 나중에 캘리브레이션 틱이 배선되는 순간 조용히 거짓이 된다 —
+#: 그래서 **런 store 를 실제로 프로브**해 상태를 리포트에 싣는다.
+LEARNING_STATE_FROZEN = "frozen"
+LEARNING_STATE_IN_RUN_FITTED = "in_run_fitted"
+#: 프로브 자체가 실패한 경우(파일 손상 등). 얼었다고 **주장하지 않는다** — 보수적으로
+#: in_run_fitted 와 같은 강등을 받는다.
+LEARNING_STATE_UNVERIFIED = "unverified"
+
+CALIBRATION_DB_FILENAME = "calibration.sqlite3"
+
 #: 일관성 라벨 — **기계적 관찰이지 판정이 아니다**(pass/fail 게이트 없음).
 #: ``is<부호>oos<부호>`` 형태(부호 = ``+``/``-``/``0``)로, SYSTEM_AUDIT §15 가 R폭 임계를 방어한
-#: "두 독립 구간 일관성" 기준을 그대로 기계화한 것이다(그 문서는 6월/4~5월 두 구간의 합계 부호가
+#: "두 구간 일관성" 기준을 그대로 기계화한 것이다(그 문서는 6월/4~5월 두 구간의 합계 부호가
 #: 함께 +인 구간만 신뢰했다 — ``01_flow_V3/SYSTEM_AUDIT.md:1961-1975``).
+#:
+#: ⚠️ **"독립 구간"이라 부르지 않는다 — 파라미터 독립이지 경로 독립이 아니다.** 학습이 얼어 있어
+#: (:data:`LEARNING_STATE_FROZEN`) OOS 가 파라미터를 만들지 않았다는 뜻일 뿐, 두 구간은 하나의
+#: 연속 런이라 경로가 경계를 넘는다: 경계를 걸쳐 열린 포지션 · heat/슬롯 점유 · 같은 KST 일자의
+#: 일손실 래치 · 복리로 커진 자본. 따라서 이 라벨은 "두 구간에서 같은 부호가 나왔다"는 관찰이지
+#: 통계적 독립 표본 두 개의 검정이 아니다.
 CONSISTENCY_UNAVAILABLE = "unavailable"
 CONSISTENCY_INSUFFICIENT_N = "insufficient_n"
 CONSISTENCY_EXPECTANCY_UNRECORDED = "expectancy_unrecorded"
+#: 학습이 런 안에서 갱신됐다(또는 확인 불가) — 부호 비교가 과적합 가드로서 성립하지 않으므로
+#: 부호 라벨을 붙이지 않는다.
+CONSISTENCY_LEARNING_NOT_FROZEN = "learning_not_frozen"
 
 
 class QuantReportRefused(RuntimeError):
@@ -575,17 +610,31 @@ class TradeDistribution:
 # ── IS/OOS 분할 ───────────────────────────────────────────────────────────────────
 @dataclass(frozen=True)
 class SplitCohort:
-    """한 코호트(FULL/IS/OOS)의 경제 — 셀 성적 + 그 코호트만의 낙폭.
+    """한 코호트(FULL/IS/OOS)의 경제 — 셀 성적 + **두 기준의** 낙폭.
 
-    낙폭은 새 수식이 아니라 :func:`_simulate_capital` 을 그 코호트의 체결에만 적용한 것이다
-    (같은 실현-기준 · 같은 peak-상대 규약 — :data:`DRAWDOWN_BASIS`). 코호트 자본은 매번
-    ``seed_capital`` 에서 다시 출발한다: IS 말의 자본을 OOS 시작점으로 물리면 OOS 낙폭%가
-    IS 성적에 따라 커지거나 작아져 **두 구간을 나란히 비교할 수 없게 된다**.
+    **교차 비교용 낙폭은 R 공간 하나뿐이다** (``max_drawdown_r``): 코호트 트레이드의 net-R 을
+    진입 시각 순으로 누적한 곡선의 최대 peak-to-trough(단위 = R). R 은 진입 시점 리스크로 이미
+    정규화된 값이라 자본 규모와 무관하다.
+
+    ``max_drawdown_pct_seed_restarted`` / ``..._quote_seed_restarted`` 는 :func:`_simulate_capital`
+    을 그 코호트 체결에만, ``seed_capital`` 에서 다시 출발해 적용한 것이다. **코호트 간 비교에
+    쓸 수 없다** — 체결의 견적 손익은 그 시점 자본에 비례하고(``risk/edge_policy.py:48`` 의
+    ``equity × risk_fraction``, 사이징 상한도 ``portfolio.equity`` 배수), 자본은 실현손익으로
+    복리 성장한다. 그래서 IS 가 자본을 두 배로 불린 뒤의 OOS −1R 은 견적으로 두 배 크고, seed
+    재시작 시뮬은 그 커진 금액을 원래 seed 로 나눠 **낙폭%를 부풀린다**(초안의 "seed 재시작이면
+    비교 가능"이라는 주장은 틀렸다 — quant REFUTE F1, 2026-08-17 정정). 이 필드는 "그 구간의
+    체결을 그 자체로 굴리면 어땠나"라는 절대 금액 감각용이다.
+
+    표본 수는 두 개다(둘 다 ``performance`` 에 실린다): ``trades`` = 완전 청산 건수,
+    ``net_r_samples`` = 그중 net-R 이 기록된 건수. 기대값·R 낙폭은 후자로만 계산되므로 일관성
+    라벨의 표본 게이트도 **둘의 최솟값**을 본다(:func:`_consistency`).
     """
 
     performance: GroupPerformance
-    max_drawdown_pct: float
-    max_drawdown_quote: float
+    #: R 공간 최대 낙폭(단위 R, 부호 없는 크기) — 코호트 간 비교는 이 값으로만 한다.
+    max_drawdown_r: float
+    max_drawdown_pct_seed_restarted: float
+    max_drawdown_quote_seed_restarted: float
     first_entry_at: Optional[datetime]
     last_close_at: Optional[datetime]
 
@@ -593,8 +642,13 @@ class SplitCohort:
         document = self.performance.as_document()
         document.update(
             {
-                "max_drawdown_pct": _round(self.max_drawdown_pct),
-                "max_drawdown_quote": _round(self.max_drawdown_quote),
+                "max_drawdown_r": _round(self.max_drawdown_r),
+                "max_drawdown_pct_seed_restarted": _round(
+                    self.max_drawdown_pct_seed_restarted
+                ),
+                "max_drawdown_quote_seed_restarted": _round(
+                    self.max_drawdown_quote_seed_restarted
+                ),
                 "first_entry_at": _iso(self.first_entry_at),
                 "last_close_at": _iso(self.last_close_at),
             }
@@ -638,9 +692,15 @@ class HoldoutSplit:
       **같은 시각**이다(성적표끼리 나란히 놓을 수 있는 유일한 조건). 창을 모르면 지어내지 않고
       ``available=False`` + ``reason`` 으로 낸다.
     * 배정 = :data:`SPLIT_ATTRIBUTION`(진입 체결 시각). 진입 시각이 없는 트레이드는 어느
-      코호트에도 넣지 않고 ``unattributed_trades`` 로 센다(추정 배정 금지).
+      코호트에도 넣지 않고 ``unattributed_trades`` 로 센다(추정 배정 금지). 경계 뒤 ADD 의
+      비대칭은 그 상수 문서에 선언돼 있다.
     * ``full`` 은 :attr:`QuantReport.overall` 과 같은 코호트다(시스템-청산 제외 후 전략 코호트) —
       분할이 헤드라인과 다른 모집단을 세지 않는다는 잠금.
+    * ``learning_state`` = 이 런에서 학습 평면이 갱신됐는가의 **실측**(:func:`_learning_state`).
+      ``frozen`` 이 아니면 OOS 가 파라미터를 만든 것이므로 부호 비교는 과적합 가드가 아니다 →
+      일관성 라벨을 :data:`CONSISTENCY_LEARNING_NOT_FROZEN` 로 강등하고 경고를 단다.
+    * 이 분할이 주는 독립성은 **파라미터 독립**이지 경로 독립이 아니다
+      (:data:`CONSISTENCY_UNAVAILABLE` 위 주석의 경로 결합 목록 참조).
 
     **AcceptanceSpec 재사용 판정(0-A, 강제 재사용 기각).** ``learn/acceptance.py`` 의
     :class:`~auto_trade.learn.acceptance.AcceptanceSpec` 은 이 자리에 맞지 않아 호출하지 않는다.
@@ -665,6 +725,7 @@ class HoldoutSplit:
     reason: Optional[str]
     fraction: float
     attribution: str
+    learning_state: str
     boundary_at: Optional[datetime]
     window_start: Optional[datetime]
     window_end: Optional[datetime]
@@ -681,6 +742,9 @@ class HoldoutSplit:
             "reason": self.reason,
             "fraction": _round(self.fraction),
             "attribution": self.attribution,
+            "learning_state": self.learning_state,
+            # 코호트 낙폭 두 기준의 뜻은 리포트가 스스로 말한다(코호트마다 반복하지 않고 여기 한 번).
+            "cohort_drawdown_note": COHORT_DRAWDOWN_NOTE,
             "boundary_at": _iso(self.boundary_at),
             "window_start": _iso(self.window_start),
             "window_end": _iso(self.window_end),
@@ -860,6 +924,8 @@ def build_quant_report(
         seed=seed,
         fraction=float(oos_fraction),
         minimum=int(small_sample_minimum),
+        # 분할의 전제(OOS 가 파라미터를 만들지 않았다)를 문서가 아니라 store 로 확인한다.
+        learning_state=_learning_state(base),
     )
 
     return QuantReport(
@@ -1363,6 +1429,32 @@ def _split_boundary(
     return start + (end - start) * (1.0 - fraction), start, end, None
 
 
+def _drawdown_r(trades: Sequence[TradeRecord]) -> float:
+    """코호트 net-R 누적곡선의 최대 낙폭(R 단위, 크기).
+
+    순서는 **진입 시각**(코호트 배정과 같은 좌표계). 진입 시각이 없는 트레이드는 그 시각을
+    지어내지 않고 청산 시각을 자리로 쓴다 — 순서를 total 하게 만들기 위한 것이고, 그런 트레이드는
+    ``full`` 코호트에만 있을 수 있다(IS/OOS 는 진입 시각이 있는 것만 담는다).
+    net-R 이 없는 트레이드는 0 으로 위장하지 않고 곡선에서 제외한다(그 수 = ``net_r_samples`` 차).
+    """
+    ordered = sorted(
+        (trade for trade in trades if trade.net_r is not None),
+        key=lambda trade: (
+            trade.opened_at or trade.closed_at,
+            trade.closed_at,
+            trade.position_id,
+        ),
+    )
+    cumulative = 0.0
+    peak = 0.0
+    worst = 0.0
+    for trade in ordered:
+        cumulative += float(trade.net_r)
+        peak = max(peak, cumulative)
+        worst = max(worst, peak - cumulative)
+    return worst
+
+
 def _cohort(
     label: str,
     trades: Sequence[TradeRecord],
@@ -1371,7 +1463,11 @@ def _cohort(
     seed: float,
     minimum: int,
 ) -> SplitCohort:
-    """코호트 셀 + 그 코호트 체결만으로 다시 돌린 자본 낙폭(새 수식 없음 — 같은 시뮬)."""
+    """코호트 셀 + 낙폭 두 기준(R 공간 = 비교용 · seed 재시작 견적 = 금액 감각용).
+
+    견적 낙폭에는 새 수식이 없다 — 같은 :func:`_simulate_capital` 을 그 코호트 체결에만 적용한다.
+    그 값이 **왜 코호트 간 비교에 못 쓰이는지**는 :class:`SplitCohort` 문서가 소유한다.
+    """
     position_ids = {trade.position_id for trade in trades}
     simulation = _simulate_capital(
         [fill for fill in fills if str(fill["position_id"]) in position_ids],
@@ -1380,13 +1476,49 @@ def _cohort(
     )
     return SplitCohort(
         performance=_group(label, trades, minimum=minimum),
-        max_drawdown_pct=simulation.max_drawdown_pct,
-        max_drawdown_quote=simulation.max_drawdown_quote,
+        max_drawdown_r=_drawdown_r(trades),
+        max_drawdown_pct_seed_restarted=simulation.max_drawdown_pct,
+        max_drawdown_quote_seed_restarted=simulation.max_drawdown_quote,
         first_entry_at=min(
             (trade.opened_at for trade in trades if trade.opened_at is not None), default=None
         ),
         last_close_at=max((trade.closed_at for trade in trades), default=None),
     )
+
+
+def _learning_state(base: Path) -> str:
+    """런 store 의 캘리브레이션 평면을 프로브해 학습이 얼어 있었는지 **실측**한다.
+
+    행이 하나라도 있으면 그 런은 자기 데이터로 학습 평면을 갱신한 것이므로 OOS 는 더 이상
+    "학습에 쓰이지 않은 구간"이 아니다. 파일·테이블이 없으면 그 평면 자체가 없는 런이므로 frozen.
+    프로브가 예상 밖 이유로 실패하면 얼었다고 **주장하지 않고** :data:`LEARNING_STATE_UNVERIFIED`.
+    """
+    path = base / CALIBRATION_DB_FILENAME
+    if not path.is_file():
+        return LEARNING_STATE_FROZEN
+    connection = _connect_readonly(path)
+    if connection is None:
+        return LEARNING_STATE_UNVERIFIED
+    try:
+        names = {
+            str(row["name"])
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+        probed = names & {"calibration_transitions", "calibration_observations"}
+        if not probed:
+            return LEARNING_STATE_FROZEN
+        for table in sorted(probed):
+            count = connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            if int(count) > 0:
+                return LEARNING_STATE_IN_RUN_FITTED
+        return LEARNING_STATE_FROZEN
+    except sqlite3.Error as exc:
+        logger.warning("quant report cannot probe the calibration plane: %s", exc)
+        return LEARNING_STATE_UNVERIFIED
+    finally:
+        connection.close()
 
 
 def _expectancy_sign(value: float) -> str:
@@ -1397,15 +1529,32 @@ def _expectancy_sign(value: float) -> str:
     return "0"
 
 
+def _effective_n(cohort: SplitCohort) -> int:
+    """라벨이 실제로 딛고 선 표본 = min(청산 건수, net-R 기록 건수).
+
+    기대값은 net-R 표본으로만 계산된다 — 45건 중 5건만 net-R 이 기록된 코호트를 ``trades`` 로
+    통과시키면 표본 5 짜리 부호에 "충분함" 도장을 찍게 된다(quant REFUTE F2).
+    """
+    return min(cohort.performance.trades, cohort.performance.net_r_samples)
+
+
 def _consistency(
-    in_sample: SplitCohort, out_of_sample: SplitCohort, *, minimum: int
+    in_sample: SplitCohort,
+    out_of_sample: SplitCohort,
+    *,
+    minimum: int,
+    learning_state: str,
 ) -> ConsistencyVerdict:
     """두 구간 기대값의 부호 관찰. 표본이 최소선 미만이면 부호를 읽지 않는다(우연과 구분 불가)."""
     in_expectancy = in_sample.performance.net_r_average
     out_expectancy = out_of_sample.performance.net_r_average
-    if (
-        in_sample.performance.trades < minimum
-        or out_of_sample.performance.trades < minimum
+    if learning_state != LEARNING_STATE_FROZEN:
+        # 학습이 런 안에서 갱신됐다면(또는 그 사실을 확인하지 못했다면) OOS 는 파라미터를 만든
+        # 구간이다 — 부호가 같은 것은 가드 통과가 아니라 자기 데이터에 맞춘 결과일 수 있다.
+        label = CONSISTENCY_LEARNING_NOT_FROZEN
+    elif (
+        _effective_n(in_sample) < minimum
+        or _effective_n(out_of_sample) < minimum
     ):
         label = CONSISTENCY_INSUFFICIENT_N
     elif in_expectancy is None or out_expectancy is None:
@@ -1418,6 +1567,7 @@ def _consistency(
     graded = label not in (
         CONSISTENCY_INSUFFICIENT_N,
         CONSISTENCY_EXPECTANCY_UNRECORDED,
+        CONSISTENCY_LEARNING_NOT_FROZEN,
     )
     return ConsistencyVerdict(
         label=label,
@@ -1445,6 +1595,7 @@ def _holdout_split(
     seed: float,
     fraction: float,
     minimum: int,
+    learning_state: str,
 ) -> HoldoutSplit:
     boundary, window_start, window_end, reason = _split_boundary(
         dataset_document, fraction=fraction
@@ -1457,6 +1608,7 @@ def _holdout_split(
             reason=reason,
             fraction=fraction,
             attribution=SPLIT_ATTRIBUTION,
+            learning_state=learning_state,
             boundary_at=None,
             window_start=window_start,
             window_end=window_end,
@@ -1491,6 +1643,7 @@ def _holdout_split(
         reason=None,
         fraction=fraction,
         attribution=SPLIT_ATTRIBUTION,
+        learning_state=learning_state,
         boundary_at=boundary,
         window_start=window_start,
         window_end=window_end,
@@ -1499,7 +1652,9 @@ def _holdout_split(
         in_sample=in_sample,
         out_of_sample=out_of_sample,
         unattributed_trades=unattributed,
-        consistency=_consistency(in_sample, out_of_sample, minimum=minimum),
+        consistency=_consistency(
+            in_sample, out_of_sample, minimum=minimum, learning_state=learning_state
+        ),
     )
 
 
@@ -1682,9 +1837,29 @@ def _warnings(
         warnings.append(
             (
                 "holdout_split_insufficient_n",
-                f"IS {split.in_sample.performance.trades}건 / OOS "
-                f"{split.out_of_sample.performance.trades}건 — 한쪽이 최소 표본 {minimum}건 "
-                "미만이라 두 구간 일관성을 라벨하지 않았습니다(부호를 우연과 구분할 수 없습니다).",
+                f"IS {split.in_sample.performance.trades}건(net-R "
+                f"{split.in_sample.performance.net_r_samples}건) / OOS "
+                f"{split.out_of_sample.performance.trades}건(net-R "
+                f"{split.out_of_sample.performance.net_r_samples}건) — 한쪽의 유효 표본이 최소 "
+                f"{minimum}건 미만이라 두 구간 일관성을 라벨하지 않았습니다(부호를 우연과 구분할 "
+                "수 없습니다).",
+            )
+        )
+    elif trades and split.consistency.label == CONSISTENCY_EXPECTANCY_UNRECORDED:
+        warnings.append(
+            (
+                "holdout_split_expectancy_unrecorded",
+                "표본은 충분한데 코호트 기대값(net-R 평균)이 비어 있어 일관성을 라벨하지 "
+                "못했습니다 — 0 으로 위장하지 않고 미기록으로 둡니다.",
+            )
+        )
+    if split.learning_state != LEARNING_STATE_FROZEN:
+        warnings.append(
+            (
+                "holdout_learning_not_frozen",
+                f"이 런의 학습 평면 상태가 {split.learning_state} 입니다 — 홀드아웃 구간이 "
+                "파라미터를 만들었을 수 있으므로 두 구간 부호 일치는 과적합 가드로 읽을 수 "
+                "없습니다(라벨을 강등했습니다).",
             )
         )
     if split.unattributed_trades:
@@ -1707,8 +1882,11 @@ def _warnings(
 
 
 __all__ = [
+    "CALIBRATION_DB_FILENAME",
+    "COHORT_DRAWDOWN_NOTE",
     "CONSISTENCY_EXPECTANCY_UNRECORDED",
     "CONSISTENCY_INSUFFICIENT_N",
+    "CONSISTENCY_LEARNING_NOT_FROZEN",
     "CONSISTENCY_UNAVAILABLE",
     "ConsistencyVerdict",
     "DRAWDOWN_BASIS",
@@ -1716,6 +1894,9 @@ __all__ = [
     "ExecutionFunnel",
     "GroupPerformance",
     "HoldoutSplit",
+    "LEARNING_STATE_FROZEN",
+    "LEARNING_STATE_IN_RUN_FITTED",
+    "LEARNING_STATE_UNVERIFIED",
     "MARKET_DIRECTION_DOWN",
     "MARKET_DIRECTION_FLAT",
     "MARKET_DIRECTION_UNRECORDED",

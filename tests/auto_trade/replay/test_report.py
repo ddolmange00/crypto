@@ -38,8 +38,12 @@ from auto_trade.learn.risk_decisions import (
     SqliteRiskDecisionStore,
 )
 from auto_trade.replay import report as report_module
+from auto_trade.learn.calibration import SqliteCalibrationStore
 from auto_trade.replay.report import (
+    CALIBRATION_DB_FILENAME,
+    CONSISTENCY_EXPECTANCY_UNRECORDED,
     CONSISTENCY_INSUFFICIENT_N,
+    CONSISTENCY_LEARNING_NOT_FROZEN,
     CONSISTENCY_UNAVAILABLE,
     EXIT_FAMILY_KILL,
     EXIT_FAMILY_OTHER,
@@ -47,6 +51,8 @@ from auto_trade.replay.report import (
     EXIT_FAMILY_STOP,
     EXIT_FAMILY_TAKE_PROFIT,
     EXIT_FAMILY_TIME,
+    LEARNING_STATE_FROZEN,
+    LEARNING_STATE_IN_RUN_FITTED,
     MARKET_DIRECTION_DOWN,
     MARKET_DIRECTION_FLAT,
     MARKET_DIRECTION_UNRECORDED,
@@ -1023,9 +1029,14 @@ def test_cohorts_partition_by_entry_fill_time_even_across_the_boundary(
     assert out_of_sample.performance.net_r_average == pytest.approx(-0.5)
     assert in_sample.performance.win_rate == pytest.approx(2 / 3)
     assert out_of_sample.performance.profit_factor == pytest.approx(0.0)  # 이익 0 / 손실 50
-    # 낙폭은 코호트마다 seed 에서 다시 굴린다: IS 는 10200 → 10100(−0.98%), OOS 는 10000 → 9950.
-    assert in_sample.max_drawdown_pct == pytest.approx(100.0 / 10_200.0 * 100.0)
-    assert out_of_sample.max_drawdown_pct == pytest.approx(0.5)
+    # ① 비교용 낙폭 = R 공간: IS 는 +2.0 → +1.0(−1R) → +2.5, OOS 는 −0.5 하나.
+    assert in_sample.max_drawdown_r == pytest.approx(1.0)
+    assert out_of_sample.max_drawdown_r == pytest.approx(0.5)
+    # ② 견적 낙폭은 seed 재시작 기준이라 이름이 그렇게 말한다(코호트 간 비교 불가 — 문서 고정).
+    assert in_sample.max_drawdown_pct_seed_restarted == pytest.approx(
+        100.0 / 10_200.0 * 100.0
+    )
+    assert out_of_sample.max_drawdown_pct_seed_restarted == pytest.approx(0.5)
 
 
 def test_full_cohort_is_the_headline_cohort(run_dir: Path) -> None:
@@ -1085,6 +1096,153 @@ def test_an_unquotable_window_refuses_to_invent_a_boundary(run_dir: Path) -> Non
     assert (
         _split(run_dir, backwards).reason == SPLIT_REASON_WINDOW_NOT_FORWARD
     )
+
+
+def test_r_space_drawdown_is_scale_free_and_ordered_by_entry(run_dir: Path) -> None:
+    """코호트 간 비교 가능한 낙폭은 R 공간 하나다(quant REFUTE F1).
+
+    견적 낙폭은 체결 금액 → 그 시점 복리 자본에 비례하므로 seed 재시작으로도 정규화되지 않는다.
+    R 은 진입 시점 리스크로 이미 나뉜 값이라 자본 규모가 10배여도 곡선이 그대로다.
+    """
+    from auto_trade.replay.report import _drawdown_r
+
+    base = _report(run_dir).trades[0]
+
+    def _t(name: str, net_r, hour: int, net_pnl: float):
+        return replace(
+            base,
+            position_id=name,
+            net_r=net_r,
+            net_pnl=net_pnl,
+            opened_at=_at(hour),
+            closed_at=_at(hour, 30),
+        )
+
+    # R 경로: +1.0(고점 1.0) → −2.0(누적 −1.0 = 낙폭 2.0) → +0.5 → net-R 미기록 1건(제외)
+    sequence = [
+        _t("a", 1.0, 1, 100.0),
+        _t("b", -2.0, 2, -200.0),
+        _t("c", 0.5, 3, 50.0),
+        _t("d", None, 4, 0.0),
+    ]
+    # 입력 순서를 뒤집어도 같다 — 정렬은 함수가 진입 시각으로 한다.
+    assert _drawdown_r(list(reversed(sequence))) == pytest.approx(2.0)
+    # 자본이 10배인 세계(견적 손익만 커진다)에서도 R 낙폭은 불변.
+    scaled = [replace(trade, net_pnl=(trade.net_pnl or 0.0) * 10) for trade in sequence]
+    assert _drawdown_r(scaled) == pytest.approx(_drawdown_r(sequence))
+    assert _drawdown_r([]) == pytest.approx(0.0)
+
+
+def test_the_sample_gate_counts_recorded_net_r_not_just_closes(run_dir: Path) -> None:
+    """45건 중 net-R 5건인 코호트에 '표본 충분' 도장을 찍지 않는다(quant REFUTE F2)."""
+    from auto_trade.replay.report import _consistency
+
+    split = _split(run_dir, _SPLIT_META, small_sample_minimum=1)
+    in_sample, out_of_sample = split.in_sample, split.out_of_sample
+
+    def _sized(cohort, *, trades: int, samples: int):
+        return replace(
+            cohort,
+            performance=replace(cohort.performance, trades=trades, net_r_samples=samples),
+        )
+
+    thin = _consistency(
+        _sized(in_sample, trades=45, samples=5),
+        _sized(out_of_sample, trades=45, samples=45),
+        minimum=10,
+        learning_state=LEARNING_STATE_FROZEN,
+    )
+    assert thin.label == CONSISTENCY_INSUFFICIENT_N
+
+    fat = _consistency(
+        _sized(in_sample, trades=45, samples=45),
+        _sized(out_of_sample, trades=45, samples=45),
+        minimum=10,
+        learning_state=LEARNING_STATE_FROZEN,
+    )
+    assert fat.label == "is+oos-"
+
+
+def test_learning_state_is_probed_from_the_run_store_not_assumed(
+    run_dir: Path, tmp_path: Path
+) -> None:
+    """분할의 전제(OOS 가 파라미터를 만들지 않았다)를 store 로 확인한다(quant REFUTE F3).
+
+    리플레이 드라이버의 틱 목록에는 캘리브레이션 레인이 없어 현재는 항상 frozen 이지만,
+    나중에 그 레인이 배선되면 이 라벨이 **스스로** 바뀌어야 한다(문서만으로는 조용히 거짓이 된다).
+    """
+    frozen = _split(run_dir, _SPLIT_META, small_sample_minimum=1)
+    assert frozen.learning_state == LEARNING_STATE_FROZEN
+    assert frozen.consistency.label == "is+oos-"
+
+    fitted_dir = _build_run_store(tmp_path / "fitted")
+    store = SqliteCalibrationStore(fitted_dir / CALIBRATION_DB_FILENAME)
+    connection = sqlite3.connect(fitted_dir / CALIBRATION_DB_FILENAME)
+    with connection:
+        connection.execute(
+            "INSERT INTO calibration_observations (position_id, strategy_id, regime, side, "
+            "style, net_r, cost_r, opened_at, observed_at, correlation_cluster, "
+            "source_event_ids) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "scenario-1:leg1:BTCUSDT:long", "A", "trend", "long", "swing", 2.0, 0.1,
+                _at(10).isoformat(), _at(11).isoformat(), "btc", "[]",
+            ),
+        )
+    connection.close()
+    del store
+
+    report = build_quant_report(
+        fitted_dir,
+        seed_capital=SEED,
+        dataset_meta=_SPLIT_META,
+        fidelity=FIDELITY,
+        small_sample_minimum=1,
+    )
+    assert report.split.learning_state == LEARNING_STATE_IN_RUN_FITTED
+    # 부호 라벨은 붙지 않는다 — 이 런에서 홀드아웃은 파라미터를 만든 구간이다.
+    assert report.split.consistency.label == CONSISTENCY_LEARNING_NOT_FROZEN
+    assert report.split.consistency.sign_agreement is None
+    assert "holdout_learning_not_frozen" in {code for code, _ in report.warnings}
+
+
+def test_expectancy_unrecorded_is_warned_not_scored(run_dir: Path) -> None:
+    """표본은 충분한데 net-R 평균이 비면 0 으로 위장하지 않고 라벨·경고로 낸다(quant REFUTE F5)."""
+    from auto_trade.replay.report import _consistency, _warnings
+
+    split = _split(run_dir, _SPLIT_META, small_sample_minimum=1)
+
+    def _blank(cohort):
+        return replace(
+            cohort,
+            performance=replace(
+                cohort.performance, trades=40, net_r_samples=40, net_r_average=None
+            ),
+        )
+
+    verdict = _consistency(
+        _blank(split.in_sample),
+        _blank(split.out_of_sample),
+        minimum=10,
+        learning_state=LEARNING_STATE_FROZEN,
+    )
+    assert verdict.label == CONSISTENCY_EXPECTANCY_UNRECORDED
+    assert (verdict.sign_agreement, verdict.both_positive) == (None, None)
+
+    report = _report(run_dir)
+    codes = {
+        code
+        for code, _ in _warnings(
+            trades=report.trades,
+            overall=report.overall,
+            capital=report.capital,
+            funnel=report.funnel,
+            split=replace(split, consistency=verdict),
+            marks_available=True,
+            risk_available=True,
+            minimum=10,
+        )
+    }
+    assert "holdout_split_expectancy_unrecorded" in codes
 
 
 def test_an_impossible_split_fraction_is_refused(run_dir: Path) -> None:

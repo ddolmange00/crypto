@@ -346,10 +346,21 @@ def run_batch(
                         "by_market_direction": (q.get("breakdowns") or {}).get("by_market_direction"),
                         "split_available": split.get("available"),
                         "split_boundary_at": split.get("boundary_at"),
+                        # 학습이 런 안에서 갱신됐는지 — frozen 이 아니면 이 행의 홀드아웃은
+                        # 과적합 가드가 아니다(성적표가 프로브한 값 그대로).
+                        "split_learning_state": split.get("learning_state"),
                         "split_is_closes": (split.get("in_sample") or {}).get("trades"),
                         "split_oos_closes": (split.get("out_of_sample") or {}).get("trades"),
                         "split_is_expectancy_r": consistency.get("in_sample_expectancy_r"),
                         "split_oos_expectancy_r": consistency.get("out_of_sample_expectancy_r"),
+                        # 낙폭은 **R 공간만** 행에 싣는다 — 견적 낙폭%는 그 코호트의 복리 자본
+                        # 규모를 타서 전략·구간 간 비교에 쓸 수 없다(quant REFUTE F1).
+                        "split_is_max_drawdown_r": (split.get("in_sample") or {}).get(
+                            "max_drawdown_r"
+                        ),
+                        "split_oos_max_drawdown_r": (split.get("out_of_sample") or {}).get(
+                            "max_drawdown_r"
+                        ),
                         "split_consistency": consistency.get("label"),
                         "warnings": [w.get("code") for w in (q.get("warnings") or [])],
                     })

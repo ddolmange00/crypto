@@ -472,6 +472,37 @@ def test_replay_scorecards_project_the_holdout_split(tmp_path, monkeypatch):
     assert legacy["holdout"] is None and legacy["holdout_kr"] is None
 
 
+def test_a_learning_not_frozen_row_is_named_not_shown_as_a_guard(tmp_path, monkeypatch):
+    """학습이 런 안에서 갱신된 성적표는 '가드 무효'라고 화면이 말한다 — 부호 라벨로 위장 금지."""
+    desk_data = _desk_data()
+    batches = tmp_path / "data" / "replay" / "batches"
+    batches.mkdir(parents=True)
+    (batches / "b.json").write_text(
+        json.dumps(
+            {
+                "batch_version": 5,
+                "symbol": "BTCUSDT",
+                "window": {"start": "2021-01-01", "end": "2026-01-01"},
+                "rows": [
+                    {
+                        "strategy_id": "FITTED",
+                        "closes": 80,
+                        "candidates": 400,
+                        "split_learning_state": "in_run_fitted",
+                        "split_consistency": "learning_not_frozen",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(desk_data, "PROJECT_ROOT", tmp_path)
+
+    card = desk_data._replay_scorecards()["FITTED"][0]
+    assert card["holdout"] == "learning_not_frozen"
+    assert card["holdout_kr"] == "학습 미고정 — 가드 무효"
+
+
 def test_the_strategy_card_renders_the_holdout_label():
     """생산자만 만들고 끝내지 않는다(§3-O) — 카드가 실제로 그 키를 읽는지 정적 확인."""
     from pathlib import Path
@@ -480,3 +511,6 @@ def test_the_strategy_card_renders_the_holdout_label():
     assert "holdoutLabel" in ui and "${holdoutLabel(t)}" in ui
     assert "t.holdout_kr" in ui
     assert "홀드아웃 미측정(구 성적표)" in ui
+    # 백테스트 콘솔의 분할 표는 **R 공간** 낙폭을 읽는다(견적 %는 비교 불가라 부기일 뿐).
+    assert "x.max_drawdown_r" in ui and "재시작기준·비교불가" in ui
+    assert "sp.learning_state" in ui

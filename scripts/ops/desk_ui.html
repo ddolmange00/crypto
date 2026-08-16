@@ -2349,20 +2349,29 @@ function btRenderQuant(q, err) {
   const consText = cons.both_positive === true ? '두 구간 모두 +'
     : cons.sign_agreement === true ? '두 구간 부호 일치(둘 다 −)'
     : cons.sign_agreement === false ? '두 구간 부호 불일치'
-    : cons.label === 'insufficient_n' ? `표본 부족 — 부호 미판독(코호트 최소 ${cons.minimum_cohort_trades}건)`
+    : cons.label === 'insufficient_n' ? `표본 부족 — 부호 미판독(코호트 최소 ${cons.minimum_cohort_trades}건, net-R 기록 건수 기준)`
+    : cons.label === 'learning_not_frozen' ? '학습이 얼지 않은 런 — 부호 비교는 과적합 가드가 아님'
     : (cons.label || '미측정');
-  const splitRow = (x) => `<tr><td>${secKR[x.label] || x.label}</td><td>${x.trades}건${x.small_sample ? '<span style="color:var(--tertiary)">·표본부족</span>' : ''}</td>
+  // 학습 상태는 리포트가 런 store 를 프로브한 실측이다(문서 주장 아님).
+  const learnKR = sp.learning_state === 'frozen' ? '고정(캘리브레이션 미가동)'
+    : sp.learning_state === 'in_run_fitted' ? '런 중 갱신됨(가드 무효)'
+    : sp.learning_state === 'unverified' ? '확인 불가'
+    : (sp.learning_state || '미기재');
+  // 낙폭 열은 **R 공간**이다: 견적 낙폭%는 그 구간의 복리 자본 규모를 타서 IS/OOS 를 나란히
+  // 비교할 수 없다(quant REFUTE F1). 금액 감각용 %는 괄호 안에 '재시작 기준'이라 적어 둔다.
+  const splitRow = (x) => `<tr><td>${secKR[x.label] || x.label}</td><td>${x.trades}건${x.net_r_samples != null && x.net_r_samples !== x.trades ? `<span style="color:var(--tertiary)">(R ${x.net_r_samples})</span>` : ''}${x.small_sample ? '<span style="color:var(--tertiary)">·표본부족</span>' : ''}</td>
     <td>${x.win_rate != null ? (x.win_rate * 100).toFixed(1) + '%' : '—'}</td><td>${fmtR(x.net_r_sum)}</td>
     <td>${x.net_r_average != null ? Number(x.net_r_average).toFixed(2) + 'R' : '—'}</td>
     <td>${x.profit_factor != null ? Number(x.profit_factor).toFixed(2) : '—'}</td>
-    <td>${x.max_drawdown_pct != null ? pct(-x.max_drawdown_pct) : '—'}</td></tr>`;
+    <td>${x.max_drawdown_r != null ? '−' + Number(x.max_drawdown_r).toFixed(2) + 'R' : '—'}
+      <span style="font-size:11px;color:var(--tertiary)">${x.max_drawdown_pct_seed_restarted != null ? `(${Number(x.max_drawdown_pct_seed_restarted).toFixed(2)}% 재시작기준·비교불가)` : ''}</span></td></tr>`;
   const splitCard = !q.split ? ''
     : (!sp.available
       ? `<div class="card t3"><h3>홀드아웃 분할 <span class="note">불가 — ${sp.reason || '미측정'}</span></h3>
          <div class="line" style="color:var(--secondary)">데이터셋 창을 인용하지 못해 경계를 정하지 않았습니다(지어내지 않음) — 이 성적표는 과적합 가드 없는 단일 창 성적입니다.</div></div>`
-      : `<div class="card t3"><h3>홀드아웃 분할 <span class="note">마지막 ${(sp.fraction * 100).toFixed(0)}% = OOS · 경계 ${String(sp.boundary_at || '').slice(0, 16).replace('T', ' ')} · 배정 = 진입 체결 시각(경계를 걸친 포지션은 진입 쪽)</span></h3>
-         <div class="line">두 구간 일관성 — <b>${consText}</b> <span style="font-size:11px;color:var(--tertiary)">· 라벨 ${cons.label}${cons.in_sample_expectancy_r != null && cons.out_of_sample_expectancy_r != null ? ` · 기대값 ${Number(cons.in_sample_expectancy_r).toFixed(2)}R / ${Number(cons.out_of_sample_expectancy_r).toFixed(2)}R` : ''} · 통과 기준은 아직 정해지지 않았습니다(관찰 전용)</span></div>
-         <table><tr><th>구간</th><th>표본</th><th>승률</th><th>합계 net-R</th><th>기대값</th><th>PF</th><th>MDD</th></tr>
+      : `<div class="card t3"><h3>홀드아웃 분할 <span class="note">마지막 ${(sp.fraction * 100).toFixed(0)}% = OOS · 경계 ${String(sp.boundary_at || '').slice(0, 16).replace('T', ' ')} · 배정 = 진입 체결 시각(경계를 걸친 포지션은 진입 쪽) · 학습 ${learnKR}</span></h3>
+         <div class="line">두 구간 일관성 — <b>${consText}</b> <span style="font-size:11px;color:var(--tertiary)">· 라벨 ${cons.label}${cons.in_sample_expectancy_r != null && cons.out_of_sample_expectancy_r != null ? ` · 기대값 ${Number(cons.in_sample_expectancy_r).toFixed(2)}R / ${Number(cons.out_of_sample_expectancy_r).toFixed(2)}R` : ''} · 파라미터 독립이지 경로 독립이 아닙니다(자본·슬롯·열린 포지션이 경계를 넘습니다) · 통과 기준 미확정(관찰 전용)</span></div>
+         <table><tr><th>구간</th><th>표본</th><th>승률</th><th>합계 net-R</th><th>기대값</th><th>PF</th><th>최대낙폭(R)</th></tr>
          ${[sp.full, sp.in_sample, sp.out_of_sample].filter(Boolean).map(splitRow).join('')}</table></div>`);
   // 낙폭 키는 max_drawdown_pct 다(report.py CapitalSimulation). 없는 키(_fraction)를 읽던
   // 기존 코드는 최대 낙폭을 **항상 '—'** 로 렌더했다 — 조용한 빈칸(A6 작업 중 발견·봉합).
