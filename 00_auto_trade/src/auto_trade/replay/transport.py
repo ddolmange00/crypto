@@ -167,6 +167,16 @@ _KLINE_CLOSE_INDEX = 4
 _KLINE_CLOSE_TIME_INDEX = 6
 _KLINE_MIN_WIRE_FIELDS = 7
 
+# funding 행의 ``markPrice`` 출처 어휘(``_funding_wire_row`` 의 3단 우선순위). 소비자는
+# ``FundingSettlementFact.source`` 로 그대로 받고, 그 값은 **정산 1건당 불변**이어야 한다 —
+# effect_store 의 멱등키가 이 문자열을 먹는 digest 라(models.py:571 · effect_store.py:6575),
+# 같은 정산이 런 중에 다른 출처로 서빙되면 "different exact source digest" 로 거절된다.
+_MARK_SOURCE_BOUNDARY_OPEN = "binance_archive_mark_1m_boundary_open"
+_MARK_SOURCE_PRIOR_CLOSE = "binance_archive_mark_1m_prior_close"
+# 창의 첫 봉 안에서 정산이 일어난 경우에만 쓰이는 세 번째 팔(ms 지터). 앞의 둘과 구분해
+# 남기는 이유는 성적표에서 "정확 경계"와 "지터 흡수"가 같은 사실인 척하지 않게 하기 위함이다.
+_MARK_SOURCE_COVER_OPEN = "binance_archive_mark_1m_covering_open"
+
 # ``/fapi/v1/depth`` 의 와이어 기본 limit(파라미터 없이 GET = 500 레벨). 프로덕션은 항상 명시하지만
 # (entry/manage 레인의 ``_depth_limit``), 라이브와 같은 응답 모양을 유지하려 기본값도 갖춘다.
 _DEFAULT_DEPTH_LIMIT = 500
@@ -686,51 +696,85 @@ class HistoricalTransport:
         funding_time = series.times[position]
         row = dict(series.raws[position])
         # Binance's public monthly funding archive carries the settled rate/time but not the
-        # REST history endpoint's ``markPrice`` column.  Recover the boundary mark from the
-        # archived mark-price series at the SAME instant: prefer the bar whose openTime equals
-        # fundingTime (the boundary print), otherwise the latest bar closed by that instant.
-        # This is deterministic PIT evidence from the dataset, never a later current mark.
+        # REST history endpoint's ``markPrice`` column.  Recover the charge mark from the
+        # archived mark-price series, in this **fixed precedence** — every arm reads a print
+        # stamped at or before the settlement instant, so none of them is a later current mark:
+        #
+        #   ①경계 프린트   openTime == fundingTime      → 그 봉의 시가 (정산 순간의 mark)
+        #   ②직전 종가     정산 전에 이미 닫힌 마지막 봉 → 그 봉의 종가
+        #   ③덮는 봉의 시가 openTime <= T <= closeTime   → 그 봉의 시가
+        #
+        # ③은 ①②가 모두 비었을 때만 쓴다(종전에는 그 자리가 큰 실패였다). 걸리는 경우는
+        # 하나뿐이다: **창의 첫 봉 안에서 정산이 일어난 구간** — 구시대 아카이브의 정산 시각은
+        # ms 지터를 갖고(2021-08-01 = ...000.005, 5년 창 5,478건 중 44.7%가 1m 격자 밖),
+        # 창의 첫 정산은 ①(정확 일치 아님)도 ②(앞선 봉이 없음)도 못 잡아 5년 런이 tick 0 에서
+        # 죽었다. ③의 시가는 openTime(<= T) 의 프린트라 PIT 를 넓히지 않는다 — 노출 시점은
+        # 여전히 ``funding_time <= now_ms`` 이고, 이 팔은 "행을 더 일찍 보이게" 하는 것이
+        # 아니라 "런 중단"을 "그 순간 알 수 있던 mark" 로 바꿀 뿐이다.
+        # ③보다 ②를 먼저 두는 이유는 **기존 판정 불변**이다: 이미 ②로 풀리던 지터 정산
+        # (30일 창 93건 중 34건)이 ③으로 옮겨가면 그 런의 성적표 바이트가 달라진다.
+        # 정산이 첫 봉보다도 앞서면(월 파티션 fundingRate vs 일 파티션 klines 의 창 어긋남)
+        # 셋 다 비므로 종전 그대로 크게 실패한다 — 데이터셋 결함이지 서빙이 지어낼 자리가 아니다.
         if "markPrice" not in row:
             mark_key = SeriesKey(
                 MARK_PRICE_KLINES_SERIES, symbol, self._mark_price_interval
             )
-            boundary = self._mark_boundary_index(mark_key, series.times).get(funding_time)
-            if boundary is not None:
-                row["markPrice"] = str(boundary[1])
-                row["_markPriceSource"] = "binance_archive_mark_1m_boundary_open"
+            covering = self._mark_boundary_index(mark_key, series.sorted_times).get(
+                funding_time
+            )
+            exact = covering is not None and (
+                _wire_int(covering[_KLINE_OPEN_TIME_INDEX]) == funding_time
+            )
+            if exact:
+                row["markPrice"] = str(covering[1])
+                row["_markPriceSource"] = _MARK_SOURCE_BOUNDARY_OPEN
             else:
-                _available, bars, closed = self._closed_bars(mark_key, now_ms=funding_time)
-                if not closed:
+                _available, bars, closed = self._closed_bars(
+                    mark_key, now_ms=funding_time
+                )
+                if closed:
+                    row["markPrice"] = str(bars[closed - 1][_KLINE_CLOSE_INDEX])
+                    row["_markPriceSource"] = _MARK_SOURCE_PRIOR_CLOSE
+                elif covering is not None:
+                    row["markPrice"] = str(covering[1])
+                    row["_markPriceSource"] = _MARK_SOURCE_COVER_OPEN
+                else:
                     raise HistoricalDatasetGap(
                         f"fundingRate row lacks a PIT boundary mark for {symbol} "
                         f"at {funding_time}"
                     )
-                row["markPrice"] = str(bars[closed - 1][_KLINE_CLOSE_INDEX])
-                row["_markPriceSource"] = "binance_archive_mark_1m_prior_close"
         row.setdefault("symbol", symbol)
         return row
 
     def _mark_boundary_index(
-        self, mark_key: SeriesKey, funding_times: Sequence[int]
+        self, mark_key: SeriesKey, sorted_settlements: Sequence[int]
     ) -> Mapping[int, object]:
-        """정산 시각과 openTime 이 같은 mark 봉만 모은 색인 (시리즈 1회 주사).
+        """정산 시각 → **그 시각을 덮는** mark 봉 (``openTime <= T <= closeTime``), 1회 주사.
 
         종전에는 funding 행마다 mark 시리즈를 앞에서부터 훑어 경계 봉을 찾았다. 정산 간격이
         봉 간격의 수백 배라 탐색 거리가 행 번호에 비례했고, 한 요청의 비용이 창 길이의
-        **제곱**으로 커졌다(30일 창 끝 실측 594ms/요청 — 5년 창은 완주 불가). 찾는 openTime 은
+        **제곱**으로 커졌다(30일 창 끝 실측 594ms/요청 — 5년 창은 완주 불가). 찾는 좌표는
         정산 시각뿐이므로 한 번의 주사로 그 자리만 담아두고, 이후 조회는 dict 조회다.
-        중복 openTime 은 **처음 만난 행**을 남긴다(종전 ``next(...)`` 와 같은 선택).
+        한 정산을 덮는 봉이 여럿이면 **처음 만난 행**을 남긴다(종전 ``next(...)`` 와 같은 선택).
+
+        정확 일치(``openTime == T``)는 덮음의 특수경우이므로 이 색인 하나가 ①과 ③을 모두
+        답한다 — 호출부가 openTime 을 대조해 어느 팔인지 가른다(정확 일치의 판정·문자열은 불변).
+        정산 시각이 정렬돼 있어야 봉당 bisect 1회로 끝난다(5년 mark 1m 263만 행 × 1 bisect).
         """
         index = self._boundary_cache.get(mark_key)
         if index is None:
-            wanted = set(funding_times)
             index = {}
-            for bar in self._rows(mark_key):
-                if not isinstance(bar, (list, tuple)) or len(bar) < _KLINE_MIN_WIRE_FIELDS:
-                    continue
-                open_time = _wire_int(bar[_KLINE_OPEN_TIME_INDEX])
-                if open_time in wanted and open_time not in index:
-                    index[open_time] = bar
+            count = len(sorted_settlements)
+            if count:
+                for bar in self._rows(mark_key):
+                    if not isinstance(bar, (list, tuple)) or len(bar) < _KLINE_MIN_WIRE_FIELDS:
+                        continue
+                    open_time = _wire_int(bar[_KLINE_OPEN_TIME_INDEX])
+                    close_time = _wire_int(bar[_KLINE_CLOSE_TIME_INDEX])
+                    cursor = bisect_left(sorted_settlements, open_time)
+                    while cursor < count and sorted_settlements[cursor] <= close_time:
+                        index.setdefault(sorted_settlements[cursor], bar)
+                        cursor += 1
             self._boundary_cache[mark_key] = index
         return index
 

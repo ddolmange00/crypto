@@ -213,6 +213,88 @@ def test_funding_history_uses_the_same_instant_archived_mark_boundary() -> None:
     assert facts[0].source == "binance_archive_mark_1m_boundary_open"
 
 
+def _funding_dataset(*settlements: int) -> dict:
+    """표준 데이터셋 + 정산 시각만 갈아끼운 fundingRate 시리즈."""
+    rows = dataset()
+    rows[SeriesKey(FUNDING_RATE_SERIES, SYMBOL)] = [
+        {"fundingTime": stamp, "fundingRate": "0.00010000"} for stamp in settlements
+    ]
+    return rows
+
+
+def _funding_rows(transport) -> list:
+    return json.loads(
+        transport.fetch(_request(FUNDING_RATE_HISTORY_PATH, {"symbol": SYMBOL})).body
+    )
+
+
+def test_funding_mark_resolution_covers_millisecond_settlement_jitter() -> None:
+    """구시대 아카이브의 ms 지터 정산도 **그 순간 알 수 있던** mark 를 얻는다 (5년 창 tick 0).
+
+    실측 근거: BTCUSDT 2021-08 fundingRate 첫 행 ``calc_time=1627776000005``
+    (= 2021-08-01T00:00:00.005Z)인데 mark 1m 첫 봉은 openTime ``1627776000000``. 정산이 창의
+    **첫 봉 안에서** 일어나면 ①정확 일치도 ②직전 종가(앞선 봉이 없다)도 못 잡아 종전에는
+    ``HistoricalDatasetGap`` → 런 중단이었다(5년 배치가 tick 0 에서 죽은 원인).
+    5년 창 5,478 정산 중 44.7%가 1m 격자 밖이다.
+    """
+    # 창의 첫 봉(00:00~00:00:59.999) 안에서 5ms 늦게 정산 — 5년 데이터의 첫 행과 같은 모양.
+    jittered = _ms(0) + 5
+    _, transport = _wired(dataset_rows=_funding_dataset(jittered))
+
+    rows = _funding_rows(transport)
+    assert len(rows) == 1
+    assert rows[0]["fundingTime"] == jittered
+    # 덮는 봉의 **시가** = openTime(정산보다 5ms 앞선 프린트) → 미래 정보가 아니다.
+    assert rows[0]["markPrice"] == "60010.00"
+    assert rows[0]["_markPriceSource"] == "binance_archive_mark_1m_covering_open"
+
+    fact = BinancePublicRestSource(transport).funding_rate_history(SYMBOL)[0]
+    assert fact.mark_price == pytest.approx(60_010.0)
+    # PIT: 붙은 mark 의 출처 시각(봉 openTime)이 정산 시각을 앞선다.
+    assert _ms(0) <= jittered
+
+
+def test_jittered_settlement_after_the_first_bar_still_uses_the_prior_close() -> None:
+    """첫 봉 밖의 지터 정산은 **종전 그대로** 직전 종가로 풀린다 (판정 이동 금지).
+
+    새 팔(덮는 봉)을 직전 종가보다 먼저 두면 이미 ②로 풀리던 정산이 전부 옮겨간다 —
+    30일 창만 해도 93건 중 34건이 1m 격자 밖이라 그 런의 성적표 바이트가 달라진다.
+    그래서 세 번째 팔은 ①②가 모두 빈 자리에서만 쓴다.
+    """
+    jittered = _ms(3) + 7
+    _, transport = _wired(dataset_rows=_funding_dataset(jittered))
+
+    rows = _funding_rows(transport)
+    assert len(rows) == 1
+    # 직전(index 2) 봉의 종가 = price + 1.0 = 60_013.00 — 덮는 봉(index 3)의 시가가 아니다.
+    assert rows[0]["markPrice"] == "60013.00"
+    assert rows[0]["_markPriceSource"] == "binance_archive_mark_1m_prior_close"
+
+
+def test_settlement_exactly_on_a_bar_open_keeps_the_boundary_print() -> None:
+    """정산이 봉 시작과 정확히 같으면 종전 ①팔(경계 프린트) 그대로 — 문자열까지 불변."""
+    _, transport = _wired(dataset_rows=_funding_dataset(_ms(0), _ms(3)))
+
+    rows = _funding_rows(transport)
+    assert [row["_markPriceSource"] for row in rows] == [
+        "binance_archive_mark_1m_boundary_open",
+        "binance_archive_mark_1m_boundary_open",
+    ]
+    assert [row["markPrice"] for row in rows] == ["60010.00", "60013.00"]
+
+
+def test_settlement_predating_every_mark_bar_still_fails_loudly() -> None:
+    """정산이 첫 봉보다도 앞서면 데이터셋에 PIT 증거가 없다 — 종전대로 크게 실패.
+
+    월 파티션 fundingRate 와 일 파티션 klines 의 창이 어긋나면(월 중간에서 시작하는
+    데이터셋) 이 자리가 열린다. 지어낸 mark 로 덮지 않는다 — 데이터셋 결함이므로 런이 선다.
+    """
+    _, transport = _wired(dataset_rows=_funding_dataset(_ms(0) - 60_000))
+
+    with pytest.raises(HistoricalDatasetGap, match="lacks a PIT boundary mark"):
+        transport.fetch(_request(FUNDING_RATE_HISTORY_PATH, {"symbol": SYMBOL}))
+
+
 def test_response_clocks_come_from_the_virtual_timeline() -> None:
     clock, transport = _wired()
 
