@@ -185,7 +185,7 @@ from auto_trade.manage.journal import (
     decision_record_digest,
 )
 from auto_trade.manage.lifecycle import LifecyclePendingFacts, LifecycleState
-from auto_trade.manage.models import ManageAction, Situation
+from auto_trade.manage.models import ManageAction, ManageMode, Situation
 from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.manage.secondary import SECONDARY_LEG_PREFIX, FreshScenarioRead
@@ -924,6 +924,11 @@ class ManageExecutionPipeline:
         # it (see ``run_once``). ``None`` — the live path and every existing construction — means the
         # overlay is never called at all, so composition and behaviour are byte-identical.
         playbook: Optional[ManagementPlaybook] = None,
+        # Replay Lab 채점 seam (11_replay A4-b): 이 레인이 어떤 관리 권한으로 판정하는가.
+        # ``LATTICE``(기본 · 라이브 유일값)면 이 인자가 없던 때와 조립·거동이 바이트 동일하다.
+        # ``PLAYBOOK_ONLY`` 은 리플레이 하네스 전용이며 ``app/bootstrap.build_runtime`` 이 라이브
+        # transport 조립에서 구조적으로 거부한다.
+        manage_mode: ManageMode = ManageMode.LATTICE,
         # P2-D0/DC1: immutable runtime configuration identity for decision context capture.
         # Optional keeps direct fixtures compatible; production bootstrap always injects it.
         runtime_config_digest: Optional[str] = None,
@@ -932,6 +937,9 @@ class ManageExecutionPipeline:
     ) -> None:
         self._notifier = notifier
         self._playbook = playbook
+        if not isinstance(manage_mode, ManageMode):
+            raise ValueError("manage_mode must be a ManageMode")
+        self._manage_mode = manage_mode
         self._runtime_config_digest = (
             runtime_config_digest.strip()
             if isinstance(runtime_config_digest, str) and runtime_config_digest.strip()
@@ -1654,6 +1662,9 @@ class ManageExecutionPipeline:
             now=now,
             signal_flow_excess=signal_excess,
             outlook_prior_revision=outlook_prior_revision,
+            # 채점 모드(기본 LATTICE = 라이브). PLAYBOOK_ONLY 면 격자의 재량 액션이 이 틱에서
+            # 집행되지 않고 사유와 함께 기록된다 — 억제 판정은 순수 08 계층이 소유한다.
+            manage_mode=self._manage_mode,
             semantic_replay_code_digest=self._semantic_replay_code_digest,
             directive_ttl_sec=self._protection_expiry.total_seconds(),
             favorable_r=favorable_r,

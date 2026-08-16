@@ -119,6 +119,7 @@ from auto_trade.manage.flow_facts import AdverseFlowConfig, ReversalConfig
 # ``manage/soft_facts.py`` already use for it, i.e. one value with one home.
 from auto_trade.manage.lifecycle import _DEFAULT_GIVEBACK_CAP
 from auto_trade.manage.payoff import PayoffConfig
+from auto_trade.manage.models import ManageMode
 from auto_trade.manage.playbook import ManagementPlaybook
 from auto_trade.manage.signal_exit import SignalExitConfig
 from auto_trade.manage.soft_facts import SoftFactConfig
@@ -494,6 +495,7 @@ def build_runtime(
     strategy_ids: Optional[Collection[str]] = None,
     parameter_overrides: Optional[Mapping[str, float]] = None,
     playbook: Optional[ManagementPlaybook] = None,
+    manage_mode: ManageMode = ManageMode.LATTICE,
     quarter_cooloff_seconds: Optional[float] = None,
 ) -> AssembledRuntime:
     """Compose the paper-shadow runtime. ``transport`` is injected as a fake under test.
@@ -521,7 +523,28 @@ def build_runtime(
     ``app/composition.assemble_weapons``), while ``playbook`` hands the manual to the 08 manage lane,
     where its declared steps overlay the tick plan (``manage/playbook.overlay_playbook``). With no
     playbook injected the manage lane never calls the overlay at all.
+
+    ``manage_mode`` (11_replay A4-b) is the SCORING authority for the 08 lane and is likewise
+    replay-only: ``ManageMode.PLAYBOOK_ONLY`` makes the tick execute ONLY scenario-declared
+    coordinates + declared playbook steps and record (never execute) the lattice's discretionary
+    actions. The live path is ``LATTICE`` — and cannot be anything else: a manual-only assembly is
+    REFUSED below unless BOTH a transport and a clock are injected (the replay harness's structural
+    fingerprint — a live runtime builds both itself), so "replay-only" is a property of the
+    composition root rather than a convention a future caller can quietly break.
     """
+    if not isinstance(manage_mode, ManageMode):
+        raise ValueError("manage_mode must be a ManageMode")
+    if manage_mode is not ManageMode.LATTICE and (transport is None or clock is None):
+        # 리플레이 하네스는 **둘 다** 주입한다: 과거 데이터를 서빙하는 transport 와 그 과거를 가리키는
+        # 가상 시계(ExchangeClock 은 그만한 오프셋을 정상적으로 거부하므로 리플레이는 시계를 우회할 수
+        # 없다 — build_runtime docstring 참조). 따라서 "transport+clock 동시 주입"은 하네스의 구조적
+        # 지문이고, 둘 중 하나라도 없으면 라이브(또는 라이브 시계 위의 스크립트) 조립이다. 조용히
+        # 허용하지 않고 크게 실패한다(assert 아닌 raise: ``python -O`` 로 사라지면 게이트가 아니다 —
+        # replay/driver 게이트①과 같은 규율).
+        raise ValueError(
+            "manage_mode is a replay-only scoring seam: it requires BOTH an injected transport and "
+            "an injected clock (a live runtime must assemble with ManageMode.LATTICE)"
+        )
     base = Path(base_path)
     base.mkdir(parents=True, exist_ok=True)
     main_db = base / _MAIN_DB_FILENAME
@@ -1056,6 +1079,8 @@ def build_runtime(
         # tick plan. ``None`` on the live path (and in every test that does not inject one), where
         # the manage lane never reaches the overlay — byte-identical composition.
         playbook=playbook,
+        # Replay Lab 채점 권한 (A4-b). LATTICE = 라이브 = 이 인자 이전과 동일 거동.
+        manage_mode=manage_mode,
         # 관리 알림 (2026-07-22, 대표님 "텔레그램 관리 알림도 붙여"). A manage EXIT already reaches
         # 대표님 through the fill observer wired above; a stop RATCHET trades nothing and so was
         # invisible. Passing the same notifier closes that gap. Inert without credentials.

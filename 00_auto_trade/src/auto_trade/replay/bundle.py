@@ -87,7 +87,12 @@ def bundle_from_document(document: Mapping[str, object]) -> StrategyBundle:
         raise BundleDocumentError(f"unknown bundle keys: {sorted(unknown)}")
     playbook_doc = document.get("playbook")
     if playbook_doc is None:
-        playbook = ManagementPlaybook(playbook_id="none", steps=())
+        # 매뉴얼을 선언하지 않은 번들 = 배치와 **같은 기준 매뉴얼**로 채점된다(identity 통일, §3-K):
+        # 예전의 즉석 ``playbook_id="none"`` 은 내용이 같은데(스텝 0) 이름만 달라 성적표·변천사
+        # 원장에 두 identity 를 만들었다. 생성자는 08 이 소유한 ``hold_to_scenario()`` 하나이고
+        # (``replay.batch.BASELINE_SCORING_PLAYBOOK`` 도 그 인스턴스다 — batch 를 import 하면
+        # batch→bundle 순환이라 같은 생성자를 직접 부른다), 셋이 하나의 digest 를 공유한다.
+        playbook = ManagementPlaybook.hold_to_scenario()
     elif isinstance(playbook_doc, Mapping):
         unknown_pb = set(playbook_doc) - {"playbook_id", "steps"}
         if unknown_pb:

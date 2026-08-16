@@ -19,8 +19,12 @@ from auto_trade.manage.evaluations import (
 )
 from auto_trade.manage.llm import LLMClampReplayV1, clamp_management_proposal
 from auto_trade.manage.journal import DecisionContextSnapshotV1, ManageDecisionRecord
-from auto_trade.manage.models import Situation, SituationFact
-from auto_trade.manage.priority import resolve_manage_action
+from auto_trade.manage.models import ManageMode, Situation, SituationFact
+from auto_trade.manage.priority import (
+    is_manual_only_suppressed,
+    resolve_manage_action,
+    suppress_manual_only_decision,
+)
 from auto_trade.manage.playbook import overlay_playbook
 from auto_trade.manage.service import run_manage_tick
 
@@ -145,6 +149,14 @@ def replay_manage_decision(
             lifecycle_before=inputs.lifecycle_before,
             lifecycle_after=inputs.lifecycle_after,
         )
+        # 매뉴얼-only 채점(11_replay A4-b)은 선출 **뒤에** 재량 액션을 HOLD 로 강등한다. 저장된
+        # 입력이 그 모드를 말하면 리플레이도 같은 강등을 적용해야 한다 — 아니면 채점된 런의 모든
+        # 억제 틱이 phantom DIVERGED 로 읽힌다(그 자체가 거짓 신호다). 판 1(옛 행)은 LATTICE 라
+        # 이 분기가 없던 때와 동일하다.
+        if inputs.manage_mode is ManageMode.PLAYBOOK_ONLY and is_manual_only_suppressed(
+            replayed.situation, replayed.action
+        ):
+            replayed = suppress_manual_only_decision(replayed)
     except Exception as exc:
         return SemanticReplayResult(
             record.decision_id,

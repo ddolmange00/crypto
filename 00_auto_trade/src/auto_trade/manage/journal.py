@@ -62,7 +62,13 @@ from auto_trade.manage.evaluations import (
     ResolverReplayInputsV1,
     compose_producer_facts,
 )
-from auto_trade.manage.models import ManageDecision, ProposedGeometry, Situation, SituationFact
+from auto_trade.manage.models import (
+    ManageDecision,
+    ManageMode,
+    ProposedGeometry,
+    Situation,
+    SituationFact,
+)
 from auto_trade.manage.ports import ManageFrame
 from auto_trade.manage.signal_flow import SignalFlowCensus, SignalFlowExcess
 from auto_trade.manage.outlook import PositionOutlook
@@ -1158,6 +1164,8 @@ def _context_payload(context: DecisionContextSnapshotV1) -> Mapping[str, object]
                 "realized_reduce_soften_permitted": context.resolver_replay_inputs.realized_reduce_soften_permitted,
                 "p1_full_exit_overrides_protection_debt": context.resolver_replay_inputs.p1_full_exit_overrides_protection_debt,
                 "manual_kill_overrides_degraded": context.resolver_replay_inputs.manual_kill_overrides_degraded,
+                # 채점 모드 (schema 2): 억제된 결정을 v2 리플레이가 재현하려면 이 입력이 있어야 한다.
+                "manage_mode": context.resolver_replay_inputs.manage_mode.value,
                 "proposed_geometry": (
                     None
                     if context.resolver_replay_inputs.proposed_geometry is None
@@ -1298,6 +1306,9 @@ def deserialize_decision_context(encoded: str) -> DecisionContextSnapshotV1:
                 if resolver_payload.get("lifecycle_after") is None
                 else LifecycleState(resolver_payload["lifecycle_after"])
             ),
+            # 키가 없는 옛 행(판 1)은 정확히 그 시절의 값 = LATTICE 로 재수화된다(추정 아님 —
+            # 그 코드에는 다른 모드가 존재하지 않았다).
+            manage_mode=ManageMode(resolver_payload.get("manage_mode", ManageMode.LATTICE.value)),
             schema_version=resolver_payload.get("schema_version", 1),
         )
     return DecisionContextSnapshotV1(

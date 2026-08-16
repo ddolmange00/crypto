@@ -67,6 +67,25 @@ class Situation(str, Enum):
     INVALIDATION_ZONE_APPROACHED = "invalidation_zone_approached"
 
 
+class ManageMode(str, Enum):
+    """WHICH management authority governs a tick (Replay Lab 채점 seam — 라이브는 항상 LATTICE).
+
+    ``LATTICE`` — 08 동적 격자 그대로. 라이브 런타임의 유일한 값이며, 이 열거가 존재하기 전과
+    바이트 동일한 거동이다(모든 기본값).
+
+    ``PLAYBOOK_ONLY`` — 포지션을 지배하는 것은 **시나리오가 선언한 좌표**(보호 SL·도면 TP·
+    무효화)와 **선언 매뉴얼**(``manage/playbook.ManagementPlaybook``)뿐이다. 격자의 재량 액션
+    (트레일 tighten·비선언 partial·ADD)은 집행되지 않고 **기록된다**(:data:`~auto_trade.manage.
+    priority.is_manual_only_suppressed` 이 분류를 소유). 대표님 확정
+    (``01_flow_V3/11_replay/Goal.md`` §1-B "동적 관리 폐기 — 관리는 매뉴얼(사전 선언)이 전부")을
+    백테스트 채점에서 실제로 성립시키는 모드이며, 안전 불변식(kill 청산 레인·보호 재무장·
+    청산 임박·거래소 degraded)은 이 모드에서도 억제 대상이 아니다.
+    """
+
+    LATTICE = "lattice"
+    PLAYBOOK_ONLY = "playbook_only"
+
+
 class ManageAction(str, Enum):
     """Atomic management actions, ranked by :data:`ACTION_RISK_ORDER`.
 
@@ -300,6 +319,7 @@ __all__ = [
     "MANAGE_POLICY_VERSION",
     "ManageAction",
     "ManageDecision",
+    "ManageMode",
     "Priority",
     "ProposedGeometry",
     "Situation",

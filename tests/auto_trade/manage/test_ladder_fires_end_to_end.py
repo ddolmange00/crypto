@@ -85,7 +85,10 @@ def _position(
     )
 
 
-def _tick(position, *, mark_price, favorable_r, max_favorable_r, momentum_value=None):
+def _tick(
+    position, *, mark_price, favorable_r, max_favorable_r, momentum_value=None, **extra
+):
+    """``extra`` = 이 픽스처를 다른 축(예: ``manage_mode``)으로 재사용하기 위한 통과 인자."""
     return run_manage_tick(
         ManageFrame(
             frame_id="frame-1",
@@ -109,6 +112,7 @@ def _tick(position, *, mark_price, favorable_r, max_favorable_r, momentum_value=
         cell_key=CellKey(strategy_id="C1", regime="trend", side=Side.LONG, style="swing"),
         current_regime=MarketRegime.RANGE,
         momentum_value=momentum_value,
+        **extra,
     )
 
 

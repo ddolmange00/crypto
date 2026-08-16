@@ -135,6 +135,7 @@ from auto_trade.manage.models import (
     DownstreamRoute,
     ManageAction,
     ManageDecision,
+    ManageMode,
     Priority,
     ProposedGeometry,
     Situation,
@@ -165,8 +166,10 @@ from auto_trade.manage.secondary import (
 )
 from auto_trade.manage.priority import (
     is_exit_substitute_tighten,
+    is_manual_only_suppressed,
     resolve_manage_action,
     situation_priority,
+    suppress_manual_only_decision,
 )
 from auto_trade.manage.outlook import PositionOutlook, compose_position_outlook
 from auto_trade.manage.signal_flow import SignalFlowExcess
@@ -204,6 +207,15 @@ REASON_ADD_LANE_DEFERRED = "add_lane_deferred_42i"
 REASON_ADD_INTENT_ASSEMBLED = "add_intent_assembled"
 # A HOLD / DEFER decision produces no order effect — journaled with this reason.
 REASON_HOLD = "hold"
+# PLAYBOOK_ONLY 채점 모드가 격자의 재량 액션을 집행하지 않고 HOLD 로 강등했다 (Goal.md §1-B [확정]).
+# 실제 저널·원장 사유는 항상 이 접두 + 억제된 액션(``manual_only_suppressed:tighten_stop``)이므로,
+# "격자가 무엇을 하려 했는가"가 09 원장에서 그대로 세어진다 — 조용한 소멸 금지(구조확정 5 deny-with-reason).
+REASON_MANUAL_ONLY_SUPPRESSED = "manual_only_suppressed"
+# 매뉴얼-only 모드에서 증강 ADD 레인 자체를 닫은 틱 (P5 add 사실은 발화했다). 위 억제 사유와 **다른
+# 어휘인 이유**(재검수 채택): 이것은 "격자가 ADD 를 조립했을 것"이라는 주장이 아니라 "레인을 닫아서
+# 조립을 시도조차 하지 않았다"는 사실이다 — 격자 모드였다면 favorability·밴드·06 재승인에서 걸려
+# 어차피 안 나왔을 수 있으므로, 같은 이름을 쓰면 09 원장이 막힌 ADD 수를 **과대계상**한다.
+REASON_MANUAL_ONLY_ADD_LANE_CLOSED = "manual_only_add_lane_closed"
 # A profit-protect TIGHTEN_STOP fired but no protective stop candidate could be computed / improved:
 # a visible journaled skip, never a crash or a silent no-op. F8 (SL-1) SUFFIXES this base reason with
 # the producing STAGE's abstain code (``:below_proof`` / ``:no_anchor`` / ``:no_improvement`` /
@@ -727,6 +739,10 @@ def run_manage_tick(
     # unmeasurable = every consumer keeps its pre-S8 shape (결측=발화 없음).
     signal_flow_excess: Optional[SignalFlowExcess] = None,
     outlook_prior_revision: Optional[int] = None,
+    # Replay Lab 채점 seam (11_replay A4-b): 이 틱을 어떤 관리 권한으로 판정하는가.
+    # ``LATTICE``(기본 · 라이브 유일값) = 이 인자가 없던 때와 바이트 동일. ``PLAYBOOK_ONLY`` =
+    # 선언 좌표·선언 매뉴얼만 집행하고 격자의 재량 액션은 기록만 한다(아래 억제 seam).
+    manage_mode: ManageMode = ManageMode.LATTICE,
     # Build/bootstrap identity is injected by the application.  The pure reducer never reads source
     # files or imports modules in order to discover its own version.
     semantic_replay_code_digest: Optional[str] = None,
@@ -764,6 +780,10 @@ def run_manage_tick(
         raise ValueError("config must be a PayoffConfig")
     if not isinstance(level_book, LevelBook):
         raise ValueError("level_book must be a LevelBook")
+    if not isinstance(manage_mode, ManageMode):
+        # 문자열 ``"playbook_only"`` 는 ``is`` 비교에서 조용히 LATTICE 로 떨어진다(=억제 없는 채점).
+        # 조용한 강등 대신 크게 실패한다.
+        raise ValueError("manage_mode must be a ManageMode")
     _validate_closed_bars(candles, frame.observed_at)
     # 42i-h: the REVERSAL detector reads the LAST htf bar as the reversal trigger, so an unclosed
     # (repainting) HTF bar would be a lookahead-class error — fail closed on it too (same 42e contract).
@@ -828,6 +848,9 @@ def run_manage_tick(
             "secondary_add_latched": secondary_add_latched,
             "signal_flow_excess": signal_flow_excess,
             "outlook_prior_revision": outlook_prior_revision,
+            # 채점 모드는 이 틱의 최종 액션을 바꾸는 입력이므로 패킷 안에 있어야 한다 —
+            # 없으면 의미 리플레이가 매뉴얼-only 틱을 격자 모드로 재실행해 DIVERGED 로 오판한다.
+            "manage_mode": manage_mode,
         })
     )
 
@@ -1197,6 +1220,11 @@ def run_manage_tick(
             logger.warning("outlook compose failed (fail-soft)", exc_info=True)
             outlook = None
     conviction_permits = conviction.n_groups > 0 and conviction.is_alive()
+    if manage_mode is ManageMode.PLAYBOOK_ONLY:
+        # 매뉴얼-only 게이트 ①-a (생산 지점 즉시 재바인딩 — 재검수 S2): conviction 은 런타임 판정이라
+        # 이 모드에서 어떤 대안도 열지 못한다. 생산 지점에서 바로 닫으므로, 이 값과 아래 degree 를
+        # 읽는 **모든** 소비자(add favorability·증강 레인·resolver)가 예외 없이 닫힌 값을 본다.
+        conviction_permits = False
     # S10 (§6.4 — "여기가 '그림대로 관리'가 들어갈 단 하나의 자리다"): the tick boolean is replaced
     # by the outlook-derived degree. Judge swap only — the seam, the lattice, the alternate map and
     # the mitigation floor are all unchanged. conformance >= 0.0 mirrors the boolean it replaces
@@ -1204,6 +1232,10 @@ def run_manage_tick(
     # no-evidence tick falls back to the conviction boolean, so the pre-S10 path stays
     # byte-identical exactly where no picture exists.
     manage_degree, degree_permits_alternate = _degree_judgment(outlook, conviction_permits)
+    if manage_mode is ManageMode.PLAYBOOK_ONLY:
+        # 게이트 ①-b: degree 판정은 계측으로 남기되(``manage_degree`` 는 그대로 기록·저널된다),
+        # **대안을 여는 권한**만 닫는다. 격자는 자기 보수 기저 액션만 뽑는다.
+        degree_permits_alternate = False
     # Dynamic composite add-favorability (대표님 2026-07-21: "실제 트레이더처럼 ... 진짜 동적으로").
     # Band-reach is only the "consider this add" trigger; whether to actually add is a CONTINUOUS
     # composite of the-moment reads — the strategy's own conviction (signal strength), the trend
@@ -1401,6 +1433,8 @@ def run_manage_tick(
         max_favorable_r is not None
         and math.isfinite(max_favorable_r)
         and max_favorable_r >= tick_proof_r
+        # 게이트 ①-c: 매뉴얼-only 에서는 강제축소의 트레일 완화(런타임 판정)를 생산 지점에서 닫는다.
+        and manage_mode is ManageMode.LATTICE
     )
     # B4 trail-and-hold seam derivation (대표님 2026-07-20/21): a macro-FAVORABLE read for THIS
     # position's side extends the time-axis hold past the profit line, bounded by the RiskScoreConfig
@@ -1445,6 +1479,16 @@ def run_manage_tick(
         favorable_r,
         _flow_extended_hold_context(effective_hold_context, signal_flow_excess),
     )
+    if manage_mode is ManageMode.PLAYBOOK_ONLY:
+        # 게이트 ①-d (마지막 생산 지점): 시간축 flatten 의 trail-and-hold 완화도 런타임 판정이다.
+        # 만료된 시나리오는 트레일이 아니라 **선언대로 종결**된다.
+        #
+        # 게이트 ① 전체 범위(4개 생산 지점: conviction_permits · degree_permits_alternate ·
+        # realized_reduce_soften_permitted · 이 값)는 conviction/흐름이 여는 **대안 액션**만 닫는다.
+        # 재량 액션 자체의 억제는 게이트 ②(선출 뒤), 증강 ADD 레인 차단은 게이트 ③이 맡는다 —
+        # 셋은 서로를 대체하지 않는다. 네 값 모두 생산 지점에서 닫히므로 아래 두 resolve ·
+        # resolver_evaluation · ResolverReplayInputsV1 · 중간 소비자 전부가 같은 값을 본다.
+        time_axis_hold_permitted = False
 
     # First resolve (no geometry) to learn the selected action, then compute the geometry that
     # action needs and re-resolve so it is folded into the idempotency key. decision_id is invariant
@@ -1477,6 +1521,18 @@ def run_manage_tick(
         lifecycle_before=lifecycle.before,
         lifecycle_after=lifecycle_after,
     )
+    # 매뉴얼-only 채점 모드 ② — 억제 (분류 SSOT = ``priority.is_manual_only_suppressed``, 상황 기준).
+    # 위치가 계약이다: **분류·판정(격자 선출) 다음, 기하·지시 조립 앞.** 그래서 (a) 사실 분류·저널·
+    # producer 증거는 격자 모드와 100% 동일하게 남고(무엇이 발화했는지 잃지 않는다), (b) 억제된
+    # 액션의 기하(스톱 좌표·분수)는 애초에 계산되지 않아 집행될 수 있는 지시가 존재하지 않는다.
+    # 안전 불변식(P0 청산임박·degraded·보호부채 / P1 kill·구조 무효화·기각조건)과 선언된 시계
+    # 좌표(만료·시간예산)는 KEEP 집합이라 이 seam 이 손대지 않는다.
+    suppressed_by_mode: Optional[ManageDecision] = None
+    if manage_mode is ManageMode.PLAYBOOK_ONLY and is_manual_only_suppressed(
+        prelim.situation, prelim.action
+    ):
+        suppressed_by_mode = prelim
+        prelim = suppress_manual_only_decision(prelim)
     firing_situations = frozenset(fact.situation for fact in facts)
     proposed_geometry: Optional[ProposedGeometry] = None
     # F8: WHY the elected TIGHTEN produced no stop (None when the tighten lane did not run or the
@@ -1646,6 +1702,18 @@ def run_manage_tick(
             lifecycle_after=lifecycle_after,
         )
     )
+    # 매뉴얼-only 게이트 ②-b — 2차 resolve 위에서 **멱등 재적용** (재검수 S1 채택).
+    # 위 재선출은 격자를 다시 돌린다. 오늘은 억제된 prelim 이 HOLD 라 기하가 없고(=재선출 자체가
+    # 일어나지 않아) 이 블록이 no-op 이지만, 모드의 안전성이 **레인 순서라는 우연**에 기대면 안 된다:
+    # 미래에 기하 계산이 HOLD 로 확장되거나 순서가 바뀌면 억제가 조용히 뚫린다. 여기서 최종 결정을
+    # 한 번 더 같은 분류표로 검사한다(이미 강등된 HOLD 는 조건에서 제외되어 멱등).
+    if (
+        manage_mode is ManageMode.PLAYBOOK_ONLY
+        and decision.action is not ManageAction.HOLD
+        and is_manual_only_suppressed(decision.situation, decision.action)
+    ):
+        suppressed_by_mode = decision if suppressed_by_mode is None else suppressed_by_mode
+        decision = suppress_manual_only_decision(decision)
 
     # PYR-1 cushion bound (quant REFUTE S1): the largest add quantity that leaves this position PROVEN
     # after the blended fill. Computed ONCE here (one SSOT for both add assemblers) from the SAME
@@ -1709,6 +1777,11 @@ def run_manage_tick(
             directive_ttl_sec=directive_ttl_sec,
             tighten_abstain=tighten_abstain,
         )
+        if suppressed_by_mode is not None:
+            # 억제는 무발화가 아니라 **사유가 있는 무행동**이다: 격자가 하려던 액션을 사유에 실어
+            # 저널·durable 원장(ManageDecisionRecord.reason)에 남긴다. 이 문자열이 없으면 채점된
+            # 런에서 "격자가 무엇을 하려 했는가"가 사라진다(§3-O 조용한 폴백).
+            reason = f"{REASON_MANUAL_ONLY_SUPPRESSED}:{suppressed_by_mode.action.value}"
         journal_entries = (_decision_journal(decision, reason),)
         # AUGMENTATION lane (lead policy 42i-g — PYRAMID격자 = ADD 증강 레인): the elected lattice
         # decision (protective, unchanged) is a benign HOLD / TIGHTEN_STOP AND a P5 add fact fired
@@ -1717,7 +1790,41 @@ def run_manage_tick(
         # PRODUCTION (adds.py blocking_fact_present), so a firing P5 fact means the thesis is intact.
         # A PARTIAL_EXIT / FULL_EXIT / reduce elect never reaches here with an ADD (action not in the
         # benign set). Pair-wise refinement (add-stop @ tightened price, F3 vs tightened stop) = 42j.
-        if decision.action in (ManageAction.HOLD, ManageAction.TIGHTEN_STOP):
+        # 매뉴얼-only 채점 모드 ③ — 증강 ADD 레인 차단. 선출된 액션이 HOLD/TIGHTEN 인 틱에 P5 add
+        # 사실이 함께 발화하면 격자는 지시와 **나란히** ADD 를 조립한다(Turtle 증강). 이 레인은 선출
+        # 액션을 거치지 않으므로 ②의 억제만으로는 닫히지 않는다 — 여기서 명시적으로 닫고, 발화한
+        # add 사실은 사유와 함께 저널에 남긴다(침묵 금지). 사유 어휘는 억제(②)와 구분된
+        # ``manual_only_add_lane_closed`` 다: 조립을 **시도조차 하지 않았다**는 사실만 말하고,
+        # "격자였다면 ADD 가 나왔을 것"이라고 주장하지 않는다(원장 과대계상 방지).
+        # 격자가 이 틱에 증강 레인을 **실제로 돌았을** 조건 = 억제 전 선출 액션이 HOLD/TIGHTEN.
+        lattice_action = (
+            decision.action if suppressed_by_mode is None else suppressed_by_mode.action
+        )
+        augmentation_reachable = lattice_action in (
+            ManageAction.HOLD,
+            ManageAction.TIGHTEN_STOP,
+        )
+        augmentation_permitted = manage_mode is ManageMode.LATTICE
+        if augmentation_reachable and not augmentation_permitted and (
+            add_facts or secondary_facts
+        ):
+            journal_entries = (
+                *journal_entries,
+                ManageJournalEntry(
+                    position_id=decision.position_id,
+                    decision_id=decision.decision_id,
+                    situation=_augmentation_situation(
+                        add_facts if add_facts else secondary_facts
+                    ).value,
+                    action=ManageAction.ADD_PARTIAL.value,
+                    route=DownstreamRoute.RISK_INCREASE.value,
+                    reason=REASON_MANUAL_ONLY_ADD_LANE_CLOSED,
+                ),
+            )
+        if augmentation_permitted and decision.action in (
+            ManageAction.HOLD,
+            ManageAction.TIGHTEN_STOP,
+        ):
             add_intent = _assemble_augmentation_add_intent(
                 add_facts,
                 frame,
@@ -1970,6 +2077,9 @@ def run_manage_tick(
         input_payload={
             "facts": facts,
             "lifecycle": lifecycle,
+            # 채점 모드는 이 producer 의 **출력을 바꾸는 입력**이다(재검수 채택): 넣지 않으면 같은
+            # input_digest 아래 다른 결정이 나올 수 있어 계측 평면이 거짓말한다.
+            "manage_mode": manage_mode,
             "manage_degree": manage_degree,
             "degree_permits_alternate": degree_permits_alternate,
             "risk_increase_conviction_permits": conviction_permits,
@@ -2026,6 +2136,8 @@ def run_manage_tick(
             resolver_evaluation,
         ),
         resolver_replay_inputs=ResolverReplayInputsV1(
+            # 채점 모드 (schema 2): 선출 뒤의 억제까지 재현하려면 저장된 입력에 있어야 한다.
+            manage_mode=manage_mode,
             degree_permits_alternate=degree_permits_alternate,
             risk_increase_conviction_permits=conviction_permits,
             time_axis_hold_permitted=time_axis_hold_permitted,
@@ -2735,6 +2847,8 @@ __all__ = [
     "REASON_ADD_SUPPRESSED_BY_TIGHTEN_GEOMETRY",
     "REASON_CANCEL_RESTING_ASSEMBLED",
     "REASON_HOLD",
+    "REASON_MANUAL_ONLY_ADD_LANE_CLOSED",
+    "REASON_MANUAL_ONLY_SUPPRESSED",
     "REASON_NO_STOP_CANDIDATE",
     "REASON_STOP_CANDIDATE_REJECTED",
     "ManageHoldContext",

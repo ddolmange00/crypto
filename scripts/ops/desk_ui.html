@@ -677,10 +677,22 @@ async function loadRoster() {
       cell('대기 도면', rows.reduce((a, x) => a + (x.queued || 0), 0) + '건');
     const btCells = (bts) => {
       if (!bts || !bts.length) return '<span style="color:var(--tertiary)">배치 성적 없음 — Replay Lab에서 전략 배치를 돌리면 여기에 붙습니다.</span>';
+      // 어떤 관리로 채점된 성적인가 — 매뉴얼 id(+스텝 수)와 채점 권한. 매뉴얼은 있는데 모드가 없는
+      // 행(batch_version 3)은 **격자와 함께 채점된 옛 성적표**이므로 '매뉴얼 전용'으로 읽히면 안 된다:
+      // 그 부재를 명시적으로 라벨한다(없는 라벨을 지어내지도, 침묵하지도 않는다).
+      const manualLabel = (t) => {
+        if (!t.playbook) return '';
+        const steps = t.playbook_steps ? `·${t.playbook_steps}스텝` : '·스텝없음';
+        const mode = t.manage_mode === 'playbook_only'
+          ? ' <span style="color:var(--tertiary)">매뉴얼 전용</span>'
+          : (t.manage_mode ? ` <span style="color:var(--tertiary)">${t.manage_mode}</span>`
+                           : ' <span style="color:var(--tertiary)">채점모드 미기재(구 성적표)</span>');
+        return ` <span style="font-size:11px;color:var(--tertiary)">· 매뉴얼 ${t.playbook}${steps}</span>${mode}`;
+      };
       return bts.map(t => {
         if (t.verdict === 'measured') {
           const warn = (t.warnings || []).includes('small_sample') ? ' <span style="color:var(--tertiary)">·표본부족</span>' : '';
-          return `<div class="line"><span style="font-family:var(--mono);font-size:11px;color:var(--tertiary)">${t.dataset}</span> — ${t.closes}청산 · 승률 ${t.win_rate_pct != null ? t.win_rate_pct + '%' : '—'} · ${fmtR(t.net_r)} · PF ${t.profit_factor != null ? Number(t.profit_factor).toFixed(2) : '—'}${t.max_dd_pct != null ? ' · MDD ' + t.max_dd_pct + '%' : ''}${warn}</div>`;
+          return `<div class="line"><span style="font-family:var(--mono);font-size:11px;color:var(--tertiary)">${t.dataset}</span> — ${t.closes}청산 · 승률 ${t.win_rate_pct != null ? t.win_rate_pct + '%' : '—'} · ${fmtR(t.net_r)} · PF ${t.profit_factor != null ? Number(t.profit_factor).toFixed(2) : '—'}${t.max_dd_pct != null ? ' · MDD ' + t.max_dd_pct + '%' : ''}${warn}${manualLabel(t)}</div>`;
         }
         if (t.verdict === 'no_entry')
           return `<div class="line"><span style="font-family:var(--mono);font-size:11px;color:var(--tertiary)">${t.dataset}</span> — <span style="color:var(--secondary)">후보 ${t.candidates}건, 진입 0 (트리거·게이트 미통과)</span></div>`;
@@ -691,7 +703,14 @@ async function loadRoster() {
       if (!hs || !hs.length) return '<span style="color:var(--tertiary)">기록 없음 — 백테스트가 돌 때마다 그 시점 소스 스냅샷과 성적이 누적됩니다.</span>';
       return hs.map(h => {
         const perf = h.closes ? `${h.closes}청산 · ${h.win_rate_pct != null ? '승률 ' + h.win_rate_pct + '% · ' : ''}${fmtR(h.net_r)}` : '<span style="color:var(--tertiary)">체결 없음</span>';
-        return `<div class="line"><span style="font-family:var(--mono);font-size:11px;color:var(--tertiary)">${(h.at || '').slice(0, 16).replace('T', ' ')} · 코드 ${h.source_sha}</span> — ${h.dataset}${h.step ? ' · ' + h.step + '틱' : ''} — ${perf}</div>`;
+        // 같은 코드·같은 창이 매뉴얼/채점 권한만 달리 두 줄로 쌓인다 — 그 축을 화면에 적지 않으면
+        // 두 측정이 같은 것처럼 보인다(원장 중복 판정 키와 같은 축).
+        const scoring = [
+          h.playbook ? `매뉴얼 ${h.playbook}` : null,
+          h.manage_mode === 'playbook_only' ? '매뉴얼 전용'
+            : (h.manage_mode || '채점모드 미기재(구 기록)'),
+        ].filter(Boolean).join(' · ');
+        return `<div class="line"><span style="font-family:var(--mono);font-size:11px;color:var(--tertiary)">${(h.at || '').slice(0, 16).replace('T', ' ')} · 코드 ${h.source_sha}</span> — ${h.dataset}${h.step ? ' · ' + h.step + '틱' : ''} — ${perf} <span style="font-size:11px;color:var(--tertiary)">· ${scoring}</span></div>`;
       }).join('');
     };
     const briefRow = (x) => {
@@ -2275,10 +2294,17 @@ async function btRun() {
 function btRenderReport(rep) {
   if (!rep) return '';
   const f = rep.funnel || {}, e = rep.economics || {}, fi = rep.fidelity || {};
+  // 데이터셋 3필드는 리포트에서 ``rep.dataset`` 아래에 산다(driver.ReplayReport.as_document) —
+  // 최상위로 읽던 기존 코드는 digest·창을 **항상 빈칸**으로 렌더했다(조용한 빈 화면, 선행 결함).
+  const ds = rep.dataset || {};
+  // 이 성적이 어떤 관리 권한으로 나왔는가. 키가 없는 옛 리포트(판 1)는 격자와 함께 채점된 것이므로
+  // '매뉴얼 전용'으로 읽히면 안 된다 — 부재를 명시한다.
+  const mode = rep.manage_mode === 'playbook_only' ? '매뉴얼 전용(격자 재량 억제)'
+    : (rep.manage_mode || '채점모드 미기재(구 성적표)');
   const winRate = (e.wins + e.losses) > 0 ? (e.wins / (e.wins + e.losses) * 100).toFixed(1) + '%' : '—';
-  return `<div class="card t1"><h3>백테스트 결과 <span class="note">run ${rep.run_id || ''} · 데이터 digest ${(rep.dataset_digest || '').slice(0, 12)} · 체결 등급 ${fi.execution || ''}</span></h3>
+  return `<div class="card t1"><h3>백테스트 결과 <span class="note">run ${rep.run_id || ''} · 데이터 digest ${(ds.digest || '').slice(0, 12)} · 체결 등급 ${fi.execution || ''} · 관리 ${mode}</span></h3>
     <div class="strip" style="padding:4px 0 10px">
-      ${cell('창', `${String(rep.window_start || '').slice(5, 16)} ~ ${String(rep.window_end || '').slice(5, 16)}`)}
+      ${cell('창', `${String(ds.window_start || '').slice(5, 16)} ~ ${String(ds.window_end || '').slice(5, 16)}`)}
       ${cell('체결(청산)', (e.closes ?? '—') + '건', true)}
       ${cell('승률', winRate, true)}
       ${cell('실현손익', fmtQuote(e.realized_pnl))}

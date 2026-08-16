@@ -20,7 +20,12 @@ from enum import Enum
 from typing import Mapping, Optional, Sequence, Tuple
 
 from auto_trade.manage.lifecycle import LifecycleState
-from auto_trade.manage.models import ProposedGeometry, Situation, SituationFact
+from auto_trade.manage.models import (
+    ManageMode,
+    ProposedGeometry,
+    Situation,
+    SituationFact,
+)
 
 
 class PredicateState(str, Enum):
@@ -363,6 +368,15 @@ class ProducerEvaluationBatchV1:
 
 @dataclass(frozen=True)
 class ResolverReplayInputsV1:
+    """The exact resolver inputs of one tick, stored so a decision can be re-derived offline.
+
+    ``manage_mode`` (schema 2, 11_replay A4-b) is part of the INPUTS because the manual-only scoring
+    mode changes the executed action after the election (``priority.is_manual_only_suppressed``).
+    Without it the v2 (resolver-projection) replay re-runs a suppressed tick as a lattice tick and
+    reports a phantom DIVERGED for every scored decision. Legacy rows carry no key and rehydrate as
+    ``LATTICE`` + ``schema_version=1``, which is exactly what they were.
+    """
+
     degree_permits_alternate: bool
     risk_increase_conviction_permits: bool
     time_axis_hold_permitted: bool
@@ -372,7 +386,8 @@ class ResolverReplayInputsV1:
     proposed_geometry: Optional[ProposedGeometry]
     lifecycle_before: Optional[LifecycleState]
     lifecycle_after: Optional[LifecycleState]
-    schema_version: int = 1
+    manage_mode: ManageMode = ManageMode.LATTICE
+    schema_version: int = 2
 
     def __post_init__(self) -> None:
         for name in (
@@ -393,8 +408,14 @@ class ResolverReplayInputsV1:
             value = getattr(self, name)
             if value is not None and not isinstance(value, LifecycleState):
                 raise ValueError(f"{name} must be LifecycleState or None")
-        if self.schema_version != 1:
+        if not isinstance(self.manage_mode, ManageMode):
+            raise ValueError("manage_mode must be a ManageMode")
+        # 판 1 = ``manage_mode`` 이전(항상 LATTICE), 판 2 = 모드를 싣는 판. 옛 행을 다시 쓰지 않으므로
+        # 두 판을 모두 받되, 판 1 행이 LATTICE 가 아니라고 주장하는 것은 손상이다.
+        if self.schema_version not in (1, 2):
             raise ValueError("unsupported resolver replay input schema")
+        if self.schema_version == 1 and self.manage_mode is not ManageMode.LATTICE:
+            raise ValueError("schema 1 resolver inputs predate manage_mode (lattice only)")
 
 
 def build_producer_batch(

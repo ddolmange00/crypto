@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import replace
-from typing import Mapping, NamedTuple, Optional
+from typing import Iterable, Mapping, NamedTuple, Optional
 
 from auto_trade.manage.lifecycle import LifecycleState
 from auto_trade.manage.models import (
@@ -370,6 +370,161 @@ def is_exit_substitute_tighten(situation: Situation) -> bool:
     return situation in _TIME_AXIS_HOLD_SITUATIONS
 
 
+# ── 매뉴얼-only 채점 모드의 **상황** 분류 (Goal.md §1-B [확정] "동적 관리 폐기") ─────────────
+#
+# 분류 축은 액션의 *모양*이 아니라 그 상황이 **어디서 왔는가**다(안전 REFUTE 채택, 2026-08-17):
+# 선언된 좌표(시나리오·매뉴얼·안전 불변식)에서 온 것인가, 아니면 런타임 판정(흐름·conviction·
+# 구조 읽기)에서 온 것인가. 액션-타입 분류는 "flatten 이면 무조건 KEEP" 이라 **흐름이 만든 조기
+# 청산(REVERSAL_EVIDENCE → EXIT_ONLY)까지 통과**시켰는데, 그것이야말로 대표님이 폐기한 클래스다
+# ("너무 동적인거 조기청산 조기익절 이딴거 다 가져다 버리고" — Goal.md:21).
+#
+#: 억제 = 런타임 판정이 만든 개입. 선언된 도면 어디에도 없는 좌표에서 포지션을 건드린다.
+#: * 흐름/구조 판정 청산·축소: ADVERSE_LIQUIDITY_SHIFT · REVERSAL_EVIDENCE · SIGNAL_DECAY ·
+#:   PROFIT_BARRIER_REJECTION · EVENT_WINDOW_APPROACHING · REGIME_TRANSITION
+#: * 동적 스톱 이동(트레일): BREAKEVEN_EARNED · EXHAUSTION_GIVEBACK · TREND_ALIVE · HEALTHY_PULLBACK
+#: * 리스크 증가(불타기): PLANNED_LADDER_READY · PYRAMID_PROOF_READY
+#:
+#: 어휘 모순 해소(안전 REFUTE): ``ADVERSE_LIQUIDITY_SHIFT`` 는 격자 라벨이 ``P2_FORCED_REDUCE``
+#: ("강제" 축소)인데도 여기서 억제된다 — 모순이 아니다. 그 밴드 이름은 *격자 내부의 우선순위*를
+#: 뜻할 뿐이고, 발화 근거는 OI/테이커 흐름이라는 **런타임 판정**이지 도면이 선언한 좌표가 아니다.
+#: 선언되지 않은 개입은 밴드 이름과 무관하게 이 모드의 억제 대상이다. 대표님이 이 축을 되살리고
+#: 싶으면 방법은 격자 부활이 아니라 **매뉴얼에 그 좌표를 선언**하는 것이다(그때는 KEEP 이 된다).
+_MANUAL_ONLY_SUPPRESS_SITUATIONS = frozenset(
+    {
+        Situation.ADVERSE_LIQUIDITY_SHIFT,
+        Situation.REVERSAL_EVIDENCE,
+        Situation.SIGNAL_DECAY,
+        Situation.PROFIT_BARRIER_REJECTION,
+        Situation.BREAKEVEN_EARNED,
+        Situation.EXHAUSTION_GIVEBACK,
+        Situation.EVENT_WINDOW_APPROACHING,
+        Situation.REGIME_TRANSITION,
+        Situation.TREND_ALIVE,
+        Situation.HEALTHY_PULLBACK,
+        Situation.PLANNED_LADDER_READY,
+        Situation.PYRAMID_PROOF_READY,
+    }
+)
+#: KEEP = 선언된 좌표 + 안전 불변식 + 무행동 관측.
+#: * 안전(P0): LIQUIDATION_IMMINENT · EXCHANGE_DEGRADED_WITH_POSITION · PROTECTION_DEBT
+#: * 하드 무효화(P1): KILL_EXIT_REQUIRED · STRUCTURAL_INVALIDATION · THESIS_DISQUALIFIER_FIRED
+#:   (무효화·기각조건은 **무기가 진입 시점에 선언한** 사망 조건이다)
+#: * 선언된 시계 좌표: SCENARIO_EXPIRED · TIME_BUDGET_EXHAUSTED (도면/차터가 선언한 만료 — 종결)
+#: * 계획 rung 회수: SCALE_IN_INVALIDATED (선언된 사다리의 은퇴; 노출을 늘리지 않는다)
+#: * 무행동 관측(HOLD 선출): TP1_REACHED · SECONDARY_SIGNAL_SUPPORTS · MACRO_FAVORABLE_HOLD ·
+#:   TARGET_ZONE_REACHED · INVALIDATION_ZONE_APPROACHED · NO_MATERIAL_CHANGE
+_MANUAL_ONLY_KEEP_SITUATIONS = frozenset(
+    {
+        Situation.LIQUIDATION_IMMINENT,
+        Situation.EXCHANGE_DEGRADED_WITH_POSITION,
+        Situation.PROTECTION_DEBT,
+        Situation.KILL_EXIT_REQUIRED,
+        Situation.STRUCTURAL_INVALIDATION,
+        Situation.THESIS_DISQUALIFIER_FIRED,
+        Situation.SCENARIO_EXPIRED,
+        Situation.TIME_BUDGET_EXHAUSTED,
+        Situation.SCALE_IN_INVALIDATED,
+        Situation.TP1_REACHED,
+        Situation.SECONDARY_SIGNAL_SUPPORTS,
+        Situation.MACRO_FAVORABLE_HOLD,
+        Situation.TARGET_ZONE_REACHED,
+        Situation.INVALIDATION_ZONE_APPROACHED,
+        Situation.NO_MATERIAL_CHANGE,
+    }
+)
+
+
+def _validate_manual_only_totality() -> None:
+    """모든 Situation 이 정확히 한쪽으로 분류되는지 import 시 검사한다 (+ 두 파생 불변식).
+
+    ``_validate_route_totality`` / ``_validate_policy`` 와 같은 규율이며, 여기서 실패하면 새 상황이
+    조용히 한쪽으로 흘러가는 대신 부팅이 멈춘다. 두 사람이 손으로 적은 집합이 아니라 **정책표에서
+    파생되는 두 규칙**도 함께 강제한다:
+
+    1. P0/P1 밴드(안전·하드 무효화)는 전부 KEEP — 채점 모드가 안전 불변식을 건드릴 수 없다.
+    2. 기저 액션이 ``HOLD`` 인 상황은 전부 KEEP — 무행동을 "억제"로 기록하면 원장이 거짓 사유로
+       오염된다(억제 사유는 실제로 막힌 개입에만 붙는다).
+    """
+    keep = _MANUAL_ONLY_KEEP_SITUATIONS
+    suppress = _MANUAL_ONLY_SUPPRESS_SITUATIONS
+    missing = set(Situation) - (keep | suppress)
+    overlap = keep & suppress
+    if missing or overlap:
+        raise ValueError(
+            "every Situation must be classified exactly once for PLAYBOOK_ONLY "
+            f"(missing={sorted(item.value for item in missing)}, "
+            f"overlap={sorted(item.value for item in overlap)})"
+        )
+    for situation, entry in _POLICY.items():
+        if int(entry.priority) <= int(Priority.P1_HARD_INVALIDATION) and situation not in keep:
+            raise ValueError(
+                f"_MANUAL_ONLY_KEEP_SITUATIONS must contain every P0/P1 row: {situation.value}"
+            )
+        if entry.action is ManageAction.HOLD and situation not in keep:
+            raise ValueError(
+                f"a HOLD-electing situation must be KEEP: {situation.value}"
+            )
+
+
+_validate_manual_only_totality()
+
+
+def is_manual_only_suppressed(situation: Situation, action: ManageAction) -> bool:
+    """이 (상황, 액션)이 매뉴얼-only 모드에서 **집행되지 않고 기록되는가**.
+
+    1차 판정은 **상황**이다(:data:`_MANUAL_ONLY_SUPPRESS_SITUATIONS` — 런타임 판정이 만든 개입).
+    2차는 안전벨트: KEEP 상황이라도 그 선출이 **리스크 증가**(ADD 라우트)라면 억제한다. 선언된
+    좌표는 포지션을 줄이거나 끝낼 수는 있어도 키울 권한이 없기 때문이며, 오늘의 표에서 그런
+    조합은 conviction 대안이 닫혀 도달 불가지만(게이트 ①) 미래 편집이 그것을 조용히 열지 못하게
+    구조로 막는다.
+
+    억제가 더 강한 구조적 액션을 가릴 수는 없다: 격자는 밴드 순으로 **먼저 선출**하므로, KEEP
+    상황(P0/P1 등)이 함께 발화하면 그쪽이 이미 당선돼 이 함수에 들어오지 않는다.
+    """
+    if situation in _MANUAL_ONLY_SUPPRESS_SITUATIONS:
+        return True
+    return ACTION_ROUTE[action] is DownstreamRoute.RISK_INCREASE
+
+
+def suppress_manual_only_decision(decision: ManageDecision) -> ManageDecision:
+    """억제 대상 결정을 **HOLD 로 강등**한다 — 조용한 삭제가 아니라 무행동으로의 강등이다.
+
+    보존: ``situation`` / ``priority`` / ``evidence_refs`` / ``suppressed_situations`` — 즉 "격자가
+    무엇을 보고 무엇을 하려 했는가"는 전부 그대로 남고(호출자가 원 액션을 사유 문자열로 저널에
+    적는다), 바뀌는 것은 **집행되는 것**뿐이다: 액션 HOLD · 라우트 NONE · 기하 제거.
+
+    ``decision_id`` / ``idempotency_key`` 는 최종 액션 위에서 **같은 공식으로 재계산**한다
+    (:func:`_decision_id` / :func:`_idempotency_key` — 격자와 공유하는 하나의 공식). 재계산하지
+    않으면 id 는 tighten 을, 내용은 hold 를 가리키는 결정이 원장에 남는다(§3-J 잠재 결합).
+
+    정직한 범위(재검수 지적, 선행 결함): "같은 공식"은 **공식 자체**를 뜻하지, 이 결정의 id 가
+    격자가 스스로 HOLD 를 뽑았을 때의 id 와 항상 같다는 뜻은 아니다. 상황 집합은 여기서
+    ``situation + suppressed_situations`` 로 재구성되는데, spent-partial 해제 경로
+    (:func:`resolve_manage_action` 의 release loop)는 **해제된 사실을 suppressed 에 다시 넣어**
+    돌려주므로 그 경로에서는 집합이 일치하고, 그 밖의 경로에서도 오늘은 일치한다. 이 집합 방언의
+    차이가 생기는 순간 id 는 갈라지지만 — 그 경우에도 id 는 여전히 **결정론적이고 내용과 정합**
+    하므로(멱등 재기록·충돌 없음) 계약은 유지된다.
+    """
+    situations = {decision.situation, *decision.suppressed_situations}
+    decision_id = _decision_id(
+        decision.position_id,
+        decision.frame_id,
+        decision.position_version,
+        situations,
+        decision.situation,
+        ManageAction.HOLD,
+    )
+    route = ACTION_ROUTE[ManageAction.HOLD]
+    return replace(
+        decision,
+        decision_id=decision_id,
+        action=ManageAction.HOLD,
+        required_downstream_route=route,
+        proposed_geometry=None,
+        idempotency_key=_idempotency_key(decision_id, ManageAction.HOLD, route, None),
+    )
+
+
 def situation_priority(situation: Situation) -> Priority:
     """The lattice priority of a situation (public accessor over the ``_POLICY`` SSOT).
 
@@ -378,6 +533,51 @@ def situation_priority(situation: Situation) -> Priority:
     or any future adverse producer — rather than enumerating individual situations.
     """
     return _POLICY[situation].priority
+
+
+def _decision_id(
+    position_id: str,
+    frame_id: str,
+    position_version: int,
+    situations: Iterable[Situation],
+    selected: Situation,
+    action: ManageAction,
+) -> str:
+    """The invariant logical identity of a decision (Goal §2) — ONE formula.
+
+    Extracted so the resolver and :func:`suppress_manual_only_decision` cannot drift into two
+    identity dialects (a suppressed decision must be identified exactly the way the lattice would
+    identify a HOLD it elected itself).
+    """
+    identity = "|".join(
+        (
+            position_id,
+            frame_id,
+            str(position_version),
+            ",".join(sorted(item.value for item in situations)),
+            selected.value,
+            action.value,
+        )
+    )
+    return f"manage-{hashlib.sha256(identity.encode()).hexdigest()[:24]}"
+
+
+def _idempotency_key(
+    decision_id: str,
+    action: ManageAction,
+    route: DownstreamRoute,
+    proposed_geometry: Optional[ProposedGeometry],
+) -> str:
+    """The exactly-once key over ``decision_id|action|route|geometry``.
+
+    ``decision_id`` is the invariant logical identity; this additionally folds the proposed geometry
+    digest so an economically different effect (moved stop, changed fraction/band) is a distinct
+    exactly-once key even at the same ``decision_id``.
+    """
+    identity = "|".join(
+        (decision_id, action.value, route.value, proposed_geometry_digest(proposed_geometry))
+    )
+    return f"mng-{hashlib.sha256(identity.encode()).hexdigest()[:24]}"
 
 
 def _resolve_once(
@@ -609,27 +809,11 @@ def _resolve_once(
         if mitigation_floor is None or ACTION_RISK_ORDER[alt] <= mitigation_floor:
             action = alt
     suppressed = tuple(sorted((fact.situation for fact in others), key=lambda item: item.value))
-    identity = "|".join(
-        (
-            position_id,
-            frame_id,
-            str(position_version),
-            ",".join(sorted(item.value for item in situations)),
-            selected.situation.value,
-            action.value,
-        )
+    decision_id = _decision_id(
+        position_id, frame_id, position_version, situations, selected.situation, action
     )
-    decision_id = f"manage-{hashlib.sha256(identity.encode()).hexdigest()[:24]}"
     route = ACTION_ROUTE[action]
-    # decision_id is the invariant logical identity (Goal §2); idempotency_key additionally
-    # folds the proposed geometry digest so an economically different effect (moved stop,
-    # changed fraction/band) is a distinct exactly-once key even at the same decision_id.
-    idempotency_identity = "|".join(
-        (decision_id, action.value, route.value, proposed_geometry_digest(proposed_geometry))
-    )
-    idempotency_key = (
-        f"mng-{hashlib.sha256(idempotency_identity.encode()).hexdigest()[:24]}"
-    )
+    idempotency_key = _idempotency_key(decision_id, action, route, proposed_geometry)
     return ManageDecision(
         decision_id=decision_id,
         position_id=position_id,
@@ -717,4 +901,9 @@ def resolve_manage_action(
     )
 
 
-__all__ = ["resolve_manage_action", "situation_priority"]
+__all__ = [
+    "is_manual_only_suppressed",
+    "resolve_manage_action",
+    "situation_priority",
+    "suppress_manual_only_decision",
+]

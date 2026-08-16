@@ -11,9 +11,12 @@
 읽어 온다(같은 입력 = 같은 결과 — R1-8 실측 계약). 산출 = ``data/replay/batches/<dataset_id>.json``
 (전략별 핵심 지표 + 각 run_id/디렉터리 포인터 — desk 전략 카드의 '백테스트' 슬롯이 소비).
 
-산출 호환: ``batch_version`` 3 부터 위 playbook 필드가 존재한다. 그 필드가 없는 기존 성적표
-(version 2)는 **매뉴얼이 선언되지 않은 채** 채점된 런이라 새 성적표와 구분된다 — 옛 파일은
-고쳐 쓰지 않는다(그 런이 무엇을 채점했는지는 그 파일이 말하는 그대로다).
+채점 권한: 모든 행은 **매뉴얼-only** 로 채점된다(``driver.REPLAY_MANAGE_MODE`` — 08 격자의 재량
+액션은 집행되지 않고 기록된다). 행·헤더의 ``manage_mode`` 가 그것을 싣는다.
+
+산출 호환: ``batch_version`` 3 부터 위 playbook 필드가, 4 부터 ``manage_mode`` 가 존재한다. 그
+필드가 없는 기존 성적표(version 2 = 매뉴얼 미선언, 3 = 격자 혼합 채점)는 새 성적표와 구분된다 —
+옛 파일은 고쳐 쓰지 않는다(그 런이 무엇을 채점했는지는 그 파일이 말하는 그대로다).
 
 사용:
     PYTHONPATH=00_auto_trade/src python3 -m auto_trade.replay.batch \
@@ -34,7 +37,13 @@ from typing import Dict, List, Mapping, Optional, Sequence
 from auto_trade.app.composition import assemble_weapons
 from auto_trade.manage.playbook import ManagementPlaybook
 from auto_trade.replay.bundle import StrategyBundle
-from auto_trade.replay.driver import DEFAULT_RUNS_ROOT, ReplayStoreExists, run_replay
+from auto_trade.replay.driver import (
+    DEFAULT_RUNS_ROOT,
+    REPLAY_MANAGE_MODE,
+    REPORT_VERSION,
+    ReplayStoreExists,
+    run_replay,
+)
 from auto_trade.replay.report import build_quant_report
 
 logger = logging.getLogger(__name__)
@@ -42,7 +51,10 @@ logger = logging.getLogger(__name__)
 DEFAULT_BATCHES_ROOT = "data/replay/batches"
 DEFAULT_HISTORY_ROOT = "data/replay/strategy_history"
 #: 성적표 스키마 판 — 3 = playbook identity(어떤 매뉴얼이 이 행을 채점했는가)를 싣는 첫 판.
-BATCH_VERSION = 3
+#: 4 = ``manage_mode``(어떤 관리 권한으로 채점했는가) — A4-b 부터 모든 배치 행은 매뉴얼-only 로
+#: 채점된다(격자 재량 억제). 판 3 이하 행은 "격자 + 매뉴얼" 혼합 성적이므로 새 행과 같은 잣대로
+#: 비교하면 안 된다.
+BATCH_VERSION = 4
 
 #: 배치 성적표의 **기준 관리 매뉴얼** — 번들이 매뉴얼을 주지 않은 전략은 이것으로 채점된다.
 #:
@@ -70,11 +82,14 @@ BATCH_VERSION = 3
 #: 스텝을 가진 매뉴얼은 그것을 **선언한 번들**이 들고 오고(``playbooks=``), 그 성적표는 아래
 #: playbook 필드로 baseline 런과 구분된다.
 #:
-#: 한계(정직 표기 — 이 상수가 해결하지 못하는 것): 매뉴얼 실행기는 08 격자를 *대체*하지 않고
-#: 유휴 틱에 **얹힌다**(``manage/playbook.overlay_playbook`` 계약). 따라서 baseline 으로 채점한
-#: 성적표는 "08 동적 격자 + 선언 매뉴얼"의 성적이지 "매뉴얼만"의 성적이 아니다. 격자를 매뉴얼
-#: 실행기로 대체하는 것은 Goal.md §1-B 가 *백테스트 검증 뒤*로 명시해 둔 별도 작업이다
-#: ("라이브 08_manage의 동적 격자는 이 방향이 백테스트로 검증된 뒤 매뉴얼 실행기로 대체된다").
+#: 채점 권한(A4-b 이후): 실행기는 여전히 유휴 틱에 **얹히지만**(``overlay_playbook`` 계약 불변),
+#: 리플레이 조립이 :data:`~auto_trade.replay.driver.REPLAY_MANAGE_MODE` = 매뉴얼-only 라서 **격자의
+#: 재량 액션(트레일 tighten·비선언 partial·ADD)이 집행되지 않는다** — 억제된 액션은 09 원장에
+#: ``manual_only_suppressed:<action>`` 사유로 남는다. 따라서 baseline 성적표는 "시나리오 선언 좌표
+#: (SL=무효화·TP=도면) + 안전 불변식"만으로 채점된 성적이다. A4-a 까지의 성적표(batch_version<=3)는
+#: 격자가 함께 채점된 혼합 성적이므로 새 행과 같은 잣대로 비교하지 않는다.
+#: 남은 한계: 라이브 08 격자 자체의 **철거**는 이 채점 결과를 보고 판정할 별도 작업이다
+#: (Goal.md §1-B "라이브 08_manage의 동적 격자는 이 방향이 백테스트로 검증된 뒤 매뉴얼 실행기로 대체된다").
 BASELINE_SCORING_PLAYBOOK = ManagementPlaybook.hold_to_scenario()
 
 
@@ -120,9 +135,15 @@ def _append_history(
 ) -> None:
     """전략 변천사 원장 — append-only jsonl.
 
-    같은 (source_sha256, dataset, step, **playbook_digest**) 중복은 스킵한다. 매뉴얼이 키에
-    들어가는 이유: 같은 코드·같은 창을 다른 관리 매뉴얼로 재채점한 것은 중복이 아니라 **다른
-    측정**이다(키에서 빼면 두 번째 매뉴얼의 성적이 원장에서 조용히 사라진다).
+    같은 (source_sha256, dataset, step, **playbook_digest**, **manage_mode**) 중복은 스킵한다.
+    매뉴얼이 키에 들어가는 이유: 같은 코드·같은 창을 다른 관리 매뉴얼로 재채점한 것은 중복이 아니라
+    **다른 측정**이다(키에서 빼면 두 번째 매뉴얼의 성적이 원장에서 조용히 사라진다).
+
+    ``manage_mode`` 도 같은 이유로 키에 있다 (A4-b, 재검수 fix-first): 코드·창·매뉴얼이 그대로여도
+    **격자 채점본과 매뉴얼-only 채점본은 서로 다른 측정**이다. 키에서 빼면 매뉴얼-only 재채점이
+    옛 격자 행과 중복 판정되어 early-return 하고, 두 번째 측정이 원장에서 사라진다 — 위 문단이
+    금지하는 바로 그 실패의 재발. 키가 없는 옛 행(``None``)은 그 자체로 "모드 미기재 = 격자 혼합
+    채점"이라는 구분자다.
     """
     history_root.mkdir(parents=True, exist_ok=True)
     path = history_root / f"{strategy_id}.jsonl"
@@ -133,6 +154,7 @@ def _append_history(
             record.get("dataset_id"),
             record.get("step_interval"),
             record.get("playbook_digest"),
+            record.get("manage_mode"),
         )
 
     key = _key(entry)
@@ -187,13 +209,28 @@ def _playbook_document(playbook: ManagementPlaybook) -> Dict[str, object]:
 
 
 def _existing_report(runs_root: Path, run_id: str) -> Optional[dict]:
+    """이미 존재하는 런의 성적표 — **판이 같을 때만** 재사용한다.
+
+    run_id 가 이미 채점 모드를 먹으므로(``driver._run_id``) 옛 격자 런과는 id 부터 다르지만, 그것은
+    소금 하나에 의존하는 방어다. 판 대조는 2차 방어다(재검수 채택): 판이 다른 성적표는 다른 스키마·
+    다른 채점 계약의 산물이므로, 조용히 새 행에 섞어 넣는 대신 재사용을 거절해 런을 다시 돌린다.
+    """
     path = runs_root / run_id / "report.json"
     if not path.exists():
         return None
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        document = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return None
+    if document.get("report_version") != REPORT_VERSION:
+        logger.warning(
+            "existing report %s is schema v%s (expected v%s) — not reused",
+            run_id,
+            document.get("report_version"),
+            REPORT_VERSION,
+        )
+        return None
+    return document
 
 
 def run_batch(
@@ -260,6 +297,10 @@ def run_batch(
             row.update({
                 "run_id": doc.get("run_id"),
                 "bundle_effect": (doc.get("bundle") or {}).get("effect"),
+                # 이 행을 채점한 관리 권한 — 리포트가 말한 값을 그대로 옮긴다(배치가 따로 주장하지
+                # 않는다). 재사용된 옛 리포트(판 1)는 이 키가 없어 ``None`` 으로 남고, 그 자체가
+                # "격자와 함께 채점된 행"이라는 정직한 표시다.
+                "manage_mode": doc.get("manage_mode"),
                 "candidates": funnel.get("scan_candidates"),
                 "entry_fills": funnel.get("entry_fills"),
                 "closes": economics.get("closes"),
@@ -308,6 +349,9 @@ def run_batch(
                     # 입력이므로 같이 적히고, 중복 판정 키에도 들어간다(다른 매뉴얼 = 다른 항목).
                     "playbook_id": playbook.playbook_id,
                     "playbook_digest": playbook.digest,
+                    # 어떤 관리 권한으로 잰 성적인가 — 중복 판정 키에도 들어간다(위 ``_key``).
+                    # 행이 말한 값을 그대로 옮긴다(재사용된 옛 리포트면 None = 모드 미기재).
+                    "manage_mode": row.get("manage_mode"),
                     "window": {"start": manifest.get("start_date"), "end": manifest.get("end_date")},
                     "symbol": manifest.get("symbol"),
                     "run_id": row.get("run_id"),
@@ -341,6 +385,9 @@ def run_batch(
         # 이 성적표의 기준 매뉴얼 — 행마다 playbook_id 가 있지만, 헤더에도 baseline 을 적어
         # "매뉴얼을 안 준 행은 무엇으로 채점됐나"를 파일 하나로 답할 수 있게 한다.
         "baseline_playbook": _playbook_document(BASELINE_SCORING_PLAYBOOK),
+        # 이 배치가 요구한 관리 권한(드라이버 상수). 행마다 리포트가 말한 값이 따로 있으므로,
+        # 둘이 다르면 그 행은 옛 리포트를 재사용한 행이다 — 헤더는 "무엇으로 채점하려 했는가"다.
+        "manage_mode": REPLAY_MANAGE_MODE.value,
         "rows": rows,
     }, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
     print(f"batch written: {out_path} ({len(rows)} strategies)", flush=True)

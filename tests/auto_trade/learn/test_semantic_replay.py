@@ -132,8 +132,8 @@ def _v2_bundle():
     )
 
 
-def _v3_bundle():
-    frame = _frame(_position())
+def _v3_bundle(**tick_kwargs):
+    frame = tick_kwargs.pop("frame", None) or _frame(_position())
     code_digest = manage_semantic_code_digest()
     flow_reads = FlowReads(source_status="unwired", source_reason="fixture_unwired")
     plan = run_manage_tick(
@@ -147,6 +147,7 @@ def _v3_bundle():
         has_unknown_orders=False,
         flow_reads=flow_reads,
         semantic_replay_code_digest=code_digest,
+        **tick_kwargs,
     )
     decision = plan.decision
     record = ManageDecisionRecord(
@@ -269,6 +270,76 @@ def test_semantic_replay_v3_reexecutes_full_pipeline_from_stored_inputs() -> Non
         (record,), contexts={record.decision_id: context}
     )
     assert journal.semantic_complete
+
+
+def test_semantic_replay_v2_reproduces_a_manual_only_suppression() -> None:
+    """판 2 resolver 입력(``manage_mode``)만으로 v2 리플레이가 억제를 재현한다.
+
+    이 입력이 없으면 v2 경로는 억제된 틱을 격자로 재실행해 **모든 채점 결정을 DIVERGED** 로
+    보고한다(거짓 발산 신호). 판 1(옛 행)은 LATTICE 라 이 분기 이전과 동일하다.
+    """
+    from auto_trade.manage.models import ManageMode
+    from auto_trade.manage.priority import suppress_manual_only_decision
+
+    record, context = _v2_bundle()
+    facts = tuple(
+        SituationFact(
+            situation=Situation(item.situation),
+            observed_at=item.observed_at,
+            evidence_refs=item.evidence_refs,
+        )
+        for item in context.firing_facts
+    )
+    elected = resolve_manage_action(
+        record.position_id, record.frame_id, record.position_version, facts
+    )
+    suppressed = suppress_manual_only_decision(elected)
+    # 억제된 결정을 부모 행으로 삼고, 저장된 입력이 매뉴얼-only 였다고 말하게 한다.
+    record = replace(
+        record,
+        decision_id=suppressed.decision_id,
+        situation=suppressed.situation.value,
+        action=suppressed.action.value,
+        route=suppressed.required_downstream_route.value,
+    )
+    context = replace(
+        context,
+        decision_id=suppressed.decision_id,
+        resolver_replay_inputs=replace(
+            context.resolver_replay_inputs,
+            manage_mode=ManageMode.PLAYBOOK_ONLY,
+            schema_version=2,
+        ),
+    )
+
+    result = replay_manage_decision(record, context)
+    assert result.status is SemanticReplayStatus.PARITY
+    assert result.divergences == ()
+
+
+def test_semantic_replay_v3_reproduces_a_manual_only_suppression() -> None:
+    """A4-b: 매뉴얼-only 로 억제된 결정도 저장된 패킷만으로 **그대로 재현**된다.
+
+    채점 모드가 리플레이 패킷 밖에 있으면 억제된 틱이 격자 모드로 재실행돼 전부 DIVERGED 로
+    읽힌다(의미 리플레이가 채점 런 전체를 거짓 발산으로 표시하는 잠재 결합). 여기서 그 경로를 잠근다.
+    """
+    from auto_trade.manage.models import ManageMode
+    from auto_trade.observe.models import MarketRegime
+
+    record, context = _v3_bundle(
+        frame=_frame(_position(), mark_price=106.0),
+        current_regime=MarketRegime.RANGE,
+        birth_regime=MarketRegime.TREND,
+        manage_mode=ManageMode.PLAYBOOK_ONLY,
+    )
+
+    assert record.situation == Situation.REGIME_TRANSITION.value
+    assert record.action == ManageAction.HOLD.value       # 격자 partial 이 억제된 틱
+    assert record.reason == "manual_only_suppressed:partial_exit"
+
+    result = replay_manage_decision(record, context)
+    assert result.status is SemanticReplayStatus.PARITY
+    assert result.divergences == ()
 
 
 def test_semantic_replay_v3_rejects_tampered_typed_producer_trace() -> None:

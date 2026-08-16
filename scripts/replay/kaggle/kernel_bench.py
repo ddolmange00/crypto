@@ -38,7 +38,8 @@ dataset_dir = next((WORK / "datasets").iterdir())
 bundle = StrategyBundle(
     bundle_id="kaggle-bench-L1",
     strategy_id="L1_fvg_reclaim_day",
-    playbook=ManagementPlaybook(playbook_id="none", steps=()),
+    # 배치·데스크·번들 로더와 같은 기준 매뉴얼(identity 통일 — 즉석 ``playbook_id="none"`` 금지).
+    playbook=ManagementPlaybook.hold_to_scenario(),
 )
 t0 = time.monotonic()
 report = run_replay(

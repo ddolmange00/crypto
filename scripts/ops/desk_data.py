@@ -2475,6 +2475,12 @@ def _replay_scorecards() -> dict:
             out.setdefault(sid, []).append({
                 "dataset": label,
                 "verdict": verdict,
+                # 무엇으로 채점했는가 — 관리 매뉴얼 id + 그 매뉴얼이 선언한 스텝 수, 그리고 08
+                # 관리 권한(매뉴얼-only 여부). 라벨이 없으면 화면은 "성적"만 말하고 "그 성적이 어떤
+                # 관리 아래 나왔는가"를 말하지 않는다(옛 성적표는 두 값이 없어 None = 미표기).
+                "playbook": row.get("playbook_id"),
+                "playbook_steps": len(row.get("playbook_steps") or []),
+                "manage_mode": row.get("manage_mode"),
                 "candidates": candidates,
                 "entries": row.get("entry_fills") or 0,
                 "closes": closes,
@@ -2505,6 +2511,10 @@ def _strategy_history() -> dict:
                 "source_sha": (e.get("source_sha256") or "")[:12],
                 "dataset": f"{e.get('symbol') or '?'} {(e.get('window') or {}).get('start') or ''}~{(e.get('window') or {}).get('end') or ''}",
                 "step": e.get("step_interval"),
+                # 같은 코드·같은 창이라도 매뉴얼/채점 권한이 다르면 **다른 측정**이다(원장 중복 판정
+                # 키와 같은 축). 둘을 화면에서 구분할 수 없으면 나란히 쌓인 두 줄이 같은 것처럼 보인다.
+                "playbook": e.get("playbook_id"),
+                "manage_mode": e.get("manage_mode"),
                 "closes": e.get("closes"),
                 "net_r": round(e["net_r_sum"], 2) if e.get("net_r_sum") is not None else None,
                 "win_rate_pct": round(e["win_rate"] * 100, 1) if e.get("win_rate") is not None else None,

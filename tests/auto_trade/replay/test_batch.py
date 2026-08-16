@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from auto_trade.manage.models import ManageMode
 from auto_trade.manage.playbook import (
     ManagementPlaybook,
     PlaybookAction,
@@ -56,6 +57,11 @@ def _injected_playbook(captured: dict) -> ManagementPlaybook:
     return captured["runtime"].ticks._manage_pipeline._playbook
 
 
+def _manage_mode(captured: dict) -> ManageMode:
+    """이 런의 08 관리 레인이 실제로 판정에 쓰는 채점 권한(라벨이 아니라 실물)."""
+    return captured["runtime"].ticks._manage_pipeline._manage_mode
+
+
 def test_existing_report_reuse_does_not_parse_platform_path_separators(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -80,6 +86,10 @@ def test_existing_report_reuse_does_not_parse_platform_path_separators(
         json.dumps(
             {
                 "run_id": existing.name,
+                # 재사용은 **같은 판**일 때만 허용된다(아래 전용 테스트) — 이 픽스처는 경로 파싱을
+                # 재므로 현재 판을 명시해 그 게이트를 통과시킨다.
+                "report_version": driver_module.REPORT_VERSION,
+                "manage_mode": driver_module.REPLAY_MANAGE_MODE.value,
                 "dataset": {"digest": "d" * 64},
                 "bundle": {"effect": "strategy_filter"},
                 "fidelity": {},
@@ -140,7 +150,11 @@ def test_the_baseline_manual_reaches_the_manage_lane_of_every_scored_run(
     document = json.loads(output.read_text(encoding="utf-8"))
     row = document["rows"][0]
     assert "error" not in row
-    assert document["batch_version"] == 3
+    assert document["batch_version"] == 4
+    # A4-b: 이 배치가 요구한 관리 권한 = 매뉴얼-only, 그리고 행은 **런 자신이 말한 값**을 싣는다.
+    assert document["manage_mode"] == "playbook_only"
+    assert row["manage_mode"] == "playbook_only"
+    assert _manage_mode(captured) is ManageMode.PLAYBOOK_ONLY
     assert document["baseline_playbook"] == {
         "playbook_id": "hold_to_scenario_v1",
         "digest": batch.BASELINE_SCORING_PLAYBOOK.digest,
@@ -204,6 +218,47 @@ def test_a_supplied_manual_wins_over_the_baseline_and_is_a_different_run(
     )
     digests = {json.loads(line)["playbook_digest"] for line in ledger.splitlines()}
     assert digests == {batch.BASELINE_SCORING_PLAYBOOK.digest, _SUPPLIED_MANUAL.digest}
+
+
+def test_an_old_schema_report_is_not_reused_as_a_new_row(tmp_path) -> None:
+    """판이 다른 성적표(격자 채점 시절)는 재사용되지 않는다 — run_id 소금 옆의 2차 방어."""
+    runs = tmp_path / "runs"
+    run_dir = runs / "replay-old"
+    run_dir.mkdir(parents=True)
+    payload = {"run_id": run_dir.name, "report_version": 1, "economics": {}, "funnel": {}}
+    (run_dir / "report.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    assert batch._existing_report(runs, run_dir.name) is None
+
+    payload["report_version"] = driver_module.REPORT_VERSION
+    (run_dir / "report.json").write_text(json.dumps(payload), encoding="utf-8")
+    assert batch._existing_report(runs, run_dir.name) is not None
+
+
+def test_the_history_ledger_keeps_both_scoring_modes_of_one_code_and_window(tmp_path) -> None:
+    """같은 코드·창·매뉴얼이라도 **채점 권한이 다르면 다른 측정**이다 — 원장이 둘 다 보존한다.
+
+    이 키가 없으면 매뉴얼-only 재채점이 옛 격자 행과 중복 판정되어 조용히 사라진다(원장의
+    존재 이유 자체를 무너뜨리는 실패 — ``_append_history`` docstring 참조).
+    """
+    history = tmp_path / "history"
+    base = {
+        "source_sha256": "a" * 64,
+        "dataset_id": "d-1",
+        "step_interval": "5m",
+        "playbook_digest": "p" * 64,
+    }
+    batch._append_history(history, "S1", {**base, "manage_mode": None, "net_r_sum": -1.0})
+    batch._append_history(history, "S1", {**base, "manage_mode": "playbook_only", "net_r_sum": -2.0})
+    # 같은 모드의 재기록은 여전히 중복(스킵)이다.
+    batch._append_history(history, "S1", {**base, "manage_mode": "playbook_only", "net_r_sum": -9.9})
+
+    rows = [
+        json.loads(line)
+        for line in (history / "S1.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert [row["manage_mode"] for row in rows] == [None, "playbook_only"]
+    assert [row["net_r_sum"] for row in rows] == [-1.0, -2.0]
 
 
 def test_a_manual_for_an_unscored_strategy_is_refused(tmp_path, monkeypatch) -> None:

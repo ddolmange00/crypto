@@ -30,6 +30,7 @@ from auto_trade.app.fees import resolve_latency_adverse_move_bps
 from auto_trade.execute.models import OrderAction
 from auto_trade.infra.config import RuntimeConfig, RuntimeMode
 from auto_trade.infra.effect_store import SqliteEffectStore
+from auto_trade.manage.models import ManageMode
 from auto_trade.manage.playbook import (
     ManagementPlaybook,
     PlaybookAction,
@@ -903,6 +904,50 @@ def test_the_book_model_is_part_of_the_run_identity(tmp_path) -> None:
 
     assert len({default_run.run_id, wider.run_id, bare.run_id}) == 3
     assert wider.fidelity.book_model["spread_bps"] == 5.0
+
+
+def test_every_replay_run_is_scored_manual_only_and_says_so(tmp_path, monkeypatch) -> None:
+    """A4-b: 채점 관리 권한은 매뉴얼-only 로 고정이고, 그 사실이 08 레인과 성적표 양쪽에 있다.
+
+    라벨만 있고 레인이 격자로 돌면 성적표가 거짓말한다(A4-a 실패 클래스) — 그래서 조립된
+    파이프라인이 실제로 들고 있는 모드를 함께 본다.
+    """
+    captured = {}
+    real_build = driver_module.build_runtime
+
+    def _spy(config, **kwargs):
+        runtime = real_build(config, **kwargs)
+        captured["runtime"] = runtime
+        captured["kwargs"] = kwargs
+        return runtime
+
+    monkeypatch.setattr(driver_module, "build_runtime", _spy)
+    report = run_replay(build_dataset(tmp_path), runs_root=tmp_path / "runs", max_ticks=1)
+
+    assert captured["kwargs"]["manage_mode"] is ManageMode.PLAYBOOK_ONLY
+    assert captured["runtime"].ticks._manage_pipeline._manage_mode is (
+        ManageMode.PLAYBOOK_ONLY
+    )
+    document = json.loads(report.to_json())
+    assert document["manage_mode"] == "playbook_only"
+    assert document["report_version"] == 2
+
+
+def test_the_manage_mode_is_part_of_the_run_identity(monkeypatch) -> None:
+    """격자로 채점된 옛 런 store 가 매뉴얼-only 행에 재사용되지 않는다(배치 재사용 경로의 구멍)."""
+    arguments = dict(
+        manifest_digest="manifest",
+        config_digest="config",
+        bundle=None,
+        step_interval="15m",
+        warmup_ticks=10,
+        tick_count=20,
+        book_model=None,
+        mark_price_interval="1m",
+    )
+    manual_only = replay_driver._run_id(**arguments)
+    monkeypatch.setattr(replay_driver, "REPLAY_MANAGE_MODE", ManageMode.LATTICE)
+    assert replay_driver._run_id(**arguments) != manual_only
 
 
 def test_indicator_warmup_contract_is_part_of_run_identity(monkeypatch) -> None:

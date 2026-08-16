@@ -759,13 +759,16 @@ def _replay_worker(dataset_id: str, strategy_id=None, bundle_file=None) -> None:
             from auto_trade.replay.bundle import load_bundle_file
             bundle = load_bundle_file(_REPLAY_BUNDLES_ROOT / Path(bundle_file).name)
         elif strategy_id:
-            # 단일 전략 = 빈 매뉴얼 번들(순수 전략 필터 — batch.py 와 같은 패턴)
-            from auto_trade.manage.playbook import ManagementPlaybook
+            # 단일 전략 = 배치와 **같은 기준 매뉴얼**(BASELINE_SCORING_PLAYBOOK = hold_to_scenario_v1).
+            # 예전의 즉석 ``playbook_id="none"`` 은 같은 내용(스텝 0)을 다른 이름으로 불러서 성적표·
+            # 변천사 원장에 두 identity 를 만들었다 — 데스크 런과 배치 런이 같은 채점 기준을
+            # 공유한다는 사실이 id·digest 로 보이지 않으면 비교가 성립하지 않는다(identity 이원화 제거).
+            from auto_trade.replay.batch import BASELINE_SCORING_PLAYBOOK
             from auto_trade.replay.bundle import StrategyBundle
             bundle = StrategyBundle(
-                bundle_id=f"desk-{strategy_id}",
+                bundle_id=f"desk-{strategy_id}@{BASELINE_SCORING_PLAYBOOK.playbook_id}",
                 strategy_id=strategy_id,
-                playbook=ManagementPlaybook(playbook_id="none", steps=()),
+                playbook=BASELINE_SCORING_PLAYBOOK,
             )
         # step=5m — 15m 기본은 짧은 레그 대기(900~4500s) 전략을 관측 0회로 전멸시킨다(2026-08-02 병목 실측)
         report = driver.run_replay(
