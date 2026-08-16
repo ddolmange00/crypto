@@ -100,11 +100,11 @@ from __future__ import annotations
 
 import json
 import logging
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections.abc import Mapping as AbcMapping, Sequence as AbcSequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Callable, List, Mapping, Optional, Sequence, Set, Tuple, Union
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
 from urllib.parse import parse_qsl, urlsplit
 
 from auto_trade.app.venue_bracket import (
@@ -290,6 +290,28 @@ DatasetProvider = Callable[[SeriesKey], Sequence[object]]
 Dataset = Union[DatasetProvider, Mapping[SeriesKey, Sequence[object]]]
 
 
+@dataclass
+class _FundingSeries:
+    """fundingRate 시리즈의 사전 조립 캐시 (요청마다 재조립하던 것을 시리즈당 한 번으로).
+
+    조립된 와이어 행은 **now 와 무관한 순수 함수**다: 정산 시각의 mark 경계는 그 정산 순간
+    (``funding_time``)으로만 정해지고 가상 now 는 "어디까지 노출하나"만 고른다. 그래서 행을
+    한 번 만들어 두고 조회는 경계 슬라이스만 한다(PIT 는 ``sorted_times`` 의 bisect 가 그대로 유지).
+    """
+
+    #: provider 순서 그대로의 원본 행과 그 fundingTime(파싱 1회).
+    raws: Tuple[Mapping[str, object], ...]
+    times: Tuple[int, ...]
+    #: fundingTime 오름차순(안정 정렬) provider 인덱스 — 종전 ``rows.sort`` 와 같은 순서.
+    order: Tuple[int, ...]
+    #: ``order`` 순서로 늘어놓은 fundingTime (bisect 좌표).
+    sorted_times: Tuple[int, ...]
+    #: provider 순서의 조립 결과(아직 노출된 적 없는 행은 ``None``).
+    enriched: List[Optional[dict]] = field(default_factory=list)
+    #: ``sorted_times`` 기준으로 여기까지의 접두는 이미 조립됐다(단조 증가하는 now 의 상한).
+    filled: int = 0
+
+
 class HistoricalTransport:
     """``PublicRestTransport`` 구현: 로컬 데이터셋 → 와이어 shape 응답 (네트워크 0)."""
 
@@ -336,6 +358,15 @@ class HistoricalTransport:
         # (가용시각 ms, row) 오름차순 튜플로 저장하고, 조회는 bisect 경계 슬라이스만 한다.
         self._metrics_cache: Dict[SeriesKey, tuple] = {}
         self._bars_cache: Dict[SeriesKey, tuple] = {}
+        # 사전 **조립** 캐시 (2026-08-16 서빙축 수술 — 위 파싱 캐시와 같은 규율, 대상만 다르다).
+        # 파싱을 한 번으로 줄여도 종전에는 매 요청이 *와이어 행을 다시 만들었다*: funding 은
+        # 행마다 mark 시리즈를 처음부터 훑어 경계 봉을 찾았고(창 길이의 제곱 — 30일 창 끝
+        # 실측 594ms/요청, 5년 창에서는 완주 불가), ratio 는 288행 dict 를 매번 새로 조립했다.
+        # 조립 결과는 now 와 무관하므로 시리즈당 한 번만 만들고 요청은 슬라이스 + 얕은 사본이다
+        # (사본을 주는 이유: 호출자가 payload 를 만져도 캐시가 오염되지 않아야 한다).
+        self._funding_cache: Dict[SeriesKey, _FundingSeries] = {}
+        self._boundary_cache: Dict[SeriesKey, Dict[int, object]] = {}
+        self._ratio_cache: Dict[Tuple[str, SeriesKey], List[Optional[dict]]] = {}
 
     @property
     def book_model(self) -> Optional[ModeledBook]:
@@ -467,18 +498,24 @@ class HistoricalTransport:
             raise ValueError("klines limit must be positive")
         start_ms = _optional_int_param(parameters, "startTime")
         end_ms = _optional_int_param(parameters, "endTime")
-        rows = self._available_bars(
+        _available, bars, closed = self._closed_bars(
             SeriesKey(KLINES_SERIES, symbol, interval), now_ms=now_ms
         )
-        window = [
-            row
-            for row in rows
-            if (start_ms is None or _wire_int(row[_KLINE_OPEN_TIME_INDEX]) >= start_ms)
-            and (end_ms is None or _wire_int(row[_KLINE_OPEN_TIME_INDEX]) <= end_ms)
-        ]
-        # 와이어 의미 그대로: startTime 이 있으면 그 지점부터 앞으로 limit 개(페이징),
-        # 없으면 가장 최근 limit 개.
-        page = window[:limit] if start_ms is not None else window[-limit:]
+        if start_ms is None and end_ms is None:
+            # 창 파라미터가 없는 요청(= 매 프레임의 capture)은 마지막 limit 개만 필요하다.
+            # 확정 봉 전량을 리스트로 복사한 뒤 잘라내면 창 길이에 비례한 사본이 매 요청마다
+            # 생기므로(1m·30일이면 요청당 43,200칸) 경계에서 바로 자른다 — 결과는 동일.
+            page: Sequence[object] = bars[max(0, closed - limit) : closed]
+        else:
+            window = [
+                row
+                for row in bars[:closed]
+                if (start_ms is None or _wire_int(row[_KLINE_OPEN_TIME_INDEX]) >= start_ms)
+                and (end_ms is None or _wire_int(row[_KLINE_OPEN_TIME_INDEX]) <= end_ms)
+            ]
+            # 와이어 의미 그대로: startTime 이 있으면 그 지점부터 앞으로 limit 개(페이징),
+            # 없으면 가장 최근 limit 개.
+            page = window[:limit] if start_ms is not None else window[-limit:]
         return [list(row) for row in page]
 
     def _book_ticker_payload(
@@ -495,20 +532,22 @@ class HistoricalTransport:
     def _anchor_bar(self, symbol: str, *, now_ms: int) -> Sequence[object]:
         """모델 북의 가격 앵커가 되는 **확정된 마지막 거래봉**(없으면 크게 실패).
 
-        ``_available_bars`` 가 이미 PIT 필터(closeTime+1ms <= now)를 적용하므로, 앵커는 형성
+        ``_closed_bars`` 가 이미 PIT 경계(closeTime+1ms <= now)를 적용하므로, 앵커는 형성
         중인 봉을 절대 보지 못한다. 봉이 하나도 없으면 그것은 klines 데이터셋의 구멍이므로
         조용히 0 을 만들지 않고 :class:`HistoricalDatasetGap` 로 올린다.
         """
-        bars = self._available_bars(
+        available, bars, closed = self._closed_bars(
             SeriesKey(KLINES_SERIES, symbol, self._book_anchor_interval), now_ms=now_ms
         )
-        if not bars:
+        if not closed:
             raise HistoricalDatasetGap(
                 f"no {self._book_anchor_interval} kline closed at or before {now_ms}ms "
                 f"for {symbol} (modeled book has no price anchor)"
             )
         # 와이어 순서를 신뢰하지 않는다(로더가 정렬하지만 provider 계약은 순서를 약속하지 않음).
-        return max(bars, key=lambda row: _wire_int(row[_KLINE_CLOSE_TIME_INDEX]))
+        # 캐시가 확정시각 오름차순이므로 최대는 마지막 구간이고, ``max`` 와 같은 '첫 최대'를
+        # 고르기 위해 그 구간의 시작을 집는다 — 전 구간 재주사 없이 같은 행.
+        return bars[bisect_left(available, available[closed - 1], 0, closed)]
 
     def _modeled_book_ticker_payload(
         self, model: ModeledBook, parameters: Mapping[str, str], *, now_ms: int
@@ -552,15 +591,15 @@ class HistoricalTransport:
         **지어내지 않고 생략**한다(0-A). 소비자가 읽는 키는 전부 존재한다.
         """
         symbol = _required(parameters, "symbol")
-        bars = self._available_bars(
+        _available, bars, closed = self._closed_bars(
             SeriesKey(MARK_PRICE_KLINES_SERIES, symbol, self._mark_price_interval),
             now_ms=now_ms,
         )
-        if not bars:
+        if not closed:
             raise HistoricalDatasetGap(
                 f"no mark-price bar closed at or before {now_ms}ms for {symbol}"
             )
-        bar = bars[-1]
+        bar = bars[closed - 1]
         funding = self._latest_row(
             SeriesKey(FUNDING_RATE_SERIES, symbol),
             timestamp_key="fundingTime",
@@ -583,69 +622,132 @@ class HistoricalTransport:
             raise ValueError("funding history limit must be in [1, 1000]")
         start_ms = _optional_int_param(parameters, "startTime")
         end_ms = _optional_int_param(parameters, "endTime")
-        rows: list[Mapping[str, object]] = []
-        for raw in self._rows(SeriesKey(FUNDING_RATE_SERIES, symbol)):
-            if not isinstance(raw, AbcMapping):
-                raise ValueError("fundingRate row must be a mapping")
-            funding_time = _wire_int(raw["fundingTime"])
-            if funding_time > now_ms:
-                continue
-            if start_ms is not None and funding_time < start_ms:
-                continue
-            if end_ms is not None and funding_time > end_ms:
-                continue
-            row = dict(raw)
-            # Binance's public monthly funding archive carries the settled rate/time but not the
-            # REST history endpoint's ``markPrice`` column.  Recover the boundary mark from the
-            # archived mark-price series at the SAME instant: prefer the bar whose openTime equals
-            # fundingTime (the boundary print), otherwise the latest bar closed by that instant.
-            # This is deterministic PIT evidence from the dataset, never a later current mark.
-            if "markPrice" not in row:
-                mark_key = SeriesKey(
-                    MARK_PRICE_KLINES_SERIES, symbol, self._mark_price_interval
-                )
-                mark_rows = self._rows(mark_key)
-                boundary = next(
-                    (
-                        bar
-                        for bar in mark_rows
-                        if isinstance(bar, (list, tuple))
-                        and len(bar) >= _KLINE_MIN_WIRE_FIELDS
-                        and _wire_int(bar[_KLINE_OPEN_TIME_INDEX]) == funding_time
-                    ),
-                    None,
-                )
-                if boundary is not None:
-                    row["markPrice"] = str(boundary[1])
-                    row["_markPriceSource"] = "binance_archive_mark_1m_boundary_open"
-                else:
-                    closed = self._available_bars(mark_key, now_ms=funding_time)
-                    if not closed:
-                        raise HistoricalDatasetGap(
-                            f"fundingRate row lacks a PIT boundary mark for {symbol} "
-                            f"at {funding_time}"
-                        )
-                    row["markPrice"] = str(closed[-1][_KLINE_CLOSE_INDEX])
-                    row["_markPriceSource"] = "binance_archive_mark_1m_prior_close"
-            row.setdefault("symbol", symbol)
-            rows.append(row)
-        rows.sort(key=lambda row: _wire_int(row["fundingTime"]))
-        return rows[:limit] if start_ms is not None else rows[-limit:]
+        series = self._funding_series(symbol)
+        # 노출 상한 = PIT(now) 와 요청 창의 교집합. 조립된 행은 fundingTime 오름차순이므로
+        # 두 경계 모두 bisect 로 잡히고, 그 구간이 곧 종전 루프가 골라낸 집합이다.
+        upper = now_ms if end_ms is None or end_ms > now_ms else end_ms
+        high = bisect_right(series.sorted_times, upper)
+        low = 0 if start_ms is None else bisect_left(series.sorted_times, start_ms)
+        if start_ms is None and end_ms is None:
+            # 창 없는 요청(= 라이브 소비자 경로)은 노출 접두 전체를 조립한다 — 종전과 같은
+            # 순서·같은 시점에 결함 행이 드러나도록 접두 단위로만 앞당긴다(now 는 단조 증가).
+            self._fill_funding(series, symbol, stop=high)
+        else:
+            pending = [
+                position
+                for position in series.order[low:high]
+                if series.enriched[position] is None
+            ]
+            for position in sorted(pending):
+                series.enriched[position] = self._funding_wire_row(series, position, symbol)
+        page = series.order[low:high]
+        # 와이어 의미 그대로: startTime 이 있으면 그 지점부터 앞으로 limit 개, 없으면 최근 limit 개.
+        page = page[:limit] if start_ms is not None else page[-limit:]
+        # 얕은 사본으로 낸다 — 호출자가 payload 를 만져도 캐시가 오염되지 않는다.
+        return [dict(series.enriched[position]) for position in page]
+
+    def _funding_series(self, symbol: str) -> _FundingSeries:
+        """fundingRate 시리즈 좌표(파싱·정렬 1회). 행 조립은 노출될 때 지연 수행한다."""
+        key = SeriesKey(FUNDING_RATE_SERIES, symbol)
+        series = self._funding_cache.get(key)
+        if series is None:
+            raws: List[Mapping[str, object]] = []
+            times: List[int] = []
+            for raw in self._rows(key):
+                if not isinstance(raw, AbcMapping):
+                    raise ValueError("fundingRate row must be a mapping")
+                raws.append(raw)
+                times.append(_wire_int(raw["fundingTime"]))
+            # 안정 정렬 = 같은 fundingTime 이면 provider 순서 유지(종전 ``rows.sort`` 와 동일).
+            order = tuple(sorted(range(len(times)), key=times.__getitem__))
+            series = _FundingSeries(
+                raws=tuple(raws),
+                times=tuple(times),
+                order=order,
+                sorted_times=tuple(times[position] for position in order),
+                enriched=[None] * len(raws),
+            )
+            self._funding_cache[key] = series
+        return series
+
+    def _fill_funding(self, series: _FundingSeries, symbol: str, *, stop: int) -> None:
+        """``sorted_times`` 접두 ``[filled, stop)`` 를 조립한다(이미 채운 구간은 건너뛴다)."""
+        if stop <= series.filled:
+            return
+        for position in sorted(series.order[series.filled : stop]):
+            if series.enriched[position] is None:
+                series.enriched[position] = self._funding_wire_row(series, position, symbol)
+        series.filled = stop
+
+    def _funding_wire_row(
+        self, series: _FundingSeries, position: int, symbol: str
+    ) -> dict:
+        """funding 행 1개 → 와이어 행. now 가 아니라 **그 정산 시각**만 입력이므로 캐시된다."""
+        funding_time = series.times[position]
+        row = dict(series.raws[position])
+        # Binance's public monthly funding archive carries the settled rate/time but not the
+        # REST history endpoint's ``markPrice`` column.  Recover the boundary mark from the
+        # archived mark-price series at the SAME instant: prefer the bar whose openTime equals
+        # fundingTime (the boundary print), otherwise the latest bar closed by that instant.
+        # This is deterministic PIT evidence from the dataset, never a later current mark.
+        if "markPrice" not in row:
+            mark_key = SeriesKey(
+                MARK_PRICE_KLINES_SERIES, symbol, self._mark_price_interval
+            )
+            boundary = self._mark_boundary_index(mark_key, series.times).get(funding_time)
+            if boundary is not None:
+                row["markPrice"] = str(boundary[1])
+                row["_markPriceSource"] = "binance_archive_mark_1m_boundary_open"
+            else:
+                _available, bars, closed = self._closed_bars(mark_key, now_ms=funding_time)
+                if not closed:
+                    raise HistoricalDatasetGap(
+                        f"fundingRate row lacks a PIT boundary mark for {symbol} "
+                        f"at {funding_time}"
+                    )
+                row["markPrice"] = str(bars[closed - 1][_KLINE_CLOSE_INDEX])
+                row["_markPriceSource"] = "binance_archive_mark_1m_prior_close"
+        row.setdefault("symbol", symbol)
+        return row
+
+    def _mark_boundary_index(
+        self, mark_key: SeriesKey, funding_times: Sequence[int]
+    ) -> Mapping[int, object]:
+        """정산 시각과 openTime 이 같은 mark 봉만 모은 색인 (시리즈 1회 주사).
+
+        종전에는 funding 행마다 mark 시리즈를 앞에서부터 훑어 경계 봉을 찾았다. 정산 간격이
+        봉 간격의 수백 배라 탐색 거리가 행 번호에 비례했고, 한 요청의 비용이 창 길이의
+        **제곱**으로 커졌다(30일 창 끝 실측 594ms/요청 — 5년 창은 완주 불가). 찾는 openTime 은
+        정산 시각뿐이므로 한 번의 주사로 그 자리만 담아두고, 이후 조회는 dict 조회다.
+        중복 openTime 은 **처음 만난 행**을 남긴다(종전 ``next(...)`` 와 같은 선택).
+        """
+        index = self._boundary_cache.get(mark_key)
+        if index is None:
+            wanted = set(funding_times)
+            index = {}
+            for bar in self._rows(mark_key):
+                if not isinstance(bar, (list, tuple)) or len(bar) < _KLINE_MIN_WIRE_FIELDS:
+                    continue
+                open_time = _wire_int(bar[_KLINE_OPEN_TIME_INDEX])
+                if open_time in wanted and open_time not in index:
+                    index[open_time] = bar
+            self._boundary_cache[mark_key] = index
+        return index
 
     def _metrics_payload(
         self, path: str, parameters: Mapping[str, str], *, now_ms: int
     ) -> object:
         """metrics 아카이브 → openInterest 객체 / ``/futures/data/*`` 배열."""
         symbol = _required(parameters, "symbol")
-        buckets = self._available_metrics(symbol, now_ms=now_ms)
-        if not buckets:
+        buckets, closed = self._closed_metrics(symbol, now_ms=now_ms)
+        if not closed:
             # 사유 문자열에 now_ms 를 넣지 않는다: `_warned_absences` 가 틱마다 새 키를 쌓아
             # 로그 spam + 무한 증가가 된다(선택 시리즈는 매 프레임 호출된다).
             raise HistoricalDatasetGap(
                 f"no metrics bucket closed yet for {symbol} ({METRICS_SERIES} series)"
             )
         if path == OPEN_INTEREST_PATH:
-            bucket_ms, row = buckets[-1]
+            bucket_ms, row = buckets[closed - 1]
             return {
                 "symbol": symbol,
                 "openInterest": _metrics_value(row, _OPEN_INTEREST_COLUMN, symbol=symbol),
@@ -663,20 +765,28 @@ class HistoricalTransport:
         limit = _int_param(parameters, "limit", _DEFAULT_RATIO_LIMIT)
         if limit <= 0:
             raise ValueError("ratio limit must be positive")
-        return [
-            _ratio_row(serving, row, bucket_ms=bucket_ms, symbol=symbol)
-            for bucket_ms, row in buckets[-limit:]
-        ]
+        cached = self._ratio_wire_rows(path, symbol, len(buckets))
+        page: List[dict] = []
+        for position in range(max(0, closed - limit), closed):
+            row = cached[position]
+            if row is None:
+                bucket_ms, bucket = buckets[position]
+                row = _ratio_row(serving, bucket, bucket_ms=bucket_ms, symbol=symbol)
+                cached[position] = row
+            # 얕은 사본 — 캐시된 행이 호출자에게 새어 나가 수정되면 다음 요청이 오염된다.
+            page.append(dict(row))
+        return page
 
     # -- dataset access ------------------------------------------------------
 
-    def _available_metrics(
+    def _closed_metrics(
         self, symbol: str, *, now_ms: int
-    ) -> List[Tuple[int, Mapping[str, object]]]:
-        """가상 now 까지 **닫힌** 5분 버킷만, 오름차순 (와이어 순서는 신뢰하지 않는다).
+    ) -> Tuple[Tuple[Tuple[int, Mapping[str, object]], ...], int]:
+        """(버킷 전량, 가상 now 까지 **닫힌** 개수). 와이어 순서는 신뢰하지 않는다.
 
         행 ``create_time=T`` 는 구간 ``[T, T+5m)`` 를 서술하므로 가용시각은 ``T+5m`` 이다 —
-        봉의 ``closeTime+1ms`` 와 같은 기준(형성 중인 구간 노출 = lookahead).
+        봉의 ``closeTime+1ms`` 와 같은 기준(형성 중인 구간 노출 = lookahead). 경계를 리스트가
+        아니라 개수로 돌려주는 이유는 봉 쪽과 같다: 요청마다 창 길이만큼 사본을 만들지 않는다.
         """
         key = SeriesKey(METRICS_SERIES, symbol)
         cached = self._metrics_cache.get(key)
@@ -691,12 +801,28 @@ class HistoricalTransport:
             self._metrics_cache[key] = cached
         bucket_index, pairs = cached
         # 닫힘 조건 bucket_ms + BUCKET <= now  ⇔  bucket_ms <= now - BUCKET (경계 동치).
-        cut = bisect_right(bucket_index, now_ms - _METRICS_BUCKET_MS)
-        return list(pairs[:cut])
+        return pairs, bisect_right(bucket_index, now_ms - _METRICS_BUCKET_MS)
 
+    def _ratio_wire_rows(
+        self, path: str, symbol: str, count: int
+    ) -> List[Optional[dict]]:
+        """``/futures/data/*`` 한 경로의 버킷별 와이어 행 캐시(버킷과 같은 순서, 지연 조립).
 
-    def _available_bars(self, key: SeriesKey, *, now_ms: int) -> list:
-        """가상 now 까지 **확정된** 봉만 (형성 중인 봉 = lookahead → 배제).
+        행 값은 버킷 하나에서만 나오므로 now 와 무관하다 — 종전에는 요청마다 창 전체(기본
+        288행)를 다시 조립했다. 조립을 **노출 시점까지 미루는** 이유는 결함 행(열 결측 등)이
+        서빙 대상이 됐을 때에만 크게 실패하던 기존 시점을 그대로 유지하기 위해서다.
+        """
+        key = (path, SeriesKey(METRICS_SERIES, symbol))
+        rows = self._ratio_cache.get(key)
+        if rows is None:
+            rows = [None] * count
+            self._ratio_cache[key] = rows
+        return rows
+
+    def _closed_bars(
+        self, key: SeriesKey, *, now_ms: int
+    ) -> Tuple[Tuple[int, ...], Tuple[object, ...], int]:
+        """(확정시각 좌표, 봉 전량, 가상 now 까지 **확정된** 개수) — 형성 중인 봉은 경계 밖.
 
         사전 파싱 캐시(§__init__ 주석): 종전에는 매 조회가 전 행 closeTime 을 재파싱했다 —
         결과는 동일하고(같은 필터·같은 순서) 반복 파싱만 제거한다. 아카이브 봉은 이미
@@ -717,8 +843,7 @@ class HistoricalTransport:
             cached = (tuple(item[0] for item in parsed), tuple(item[1] for item in parsed))
             self._bars_cache[key] = cached
         available_index, rows = cached
-        cut = bisect_right(available_index, now_ms)
-        return list(rows[:cut])
+        return available_index, rows, bisect_right(available_index, now_ms)
 
     def _latest_row(
         self, key: SeriesKey, *, timestamp_key: str, now_ms: int

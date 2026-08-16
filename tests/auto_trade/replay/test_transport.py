@@ -25,6 +25,7 @@ from auto_trade.observe.sources import binance_rest
 from auto_trade.observe.sources.binance_rest import (
     BOOK_TICKER_PATH,
     DEPTH_PATH,
+    FUNDING_RATE_HISTORY_PATH,
     GLOBAL_LSR_PATH,
     KLINES_PATH,
     OPEN_INTEREST_PATH,
@@ -647,6 +648,57 @@ def test_same_dataset_and_timeline_produce_byte_identical_responses() -> None:
 
     # 시간이 흐른 뒤에도 "같은 입력 = 같은 응답"이지 "항상 같은 응답"은 아니다.
     assert first.fetch(request).body != json.dumps([])
+
+
+def test_serving_caches_match_a_cold_serve_and_survive_caller_mutation() -> None:
+    """서빙 캐시(2026-08-16 핫스팟 수술)는 재조립만 없앨 뿐 응답을 만들지 않는다.
+
+    ① 오래 돌아 캐시가 데워진 transport 와 **그 시점에 갓 만든** transport 의 응답이 바이트
+       동일해야 한다 — 어긋나면 캐시가 값을 옮기고 있다는 뜻이고, 그 순간 성적표는 데이터가
+       아니라 캐시 상태의 함수가 된다(재현성 파괴).
+    ② 캐시가 내주는 payload 를 호출자가 헐어도 다음 응답이 오염되지 않아야 한다(얕은 사본
+       계약) — 캐시된 행 자체를 넘기면 소비자의 정규화 한 줄이 이후 전 틱을 조용히 물들인다.
+    """
+    warm_clock, warm = _wired(minutes=0.0)
+    requests = (
+        _request(KLINES_PATH, {"symbol": SYMBOL, "interval": "1m", "limit": 3}),
+        _request(FUNDING_RATE_HISTORY_PATH, {"symbol": SYMBOL, "limit": 100}),
+        _request(GLOBAL_LSR_PATH, {"symbol": SYMBOL, "period": "5m", "limit": 288}),
+        _request(TAKER_RATIO_PATH, {"symbol": SYMBOL, "period": "5m", "limit": 288}),
+        _request(OPEN_INTEREST_PATH, {"symbol": SYMBOL}),
+        _request(PREMIUM_INDEX_PATH, {"symbol": SYMBOL}),
+    )
+    for minutes in range(1, 9):
+        warm_clock.advance(60.0)
+        _cold_clock, cold = _wired(minutes=float(minutes))
+        for request in requests:
+            assert warm.fetch(request).body == cold.fetch(request).body
+
+    now_ms = int(warm_clock.now().timestamp() * 1000)
+    funding_body = warm.fetch(requests[1]).body
+    served_funding = warm._funding_rate_history_payload(
+        {"symbol": SYMBOL, "limit": "100"}, now_ms=now_ms
+    )
+    served_funding[0]["markPrice"] = "1.0"
+    served_funding[0]["injectedByCaller"] = True
+    assert warm.fetch(requests[1]).body == funding_body
+
+    ratio_body = warm.fetch(requests[2]).body
+    served_ratio = warm._metrics_payload(
+        GLOBAL_LSR_PATH,
+        {"symbol": SYMBOL, "period": "5m", "limit": "288"},
+        now_ms=now_ms,
+    )
+    served_ratio[0]["longShortRatio"] = "1.0"
+    served_ratio[-1]["injectedByCaller"] = True
+    assert warm.fetch(requests[2]).body == ratio_body
+
+    klines_body = warm.fetch(requests[0]).body
+    served_bars = warm._klines_payload(
+        {"symbol": SYMBOL, "interval": "1m", "limit": "3"}, now_ms=now_ms
+    )
+    served_bars[0][4] = "1.0"
+    assert warm.fetch(requests[0]).body == klines_body
 
 
 def test_callable_provider_is_accepted_like_a_mapping() -> None:
