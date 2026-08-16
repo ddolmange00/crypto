@@ -14,9 +14,15 @@
 채점 권한: 모든 행은 **매뉴얼-only** 로 채점된다(``driver.REPLAY_MANAGE_MODE`` — 08 격자의 재량
 액션은 집행되지 않고 기록된다). 행·헤더의 ``manage_mode`` 가 그것을 싣는다.
 
-산출 호환: ``batch_version`` 3 부터 위 playbook 필드가, 4 부터 ``manage_mode`` 가 존재한다. 그
-필드가 없는 기존 성적표(version 2 = 매뉴얼 미선언, 3 = 격자 혼합 채점)는 새 성적표와 구분된다 —
-옛 파일은 고쳐 쓰지 않는다(그 런이 무엇을 채점했는지는 그 파일이 말하는 그대로다).
+과적합 가드: 5년 단일 창 성적으로 로스터를 고르면 홀드아웃이 0 이므로, 각 행은 성적표의
+**선언된 IS/OOS 분할**(``replay/report.py`` 의 :data:`~auto_trade.replay.report.OOS_HOLDOUT_FRACTION`)
+요약을 함께 싣는다 — 두 구간 기대값과 그 부호 일관 라벨. 여기에도 통과/탈락 게이트는 없다
+(통과 기준 = 대표님 확정 몫, ``01_flow_V3/11_replay/plan.md:133``).
+
+산출 호환: ``batch_version`` 3 부터 위 playbook 필드가, 4 부터 ``manage_mode`` 가, 5 부터
+``split_*`` 홀드아웃 필드가 존재한다. 그 필드가 없는 기존 성적표(version 2 = 매뉴얼 미선언,
+3 = 격자 혼합 채점, 4 = 과적합 가드 없음)는 새 성적표와 구분된다 — 옛 파일은 고쳐 쓰지 않는다
+(그 런이 무엇을 채점했는지는 그 파일이 말하는 그대로다).
 
 사용:
     PYTHONPATH=00_auto_trade/src python3 -m auto_trade.replay.batch \
@@ -44,7 +50,12 @@ from auto_trade.replay.driver import (
     ReplayStoreExists,
     run_replay,
 )
-from auto_trade.replay.report import build_quant_report
+from auto_trade.replay.report import (
+    OOS_HOLDOUT_FRACTION,
+    SMALL_SAMPLE_MINIMUM,
+    SPLIT_ATTRIBUTION,
+    build_quant_report,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -53,8 +64,9 @@ DEFAULT_HISTORY_ROOT = "data/replay/strategy_history"
 #: 성적표 스키마 판 — 3 = playbook identity(어떤 매뉴얼이 이 행을 채점했는가)를 싣는 첫 판.
 #: 4 = ``manage_mode``(어떤 관리 권한으로 채점했는가) — A4-b 부터 모든 배치 행은 매뉴얼-only 로
 #: 채점된다(격자 재량 억제). 판 3 이하 행은 "격자 + 매뉴얼" 혼합 성적이므로 새 행과 같은 잣대로
-#: 비교하면 안 된다.
-BATCH_VERSION = 4
+#: 비교하면 안 된다. 5 = IS/OOS 홀드아웃 요약(``split_*``) — 판 4 이하 행은 과적합 가드 없이
+#: 읽힌 단일 창 성적이다.
+BATCH_VERSION = 5
 
 #: 배치 성적표의 **기준 관리 매뉴얼** — 번들이 매뉴얼을 주지 않은 전략은 이것으로 채점된다.
 #:
@@ -322,11 +334,23 @@ def run_batch(
                 if q:
                     overall = q.get("overall") or {}
                     dist = q.get("distribution") or {}
+                    # 홀드아웃 요약 — 성적표가 계산한 값을 그대로 옮긴다(배치가 다시 자르지 않는다).
+                    # 분할 불가(창 미인용)면 키들이 None 으로 남고 ``split_available`` 이 그 사실을
+                    # 말한다 — 빈 값이 "0건"이나 "일관됨"으로 읽히지 않게 한다.
+                    split = q.get("split") or {}
+                    consistency = split.get("consistency") or {}
                     row.update({
                         "profit_factor": overall.get("profit_factor"),
                         "win_rate": overall.get("win_rate"),
                         "expectancy_r": dist.get("expectancy_r"),
                         "by_market_direction": (q.get("breakdowns") or {}).get("by_market_direction"),
+                        "split_available": split.get("available"),
+                        "split_boundary_at": split.get("boundary_at"),
+                        "split_is_closes": (split.get("in_sample") or {}).get("trades"),
+                        "split_oos_closes": (split.get("out_of_sample") or {}).get("trades"),
+                        "split_is_expectancy_r": consistency.get("in_sample_expectancy_r"),
+                        "split_oos_expectancy_r": consistency.get("out_of_sample_expectancy_r"),
+                        "split_consistency": consistency.get("label"),
                         "warnings": [w.get("code") for w in (q.get("warnings") or [])],
                     })
             except Exception as exc:
@@ -388,6 +412,13 @@ def run_batch(
         # 이 배치가 요구한 관리 권한(드라이버 상수). 행마다 리포트가 말한 값이 따로 있으므로,
         # 둘이 다르면 그 행은 옛 리포트를 재사용한 행이다 — 헤더는 "무엇으로 채점하려 했는가"다.
         "manage_mode": REPLAY_MANAGE_MODE.value,
+        # 이 배치가 쓴 홀드아웃 좌표(성적표 기본값 그대로 — 배치는 분할을 재정의하지 않는다).
+        # 행의 ``split_boundary_at`` 이 그 좌표로 실제 계산된 경계 시각이다.
+        "holdout_split": {
+            "fraction": OOS_HOLDOUT_FRACTION,
+            "attribution": SPLIT_ATTRIBUTION,
+            "minimum_cohort_trades": SMALL_SAMPLE_MINIMUM,
+        },
         "rows": rows,
     }, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
     print(f"batch written: {out_path} ({len(rows)} strategies)", flush=True)

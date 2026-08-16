@@ -13,6 +13,7 @@ from auto_trade.manage.playbook import (
 )
 from auto_trade.replay import batch
 from auto_trade.replay import driver as driver_module
+from auto_trade.replay import report as report_module
 from auto_trade.replay.driver import ReplayStoreExists
 from tests.auto_trade.replay.test_driver import _BUNDLE_WEAPON, build_dataset
 
@@ -150,7 +151,7 @@ def test_the_baseline_manual_reaches_the_manage_lane_of_every_scored_run(
     document = json.loads(output.read_text(encoding="utf-8"))
     row = document["rows"][0]
     assert "error" not in row
-    assert document["batch_version"] == 4
+    assert document["batch_version"] == 5
     # A4-b: 이 배치가 요구한 관리 권한 = 매뉴얼-only, 그리고 행은 **런 자신이 말한 값**을 싣는다.
     assert document["manage_mode"] == "playbook_only"
     assert row["manage_mode"] == "playbook_only"
@@ -218,6 +219,43 @@ def test_a_supplied_manual_wins_over_the_baseline_and_is_a_different_run(
     )
     digests = {json.loads(line)["playbook_digest"] for line in ledger.splitlines()}
     assert digests == {batch.BASELINE_SCORING_PLAYBOOK.digest, _SUPPLIED_MANUAL.digest}
+
+
+def test_every_row_carries_the_declared_holdout_split(tmp_path, monkeypatch) -> None:
+    """행·헤더가 과적합 가드 축을 싣는다 — 5년 단일 창 성적을 홀드아웃 없이 읽지 않게.
+
+    헤더 = 이 배치가 쓴 분할 좌표(선언), 행 = 그 좌표로 성적표가 실제로 계산한 값
+    (``manage_mode`` 와 같은 선언/실측 짝).
+    """
+    _short_runs(monkeypatch)
+    output = batch.run_batch(
+        build_dataset(tmp_path),
+        strategy_ids=[_BUNDLE_WEAPON],
+        runs_root=tmp_path / "runs",
+        batches_root=tmp_path / "batches",
+    )
+    document = json.loads(output.read_text(encoding="utf-8"))
+    row = document["rows"][0]
+
+    assert document["holdout_split"] == {
+        "fraction": report_module.OOS_HOLDOUT_FRACTION,
+        "attribution": report_module.SPLIT_ATTRIBUTION,
+        "minimum_cohort_trades": report_module.SMALL_SAMPLE_MINIMUM,
+    }
+    assert row["split_available"] is True
+    # 데이터셋 창(2일)의 마지막 20% — 배치가 다시 자르지 않고 성적표 값을 그대로 옮긴다.
+    quant = report_module.build_quant_report(
+        tmp_path / "runs" / row["run_id"],
+        seed_capital=10_000.0,
+        dataset_meta=json.loads(
+            (tmp_path / "runs" / row["run_id"] / "report.json").read_text(encoding="utf-8")
+        )["dataset"],
+        fidelity={"execution": "MODELED"},
+    )
+    assert row["split_boundary_at"] == quant.split.boundary_at.isoformat()
+    # 이 스모크 창은 체결이 없다 — 그 사실이 0 과 라벨로 정직하게 실린다(빈칸 아님).
+    assert (row["split_is_closes"], row["split_oos_closes"]) == (0, 0)
+    assert row["split_consistency"] == report_module.CONSISTENCY_INSUFFICIENT_N
 
 
 def test_an_old_schema_report_is_not_reused_as_a_new_row(tmp_path) -> None:

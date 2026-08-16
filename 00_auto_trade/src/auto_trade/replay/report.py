@@ -36,6 +36,13 @@
   이전 마지막 마크). "하락 구간에서 이 전략이 무엇을 했나" = 대표님이 요구한 **하락장 대비**의
   답이고, 매매 방향(롱/숏)과 독립인 축이다. 임계 밴드는 발명하지 않는다 — 기본값 0 은 순수
   부호 분류이고, 밴드를 쓰려면 호출자가 ``flat_band_fraction`` 으로 명시한다.
+* **IS/OOS 분할 = 창의 마지막 :data:`OOS_HOLDOUT_FRACTION` 구간을 홀드아웃으로 선언**한 것이다
+  (A6 / DESIGN_FLESH_AND_SKIN §2-C B5 — 5년 단일 창 성적으로 로스터를 고르면 과적합 가드가 0).
+  경계는 **데이터셋 창에서만** 유도된 하나의 선언된 시각이고(트레이드 인덱스가 아니다 — 전략이
+  바뀌면 인덱스 경계는 움직이지만 이 경계는 움직이지 않는다), 트레이드는 **진입 체결 시각**으로
+  코호트에 배정된다(:data:`SPLIT_ATTRIBUTION` — 근거는 :class:`HoldoutSplit` 문서). 이 축은
+  **측정일 뿐 판정이 아니다**: 통과/탈락 게이트도, 로스터 선택 로직도 여기 없다(통과 기준 확정 =
+  대표님 몫, ``01_flow_V3/11_replay/plan.md:133``).
 
 **재현성**: 문서에 벽시계 필드가 없고, 모든 컬렉션은 결정론적 순서로 정렬되며, 실수는 고정
 자리수로 반올림된다 — 같은 run store + 같은 인자 = **byte-동일 JSON**.
@@ -64,7 +71,9 @@ from auto_trade.manage.models import Situation
 logger = logging.getLogger(__name__)
 
 
-QUANT_REPORT_VERSION = 1
+#: 판 2 = IS/OOS 홀드아웃 분할 블록(``split``)을 싣는 첫 판. 판 1 성적표는 그 블록이 없으므로
+#: "과적합 가드 없이 읽힌 단일 창 성적"이다 — 새 성적표와 같은 잣대로 비교하지 않는다.
+QUANT_REPORT_VERSION = 2
 #: 런 store 안의 성적표 파일명(드라이버의 ``report.json`` 과 별개 산출물).
 QUANT_REPORT_FILENAME = "quant_report.json"
 
@@ -116,6 +125,38 @@ MARKET_DIRECTION_UNRECORDED = UNRECORDED
 DRAWDOWN_BASIS = (
     "realized close fills only — 보유 중 미실현 낙폭은 포함되지 않는다(시가평가 낙폭의 하한)."
 )
+
+# ── IS/OOS 홀드아웃 분할 (A6 · DESIGN_FLESH_AND_SKIN §2-C B5) ──────────────────────
+#: 창의 **마지막** 이 비율이 OOS 홀드아웃이다. 0.20 인 이유(직관 아님):
+#:
+#: * 대상 창은 5년(``11_replay/plan.md:127-131`` — metrics 아카이브 2020-09~)이고 0.20 = **1년**이다.
+#:   1년은 인수 기준이 이미 소유한 최소 관측 캘린더(``learn/acceptance.py`` 의
+#:   ``minimum_calendar_days=180``)의 두 배 — 즉 홀드아웃 쪽만으로도 그 하한을 넘는 유일한
+#:   자릿수다(0.10 = 반년이면 그 하한에 딱 걸려 여유가 없고, 0.30 = 1.5년이면 IS 가 3.5년으로
+#:   줄어 레짐 다양성을 잃는다).
+#: * 홀드아웃은 **뒤쪽**이어야 한다: 앞을 잘라내면 최근 레짐이 학습 구간에 들어가 "지금 시장에서
+#:   되는가"라는 질문 자체가 사라진다.
+#:
+#: 이 값은 **분할 좌표**이지 합격선이 아니다(합격선은 이 모듈이 소유하지 않는다).
+OOS_HOLDOUT_FRACTION = 0.20
+
+#: 트레이드가 어느 코호트로 가는가 — **진입 체결 시각**. 청산 시각이 아닌 이유:
+#: 경계를 걸쳐 열려 있던 포지션의 *결정*은 경계 이전 정보로 내려진 IS 결정이다. 청산 시각으로
+#: 배정하면 그 IS 결정이 OOS 성적에 섞여(= IS 정보가 홀드아웃으로 새어) 가드 자체가 무의미해진다.
+#: 이 모듈의 다른 진입-시점 축(레짐 라벨)과도 같은 좌표계다.
+SPLIT_ATTRIBUTION = "entry_fill_time"
+
+#: 분할이 불가능한 사유(코드) — 조용히 빈 블록을 내지 않고 이유를 싣는다.
+SPLIT_REASON_WINDOW_UNRECORDED = "dataset_window_unrecorded"
+SPLIT_REASON_WINDOW_NOT_FORWARD = "dataset_window_not_forward"
+
+#: 일관성 라벨 — **기계적 관찰이지 판정이 아니다**(pass/fail 게이트 없음).
+#: ``is<부호>oos<부호>`` 형태(부호 = ``+``/``-``/``0``)로, SYSTEM_AUDIT §15 가 R폭 임계를 방어한
+#: "두 독립 구간 일관성" 기준을 그대로 기계화한 것이다(그 문서는 6월/4~5월 두 구간의 합계 부호가
+#: 함께 +인 구간만 신뢰했다 — ``01_flow_V3/SYSTEM_AUDIT.md:1961-1975``).
+CONSISTENCY_UNAVAILABLE = "unavailable"
+CONSISTENCY_INSUFFICIENT_N = "insufficient_n"
+CONSISTENCY_EXPECTANCY_UNRECORDED = "expectancy_unrecorded"
 
 
 class QuantReportRefused(RuntimeError):
@@ -531,6 +572,129 @@ class TradeDistribution:
         }
 
 
+# ── IS/OOS 분할 ───────────────────────────────────────────────────────────────────
+@dataclass(frozen=True)
+class SplitCohort:
+    """한 코호트(FULL/IS/OOS)의 경제 — 셀 성적 + 그 코호트만의 낙폭.
+
+    낙폭은 새 수식이 아니라 :func:`_simulate_capital` 을 그 코호트의 체결에만 적용한 것이다
+    (같은 실현-기준 · 같은 peak-상대 규약 — :data:`DRAWDOWN_BASIS`). 코호트 자본은 매번
+    ``seed_capital`` 에서 다시 출발한다: IS 말의 자본을 OOS 시작점으로 물리면 OOS 낙폭%가
+    IS 성적에 따라 커지거나 작아져 **두 구간을 나란히 비교할 수 없게 된다**.
+    """
+
+    performance: GroupPerformance
+    max_drawdown_pct: float
+    max_drawdown_quote: float
+    first_entry_at: Optional[datetime]
+    last_close_at: Optional[datetime]
+
+    def as_document(self) -> Dict[str, object]:
+        document = self.performance.as_document()
+        document.update(
+            {
+                "max_drawdown_pct": _round(self.max_drawdown_pct),
+                "max_drawdown_quote": _round(self.max_drawdown_quote),
+                "first_entry_at": _iso(self.first_entry_at),
+                "last_close_at": _iso(self.last_close_at),
+            }
+        )
+        return document
+
+
+@dataclass(frozen=True)
+class ConsistencyVerdict:
+    """IS↔OOS 기대값의 **부호 일치** 관찰 — 라벨일 뿐 게이트가 아니다.
+
+    기대값 = 각 코호트의 ``net_r_average``. 이 모듈이 이미 잠근 항등식(승률 가중 기대값 =
+    R 표본 평균, :class:`TradeDistribution` 주석)에 따라 그 값이 곧 expectancy_r 이므로
+    **두 번째 수식을 만들지 않는다**. 입력이 된 두 수를 함께 실어 라벨을 스스로 검산할 수 있게 한다.
+    """
+
+    label: str
+    in_sample_expectancy_r: Optional[float]
+    out_of_sample_expectancy_r: Optional[float]
+    sign_agreement: Optional[bool]
+    both_positive: Optional[bool]
+    minimum_cohort_trades: int
+
+    def as_document(self) -> Dict[str, object]:
+        return {
+            "label": self.label,
+            "in_sample_expectancy_r": _round(self.in_sample_expectancy_r),
+            "out_of_sample_expectancy_r": _round(self.out_of_sample_expectancy_r),
+            "sign_agreement": self.sign_agreement,
+            "both_positive": self.both_positive,
+            "minimum_cohort_trades": self.minimum_cohort_trades,
+        }
+
+
+@dataclass(frozen=True)
+class HoldoutSplit:
+    """선언된 IS/OOS 분할과 그 위의 성적 — **측정이지 선택이 아니다**.
+
+    * 경계(``boundary_at``) = ``window_start + (window_end − window_start) × (1 −
+      fraction)``. 데이터셋 창에서만 유도되므로 전략·매뉴얼·파라미터를 바꿔도 같은 창이면
+      **같은 시각**이다(성적표끼리 나란히 놓을 수 있는 유일한 조건). 창을 모르면 지어내지 않고
+      ``available=False`` + ``reason`` 으로 낸다.
+    * 배정 = :data:`SPLIT_ATTRIBUTION`(진입 체결 시각). 진입 시각이 없는 트레이드는 어느
+      코호트에도 넣지 않고 ``unattributed_trades`` 로 센다(추정 배정 금지).
+    * ``full`` 은 :attr:`QuantReport.overall` 과 같은 코호트다(시스템-청산 제외 후 전략 코호트) —
+      분할이 헤드라인과 다른 모집단을 세지 않는다는 잠금.
+
+    **AcceptanceSpec 재사용 판정(0-A, 강제 재사용 기각).** ``learn/acceptance.py`` 의
+    :class:`~auto_trade.learn.acceptance.AcceptanceSpec` 은 이 자리에 맞지 않아 호출하지 않는다.
+    근거는 세 가지이고 전부 그 파일의 실코드다:
+
+    1. ``AcceptanceMetrics`` 는 18개 필드를 **전부** 요구한다 — ``dsr_probability`` ·
+       ``pbo`` · ``bh_q`` · ``n_eff`` · ``regime_coverage`` · ``expected_shortfall_r`` ·
+       ``reported_capacity_notional`` · ``reported_fill_rate`` 등. 리플레이 성적표는 그중
+       어느 것도 생산하지 않는다. 넣으려면 값을 **지어내야** 하고(0-A 위반), 0 으로 채우면
+       ``evaluate_acceptance`` 는 항상 REJECT 를 뱉는다 — 측정 축에 붙은 상시 거짓 탈락 도장이다.
+    2. 그 계약은 **ONE-SHOT 캠페인 승격**용이다(docstring: "Frozen ONE-SHOT campaign promotion
+       contract"). 짝인 ``learn/trials.py`` 의 홀드아웃 봉인은 열람 1회 + 열람 후 trial 추가
+       금지다. 배치는 같은 창을 전략마다·재실행마다 다시 채점하므로, 그 원장에 물리면 첫 런이
+       홀드아웃을 태워 나머지가 전부 거부되거나(운영 불가) 봉인을 우회하게 된다(규율 파괴).
+    3. 이 블록은 **판정하지 않는다**. 통과 기준은 대표님이 확정할 몫이고(plan.md:133) 그때
+       ``AcceptanceMetrics.holdout_direction_consistent`` 로 들어갈 입력이 바로 여기
+       :attr:`consistency` 의 ``both_positive``/``sign_agreement`` 다 — 재사용은 **그 시점의
+       한 필드 배선**이지 지금의 강제 호출이 아니다.
+    """
+
+    available: bool
+    reason: Optional[str]
+    fraction: float
+    attribution: str
+    boundary_at: Optional[datetime]
+    window_start: Optional[datetime]
+    window_end: Optional[datetime]
+    minimum_cohort_trades: int
+    full: SplitCohort
+    in_sample: Optional[SplitCohort]
+    out_of_sample: Optional[SplitCohort]
+    unattributed_trades: int
+    consistency: ConsistencyVerdict
+
+    def as_document(self) -> Dict[str, object]:
+        return {
+            "available": self.available,
+            "reason": self.reason,
+            "fraction": _round(self.fraction),
+            "attribution": self.attribution,
+            "boundary_at": _iso(self.boundary_at),
+            "window_start": _iso(self.window_start),
+            "window_end": _iso(self.window_end),
+            "minimum_cohort_trades": self.minimum_cohort_trades,
+            "full": self.full.as_document(),
+            "in_sample": None if self.in_sample is None else self.in_sample.as_document(),
+            "out_of_sample": (
+                None if self.out_of_sample is None else self.out_of_sample.as_document()
+            ),
+            "unattributed_trades": self.unattributed_trades,
+            "consistency": self.consistency.as_document(),
+        }
+
+
 # ── 리포트 ────────────────────────────────────────────────────────────────────────
 @dataclass(frozen=True)
 class QuantReport:
@@ -542,6 +706,8 @@ class QuantReport:
     capital: CapitalSimulation
     funnel: ExecutionFunnel
     distribution: TradeDistribution
+    #: 선언된 IS/OOS 홀드아웃 분할 — 과적합 가드의 **측정 면**(선택 로직 없음).
+    split: HoldoutSplit
     by_regime: Tuple[GroupPerformance, ...]
     by_market_direction: Tuple[GroupPerformance, ...]
     by_year: Tuple[GroupPerformance, ...]
@@ -569,6 +735,7 @@ class QuantReport:
             "capital": self.capital.as_document(),
             "funnel": self.funnel.as_document(),
             "distribution": self.distribution.as_document(),
+            "split": self.split.as_document(),
             "breakdowns": {
                 "by_regime": [cell.as_document() for cell in self.by_regime],
                 "by_market_direction": [
@@ -603,11 +770,16 @@ def build_quant_report(
     flat_band_fraction: float = 0.0,
     small_sample_minimum: int = SMALL_SAMPLE_MINIMUM,
     top_n: int = 5,
+    oos_fraction: float = OOS_HOLDOUT_FRACTION,
 ) -> QuantReport:
     """격리 run store 를 읽어 :class:`QuantReport` 를 만든다 (순수 — 입력을 바꾸지 않는다).
 
     ``flat_band_fraction`` 은 시장 방향의 '횡보' 밴드다(|보유구간 수익률| ≤ 밴드 = flat).
     기본 0 = 순수 부호 분류 — 임의 임계를 발명하지 않고, 밴드가 필요하면 호출자가 정한다.
+
+    ``oos_fraction`` = 창 **끝**에서 홀드아웃으로 떼는 비율(기본 :data:`OOS_HOLDOUT_FRACTION`).
+    ``small_sample_minimum`` 은 일관성 라벨의 코호트 최소 표본 K 로도 쓰인다 — "통계로 읽지
+    말라"는 선을 두 곳에서 다른 숫자로 말하지 않는다(K 신설 금지).
     """
     base = Path(run_dir)
     if not base.is_dir():
@@ -621,6 +793,8 @@ def build_quant_report(
         raise QuantReportRefused("small_sample_minimum must be >= 1")
     if int(top_n) < 1:
         raise QuantReportRefused("top_n must be >= 1")
+    if not math.isfinite(float(oos_fraction)) or not 0 < float(oos_fraction) < 1:
+        raise QuantReportRefused("oos_fraction must be a finite fraction in (0, 1)")
 
     dataset_document = _quoted_dataset(dataset_meta)
     fidelity_document = _quoted_fidelity(fidelity)
@@ -679,6 +853,14 @@ def build_quant_report(
     )
     overall = _group("all", strategy_trades, minimum=int(small_sample_minimum))
     distribution = _distribution(strategy_trades, top_n=int(top_n))
+    split = _holdout_split(
+        strategy_trades,
+        fills=fills,
+        dataset_document=dataset_document,
+        seed=seed,
+        fraction=float(oos_fraction),
+        minimum=int(small_sample_minimum),
+    )
 
     return QuantReport(
         dataset=dataset_document,
@@ -687,6 +869,7 @@ def build_quant_report(
         capital=capital,
         funnel=funnel,
         distribution=distribution,
+        split=split,
         by_regime=_grouped(
             strategy_trades,
             lambda trade: trade.regime or UNRECORDED,
@@ -725,6 +908,7 @@ def build_quant_report(
             overall=overall,
             capital=capital,
             funnel=funnel,
+            split=split,
             marks_available=bool(marks),
             risk_available=risk_available,
             minimum=int(small_sample_minimum),
@@ -1161,6 +1345,164 @@ def _simulate_capital(
     )
 
 
+# ── IS/OOS 분할 ───────────────────────────────────────────────────────────────────
+def _split_boundary(
+    dataset_document: Mapping[str, object], *, fraction: float
+) -> Tuple[Optional[datetime], Optional[datetime], Optional[datetime], Optional[str]]:
+    """(경계, 창 시작, 창 끝, 불가 사유) — 경계는 **창에서만** 나온다(트레이드 인덱스 금지).
+
+    트레이드 분위수로 자르면 같은 창의 두 전략이 서로 다른 경계를 갖고, 전략 코드를 고칠 때마다
+    경계가 움직여 "같은 홀드아웃에서의 성적"이라는 말 자체가 성립하지 않는다.
+    """
+    start = _instant(str(dataset_document.get("window_start")))
+    end = _instant(str(dataset_document.get("window_end")))
+    if start is None or end is None:
+        return None, start, end, SPLIT_REASON_WINDOW_UNRECORDED
+    if end <= start:
+        return None, start, end, SPLIT_REASON_WINDOW_NOT_FORWARD
+    return start + (end - start) * (1.0 - fraction), start, end, None
+
+
+def _cohort(
+    label: str,
+    trades: Sequence[TradeRecord],
+    *,
+    fills: Sequence[Mapping[str, object]],
+    seed: float,
+    minimum: int,
+) -> SplitCohort:
+    """코호트 셀 + 그 코호트 체결만으로 다시 돌린 자본 낙폭(새 수식 없음 — 같은 시뮬)."""
+    position_ids = {trade.position_id for trade in trades}
+    simulation = _simulate_capital(
+        [fill for fill in fills if str(fill["position_id"]) in position_ids],
+        seed=seed,
+        account=None,
+    )
+    return SplitCohort(
+        performance=_group(label, trades, minimum=minimum),
+        max_drawdown_pct=simulation.max_drawdown_pct,
+        max_drawdown_quote=simulation.max_drawdown_quote,
+        first_entry_at=min(
+            (trade.opened_at for trade in trades if trade.opened_at is not None), default=None
+        ),
+        last_close_at=max((trade.closed_at for trade in trades), default=None),
+    )
+
+
+def _expectancy_sign(value: float) -> str:
+    if value > 0:
+        return "+"
+    if value < 0:
+        return "-"
+    return "0"
+
+
+def _consistency(
+    in_sample: SplitCohort, out_of_sample: SplitCohort, *, minimum: int
+) -> ConsistencyVerdict:
+    """두 구간 기대값의 부호 관찰. 표본이 최소선 미만이면 부호를 읽지 않는다(우연과 구분 불가)."""
+    in_expectancy = in_sample.performance.net_r_average
+    out_expectancy = out_of_sample.performance.net_r_average
+    if (
+        in_sample.performance.trades < minimum
+        or out_of_sample.performance.trades < minimum
+    ):
+        label = CONSISTENCY_INSUFFICIENT_N
+    elif in_expectancy is None or out_expectancy is None:
+        # 표본은 충분한데 net_r 이 기록되지 않은 경우 — 0 으로 위장하지 않는다.
+        label = CONSISTENCY_EXPECTANCY_UNRECORDED
+    else:
+        label = (
+            f"is{_expectancy_sign(in_expectancy)}oos{_expectancy_sign(out_expectancy)}"
+        )
+    graded = label not in (
+        CONSISTENCY_INSUFFICIENT_N,
+        CONSISTENCY_EXPECTANCY_UNRECORDED,
+    )
+    return ConsistencyVerdict(
+        label=label,
+        in_sample_expectancy_r=in_expectancy,
+        out_of_sample_expectancy_r=out_expectancy,
+        # 라벨이 부호를 읽지 않은 경우 파생 플래그도 비운다 — 라벨과 플래그가 다른 말을 하지 않게.
+        sign_agreement=(
+            None
+            if not graded
+            else _expectancy_sign(in_expectancy) == _expectancy_sign(out_expectancy)
+            and in_expectancy != 0
+        ),
+        both_positive=(
+            None if not graded else in_expectancy > 0 and out_expectancy > 0
+        ),
+        minimum_cohort_trades=minimum,
+    )
+
+
+def _holdout_split(
+    trades: Sequence[TradeRecord],
+    *,
+    fills: Sequence[Mapping[str, object]],
+    dataset_document: Mapping[str, object],
+    seed: float,
+    fraction: float,
+    minimum: int,
+) -> HoldoutSplit:
+    boundary, window_start, window_end, reason = _split_boundary(
+        dataset_document, fraction=fraction
+    )
+    full = _cohort("full", trades, fills=fills, seed=seed, minimum=minimum)
+    unattributed = sum(1 for trade in trades if trade.opened_at is None)
+    if boundary is None:
+        return HoldoutSplit(
+            available=False,
+            reason=reason,
+            fraction=fraction,
+            attribution=SPLIT_ATTRIBUTION,
+            boundary_at=None,
+            window_start=window_start,
+            window_end=window_end,
+            minimum_cohort_trades=minimum,
+            full=full,
+            in_sample=None,
+            out_of_sample=None,
+            unattributed_trades=unattributed,
+            consistency=ConsistencyVerdict(
+                label=CONSISTENCY_UNAVAILABLE,
+                in_sample_expectancy_r=None,
+                out_of_sample_expectancy_r=None,
+                sign_agreement=None,
+                both_positive=None,
+                minimum_cohort_trades=minimum,
+            ),
+        )
+    # 배정 = 진입 체결 시각(:data:`SPLIT_ATTRIBUTION`). 경계 시각 자체는 OOS 에 속한다
+    # (경계 = 홀드아웃의 첫 순간 — 반개구간 [start, boundary) / [boundary, end]).
+    in_trades = [
+        trade for trade in trades if trade.opened_at is not None and trade.opened_at < boundary
+    ]
+    out_trades = [
+        trade for trade in trades if trade.opened_at is not None and trade.opened_at >= boundary
+    ]
+    in_sample = _cohort("in_sample", in_trades, fills=fills, seed=seed, minimum=minimum)
+    out_of_sample = _cohort(
+        "out_of_sample", out_trades, fills=fills, seed=seed, minimum=minimum
+    )
+    return HoldoutSplit(
+        available=True,
+        reason=None,
+        fraction=fraction,
+        attribution=SPLIT_ATTRIBUTION,
+        boundary_at=boundary,
+        window_start=window_start,
+        window_end=window_end,
+        minimum_cohort_trades=minimum,
+        full=full,
+        in_sample=in_sample,
+        out_of_sample=out_of_sample,
+        unattributed_trades=unattributed,
+        consistency=_consistency(in_sample, out_of_sample, minimum=minimum),
+    )
+
+
 # ── 분포 ──────────────────────────────────────────────────────────────────────────
 def _distribution(trades: Sequence[TradeRecord], *, top_n: int) -> TradeDistribution:
     net_rs = sorted(trade.net_r for trade in trades if trade.net_r is not None)
@@ -1240,6 +1582,7 @@ def _warnings(
     overall: GroupPerformance,
     capital: CapitalSimulation,
     funnel: ExecutionFunnel,
+    split: HoldoutSplit,
     marks_available: bool,
     risk_available: bool,
     minimum: int,
@@ -1326,6 +1669,32 @@ def _warnings(
                 "원장 계정 상태 행이 없어 seed/수수료/펀딩 대조를 하지 못했습니다.",
             )
         )
+    if not split.available:
+        warnings.append(
+            (
+                "holdout_split_unavailable",
+                f"IS/OOS 분할 경계를 정하지 못했습니다({split.reason}) — 데이터셋 창"
+                "(window_start·window_end)이 인용되지 않으면 경계를 지어낼 수 없습니다. 이 "
+                "성적표는 과적합 가드 없는 단일 창 성적입니다.",
+            )
+        )
+    elif trades and split.consistency.label == CONSISTENCY_INSUFFICIENT_N:
+        warnings.append(
+            (
+                "holdout_split_insufficient_n",
+                f"IS {split.in_sample.performance.trades}건 / OOS "
+                f"{split.out_of_sample.performance.trades}건 — 한쪽이 최소 표본 {minimum}건 "
+                "미만이라 두 구간 일관성을 라벨하지 않았습니다(부호를 우연과 구분할 수 없습니다).",
+            )
+        )
+    if split.unattributed_trades:
+        warnings.append(
+            (
+                "holdout_split_unattributed",
+                f"{split.unattributed_trades}건은 진입 체결 시각이 없어 IS/OOS 어느 코호트에도 "
+                "넣지 않았습니다(추정 배정하지 않습니다).",
+            )
+        )
     if not risk_available:
         warnings.append(
             (
@@ -1338,15 +1707,21 @@ def _warnings(
 
 
 __all__ = [
+    "CONSISTENCY_EXPECTANCY_UNRECORDED",
+    "CONSISTENCY_INSUFFICIENT_N",
+    "CONSISTENCY_UNAVAILABLE",
+    "ConsistencyVerdict",
     "DRAWDOWN_BASIS",
     "EquityPoint",
     "ExecutionFunnel",
     "GroupPerformance",
+    "HoldoutSplit",
     "MARKET_DIRECTION_DOWN",
     "MARKET_DIRECTION_FLAT",
     "MARKET_DIRECTION_UNRECORDED",
     "MARKET_DIRECTION_UP",
     "OBSERVATION_SNAPSHOTS_DB_FILENAME",
+    "OOS_HOLDOUT_FRACTION",
     "QUANT_REPORT_FILENAME",
     "QUANT_REPORT_VERSION",
     "QuantReport",
@@ -1354,6 +1729,10 @@ __all__ = [
     "RISK_DECISIONS_DB_FILENAME",
     "RUNTIME_DB_FILENAME",
     "SMALL_SAMPLE_MINIMUM",
+    "SPLIT_ATTRIBUTION",
+    "SPLIT_REASON_WINDOW_NOT_FORWARD",
+    "SPLIT_REASON_WINDOW_UNRECORDED",
+    "SplitCohort",
     "TradeDistribution",
     "TradeRecord",
     "UNRECORDED",

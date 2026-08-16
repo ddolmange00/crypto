@@ -2442,6 +2442,25 @@ def _weapon_briefs() -> dict:
         return {}
 
 
+#: IS/OOS 홀드아웃 일관성 라벨(``replay/report.py`` 생산) → 한글. 라벨은 **관찰이지 합격선이
+#: 아니다** — 문구도 판정처럼 읽히지 않게 사실만 적는다("두 구간 모두 +"이지 "통과"가 아니다).
+#: 사전에 없는 라벨은 지어내지 않고 원문을 그대로 보여준다(§0-A).
+HOLDOUT_CONSISTENCY_KR = {
+    "is+oos+": "두 구간 모두 +",
+    "is+oos-": "학습구간만 + (홀드아웃 −)",
+    "is-oos+": "홀드아웃만 + (학습구간 −)",
+    "is-oos-": "두 구간 모두 −",
+    "is0oos+": "학습구간 0 · 홀드아웃 +",
+    "is0oos-": "학습구간 0 · 홀드아웃 −",
+    "is+oos0": "학습구간 + · 홀드아웃 0",
+    "is-oos0": "학습구간 − · 홀드아웃 0",
+    "is0oos0": "두 구간 모두 0",
+    "insufficient_n": "홀드아웃 표본 부족 — 부호 미판독",
+    "expectancy_unrecorded": "기대값 미기록",
+    "unavailable": "분할 불가 — 데이터셋 창 미인용",
+}
+
+
 def _replay_scorecards() -> dict:
     """Replay 배치 성적표(data/replay/batches/*.json) → strategy_id별 최신 결과.
 
@@ -2481,6 +2500,16 @@ def _replay_scorecards() -> dict:
                 "playbook": row.get("playbook_id"),
                 "playbook_steps": len(row.get("playbook_steps") or []),
                 "manage_mode": row.get("manage_mode"),
+                # 과적합 가드(A6) — 이 성적이 창의 마지막 20%(홀드아웃)에서도 같은 부호였는가.
+                # batch_version<=4 행은 키가 없어 None = "미측정"이고, 그 부재를 화면이 말한다
+                # (없는 라벨을 지어내지도, 침묵해 통과처럼 보이게 하지도 않는다).
+                "holdout": row.get("split_consistency"),
+                "holdout_kr": HOLDOUT_CONSISTENCY_KR.get(
+                    row.get("split_consistency"), row.get("split_consistency")
+                ),
+                "holdout_is_r": row.get("split_is_expectancy_r"),
+                "holdout_oos_r": row.get("split_oos_expectancy_r"),
+                "holdout_oos_closes": row.get("split_oos_closes"),
                 "candidates": candidates,
                 "entries": row.get("entry_fills") or 0,
                 "closes": closes,

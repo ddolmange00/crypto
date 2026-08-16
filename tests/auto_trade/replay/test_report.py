@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -38,6 +39,8 @@ from auto_trade.learn.risk_decisions import (
 )
 from auto_trade.replay import report as report_module
 from auto_trade.replay.report import (
+    CONSISTENCY_INSUFFICIENT_N,
+    CONSISTENCY_UNAVAILABLE,
     EXIT_FAMILY_KILL,
     EXIT_FAMILY_OTHER,
     EXIT_FAMILY_SIGNAL,
@@ -49,8 +52,12 @@ from auto_trade.replay.report import (
     MARKET_DIRECTION_UNRECORDED,
     MARKET_DIRECTION_UP,
     OBSERVATION_SNAPSHOTS_DB_FILENAME,
+    OOS_HOLDOUT_FRACTION,
     RISK_DECISIONS_DB_FILENAME,
     RUNTIME_DB_FILENAME,
+    SPLIT_ATTRIBUTION,
+    SPLIT_REASON_WINDOW_NOT_FORWARD,
+    SPLIT_REASON_WINDOW_UNRECORDED,
     UNRECORDED,
     QuantReportRefused,
     build_quant_report,
@@ -67,7 +74,26 @@ DATASET_META = {
     "digest": "d" * 64,
     "symbols": ["BTCUSDT", "ETHUSDT"],
     "window_start": datetime(2026, 7, 1, tzinfo=timezone.utc),
+    "window_end": datetime(2026, 7, 2, tzinfo=timezone.utc),
     "step_interval": "15m",
+}
+
+#: IS/OOS 분할 픽스처 — 창을 옮겨 **경계 시각만** 바꾼다(트레이드는 그대로).
+#: 경계 = window_start + 0.8 × 창길이.
+#: * ``_SPLIT_META`` = 22:00(전일) ~ 18:00, 창 20h → 경계 **14:00**
+#:   → IS {P1 10:00, P2 12:00, P4 13:30}, OOS {P3 14:00}. P4 는 13:30 진입·18:00 청산으로
+#:     경계를 **걸쳐** 열려 있던 포지션이다 = 진입 시각 배정 규칙의 시험대.
+#: * ``_SPLIT_META_EARLY`` = 17:00(전일) ~ 18:00, 창 25h → 경계 **13:00**
+#:   → IS {P1, P2}, OOS {P4, P3} — 두 구간 기대값이 둘 다 +0.5R 인 배치.
+_SPLIT_META = {
+    **DATASET_META,
+    "window_start": datetime(2026, 6, 30, 22, tzinfo=timezone.utc),
+    "window_end": datetime(2026, 7, 1, 18, tzinfo=timezone.utc),
+}
+_SPLIT_META_EARLY = {
+    **DATASET_META,
+    "window_start": datetime(2026, 6, 30, 17, tzinfo=timezone.utc),
+    "window_end": datetime(2026, 7, 1, 18, tzinfo=timezone.utc),
 }
 FIDELITY = {
     "candles": "ARCHIVE_EXACT",
@@ -846,6 +872,7 @@ def test_same_inputs_produce_byte_identical_json(run_dir: Path) -> None:
         "overall",
         "report_version",
         "small_sample_minimum",
+        "split",  # IS/OOS 홀드아웃 분할 (A6 — 과적합 가드 측정면)
         "system_close_excluded",  # 코호트 위생 표면화 (grok T5 S1, 2026-08-04)
         "trades",
         "warnings",
@@ -935,3 +962,138 @@ def test_multi_slice_close_net_r_uses_the_learning_ssot_formula() -> None:
     )
     assert trade.net_pnl == 10.0
     assert trade.net_r == pytest.approx(0.1)  # NOT 0.2
+
+
+# ── 8. IS/OOS 홀드아웃 분할 (A6 — 과적합 가드) ────────────────────────────────────
+def _split(run_dir: Path, meta: dict, **kwargs):
+    return build_quant_report(
+        run_dir, seed_capital=SEED, dataset_meta=meta, fidelity=FIDELITY, **kwargs
+    ).split
+
+
+def test_split_boundary_is_a_declared_timestamp_derived_only_from_the_window(
+    run_dir: Path, tmp_path: Path
+) -> None:
+    """경계는 창에서만 나온다 — 같은 데이터셋이면 트레이드가 무엇이든 같은 시각이다.
+
+    트레이드 분위수로 잘랐다면 전략을 고칠 때마다 경계가 움직여 두 성적표를 나란히 놓을 수 없다.
+    """
+    split = _split(run_dir, _SPLIT_META)
+    assert split.available is True
+    assert split.fraction == pytest.approx(OOS_HOLDOUT_FRACTION)
+    assert split.attribution == SPLIT_ATTRIBUTION == "entry_fill_time"
+    # 22:00 + 0.8 × 20h = 14:00 (창에서 손계산)
+    assert split.boundary_at == datetime(2026, 7, 1, 14, tzinfo=timezone.utc)
+
+    # ① 같은 입력 재계산 = 같은 경계  ② 체결이 0건인 다른 런도 같은 창이면 같은 경계
+    assert _split(run_dir, _SPLIT_META).boundary_at == split.boundary_at
+    empty = tmp_path / "empty-window"
+    empty.mkdir()
+    SqliteEffectStore(empty / RUNTIME_DB_FILENAME, shadow_seed_equity=SEED)
+    assert _split(empty, _SPLIT_META).boundary_at == split.boundary_at
+
+
+def test_cohorts_partition_by_entry_fill_time_even_across_the_boundary(
+    run_dir: Path,
+) -> None:
+    """경계를 걸쳐 열려 있던 포지션(P4: 13:30 진입 · 18:00 청산)은 **IS** 다.
+
+    청산 시각으로 배정하면 경계 이전 정보로 내린 결정이 홀드아웃 성적에 섞인다(정보 누수).
+    """
+    split = _split(run_dir, _SPLIT_META, small_sample_minimum=1)
+    in_sample, out_of_sample = split.in_sample, split.out_of_sample
+
+    assert in_sample.performance.trades == 3  # P1 · P2 · P4(경계 걸침)
+    assert out_of_sample.performance.trades == 1  # P3(14:00 진입 = 경계 시각 = OOS 첫 순간)
+    assert split.unattributed_trades == 0
+    # 코호트 합 = 헤드라인 모집단(분할이 다른 모수를 세지 않는다).
+    assert (
+        in_sample.performance.trades
+        + out_of_sample.performance.trades
+        + split.unattributed_trades
+        == split.full.performance.trades
+    )
+    assert in_sample.last_close_at == _at(18)  # 청산은 경계 뒤인데도 IS 코호트
+    assert out_of_sample.first_entry_at == _at(14)
+
+    # 경제 지표 손계산: IS = +200 −100 +150, OOS = −50
+    assert in_sample.performance.net_pnl_sum == pytest.approx(250.0)
+    assert in_sample.performance.net_r_average == pytest.approx((2.0 - 1.0 + 1.5) / 3)
+    assert out_of_sample.performance.net_pnl_sum == pytest.approx(-50.0)
+    assert out_of_sample.performance.net_r_average == pytest.approx(-0.5)
+    assert in_sample.performance.win_rate == pytest.approx(2 / 3)
+    assert out_of_sample.performance.profit_factor == pytest.approx(0.0)  # 이익 0 / 손실 50
+    # 낙폭은 코호트마다 seed 에서 다시 굴린다: IS 는 10200 → 10100(−0.98%), OOS 는 10000 → 9950.
+    assert in_sample.max_drawdown_pct == pytest.approx(100.0 / 10_200.0 * 100.0)
+    assert out_of_sample.max_drawdown_pct == pytest.approx(0.5)
+
+
+def test_full_cohort_is_the_headline_cohort(run_dir: Path) -> None:
+    report = build_quant_report(
+        run_dir, seed_capital=SEED, dataset_meta=_SPLIT_META, fidelity=FIDELITY
+    )
+    assert replace(report.split.full.performance, label="all") == report.overall
+
+
+def test_consistency_labels_the_sign_pair_without_gating(run_dir: Path) -> None:
+    """SYSTEM_AUDIT §15 의 '두 독립 구간 일관' 기준의 기계화 — 라벨일 뿐 통과/탈락이 아니다."""
+    mixed = _split(run_dir, _SPLIT_META, small_sample_minimum=1).consistency
+    assert mixed.label == "is+oos-"
+    assert mixed.sign_agreement is False
+    assert mixed.both_positive is False
+    assert mixed.in_sample_expectancy_r == pytest.approx((2.0 - 1.0 + 1.5) / 3)
+    assert mixed.out_of_sample_expectancy_r == pytest.approx(-0.5)
+
+    # 경계를 13:00 으로 옮기면 IS{P1,P2} = +0.5R, OOS{P4,P3} = +0.5R — 두 구간 모두 +.
+    both = _split(run_dir, _SPLIT_META_EARLY, small_sample_minimum=1).consistency
+    assert both.label == "is+oos+"
+    assert (both.sign_agreement, both.both_positive) == (True, True)
+    assert both.in_sample_expectancy_r == pytest.approx(0.5)
+    assert both.out_of_sample_expectancy_r == pytest.approx(0.5)
+
+
+def test_insufficient_cohort_sample_is_labelled_not_scored(run_dir: Path) -> None:
+    """표본이 최소선 미만이면 부호를 읽지 않는다 — 수는 그대로 싣되 라벨이 경고한다."""
+    report = build_quant_report(
+        run_dir, seed_capital=SEED, dataset_meta=_SPLIT_META, fidelity=FIDELITY
+    )
+    consistency = report.split.consistency  # 기본 최소표본 30 > IS 3 / OOS 1
+    assert consistency.label == CONSISTENCY_INSUFFICIENT_N
+    assert consistency.minimum_cohort_trades == 30
+    assert consistency.sign_agreement is None
+    assert consistency.both_positive is None
+    # 판단 근거가 된 수는 숨기지 않는다.
+    assert consistency.out_of_sample_expectancy_r == pytest.approx(-0.5)
+    assert "holdout_split_insufficient_n" in {code for code, _ in report.warnings}
+
+
+def test_an_unquotable_window_refuses_to_invent_a_boundary(run_dir: Path) -> None:
+    """창을 모르면 경계를 지어내지 않는다(조용한 폴백 금지) — 사유와 경고로 낸다."""
+    no_end = {key: value for key, value in DATASET_META.items() if key != "window_end"}
+    report = build_quant_report(
+        run_dir, seed_capital=SEED, dataset_meta=no_end, fidelity=FIDELITY
+    )
+    split = report.split
+    assert split.available is False
+    assert split.reason == SPLIT_REASON_WINDOW_UNRECORDED
+    assert (split.boundary_at, split.in_sample, split.out_of_sample) == (None, None, None)
+    assert split.consistency.label == CONSISTENCY_UNAVAILABLE
+    assert split.full.performance.trades == 4  # 전체 성적은 그대로 살아 있다
+    assert "holdout_split_unavailable" in {code for code, _ in report.warnings}
+
+    backwards = {**DATASET_META, "window_end": DATASET_META["window_start"]}
+    assert (
+        _split(run_dir, backwards).reason == SPLIT_REASON_WINDOW_NOT_FORWARD
+    )
+
+
+def test_an_impossible_split_fraction_is_refused(run_dir: Path) -> None:
+    for bad in (0.0, 1.0, -0.2, float("nan")):
+        with pytest.raises(QuantReportRefused, match="oos_fraction"):
+            build_quant_report(
+                run_dir,
+                seed_capital=SEED,
+                dataset_meta=DATASET_META,
+                fidelity=FIDELITY,
+                oos_fraction=bad,
+            )

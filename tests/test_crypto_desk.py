@@ -399,3 +399,84 @@ def _stub_ctl(monkeypatch, *, open_positions):
 
     monkeypatch.setattr(desk, "_lifecycle_lease", lambda: _NullLease())
     return calls
+
+
+# ── 전략 카드 홀드아웃 라벨 (A6 과적합 가드의 표시 배선) ──────────────────────────
+def _desk_data():
+    import sys
+
+    sys.path.insert(0, "scripts/ops")
+    import desk_data
+
+    return desk_data
+
+
+def test_replay_scorecards_project_the_holdout_split(tmp_path, monkeypatch):
+    """배치 행의 ``split_*`` 가 전략 카드까지 도달한다 — 그리고 옛 행의 **부재도** 도달한다.
+
+    구 성적표(batch_version<=4)는 홀드아웃을 측정한 적이 없다. 그 행을 라벨 없이 내보내면
+    화면에서 '가드 통과'와 구분되지 않으므로, 부재는 None 으로 남아 UI 가 미측정이라 적는다.
+    """
+    desk_data = _desk_data()
+    batches = tmp_path / "data" / "replay" / "batches"
+    batches.mkdir(parents=True)
+    (batches / "BTCUSDT_5y__5m.json").write_text(
+        json.dumps(
+            {
+                "batch_version": 5,
+                "symbol": "BTCUSDT",
+                "step_interval": "5m",
+                "window": {"start": "2021-01-01", "end": "2026-01-01"},
+                "holdout_split": {
+                    "fraction": 0.2,
+                    "attribution": "entry_fill_time",
+                    "minimum_cohort_trades": 30,
+                },
+                "rows": [
+                    {
+                        "strategy_id": "GRADED",
+                        "closes": 120,
+                        "candidates": 900,
+                        "win_rate": 0.45,
+                        "net_r_sum": 12.0,
+                        "split_available": True,
+                        "split_boundary_at": "2025-01-01T00:00:00+00:00",
+                        "split_is_closes": 90,
+                        "split_oos_closes": 30,
+                        "split_is_expectancy_r": 0.21,
+                        "split_oos_expectancy_r": -0.08,
+                        "split_consistency": "is+oos-",
+                    },
+                    {
+                        "strategy_id": "LEGACY",
+                        "closes": 15,
+                        "candidates": 100,
+                        "net_r_sum": -3.0,
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(desk_data, "PROJECT_ROOT", tmp_path)
+
+    cards = desk_data._replay_scorecards()
+
+    graded = cards["GRADED"][0]
+    assert graded["holdout"] == "is+oos-"
+    assert graded["holdout_kr"] == desk_data.HOLDOUT_CONSISTENCY_KR["is+oos-"]
+    assert (graded["holdout_is_r"], graded["holdout_oos_r"]) == (0.21, -0.08)
+    assert graded["holdout_oos_closes"] == 30
+
+    legacy = cards["LEGACY"][0]
+    assert legacy["holdout"] is None and legacy["holdout_kr"] is None
+
+
+def test_the_strategy_card_renders_the_holdout_label():
+    """생산자만 만들고 끝내지 않는다(§3-O) — 카드가 실제로 그 키를 읽는지 정적 확인."""
+    from pathlib import Path
+
+    ui = Path("scripts/ops/desk_ui.html").read_text(encoding="utf-8")
+    assert "holdoutLabel" in ui and "${holdoutLabel(t)}" in ui
+    assert "t.holdout_kr" in ui
+    assert "홀드아웃 미측정(구 성적표)" in ui

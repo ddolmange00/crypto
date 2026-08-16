@@ -689,10 +689,20 @@ async function loadRoster() {
                            : ' <span style="color:var(--tertiary)">채점모드 미기재(구 성적표)</span>');
         return ` <span style="font-size:11px;color:var(--tertiary)">· 매뉴얼 ${t.playbook}${steps}</span>${mode}`;
       };
+      // 과적합 가드(A6) — 창의 마지막 20%(홀드아웃)에서도 같은 부호였나. 라벨이 없는 행
+      // (batch_version<=4)은 **측정 자체가 없었던** 성적표이므로 침묵하면 통과처럼 읽힌다:
+      // 부재를 적는다. 두 구간 기대값도 함께 실어 라벨을 눈으로 검산할 수 있게 한다.
+      const holdoutLabel = (t) => {
+        if (!t.holdout) return ' <span style="font-size:11px;color:var(--tertiary)">· 홀드아웃 미측정(구 성적표)</span>';
+        const both = t.holdout === 'is+oos+';
+        const rs = (t.holdout_is_r != null && t.holdout_oos_r != null)
+          ? ` (학습 ${Number(t.holdout_is_r).toFixed(2)}R / 홀드아웃 ${Number(t.holdout_oos_r).toFixed(2)}R)` : '';
+        return ` <span style="font-size:11px;color:${both ? 'var(--secondary)' : 'var(--tertiary)'}">· 홀드아웃 ${t.holdout_kr || t.holdout}${rs}</span>`;
+      };
       return bts.map(t => {
         if (t.verdict === 'measured') {
           const warn = (t.warnings || []).includes('small_sample') ? ' <span style="color:var(--tertiary)">·표본부족</span>' : '';
-          return `<div class="line"><span style="font-family:var(--mono);font-size:11px;color:var(--tertiary)">${t.dataset}</span> — ${t.closes}청산 · 승률 ${t.win_rate_pct != null ? t.win_rate_pct + '%' : '—'} · ${fmtR(t.net_r)} · PF ${t.profit_factor != null ? Number(t.profit_factor).toFixed(2) : '—'}${t.max_dd_pct != null ? ' · MDD ' + t.max_dd_pct + '%' : ''}${warn}${manualLabel(t)}</div>`;
+          return `<div class="line"><span style="font-family:var(--mono);font-size:11px;color:var(--tertiary)">${t.dataset}</span> — ${t.closes}청산 · 승률 ${t.win_rate_pct != null ? t.win_rate_pct + '%' : '—'} · ${fmtR(t.net_r)} · PF ${t.profit_factor != null ? Number(t.profit_factor).toFixed(2) : '—'}${t.max_dd_pct != null ? ' · MDD ' + t.max_dd_pct + '%' : ''}${warn}${manualLabel(t)}${holdoutLabel(t)}</div>`;
         }
         if (t.verdict === 'no_entry')
           return `<div class="line"><span style="font-family:var(--mono);font-size:11px;color:var(--tertiary)">${t.dataset}</span> — <span style="color:var(--secondary)">후보 ${t.candidates}건, 진입 0 (트리거·게이트 미통과)</span></div>`;
@@ -2321,7 +2331,11 @@ function btRenderQuant(q, err) {
   if (err) return `<div class="card t3"><div class="line"><span class="chip bad">상세 지표 실패</span> <span style="color:var(--secondary)">${err}</span></div></div>`;
   if (!q) return '';
   const o = q.overall || {}, cap = q.capital || {}, d = q.distribution || {}, b = q.breakdowns || {};
-  const secKR = { up: '상승 구간', down: '하락 구간', flat: '횡보 구간', unrecorded: '미기록' };
+  const secKR = {
+    up: '상승 구간', down: '하락 구간', flat: '횡보 구간', unrecorded: '미기록',
+    // 홀드아웃 코호트도 같은 셀 타입이라 같은 사전을 쓴다(라벨 SSOT = report.py 의 코호트 이름).
+    full: '전체', in_sample: '학습 구간(IS)', out_of_sample: '홀드아웃(OOS)',
+  };
   const bRow = (x) => `<tr><td>${secKR[x.label] || x.label}</td><td>${x.trades}건${x.small_sample ? '<span style="color:var(--tertiary)">·표본부족</span>' : ''}</td>
     <td>${x.win_rate != null ? (x.win_rate * 100).toFixed(1) + '%' : '—'}</td><td>${fmtR(x.net_r_sum)}</td>
     <td>${x.profit_factor != null ? Number(x.profit_factor).toFixed(2) : '—'}</td></tr>`;
@@ -2329,16 +2343,40 @@ function btRenderQuant(q, err) {
     ? `<div class="card t3"><h3>${title} ${note ? `<span class="note">${note}</span>` : ''}</h3>
        <table><tr><th>구간</th><th>표본</th><th>승률</th><th>합계 net-R</th><th>PF</th></tr>${rows.map(bRow).join('')}</table></div>` : '';
   const warns = (q.warnings || []).map(w => `<div class="line"><span class="chip warn">주의</span> <span style="font-size:12.5px">${w.message}</span></div>`).join('');
+  // 홀드아웃 분할(A6) — 창의 마지막 20%에서도 같은 부호였나. 통과/탈락 도장이 아니라 관찰이다.
+  // 일관성 문구는 리포트의 **불리언**에서 파생한다(라벨 사전을 화면에 복제하면 어휘가 이원화된다).
+  const sp = q.split || {}, cons = sp.consistency || {};
+  const consText = cons.both_positive === true ? '두 구간 모두 +'
+    : cons.sign_agreement === true ? '두 구간 부호 일치(둘 다 −)'
+    : cons.sign_agreement === false ? '두 구간 부호 불일치'
+    : cons.label === 'insufficient_n' ? `표본 부족 — 부호 미판독(코호트 최소 ${cons.minimum_cohort_trades}건)`
+    : (cons.label || '미측정');
+  const splitRow = (x) => `<tr><td>${secKR[x.label] || x.label}</td><td>${x.trades}건${x.small_sample ? '<span style="color:var(--tertiary)">·표본부족</span>' : ''}</td>
+    <td>${x.win_rate != null ? (x.win_rate * 100).toFixed(1) + '%' : '—'}</td><td>${fmtR(x.net_r_sum)}</td>
+    <td>${x.net_r_average != null ? Number(x.net_r_average).toFixed(2) + 'R' : '—'}</td>
+    <td>${x.profit_factor != null ? Number(x.profit_factor).toFixed(2) : '—'}</td>
+    <td>${x.max_drawdown_pct != null ? pct(-x.max_drawdown_pct) : '—'}</td></tr>`;
+  const splitCard = !q.split ? ''
+    : (!sp.available
+      ? `<div class="card t3"><h3>홀드아웃 분할 <span class="note">불가 — ${sp.reason || '미측정'}</span></h3>
+         <div class="line" style="color:var(--secondary)">데이터셋 창을 인용하지 못해 경계를 정하지 않았습니다(지어내지 않음) — 이 성적표는 과적합 가드 없는 단일 창 성적입니다.</div></div>`
+      : `<div class="card t3"><h3>홀드아웃 분할 <span class="note">마지막 ${(sp.fraction * 100).toFixed(0)}% = OOS · 경계 ${String(sp.boundary_at || '').slice(0, 16).replace('T', ' ')} · 배정 = 진입 체결 시각(경계를 걸친 포지션은 진입 쪽)</span></h3>
+         <div class="line">두 구간 일관성 — <b>${consText}</b> <span style="font-size:11px;color:var(--tertiary)">· 라벨 ${cons.label}${cons.in_sample_expectancy_r != null && cons.out_of_sample_expectancy_r != null ? ` · 기대값 ${Number(cons.in_sample_expectancy_r).toFixed(2)}R / ${Number(cons.out_of_sample_expectancy_r).toFixed(2)}R` : ''} · 통과 기준은 아직 정해지지 않았습니다(관찰 전용)</span></div>
+         <table><tr><th>구간</th><th>표본</th><th>승률</th><th>합계 net-R</th><th>기대값</th><th>PF</th><th>MDD</th></tr>
+         ${[sp.full, sp.in_sample, sp.out_of_sample].filter(Boolean).map(splitRow).join('')}</table></div>`);
+  // 낙폭 키는 max_drawdown_pct 다(report.py CapitalSimulation). 없는 키(_fraction)를 읽던
+  // 기존 코드는 최대 낙폭을 **항상 '—'** 로 렌더했다 — 조용한 빈칸(A6 작업 중 발견·봉합).
   return `
     <div class="card t2"><h3>퀀트 성적표 <span class="note">표본 ${o.trades ?? '—'}건 · 완전 청산만 집계(생존편향 차단)</span></h3>
       <div class="strip" style="padding:4px 0 10px">
         ${cell('기대값', d.expectancy_r != null ? Number(d.expectancy_r).toFixed(2) + 'R' : '—', true)}
         ${cell('Profit Factor', o.profit_factor != null ? Number(o.profit_factor).toFixed(2) : '—', true)}
         ${cell('평균 승/패', `${d.average_win_r != null ? '+' + Number(d.average_win_r).toFixed(2) : '—'} / ${d.average_loss_r != null ? Number(d.average_loss_r).toFixed(2) : '—'}R`)}
-        ${cell('최대 낙폭', cap.max_drawdown_fraction != null ? pct(-cap.max_drawdown_fraction * 100) : '—')}
+        ${cell('최대 낙폭', cap.max_drawdown_pct != null ? pct(-cap.max_drawdown_pct) : '—')}
         ${cell('최고/최악', `${d.best_net_r != null ? '+' + Number(d.best_net_r).toFixed(2) : '—'} / ${d.worst_net_r != null ? Number(d.worst_net_r).toFixed(2) : '—'}R`)}
         ${cell('평균 보유', d.holding_seconds_average != null ? Math.round(d.holding_seconds_average / 60) + '분' : '—')}
       </div>${warns}</div>
+    ${splitCard}
     ${bTable('시장 방향별 — 하락장 대비', b.by_market_direction, '보유 구간의 심볼 등락 기준 · 전체 평균은 위 종합 카드')}
     ${bTable('연도별', b.by_year, '청산 시각 UTC 기준 — 장기 백테스트의 시기 분해')}
     ${bTable('레짐별', b.by_regime, '진입 시점 봇 판정')}
