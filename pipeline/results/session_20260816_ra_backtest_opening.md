@@ -1,0 +1,40 @@
+# 2026-08-16 — R-A 백테스트 개통 캠페인 (전면 감사 → 실행 1일차)
+
+> 대표님 지시: ①"데이터 수집~데스크앱 전면 최적화·검수·외부조사 → 계획문서"(오전) ②"승인.
+> 이 컴퓨터에서 다운로드부터 R-A 진행해. 노트북 새로 장만했어"(오후) ③"클린 벤치 돌려서
+> 5년 로컬 가능한지 확정해줘" ④"벤치 끝나면 전체 테스트 돌리고 커밋까지".
+> 계획 SSOT = [`01_flow_V3/DESIGN_FLESH_AND_SKIN.md`](../../01_flow_V3/DESIGN_FLESH_AND_SKIN.md).
+
+## 커밋 (5건, 전부 전체 스위트 green 후)
+
+| 커밋 | 내용 |
+|---|---|
+| `606b320f` | docs: 전면 감사 계획문서(5축 병렬 감사) + R_gex 성적표 재분류(no_gamma_producer) |
+| `a38a1134` | A3: 백테스트 파라미터 변주축 개방 — 81 다이얼 승격(17무기) + overrides seam(fail-closed 5규칙) + construction-bound 침묵무효 차단 + ReplayMisconfigured(정의역 밖 override는 성적표 미작성 거부). 2렌즈 REFUTE 채택 8건 반영 |
+| `3746c703` | transport 서빙 캐시 — **진짜 병목 = funding 경계조회 O(n²)**(창끝 요청 1건 594ms 실측). 30일 풀런 690.7→442.9ms/틱(−36%), funding 마이크로벤치 577×. byte-identity 3-way sha256 증명(통제군 포함) |
+| `0e186cbf` | dataset `--skip-series` — bookTicker(심볼당 ~150GB) 제외 축. 제외=manifest 명시 기록(MISSING 위장 금지), 기존 id 하위호환 실측 잠금 |
+| `f02da193` | sqlite 연결 풀링(8 store, 스레드-로컬) — connect 31.3→9.4/틱, 동일조건 40틱 305→145ms/틱. **kill authority는 의도적 비풀링**(파일교체 fail-closed 계약 보존). CPython sqlite lru_cache 자기순환 발견→종료 핸들락 봉합. 2렌즈 REFUTE S0=0 |
+
+## 5년 로컬 백테스트 판정 경과
+
+1. **결정론 ✅ 확정**: 30일 리플레이 2회 byte-identical(run_id·economics·funnel·전문) — 사전파싱 캐시 채택 확정. 크로스머신 결정론도 확인(30일 데이터셋 digest가 macOS 기준과 동일).
+2. **속도**: 측정 오염 3회 끝에 확보한 사실 — 30일 풀런(step 15m, 2,880틱) 기준 수술 전 690.7 → transport 후 442.9 → +sqlite 후 **정확한 절대치는 부하 오염으로 미확정**(동일 코드 2런이 295↔449ms — STOCKBOT 워커·다운로드 병행 부하). 유일한 부하-강건 증거 = 동일조건 40틱 A/B: **305.4→144.6ms/틱**. ⚠️ 직전 세션 보고 중 "232ms/틱(5m)"은 스텝 오인(기본 15m)으로 **정정**.
+3. **잔여 판정 절차**: idle 머신(새벽)에서 2,880틱 A/B 페어 재실측 → ms/틱 확정 → 5년 76런 병렬 환산(loader eager RAM ~6.2GB/프로세스 외삽이 병렬도 상한 — 후속 수술 후보).
+
+## 실사고·발견
+
+- **bookTicker 디스크 폭주**: 5년 빌드가 bookTicker 일별(파일당 ~157MB)을 기본 포함 → BTC 부분본 50GB에서 중지·삭제·회수(98GB 복원). 판정 = 5년 캠페인 제외(REQUIRED 아님·ModeledBook 폴백 `MODELED` 정직 표기·2024-04+ 미발행이라 균일 기준이 채점에 정합). 기다운로드 필수 4시리즈는 신규 데이터셋 dir로 무손실 이관(파일 수 정확 일치 검증).
+- **리플레이 fundingInfo 미서빙 매 틱 예외**(계획 D4 추가), **3일 소창 fundingRate PIT 경계 거부**(소창 실험 차단 — 이월).
+- **프로파일 착시 교훈**: cProfile tottime 상위가 klines로 보였으나 실체는 funding 경로(코드객체 대조로 확정) — "제일 큰 숫자"가 아니라 "실제 라인"을 확인해야 함.
+
+## 검수 채널 사용 내역
+
+A3·sqlite 슬라이스 각각 2렌즈 opus REFUTE(code-reviewer+quant / safety-auditor+code-reviewer), 전 findings 3분류·채택분 전량 반영. 모델-독립(codex/grok)은 이 Windows 기기 미설치로 미수행 — **self-reviewed + 2-lens opus, no cross-model** 정직 표기. transport/dataset 슬라이스는 byte-identity 증명이 주 게이트.
+
+## 열린 다음 단계 (R-A 잔여)
+
+1. 다운로드 완주 확인(4심볼, bookTicker 제외 — 진행 중) → 새벽 idle A/B 재실측(A2 종결)
+2. A4: playbook 채점 정렬(배치가 빈 매뉴얼로 동적 격자를 채점하는 불일치 — B4)
+3. A5: 이벤트 캘린더 백필 + hazard 결손 라벨 + UNKNOWN 분모
+4. A6: 홀드아웃/워크포워드 배선 → R2 통과 기준
+5. 이월: loader eager RAM(병렬 상한), blueprint 재조립 seam(A3-c), fingerprint 2-슬롯, desk UI override 표기
