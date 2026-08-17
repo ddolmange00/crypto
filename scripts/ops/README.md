@@ -1,28 +1,23 @@
 # scripts/ops — 운영 제어
 
-## crypto_ctl.py — 봇·대시보드 단일 진입점 (V3)
+## crypto_ctl.py — 봇 단일 진입점 (V3)
 
 ```bash
-python3 scripts/ops/crypto_ctl.py <target> <action> [옵션]
+python3 scripts/ops/crypto_ctl.py bot <action> [옵션]
 ```
 
-> **:9102 대시보드는 은퇴 표면입니다 (2026-08-17, U-i).** 라이브 UI 는 데스크
+> **:9102 대시보드는 삭제됐습니다 (2026-08-17, U-i 은퇴 집행 완료).** 라이브 UI 는 데스크
 > (`scripts/ops/crypto_desk.py`, :9103)이고 데스크는 `dashboard/crypto_reader.py` 를
-> 인프로세스로 직독합니다. 따라서 `bot start` 는 더 이상 대시보드를 동반 기동하지 않고
-> (`--with-dash` 로만 명시 기동), `dash` 계열 명령은 아직 데스크로 이관되지 않은 패널
-> (LLM 청산복기 집계·관리 섀도우 비교)을 볼 때만 쓰는 **수동 탈출구**입니다.
+> 인프로세스로 직독합니다. 마지막 미이관 표면이던 LLM 복기 2면(청산 채점 집계·관리 섀도우
+> 비교)은 데스크 `/api/llm/reviews` + 자가발전 페이지로 이관됐고, `dash`/`all` 타깃과
+> `--with-dash` 옵션은 함께 제거됐습니다. (`dashboard/crypto_reader.py` 는 존치 — 데이터 계층)
 
 | target | action | 동작 |
 |---|---|---|
-| `bot` | `start` | **봇만** 기동 (`--with-dash` 로 은퇴 대시보드 동반) |
-| `bot` | `stop` | 봇만 종료 (대시보드는 그대로 둠) |
+| `bot` | `start` | 봇 기동 (이미 살아 있으면 중복 기동하지 않음) |
+| `bot` | `stop` | 봇 종료 (graceful → 유예 초과 시 강제) |
 | `bot` | `restart` | 봇 종료 → 봇 기동 |
 | `bot` | `status` | 봇 상태 — 아래 §상태 판정 |
-| `dash` | `start`/`stop`/`restart`/`status` | 은퇴 대시보드 독립 제어(수동 전용) |
-| `all` | `start` | 봇 + 대시보드(명시 지목 타깃이라 동반 기동 유지) |
-| `all` | `stop` | 봇·대시보드 모두 종료 |
-| `all` | `restart` | 모두 종료 → 모두 기동 |
-| `all` | `status` | 봇 + 대시보드 상태 |
 
 **옵션**
 
@@ -31,7 +26,6 @@ python3 scripts/ops/crypto_ctl.py <target> <action> [옵션]
 | `--dry-run` | off | 실제로 기동·종료하지 않고 수행할 절차만 출력 |
 | `--grace SEC` | `20` | SIGTERM 후 SIGKILL 까지 유예 |
 | `--log-lines N` | `8` | `status` 로그 tail 줄수 |
-| `--with-dash` | off | `bot start/restart` 시 은퇴한 :9102 대시보드도 함께 띄움 |
 | `CRYPTO_OPS_PYTHON` (env) | `sys.executable` | 기동에 쓸 인터프리터 |
 
 ## Passive tape conflict 해소
@@ -97,17 +91,16 @@ PYTHONPATH=00_auto_trade/src python3 -m auto_trade.app \
 
 ### 오탐 방지 (중요)
 
-이 기기에는 다른 프로젝트가 **같은 모듈명**으로 떠 있다 — 실측:
-`-m dashboard.app` 이 CRYPTO(PID 42598, cwd=`/Users/ljm/CRYPTO_PROJECT`)와
-**STOCKBOT_V3**(PID 6138, cwd=`/Users/ljm/STOCKBOT_V3`) 양쪽에 존재한다.
-따라서 `pgrep -f auto_trade` / `pgrep -f dashboard` 로 죽이면 **남의 프로젝트를 죽인다.**
+이 기기에는 다른 프로젝트가 **같은 형태의 모듈 프로세스**로 떠 있을 수 있다(과거 실측:
+`-m dashboard.app` 이 CRYPTO 와 STOCKBOT_V3 양쪽에 존재했다 — 그 표면은 2026-08-17
+삭제됐지만 규칙은 그대로 유효하다). 따라서 `pgrep -f auto_trade` 로 죽이면 **남의 프로젝트를
+죽인다.**
 
 `crypto_ctl.py` 의 판정 규칙:
 
-1. argv 에 `-m <module>` 토큰 (필요조건, 불충분)
-2. **cwd 가 확인됐는데 이 프로젝트 루트가 아니면 hard-exclude** ← STOCKBOT 배제 지점
-3. 소유 증명 최소 1개: `cwd`(루트 일치) / `lock`(`runtime.lock` PID 일치, 봇) /
-   `port`(우리 9102 LISTEN, 대시보드 — STOCKBOT 은 9101 이라 무충돌)
+1. argv 에 `-m auto_trade.app run --data-dir <우리 store>` (필요조건, 불충분)
+2. **cwd 가 확인됐는데 이 프로젝트 루트가 아니면 hard-exclude** ← 타 프로젝트 배제 지점
+3. 소유 증명 최소 1개: `cwd`(루트 일치) / `lock`(`runtime.lock` PID 일치)
 4. 증명 0개(cwd 미확인 + 그 외 없음)면 **죽이지 않는다**(fail-closed)
 
 `status` 는 매칭된 PID 옆에 `소유증명 cwd+lock` 처럼 근거를 항상 표시한다.
@@ -125,8 +118,8 @@ PYTHONPATH=00_auto_trade/src python3 -m auto_trade.app \
 .env 소싱: 40개 키 주입 (값 비노출) | TELEGRAM_BOT_TOKEN configured=True | TELEGRAM_CHAT_ID configured=True | 텔레그램 알림=활성
 ```
 
-대시보드는 `.env` 를 주입받지 않는다(비밀값 노출면 최소화 — `dashboard/app.py` 도
-`load_dotenv` 를 하지 않는다).
+데스크(:9103)는 `.env` 를 자기가 소싱하지 않는다 — 알림이 필요한 것은 봇 프로세스뿐이고
+비밀값 노출면을 최소로 둔다.
 
 ### 실거래 불변
 

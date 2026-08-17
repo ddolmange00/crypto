@@ -177,70 +177,39 @@ def test_start_checks_the_actual_lock_not_a_reused_forensic_pid(monkeypatch) -> 
         lambda cmd, *_args, **_kwargs: spawned.append(cmd) or 123,
     )
 
-    assert crypto_ctl.start_bot(dry_run=False, with_dash=False) == 0
+    assert crypto_ctl.start_bot(dry_run=False) == 0
     assert spawned and spawned[0][-3:] == ["run", "--data-dir", "data/auto_trade_runtime"]
 
 
-def _capture_start_calls(monkeypatch):
-    """Replace both start lanes so dispatch decisions are observable without spawning."""
+def test_the_retired_dashboard_targets_are_gone(monkeypatch, capsys) -> None:
+    """U-i 은퇴 **완료**: `dash`/`all` 타깃도 `--with-dash` 도 더는 존재하지 않는다.
+
+    구 테스트는 "동반 기동만 안 하면 된다"를 잠갔다 — 이제 그 표면 자체가 삭제됐으므로
+    잠글 계약은 "부활 경로가 없다"이다(조용한 부활 금지).
+    """
     import scripts.ops.crypto_ctl as crypto_ctl
 
-    seen: dict = {"bot_with_dash": None, "dash_started": False}
-
-    def fake_start_bot(dry_run, with_dash):
-        seen["bot_with_dash"] = with_dash
-        if with_dash:
-            return crypto_ctl.start_dash(dry_run)
-        return 0
-
-    def fake_start_dash(dry_run):
-        seen["dash_started"] = True
-        return 0
-
-    monkeypatch.setattr(crypto_ctl, "start_bot", fake_start_bot)
-    monkeypatch.setattr(crypto_ctl, "start_dash", fake_start_dash)
-    return seen
+    for name in ("start_dash", "stop_dash", "status_dash", "DASH_PORT", "DASH_MODULE"):
+        assert not hasattr(crypto_ctl, name), f"은퇴한 대시보드 심볼이 남아 있습니다: {name}"
+    for argv in (["dash", "start"], ["all", "restart"], ["bot", "start", "--with-dash"]):
+        with pytest.raises(SystemExit):
+            crypto_ctl.main(argv + ["--dry-run"])
 
 
-def test_bot_start_does_not_start_the_retired_dashboard(monkeypatch) -> None:
-    """U-i: `:9102` 는 은퇴 표면이다 — `bot start` 가 그것을 동반 기동하면 안 된다."""
-    import scripts.ops.crypto_ctl as crypto_ctl
-
-    seen = _capture_start_calls(monkeypatch)
-    assert crypto_ctl.main(["bot", "start", "--dry-run"]) == 0
-    assert seen["bot_with_dash"] is False
-    assert seen["dash_started"] is False
-
-
-def test_bot_start_with_dash_is_explicit_opt_in(monkeypatch) -> None:
-    import scripts.ops.crypto_ctl as crypto_ctl
-
-    seen = _capture_start_calls(monkeypatch)
-    assert crypto_ctl.main(["bot", "start", "--with-dash", "--dry-run"]) == 0
-    assert seen["bot_with_dash"] is True
-    assert seen["dash_started"] is True
-
-
-def test_all_start_still_covers_the_dash_target(monkeypatch) -> None:
-    """`all` 은 대시보드를 명시적으로 지목한 타깃이므로 여전히 함께 기동한다."""
-    import scripts.ops.crypto_ctl as crypto_ctl
-
-    seen = _capture_start_calls(monkeypatch)
-    assert crypto_ctl.main(["all", "start", "--dry-run"]) == 0
-    assert seen["bot_with_dash"] is True
-    assert seen["dash_started"] is True
-
-
-def test_dash_start_announces_retirement(monkeypatch, capsys) -> None:
-    """수동 기동은 남기되 은퇴 사실을 말한다(조용한 부활 금지)."""
+def test_bot_start_points_at_the_desk_ui(monkeypatch, capsys) -> None:
+    """라이브 UI 안내는 데스크(:9103) 하나다."""
     import scripts.ops.crypto_ctl as crypto_ctl
 
     monkeypatch.setattr(crypto_ctl, "find_processes", lambda _target: [])
-    monkeypatch.setattr(crypto_ctl, "port_listener_pids", lambda: [])
-    assert crypto_ctl.start_dash(dry_run=True) == 0
+    monkeypatch.setattr(crypto_ctl, "lock_is_held", lambda: False)
+    monkeypatch.setattr(crypto_ctl, "load_env_file", lambda: {})
+    monkeypatch.setattr(crypto_ctl, "env_report", lambda _env: "env ok")
+    monkeypatch.setattr(crypto_ctl, "child_env", lambda **_kwargs: {})
+
+    assert crypto_ctl.main(["bot", "start", "--dry-run"]) == 0
     out = capsys.readouterr().out
-    assert "은퇴" in out and str(crypto_ctl.DASH_PORT) in out
-    assert str(crypto_ctl.DESK_PORT) in out  # 라이브 UI 로 안내
+    assert str(crypto_ctl.DESK_PORT) in out
+    assert "9102" not in out
 
 
 def test_stop_returns_failure_when_process_survives_force(monkeypatch) -> None:

@@ -13,14 +13,14 @@ dependencies = [
     "websockets>=12",   # Binance public WS — Tier 1 event-driven (2026-05-23 Phase X)
     "psutil>=5.9",      # cross-platform process probe for crypto_ctl / desk (Windows+POSIX)
     "certifi>=2024.0",  # Telegram HTTPS CA bundle (Windows system store can reject api.telegram.org)
-    "fastapi>=0.115,<1", # read-only dashboard API served by dashboard.app
-    "uvicorn>=0.30,<1",  # dashboard.app ASGI server
+    # fastapi/uvicorn were dropped on 2026-08-17 (slice U-i): the :9102 dashboard web server was
+    # deleted and the live UI (desk :9103) is stdlib http.server only.
 ]
 
 [project.optional-dependencies]
 # hypothesis: property-based safety-invariant tests (2026-06-08)
 # mutmut: bounded mutation testing of safety-critical math (run on demand)
-dev = ["pytest>=8", "hypothesis>=6", "mutmut>=2", "httpx>=0.27,<1"]
+dev = ["pytest>=8", "hypothesis>=6", "mutmut>=2"]
 # Windows/macOS desktop shell (WebView host for crypto_desk UI)
 desktop = ["pywebview>=5"]
 windows-build = ["pyinstaller>=6.10,<7", "pillow>=10,<12"]

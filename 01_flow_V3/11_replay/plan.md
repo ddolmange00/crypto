@@ -174,6 +174,13 @@ code_target: 00_auto_trade/src/auto_trade/replay/
   3TF·TF수급·도면·판정근거. 버그 3봉합 = TTL sentinel(무기한 표기)·승률 x100 이중 스케일(구 코드 유래,
   실측 51.0%)·perf 스트립 경합. 검증 = 스크린샷 4면(관찰 15m/4h·브리핑·자동매매·성과) + desk 테스트 6/6
   + safety PASS
-- [ ] **이식 중 발견 미배선 잔여 2건**: ①daily_review funnel 로그 파싱 → `scan_dispositions.sqlite3` durable
-  전환(KST 일 슬라이스 최초 성립) ③`risk_decisions.sqlite3`(06 사이징 인과) 화면 미표시 (②마커는 위에서 해소)
-- [ ] 자연어 초안 큐 → 번들 생성기 배선(R1-1 스키마 소비 — Replay Lab 연결 시)
+- [x] **이식 중 발견 미배선 잔여 2건 — 실제로는 해소됨(2026-08-17 U4 문서 드리프트 정정)**:
+  ①daily_review funnel 은 로그 파싱이 아니라 `scan_dispositions.sqlite3` 를 직독한다
+  (`dashboard/crypto_reader.py:5115 _daily_funnel_from_store`, 호출부 `:5588`, KST 일 슬라이스)
+  ③`risk_decisions.sqlite3`(06 사이징 인과)는 자동매매 페이지 '리스크 판정' 카드로 표시된다
+  (`desk_data.trade_extras` → `reader.risk_decisions_summary()`, `desk_ui.html` 리스크 판정 카드).
+  (②마커는 위에서 해소) — 체크박스만 낡아 있었다.
+- [x] 자연어 초안 큐 → 번들 생성기 배선(R1-1 스키마 소비) — 2026-08-04 완료
+  (`desk_data.generate_bundle_from_draft` + `POST /api/bundle_generate`, 3겹 fail-closed 검증).
+  2026-08-17 추가: **수치 변주는 LLM 을 태우지 않는 결정론 경로**로 분리
+  (`desk_data.save_parameter_variation` + `POST /api/replay/variation` — 검증은 같은 함수 재사용).

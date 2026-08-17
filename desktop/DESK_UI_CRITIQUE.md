@@ -1,6 +1,10 @@
 # CryptoTrader 데스크 UI 진단 — 브리핑 화면
 
-> **날짜:** 2026-08-01  
+> **⚠️ 읽는 법(2026-08-17):** §1~§9 는 **2026-08-01 진단 시점의 스냅샷**이며 현행 코드가 아니다
+> (P0~P2 는 그날 v4 개편에서 집행됐다 — 예: `.content { max-width: 860px }` 는 이미 폐기됨).
+> **현재 상태는 §11 을 보라.** 이 문서는 "무엇이 왜 촌스러웠나"의 진단 SSOT 로 보존한다.
+>
+> **날짜:** 2026-08-01 (진단) · 2026-08-17 (§11 집행 현황 갱신)  
 > **대상:** `scripts/ops/desk_ui.html` 브리핑 페이지 (+ 공통 레이아웃)  
 > **근거:** 대표님 스크린샷 + 실코드 CSS/렌더  
 > **목적:** “빈칸 많고 세로로 길고 촌스럽다”의 원인을 구조적으로 분해. 구현 지시서가 아니라 **진단 SSOT**.
@@ -205,20 +209,77 @@ CryptoTrader.app          ← 네이티브 셸 (Swift / WKWebView)
 
 | 파일                                | 역할                                                 |
 | --------------------------------- | -------------------------------------------------- |
-| `scripts/ops/desk_ui.html`        | UI SSOT (CSS + 브리핑 렌더 `loadBrief` / `loadMarkets`) |
+| `scripts/ops/desk_ui.html`        | **UI 단일 SSOT** (CSS + 전 페이지 렌더 — 2026-08-17 :9102 삭제로 유일 표면) |
 | `scripts/ops/crypto_desk.py`      | `:9103` 로컬 서버, HTML 서빙, `/api/*`                   |
-| `desktop/CryptoTraderShell.swift` | 네이티브 창 + WKWebView                                 |
+| `scripts/ops/desk_data.py`        | 데이터 어댑터(관찰·마켓·성과·LLM 복기·백테스트 비교/변주)          |
+| `dashboard/crypto_reader.py`      | 봇 durable store 직독 계층(데스크가 인프로세스 사용 — 삭제 금지) |
+| `desktop/CryptoTraderShell.swift` | 네이티브 창 + WKWebView (mac)                          |
 | `desktop/CryptoTrader.app`        | 번들 (아이콘·Info.plist)                                |
 | `desktop/icon_build/`             | 앱 아이콘 소스                                           |
 
 
 ---
 
-##  11. 다음 액션 (미착수 — 진단만)
+##  11. 다음 액션 (집행 현황 — 2026-08-17 갱신)
 
-- [ ] 기능 완성 후 UI 폴리시 세션에서 **브리핑 P0**부터 적용
-- [ ] 동일 레이아웃 계약(풀블리드 + 2열)을 관찰/자동매매/성과에도 전파
-- [ ] 구현 시 Agent 모드에서 `desk_ui.html` 최소 패치 + 스크린 확인
+> 이 절은 2026-08-01 작성 당시 "미착수(진단만)"였고, **그 표기가 오래 stale 이었다**
+> (P0~P2 는 2026-08-01 v4 개편에서 이미 집행됨 — `01_flow_V3/11_replay/plan.md` "UI 전면 개편 v4").
+> U4 문서 드리프트 정정으로 실제 상태를 적는다.
+
+- [x] **P0 집행 완료**(2026-08-01 v4): `max-width: 860px` 폐기 → 풀블리드(`.content { max-width: none }`),
+  2열 관제 그리드(`.cols`), KPI 스트립(`.strip` + `cell(k, v, hero)`), 카드 패딩·간격 축소
+  (`.card` 14/16px · 밀도 티어 t1/t2/t3), 문서형 헤더 폐지(툴바 흡수).
+- [x] **P1 집행 완료**(2026-08-01 v4 · 관찰탭은 2026-08-04 존 아키텍처): 미니 테이블/칩 그리드,
+  크립토 요약 칩, 임박 이벤트 강조, 레일 내비게이션으로 시장/봇 시각 분리.
+- [x] **P2 집행**(2026-08-01 v4): 히어로 수치(`.strip .v.hero`), 캔버스 스파크라인·성과 차트 4종,
+  아이콘 톤 accent(`--rise` 포인트).
+- [x] **레이아웃 계약 전파 완료**(브리핑·관찰·자동매매·성과·자가발전 + 2026-08-17 백테스트):
+  전 페이지가 `.strip`(KPI) + `.cols`(관제 그리드) 1차 요소만 쓴다. 2026-08-17 마감분 =
+  ①백테스트 페이지 KPI 스트립 신설 ②성과 뷰의 떠 있던 메타 줄을 스트립 슬롯으로 흡수
+  (`원장 검증` 셀 — P0-3 "메타는 툴바/스트립에 흡수" 계약).
+- [x] **:9102 대시보드 삭제**(2026-08-17 U-i): 이 문서 §10 파일 맵의 "구 대시보드" 축이 사라졌다.
+  UI 표면은 `desk_ui.html` 하나다.
+- [ ] **U3 차트 스택**(lightweight-charts / ECharts 도입) — **의도적 보류**. 근거·착수 계획은 §13.
+
+---
+
+## 13. U3 차트 스택 — 보류 판정 + 착수 계획 (2026-08-17)
+
+**판정: 지금 도입하지 않는다(보류).** "이음매가 없어서"가 아니라 **교체 규모가 크고 지금
+얻는 것이 작아서**다 — 반쪽 교체(캔버스와 신규 라이브러리 공존)는 금지이므로, 착수하면
+아래 4개를 한 번에 갈아야 한다.
+
+### 현재 렌더 실측 (이음매 위치)
+
+| 축 | 함수 | 컨테이너 | 호출부 | 규모 |
+|---|---|---|---|---|
+| 가격·도면(봇 시야) | `drawCandles(canvas, candles, markers, lv, plan, tfMs, showMicro)` | `<canvas id="bot-chart">` | `fillWatch` 1곳 | ~95줄 · 레벨 층 분리·진입밴드 음영·마커·거래량 밴드 |
+| 통계 4종(성과) | `drawSeries(canvas, seriesList, opts)` + `chartCard(id, title, legend)` | `<canvas id="ch-*">` | `renderPerfCharts` 4콜 | ~90줄 · 막대/선/점선/영역·hover tip |
+| 외부 위젯 | `mountTv(tvSymbol)` | `<div id="tv-box">` | `loadWatch`/`toggleTv` | TradingView `tv.js` CDN — **이미 외부 스크립트를 쓰고 있다**(신규 선례 아님) |
+
+즉 **함수 이음매는 깨끗하다(각 축 단일 진입점)**. 걸리는 것은 컨테이너 타입이다 —
+lightweight-charts·ECharts 는 `<div>` 에 붙고 현재는 전부 `<canvas>` 다. 따라서 교체는
+"함수 본문만 갈아끼우기"가 아니라 **DOM 생성부(`chartCard`·`buildWatchSkeleton`)까지** 간다.
+
+### 착수 시 순서 (한 번에 전면 교체 — 반쪽 금지)
+
+1. **라이선스 선행**: lightweight-charts·ECharts 둘 다 Apache-2.0 → **귀속 표기를 템플릿에
+   하드 배선**(`desk_ui.html` 푸터 상수 + 라이브러리 파일 헤더 보존). 미표기 = 라이선스 위반.
+2. **배포 방식 결정(대표님 판정 필요)**: CDN(`tv.js` 선례) vs 로컬 vendoring. 데스크는 오프라인
+   기동이 정상 경로이므로 **vendoring 권장**(`scripts/ops/vendor/`) — 새 파일이 생기는 결정이라
+   임의로 하지 않는다.
+3. `chartCard` → `<div>` 컨테이너로 변경 + `drawSeries` 를 ECharts 옵션 빌더로 교체
+   (`renderPerfCharts` 의 4콜 시그니처는 유지 — 호출부 무변경이 목표).
+4. `buildWatchSkeleton` 의 `bot-chart` 를 `<div>` 로 바꾸고 `drawCandles` 를 lightweight-charts
+   `createChart` + candlestick/priceLine/markers 로 교체. **레벨 층 분리(H1+ 구조 vs 단기)·
+   진입밴드 음영·거래량 밴드가 현재 렌더의 실기능**이므로 대응 API(priceLines·histogram
+   series·markers)로 1:1 이식되는지 먼저 확인한다 — 이식 불가 항목이 있으면 그 축은 교체 대상에서
+   빼는 것이 아니라 **교체 자체를 재판정**한다(기능 후퇴 금지).
+5. 검증 = 스크린샷 4면(관찰 15m/4h·성과 4차트) + `node --check` + 데스크 테스트.
+
+**지금 보류하는 이유**: ①현 렌더는 실사용 중이고 대표님 지적 사항(레벨 층·라벨 충돌)이 이미
+반영돼 있다 ②배포 방식이 대표님 판정 사항이다 ③U-i/U2 슬라이스의 이득(표면 일원화·백테스트
+1급화)이 먼저다. 착수 트리거 = "5년 백테스트 결과 시각화에서 캔버스 렌더가 실제로 부족할 때".
 
 ---
 

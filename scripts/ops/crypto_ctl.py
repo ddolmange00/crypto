@@ -1,27 +1,23 @@
 #!/usr/bin/env python3
-"""scripts/ops/crypto_ctl.py — CRYPTO_PROJECT V3 운영 제어 CLI (봇 · 대시보드 단일 진입점).
+"""scripts/ops/crypto_ctl.py — CRYPTO_PROJECT V3 운영 제어 CLI (봇 단일 진입점).
 
 사용:
-    python3 scripts/ops/crypto_ctl.py bot   start|stop|restart|status
-    python3 scripts/ops/crypto_ctl.py dash  start|stop|restart|status
-    python3 scripts/ops/crypto_ctl.py all   start|stop|restart|status
+    python3 scripts/ops/crypto_ctl.py bot start|stop|restart|status
 
 설계 원칙
 ---------
-1. **봇 기동 = 봇만**(2026-08-17 U-i, `:9102` 대시보드 은퇴 집행). 라이브 UI 는
+1. **제어 대상은 봇 하나뿐**(2026-08-17 U-i, `:9102` 대시보드 은퇴 **완료**). 라이브 UI 는
    데스크(`scripts/ops/crypto_desk.py`, :9103)이고 그것은 `dashboard/crypto_reader.py` 를
-   인프로세스로 직독하므로 웹서버 껍데기(:9102)를 띄울 이유가 없다. 구 대시보드는
-   `--with-dash` 또는 `dash`/`all` 명령으로만 **명시 기동**한다(수동 탈출구 — 아직
-   데스크로 이관되지 않은 패널이 남아 있어 파일은 보존한다).
+   인프로세스로 직독한다 — 웹서버 껍데기(`dashboard/app.py`)는 삭제됐고 `dash`/`all`
+   타깃도 함께 사라졌다(`dashboard/crypto_reader.py` 는 데스크의 데이터 계층이라 존치).
 2. **`.env` 자동 소싱** — 봇 프로세스는 `infra/notify.py` 가 `os.getenv` 만 읽고
    `load_dotenv` 를 하지 않으므로(실코드 확인), `.env` 를 소싱하지 않고 기동하면
    텔레그램 알림 4종이 전부 silent no-op 이 된다. 이 CLI 가 소싱을 대행한다.
    **값은 어떤 경로로도 출력·로깅하지 않는다** — `configured=True/False` 만 표시.
-3. **오탐 방지(중요)** — 이 기기에는 STOCKBOT_V3 등 다른 프로젝트가 동일한
-   `-m dashboard.app` 모듈명으로 떠 있다(실측: PID 6138, cwd=/Users/ljm/STOCKBOT_V3).
-   따라서 모듈명 매칭만으로는 절대 판정하지 않고, **프로세스 cwd 가 이 프로젝트
-   루트인지**를 반드시 교차 확인한다. cwd 가 확인됐고 루트가 아니면 hard-exclude.
-   상세 = `_iter_processes` / `ProcessMatch.proofs`.
+3. **오탐 방지(중요)** — 이 기기에는 다른 프로젝트(STOCKBOT_V3 등)가 같은 형태의
+   `-m <module>` 프로세스로 떠 있을 수 있다. 따라서 모듈명 매칭만으로는 절대 판정하지
+   않고, **프로세스 cwd 가 이 프로젝트 루트인지**를 반드시 교차 확인한다. cwd 가
+   확인됐고 루트가 아니면 hard-exclude. 상세 = `find_processes` / `ProcessMatch.proofs`.
 4. **실거래 불변** — 이 CLI 는 어떤 거래 관련 인자·env 도 *새로* 만들지 않는다.
    봇 인자는 실측된 라이브 기동 형태와 byte 동일하고, `.env` 는 이미 존재하는
    파일을 그대로 주입할 뿐이다(교환소 키 없음 — testnet 키는 2026-07-17 삭제됨).
@@ -55,26 +51,18 @@ DATA_DIR = ROOT / "data" / "auto_trade_runtime"
 
 BOT_LOCK = DATA_DIR / "runtime.lock"
 BOT_LOG = LOG_DIR / "v3_runtime.log"
-DASH_LOG = LOG_DIR / "dashboard.log"
 
 RUNTIME_DB = DATA_DIR / "runtime.sqlite3"
 OBSERVATIONS_DB = DATA_DIR / "observations.sqlite3"
 
-DASH_PORT = int(os.environ.get("CRYPTO_DASHBOARD_PORT") or 9102)
 # 라이브 UI = 데스크(:9103, scripts/ops/crypto_desk.py). 값 SSOT 는 그쪽이고 여기서는
 # 안내 문구용으로만 읽는다(같은 env 키를 그대로 존중해 두 표면이 어긋나지 않게).
 DESK_PORT = int(os.environ.get("CRYPTO_DESK_PORT") or 9103)
-DASH_RETIRED_NOTICE = (
-    f"⚠️ :{DASH_PORT} 대시보드는 **은퇴 표면**입니다 — 라이브 UI 는 데스크 "
-    f"http://127.0.0.1:{DESK_PORT} 이고, 봇 기동은 더 이상 이것을 동반 기동하지 않습니다."
-)
 
 # 봇 인자 = 라이브 프로세스(PID 5600, 2026-07-20 05:03:18 기동) 실측 형태와 동일.
 BOT_MODULE = "auto_trade.app"
 BOT_ARGS = ["run", "--data-dir", "data/auto_trade_runtime"]
 BOT_PYTHONPATH = ROOT / "00_auto_trade" / "src"
-
-DASH_MODULE = "dashboard.app"
 
 _IS_WINDOWS = sys.platform == "win32"
 
@@ -224,8 +212,12 @@ def proc_cwd(pid: int) -> Optional[str]:
     return None
 
 
-def port_listener_pids(port: int = DASH_PORT) -> List[int]:
-    """``port`` 를 LISTEN 중인 PID 목록 (psutil 우선, POSIX lsof 폴백)."""
+def port_listener_pids(port: int) -> List[int]:
+    """``port`` 를 LISTEN 중인 PID 목록 (psutil 우선, POSIX lsof 폴백).
+
+    기본값을 두지 않는다 — 구 기본값은 은퇴한 대시보드 포트였고, 호출부가 어느 포트를
+    묻는지 코드에 남지 않으면 표면이 바뀔 때 조용히 엉뚱한 포트를 본다.
+    """
     pids: List[int] = []
     try:
         import psutil
@@ -341,7 +333,7 @@ def _ps_lines() -> List[tuple]:
 
 
 def _command_has_module(command: str, module: str) -> bool:
-    """``-m auto_trade.app`` / ``-m dashboard.app`` 토큰 매칭 (Windows 경로·따옴표 허용)."""
+    """``-m auto_trade.app`` 토큰 매칭 (Windows 경로·따옴표 허용)."""
     if f"-m {module}" in command:
         return True
     # Windows list2cmdline may quote: -m "auto_trade.app"
@@ -390,28 +382,22 @@ def _command_has_bot_runtime(command: str) -> bool:
 
 
 def find_processes(target: str) -> List[ProcessMatch]:
-    """`target` in {"bot","dash"} 의 **이 프로젝트 소유** 프로세스만 반환.
+    """`target` = "bot" 의 **이 프로젝트 소유** 프로세스만 반환.
 
     판정 규칙(오탐 방지):
-      1. argv 에 `-m <module>` 토큰이 있어야 한다.  (필요조건, 불충분)
-      2. cwd 가 확인됐는데 이 프로젝트 루트가 아니면 **hard-exclude**.
-         → STOCKBOT_V3 의 `-m dashboard.app` 배제.
+      1. argv 에 `-m auto_trade.app run --data-dir <우리 store>` 가 있어야 한다.
+      2. cwd 가 확인됐는데 이 프로젝트 루트가 아니면 **hard-exclude**(타 프로젝트 배제).
       3. 소유 증명(proof) 이 최소 1개 있어야 한다:
          - "cwd"  : cwd == 프로젝트 루트
-         - "lock" : PID == data/auto_trade_runtime/runtime.lock 의 PID (봇 전용)
-         - "port" : PID 가 우리 대시보드 포트를 LISTEN (대시보드 전용)
+         - "lock" : PID == data/auto_trade_runtime/runtime.lock 의 PID
       4. 자기 자신(이 CLI)과 crypto_ctl 라인은 제외.
     """
-    if target == "bot":
-        module = BOT_MODULE
-    elif target == "dash":
-        module = DASH_MODULE
-    else:
+    if target != "bot":
         raise ValueError(f"unknown target: {target}")
+    module = BOT_MODULE
 
     self_pid = os.getpid()
-    lock = lock_pid() if target == "bot" else None
-    listeners = set(port_listener_pids()) if target == "dash" else set()
+    lock = lock_pid()
     root_resolved = ROOT.resolve()
 
     matches: List[ProcessMatch] = []
@@ -420,7 +406,7 @@ def find_processes(target: str) -> List[ProcessMatch]:
             continue
         if not _command_has_module(command, module):
             continue
-        if target == "bot" and not _command_has_bot_runtime(command):
+        if not _command_has_bot_runtime(command):
             continue
         if "crypto_ctl.py" in command:  # 이 CLI 자신 / 자식 헬퍼 제외
             continue
@@ -439,8 +425,6 @@ def find_processes(target: str) -> List[ProcessMatch]:
             proofs.append("cwd")
         if lock is not None and pid == lock:
             proofs.append("lock")
-        if pid in listeners:
-            proofs.append("port")
 
         if not proofs:
             # cwd 미확인 + 다른 증명 없음 → 소유 불명. 죽이지 않는다(fail-closed).
@@ -729,31 +713,6 @@ def status_bot(log_lines: int) -> int:
     return 0
 
 
-def status_dash(log_lines: int) -> int:
-    say("── 대시보드 (은퇴 표면) ──")
-    say(f"  {DASH_RETIRED_NOTICE}")
-    procs = find_processes("dash")
-    _print_procs("dash", procs)
-
-    listeners = port_listener_pids()
-    ours = {p.pid for p in procs}
-    if listeners:
-        for pid in listeners:
-            mark = "✅ 우리 프로세스" if pid in ours else "⚠️ 우리 소유로 확인되지 않음"
-            say(f"  :{DASH_PORT} LISTEN PID {pid} ({mark})")
-    else:
-        say(f"  :{DASH_PORT} LISTEN 없음 — 대시보드 접속 불가")
-    say(f"  URL: http://127.0.0.1:{DASH_PORT}")
-
-    tail = log_tail(DASH_LOG, log_lines)
-    say(f"  로그: {DASH_LOG}")
-    for line in tail:
-        say(f"      | {line}")
-    if not tail:
-        say("      | (비어 있음)")
-    return 0
-
-
 # ──────────────────────────────────────────────────────────────────────
 # start / stop
 # ──────────────────────────────────────────────────────────────────────
@@ -816,7 +775,7 @@ def _spawn(cmd: List[str], log_path: Path, env: Dict[str, str], dry_run: bool) -
 
 
 def python_bin() -> str:
-    """봇·대시보드를 띄울 인터프리터.
+    """봇을 띄울 인터프리터.
 
     기본값은 이 CLI 를 실행한 인터프리터이고, `CRYPTO_OPS_PYTHON` 으로 덮어쓸 수 있다.
     Windows 에서는 프로젝트 ``.venv-win\\Scripts\\python.exe`` 를 우선하고,
@@ -841,31 +800,7 @@ def python_bin() -> str:
     return sys.executable or ("python" if _IS_WINDOWS else "python3")
 
 
-def start_dash(dry_run: bool) -> int:
-    say("── 대시보드 기동 (은퇴 표면 · 수동 전용) ──")
-    say(f"  {DASH_RETIRED_NOTICE}")
-    procs = find_processes("dash")
-    if procs:
-        say(f"  이미 실행중 (PID {', '.join(str(p.pid) for p in procs)}) — 중복 기동하지 않고 재사용합니다.")
-        return 0
-    if port_listener_pids():
-        say(f"  ⚠️  :{DASH_PORT} 를 우리 소유로 확인되지 않은 프로세스가 점유 중입니다. "
-            f"기동을 중단합니다 (`dash status` 로 확인하십시오).")
-        return 1
-    cmd = [python_bin(), "-m", DASH_MODULE]
-    # 대시보드는 .env 를 필요로 하지 않는다(비밀값 노출면 최소화 — app.py 도 load_dotenv 안 함).
-    # 다만 봇 패키지(auto_trade)는 import 가능해야 한다: 대시보드가 봇의 SSOT 를 "직독" 하는
-    # 패널들(예: observe/macro_calendar 의 FOMC/CPI/NFP 일정)이 있고, 경로가 없으면 그 import 가
-    # 조용히 실패해 패널이 빈 채로 뜬다(2026-07-22 실측: 일정 패널이 계속 비어 보이던 원인).
-    # 스케줄을 대시보드에 복제하는 것은 SSOT 이원화라 금지 — 경로를 열어 봇 모듈을 그대로 읽는다.
-    env = child_env(with_dotenv=False, extra_pythonpath=[ROOT, BOT_PYTHONPATH])
-    pid = _spawn(cmd, DASH_LOG, env, dry_run)
-    if pid is not None:
-        say(f"  ✅ 기동 PID {pid} → http://127.0.0.1:{DASH_PORT} (로그 {DASH_LOG})")
-    return 0
-
-
-def start_bot(dry_run: bool, with_dash: bool) -> int:
+def start_bot(dry_run: bool) -> int:
     say("── 자동매매 봇 기동 ──")
     procs = find_processes("bot")
     if procs:
@@ -883,9 +818,7 @@ def start_bot(dry_run: bool, with_dash: bool) -> int:
         pid = _spawn(cmd, BOT_LOG, env, dry_run)
         if pid is not None:
             say(f"  ✅ 기동 PID {pid} (로그 {BOT_LOG})")
-    if with_dash:
-        say("")
-        start_dash(dry_run)
+    say(f"  UI: 관제 데스크 http://127.0.0.1:{DESK_PORT} (CryptoTrader 앱)")
     return 0
 
 
@@ -983,11 +916,6 @@ def stop_bot(grace: float, dry_run: bool) -> int:
     )
 
 
-def stop_dash(grace: float, dry_run: bool) -> int:
-    say("── 대시보드 종료 ──")
-    return _stop_procs("dash", find_processes("dash"), grace, dry_run)
-
-
 # ──────────────────────────────────────────────────────────────────────
 # 디스패치
 # ──────────────────────────────────────────────────────────────────────
@@ -995,56 +923,34 @@ def stop_dash(grace: float, dry_run: bool) -> int:
 def dispatch(target: str, action: str, args: argparse.Namespace) -> int:
     """target × action 을 실제 절차로 푼다.
 
-    순서 규칙: **전부 정지시킨 뒤 전부 기동**한다. (기동→정지→기동 처럼
-    같은 대상을 한 명령 안에서 두 번 건드리지 않는다.)
-      - bot  start/restart : **봇만**. 은퇴한 :9102 는 `--with-dash` 로만 동반 기동.
-      - bot  stop          : 봇만. 대시보드는 그대로 둔다(독립 제어 원칙).
-      - all  restart       : 봇·대시보드 모두 정지 → 봇 기동(대시보드 동반 —
-                             `all` 은 대시보드를 명시적으로 지목한 타깃이다).
+    제어 대상은 봇 하나다(:9102 대시보드 은퇴 완료 — `dash`/`all` 타깃 제거).
+    순서 규칙: restart 는 **정지 → 기동**(같은 대상을 한 명령 안에서 두 번 건드리지 않는다).
     """
+    del target  # 타깃은 "bot" 하나뿐 — argparse 가 이미 강제한다
     grace, dry, lines = args.grace, args.dry_run, args.log_lines
-    bot_starts_dash = (target == "all") or args.with_dash
     rc = 0
 
-    # ── status: 조회만, 순서 무관 ──
     if action == "status":
-        if target in ("bot", "all"):
-            rc |= status_bot(lines)
-        if target in ("dash", "all"):
-            if target == "all":
-                say("")
-            rc |= status_dash(lines)
-        return rc
+        return status_bot(lines)
 
-    # ── 1단계: 정지 ──
     if action in ("stop", "restart"):
-        if target in ("bot", "all"):
-            rc |= stop_bot(grace, dry)
-        if target in ("dash", "all"):
-            if target == "all":
-                say("")
-            rc |= stop_dash(grace, dry)
+        rc |= stop_bot(grace, dry)
 
     if action == "stop":
         return rc
 
-    # ── 2단계: 기동 ──
     if action == "restart":
         say("")
-    if target in ("bot", "all"):
-        # start_bot 이 대시보드 동반 기동까지 책임진다(중복 기동 방지 포함).
-        rc |= start_bot(dry, with_dash=bot_starts_dash)
-    elif target == "dash":
-        rc |= start_dash(dry)
+    rc |= start_bot(dry)
     return rc
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="crypto_ctl",
-        description="CRYPTO_PROJECT V3 운영 제어 — 봇/대시보드 기동·종료·상태",
+        description="CRYPTO_PROJECT V3 운영 제어 — 봇 기동·종료·상태",
     )
-    parser.add_argument("target", choices=["bot", "dash", "all"])
+    parser.add_argument("target", choices=["bot"])
     parser.add_argument("action", choices=["start", "stop", "restart", "status"])
     parser.add_argument("--dry-run", action="store_true",
                         help="실제로 기동·종료하지 않고 수행할 절차만 출력")
@@ -1052,9 +958,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         help=f"SIGTERM 후 SIGKILL 까지 유예 초 (기본 {DEFAULT_GRACE_SEC:.0f})")
     parser.add_argument("--log-lines", type=int, default=DEFAULT_LOG_LINES,
                         help=f"status 에서 보여줄 로그 tail 줄수 (기본 {DEFAULT_LOG_LINES})")
-    parser.add_argument("--with-dash", action="store_true",
-                        help=f"`bot start/restart` 시 은퇴한 :{DASH_PORT} 대시보드도 함께 기동"
-                             f"(기본 off — 라이브 UI 는 데스크 :{DESK_PORT})")
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     say(f"CRYPTO_PROJECT ops :: {args.target} {args.action}"

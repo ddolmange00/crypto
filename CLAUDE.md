@@ -302,10 +302,11 @@ cp config/runtime_tuning.example.json config/runtime_tuning.json   # 예시엔 �
 (로직 SSOT = `scripts/ops/crypto_ctl.py`, `./ctl` 은 얇은 래퍼 — 어느 cwd 에서나 동작):
 
 ```bash
-./ctl all status      # 봇+데스크 상태 (프로세스 생존만이 아니라 하트비트·kill래치·열린포지션까지)
+./ctl all status      # 봇 상태 (프로세스 생존만이 아니라 하트비트·kill래치·열린포지션까지)
 ./ctl bot restart     # 봇 재시작 (SIGTERM → 유예 폴링 → 필요시 SIGKILL 자동 escalate)
-./ctl bot start|stop  # 기동 / 종료 — 구 대시보드(:9102)는 더 이상 동반 기동하지 않음(--with-dash 명시 옵트인만)
-./ctl dash restart    # [은퇴 유예] 구 대시보드(:9102) — 데스크(:9103) 미이관 표면(LLM 복기 패널) 이관 완료 시 제거 예정
+./ctl bot start|stop  # 기동 / 종료
+# 구 대시보드(:9102)는 2026-08-17 완전 은퇴(dashboard/app.py 삭제, LLM 복기 패널은 데스크 자가발전
+# 페이지로 이관). 시각 표면 = 데스크 앱(:9103) 단일. crypto_reader.py 는 데스크의 데이터층으로 존속.
 ```
 
 이 CLI 를 써야 하는 이유(직접 실행이 만든 실사고):
@@ -313,9 +314,9 @@ cp config/runtime_tuning.example.json config/runtime_tuning.json   # 예시엔 �
   no-op 이 된다. CLI 가 소싱을 대행한다(값은 로깅하지 않음, `configured=True/False` 만 표시).
 - **종료 escalate 내장** — graceful 이 안 끝나면 자동 SIGKILL. 2026-07-25 SIGTERM hang 3회는 전부
   scenario 백로그 그라인드가 원인이었고(정상 상태 실측 = **2초 종료**), 그 상황에서도 이 CLI 는 스스로 회수한다.
-- **타 프로젝트 오탐 차단** — 이 기기엔 STOCKBOT_V3 가 같은 `-m dashboard.app` 모듈명으로 떠 있다
-  (실측 PID 65428, cwd=`/Users/ljm/STOCKBOT_V3`). CLI 는 cwd/lock/port 로 소유를 증명하고 남의 것은
-  hard-exclude 한다 — 수동 `pkill -f` 는 **타 프로젝트를 죽인다**(scope red line 위반).
+- **타 프로젝트 오탐 차단** — 이 기기엔 STOCKBOT_V3 가 `-m dashboard.app` 모듈명·유사 파이썬 프로세스로
+  떠 있을 수 있다(우리 :9102 앱은 2026-08-17 삭제됐지만 저쪽 모듈명은 남아 있음). CLI 는 cwd/lock 으로
+  소유를 증명하고 남의 것은 hard-exclude 한다 — 수동 `pkill -f` 는 **타 프로젝트를 죽인다**(scope red line 위반).
 - **중복 기동 방지** — 이미 살아 있으면 재사용하고 두 번 띄우지 않는다.
 - **스토어 파일을 교체·복원했으면 반드시 `./ctl bot restart`** — `runtime.sqlite3` 등 store 파일은 스레드당
   연결 1개로 **풀링**된다(`infra/sqlite_conn.py`). 가동 중 파일을 바꿔치기하면 봇은 **교체 전 파일을 계속

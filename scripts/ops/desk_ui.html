@@ -485,7 +485,8 @@ td, th { line-height: 1.45; }
           <div id="roster-body"><div class="empty"><h3>불러오는 중…</h3></div></div>
         </div>
         <div id="view-perf" style="display:none">
-          <div style="display:flex;justify-content:flex-end;font-size:12px;color:var(--tertiary)"><span id="perf-meta"></span></div>
+          <!-- 레이아웃 계약(DESK_UI_CRITIQUE §8 P0-3): 메타·배지는 떠 있는 줄이 아니라 KPI
+               스트립 슬롯에 흡수한다 — 브리핑·관찰·자동매매와 같은 1차 요소만 쓴다. -->
           <div class="strip" id="perf-strip"></div>
           <div class="tabs" id="perf-period">
             <button class="on" data-p="all">전체</button>
@@ -504,6 +505,7 @@ td, th { line-height: 1.45; }
     <section class="screen" id="pg-btest">
       <div class="toolbar"><button class="btn mini" type="button" onclick="go('hub')">‹ 홈</button><h1>백테스트</h1><div class="meta" id="btest-meta">Replay Lab</div></div>
       <div class="content">
+        <div class="strip" id="btest-strip"></div>
         <div class="cols half">
           <div class="col">
             <div class="card t1">
@@ -517,6 +519,10 @@ td, th { line-height: 1.45; }
             <div id="btest-left-extra"></div>
           </div>
           <div class="col" id="btest-right"></div>
+        </div>
+        <div class="cols half" style="margin-top:10px">
+          <div class="col" id="btest-variation"></div>
+          <div class="col" id="btest-compare"></div>
         </div>
       </div>
     </section>
@@ -1596,13 +1602,14 @@ function loadPerfCharts() {
     const k = s.kpi || {};
     const badge = k.reconstruction_verified === true
       ? '<span class="chip dim">원장 재구성 검증됨</span>'
-      : (k.reconstruction_verified === false ? '<span class="chip bad">재구성 검증 실패</span>' : '');
-    $('perf-meta').innerHTML = badge;
+      : (k.reconstruction_verified === false ? '<span class="chip bad">재구성 검증 실패</span>'
+        : '<span class="chip dim">재구성 미검증</span>');
     window._perfExtraStrip =
       cell('시가평가', k.final_equity != null ? num(k.final_equity) : '미확인') +
       cell('미실현', fmtQuote(k.unrealized_now)) +
       cell('최대 낙폭', k.max_drawdown_pct != null ? pct(k.max_drawdown_pct) : '미확인') +
-      cell('BTC 알파', k.alpha_vs_btc_pct != null ? pct(k.alpha_vs_btc_pct) : `<span style="font-size:11px;color:var(--tertiary)">${k.alpha_blank_reason || '미확인'}</span>`);
+      cell('BTC 알파', k.alpha_vs_btc_pct != null ? pct(k.alpha_vs_btc_pct) : `<span style="font-size:11px;color:var(--tertiary)">${k.alpha_blank_reason || '미확인'}</span>`) +
+      `<div class="cell"><span class="k">원장 검증</span><span class="v sm">${badge}</span></div>`;
     paintPerfStrip();
     renderPerfCharts(s);
   }).catch(err => perfChartsFail(err && err.message));
@@ -2198,6 +2205,14 @@ async function loadBtest() {
 
     /* 좌측 하단(전략 세트 인식)은 nl 카드 아래 — btest-left-extra 에 */
     const strategies = setup.strategies || [];
+    const validBundles = (setup.bundles || []).filter(b => b.valid).length;
+    $('btest-strip').innerHTML =
+      cell('상태', run.status === 'running' ? '<span class="r">재생 중</span>'
+        : (run.status === 'error' ? '<span class="f">실패</span>' : (run.status === 'done' ? '완료' : '대기')), true) +
+      cell('데이터셋', (setup.datasets || []).length + '개') +
+      cell('전략', strategies.length + '종') +
+      cell('번들', `${validBundles}개${(setup.bundles || []).length > validBundles ? ` <span class="f">(깨짐 ${(setup.bundles || []).length - validBundles})</span>` : ''}`) +
+      cell('초안 큐', drafts.filter(d => d.text).length + '건');
     const stratOptions = ['<option value="">— 전략 세트 훑어보기 (재생 자체는 전 무기) —</option>']
       .concat(strategies.map(s => `<option value="${s.id}">${s.name} · ${s.style} · ${s.sides}</option>`)).join('');
     const extra = $('btest-left-extra');
@@ -2256,6 +2271,8 @@ async function loadBtest() {
           </div>` : '<div class="line" style="color:var(--secondary)">데이터셋이 없습니다 — 아카이브 다운로드가 먼저입니다.</div>'}
         ${runBox}</div>
       <div id="bt-result">${run.status === 'done' ? btRenderReport(run.report) : ''}</div>`;
+    btRenderVariationForm(strategies);
+    btLoadEntries();
     if (run.status === 'running' && !btPollTimer) {
       btPollTimer = setInterval(async () => {
         try {
@@ -2392,13 +2409,153 @@ function btRenderQuant(q, err) {
     ${bTable('전략별', b.by_strategy)}
     ${bTable('청산 계열별', b.by_exit_family)}`;
 }
+/* ── 파라미터 변주 (U2) — 전략의 오버라이드 가능 다이얼 + 현재값 → 번들 저장 ─────────
+   수치는 대표님이 적은 값 그대로 저장된다(로컬 LLM 왕복 없음). 검증은 서버가 조립·번들
+   스키마와 **같은 함수**로 하므로, 저장된 번들은 반드시 실행 가능하다. */
+function btRenderVariationForm(strategies) {
+  const host = $('btest-variation'); if (!host) return;
+  // 15초 페이지 폴링이 이 카드를 다시 그리면 **대표님이 입력하던 값이 사라진다**(로스터 해설
+  // 접힘과 같은 계열의 실지적). 전략 목록이 그대로면 손대지 않는다.
+  const signature = (strategies || []).map(s => s.id).join(',');
+  if (host.getAttribute('data-sig') === signature && $('bt-var-strategy')) return;
+  host.setAttribute('data-sig', signature);
+  const opts = ['<option value="">— 전략 선택 —</option>']
+    .concat((strategies || []).map(s => `<option value="${s.id}">${s.name} · ${s.style}</option>`)).join('');
+  host.innerHTML = `
+    <div class="card t1"><h3>파라미터 변주 <span class="note">다이얼만 바꾼 번들 — 같은 전략의 다른 판</span></h3>
+      <select id="bt-var-strategy" class="btn" style="width:100%;text-align:left" onchange="btLoadDials()">${opts}</select>
+      <div id="bt-var-dials" style="margin-top:8px"><div class="line" style="color:var(--secondary)">전략을 고르면 그 전략이 실제로 읽는 다이얼과 현재값이 여기 나옵니다.</div></div>
+    </div>`;
+}
+async function btLoadDials() {
+  const sel = $('bt-var-strategy'), host = $('bt-var-dials');
+  if (!sel || !host) return;
+  const sid = sel.value;
+  if (!sid) { host.innerHTML = '<div class="line" style="color:var(--secondary)">전략을 고르면 그 전략이 실제로 읽는 다이얼과 현재값이 여기 나옵니다.</div>'; return; }
+  host.innerHTML = '<div class="line" style="color:var(--secondary)">다이얼 조회 중…</div>';
+  try {
+    const j = await (await fetch('/api/replay/dials?strategy=' + encodeURIComponent(sid))).json();
+    if (!j.available) { host.innerHTML = `<div class="line" style="color:var(--secondary)">${esc(j.reason || '조회 실패')}</div>`; return; }
+    const rows = (j.dials || []).map(d => `
+      <div class="kv"><span class="k" style="font-family:var(--mono);font-size:11px">${esc(d.key)}</span>
+        <span class="v"><input data-dial="${esc(d.key)}" data-base="${d.value}" value="${d.value}"
+          style="width:110px;background:var(--bg);border:1px solid var(--sep);border-radius:7px;color:var(--label);padding:3px 7px;font:inherit;text-align:right"></span></div>`).join('');
+    host.innerHTML = `
+      <div style="font-size:11.5px;color:var(--tertiary);margin-bottom:6px">${esc(j.label || '')} · ${esc(j.style || '')} · ${esc(j.sides || '')}</div>
+      ${rows || '<div class="line" style="color:var(--secondary)">이 전략은 런타임에 읽는 다이얼이 없습니다.</div>'}
+      ${(j.construction_bound || []).length ? `<div class="line" style="color:var(--tertiary);font-size:11px">생성자 바인딩(변경 불가): ${j.construction_bound.map(esc).join(', ')}</div>` : ''}
+      <div class="btnrow" style="margin-top:10px">
+        <button class="btn primary" onclick="btSaveVariation(this)">변주 번들 저장</button>
+        <span id="bt-var-note" style="color:var(--secondary);font-size:12.5px"></span>
+      </div>
+      <div class="line" style="color:var(--tertiary);font-size:11px">${esc(j.note || '')}</div>`;
+  } catch (e) { host.innerHTML = `<div class="line" style="color:var(--secondary)">다이얼 조회 실패 — ${esc(String(e))}</div>`; }
+}
+async function btSaveVariation(btn) {
+  const sid = $('bt-var-strategy') ? $('bt-var-strategy').value : '';
+  const note = $('bt-var-note');
+  if (!sid) return;
+  const overrides = {};
+  document.querySelectorAll('#bt-var-dials input[data-dial]').forEach(inp => {
+    // 바꾼 값만 오버라이드로 보낸다 — 안 건드린 다이얼까지 실으면 "무엇을 바꿨나"가 사라진다.
+    if (String(inp.value).trim() !== String(inp.getAttribute('data-base')).trim()) {
+      overrides[inp.getAttribute('data-dial')] = inp.value.trim();
+    }
+  });
+  if (!Object.keys(overrides).length) { if (note) note.textContent = '바뀐 다이얼이 없습니다.'; return; }
+  if (btn) { btn.disabled = true; btn.textContent = '저장 중…'; }
+  try {
+    const r = await fetch('/api/replay/variation', {
+      method: 'POST', headers: H,
+      body: JSON.stringify({ strategy: sid, overrides }),
+    });
+    const j = await r.json();
+    if (note) note.textContent = j.ok ? `저장됨 — ${j.bundle_id} (${j.changed})` : `거절 — ${j.error || '사유 미확인'}`;
+    if (j.ok) { toast(`변주 번들 저장 — ${j.bundle_id}`); loadBtest(); }
+  } catch (e) { if (note) note.textContent = '저장 실패 — ' + e; }
+  if (btn) { btn.disabled = false; btn.textContent = '변주 번들 저장'; }
+}
+
+/* ── 성적표 비교 (U2) — 완료된 두 성적(격리 런 / 배치 행)을 나란히 + 차이 열 ────────── */
+let btEntries = [];
+async function btLoadEntries() {
+  const host = $('btest-compare'); if (!host) return;
+  try {
+    const j = await (await fetch('/api/replay/entries')).json();
+    if (!j.available) {
+      // 실패 카드를 그린 뒤에는 서명을 지운다 — 안 그러면 다음 성공 응답이 같은 목록일 때
+      // 조기 반환에 걸려 실패 화면이 영구히 남는다(조용한 거짓 상태).
+      host.removeAttribute('data-sig');
+      host.innerHTML = `<div class="card t1"><h3>성적표 비교</h3><div class="line" style="color:var(--secondary)">${esc(j.reason || '조회 실패')}</div></div>`;
+      return;
+    }
+    btEntries = j.entries || [];
+    // 폴링 재렌더가 **화면에 띄워둔 비교표**를 지우지 않게 — 성적 목록이 그대로면 손대지 않는다.
+    const signature = btEntries.map(e => e.id).join(',');
+    if (host.getAttribute('data-sig') === signature && $('bt-cmp-body')) return;
+    host.setAttribute('data-sig', signature);
+    const opts = (sel) => btEntries.map((e, i) =>
+      `<option value="${e.id}" ${i === sel ? 'selected' : ''}>${esc(e.source_kr)} · ${esc(e.label)}</option>`).join('');
+    host.innerHTML = `
+      <div class="card t1"><h3>성적표 비교 <span class="note">완료 ${btEntries.length}건 · 차이 = B − A</span></h3>
+        ${btEntries.length < 2
+          ? `<div class="line" style="color:var(--secondary)">비교하려면 완료된 성적이 2건 이상 필요합니다(현재 ${btEntries.length}건). 백테스트를 한 번 더 돌리면 여기서 나란히 볼 수 있습니다.</div>`
+          : `<div class="kv"><span class="k">A</span><span class="v" style="flex:1;text-align:right"><select id="bt-cmp-a" class="btn" style="max-width:340px">${opts(1)}</select></span></div>
+             <div class="kv"><span class="k">B</span><span class="v" style="flex:1;text-align:right"><select id="bt-cmp-b" class="btn" style="max-width:340px">${opts(0)}</select></span></div>
+             <div class="btnrow" style="margin-top:10px"><button class="btn primary" onclick="btCompare()">비교</button></div>`}
+        <div id="bt-cmp-body" style="margin-top:10px"></div></div>`;
+  } catch (e) {
+    host.removeAttribute('data-sig');
+    host.innerHTML = `<div class="card t1"><h3>성적표 비교</h3><div class="line" style="color:var(--secondary)">조회 실패 — ${esc(String(e))}</div></div>`;
+  }
+}
+async function btCompare() {
+  const a = $('bt-cmp-a') ? $('bt-cmp-a').value : '', b = $('bt-cmp-b') ? $('bt-cmp-b').value : '';
+  const body = $('bt-cmp-body'); if (!body) return;
+  if (!a || !b || a === b) { body.innerHTML = '<div class="line" style="color:var(--secondary)">서로 다른 두 성적을 고르세요.</div>'; return; }
+  body.innerHTML = '<div class="line" style="color:var(--secondary)">비교 중…</div>';
+  try {
+    const j = await (await fetch(`/api/replay/compare?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`)).json();
+    if (!j.available) { body.innerHTML = `<div class="line" style="color:var(--secondary)">${esc(j.reason || '비교 실패')}</div>`; return; }
+    const fmt = (v, digits, unit) => v == null ? '<span style="color:var(--tertiary)">미기록</span>'
+      : Number(v).toFixed(digits) + (unit ? ' ' + unit : '');
+    const fmtDelta = (v, digits, unit) => {
+      if (v == null) return '<span style="color:var(--tertiary)">—</span>';
+      const cls = v > 0 ? 'r' : (v < 0 ? 'f' : '');
+      return `<span class="${cls}">${v > 0 ? '+' : ''}${Number(v).toFixed(digits)}${unit ? ' ' + unit : ''}</span>`;
+    };
+    let group = null, rows = '';
+    (j.rows || []).forEach(r => {
+      if (r.group !== group) {
+        group = r.group;
+        rows += `<tr><td colspan="4" style="color:var(--tertiary);font-size:11px;padding-top:8px">${esc(group)}</td></tr>`;
+      }
+      rows += `<tr><td>${esc(r.label)}</td><td style="text-align:right">${fmt(r.a, r.digits, r.unit)}</td>` +
+        `<td style="text-align:right">${fmt(r.b, r.digits, r.unit)}</td>` +
+        `<td style="text-align:right">${fmtDelta(r.delta, r.digits, r.unit)}` +
+        `${r.note ? `<div style="color:var(--tertiary);font-size:10.5px">${esc(r.note)}</div>` : ''}</td></tr>`;
+    });
+    const meta = (x, tag) => `<div class="line"><b>${tag}</b> ${esc(x.label)}
+      <div style="color:var(--tertiary);font-size:11px">${esc(x.source_kr)} · 관리 ${esc(x.manage_mode || '미기재')} ·
+      홀드아웃 ${x.holdout_kr ? esc(x.holdout_kr) : '미측정'}${x.missing_note ? ' — ' + esc(x.missing_note) : ''}</div></div>`;
+    body.innerHTML = `
+      ${meta(j.a, 'A')}${meta(j.b, 'B')}
+      ${(j.warnings || []).map(w => `<div class="line"><span class="chip warn">주의</span> <span style="font-size:12.5px">${esc(w)}</span></div>`).join('')}
+      <table class="zb" style="margin-top:6px"><tr><th>축</th><th style="text-align:right">A</th><th style="text-align:right">B</th><th style="text-align:right">차이</th></tr>${rows}</table>
+      <div class="line" style="color:var(--tertiary);font-size:11px">${esc(j.note || '')}</div>`;
+  } catch (e) { body.innerHTML = `<div class="line" style="color:var(--secondary)">비교 실패 — ${esc(String(e))}</div>`; }
+}
+
 async function nlSubmit() {
   const text = $('nl-strategy').value.trim();
   if (!text) { $('nl-note').textContent = '전략을 먼저 적어주세요.'; return; }
   try {
     const r = await fetch('/api/bundle_draft', { method: 'POST', headers: H, body: JSON.stringify({ text }) });
     const j = await r.json();
-    $('nl-note').textContent = j.error ? '실패 — ' + j.error : `저장됨 #${j.draft_id} — 큐에만 적재(엔진 미연결)`;
+    // 문구 SSOT = 서버의 engine_note(/api/bundle_drafts) — 생성기는 2026-08-04 연결됐고
+    // "엔진 미연결"은 그때 stale 이 된 카피였다(화면이 능력을 실제보다 낮게 말함).
+    $('nl-note').textContent = j.error ? '실패 — ' + j.error
+      : `저장됨 #${j.draft_id} — 초안 큐의 '번들 생성'을 누르면 실행 가능한 번들이 됩니다.`;
     if (!j.error) { $('nl-strategy').value = ''; loadBtest(); }
   } catch (e) { $('nl-note').textContent = '실패 — ' + e; }
 }
@@ -2440,8 +2597,67 @@ async function loadGrow() {
              : '<div class="line" style="color:var(--secondary)">표본 3건 이상 전략 없음</div>'}</div>
       <div class="card t3"><h3>다이얼 오버라이드</h3>
         ${ovRows || '<div class="line" style="color:var(--secondary)">runtime_tuning.json 없음 — 코드 기본값</div>'}
-        <div class="line" style="color:var(--tertiary);font-size:11.5px">${j.dial_note || ''}</div></div>`;
+        <div class="line" style="color:var(--tertiary);font-size:11.5px">${j.dial_note || ''}</div></div>
+      <div id="llm-review-body"><div class="card t3"><h3>LLM 복기</h3>
+        <div class="line" style="color:var(--secondary)">불러오는 중…</div></div></div>`;
+    loadLlmReviews();
   } catch (e) { dataFail('grow-left', '자가발전 진단', 'loadGrow'); }
+}
+
+/* LLM 복기 — 구 :9102 전용이던 두 면(청산 채점 집계 · 관리 섀도우 비교)의 이관처.
+   로컬 LLM 사후 관측이며 봇 매매·재판정에 쓰이지 않는다(라벨을 카드가 항상 들고 다닌다). */
+async function loadLlmReviews() {
+  const body = $('llm-review-body'); if (!body) return;
+  try {
+    const r = await fetch('/api/llm/reviews'); const j = await r.json();
+    if (!j.available) {
+      body.innerHTML = `<div class="card t3"><h3>LLM 복기</h3>
+        <div class="line" style="color:var(--secondary)">${esc(j.reason || '조회 실패')}</div></div>`;
+      return;
+    }
+    const rv = j.reviews || {}, ms = j.manage_shadow || {};
+    const aggRows = (rv.by_strategy || []).map(a =>
+      `<tr><td style="font-family:var(--mono);font-size:11px">${esc(a.signal || '')}</td><td>${num(a.n, 0)}건</td>` +
+      `<td>${a.avg_signal_quality != null ? a.avg_signal_quality : '—'}</td>` +
+      `<td>${a.avg_exit_timing != null ? a.avg_exit_timing : '—'}</td>` +
+      `<td>${fmtR(a.total_pnl)}</td></tr>`).join('');
+    const recentRows = (rv.recent || []).map(x => {
+      const rev = x.review || {};
+      return `<div class="line"><b>${esc(x.symbol || '')}</b> ${esc(x.direction || '')} · ${fmtR(x.pnl)}
+        <span class="chip dim">신호 ${rev.signal_quality_score != null ? rev.signal_quality_score : '—'}</span>
+        <span class="chip dim">청산타이밍 ${rev.exit_timing_score != null ? rev.exit_timing_score : '—'}</span>
+        ${rev.lesson ? `<div style="color:var(--secondary);font-size:12px;margin-top:3px">${esc(rev.lesson)}</div>` : ''}</div>`;
+    }).join('');
+    const actRows = (ms.by_action || []).map(a =>
+      `<tr><td>${esc(a.action || '')}</td><td>${num(a.count, 0)}건</td>` +
+      `<td>${a.avg_confidence != null ? Number(a.avg_confidence).toFixed(2) : '—'}</td>` +
+      `<td>${a.success_rate != null ? a.success_rate + '%' : '—'}</td></tr>`).join('');
+    const msRecent = (ms.recent || []).slice(0, 6).map(x =>
+      `<div class="line"><span class="chip ${x.success ? 'good' : 'warn'}">${x.success ? '봇 동의' : '봇 불일치'}</span>
+        <b>${esc(x.symbol || '')}</b> → ${esc(x.action || '')}
+        <span style="color:var(--tertiary);font-size:11px">${esc(String(x.tier || ''))}</span>
+        <div style="color:var(--secondary);font-size:12px;margin-top:3px">${esc(x.reason || '')}</div></div>`).join('');
+    body.innerHTML = `
+      <div class="card t2"><h3>LLM 청산 복기 <span class="note">${rv.count || 0}건 채점 · 표시 전용(봇 매매 미사용)</span></h3>
+        ${aggRows ? `<table class="zb"><tr><th>전략</th><th>표본</th><th>신호</th><th>청산타이밍</th><th>합계 net-R</th></tr>${aggRows}</table>`
+                  : `<div class="line" style="color:var(--secondary)">${esc(rv.blank_reason || '')}</div>`}
+        ${recentRows ? `<div style="margin-top:8px">${recentRows}</div>` : ''}
+        <div class="line" style="color:var(--tertiary);font-size:11px">생산자 ${esc(rv.producer || '')}</div></div>
+      <div class="card t2"><h3>AI 관리 섀도우 <span class="note">${ms.total || 0}건 · 봇 판정과 비교(제안 실행 0)</span></h3>
+        ${ms.total ? `
+          <div class="kv"><span class="k">봇과 일치</span><span class="v">${ms.agree_pct != null ? ms.agree_pct + '%' : '—'}</span></div>
+          <div class="kv"><span class="k">안전 clamp 가 막은 제안</span><span class="v">${num(ms.clamp_blocked, 0)}건</span></div>
+          ${actRows ? `<table class="zb" style="margin-top:6px"><tr><th>LLM 액션</th><th>건수</th><th>평균확신</th><th>봇 동의율</th></tr>${actRows}</table>` : ''}
+          ${msRecent}
+          <div class="line" style="color:var(--tertiary);font-size:11px">불일치가 봇 오류를 뜻하지 않습니다 — 봇은 안전선을 포함한 판정이고 LLM 은 권한 없는 관측자입니다.</div>`
+        : `<div class="line" style="color:var(--secondary)">${esc(ms.blank_reason || '')}</div>`}
+        <div class="line" style="color:var(--tertiary);font-size:11px">생산자 ${esc(ms.producer || '')}</div></div>
+      ${j.read_errors ? `<div class="card t3"><div class="line"><span class="chip bad">읽기 실패</span>
+        <span style="color:var(--secondary);font-size:12px">${esc(JSON.stringify(j.read_errors))}</span></div></div>` : ''}`;
+  } catch (e) {
+    body.innerHTML = `<div class="card t3"><h3>LLM 복기</h3>
+      <div class="line" style="color:var(--secondary)">조회 실패 — ${esc(String(e))}</div></div>`;
+  }
 }
 
 boot();

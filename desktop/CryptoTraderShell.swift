@@ -9,7 +9,21 @@
 import Cocoa
 import WebKit
 
-let PROJECT_ROOT = "/Users/ljm/CRYPTO_PROJECT"
+/// 프로젝트 루트 — **하드코딩하지 않는다**(기기·사용자·체크아웃 위치마다 다르다. 구 상수
+/// `/Users/ljm/CRYPTO_PROJECT` 는 그 한 기기 밖에서 전부 조용히 실패했다).
+/// 판정 순서: ①`CRYPTO_PROJECT_ROOT` env ②앱 번들 위치에서 유도(`<root>/desktop/CryptoTrader.app`)
+/// ③유도 실패면 현재 작업 디렉터리. 유도 결과는 `scripts/ops/crypto_desk.py` 존재로 검증하므로,
+/// 틀린 경로를 맞다고 우기지 않고 기동 실패 알림(showFailureNotice)으로 드러난다.
+let PROJECT_ROOT: String = {
+    let env = ProcessInfo.processInfo.environment["CRYPTO_PROJECT_ROOT"] ?? ""
+    if !env.isEmpty { return env }
+    let bundle = Bundle.main.bundlePath as NSString              // …/desktop/CryptoTrader.app
+    let derived = (bundle.deletingLastPathComponent as NSString).deletingLastPathComponent
+    if FileManager.default.fileExists(atPath: derived + "/scripts/ops/crypto_desk.py") {
+        return derived
+    }
+    return FileManager.default.currentDirectoryPath
+}()
 let DESK_PORT = ProcessInfo.processInfo.environment["CRYPTO_DESK_PORT"] ?? "9103"
 let DESK_URL = "http://127.0.0.1:\(DESK_PORT)/"
 

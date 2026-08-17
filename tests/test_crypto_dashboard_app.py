@@ -1,9 +1,10 @@
-"""Tests for the crypto bot's own read-only dashboard.
+"""Tests for ``dashboard/crypto_reader.py`` — the desk's read-only data layer.
 
-The bot exports a ``crypto_dashboard.v2`` JSON; the dashboard reads it via CryptoReader and
-serves it over a FastAPI app. Coverage: honest offline fallback (no export → never raises),
-corrupt / wrong-schema files (→ offline), and the app building + /api/crypto returning the
-reader state. Uses tmp_path only — never reads or writes the real data file.
+The FastAPI web shell (``dashboard/app.py`` + ``templates/index.html``, :9102) was **deleted**
+on 2026-08-17 (slice U-i); its tests went with it. What remains — and what these tests cover —
+is the reader that the desk (:9103) and the local LLM scripts import in-process: honest offline
+fallback (no export → never raises), corrupt / wrong-schema files (→ offline), V3 durable store
+projections, and the process probe. Uses tmp_path only — never reads or writes the real data file.
 """
 from __future__ import annotations
 
@@ -333,51 +334,6 @@ def test_social_feed_reads_store_and_computes_change(tmp_path, monkeypatch):
     assert mb["social"]["sentiment"]["fng_value"] == 33
 
 
-# ─── app (needs fastapi; skips cleanly if the dep is not yet installed) ──────
-
-def test_create_app_and_api_crypto(tmp_path):
-    pytest.importorskip("fastapi", reason="fastapi/uvicorn not installed in crypto venv yet")
-    from fastapi.testclient import TestClient
-
-    from dashboard.app import create_app
-
-    p = tmp_path / "crypto_dashboard.json"
-    p.write_text(json.dumps(_valid_state()), encoding="utf-8")
-    client = TestClient(create_app(str(p)))
-
-    body = client.get("/api/crypto").json()
-    assert body["status"]["total_trade_count"] == 50
-    assert body["status"]["current_balance"] == 4985.5
-    assert {a["code"] for a in client.get("/api/crypto/alerts").json()} == {"entries_gated", "low_winrate"}
-    assert client.get("/api/crypto/analysis").json()["gates"]["total_blocks"] == 1823
-
-    # honest offline when the export file is absent
-    off = TestClient(create_app(str(tmp_path / "missing.json")))
-    assert off.get("/api/crypto").json()["system"]["loop_running"] is False
-
-    # index serves the crypto-only page (three CRYPTO-labelled tabs, no trade controls)
-    r = client.get("/")
-    assert r.status_code == 200
-    assert "크립토 매매현황" in r.text
-    assert "크립토 핵심 진단" in r.text
-    assert "크립토 자세한 진단" in r.text
-    html = r.text.lower()
-    assert "<form" not in html
-    assert 'method="post"' not in html
-
-
-def test_crypto_routes_read_only(tmp_path):
-    pytest.importorskip("fastapi", reason="fastapi/uvicorn not installed in crypto venv yet")
-    from fastapi.testclient import TestClient
-
-    from dashboard.app import create_app
-
-    client = TestClient(create_app(str(tmp_path / "x.json")))
-    assert client.post("/api/crypto").status_code == 405
-    assert client.post("/api/crypto/alerts").status_code == 405
-    assert client.post("/api/crypto/analysis").status_code == 405
-
-
 # ─── V3 manage-decision journal direct read (learning.sqlite3, read-only) ────
 # The V3 runtime writes durable manage decisions to ``manage_decisions``; the dashboard opens the
 # DB read-only and quotes it. These tests build a schema-accurate journal (no auto_trade import —
@@ -486,40 +442,6 @@ def test_v3_decisions_limit_and_read_only_no_write(tmp_path, monkeypatch):
     # read-only proof: mode=ro left the DB file byte-identical and created no -wal/-shm sidecar
     assert db.read_bytes() == before
     assert not (tmp_path / "learning.sqlite3-wal").exists()
-
-
-def test_v3_decisions_api_and_read_only(tmp_path, monkeypatch):
-    pytest.importorskip("fastapi", reason="fastapi/uvicorn not installed in crypto venv yet")
-    from fastapi.testclient import TestClient
-
-    from dashboard.app import create_app
-
-    db = tmp_path / "learning.sqlite3"
-    _make_v3_journal(db, [
-        _v3_record("d1", "pos-ETH", "2026-07-20T01:00:00+00:00", "TP1_REACHED", "REDUCE",
-                   directive_action="Reduce", directive_stop_price=1800.0),
-    ])
-    monkeypatch.setenv("CRYPTO_V3_LEARNING_DB", str(db))
-    client = TestClient(create_app(str(tmp_path / "x.json")))
-    body = client.get("/api/crypto/v3_decisions").json()
-    assert body["available"] is True and body["count"] == 1
-    assert body["decisions"][0]["action"] == "REDUCE"
-    assert body["decisions"][0]["directive_stop_price"] == 1800.0
-    # read-only by construction (no write route)
-    assert client.post("/api/crypto/v3_decisions").status_code == 405
-
-
-def test_index_has_v3_decision_panel(tmp_path):
-    pytest.importorskip("fastapi", reason="fastapi/uvicorn not installed in crypto venv yet")
-    from fastapi.testclient import TestClient
-
-    from dashboard.app import create_app
-
-    client = TestClient(create_app(str(tmp_path / "x.json")))
-    html = client.get("/").text
-    assert "V3 관리 판정 저널" in html
-    assert "ccV3Decisions" in html
-    assert "/api/crypto/v3_decisions" in html
 
 
 # ─── V3 shadow-account direct read (runtime.sqlite3 effect store, read-only) ──
@@ -1012,55 +934,6 @@ def test_v3_account_read_only_no_write(tmp_path, monkeypatch):
     assert not (tmp_path / "runtime.sqlite3-wal").exists()
 
 
-def test_v3_account_api_and_read_only(tmp_path, monkeypatch):
-    pytest.importorskip("fastapi", reason="fastapi/uvicorn not installed in crypto venv yet")
-    from fastapi.testclient import TestClient
-
-    from dashboard.app import create_app
-
-    db = tmp_path / "runtime.sqlite3"
-    pid = "sc2:leg1:XRPUSDT:short"
-    _make_v3_runtime(
-        db,
-        state={"seed_equity": 10000.0, "cash_balance": 9939.0, "realized_pnl": -44.0,
-               "fees_paid": 16.0, "utc_day": "2026-07-20"},
-        order_facts=[{"client_order_id": "e2", "scenario_id": "sc2", "leg_id": "leg1",
-                      "symbol": "XRPUSDT", "position_side": "short", "leverage": 4,
-                      "style": "scalp", "strategy_id": "RF6"}],
-        outbox=[("e2", "entry")],
-        fills=[
-            {"position_id": pid, "action": "entry", "side": "short", "quantity": 100.0,
-             "price": 1.10, "observed_at": "2026-07-20T00:00:00+00:00"},
-            {"position_id": pid, "action": "reduce", "side": "short", "quantity": 100.0,
-             "price": 1.09, "realized_pnl": -44.0, "net_pnl": -60.0, "net_r": -1.2,
-             "fee_quote": 8.0, "observed_at": "2026-07-20T00:30:00+00:00"},
-        ],
-    )
-    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
-    client = TestClient(create_app(str(tmp_path / "x.json")))
-    body = client.get("/api/crypto/v3_account").json()
-    assert body["available"] is True
-    assert body["exits"][0]["symbol"] == "XRPUSDT" and body["exits"][0]["net_pnl"] == -60.0
-    assert body["summary"]["total_closed"] == 1 and body["account"]["balance"] == 9939.0
-    assert body["curve_meta"]["boundary"] == "v2_v3"
-    # read-only by construction (no write route)
-    assert client.post("/api/crypto/v3_account").status_code == 405
-
-
-def test_index_has_v3_account_panel(tmp_path):
-    pytest.importorskip("fastapi", reason="fastapi/uvicorn not installed in crypto venv yet")
-    from fastapi.testclient import TestClient
-
-    from dashboard.app import create_app
-
-    html = TestClient(create_app(str(tmp_path / "x.json"))).get("/").text
-    assert "/api/crypto/v3_account" in html          # frontend fetches the V3 account plane
-    assert "V2 아카이브" in html and "V3 ▶" in html   # V2|V3 boundary marker label
-    assert "cutover" in html
-    # 포지션 카드에 2차 진입 계획 섹션이 배선돼 있어야 한다(대표님 2026-07-21).
-    assert "2차 진입 계획" in html and "add_plan" in html
-
-
 # ─── 성장추세 패널 = V3 직독 (2026-07-21 재배선) ────────────────────────────────
 # 사고: `renderGrowth` 가 죽은 V2 export 의 `c.status.growth` 를 읽어, 원장에 net_r 101건이
 # 있는데도 "성장 시계열 데이터 없음 · net-R 표본 0" 을 표시했다(헤더 pill 과 동일 유형의
@@ -1214,33 +1087,6 @@ def test_v3_account_growth_alpha_from_observed_btc_marks(tmp_path, monkeypatch):
     assert g["meta"]["alpha_blank_reason"] is None
 
 
-def test_index_growth_panel_reads_v3_not_dead_v2_export(tmp_path):
-    """패널이 V3 소스를 읽는지 + TWR 오라벨이 되살아나지 않는지."""
-    pytest.importorskip("fastapi", reason="fastapi/uvicorn not installed in crypto venv yet")
-    from fastapi.testclient import TestClient
-
-    from dashboard.app import create_app
-
-    html = TestClient(create_app(str(tmp_path / "x.json"))).get("/").text
-    assert "(latestV3Account || {}).growth" in html      # V3 직독
-    assert "(c.status || {}).growth" not in html         # 죽은 V2 export 재발 금지
-    assert "시드 대비 성장 (TWR)" not in html            # 이름만 TWR 인 라벨 금지
-    assert "시드 대비 누적 실현손익" in html
-
-
-def test_index_kpi_interpretation_reads_v3_summary_not_dead_pnl(tmp_path):
-    """성장추세와 **같은 사고 유형**(§3-K 전수): 성과 해석문이 죽은 `c.pnl` 을 읽어 원장에
-    청산 36건이 있는데도 영구 "청산 표본 0건" 을 그렸다. V3 summary 직독으로 재배선."""
-    pytest.importorskip("fastapi", reason="fastapi/uvicorn not installed in crypto venv yet")
-    from fastapi.testclient import TestClient
-
-    from dashboard.app import create_app
-
-    html = TestClient(create_app(str(tmp_path / "x.json"))).get("/").text
-    assert "(latestV3Account || {}).summary || {}" in html
-    assert "const pnl = c.pnl || {};" not in html
-
-
 # ─── 재발 방지 SSOT: 템플릿이 읽는 /api/crypto 키는 실제로 생산되는 키여야 한다 ──────
 # 2026-07-21 까지 같은 사고가 두 번 났다(헤더 pill · 성장추세). 근본 = V2 export 가
 # cutover 로 소멸했는데 템플릿이 **존재하지도 않는 키**를 계속 읽어, `|| {}` 폴백이
@@ -1263,57 +1109,6 @@ DEAD_V2_SHELL = {
 }
 #: `c.status.<key>` 중첩 읽기의 dead shell.
 DEAD_V2_STATUS_SHELL = {"epochs": "epoch 코호트 집계 생산자 삭제 — V3 대체 없음"}
-
-
-def _index_html_code(tmp_path):
-    """index.html 본문에서 `//` 줄주석을 제거한 '실제 실행 코드' 문자열."""
-    pytest.importorskip("fastapi", reason="fastapi/uvicorn not installed in crypto venv yet")
-    from fastapi.testclient import TestClient
-
-    from dashboard.app import create_app
-
-    html = TestClient(create_app(str(tmp_path / "x.json"))).get("/").text
-    return "\n".join(
-        line.split("//")[0] if "://" not in line else line
-        for line in html.splitlines()
-    )
-
-
-def test_template_never_reads_a_key_the_crypto_api_does_not_produce(tmp_path):
-    import re
-
-    from dashboard.crypto_reader import _offline_state, _offline_status
-
-    code = _index_html_code(tmp_path)
-    produced = set(_offline_state("t").keys())
-    read = {m for m in re.findall(r"\bc\.([a-z_0-9]+)", code)} - _NOT_PAYLOAD
-    unknown = read - produced - set(DEAD_V2_SHELL)
-    assert not unknown, (
-        f"템플릿이 /api/crypto 가 생산하지 않는 키를 읽습니다: {sorted(unknown)}. "
-        "V3 소스로 재배선하거나, 생산자가 없으면 DEAD_V2_SHELL 에 등재하고 "
-        "접힌 shell + offline-note 로 표시하십시오."
-    )
-    # 중첩 `c.status.<key>` 도 동일 규칙 (성장추세 사고가 바로 이 형태였다)
-    st_produced = set(_offline_status().keys())
-    st_read = set(re.findall(r"\(c\.status \|\| \{\}\)\.([a-z_0-9]+)", code))
-    st_unknown = st_read - st_produced - set(DEAD_V2_STATUS_SHELL)
-    assert not st_unknown, f"템플릿이 status 에 없는 키를 읽습니다: {sorted(st_unknown)}"
-
-
-def test_dead_v2_shell_panels_say_producer_was_deleted(tmp_path):
-    """dead shell 은 조용한 '데이터 없음' 이 아니라 사유를 화면에 적어야 한다."""
-    pytest.importorskip("fastapi", reason="fastapi/uvicorn not installed in crypto venv yet")
-    from fastapi.testclient import TestClient
-
-    from dashboard.app import create_app
-
-    html = TestClient(create_app(str(tmp_path / "x.json"))).get("/").text
-    # 각 dead 키의 렌더 타깃이 접힌 shell 안에 있고, 안내문이 붙어 있다
-    assert html.count("생산자가 삭제되어 데이터가 없습니다") >= 3
-    for anchor in ("ctChangelog", "ctEpochs", "ctGateAb", "ctPaired", "ccEdgeObserve"):
-        assert anchor in html
-    assert "V2 실험 · epoch shell 펼치기" in html
-    assert "V2 엣지 관측 shell 펼치기" in html
 
 
 # ═══ 시가평가(mark-to-market) 자산곡선 (2026-07-21 신설) ═════════════════════════
@@ -1450,16 +1245,6 @@ def test_mtm_blank_reason_when_no_marks(tmp_path, monkeypatch):
     assert mtm["meta"]["reason"]        # 사유 문자열이 있다
 
 
-def test_index_has_mtm_panel(tmp_path):
-    pytest.importorskip("fastapi", reason="fastapi/uvicorn not installed in crypto venv yet")
-    from fastapi.testclient import TestClient
-    from dashboard.app import create_app
-    html = TestClient(create_app(str(tmp_path / "x.json"))).get("/").text
-    assert "시가평가 자산곡선" in html
-    assert "renderMtm" in html
-    assert "ctMtmChart" in html
-
-
 # ═══ 관리자 패널 (2026-07-21 신설) ══════════════════════════════════════════════
 
 def test_v3_admin_recurrence_and_implementation(tmp_path, monkeypatch):
@@ -1483,25 +1268,25 @@ def test_v3_admin_recurrence_and_implementation(tmp_path, monkeypatch):
     # 프로세스 감시 구획: 소유 전수 판정이 살아 있고 카운트를 들고 온다(구조 계약).
     pr = adm["processes"]
     assert pr["available"] is True
-    assert set(pr["counts"]) == {"bot", "dashboard", "claude"}
-    assert pr["dashboard"]["self_pid"] == os.getpid()
+    assert set(pr["counts"]) == {"bot", "claude"}
+    assert pr["self_pid"] == os.getpid()
     assert "consistency" in pr and pr["consistency"]["verdict"] in ("정상", "경고")
+    # U-i 은퇴 완료: 삭제된 :9102 표면을 세는 구획이 남아 있으면 화면이 유령을 보고한다.
+    assert "dashboard" not in pr and "dashboard" not in pr["counts"]
 
 
-# ── 프로세스 감시: 정본/좀비/중복/유령 판정 (순수 분류기 시뮬 — 2026-07-21) ──────────
+# ── 프로세스 감시: 정본/좀비/유령 판정 (순수 분류기 시뮬 — 2026-07-21) ──────────
 
 def test_process_classifier_healthy_single_of_each():
-    """봇1(lock 일치)·대시보드1·claude1 = 전 항목 정상, 정합성 정상."""
+    """봇1(lock 일치)·claude1 = 전 항목 정상, 정합성 정상."""
     from dashboard.crypto_reader import _classify_processes
     out = _classify_processes(
         bots=[{"pid": 100, "cwd": "/r", "proofs": ["cwd", "lock"]}],
-        dashes=[{"pid": 200, "cwd": "/r", "proofs": ["cwd", "port"]}],
         claudes=[{"pid": 300, "cwd": "/r", "worktree": False}],
-        lock_pid=100, listeners=[200], self_pid=999,
+        lock_pid=100, self_pid=999,
     )
-    assert out["counts"] == {"bot": 1, "dashboard": 1, "claude": 1}
+    assert out["counts"] == {"bot": 1, "claude": 1}
     assert out["bot"]["verdict"] == "정상" and out["bot"]["processes"][0]["is_canonical"] is True
-    assert out["dashboard"]["verdict"] == "정상"
     assert out["claude"]["verdict"] == "정상"
     assert out["consistency"]["verdict"] == "정상"
     assert out["consistency"]["line"].endswith("= 정상")
@@ -1513,8 +1298,7 @@ def test_process_classifier_detects_zombie_bot():
     out = _classify_processes(
         bots=[{"pid": 100, "cwd": "/r", "proofs": ["cwd", "lock"]},
               {"pid": 101, "cwd": "/r", "proofs": ["cwd"]}],
-        dashes=[{"pid": 200, "cwd": "/r", "proofs": ["port"]}],
-        claudes=[], lock_pid=100, listeners=[200], self_pid=999,
+        claudes=[], lock_pid=100, self_pid=999,
     )
     assert out["bot"]["verdict"] == "좀비"
     assert out["bot"]["zombie_pids"] == [101]
@@ -1524,40 +1308,14 @@ def test_process_classifier_detects_zombie_bot():
     assert any("좀비" in w or "유령" in w for w in out["consistency"]["warnings"])
 
 
-def test_process_classifier_detects_duplicate_dashboard():
-    """대시보드(이 프로젝트) 2개 → 중복, 정합성 경고."""
-    from dashboard.crypto_reader import _classify_processes
-    out = _classify_processes(
-        bots=[{"pid": 100, "cwd": "/r", "proofs": ["lock"]}],
-        dashes=[{"pid": 200, "cwd": "/r", "proofs": ["port"]},
-                {"pid": 201, "cwd": "/r", "proofs": ["cwd"]}],
-        claudes=[], lock_pid=100, listeners=[200, 201], self_pid=200,
-    )
-    assert out["dashboard"]["verdict"] == "중복"
-    assert out["consistency"]["verdict"] == "경고"
-
-
-def test_process_classifier_detects_foreign_listener():
-    """:9102 를 우리 소유 아닌 PID 가 점유 → 주의(foreign_listeners 노출)."""
-    from dashboard.crypto_reader import _classify_processes
-    out = _classify_processes(
-        bots=[{"pid": 100, "cwd": "/r", "proofs": ["lock"]}],
-        dashes=[{"pid": 200, "cwd": "/r", "proofs": ["cwd"]}],
-        claudes=[], lock_pid=100, listeners=[200, 909], self_pid=999,
-    )
-    assert out["dashboard"]["foreign_listeners"] == [909]
-    assert out["dashboard"]["verdict"] == "주의"
-
-
 def test_process_classifier_flags_forgotten_claude_sessions():
-    """이 프로젝트 대상 claude 세션 2개 이상 → 잊힌 세션 경고(오늘 밤 사고 재발 방지)."""
+    """이 프로젝트 대상 claude 세션 2개 이상 → 잊힌 세션 경고(2026-07-20 사고 재발 방지)."""
     from dashboard.crypto_reader import _classify_processes
     out = _classify_processes(
         bots=[{"pid": 100, "cwd": "/r", "proofs": ["lock"]}],
-        dashes=[{"pid": 200, "cwd": "/r", "proofs": ["port"]}],
         claudes=[{"pid": 300, "cwd": "/r", "worktree": False},
                  {"pid": 8935, "cwd": "/r", "worktree": False}],
-        lock_pid=100, listeners=[200], self_pid=999,
+        lock_pid=100, self_pid=999,
     )
     assert out["claude"]["verdict"] == "주의"
     assert "잊힌 세션 확인 필요" in out["claude"]["detail"]
@@ -1567,11 +1325,11 @@ def test_process_classifier_flags_forgotten_claude_sessions():
 def test_process_classifier_bot_down_and_missing_lock():
     """봇 0개 → 미가동. 봇 있으나 lock 미확인 → 주의(정본 표식 없음)."""
     from dashboard.crypto_reader import _classify_processes
-    down = _classify_processes([], [], [], None, [], 999)
+    down = _classify_processes([], [], None, 999)
     assert down["bot"]["verdict"] == "미가동" and down["counts"]["bot"] == 0
     nolock = _classify_processes(
         bots=[{"pid": 100, "cwd": "/r", "proofs": ["cwd"]}],
-        dashes=[], claudes=[], lock_pid=None, listeners=[], self_pid=999,
+        claudes=[], lock_pid=None, self_pid=999,
     )
     assert nolock["bot"]["verdict"] == "주의"
 
@@ -1579,15 +1337,19 @@ def test_process_classifier_bot_down_and_missing_lock():
 def test_process_probe_live_reuses_ctl_and_excludes_foreign_projects():
     """라이브 probe 는 crypto_ctl 판정을 재사용하고, 반환된 프로세스 cwd 는 전부 이 프로젝트다.
 
-    (타 프로젝트 오탐 방지 증명 — STOCKBOT/물류 세션이 섞여 있어도 cwd 로 배제된다.)
+    (타 프로젝트 오탐 방지 증명 — 다른 프로젝트 세션이 섞여 있어도 cwd 로 배제된다.)
+
+    회귀 가드(U-i): ``crypto_ctl`` 에서 dash 타깃이 사라졌으므로, probe 가 아직 그것을 부르면
+    광범위 except 가 **프로세스 구획 전체**를 available=False 로 떨어뜨린다 — 데스크의 봇 생존
+    표시가 통째로 '미확인'이 되는 잠재 결합이었다. available=True 가 그 회귀를 잡는다.
     """
     from dashboard.crypto_reader import _process_probe, _v3_runtime_db_path, _CTL_PATH
     from config.settings import PROJECT_ROOT
     root = str(Path(PROJECT_ROOT).resolve())
     out = _process_probe(_v3_runtime_db_path())
-    assert out["available"] is True
+    assert out["available"] is True, out.get("reason")
     assert out["ctl_source"] == str(_CTL_PATH)      # crypto_ctl 재사용(이원화 없음)
-    for section in ("bot", "dashboard", "claude"):
+    for section in ("bot", "claude"):
         for proc in out[section]["processes"]:
             cwd = proc.get("cwd")
             if cwd:                                  # cwd 가 확인된 프로세스는 반드시 이 프로젝트
@@ -1742,29 +1504,6 @@ def test_logs_path_is_allowlisted_no_traversal(tmp_path):
     assert p1 == p2                                     # 알 수 없는 키 → runtime 로 폴백
     assert p1.name == "v3_runtime.log"
     assert _log_path("dashboard").name == "dashboard.log"
-
-
-def test_index_has_admin_tab_but_no_process_control(tmp_path):
-    """관리자 탭이 있고, 읽기 전용이다 — start/stop 제어 버튼을 두지 않는다."""
-    pytest.importorskip("fastapi", reason="fastapi/uvicorn not installed in crypto venv yet")
-    from fastapi.testclient import TestClient
-    from dashboard.app import create_app
-    html = TestClient(create_app(str(tmp_path / "x.json"))).get("/").text
-    assert 'data-tab="cryptoAdmin"' in html
-    assert "재발 감사" in html and "실시간 로그" in html
-    assert "/api/crypto/v3_admin" in html and "/api/crypto/logs" in html
-
-
-def test_admin_and_logs_routes_read_only(tmp_path):
-    """관리자·로그 라우트는 GET 전용(POST → 405) — 제어 경로 없음."""
-    pytest.importorskip("fastapi", reason="fastapi/uvicorn not installed in crypto venv yet")
-    from fastapi.testclient import TestClient
-    from dashboard.app import create_app
-    client = TestClient(create_app(str(tmp_path / "x.json")))
-    assert client.get("/api/crypto/v3_admin").status_code == 200
-    assert client.get("/api/crypto/logs").status_code == 200
-    assert client.post("/api/crypto/v3_admin").status_code == 405
-    assert client.post("/api/crypto/logs").status_code == 405
 
 
 # ─── V3 집중관찰 카드 (관찰 탭 focus 카드 — runtime.sqlite3 활성 시나리오 직독) ──────
@@ -1956,20 +1695,6 @@ def test_plan_rr_arithmetic():
     assert _plan_rr(100, 90, 130, "") is None          # side 미상
 
 
-def test_index_focus_cards_not_folded_and_v3_wired(tmp_path):
-    """관찰 탭 집중카드가 접힌 shell 이 아니라 V3 라이브로 노출된다(대표님 지적 회귀 방지)."""
-    pytest.importorskip("fastapi", reason="fastapi/uvicorn not installed in crypto venv yet")
-    from fastapi.testclient import TestClient
-    from dashboard.app import create_app
-    html = TestClient(create_app(str(tmp_path / "x.json"))).get("/").text
-    assert 'id="ccObservePanel"' in html
-    assert "V3 라이브 시나리오 직독" in html
-    # 접어 숨기던 오분류 흔적 제거(집중카드 섹션에 한정 — 타 shell 패널의 문구와 무관)
-    assert "V2 집중관찰 카드 shell 펼치기" not in html
-    assert "종목 관찰 · 집중관찰" in html
-    assert "V2 export 폐기(2026-07-20) — 재구축 미정" not in html
-
-
 # ─── V3 관찰 스냅샷 직독 (observation_snapshots.sqlite3, read-only) ────────────────
 # 봇은 매 스캔 tick 전 심볼(degraded 포함)의 관찰 요약을 durable store 에 적재한다. 대시보드는 이를
 # 직독해 시나리오 유무와 무관하게 모든 심볼의 시장 스토리(현재가·regime·변동성·매물대)를 인용한다.
@@ -2142,19 +1867,6 @@ def test_v3_observe_panel_none_when_no_obs_and_no_runtime(tmp_path, monkeypatch)
     assert _v3_observe_panel() is None
 
 
-def test_index_has_observation_block(tmp_path):
-    """관찰 블록 렌더러가 템플릿에 배선돼 있다(빈 store·채워진 store 양쪽 렌더 경로)."""
-    pytest.importorskip("fastapi", reason="fastapi/uvicorn not installed in crypto venv yet")
-    from fastapi.testclient import TestClient
-    from dashboard.app import create_app
-    html = TestClient(create_app(str(tmp_path / "x.json"))).get("/").text
-    assert "function obsBlock" in html
-    assert "obsBlock(s)" in html
-    assert "observation_snapshots" in html          # 소스 명시
-    assert "미관측(향후 관찰층 확장)" in html         # 정직 미관측 라벨
-    assert "card_order" in html                      # 유니버스 렌더 배선
-
-
 # ─── 시장 브리핑(market_brief/desk_brief) V3 macro 직독 재배선 ──────────────────
 # 근본(§3-N①): 미장 Stage 1 이 라이브 축적 중인데 브리핑이 죽은 V2 export(crypto_dashboard.v2)를
 # 소스로 잡아 "V2 폐기 소스 없음"만 표기했다. 이 블록은 macro_observations.sqlite3 직독으로 실데이터를
@@ -2287,18 +1999,6 @@ def test_desk_brief_honest_not_dead_v2(tmp_path, monkeypatch):
     assert "스토어" in news_reason and "V2" not in news_reason
     assert st["news"]["items"] == []
     assert "setup 주도" in st["daily_bias"]["blank_reason"]
-
-
-def test_index_market_brief_no_dead_v2_frustration_text(tmp_path):
-    """정적 템플릿에서 '가동 대기'·'생산자 없음' 좌절 문구가 제거됐다."""
-    pytest.importorskip("fastapi", reason="fastapi/uvicorn not installed in crypto venv yet")
-    from fastapi.testclient import TestClient
-    from dashboard.app import create_app
-    html = TestClient(create_app(str(tmp_path / "x.json"))).get("/").text
-    assert "라이브 가동 대기" not in html
-    assert "V2 수집기 폐기 — 생산자 없음" not in html
-    assert "생산자 없음 · 아카이브" not in html
-    assert "V3 macro 관측 직독" in html               # 실데이터 소스 명시
 
 
 # ─── 매매 복기(청산 사후분석) — 봇 값 인용 + 산술만, exit-regret verdict 는 exit_reviews 직독 ──
@@ -2437,20 +2137,6 @@ def test_v3_account_exit_review_add_suppresses_capture(tmp_path, monkeypatch):
     assert "ADD 포함" in rv["capture_note"]
     # 실현 net-R 자체는 산출됨(50/400 = 0.125)
     assert abs(rv["realized_net_r"] - 0.125) < 1e-9
-
-
-def test_index_has_review_column(tmp_path):
-    """청산 내역 테이블에 '복기' 컬럼 + reviewCell 렌더러가 배선됐다."""
-    pytest.importorskip("fastapi", reason="fastapi/uvicorn not installed in crypto venv yet")
-    from fastapi.testclient import TestClient
-    from dashboard.app import create_app
-    html = TestClient(create_app(str(tmp_path / "x.json"))).get("/").text
-    assert "function reviewCell" in html
-    assert 'label:"복기"' in html
-    # 봇 exit-regret verdict 렌더 배선 + markout 신뢰도 태그
-    assert "봇 exit-regret 판정" in html
-    assert "rv-conf" in html
-    assert "verdictBadge" in html
 
 
 # ─── 봇 exit-regret verdict 소비(exit_reviews 직독 · 봇 판정 인용, 재판정 0) ──────────────
@@ -2851,25 +2537,3 @@ def test_daily_review_method_zero_entry_and_integration(tmp_path, monkeypatch):
     assert "premature_stop" in codes and "regime_not_allowed" in codes
 
 
-def test_daily_review_api_and_read_only(tmp_path, monkeypatch):
-    """GET /api/crypto/daily_review 200 + 스키마, POST 405(mutation 경로 없음)."""
-    from fastapi.testclient import TestClient
-    from dashboard.app import create_app
-    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(tmp_path / "absent_runtime.sqlite3"))
-    monkeypatch.setenv("CRYPTO_V3_LEARNING_DB", str(tmp_path / "absent_learning.sqlite3"))
-    client = TestClient(create_app(str(tmp_path / "x.json")))
-    body = client.get("/api/crypto/daily_review").json()
-    assert set(body) >= {"as_of", "kst_day", "graded", "entries", "missed", "repeat_patterns"}
-    # 소스 전부 부재여도 fail-soft(200) — 크래시 없음
-    assert body["graded"]["available"] is False and body["entries"]["available"] is False
-    assert client.post("/api/crypto/daily_review").status_code == 405
-
-
-def test_index_has_daily_review_panel(tmp_path):
-    from fastapi.testclient import TestClient
-    from dashboard.app import create_app
-    client = TestClient(create_app(str(tmp_path / "x.json")))
-    html = client.get("/").text
-    assert "/api/crypto/daily_review" in html
-    assert "일일 종합 복기" in html
-    assert 'id="drGradedKpis"' in html and 'id="drMissed"' in html

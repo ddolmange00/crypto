@@ -30,6 +30,14 @@ def _clean_cache():
     desk_data._CACHE.update(saved)
 
 
+@pytest.fixture(autouse=True)
+def _isolated_direction_ai_store(monkeypatch, tmp_path):
+    # direction_ai 산출이 durable 승격(L축 2026-08-17)된 뒤, 미격리 테스트가 라이브
+    # store(ollama_direction_ai.sqlite3)에 model='local-test' 가짜 행을 쓰고 재실행에서
+    # 캐시히트로 실패하는 실사고가 있었다 — 모듈 전 테스트를 임시 경로로 격리한다.
+    monkeypatch.setattr(desk_data, "_DIRECTION_AI_DB", tmp_path / "direction_ai.sqlite3")
+
+
 def _bar(index, price, *, high=None, low=None, taker=None, volume=10.0):
     """1시간/1일 공용 합성 확정봉 — o=c=price, 기본 h=l=price (mid-channel 산술이 단순해진다)."""
     bar = {

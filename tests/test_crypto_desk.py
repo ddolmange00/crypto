@@ -358,7 +358,9 @@ def test_teardown_keeps_the_bot_while_autotrade_is_on(toggle, monkeypatch):
     desk._teardown(owner_token=None)
 
     assert "stop_bot" not in calls, "자동매매 ON 인데 teardown 이 봇을 정지시켰다"
-    assert "stop_dash" in calls, "앱 표면(대시보드)은 정리되어야 한다"
+    # 구 대시보드(:9102) 정리 단계는 U-i 은퇴 완료로 사라졌다 — 부활하면 존재하지 않는
+    # CLI 함수를 불러 teardown 이 통째로 죽는다.
+    assert not hasattr(crypto_ctl_module(), "stop_dash")
 
 
 def test_teardown_stops_the_bot_when_autotrade_is_off(toggle, monkeypatch):
@@ -371,9 +373,15 @@ def test_teardown_stops_the_bot_when_autotrade_is_off(toggle, monkeypatch):
     assert "stop_bot" in calls, "자동매매 OFF 인데 teardown 이 봇을 남겼다"
 
 
+def crypto_ctl_module():
+    import crypto_ctl
+
+    return crypto_ctl
+
+
 def _stub_ctl(monkeypatch, *, open_positions):
     """crypto_ctl 의 부작용을 전부 가로채고 호출 이름만 수집한다(실제 프로세스 조작 0)."""
-    import crypto_ctl
+    crypto_ctl = crypto_ctl_module()
 
     calls: list[str] = []
 
@@ -384,7 +392,6 @@ def _stub_ctl(monkeypatch, *, open_positions):
         return _fn
 
     monkeypatch.setattr(crypto_ctl, "stop_bot", _record("stop_bot"))
-    monkeypatch.setattr(crypto_ctl, "stop_dash", _record("stop_dash"))
     monkeypatch.setattr(crypto_ctl, "open_positions", lambda: open_positions)
     monkeypatch.setattr(crypto_ctl, "port_listener_pids", lambda _port: [])
     monkeypatch.setattr(desk, "_port_in_use", lambda _port: False)
@@ -514,6 +521,309 @@ def test_the_strategy_card_renders_the_holdout_label():
     # 백테스트 콘솔의 분할 표는 **R 공간** 낙폭을 읽는다(견적 %는 비교 불가라 부기일 뿐).
     assert "x.max_drawdown_r" in ui and "재시작기준·비교불가" in ui
     assert "sp.learning_state" in ui
+
+
+# ══ LLM 복기 패널 이관 (U-i — 구 :9102 전용 표면의 마지막 두 면) ═══════════════════
+#   잠그는 계약 3가지: ①두 store 를 리더 함수 재사용으로 읽는다(SQL 복제 0) ②표본 0을 조용한
+#   빈칸으로 두지 않고 사유를 싣는다 ③데스크 UI 가 실제로 그 키들을 읽는다(생산자만 만들고
+#   끝내지 않는다 — §3-O).
+
+
+def _seed_llm_review_stores(tmp_path, monkeypatch):
+    import sqlite3 as _sqlite3
+
+    reviews = tmp_path / "ollama_reviews.sqlite3"
+    con = _sqlite3.connect(str(reviews))
+    con.execute(
+        "CREATE TABLE ollama_reviews (position_id TEXT PRIMARY KEY, symbol TEXT, side TEXT, "
+        "engine TEXT, regime TEXT, net_r REAL, verdict TEXT, regret_kind TEXT, "
+        "signal_quality_score REAL, exit_timing_score REAL, note TEXT, model TEXT, "
+        "closed_at TEXT, reviewed_at TEXT)"
+    )
+    con.executemany(
+        "INSERT INTO ollama_reviews VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        [
+            ("p0", "BTCUSDT", "long", "A5", "trend", 0.6, "ok", None, 80.0, 30.0,
+             "추세 살아있는데 조기청산", "m", None, "2026-08-16T01:00:00+00:00"),
+            ("p1", "ETHUSDT", "short", "A5", "trend", -0.4, "ok", None, 70.0, 20.0,
+             "역추세", "m", None, "2026-08-16T02:00:00+00:00"),
+        ],
+    )
+    con.commit()
+    con.close()
+
+    shadow = tmp_path / "ollama_manage_shadow.sqlite3"
+    con = _sqlite3.connect(str(shadow))
+    con.execute(
+        "CREATE TABLE manage_shadow (decision_id TEXT PRIMARY KEY, position_id TEXT, symbol TEXT, "
+        "side TEXT, engine TEXT, regime TEXT, situation TEXT, bot_action TEXT, llm_action TEXT, "
+        "confidence REAL, agrees INTEGER, clamp_source TEXT, favorable_r REAL, rationale TEXT, "
+        "model TEXT, observed_at TEXT, reviewed_at TEXT)"
+    )
+    con.executemany(
+        "INSERT INTO manage_shadow VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        [
+            ("d1", "pos:1", "BTCUSDT", "long", "A5", "trend", "trend_alive", "hold", "hold",
+             0.8, 1, "LLM_CLAMPED", 0.4, "추세 홀드", "m", None, "2026-08-16T01:00:00+00:00"),
+            ("d2", "pos:2", "SOLUSDT", "short", "A6", "trend", "signal_decay", "partial_exit",
+             "add_partial", 0.5, 0, "DETERMINISTIC_FALLBACK", 0.1, "불타기 제안", "m", None,
+             "2026-08-16T02:00:00+00:00"),
+        ],
+    )
+    con.commit()
+    con.close()
+    monkeypatch.setenv("CRYPTO_V3_OLLAMA_REVIEWS_DB", str(reviews))
+    monkeypatch.setenv("CRYPTO_V3_OLLAMA_SHADOW_DB", str(shadow))
+
+
+def test_llm_review_panel_projects_both_retired_surfaces(tmp_path, monkeypatch):
+    desk_data = _desk_data()
+    _seed_llm_review_stores(tmp_path, monkeypatch)
+    desk_data._CACHE.pop("llm_reviews", None)
+    desk_data._CACHE.pop("llm_manage_shadow", None)
+
+    panel = desk_data.llm_review_panel()
+
+    assert panel["available"] is True
+    reviews = panel["reviews"]
+    assert reviews["count"] == 2 and reviews["blank_reason"] is None
+    a5 = next(a for a in reviews["by_strategy"] if a["signal"] == "A5")
+    assert a5["n"] == 2 and a5["avg_signal_quality"] == 75.0
+    assert reviews["recent"][0]["symbol"] == "ETHUSDT"      # 최신 먼저
+    shadow = panel["manage_shadow"]
+    assert shadow["total"] == 2 and shadow["agree_pct"] == 50.0
+    assert shadow["clamp_blocked"] == 1                     # 안전 clamp 가 막은 제안
+    assert shadow["blank_reason"] is None
+
+
+def test_llm_review_panel_names_the_blank_instead_of_hiding_it(tmp_path, monkeypatch):
+    """표본 0은 '카드 없음'이 아니라 **왜 비었는지**로 나온다(§3-O⑤ 숨김 금지)."""
+    desk_data = _desk_data()
+    monkeypatch.setenv("CRYPTO_V3_OLLAMA_REVIEWS_DB", str(tmp_path / "absent_reviews.sqlite3"))
+    monkeypatch.setenv("CRYPTO_V3_OLLAMA_SHADOW_DB", str(tmp_path / "absent_shadow.sqlite3"))
+    desk_data._CACHE.pop("llm_reviews", None)
+    desk_data._CACHE.pop("llm_manage_shadow", None)
+
+    panel = desk_data.llm_review_panel()
+
+    assert panel["reviews"]["count"] == 0
+    assert panel["reviews"]["blank_reason"]
+    assert panel["manage_shadow"]["total"] == 0
+    assert panel["manage_shadow"]["blank_reason"]
+    assert panel["manage_shadow"]["agree_pct"] is None      # 0/0 을 0% 로 위장하지 않는다
+
+
+def test_the_desk_serves_and_renders_the_llm_review_panel(desk_server):
+    """엔드포인트 + 소비자 배선 — 구 :9102 만 갖고 있던 두 면이 데스크에 실제로 존재한다."""
+    from pathlib import Path
+
+    with urllib.request.urlopen(desk_server + "/api/llm/reviews", timeout=20) as resp:
+        body = json.loads(resp.read())
+    assert set(body) >= {"available", "reviews", "manage_shadow"}
+
+    ui = Path("scripts/ops/desk_ui.html").read_text(encoding="utf-8")
+    assert "/api/llm/reviews" in ui and "loadLlmReviews" in ui
+    for key in ("rv.by_strategy", "rv.blank_reason", "ms.agree_pct", "ms.clamp_blocked",
+                "ms.blank_reason"):
+        assert key in ui, f"UI 가 생산된 키를 읽지 않습니다: {key}"
+
+
+# ══ 백테스트 페이지 1급화 (U2) — 성적표 비교 · 파라미터 변주 ═══════════════════════
+
+
+def _batch_file(tmp_path, name, *, digest, step, rows, manage_mode="playbook_only"):
+    batches = tmp_path / "data" / "replay" / "batches"
+    batches.mkdir(parents=True, exist_ok=True)
+    (batches / name).write_text(
+        json.dumps({
+            "batch_version": 5, "symbol": "BTCUSDT", "step_interval": step,
+            "dataset_id": "BTCUSDT_x", "dataset_digest": digest, "manage_mode": manage_mode,
+            "window": {"start": "2026-07-01", "end": "2026-07-30"}, "rows": rows,
+        }),
+        encoding="utf-8",
+    )
+
+
+def test_replay_comparison_puts_two_scorecards_side_by_side(tmp_path, monkeypatch):
+    desk_data = _desk_data()
+    _batch_file(tmp_path, "a__5m.json", digest="d1", step="5m", rows=[{
+        "strategy_id": "A5", "closes": 10, "candidates": 100, "entry_fills": 10,
+        "win_rate": 0.4, "net_r_sum": -2.0, "expectancy_r": -0.2, "profit_factor": 0.5,
+        "split_consistency": "is+oos-", "split_is_expectancy_r": 0.2,
+        "split_oos_expectancy_r": -0.1, "split_oos_closes": 3,
+    }])
+    _batch_file(tmp_path, "b__5m.json", digest="d1", step="5m", rows=[{
+        "strategy_id": "A6", "closes": 14, "candidates": 120, "entry_fills": 14,
+        "win_rate": 0.5, "net_r_sum": 1.0, "expectancy_r": 0.07, "profit_factor": 1.2,
+    }])
+    monkeypatch.setattr(desk_data, "_REPLAY_RUNS_ROOT", tmp_path / "no_runs")
+    monkeypatch.setattr(desk_data, "_REPLAY_BATCHES_ROOT", tmp_path / "data" / "replay" / "batches")
+
+    entries = {e["id"]: e for e in desk_data.replay_entries()}
+    ids = sorted(entries)
+    assert len(ids) == 2
+    a = next(i for i in ids if "A5" in i)
+    b = next(i for i in ids if "A6" in i)
+
+    out = desk_data.replay_comparison(a, b)
+    assert out["available"] is True
+    rows = {r["key"]: r for r in out["rows"]}
+    assert rows["closes"]["a"] == 10 and rows["closes"]["b"] == 14 and rows["closes"]["delta"] == 4
+    assert rows["net_r_sum"]["delta"] == 3.0
+    assert rows["win_rate_pct"]["a"] == 40.0 and rows["win_rate_pct"]["b"] == 50.0
+    # 홀드아웃은 A 만 측정됐다 — 미기록을 0 으로 위장하지 않고 사유를 단다.
+    assert rows["holdout_oos_r"]["a"] == -0.1
+    assert rows["holdout_oos_r"]["b"] is None and rows["holdout_oos_r"]["delta"] is None
+    assert "미기록" in rows["holdout_oos_r"]["note"]
+    # 배치 행은 틱 수를 기록하지 않는다 — 그 축은 양쪽 다 미기록이다.
+    assert rows["ticks"]["a"] is None and rows["ticks"]["delta"] is None
+    assert out["a"]["holdout_kr"] == desk_data.HOLDOUT_CONSISTENCY_KR["is+oos-"]
+    assert out["b"]["missing_note"]                        # 구 성적표 부재 명시
+    assert out["warnings"] == []                           # 같은 데이터셋·틱·관리 = 경고 없음
+
+
+def test_replay_comparison_warns_when_the_two_runs_are_not_comparable(tmp_path, monkeypatch):
+    """다른 창·다른 틱·다른 관리권한 비교를 막지는 않되 **말은 한다**(숨김도 침묵도 금지)."""
+    desk_data = _desk_data()
+    _batch_file(tmp_path, "a__5m.json", digest="d1", step="5m", rows=[
+        {"strategy_id": "A5", "closes": 10, "candidates": 100, "net_r_sum": -2.0}])
+    _batch_file(tmp_path, "b__15m.json", digest="d2", step="15m", manage_mode="full", rows=[
+        {"strategy_id": "A5", "closes": 3, "candidates": 20, "net_r_sum": 1.0}])
+    monkeypatch.setattr(desk_data, "_REPLAY_RUNS_ROOT", tmp_path / "no_runs")
+    monkeypatch.setattr(desk_data, "_REPLAY_BATCHES_ROOT", tmp_path / "data" / "replay" / "batches")
+
+    ids = [e["id"] for e in desk_data.replay_entries()]
+    out = desk_data.replay_comparison(*ids)
+
+    joined = " ".join(out["warnings"])
+    assert "데이터셋이 다릅니다" in joined
+    assert "틱 간격" in joined
+    assert "관리 권한" in joined
+
+
+def test_replay_comparison_names_a_missing_scorecard(tmp_path, monkeypatch):
+    desk_data = _desk_data()
+    monkeypatch.setattr(desk_data, "_REPLAY_RUNS_ROOT", tmp_path / "no_runs")
+    monkeypatch.setattr(desk_data, "_REPLAY_BATCHES_ROOT", tmp_path / "no_batches")
+
+    out = desk_data.replay_comparison("batch:nope.json#A5", "run:nope")
+    assert out["available"] is False and "찾지 못했습니다" in out["reason"]
+
+
+def test_strategy_dials_quote_the_live_spec_values():
+    """변주 폼 재료 = SPEC 실값. 생성자 바인딩 다이얼은 메뉴에 올리지 않는다."""
+    desk_data = _desk_data()
+    desk_data._CACHE.pop("arsenal_specs", None)
+
+    dials = desk_data.strategy_dials("L1_fvg_reclaim_day")
+
+    assert dials["available"] is True
+    keys = {d["key"] for d in dials["dials"]}
+    assert keys, "다이얼이 하나도 없습니다"
+    assert "fvg_entry_trigger_wait_seconds" not in keys        # construction-bound 제외
+    assert "fvg_entry_trigger_wait_seconds" in dials["construction_bound"]
+    for dial in dials["dials"]:
+        assert dial["value"] is not None                       # 현재값 없는 슬롯 금지
+
+    assert desk_data.strategy_dials("NOPE")["available"] is False
+
+
+def test_parameter_variation_saves_a_runnable_bundle(tmp_path, monkeypatch):
+    """변주는 LLM 을 거치지 않고 **적은 값 그대로** 저장되고, 조립 seam 을 실제로 통과한다."""
+    desk_data = _desk_data()
+    bundles = tmp_path / "bundles"
+    monkeypatch.setattr(desk_data, "_BUNDLES_DIR", bundles)
+    desk_data._CACHE.pop("arsenal_specs", None)
+
+    result = desk_data.save_parameter_variation(
+        "A5_htf_day_pullback", {"a5_htf_min_separation_atr": "1.5"}
+    )
+
+    assert result.get("ok") is True, result
+    saved = json.loads((bundles / result["file"]).read_text(encoding="utf-8"))
+    assert saved["parameter_overrides"] == {"a5_htf_min_separation_atr": 1.5}
+
+    from auto_trade.app.composition import assemble_weapons
+    from auto_trade.replay.bundle import load_bundle_file
+
+    bundle = load_bundle_file(bundles / result["file"])
+    spec = assemble_weapons(
+        strategy_ids=(bundle.strategy_id,),
+        parameter_overrides=bundle.parameter_overrides,
+    ).strategy_registry.require(bundle.strategy_id)
+    assert spec.parameters["a5_htf_min_separation_atr"] == 1.5
+
+
+def test_parameter_variation_rejects_what_the_assembly_would_reject(tmp_path, monkeypatch):
+    """거절 규칙은 조립이 소유한다(이원화 0) — 오타·생성자 바인딩·비수치·빈 변주 전부 여기서 죽는다."""
+    desk_data = _desk_data()
+    bundles = tmp_path / "bundles"
+    monkeypatch.setattr(desk_data, "_BUNDLES_DIR", bundles)
+    desk_data._CACHE.pop("arsenal_specs", None)
+
+    for overrides, needle in (
+        ({"a5_htf_min_separation": 1.5}, "a5_htf_min_separation"),      # 미선언 키
+        ({"a5_atr_period": "빠르게"}, "숫자가 아닙니다"),                  # 비수치
+        ({}, "변주할 다이얼이 없습니다"),                                  # 빈 변주
+    ):
+        result = desk_data.save_parameter_variation("A5_htf_day_pullback", overrides)
+        assert "ok" not in result and needle in result["error"], (overrides, result)
+
+    bound = desk_data.save_parameter_variation(
+        "L1_fvg_reclaim_day", {"fvg_entry_trigger_wait_seconds": 1800}
+    )
+    assert "ok" not in bound and "construction-bound" in bound["error"]
+    assert desk_data.save_parameter_variation("NOPE", {"x": 1})["error"]
+    assert not bundles.exists(), "거절된 변주가 디스크에 남았습니다"
+
+
+def test_the_backtest_page_renders_comparison_and_variation(desk_server):
+    """생산자만 만들고 끝내지 않는다(§3-O) — 두 엔드포인트와 그 키를 화면이 실제로 읽는다."""
+    from pathlib import Path
+
+    with urllib.request.urlopen(desk_server + "/api/replay/entries", timeout=20) as resp:
+        entries = json.loads(resp.read())
+    assert entries.get("available") is True and isinstance(entries.get("entries"), list)
+    with urllib.request.urlopen(
+        desk_server + "/api/replay/dials?strategy=A5_htf_day_pullback", timeout=30
+    ) as resp:
+        dials = json.loads(resp.read())
+    assert dials["available"] is True and dials["dials"]
+
+    # 거절 경로를 HTTP 로 친다 — 라우트·CSRF 헤더 계약을 확인하되 디스크에 번들을 남기지 않는다.
+    code, body = _post(
+        desk_server, "/api/replay/variation",
+        {"strategy": "A5_htf_day_pullback", "overrides": {}},
+        {"X-Crypto-Desk": "1"},
+    )
+    assert code == 422 and "error" in body
+
+    ui = Path("scripts/ops/desk_ui.html").read_text(encoding="utf-8")
+    for needle in ("/api/replay/entries", "/api/replay/compare", "/api/replay/dials",
+                   "/api/replay/variation", "btCompare", "btSaveVariation",
+                   "btRenderVariationForm"):
+        assert needle in ui, f"백테스트 화면에 {needle} 배선이 없습니다"
+    # 비교표는 축·차이·경고를 전부 읽는다(빈칸을 조용히 넘기지 않는다).
+    for key in ("r.delta", "r.note", "j.warnings", "x.holdout_kr", "x.missing_note"):
+        assert key in ui, f"비교 뷰가 생산된 키를 읽지 않습니다: {key}"
+    # 15초 페이지 폴링이 입력 중인 변주 값·띄워둔 비교표를 지우지 않는다(로스터 해설 접힘과
+    # 같은 계열). 서명이 같으면 재렌더하지 않고, 실패 카드 뒤에는 서명을 지워 복구를 막지 않는다.
+    assert "host.getAttribute('data-sig') === signature && $('bt-var-strategy')" in ui
+    assert "host.getAttribute('data-sig') === signature && $('bt-cmp-body')" in ui
+    assert ui.count("host.removeAttribute('data-sig')") == 2
+
+
+def test_the_desk_layout_contract_reaches_every_page():
+    """레이아웃 계약(KPI 스트립 + 관제 그리드)이 전 페이지에 있다 — DESK_UI_CRITIQUE §8 P0."""
+    from pathlib import Path
+
+    ui = Path("scripts/ops/desk_ui.html").read_text(encoding="utf-8")
+    for strip in ("brief-strip", "watch-strip", "trade-strip", "roster-strip",
+                  "perf-strip", "grow-strip", "btest-strip"):
+        assert f'id="{strip}"' in ui, f"KPI 스트립 없음: {strip}"
+    # 성과 뷰의 떠 있던 메타 줄은 스트립 슬롯으로 흡수됐다(P0-3).
+    assert 'id="perf-meta"' not in ui
+    assert "원장 검증" in ui
 
 
 # ══ LLM 컨텍스트 단일 표면 (§2-D L1) ══════════════════════════════════════════

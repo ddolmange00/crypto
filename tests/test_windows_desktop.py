@@ -307,7 +307,6 @@ def test_teardown_serializes_bot_stop_before_next_owner_claim(monkeypatch, tmp_p
     monkeypatch.setattr(crypto_desk, "_DESK_LIFECYCLE_LOCK", tmp_path / "lifecycle.lock")
     monkeypatch.setattr(crypto_desk, "_port_in_use", lambda _port: False)
     monkeypatch.setattr(crypto_ctl, "open_positions", lambda: 0)
-    monkeypatch.setattr(crypto_ctl, "stop_dash", lambda *_args: 0)
 
     stop_entered = threading.Event()
     allow_stop = threading.Event()
@@ -394,7 +393,6 @@ def test_windows_taskkill_failure_preserves_owner_and_returns_failure(monkeypatc
         lambda seconds: clock.__setitem__("now", clock["now"] + seconds),
     )
     monkeypatch.setattr(crypto_ctl, "open_positions", lambda: 1)
-    monkeypatch.setattr(crypto_ctl, "stop_dash", lambda *_args: 0)
     monkeypatch.setattr(crypto_ctl, "port_listener_pids", lambda _port: [424242])
     crypto_desk._claim_owner("current-window")
 

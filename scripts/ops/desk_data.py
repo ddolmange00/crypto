@@ -2406,6 +2406,71 @@ def insights_payload(reader) -> dict:
     }
 
 
+# ── LLM 복기 패널 (구 :9102 전용 표면의 데스크 이관 — U-i 은퇴 집행 2026-08-17) ────────
+# 구 대시보드 ``/api/crypto/analysis`` 만 갖고 있던 두 면을 데스크가 가져온다:
+#   ① 청산 복기 집계(``ollama_reviews.sqlite3``  · 생산자 scripts/llm/ollama_trade_review.py)
+#   ② 관리 섀도우 비교(``ollama_manage_shadow.sqlite3`` · 생산자 scripts/llm/ollama_manage_shadow.py)
+# 둘 다 데스크의 LLM 사이클(crypto_desk._LLM_PRODUCERS)이 이미 돌리는 생산자이고, 읽기 함수는
+# ``dashboard/crypto_reader`` 가 이미 소유한다 — 여기서 SQL 을 다시 쓰지 않는다(이원화 금지).
+# LLM 산출은 **표시 전용**이다: 봇 매매·재판정에 쓰이지 않는다(섀도우 관측자).
+
+def llm_review_panel() -> dict:
+    """LLM 복기 2면(청산 채점 집계 · 관리 섀도우 비교)을 한 payload 로.
+
+    빈 결과를 "없음"으로 조용히 접지 않는다(§3-O⑤): 표본 0이면 그 사실과 **왜 비었는지**
+    (생산자·저장소 이름)를 함께 싣고, 읽기 실패는 사유 문자열로 표면화한다.
+    """
+    out: dict = {"available": True, "note": "로컬 LLM 사후 관측 — 봇 매매·재판정에 미사용(표시 전용)."}
+    try:
+        from dashboard.crypto_reader import (
+            _read_ollama_manage_shadow,
+            _read_ollama_reviews,
+        )
+    except Exception as exc:
+        return {"available": False, "reason": f"복기 리더 로드 실패: {type(exc).__name__}: {exc}"}
+
+    reviews = _cached("llm_reviews", 30.0, _read_ollama_reviews) or {}
+    shadow = _cached("llm_manage_shadow", 30.0, _read_ollama_manage_shadow) or {}
+
+    rows = reviews.get("reviews") or []
+    aggregate = sorted(
+        (a for a in (reviews.get("signal_aggregate") or []) if isinstance(a, dict)),
+        key=lambda a: -(a.get("n") or 0),
+    )
+    out["reviews"] = {
+        "count": len(rows),
+        "by_strategy": aggregate,
+        "recent": rows[-10:][::-1],
+        "producer": "scripts/llm/ollama_trade_review.py → ollama_reviews.sqlite3",
+        "blank_reason": None if rows else (
+            "채점된 청산이 아직 없습니다 — 청산 표본이 쌓이고 데스크 LLM 사이클이 한 번 돌면 채워집니다."
+        ),
+    }
+
+    total = shadow.get("total") or 0
+    agree = ((shadow.get("success") or {}).get("true") or 0)
+    fallback = ((shadow.get("fallback") or {}).get("true") or 0)
+    out["manage_shadow"] = {
+        "total": total,
+        # 동의율 = 봇의 결정론적 액션과 LLM 제안이 같았던 비율. 낮다고 봇이 틀린 것이 아니다
+        # (봇 = 안전선 포함 판정, LLM = 무권한 관측) — 화면 문구가 그 사실을 들고 다닌다.
+        "agree_pct": round(agree / total * 100, 1) if total else None,
+        "clamp_blocked": fallback,
+        "by_action": shadow.get("by_action") or [],
+        "by_tier": shadow.get("by_tier") or [],
+        "recent": shadow.get("recent") or [],
+        "producer": "scripts/llm/ollama_manage_shadow.py → ollama_manage_shadow.sqlite3",
+        "blank_reason": None if total else (
+            "관리 섀도우 표본 없음 — 열린 포지션의 관리 판정이 쌓여야 LLM 이 사후 논평합니다."
+        ),
+    }
+    for key in ("llm_reviews", "llm_manage_shadow"):
+        reason = _cached_reason(key)
+        if reason:
+            out.setdefault("read_errors", {})[key] = reason
+    return out
+
+
 # ── 보유 전략 roster (대표님 2026-08-01: "자동매매 페이지 안에 보유 전략 정리") ──────
 # 소스 = 무기 매니페스트 SSOT(auto_trade.weapons.*.manifest.SPEC) + 실체결 성적 + 시나리오 큐.
 # 이름은 전부 한글 사전(영어 label 미노출 — label 의미 번역, 2026-08-01 실사양 대조).
@@ -3379,11 +3444,15 @@ def _arsenal_specs() -> dict:
         out = {}
         for spec in weapons.strategy_registry.active_specs:
             frozen = bound.get(spec.strategy_id, set())
+            keys = sorted(set(spec.parameters) - frozen)
             out[spec.strategy_id] = {
                 "label": spec.label,
                 "style": spec.style,
                 "sides": "/".join(sorted(s.value for s in spec.supported_sides)),
-                "parameters": sorted(set(spec.parameters) - frozen),
+                "parameters": keys,
+                # 현재값 = 조립된 SPEC 이 들고 있는 실값(변주 폼의 기준선). 키 목록과 같은
+                # 소스에서 같은 순간에 뽑는다 — 목록과 값이 다른 판을 보게 두지 않는다.
+                "parameter_values": {key: spec.parameters[key] for key in keys},
                 "construction_bound": sorted(frozen),
             }
         return out
@@ -3492,6 +3561,333 @@ def generate_bundle_from_draft(draft_id: int, draft_text: str) -> dict:
         "ok": True, "bundle_id": bundle.bundle_id, "strategy_id": sid,
         "file": path.name, "steps": len(doc.get("playbook", {}).get("steps") or []),
         "note": "번들 저장됨 — 백테스트 실행의 '번들' 드롭다운에서 선택",
+    }
+
+
+# ── 파라미터 변주 (U2 — 백테스트 페이지 1급화) ───────────────────────────────────
+# 자연어 초안 경로(LLM)와 **같은 착지점**(번들 파일 + 초안 큐 기록)을 쓰되, 수치는 대표님이 직접
+# 정한 값 그대로여야 하므로 LLM 을 태우지 않는다(왕복시키면 숫자가 바뀔 수 있다 — 변주의 정의 위반).
+# 검증은 생성기와 **같은 함수**를 부른다(app.composition.validate_parameter_overrides +
+# replay.bundle.bundle_from_document) — 규칙 이원화 0.
+
+def strategy_dials(strategy_id: str) -> dict:
+    """변주 폼 재료 — 그 전략의 오버라이드 가능한 다이얼과 **현재값**.
+
+    생성자로 굳은 키(construction_bound)는 값을 바꿔도 거동이 안 바뀌므로 목록에 올리지 않고,
+    "왜 없는지"를 같이 내보낸다(빈칸을 이유 없이 숨기지 않는다).
+    """
+    specs = _arsenal_specs()
+    if not specs:
+        return {"available": False, "reason": "무기고 SPEC 로드 실패 — 다이얼 목록을 만들 수 없습니다"}
+    spec = specs.get(str(strategy_id or ""))
+    if spec is None:
+        return {"available": False, "reason": f"'{strategy_id}' 는 보유 무기가 아닙니다"}
+    values = spec.get("parameter_values") or {}
+    return {
+        "available": True,
+        "strategy_id": strategy_id,
+        "label": spec["label"],
+        "style": spec["style"],
+        "sides": spec["sides"],
+        "dials": [
+            {"key": key, "value": values.get(key), "numeric": isinstance(values.get(key), (int, float))}
+            for key in spec.get("parameters") or []
+        ],
+        "construction_bound": spec.get("construction_bound") or [],
+        "note": "값을 바꾸면 번들로 저장되고 백테스트 '번들' 드롭다운에서 그대로 실행됩니다. "
+                "생성자 바인딩 다이얼은 오버라이드해도 거동이 바뀌지 않아 목록에서 제외합니다.",
+    }
+
+
+def save_parameter_variation(strategy_id: str, overrides: dict, notes: str = "") -> dict:
+    """다이얼 변주 → 번들 파일 저장(검증은 생성기와 동일 3겹, LLM 경유 없음)."""
+    sid = str(strategy_id or "")
+    specs = _arsenal_specs()
+    if not specs:
+        return {"error": "무기고 SPEC 로드 실패 — 변주를 검증할 수 없어 저장을 거부합니다"}
+    if sid not in specs:
+        return {"error": f"strategy_id '{sid}' 는 보유 무기가 아님"}
+    if not isinstance(overrides, dict) or not overrides:
+        return {"error": "변주할 다이얼이 없습니다 — 값을 하나 이상 바꿔주세요"}
+    cleaned: dict = {}
+    for key, raw in overrides.items():
+        try:
+            cleaned[str(key)] = float(raw)
+        except (TypeError, ValueError):
+            return {"error": f"다이얼 '{key}' 값이 숫자가 아닙니다: {raw!r}"}
+    from auto_trade.app.composition import (
+        WeaponAssemblyError,
+        validate_parameter_overrides,
+    )
+    try:
+        validate_parameter_overrides((sid,), cleaned)
+    except WeaponAssemblyError as exc:
+        return {"error": f"파라미터 오버라이드 거절: {exc}"}
+
+    base = _arsenal_specs()[sid].get("parameter_values") or {}
+    changed = ", ".join(
+        f"{key} {base.get(key)}→{value}" for key, value in sorted(cleaned.items())
+    )
+    stamp = _utc_now().strftime("%Y%m%d-%H%M%S")
+    document = {
+        "bundle_id": f"{_BUNDLE_ID_RE.sub('-', sid).strip('-')}-var-{stamp}",
+        "strategy_id": sid,
+        "notes": (notes or "").strip() or f"다이얼 변주 — {changed}",
+        "parameter_overrides": cleaned,
+        # 관리 매뉴얼은 변주 축이 아니다 — 기준 채점(스텝 0)과 같은 조건에서 파라미터만 비교한다.
+        "playbook": {"playbook_id": f"{sid.lower()}-var-{stamp}", "steps": []},
+    }
+    from auto_trade.replay.bundle import bundle_from_document
+    try:
+        bundle = bundle_from_document(document)
+    except Exception as exc:
+        return {"error": f"번들 검증 거절: {exc}"}
+
+    _BUNDLES_DIR.mkdir(parents=True, exist_ok=True)
+    slug = _BUNDLE_ID_RE.sub("-", bundle.bundle_id).strip("-")
+    path = _BUNDLES_DIR / f"{slug}.json"
+    n = 2
+    while True:
+        try:
+            with path.open("x", encoding="utf-8") as fh:
+                fh.write(json.dumps(document, ensure_ascii=False, indent=2))
+            break
+        except FileExistsError:
+            path = _BUNDLES_DIR / f"{slug}-{n}.json"
+            n += 1
+    return {
+        "ok": True,
+        "bundle_id": bundle.bundle_id,
+        "strategy_id": sid,
+        "file": path.name,
+        "overrides": cleaned,
+        "changed": changed,
+        "note": "변주 번들 저장됨 — 백테스트 실행의 '번들' 드롭다운에서 선택",
+    }
+
+
+# ── 성적표 비교 (U2 — 런 A vs B) ─────────────────────────────────────────────────
+# 비교 대상은 두 종류다: ①격리 런 리포트(data/replay/runs/*/report.json — 깔때기 전량)
+# ②배치 성적표 행(data/replay/batches/*.json — 전략별·홀드아웃 포함). 둘은 기록하는 축이
+# 다르므로 **없는 값을 0으로 위장하지 않고** None(미기록)으로 남기고, 그 사실을 화면이 말한다.
+
+_REPLAY_RUNS_ROOT = PROJECT_ROOT / "data" / "replay" / "runs"
+_REPLAY_BATCHES_ROOT = PROJECT_ROOT / "data" / "replay" / "batches"
+
+#: 비교표 행 정의 — (그룹, 키, 라벨, 소수자리, 단위). 부호 해석("좋다/나쁘다")은 붙이지 않는다.
+_COMPARE_ROWS: tuple[tuple[str, str, str, int, str], ...] = (
+    ("깔때기", "ticks", "틱", 0, ""),
+    ("깔때기", "scan_cell_observations", "관측 셀", 0, ""),
+    ("깔때기", "scan_candidates", "후보", 0, ""),
+    ("깔때기", "scenarios_materialized", "시나리오", 0, ""),
+    ("깔때기", "risk_evaluations", "리스크 판정", 0, ""),
+    ("깔때기", "entry_fills", "진입 체결", 0, ""),
+    ("깔때기", "closes", "청산", 0, ""),
+    ("성적", "win_rate_pct", "승률", 1, "%"),
+    ("성적", "net_r_sum", "합계 net-R", 2, "R"),
+    ("성적", "expectancy_r", "기대값", 2, "R"),
+    ("성적", "profit_factor", "Profit Factor", 2, ""),
+    ("성적", "realized_pnl", "실현손익", 2, "USDT"),
+    ("성적", "return_pct", "수익률", 2, "%"),
+    ("성적", "fees_paid", "수수료", 2, "USDT"),
+    ("성적", "max_drawdown_pct", "최대 낙폭", 2, "%"),
+    ("홀드아웃", "holdout_is_r", "학습구간(IS) 기대값", 2, "R"),
+    ("홀드아웃", "holdout_oos_r", "홀드아웃(OOS) 기대값", 2, "R"),
+    ("홀드아웃", "holdout_oos_closes", "홀드아웃 청산", 0, ""),
+)
+
+
+def _num(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _run_report_entry(run_dir: Path) -> dict | None:
+    report_path = run_dir / "report.json"
+    try:
+        doc = json.loads(report_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    dataset = doc.get("dataset") or {}
+    funnel = doc.get("funnel") or {}
+    econ = doc.get("economics") or {}
+    bundle = doc.get("bundle") or {}
+    window = f"{str(dataset.get('window_start') or '')[:10]}~{str(dataset.get('window_end') or '')[:10]}"
+    try:
+        completed_at = datetime.fromtimestamp(
+            report_path.stat().st_mtime, timezone.utc
+        ).isoformat(timespec="seconds")
+    except OSError:
+        completed_at = None
+    win_rate = _num(econ.get("win_rate"))
+    ret = _num(econ.get("return_fraction"))
+    dd = _num(econ.get("max_drawdown_fraction"))
+    return {
+        "id": f"run:{run_dir.name}",
+        "source": "run",
+        "source_kr": "격리 런",
+        "label": f"{run_dir.name} · {'/'.join(dataset.get('symbols') or []) or '?'} {window}",
+        "dataset_id": dataset.get("dataset_id"),
+        "dataset_digest": dataset.get("digest"),
+        "step_interval": dataset.get("step_interval"),
+        "strategy_id": bundle.get("strategy_id"),
+        "bundle_id": bundle.get("bundle_id"),
+        "manage_mode": doc.get("manage_mode"),
+        "completed_at": completed_at,
+        "metrics": {
+            "ticks": _num(funnel.get("ticks")),
+            "scan_cell_observations": _num(funnel.get("scan_cell_observations")),
+            "scan_candidates": _num(funnel.get("scan_candidates")),
+            "scenarios_materialized": _num(funnel.get("scenarios_materialized")),
+            "risk_evaluations": _num(funnel.get("risk_evaluations")),
+            "entry_fills": _num(funnel.get("entry_fills")),
+            "closes": _num(econ.get("closes")),
+            "win_rate_pct": None if win_rate is None else round(win_rate * 100, 1),
+            "net_r_sum": _num(econ.get("net_r_sum")),
+            "expectancy_r": _num(econ.get("net_r_average")),
+            "profit_factor": None,
+            "realized_pnl": _num(econ.get("realized_pnl")),
+            "return_pct": None if ret is None else round(ret * 100, 2),
+            "fees_paid": _num(econ.get("fees_paid")),
+            "max_drawdown_pct": None if dd is None else round(dd * 100, 2),
+            "holdout_is_r": None,
+            "holdout_oos_r": None,
+            "holdout_oos_closes": None,
+        },
+        # 런 리포트는 홀드아웃 분할을 저장하지 않는다(퀀트 리포트가 실행 직후 조립하는 축) —
+        # 미기록을 "미측정"이라 말하되 통과처럼 보이게 하지 않는다.
+        "holdout": None,
+        "holdout_kr": None,
+        "missing_note": "격리 런 리포트에는 홀드아웃 분할이 저장되지 않습니다(배치 성적표에만 기록).",
+    }
+
+
+def _batch_entries(path: Path) -> list[dict]:
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    window = doc.get("window") or {}
+    step = doc.get("step_interval")
+    try:
+        completed_at = datetime.fromtimestamp(
+            path.stat().st_mtime, timezone.utc
+        ).isoformat(timespec="seconds")
+    except OSError:
+        completed_at = None
+    out = []
+    for row in doc.get("rows") or []:
+        sid = row.get("strategy_id")
+        if not sid:
+            continue
+        ret = _num(row.get("return_fraction"))
+        dd = _num(row.get("max_drawdown_fraction"))
+        win = _num(row.get("win_rate"))
+        out.append({
+            "id": f"batch:{path.name}#{sid}",
+            "source": "batch",
+            "source_kr": "배치 성적표",
+            "label": f"{sid} · {doc.get('symbol') or '?'} "
+                     f"{window.get('start') or ''}~{window.get('end') or ''}"
+                     + (f" · {step}틱" if step else ""),
+            "dataset_id": doc.get("dataset_id"),
+            "dataset_digest": doc.get("dataset_digest"),
+            "step_interval": step,
+            "strategy_id": sid,
+            "bundle_id": row.get("playbook_id"),
+            "manage_mode": row.get("manage_mode") or doc.get("manage_mode"),
+            "completed_at": completed_at,
+            "metrics": {
+                "ticks": None,
+                "scan_cell_observations": None,
+                "scan_candidates": _num(row.get("candidates")),
+                "scenarios_materialized": None,
+                "risk_evaluations": None,
+                "entry_fills": _num(row.get("entry_fills")),
+                "closes": _num(row.get("closes")),
+                "win_rate_pct": None if win is None else round(win * 100, 1),
+                "net_r_sum": _num(row.get("net_r_sum")),
+                "expectancy_r": _num(row.get("expectancy_r")),
+                "profit_factor": _num(row.get("profit_factor")),
+                "realized_pnl": None,
+                "return_pct": None if ret is None else round(ret * 100, 2),
+                "fees_paid": _num(row.get("fees_paid")),
+                "max_drawdown_pct": None if dd is None else round(dd * 100, 2),
+                "holdout_is_r": _num(row.get("split_is_expectancy_r")),
+                "holdout_oos_r": _num(row.get("split_oos_expectancy_r")),
+                "holdout_oos_closes": _num(row.get("split_oos_closes")),
+            },
+            "holdout": row.get("split_consistency"),
+            "holdout_kr": HOLDOUT_CONSISTENCY_KR.get(
+                row.get("split_consistency"), row.get("split_consistency")
+            ),
+            "missing_note": None if row.get("split_consistency") else
+            "이 행은 홀드아웃을 측정한 적이 없습니다(구 성적표 batch_version≤4).",
+        })
+    return out
+
+
+def replay_entries() -> list[dict]:
+    """비교 가능한 완료 성적 전량(최근 완료 먼저)."""
+    entries: list[dict] = []
+    if _REPLAY_RUNS_ROOT.is_dir():
+        for run_dir in _REPLAY_RUNS_ROOT.iterdir():
+            if not run_dir.is_dir():
+                continue
+            entry = _run_report_entry(run_dir)
+            if entry is not None:
+                entries.append(entry)
+    if _REPLAY_BATCHES_ROOT.is_dir():
+        for path in sorted(_REPLAY_BATCHES_ROOT.glob("*.json")):
+            entries.extend(_batch_entries(path))
+    entries.sort(key=lambda e: e.get("completed_at") or "", reverse=True)
+    return entries
+
+
+def replay_comparison(id_a: str, id_b: str) -> dict:
+    """성적표 A vs B — 같은 축을 나란히 놓고 차이(B−A)를 낸다.
+
+    다른 데이터셋·다른 관리권한·다른 소스를 비교하면 숫자는 나오지만 뜻이 없다 — 막지 않고
+    **경고를 payload 에 실어** 화면이 그 사실을 말하게 한다(숨김이 아니라 표기).
+    """
+    by_id = {entry["id"]: entry for entry in replay_entries()}
+    left, right = by_id.get(str(id_a or "")), by_id.get(str(id_b or ""))
+    missing = [i for i, e in ((id_a, left), (id_b, right)) if e is None]
+    if missing:
+        return {"available": False, "reason": f"성적표를 찾지 못했습니다: {', '.join(map(str, missing))}"}
+
+    rows = []
+    for group, key, label, digits, unit in _COMPARE_ROWS:
+        a, b = left["metrics"].get(key), right["metrics"].get(key)
+        delta = round(b - a, digits) if (a is not None and b is not None) else None
+        rows.append({
+            "group": group, "key": key, "label": label, "unit": unit, "digits": digits,
+            "a": None if a is None else round(a, digits),
+            "b": None if b is None else round(b, digits),
+            "delta": delta,
+            "note": None if delta is not None else "한쪽이 이 축을 기록하지 않았습니다(미기록 ≠ 0)",
+        })
+
+    warnings = []
+    if left.get("dataset_digest") and right.get("dataset_digest") and \
+            left["dataset_digest"] != right["dataset_digest"]:
+        warnings.append("데이터셋이 다릅니다 — 같은 창에서 잰 성적이 아니므로 차이를 전략 우열로 읽지 마십시오.")
+    if left.get("step_interval") != right.get("step_interval"):
+        warnings.append(
+            f"틱 간격이 다릅니다({left.get('step_interval')} vs {right.get('step_interval')}) — 깔때기 수치는 직접 비교 불가."
+        )
+    if left.get("manage_mode") != right.get("manage_mode"):
+        warnings.append(
+            f"관리 권한이 다릅니다({left.get('manage_mode') or '미기재'} vs {right.get('manage_mode') or '미기재'}) — 채점 조건이 다릅니다."
+        )
+    if left.get("source") != right.get("source"):
+        warnings.append("소스가 다릅니다(격리 런 vs 배치 성적표) — 두 소스가 기록하는 축이 달라 빈칸이 생깁니다.")
+    return {
+        "available": True,
+        "a": {k: v for k, v in left.items() if k != "metrics"},
+        "b": {k: v for k, v in right.items() if k != "metrics"},
+        "rows": rows,
+        "warnings": warnings,
+        "note": "차이 = B − A. 부호의 좋고 나쁨은 붙이지 않습니다(축마다 방향이 다름).",
     }
 
 

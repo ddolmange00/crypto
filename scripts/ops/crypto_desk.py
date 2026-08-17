@@ -2,15 +2,21 @@
 
 대표님 확정(2026-08-01): "대시보드 내용을 이 앱에다가 구현 — **대시보드는 이제 없어질거야.**"
 데이터는 `dashboard/crypto_reader.py`(순수 stdlib·sqlite ro)를 인프로세스로 직접 호출한다 —
-읽기 로직은 복제하지 않고(이원화 금지), 은퇴 대상은 FastAPI/uvicorn 웹서버 껍데기(:9102)뿐.
+읽기 로직은 복제하지 않고(이원화 금지), 은퇴 대상이던 FastAPI/uvicorn 웹서버 껍데기(:9102,
+`dashboard/app.py`)는 **2026-08-17 삭제 완료**다(U-i). 마지막 미이관 표면이던 LLM 복기 2면은
+`/api/llm/reviews` 로 이관됐다.
 
 * GET  ``/``            — 앱 UI(``desk_ui.html``: 로딩→홈/브리핑/자동매매/성과/백테스트).
 * GET  ``/api/status``  — 봇(프로세스 프로브)·kill·포지션 요약.
 * GET  ``/api/trade`` · ``/api/overview`` · ``/api/briefing`` — 구 대시보드 내용의 앱 자체 데이터면.
 * GET  ``/api/context`` — LLM 컨텍스트 단일 표면(스키마 버전·섹션별 as_of·토큰 예산·절단 선언).
+* GET  ``/api/llm/reviews`` — LLM 복기 2면(청산 채점 집계 · 관리 섀도우 비교 — 표시 전용).
+* GET  ``/api/replay/entries`` · ``/api/replay/compare`` — 완료 성적 목록 / A vs B 비교(차이 열).
+* GET  ``/api/replay/dials`` — 전략별 오버라이드 가능 다이얼 + 현재값(변주 폼 재료).
 * POST ``/api/ctl``     — {target: bot, action: start|stop|restart} → ``./ctl`` 위임.
 * POST ``/api/kill``    — {op: manual|clear, reason} → ``python3 -m auto_trade.app kill-manual/clear``.
 * POST ``/api/bundle_draft`` — 자연어 전략 초안 큐(Replay Lab 입력 대기열).
+* POST ``/api/replay/variation`` — 다이얼 변주 → 번들 저장(LLM 미경유, 조립과 같은 검증).
 
 안전 계약:
 * **바인드 = 127.0.0.1 고정** (외부 노출 없음). 모든 제어는 기존 운영 SSOT(``./ctl``·app CLI)로
@@ -47,7 +53,7 @@ CTL = PROJECT_ROOT / "ctl"
 CTL_PY = PROJECT_ROOT / "scripts" / "ops" / "crypto_ctl.py"
 DESK_HOST = "127.0.0.1"
 DESK_PORT = int(os.environ.get("CRYPTO_DESK_PORT") or 9103)
-# (2026-08-01 대표님 확정) 대시보드 프로세스는 은퇴 수순 — 데스크는 :9102에 어떤 의존도 없다.
+# (2026-08-17 U-i) 구 대시보드(:9102)는 삭제됐다 — 데스크는 그 포트에 어떤 의존도 없다.
 _CTL_TIMEOUT_SECONDS = 120.0  # ctl bot restart는 graceful 유예+SIGKILL escalate까지 품는다
 _OBSERVE_AUTOSTART_TIMEOUT_SECONDS = 30.0
 _NOTIFY_POLL_SECONDS = 10.0
@@ -277,7 +283,7 @@ def _spawn_logged_detached(cmd: list[str]) -> subprocess.Popen:
 # ── 데이터 = crypto_reader 인프로세스 직독 (2026-08-01 대표님 확정: 대시보드 은퇴) ──────────
 # "대시보드 내용을 이 앱에다가 구현 — 대시보드는 이제 없어질거야." 읽기 로직은 복제하지 않고
 # dashboard/crypto_reader.py(순수 stdlib·sqlite ro)를 이 프로세스가 직접 호출한다(이원화 금지 —
-# 은퇴 대상은 FastAPI/uvicorn 웹서버 껍데기뿐). 실측: v3_admin 0.91s·v3_account 0.4s·
+# 삭제된 것은 FastAPI/uvicorn 웹서버 껍데기뿐). 실측: v3_admin 0.91s·v3_account 0.4s·
 # daily_review 0.01s — 구 HTTP 경유(15s+ 관측)의 렉이 여기서 해소된다.
 import sys as _sys
 
@@ -1119,6 +1125,13 @@ class DeskHandler(BaseHTTPRequestHandler):
         if self.path == "/api/llm/status":
             self._json(200, _llm_status(probe=True))
             return
+        if self.path == "/api/llm/reviews":
+            # LLM 복기 2면(청산 채점 집계 · 관리 섀도우 비교) — 구 :9102 전용 표면의 이관처.
+            # 생산자는 이 프로세스의 LLM 사이클이 이미 돌린다(_LLM_PRODUCERS).
+            import desk_data
+            payload = _cached("llm_reviews_panel", desk_data.llm_review_panel)
+            self._json(200, payload or _unavailable("llm_reviews_panel"))
+            return
         if self.path.startswith("/api/context"):
             # LLM 컨텍스트 단일 표면 — "지금 상태 + 최근 판정 + 그 근거"를 스키마 버전·토큰
             # 예산과 함께 한 번에 준다(§2-D L1). 읽기 전용이고 조립 SSOT 는 desk_data.llm_context
@@ -1188,6 +1201,30 @@ class DeskHandler(BaseHTTPRequestHandler):
             payload = dict(_REPLAY_STATE)
             payload.update(_replay_progress())
             self._json(200, payload)
+            return
+        if self.path == "/api/replay/entries":
+            # 비교 가능한 완료 성적 목록(격리 런 리포트 + 배치 성적표 행) — 비교 UI 의 선택지.
+            import desk_data
+            entries = _cached("replay_entries", desk_data.replay_entries)
+            if entries is None:
+                self._json(200, _unavailable("replay_entries"))
+                return
+            self._json(200, {"available": True, "entries": entries})
+            return
+        if self.path.startswith("/api/replay/compare"):
+            import urllib.parse
+            import desk_data
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            self._json(200, desk_data.replay_comparison(
+                (query.get("a") or [""])[0], (query.get("b") or [""])[0]
+            ))
+            return
+        if self.path.startswith("/api/replay/dials"):
+            # 파라미터 변주 폼 재료 — 전략의 오버라이드 가능 다이얼 + 현재값(SPEC 인용).
+            import urllib.parse
+            import desk_data
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            self._json(200, desk_data.strategy_dials((query.get("strategy") or [""])[0]))
             return
         if self.path == "/api/roster":
             # 보유 전략 정리(자동매매 '보유 전략' 탭) — 무기 매니페스트 SSOT + 성적 join.
@@ -1390,6 +1427,30 @@ class DeskHandler(BaseHTTPRequestHandler):
                 )
                 self._json(200 if result.get("ok") else 422, result)
                 return
+            if self.path == "/api/replay/variation":
+                # 다이얼 변주 → 번들 저장. 자연어 초안과 **같은 착지점**(번들 파일 + 초안 큐 기록)
+                # 이되 수치는 대표님이 정한 값 그대로다(LLM 왕복 없음 — 숫자가 바뀌면 변주가 아님).
+                import desk_data
+                overrides = payload.get("overrides")
+                result = desk_data.save_parameter_variation(
+                    str(payload.get("strategy") or ""),
+                    overrides if isinstance(overrides, dict) else {},
+                    str(payload.get("notes") or ""),
+                )
+                if result.get("ok"):
+                    import datetime as _dt
+                    _DRAFTS_PATH.parent.mkdir(parents=True, exist_ok=True)
+                    with open(_DRAFTS_PATH, "a", encoding="utf-8") as handle:
+                        handle.write(json.dumps({
+                            "type": "parameter_variation",
+                            "strategy_id": result.get("strategy_id"),
+                            "bundle_id": result.get("bundle_id"),
+                            "file": result.get("file"),
+                            "overrides": result.get("overrides"),
+                            "at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
+                        }, ensure_ascii=False) + "\n")
+                self._json(200 if result.get("ok") else 422, result)
+                return
             if self.path == "/api/replay/run":
                 # 백테스트 실행 — 재생은 격리 store·모의 체결(실거래 capability 0, driver가 assert 소유)
                 self._json(200, _replay_start(
@@ -1450,13 +1511,14 @@ def _teardown(owner_token: str | None = None) -> int:
 
     앱 수명주기 결합의 종료 절반: 셸이 종료 직전 이 CLI 를 분리 프로세스로 띄운다(--ensure 의
     거울). 종료 순서와 도리:
-      ① 봇 — **열린 포지션이 있으면 남긴다**(보호 SL/TP 시뮬·관리 루프가 계속 돌아야 한다.
-        kill=진입 차단이지 탈출 차단 아님과 같은 도리 — 앱을 닫았다고 보호를 죽이지 않는다).
-        포지션 0 이면 graceful 종료(crypto_ctl.stop_bot — SIGTERM→유예→SIGKILL escalate 내장,
-        타 프로젝트 hard-exclude 소유증명 포함).
-      ② 레거시 대시보드(:9102) — 떠 있으면 같이 내린다(은퇴 표면).
-      ③ 데스크 자신 — 서명 헤더로 소유를 증명한 포트 점유자만 SIGTERM. 마지막에 내리는 이유:
-        ①②가 데스크의 reader 를 쓰지는 않지만, 실패 메시지를 남길 표면을 먼저 죽이지 않는다.
+      ① 봇 — 판정 기준은 **자동매매 토글**이다(대표님 계약 2026-08-10 — 구 "열린 포지션이
+        있으면 남긴다" 기준을 대체했다. 아래 본문이 SSOT). ON 이면 앱만 내리고 봇은 남기고,
+        OFF 면 graceful 종료(crypto_ctl.stop_bot — SIGTERM→유예→SIGKILL escalate 내장,
+        타 프로젝트 hard-exclude 소유증명 포함) + 열린 포지션이 있으면 그 사실을 표면화한다.
+      ② 데스크 자신 — 서명 헤더로 소유를 증명한 포트 점유자만 SIGTERM. 마지막에 내리는 이유:
+        ①이 데스크의 reader 를 쓰지는 않지만, 실패 메시지를 남길 표면을 먼저 죽이지 않는다.
+      (구 ②단계였던 레거시 대시보드(:9102) 정리는 2026-08-17 은퇴 완료로 사라졌다 —
+       프로세스도 CLI 타깃도 더는 존재하지 않는다.)
     """
     import signal as _signal
 
@@ -1496,7 +1558,6 @@ def _teardown(owner_token: str | None = None) -> int:
                     file=sys.stderr,
                 )
             exit_code |= crypto_ctl.stop_bot(crypto_ctl.DEFAULT_GRACE_SEC, False)
-        exit_code |= crypto_ctl.stop_dash(crypto_ctl.DEFAULT_GRACE_SEC, False)
 
         desk_stopped = not _port_in_use(DESK_PORT)
         if _port_in_use(DESK_PORT):
@@ -1673,7 +1734,7 @@ def main() -> None:
     parser.add_argument("--observe-autostart", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--owner-token", help=argparse.SUPPRESS)
     parser.add_argument("--teardown", action="store_true",
-                        help="앱 종료 훅 — 봇(포지션 0일 때)·대시보드·데스크를 전부 내린다")
+                        help="앱 종료 훅 — 자동매매 토글이 OFF 면 봇까지, 그리고 데스크를 내린다")
     args = parser.parse_args()
     if args.teardown:
         raise SystemExit(_teardown(args.owner_token))

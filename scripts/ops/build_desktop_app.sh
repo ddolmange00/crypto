@@ -3,7 +3,9 @@
 # 산출: desktop/CryptoTrader.app/Contents/MacOS/CryptoTrader (컴파일 바이너리, arm64)
 set -euo pipefail
 
-ROOT="/Users/ljm/CRYPTO_PROJECT"
+# 루트는 이 스크립트 위치에서 유도한다(하드코딩 금지 — 체크아웃 위치가 기기마다 다르다).
+# ${0:A} = 이 파일의 절대경로, :h 두 번 = scripts/ops → scripts → 루트.
+ROOT="${CRYPTO_PROJECT_ROOT:-${0:A:h:h:h}}"
 SRC="$ROOT/desktop/CryptoTraderShell.swift"
 APP="$ROOT/desktop/CryptoTrader.app"
 OUT="$APP/Contents/MacOS/CryptoTrader"
