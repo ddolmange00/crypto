@@ -31,6 +31,7 @@ the REST source; every fill is a public-book shadow simulation.
 from __future__ import annotations
 
 import logging
+import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -97,6 +98,7 @@ from auto_trade.infra.observation_snapshots import (
 )
 from auto_trade.infra.ownership import SqliteOwnershipStore
 from auto_trade.infra.scenario_store import SqliteScenarioStore
+from auto_trade.infra.sqlite_conn import SqliteConnectionPool
 from auto_trade.learn.calibration import SqliteCalibrationStore
 from auto_trade.learn.exit_review import LedgerKillEpisodeReader, SqliteExitReviewStore
 from auto_trade.learn.counterfactual import SqliteCounterfactualOutcomeStore
@@ -257,8 +259,12 @@ class AssembledRuntime:
             self.scan_disposition_store,
             self.capture_manifest,
             self.gex_observation_store,
+            # The LIVE kill authority owns no handle to close (it connects per call, by design —
+            # ``infra/kill.py``), so it has no ``close``; the replay-only pooled variant does. Hence
+            # the duck-typed skip rather than a type test.
+            self.authority_store,
         ):
-            if store is None:
+            if store is None or not hasattr(store, "close"):
                 continue
             try:
                 store.close()
@@ -469,6 +475,65 @@ class _RestProtectiveBackfill:
         return self.source.klines_range(symbol, timeframe, start_open, end_open)
 
 
+#: The authority store's connect timeout (``infra/kill.AuthorityVersionStore._connect``). Restated
+#: here because the replay-only pooled variant below must open with the SAME parameters, and a
+#: contract test pins the two together so a change there cannot silently diverge here.
+_AUTHORITY_SQLITE_TIMEOUT_SECONDS = 10.0
+
+
+class _ReplayPooledAuthorityVersionStore(AuthorityVersionStore):
+    """REPLAY-ONLY authority store that reuses one pooled handle per thread.
+
+    The live class is deliberately UNPOOLED and says why (``infra/kill.py``
+    ``AuthorityVersionStore._connect``): its fail-closed contract includes "the durable store file
+    was removed/replaced", and an idle handle would keep reading the old file instead of raising.
+    That reasoning is about a LIVE runtime, whose ``runtime.sqlite3`` is a long-lived operational
+    file an operator (or a restore) can swap under a running process.
+
+    A replay run's authority lives on a per-run store directory this process just created
+    (``replay/driver.run_replay`` -> ``runs_root/<run_id>``), nothing outside the run ever touches
+    it, and the run is a closed batch — so the detection those ~5 connects/tick buy has nothing to
+    detect, while the cost is real: 실측 2026-08-17 (Windows 11 / CPython 3.12.10, 5년 BTCUSDT
+    데이터셋 15m 600틱, 워밍업 20틱 분리) — the kill lane spent 13.26 ms/tick on 5.04 connects +
+    13.24 statements per tick, and it dropped to 2.21 ms/tick here (the residue is the lane's
+    portfolio-reduction read, not the authority). Almost none of the saving is the connect call
+    itself (0.40 ms): a FRESH connection re-parses the whole ``runtime.sqlite3`` schema on its first
+    statement, which made one ``read()`` cost 4.0 ms against 0.04 ms on a reused handle. The call
+    PATTERN is unchanged — the same 5 checkouts/tick, now served by 2 physical opens per RUN.
+
+    Behaviour is otherwise the base class's, untouched: it inherits every read/mutation method, so
+    the trip/release/fail-closed judgments are literally the same code. Only ``_connect`` differs,
+    and the pool opens with the SAME parameters the base class does (``timeout``,
+    ``isolation_level=None``, ``row_factory=sqlite3.Row``).
+
+    ``infra/sqlite_conn`` warns against pointing kill.py's ``with closing(self._connect()) as c, c:``
+    shape at a pooled store because it releases the handle at BOTH exits. Verified safe for these
+    three call sites (``_initialize``/``is_uninitialized``/``read``): the second release is a no-op
+    (``SqliteConnectionPool.release`` returns early once ``_checked_out_by`` is None) and **nothing
+    in any of them touches the connection after the block** — ``read`` returns from inside it, and
+    ``is_uninitialized`` only inspects rows it already fetched. A ``test_pooled_authority_seam``
+    test walks those paths through the pool and pins the parity.
+    """
+
+    def __init__(self, path: str | Path) -> None:
+        # Built BEFORE the base constructor: ``AuthorityVersionStore.__init__`` runs
+        # ``_initialize()``, which already calls ``_connect()``.
+        self._pool = SqliteConnectionPool(
+            str(path),
+            timeout=_AUTHORITY_SQLITE_TIMEOUT_SECONDS,
+            name="replay authority store",
+        )
+        super().__init__(path)
+
+    def _connect(self) -> sqlite3.Connection:
+        return self._pool.connect()
+
+    def close(self) -> None:
+        """Release this run's pooled handles (``AssembledRuntime.close``; safe to repeat)."""
+
+        self._pool.close()
+
+
 def open_authority_store(base_path: str | Path) -> AuthorityVersionStore:
     """Open ONLY the durable kill authority at a runtime data-dir (no full runtime assembly).
 
@@ -497,6 +562,7 @@ def build_runtime(
     playbook: Optional[ManagementPlaybook] = None,
     manage_mode: ManageMode = ManageMode.LATTICE,
     quarter_cooloff_seconds: Optional[float] = None,
+    pooled_authority_store: bool = False,
 ) -> AssembledRuntime:
     """Compose the paper-shadow runtime. ``transport`` is injected as a fake under test.
 
@@ -531,9 +597,24 @@ def build_runtime(
     REFUSED below unless BOTH a transport and a clock are injected (the replay harness's structural
     fingerprint — a live runtime builds both itself), so "replay-only" is a property of the
     composition root rather than a convention a future caller can quietly break.
+
+    ``pooled_authority_store`` (11_replay, 3라운드 perf) swaps the kill authority for
+    :class:`_ReplayPooledAuthorityVersionStore` — the SAME judgments over a reused connection. It is
+    replay-only under the SAME structural gate as ``manage_mode`` and for a policy reason: the
+    unpooled connect-per-call IS the live fail-closed contract (a swapped/removed store file must
+    raise), and that contract is not up for a performance trade on a live runtime. A live assembly
+    therefore gets the plain ``AuthorityVersionStore`` and cannot get anything else.
     """
     if not isinstance(manage_mode, ManageMode):
         raise ValueError("manage_mode must be a ManageMode")
+    if pooled_authority_store and (transport is None or clock is None):
+        # 같은 구조적 지문(transport+clock 동시 주입)을 요구한다 — 라이브에서는 authority 의
+        # 연결-매회-개설이 "스토어 파일 교체 감지"라는 fail-closed 계약 그 자체이므로(정책3),
+        # 그것을 성능으로 맞바꾸는 조립은 하네스 밖에서 존재할 수 없다.
+        raise ValueError(
+            "pooled_authority_store is a replay-only seam: it requires BOTH an injected transport "
+            "and an injected clock (a live runtime must keep the unpooled kill authority)"
+        )
     if manage_mode is not ManageMode.LATTICE and (transport is None or clock is None):
         # 리플레이 하네스는 **둘 다** 주입한다: 과거 데이터를 서빙하는 transport 와 그 과거를 가리키는
         # 가상 시계(ExchangeClock 은 그만한 오프셋을 정상적으로 거부하므로 리플레이는 시계를 우회할 수
@@ -644,7 +725,14 @@ def build_runtime(
     effect_store.set_fill_observer(notifier.on_fill)
     scenario_store = SqliteScenarioStore(main_db)
     ownership_store = SqliteOwnershipStore(main_db)
-    authority_store = effect_store.authority_store()
+    # ONE authority file either way: the pooled replay variant binds ``main_db``, which is the very
+    # path ``build_fee_injected_stores`` handed the effect store above (whose ``authority_store()``
+    # binds ``self._path``) — one authority row, one SSOT, two connection strategies.
+    authority_store = (
+        _ReplayPooledAuthorityVersionStore(main_db)
+        if pooled_authority_store
+        else effect_store.authority_store()
+    )
     # M9-a/M9-b durable attribution plane. It lives on a DEDICATED ``learning_db`` file (NOT main_db),
     # so a learning-sink write never contends for the effect store's write lock — a lock the manage
     # tick's execution truth holds on the critical path. Both stores also use a short connect timeout

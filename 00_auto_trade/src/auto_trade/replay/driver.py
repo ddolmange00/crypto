@@ -477,6 +477,15 @@ def run_replay(
         # 격자의 재량 액션은 집행되지 않고 09 원장에 사유와 함께 남는다(무엇을 억제했는지 셀 수 있다).
         manage_mode=REPLAY_MANAGE_MODE,
         quarter_cooloff_seconds=0.0,
+        # authority 연결 재사용 (3라운드 perf, 2026-08-17 실측 5년 15m 600틱): kill 틱이 매 틱
+        # authority 를 5.04회 연결·13.24문 실행하느라 13.26ms/틱(드라이브의 ~12~21%)을 썼고,
+        # 재사용 후 2.21ms/틱 이 됐다. 비용의 본체는 connect 자체(0.40ms)가 아니라 **새 연결이
+        # 매번 runtime.sqlite3 스키마를 다시 파싱**하는 것이다(read() 4.0ms → 0.04ms). 라이브가
+        # 연결을 매번 새로 여는 이유는 "스토어 파일이 교체·삭제되면 fail-closed 로 죽는다"는
+        # 계약인데(infra/kill.py), 리플레이의 authority 는 **이 프로세스가 방금 만든 런 전용
+        # 파일**이고 아무도 그것을 바꾸지 않는다. 판정 코드는 그대로다(같은 클래스 상속,
+        # _connect 만 다름) — 조립에서만 갈린다. 30일 풀런 report.json 은 sha256 동일.
+        pooled_authority_store=True,
     )
     logger.info(
         "replay run %s: %d ticks over %s..%s (%s bars, dataset=%s)",
