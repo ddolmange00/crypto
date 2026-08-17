@@ -261,4 +261,9 @@ def test_ui_renderer_consumes_secondary_pending_legs_and_bands() -> None:
         encoding="utf-8"
     )
     assert "(j.plan?.pending_legs || []).slice(1)" in html
-    assert "pendingBands" in html
+    # 진입밴드 조립은 U3 이후 두 렌더러(lightweight-charts primitive · 캔버스)가 공유하는
+    # watchEntryBands 하나가 소유한다 — pending_legs 전부가 밴드가 되는 계약은 그대로다.
+    assert "function watchEntryBands(plan)" in html
+    assert "plan.pending_legs && plan.pending_legs.length" in html
+    assert "lwcWatch.band.setBands(watchEntryBands(plan))" in html      # lightweight-charts primitive
+    assert "for (const band of watchEntryBands(plan))" in html          # 캔버스 폴백

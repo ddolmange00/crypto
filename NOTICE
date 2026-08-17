@@ -1,0 +1,35 @@
+CRYPTO_PROJECT — third-party notices
+
+이 저장소의 데스크 UI(scripts/ops/desk_ui.html)는 아래 제3자 저작물을 브라우저 런타임에
+불러와 사용한다. 저장소가 사본을 재배포하지는 않으나(런타임 CDN 로드), 라이선스 고지와
+귀속 표기 의무는 그대로 이행한다.
+
+--------------------------------------------------------------------------------
+TradingView Lightweight Charts™
+--------------------------------------------------------------------------------
+Copyright (c) 2026 TradingView, Inc.
+https://github.com/tradingview/lightweight-charts
+
+Licensed under the Apache License, Version 2.0 (the "License"); you may not use
+this file except in compliance with the License. You may obtain a copy of the
+License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software distributed
+under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+CONDITIONS OF ANY KIND, either express or implied. See the License for the
+specific language governing permissions and limitations under the License.
+
+귀속 표기(TradingView 요구사항): 라이브러리로 그린 차트 옆에 tradingview.com 링크를
+보이게 둔다. 본 저장소에서는 desk_ui.html 의 TV_ATTRIB 상수로 하드 배선되어 있으며
+(관찰 차트 카드 + 통계 차트 카드), 설정·플래그로 제거할 수 없다. 계약 잠금 테스트 =
+tests/test_crypto_desk.py::test_chart_attribution_is_hard_wired_next_to_every_chart.
+
+--------------------------------------------------------------------------------
+TradingView Charting Widget (tv.js)
+--------------------------------------------------------------------------------
+Copyright (c) TradingView, Inc. — https://www.tradingview.com/
+관찰 페이지의 "TradingView · 그리기 도구" 패널은 TradingView 가 제공하는 무료 임베드
+위젯(s3.tradingview.com/tv.js)이며 TradingView 이용약관을 따른다. 위젯 자체가 브랜드
+표기를 포함한다.

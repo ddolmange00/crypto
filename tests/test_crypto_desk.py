@@ -8,10 +8,16 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
 import threading
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
@@ -1276,3 +1282,76 @@ def test_daily_rollup_names_a_missing_ledger_instead_of_faking_zero(tmp_path):
     assert result["available"] is False
     assert "nope.sqlite3" in result["reason"]
     assert daily_rollup.daily_strategy_rows(rollup_db=tmp_path / "rollups.sqlite3") == []
+
+
+# ══ U3 차트 스택 (lightweight-charts + 캔버스 폴백) ═══════════════════════════
+#   렌더는 브라우저에서 도는 JS 라 파이썬으로 직접 못 본다 → ①정적 계약(귀속·버전 핀·폴백
+#   보존)은 여기서, ②실행 계약(3분기 렌더)은 node 하니스에서 잠근다.
+
+_UI_HTML = Path("scripts/ops/desk_ui.html")
+
+
+def _ui_source() -> str:
+    return _UI_HTML.read_text(encoding="utf-8")
+
+
+def _ui_script() -> str:
+    html = _ui_source()
+    start = html.index("<script>") + len("<script>")
+    return html[start:html.index("</script>", start)]
+
+
+def _node() -> str:
+    exe = shutil.which("node")
+    if not exe:
+        pytest.skip("node 미설치 — JS 계약 검사 생략")
+    return exe
+
+
+def test_chart_attribution_is_hard_wired_next_to_every_chart():
+    """TradingView 귀속(Apache-2.0 + TV 요구)은 템플릿 상수라 설정으로 끌 수 없다."""
+    ui = _ui_source()
+    assert "const TV_ATTRIB" in ui
+    assert "Charts by " in ui and 'href="https://www.tradingview.com/"' in ui
+    # 관찰 차트 카드와 통계 차트 카드 양쪽 템플릿이 그 상수를 박아 쓴다.
+    assert ui.count("${TV_ATTRIB}") == 2
+    # 조건부(플래그/설정)로 감싸지 않는다 — 상수 직삽입만 허용.
+    assert "TV_ATTRIB : ''" not in ui and "? TV_ATTRIB" not in ui
+    notice = Path("NOTICE").read_text(encoding="utf-8")
+    assert "lightweight-charts" in notice and "Apache License" in notice
+
+
+def test_chart_library_is_version_pinned_and_canvas_fallback_survives():
+    """CDN 은 정확한 버전 핀이고, 오프라인 경로인 캔버스 렌더는 삭제되지 않았다."""
+    ui = _ui_source()
+    assert re.search(r"lightweight-charts@\d+\.\d+\.\d+/dist/lightweight-charts\.standalone\.production\.js", ui)
+    for fn in ("function drawCandles(", "function drawSeries("):
+        assert fn in ui, f"캔버스 폴백 렌더러 소실: {fn}"
+    # 렌더러 선택은 이음매 두 함수만 한다(호출부가 렌더러를 직접 고르지 않는다).
+    assert "paintWatchChart($" not in ui
+    script = _ui_script()
+    assert script.count("drawCandles(") == 2      # 정의 1 + 이음매 폴백 1
+    assert script.count("drawSeries(") == 2
+
+
+def test_desk_ui_script_parses():
+    """node --check — 데스크 스크립트 전체 구문 검사."""
+    with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as fh:
+        fh.write(_ui_script())
+        path = fh.name
+    try:
+        proc = subprocess.run([_node(), "--check", path], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=60)
+        assert proc.returncode == 0, proc.stderr
+    finally:
+        os.unlink(path)
+
+
+def test_chart_render_harness_covers_lib_failure_and_no_data():
+    """헤드리스 렌더 하니스: lib-loaded / lib-failed→캔버스 / 무데이터 / 지연도착."""
+    proc = subprocess.run(
+        [_node(), "tests/desk_chart_harness.mjs"], capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=120,   # 하니스 출력은 UTF-8(윈도 기본 cp949 회피)
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "FAIL" not in proc.stdout, proc.stdout

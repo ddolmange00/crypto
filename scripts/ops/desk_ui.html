@@ -254,6 +254,11 @@ textarea:focus { border-color: var(--secondary); outline: none; }
   box-shadow: 0 6px 20px rgba(0,0,0,.45); white-space: nowrap;
 }
 .chart-tip.on { display: block; }
+/* U3 차트 스택 — lightweight-charts 컨테이너(<div>)와 캔버스 폴백이 같은 자리에 겹쳐 산다.
+   둘 중 하나만 display 로 살아나며, 결정은 renderer seam(paintWatchChart/paintSeriesChart) 소유. */
+.chart-lwc { position: relative; }
+.tv-attrib { font-size: 10.5px; color: var(--tertiary); text-align: right; padding: 4px 2px 0; }
+.tv-attrib a { color: var(--secondary); text-decoration: none; border-bottom: 1px solid var(--sep); }
 
 #toast { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%) translateY(8px);
   background: var(--surface-2); border-radius: 11px; padding: 10px 18px; font-size: 13px;
@@ -1450,10 +1455,401 @@ document.getElementById('perf-period').addEventListener('click', (e) => {
   if (lastPerfSeries) renderPerfCharts(lastPerfSeries);
 });
 
+/* ══════════════════════════════════════════════════════════════════════════════
+   U3 차트 스택 — TradingView lightweight-charts + 캔버스 폴백
+
+   구조: 렌더러를 고르는 이음매 함수가 축마다 하나씩(paintWatchChart·paintSeriesChart).
+   라이브러리가 실려 있으면 lightweight-charts, 아니면 **기존 캔버스 렌더**(drawCandles·
+   drawSeries)로 그린다. 데스크는 노트북이 망 밖에 있을 때도 정상 화면이어야 하므로
+   캔버스 렌더는 폐기 대상이 아니라 **동등한 오프라인 경로**다(삭제 금지).
+
+   귀속: lightweight-charts 는 Apache-2.0 이며 TradingView 는 "차트 옆에 보이는 귀속 링크"를
+   요구한다. TV_ATTRIB 를 템플릿 상수로 하드 배선해 설정·플래그로 끌 수 없게 한다
+   (루트 NOTICE 에 라이선스 고지 동반). 제거 = 라이선스 위반.
+
+   API 는 v5.2.1 표준 번들·타입정의로 실검증했다(createChart / addSeries(CandlestickSeries|
+   HistogramSeries|LineSeries|BaselineSeries) / createPriceLine / removePriceLine /
+   createSeriesMarkers / attachPrimitive / autoscaleInfoProvider / subscribeCrosshairMove).
+   버전은 고정 핀이며, 올릴 때 위 심볼을 그 버전 d.ts 로 다시 대조한다(v5 에서 v4 의
+   addCandlestickSeries·setMarkers 가 이미 제거된 전례).
+   ══════════════════════════════════════════════════════════════════════════════ */
+const LWC_SRC = 'https://unpkg.com/lightweight-charts@5.2.1/dist/lightweight-charts.standalone.production.js';
+const LWC_TIMEOUT_MS = 5000;   // 오프라인에서 화면이 늦게 뜨지 않도록 상한을 둔다
+const TV_ATTRIB = '<div class="tv-attrib">Charts by '
+  + '<a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">TradingView</a></div>';
+let lwcPromise = null, lwcState = 'idle', lwcPending = null;   // idle | loading | ready | failed
+
+function lwcLib() {
+  const L = window.LightweightCharts;
+  return (L && typeof L.createChart === 'function' && L.CandlestickSeries) ? L : null;
+}
+function lwcLoad() {
+  if (lwcLib()) { lwcState = 'ready'; return Promise.resolve(lwcLib()); }
+  if (lwcPromise) return lwcPromise;
+  lwcState = 'loading';
+  lwcPromise = new Promise((resolve) => {
+    let settled = false;
+    const settle = () => {
+      if (settled) return;
+      settled = true;
+      const lib = lwcLib();
+      lwcState = lib ? 'ready' : 'failed';
+      resolve(lib);
+    };
+    const s = document.createElement('script');
+    s.src = LWC_SRC; s.async = true;
+    s.onload = settle; s.onerror = settle;
+    setTimeout(settle, LWC_TIMEOUT_MS);
+    document.head.appendChild(s);
+  });
+  return lwcPromise;
+}
+/* 캔버스로 그린 뒤 라이브러리가 도착하면 한 번만 다시 그린다. 실패 판정(offline)이면
+   폴링마다 네트워크를 재시도하지 않는다 — 실패는 실패로 두고 캔버스로 산다. */
+function lwcWhenReady(repaint) {
+  if (lwcState === 'failed' || lwcState === 'ready') return;
+  const first = lwcPending === null;
+  lwcPending = repaint;
+  if (first) lwcLoad().then((lib) => { const fn = lwcPending; lwcPending = null; if (lib && fn) fn(); });
+}
+
+/* ── 관찰 차트: 두 렌더러가 공유하는 데이터 판정(이원화 방지) ── */
+const LV_ROLE_KR = { resistance: '저항', support: '지지', node: '매물대' };
+const LV_ROLE_RGB = { resistance: '255,69,58', support: '10,132,255', node: '235,235,245' };
+function lvColor(role, alpha) { return `rgba(${LV_ROLE_RGB[role] || LV_ROLE_RGB.node},${alpha})`; }
+/* 역할 표시 = '현재가 기준' 재분류(2026-08-01 대표님 실지적): 봇 role 라벨은 마지막 관측
+   시점 가격 기준이라, 봇 정지로 스냅샷이 낡으면 현재가 아래에 '저항'이 찍혀 뒤집혀 보인다.
+   좌표·종류·강도는 봇 값 그대로 — 위/아래 구분만 실시간 캔들 종가에 정렬(매물대는 종류 유지). */
+function watchChartLevels(lv, lastPx, showMicro) {
+  const all = [...(lv.supports || []), ...(lv.resistances || []), ...(lv.nodes || [])]
+    .filter(x => x.price != null && (x.structural || showMicro));
+  all.sort((a, b) => (b.structural - a.structural) || ((b.strength || 0) - (a.strength || 0)));
+  const kept = [];
+  for (const x of all) {
+    if (!kept.some(y => Math.abs(y.price - x.price) / x.price < 0.0006)) kept.push(x);
+  }
+  return kept.map((x) => {
+    const role = x.role === 'node' ? 'node' : (x.price > lastPx ? 'resistance' : 'support');
+    return { price: x.price, structural: !!x.structural, role, timeframe: x.timeframe || '',
+             label: `${LV_ROLE_KR[role] || ''} ${x.timeframe || ''}`.trim() };
+  });
+}
+function watchChartRange(candles, levels, plan) {
+  const prices = candles.flatMap(c => [c.h, c.l]);
+  let lo = Math.min(...prices), hi = Math.max(...prices);
+  for (const x of levels) {
+    if (x.structural && x.price > lo * 0.985 && x.price < hi * 1.015) { lo = Math.min(lo, x.price); hi = Math.max(hi, x.price); }
+  }
+  if (plan) {
+    for (const p of [plan.stop, plan.tp1, ...(plan.pending_legs || []).flatMap(x => [x.entry_low, x.entry_high])]) {
+      if (p != null && p > lo * 0.97 && p < hi * 1.03) { lo = Math.min(lo, p); hi = Math.max(hi, p); }
+    }
+  }
+  const pad = (hi - lo) * 0.06;
+  return { lo: lo - pad, hi: hi + pad };
+}
+function watchEntryBands(plan) {
+  if (!plan) return [];
+  const legs = (plan.pending_legs && plan.pending_legs.length)
+    ? plan.pending_legs : [{ entry_low: plan.entry_low, entry_high: plan.entry_high }];
+  return legs.filter(x => x.entry_low != null && x.entry_high != null)
+    .map(x => ({ low: Math.min(x.entry_low, x.entry_high), high: Math.max(x.entry_low, x.entry_high) }));
+}
+
+/* ── 이음매 ①: 관찰(봇 시야) 가격 차트 ── */
+function paintWatchChart(candles, markers, lv, plan, tfMs, showMicro) {
+  const box = $('bot-chart-lwc'), canvas = $('bot-chart');
+  const useCanvas = () => {
+    if (box) box.style.display = 'none';
+    if (canvas) canvas.style.display = '';
+    drawCandles(canvas, candles, markers, lv, plan, tfMs, showMicro);
+  };
+  const lib = lwcLib();
+  if (!lib || !box || !candles || !candles.length) {
+    useCanvas();
+    if (candles && candles.length) {
+      lwcWhenReady(() => { if (curPage === 'watch' && lastWatch) fillWatch(lastWatch, true); });
+    }
+    return;
+  }
+  try {
+    if (canvas) canvas.style.display = 'none';
+    box.style.display = '';
+    renderWatchLwc(lib, box, candles, markers, lv || {}, plan, tfMs, showMicro);
+    setChartFallbackNote('');
+  } catch (err) {
+    // 실패를 조용히 캔버스로 덮지 않는다 — 사유를 그 자리에 남기고 폴백한다.
+    console.error('lightweight-charts 관찰 차트 렌더 실패', err);
+    lwcWatchDispose();
+    setChartFallbackNote('고급 차트 렌더 실패 — 기본 렌더로 표시합니다 (' + ((err && err.message) || err) + ')');
+    useCanvas();
+  }
+}
+function setChartFallbackNote(text) {
+  const el = $('chart-fallback');
+  if (el) el.textContent = text || '';
+}
+
+let lwcWatch = null;   // { host, chart, candle, vol, lines, markers, band }
+function lwcWatchDispose() {
+  if (lwcWatch) lwcWatch.chart.remove();
+  lwcWatch = null;
+}
+function renderWatchLwc(lib, host, candles, markers, lv, plan, tfMs, showMicro) {
+  // lightweight-charts 계약: 시간축은 초 단위·오름차순·중복 없음.
+  const bars = [], vols = [];
+  let prevT = -Infinity;
+  for (const c of candles) {
+    const t = Math.floor(Number(c.t) / 1000);
+    if (!isFinite(t) || t <= prevT || c.o == null || c.h == null || c.l == null || c.c == null) continue;
+    prevT = t;
+    bars.push({ time: t, open: c.o, high: c.h, low: c.l, close: c.c });
+    vols.push({ time: t, value: Number(c.v) || 0, color: c.c >= c.o ? 'rgba(255,69,58,0.28)' : 'rgba(10,132,255,0.28)' });
+  }
+  if (bars.length < 2) throw new Error(`유효 캔들 ${bars.length}개 — 시간축 조립 불가`);
+
+  const fresh = !lwcWatch || lwcWatch.host !== host;
+  if (fresh) {
+    lwcWatchDispose();
+    host.innerHTML = '';
+    const chart = lib.createChart(host, {
+      autoSize: true,
+      layout: { background: { color: 'transparent' }, textColor: 'rgba(226,230,242,0.66)',
+                fontSize: 11, attributionLogo: true },
+      grid: { vertLines: { color: 'rgba(148,155,175,0.07)' }, horzLines: { color: 'rgba(148,155,175,0.07)' } },
+      rightPriceScale: { borderColor: 'rgba(148,155,175,0.14)', scaleMargins: { top: 0.05, bottom: 0.16 } },
+      timeScale: { borderColor: 'rgba(148,155,175,0.14)', timeVisible: true, secondsVisible: false },
+      crosshair: { mode: lib.CrosshairMode.Normal },
+      localization: { locale: 'ko-KR' },
+    });
+    // 국내 관례 유지: 상승 빨강 / 하락 파랑. 마지막가 점선 = 캔버스판 '현재' 선의 네이티브 대응.
+    const candle = chart.addSeries(lib.CandlestickSeries, {
+      upColor: '#FF453A', downColor: '#0A84FF',
+      borderUpColor: '#FF453A', borderDownColor: '#0A84FF',
+      wickUpColor: '#FF453A', wickDownColor: '#0A84FF',
+      priceLineVisible: true, priceLineColor: 'rgba(245,245,247,0.55)',
+      priceLineStyle: lib.LineStyle.Dashed, priceLineWidth: 1,
+    });
+    const vol = chart.addSeries(lib.HistogramSeries, {
+      priceScaleId: '', priceFormat: { type: 'volume' }, priceLineVisible: false, lastValueVisible: false,
+    });
+    vol.priceScale().applyOptions({ scaleMargins: { top: 0.88, bottom: 0 } });
+    lwcWatch = { host, chart, candle, vol, lines: [], markers: null, band: null };
+  }
+
+  const levels = watchChartLevels(lv, bars[bars.length - 1].close, showMicro);
+  // 세로 창은 정제된 bars 로 계산한다(결손 봉이 섞이면 NaN 창이 나와 스케일이 깨진다).
+  const range = watchChartRange(bars.map(b => ({ h: b.high, l: b.low })), levels, plan);
+  if (!isFinite(range.lo) || !isFinite(range.hi)) throw new Error('가격 창 계산 실패');
+  // 캔버스판과 같은 세로 창(구조 레벨·도면을 시야에 넣는 lo/hi) 을 강제한다.
+  lwcWatch.candle.applyOptions({ autoscaleInfoProvider: () => ({ priceRange: { minValue: range.lo, maxValue: range.hi } }) });
+  lwcWatch.candle.setData(bars);
+  lwcWatch.vol.setData(vols);
+
+  for (const pl of lwcWatch.lines) lwcWatch.candle.removePriceLine(pl);
+  lwcWatch.lines = [];
+  const addLine = (o) => lwcWatch.lines.push(lwcWatch.candle.createPriceLine(o));
+  for (const x of levels) {
+    if (x.price < range.lo || x.price > range.hi) continue;
+    addLine(x.structural
+      ? { price: x.price, color: lvColor(x.role, 0.8), lineWidth: 2, lineStyle: lib.LineStyle.Dashed,
+          axisLabelVisible: true, title: x.label }
+      : { price: x.price, color: lvColor(x.role, 0.22), lineWidth: 1, lineStyle: lib.LineStyle.SparseDotted,
+          axisLabelVisible: false, title: '' });
+  }
+  if (plan) {
+    // 트리거 전 도면이지 활성 손절/익절이 아니다 — 얇은 점선 + '대기' 라벨(캔버스판과 동일 계약).
+    if (plan.stop != null && plan.stop >= range.lo && plan.stop <= range.hi) {
+      addLine({ price: plan.stop, color: 'rgba(255,69,58,0.7)', lineWidth: 1, lineStyle: lib.LineStyle.Dashed,
+                axisLabelVisible: true, title: '대기손절' });
+    }
+    if (plan.tp1 != null && plan.tp1 >= range.lo && plan.tp1 <= range.hi) {
+      addLine({ price: plan.tp1, color: 'rgba(48,209,88,0.7)', lineWidth: 1, lineStyle: lib.LineStyle.Dashed,
+                axisLabelVisible: true, title: '대기익절' });
+    }
+  }
+
+  // 진입밴드 음영: lightweight-charts 에 박스 도형 API 가 없다 → 공식 권장 경로인 series primitive.
+  if (!lwcWatch.band) {
+    lwcWatch.band = makeEntryBandPrimitive();
+    lwcWatch.candle.attachPrimitive(lwcWatch.band);
+  }
+  lwcWatch.band.setBands(watchEntryBands(plan));
+
+  const t0 = candles[0].t, t1 = candles[candles.length - 1].t + tfMs;
+  const nearestBar = (sec) => {
+    let best = bars[0].time, dist = Infinity;
+    for (const b of bars) { const d = Math.abs(b.time - sec); if (d < dist) { dist = d; best = b.time; } }
+    return best;
+  };
+  const mk = (markers || []).map((m) => {
+    const ts = Date.parse(m.ts);
+    if (!(ts >= t0 && ts <= t1)) return null;
+    return { time: nearestBar(Math.floor(ts / 1000)), position: m.entry ? 'belowBar' : 'aboveBar',
+             shape: m.entry ? 'arrowUp' : 'arrowDown', color: '#FFD60A',
+             text: (m.entry ? '진입' : '청산') + (m.price != null ? ' ' + num(m.price, 1) : '') };
+  }).filter(Boolean).sort((a, b) => a.time - b.time);
+  if (lwcWatch.markers) lwcWatch.markers.setMarkers(mk);
+  else lwcWatch.markers = lib.createSeriesMarkers(lwcWatch.candle, mk);
+
+  if (fresh) lwcWatch.chart.timeScale().fitContent();   // 이후 폴링에서는 대표님 줌/팬을 보존
+}
+/* 진입밴드(대기 도면) 음영 primitive — 가격 2좌표를 팬 전폭 사각형으로 칠한다. */
+function makeEntryBandPrimitive() {
+  const state = { series: null, bands: [], requestUpdate: null };
+  const renderer = {
+    draw(target) {
+      if (!state.series || !state.bands.length) return;
+      target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
+        ctx.fillStyle = 'rgba(255,214,10,0.07)';
+        for (const b of state.bands) {
+          const yHigh = state.series.priceToCoordinate(b.high);
+          const yLow = state.series.priceToCoordinate(b.low);
+          if (yHigh == null || yLow == null) continue;
+          ctx.fillRect(0, Math.min(yHigh, yLow), mediaSize.width, Math.max(2, Math.abs(yLow - yHigh)));
+        }
+      });
+    },
+  };
+  const view = { zOrder: () => 'bottom', renderer: () => renderer };
+  return {
+    attached(param) { state.series = param.series; state.requestUpdate = param.requestUpdate; },
+    detached() { state.series = null; state.requestUpdate = null; },
+    paneViews() { return [view]; },
+    updateAllViews() { /* 밴드는 가격 고정이라 뷰 캐시가 없다 — draw 시 좌표를 즉시 계산한다 */ },
+    setBands(bands) {
+      state.bands = bands || [];
+      if (state.requestUpdate) state.requestUpdate();
+    },
+  };
+}
+
+/* ── 이음매 ②: 성과 통계 차트(막대/선/점선/영역) ── */
+/* 시간축(초). 실패는 NaN 으로 남겨 두고, 유효 시각이 2개 미만이면 캔버스로 간다(축을 지어내지 않는다). */
+function chartDaySec(date) {
+  const t = Date.parse(String(date) + 'T00:00:00Z');
+  return isFinite(t) ? Math.floor(t / 1000) : NaN;
+}
+function chartTsSec(ts) {
+  const t = Date.parse(String(ts));
+  return isFinite(t) ? Math.floor(t / 1000) : NaN;
+}
+const lwcSeriesCharts = new Map();   // canvasId -> { host, chart, series: [{api,name}] }
+function lwcSeriesDispose(id) {
+  const st = lwcSeriesCharts.get(id);
+  if (st) { st.chart.remove(); lwcSeriesCharts.delete(id); }
+}
+function paintSeriesChart(id, seriesList, opts = {}) {
+  const box = $(id + '-lwc'), canvas = $(id);
+  const useCanvas = () => {
+    if (box) box.style.display = 'none';
+    if (canvas) canvas.style.display = '';
+    drawSeries(canvas, seriesList, opts);
+  };
+  const lib = lwcLib();
+  // 시간축이 없으면(날짜·ts 파싱 불가) 인덱스축을 시간인 척 그리지 않는다 — 캔버스가 정직하다.
+  const usableTimes = (opts.times || []).filter(t => isFinite(t)).length;
+  if (!lib || !box || usableTimes < 2) {
+    useCanvas();
+    if (!lib && usableTimes >= 2) lwcWhenReady(() => { if (lastPerfSeries) renderPerfCharts(lastPerfSeries); });
+    return;
+  }
+  try {
+    if (canvas) canvas.style.display = 'none';
+    box.style.display = '';
+    renderSeriesLwc(lib, id, box, seriesList, opts);
+  } catch (err) {
+    console.error('lightweight-charts 통계 차트 렌더 실패: ' + id, err);
+    lwcSeriesDispose(id);
+    useCanvas();
+  }
+}
+function renderSeriesLwc(lib, id, host, seriesList, opts) {
+  const digits = opts.digits != null ? opts.digits : 1;
+  let st = lwcSeriesCharts.get(id);
+  if (!st || st.host !== host) {
+    lwcSeriesDispose(id);
+    host.innerHTML = '';
+    const chart = lib.createChart(host, {
+      autoSize: true,
+      layout: { background: { color: 'transparent' }, textColor: 'rgba(226,230,242,0.55)',
+                fontSize: 10, attributionLogo: true },
+      grid: { vertLines: { visible: false }, horzLines: { color: 'rgba(148,155,175,0.07)' } },
+      rightPriceScale: { borderColor: 'rgba(148,155,175,0.14)', scaleMargins: { top: 0.12, bottom: 0.08 } },
+      timeScale: { borderColor: 'rgba(148,155,175,0.14)', timeVisible: false },
+      crosshair: { mode: lib.CrosshairMode.Normal },
+      handleScale: { axisPressedMouseMove: false },
+      localization: { locale: 'ko-KR' },
+    });
+    st = { host, chart, series: [] };
+    lwcSeriesCharts.set(id, st);
+    chart.subscribeCrosshairMove((param) => lwcSeriesTip(id, param));
+  }
+  for (const s of st.series) st.chart.removeSeries(s.api);
+  st.series = [];
+
+  const times = opts.times || [];
+  const points = (data) => {
+    const out = [];
+    let prev = -Infinity;
+    for (let i = 0; i < data.length; i++) {
+      const t = times[i], v = data[i];
+      if (!isFinite(t) || t <= prev || v == null || !isFinite(v)) continue;
+      prev = t;
+      out.push({ time: t, value: Number(v) });
+    }
+    return out;
+  };
+  const priceFormat = { type: 'price', precision: digits, minMove: Math.pow(10, -digits) };
+  const common = { priceLineVisible: false, lastValueVisible: false, priceFormat };
+  for (const s of seriesList) {
+    const pts = points(s.data || []);
+    let api;
+    if (s.bars) {
+      api = st.chart.addSeries(lib.HistogramSeries, { ...common, base: 0 });
+      api.setData(pts.map(p => ({ ...p, color: p.value >= 0 ? 'rgba(255,69,58,0.85)' : 'rgba(10,132,255,0.85)' })));
+    } else if (s.fill) {
+      // 0 기준 채움(언더워터) — 캔버스판이 0선까지 칠하던 것과 같은 의미를 baseline 이 준다.
+      api = st.chart.addSeries(lib.BaselineSeries, {
+        ...common, baseValue: { type: 'price', price: 0 },
+        topLineColor: s.color, topFillColor1: s.fill, topFillColor2: s.fill,
+        bottomLineColor: s.color, bottomFillColor1: s.fill, bottomFillColor2: s.fill,
+        lineWidth: Math.max(1, Math.round(s.width || 2)),
+      });
+      api.setData(pts);
+    } else {
+      api = st.chart.addSeries(lib.LineSeries, {
+        ...common, color: s.color, lineWidth: Math.max(1, Math.round(s.width || 2)),
+        lineStyle: s.dash ? lib.LineStyle.Dashed : lib.LineStyle.Solid,
+      });
+      api.setData(pts);
+    }
+    st.series.push({ api, name: s.name || '' });
+  }
+  st.chart.timeScale().fitContent();
+}
+function lwcSeriesTip(id, param) {
+  const tip = $(id + '-tip'), st = lwcSeriesCharts.get(id);
+  if (!tip || !st) return;
+  if (!param.point || param.time == null || !param.seriesData) { tip.classList.remove('on'); return; }
+  const bits = st.series.map((s) => {
+    const d = param.seriesData.get(s.api);
+    const v = d == null ? null : (d.value != null ? d.value : d.close);
+    return v == null ? null : `${s.name ? s.name + ' ' : ''}${Number(v).toFixed(2)}`;
+  }).filter(Boolean);
+  if (!bits.length) { tip.classList.remove('on'); return; }
+  const day = new Date(Number(param.time) * 1000);
+  tip.textContent = (isFinite(day.getTime()) ? day.toISOString().slice(0, 10) + ' · ' : '') + bits.join(' · ');
+  tip.classList.add('on');
+  tip.style.left = Math.max(8, param.point.x + 12) + 'px';
+  tip.style.top = Math.max(8, param.point.y - 28) + 'px';
+}
+
 function chartCard(id, title, legend) {
   return `<div class="card t1"><h3>${title} ${legend ? `<span class="note">${legend}</span>` : ''}</h3>
-    <div class="chart-wrap"><canvas id="${id}" style="width:100%;height:180px"></canvas>
-    <div class="chart-tip" id="${id}-tip"></div></div></div>`;
+    <div class="chart-wrap"><div class="chart-lwc" id="${id}-lwc" style="width:100%;height:180px;display:none"></div>
+    <canvas id="${id}" style="width:100%;height:180px"></canvas>
+    <div class="chart-tip" id="${id}-tip"></div></div>${TV_ATTRIB}</div>`;
 }
 function sliceSeries(arr, period, dateKey) {
   if (!arr || !arr.length || period === 'all') return arr || [];
@@ -1571,23 +1967,23 @@ function renderPerfCharts(s) {
     <div class="col">${chartCard('ch-mtm', '시가평가 자산 (%)', '실현+미실현 · 회색=실현만')}
       ${chartCard('ch-uw', '언더워터 (고점 대비 %)', '')}</div></div>`;
   requestAnimationFrame(() => requestAnimationFrame(() => {
-    drawSeries($('ch-daily'), [
+    paintSeriesChart('ch-daily', [
       { data: daily.map(d => d.pnl), bars: true, name: '일 PnL' },
       { data: daily.map(d => d.cumulative), color: 'rgba(245,245,247,0.55)', width: 1.5, name: '누적' },
-    ], { zero: true, labels: daily.map(d => d.date), digits: 0 });
-    drawSeries($('ch-mtm'), [
+    ], { zero: true, labels: daily.map(d => d.date), times: daily.map(d => chartDaySec(d.date)), digits: 0 });
+    paintSeriesChart('ch-mtm', [
       { data: mtm.map(p => p.equity_pct), color: '#FF453A', name: '시가%' },
       { data: mtm.map(p => p.realized_pct), color: '#8E8E93', width: 1.5, name: '실현%' },
-    ], { zero: true, labels: mtm.map(p => (p.ts || '').slice(0, 10)), digits: 1 });
+    ], { zero: true, labels: mtm.map(p => (p.ts || '').slice(0, 10)), times: mtm.map(p => chartTsSec(p.ts)), digits: 1 });
     const gDates = growth.map(p => p.date);
     const bMap = Object.fromEntries(bench.map(p => [p.date, p.btc_cum_pct]));
-    drawSeries($('ch-growth'), [
+    paintSeriesChart('ch-growth', [
       { data: growth.map(p => p.growth_pct), color: '#FF453A', name: '성장' },
       { data: gDates.map(d => bMap[d] ?? null), color: '#8E8E93', width: 1.5, dash: true, name: 'BTC' },
-    ], { zero: true, labels: gDates, digits: 1 });
-    drawSeries($('ch-uw'), [
+    ], { zero: true, labels: gDates, times: gDates.map(chartDaySec), digits: 1 });
+    paintSeriesChart('ch-uw', [
       { data: uw.map(p => p.drawdown_pct), color: '#0A84FF', fill: 'rgba(10,132,255,0.12)', name: '낙폭' },
-    ], { zero: true, labels: uw.map(p => p.date), digits: 1 });
+    ], { zero: true, labels: uw.map(p => p.date), times: uw.map(p => chartDaySec(p.date)), digits: 1 });
   }));
 }
 function perfChartsFail(reason) {
@@ -1672,8 +2068,13 @@ function buildWatchSkeleton() {
         <span class="grow btnrow">
           ${Object.keys(TF_KR).map(tf => `<button class="btn mini ${tf === curTf ? 'onx' : ''}" onclick="setTf('${tf}')">${TF_KR[tf]}</button>`).join('')}
         </span></h3>
-      <canvas id="bot-chart" style="width:100%;height:360px"></canvas>
+      <div class="chart-wrap">
+        <div class="chart-lwc" id="bot-chart-lwc" style="width:100%;height:360px;display:none"></div>
+        <canvas id="bot-chart" style="width:100%;height:360px"></canvas>
+      </div>
+      ${TV_ATTRIB}
       <div style="font-size:11px;color:var(--tertiary);margin-top:6px" id="chart-legend"></div>
+      <div style="font-size:11px;color:var(--warn);margin-top:4px" id="chart-fallback"></div>
     </div>
     <div class="card" id="tv-card" style="padding:0;overflow:hidden">
       <div style="padding:8px 12px;font-size:11.5px;color:var(--secondary);border-bottom:1px solid var(--accent-line)">TradingView · 그리기 도구</div>
@@ -1976,7 +2377,7 @@ function fillWatch(j, silent) {
     `<span style="color:rgba(235,235,245,.45)">┄ 매물대</span>` +
     `${j.plan ? ' · <span style="color:#FF453A">┄ 대기손절</span> · <span style="color:#30D158">┄ 대기익절</span> (트리거 전 도면)' : ''}`;
   requestAnimationFrame(() => requestAnimationFrame(() =>
-    drawCandles($('bot-chart'), j.candles || [], markers, lv, j.plan, TF_MS[curTf], curTf === '15m')));
+    paintWatchChart(j.candles || [], markers, lv, j.plan, TF_MS[curTf], curTf === '15m')));
 
   const allRows = [...(lv.resistances || []), ...(lv.supports || []), ...(lv.nodes || [])];
   const roleKr = { resistance: '저항', support: '지지', node: '노드' };
@@ -2069,18 +2470,9 @@ function drawCandles(canvas, candles, markers, lv, plan, tfMs, showMicro) {
   const ctx = canvas.getContext('2d');
   const W = canvas.width = canvas.clientWidth * 2, Hh = canvas.height = canvas.clientHeight * 2;
   const PADR = 150, volH = Math.round(Hh * 0.12), priceH = Hh - volH - 8;
-  const all = [...(lv.supports || []), ...(lv.resistances || []), ...(lv.nodes || [])]
-    .filter(x => x.price != null && (x.structural || showMicro));
-  all.sort((a, b) => (b.structural - a.structural) || ((b.strength || 0) - (a.strength || 0)));
-  const kept = [];
-  for (const x of all) {
-    if (!kept.some(y => Math.abs(y.price - x.price) / x.price < 0.0006)) kept.push(x);
-  }
-  const prices = candles.flatMap(c => [c.h, c.l]);
-  let lo = Math.min(...prices), hi = Math.max(...prices);
-  for (const x of kept) { if (x.structural && x.price > lo * 0.985 && x.price < hi * 1.015) { lo = Math.min(lo, x.price); hi = Math.max(hi, x.price); } }
-  if (plan) { for (const p of [plan.stop, plan.tp1, ...(plan.pending_legs || []).flatMap(x => [x.entry_low, x.entry_high])]) { if (p != null && p > lo * 0.97 && p < hi * 1.03) { lo = Math.min(lo, p); hi = Math.max(hi, p); } } }
-  const pad = (hi - lo) * 0.06; lo -= pad; hi += pad;
+  // 레벨 선별·역할 재분류·세로 창은 lightweight-charts 경로와 같은 판정을 쓴다(이원화 방지).
+  const kept = watchChartLevels(lv || {}, candles[candles.length - 1].c, showMicro);
+  const { lo, hi } = watchChartRange(candles, kept, plan);
   const X = (i) => (i / (candles.length - 1)) * (W - PADR - 16) + 8;
   const Y = (v) => priceH - ((v - lo) / (hi - lo)) * (priceH - 20) - 10;
   const vmax = Math.max(...candles.map(c => c.v || 0), 1);
@@ -2090,24 +2482,16 @@ function drawCandles(canvas, candles, markers, lv, plan, tfMs, showMicro) {
     ctx.fillStyle = c.c >= c.o ? 'rgba(255,69,58,0.28)' : 'rgba(10,132,255,0.28)';
     ctx.fillRect(X(i) - bw / 2, Hh - h - 2, bw, h);
   });
-  // 역할 표시 = '현재가 기준' 재분류(2026-08-01 대표님 실지적): 봇 role 라벨은 마지막 관측
-  // 시점 가격 기준이라, 봇 정지로 스냅샷이 낡으면 현재가 아래에 '저항'이 찍혀 뒤집혀 보인다.
-  // 좌표·종류·강도는 봇 값 그대로 — 위/아래 구분만 실시간 캔들 종가에 정렬(매물대는 종류 유지).
-  const lastPx = candles[candles.length - 1].c;
-  const dispRole = (x) => x.role === 'node' ? 'node' : (x.price > lastPx ? 'resistance' : 'support');
-  const roleColor = (x, alpha) => dispRole(x) === 'resistance' ? `rgba(255,69,58,${alpha})`
-    : (dispRole(x) === 'support' ? `rgba(10,132,255,${alpha})` : `rgba(235,235,245,${alpha})`);
-  const roleName = { resistance: '저항', support: '지지', node: '매물대' };
   const inRange = kept.filter(x => x.price >= lo && x.price <= hi);
   for (const x of inRange.filter(x0 => !x0.structural)) {
-    ctx.strokeStyle = roleColor(x, 0.22); ctx.lineWidth = 1; ctx.setLineDash([2, 6]);
+    ctx.strokeStyle = lvColor(x.role, 0.22); ctx.lineWidth = 1; ctx.setLineDash([2, 6]);
     ctx.beginPath(); ctx.moveTo(0, Y(x.price)); ctx.lineTo(W - PADR, Y(x.price)); ctx.stroke();
   }
   const labeled = [];
   for (const x of inRange.filter(x0 => x0.structural).sort((a, b) => Y(a.price) - Y(b.price))) {
-    ctx.strokeStyle = roleColor(x, 0.8); ctx.lineWidth = 2; ctx.setLineDash([7, 5]);
+    ctx.strokeStyle = lvColor(x.role, 0.8); ctx.lineWidth = 2; ctx.setLineDash([7, 5]);
     ctx.beginPath(); ctx.moveTo(0, Y(x.price)); ctx.lineTo(W - PADR + 4, Y(x.price)); ctx.stroke();
-    labeled.push({ y: Y(x.price), color: roleColor(x, 0.95), text: `${roleName[dispRole(x)] || ''} ${x.timeframe || ''} ${num(x.price, 1)}` });
+    labeled.push({ y: Y(x.price), color: lvColor(x.role, 0.95), text: `${x.label} ${num(x.price, 1)}` });
   }
   if (plan) {
     // 이 도면은 항상 '대기'(트리거 전 시나리오 — 활성 포지션 SL/TP 아님, 2026-08-01 대표님
@@ -2122,12 +2506,10 @@ function drawCandles(canvas, candles, markers, lv, plan, tfMs, showMicro) {
       ctx.beginPath(); ctx.moveTo(0, Y(plan.tp1)); ctx.lineTo(W - PADR + 4, Y(plan.tp1)); ctx.stroke();
       labeled.push({ y: Y(plan.tp1), color: 'rgba(48,209,88,0.85)', text: '대기익절 ' + num(plan.tp1, 1) });
     }
-    const pendingBands = (plan.pending_legs && plan.pending_legs.length)
-      ? plan.pending_legs : [{entry_low: plan.entry_low, entry_high: plan.entry_high}];
-    for (const pending of pendingBands) if (pending.entry_low != null && pending.entry_high != null) {
+    for (const band of watchEntryBands(plan)) {
       ctx.fillStyle = 'rgba(255,214,10,0.07)';
-      ctx.fillRect(0, Math.min(Y(pending.entry_low), Y(pending.entry_high)), W - PADR,
-        Math.abs(Y(pending.entry_high) - Y(pending.entry_low)) || 2);
+      ctx.fillRect(0, Math.min(Y(band.low), Y(band.high)), W - PADR,
+        Math.abs(Y(band.high) - Y(band.low)) || 2);
     }
   }
   ctx.setLineDash([]);
