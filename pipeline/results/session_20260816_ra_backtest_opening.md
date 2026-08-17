@@ -31,6 +31,21 @@
 
 A3·sqlite 슬라이스 각각 2렌즈 opus REFUTE(code-reviewer+quant / safety-auditor+code-reviewer), 전 findings 3분류·채택분 전량 반영. 모델-독립(codex/grok)은 이 Windows 기기 미설치로 미수행 — **self-reviewed + 2-lens opus, no cross-model** 정직 표기. transport/dataset 슬라이스는 byte-identity 증명이 주 게이트.
 
+## 🚀 발사 기록 (2026-08-17 12:5x KST 추가)
+
+**5년 캠페인 발사** — 4 데이터셋 × 19전략, step 5m, baseline `hold_to_scenario_v1`
+manual-only(playbook_only) 채점, 데이터셋 순차(BTC→ETH→SOL→XRP)·로스터 2청크
+병렬(대표님 주간 사용 배려 — 새벽 4병렬 증속 예정), 로그 =
+`data/replay/logs/campaign_20260817/`. 발사 코드 버전 = `b121f928`(캠페인 중
+리플레이-영향 커밋 동결 — run_id 코드-digest 부재(B7)로 인한 버전 혼합 방지).
+
+발사 전 게이트 전부 통과: 4병렬 스모크(총 RSS 2.72GB·스톨 2.44×solo·4/4 완주)
+· 5년 전체 5,478 정산 funding 패리티 0 불일치 · byte-identity sha256 전 최적화
+라운드(총 4회 수술: transport 서빙 2회·kill 풀링·loader 지연화 2단계) 무결 유지.
+최적화 누적: RSS 6,385→712MB(−89%)·정상 틱 중앙값 ~46.6ms(quiet)·kill 레인
+13.5→2.2ms. 예상 소요: 2병렬 주간+4병렬 야간 혼합 ≈ 6~8일(BTC 선발대 정본
+성적표는 ~2.5일 내).
+
 ## 열린 다음 단계 (R-A 잔여)
 
 1. 다운로드 완주 확인(4심볼, bookTicker 제외 — 진행 중) → 새벽 idle A/B 재실측(A2 종결)
