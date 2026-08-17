@@ -440,6 +440,12 @@ def main() -> None:
     from auto_trade.replay._cli import configure_utf8_console
 
     configure_utf8_console()
+    # 캠페인 로그 위생(2026-08-18 실측): HistoricalTransport 가 fundingInfo 를 미서빙이라
+    # capture 가 매 틱 예외+트레이스백을 경고 로깅한다 — 분당 ~6MB × 4청크 = 며칠 캠페인에
+    # 수십 GB 디스크 오염. 채점(run_id·report 바이트)은 로깅과 무관하므로 CLI 진입점에서만
+    # 그 한 로거를 침묵시킨다(라이브 봇 경로 무접촉 — capture 의 로깅 계약은 그대로다).
+    # 근본 해소(transport 의 fundingInfo 서빙 또는 1회 기록)는 이월 #8-③ 소관.
+    logging.getLogger("auto_trade.observe.capture").setLevel(logging.CRITICAL)
     parser = argparse.ArgumentParser(description="R2 strategy scorecard batch")
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--strategies", default="", help="comma ids (default: all weapons)")
