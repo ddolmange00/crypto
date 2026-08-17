@@ -59,9 +59,9 @@ import hashlib
 import io
 import logging
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from auto_trade.replay.dataset import (
     BOOK_TICKER,
@@ -145,36 +145,82 @@ UNLOADED_SERIES: Tuple[str, ...] = (BOOK_TICKER.name,)
 
 @dataclass(frozen=True)
 class LoadedDataset:
-    """디스크 데이터셋 1개의 로드 결과 — manifest + 시리즈별 행 + provider."""
+    """디스크 데이터셋 1개의 로드 결과 — manifest + 시리즈별 행 + provider.
+
+    **시리즈는 요청될 때 만든다 (2026-08-17 RAM 수술).** 종전에는 로드가 계획된 전 시리즈를
+    한꺼번에 파싱해 들고 있었다 — 5년 데이터셋 실측 **RSS 5,711MB**(행 905만, 봉 1행당 ~688B).
+    그런데 한 런이 실제로 만지는 시리즈는 조립된 무기가 요구하는 것뿐이다(A5 단일 전략 실측:
+    klines 1m/3m/15m/1h + markPriceKlines **1m** + metrics + fundingRate — markPriceKlines
+    3m/5m/15m/1h/4h 와 klines 4h 는 **한 번도 요청되지 않는다** = 1,107MB 순수 낭비).
+    그래서 이 매핑은 파싱된 행이 아니라 **파싱 방법**을 들고 있다가 첫 요청에 만들고 기억한다.
+
+    결과 불변: 같은 키는 같은 행 시퀀스를 돌려주고(파싱·정렬·검증 규칙 동일), 만드는 **시점**만
+    미뤄진다. 무결성은 오히려 **두 번** 본다(게이트④ 강화): ``load_dataset`` 이 행을 만들지
+    않으면서 전 파티션의 sha256·크기·열 규약을 먼저 확인해 결함 데이터셋을 **런 시작 전에**
+    거절하고, 시리즈를 실제로 만들 때 바이트를 다시 대조해 로드 이후의 변조도 잡는다.
+    """
 
     manifest: DatasetManifest
-    series: Mapping[SeriesKey, Tuple[object, ...]]
+    #: SeriesKey -> 그 시리즈를 만드는 thunk. 값은 첫 호출에서 만들어져 캐시된다.
+    builders: Mapping[SeriesKey, Callable[[], Tuple[object, ...]]]
     #: 계획에는 있었으나 이 로더가 싣지 않은 시리즈(리포트가 인용한다).
     unloaded_series: Tuple[str, ...] = ()
     #: 거래소 규칙 스냅샷의 **와이어 텍스트 그대로**(없으면 ``None``). transport 가 이것을
     #: ``/fapi/v1/exchangeInfo`` 응답 몸통으로 그대로 되돌려준다 — 재직렬화·변형 0.
     exchange_info: Optional[str] = None
+    #: 이미 만들어진 시리즈(첫 요청 이후). frozen dataclass 이므로 생성자에서 채우지 않는다.
+    _materialized: Dict[SeriesKey, Tuple[object, ...]] = field(
+        default_factory=dict, repr=False, compare=False
+    )
+
+    @property
+    def series(self) -> Mapping[SeriesKey, Tuple[object, ...]]:
+        """이미 만들어진 시리즈만 보여주는 view (진단·테스트용).
+
+        **이 속성을 순회해 데이터셋 전체를 훑지 말 것** — 그러면 지연 로딩의 의미가 사라진다.
+        행이 필요하면 :meth:`provider` 를 쓴다.
+        """
+        return dict(self._materialized)
+
+    @property
+    def planned_series(self) -> Tuple[SeriesKey, ...]:
+        """이 데이터셋이 **공급할 수 있는** 시리즈 키 전량(만들어졌는지와 무관)."""
+        return tuple(sorted(self.builders, key=lambda key: (key.series, key.interval)))
 
     def provider(self, key: SeriesKey) -> Sequence[object]:
         """``HistoricalTransport`` provider 계약 — 없는 시리즈는 크게 비운다."""
-        rows = self.series.get(key)
-        if rows is None:
+        rows = self._materialized.get(key)
+        if rows is not None:
+            return rows
+        builder = self.builders.get(key)
+        if builder is None:
             raise HistoricalDatasetGap(
                 f"dataset {self.manifest.dataset_id} has no {key.series} for {key.symbol}"
                 + (f" @{key.interval}" if key.interval else "")
             )
+        rows = builder()
+        self._materialized[key] = rows
         return rows
 
     def bar_close_times(self, interval: str) -> Tuple[int, ...]:
-        """``interval`` 봉의 closeTime(ms) 오름차순 — 드라이버의 전진 좌표."""
+        """``interval`` 봉의 closeTime(ms) 오름차순 — 드라이버의 전진 좌표.
+
+        전진 좌표는 **정수 열 하나**면 충분하다. 종전에는 이것을 얻으려고 step 시리즈 전체를
+        메모리에 붙들었는데(5분 step 5년 = 52.5만 행 ~364MB), 여기서 쓰고 버리면 그 시리즈가
+        따로 요청되지 않는 한 행은 남지 않는다(A5 실측: step 5m klines 는 이 용도 외 미요청).
+        """
         key = SeriesKey(KLINES_SERIES, self.manifest.symbol, interval)
-        rows = self.series.get(key)
-        if rows is None:
+        builder = self.builders.get(key)
+        if builder is None:
             raise HistoricalDatasetGap(
                 f"dataset {self.manifest.dataset_id} has no klines @{interval}"
             )
         close_column = KLINE_CSV_HEADER.index("close_time")
-        return tuple(int(row[close_column]) for row in rows)  # type: ignore[index]
+        rows = self._materialized.get(key)
+        if rows is not None:
+            return tuple(int(row[close_column]) for row in rows)  # type: ignore[index]
+        # 이 호출만을 위해 만든 행은 좌표를 뽑고 버린다 — 캐시에 심지 않는다.
+        return tuple(int(row[close_column]) for row in builder())  # type: ignore[index]
 
 
 def load_dataset(dataset_dir: str | Path) -> LoadedDataset:
@@ -189,7 +235,7 @@ def load_dataset(dataset_dir: str | Path) -> LoadedDataset:
         raise DatasetIntegrityError(f"no {MANIFEST_FILENAME} at {root}")
     manifest = DatasetManifest.read(manifest_path)
 
-    rows_by_key: Dict[SeriesKey, List[object]] = {}
+    entries_by_key: Dict[SeriesKey, List[DatasetFile]] = {}
     loaded_files = 0
     for entry in manifest.files:
         if entry.status is not FileStatus.PRESENT:
@@ -199,17 +245,28 @@ def load_dataset(dataset_dir: str | Path) -> LoadedDataset:
             # 수백 MB 급이라 "쓰지도 않을 바이트를 통째로 메모리에 올려 해싱"이 그 자체로
             # 사고다. 무결성 대조는 **실제로 소비하는 파일**에 대한 계약이다.
             continue
-        payload = _verified_bytes(root, entry)
         key = SeriesKey(
             _SERIES_VOCABULARY[entry.series], manifest.symbol, entry.interval
         )
-        rows_by_key.setdefault(key, []).extend(
-            _parse_member(entry, payload, symbol=manifest.symbol)
-        )
+        entries_by_key.setdefault(key, []).append(entry)
         loaded_files += 1
 
-    series = {
-        key: tuple(_sorted_rows(key, rows)) for key, rows in rows_by_key.items()
+    # 사전 점검(게이트④ 보존): 행을 만들지 않고 **전 파티션**의 sha256·크기·열 규약을 지금
+    # 확인한다. 종전에는 전량 파싱이 이 둘을 겸했는데, 파싱을 미루면서 점검까지 미루면
+    # "9시간 런이 4만 틱째에 데이터셋 결함으로 죽는" 경로가 열린다 — 결함은 런 시작 전에
+    # 드러나야 한다. 바이트는 한 파일씩 읽고 버리므로 메모리는 평평하다(행을 안 만든다).
+    for key, entries in entries_by_key.items():
+        for entry in entries:
+            _parse_member(
+                entry,
+                _verified_bytes(root, entry),
+                symbol=manifest.symbol,
+                header_only=True,
+            )
+
+    builders = {
+        key: _series_builder(root, key, entries, symbol=manifest.symbol)
+        for key, entries in entries_by_key.items()
     }
     if manifest.excluded_series:
         # 의도적 미요청이라 이 로더에게는 "안 실은 시리즈"가 아니다(unloaded 와 다른 사실).
@@ -236,19 +293,55 @@ def load_dataset(dataset_dir: str | Path) -> LoadedDataset:
             ", ".join(unloaded),
         )
     logger.info(
-        "replay dataset loaded: id=%s digest=%s files=%d series=%d rows=%d",
+        "replay dataset planned: id=%s digest=%s files=%d series=%d "
+        "(rows are parsed on first request, not here)",
         manifest.dataset_id,
         manifest.digest,
         loaded_files,
-        len(series),
-        sum(len(rows) for rows in series.values()),
+        len(builders),
     )
     return LoadedDataset(
         manifest=manifest,
-        series=series,
+        builders=builders,
         unloaded_series=unloaded,
         exchange_info=_load_exchange_info(root, manifest),
     )
+
+
+def _series_builder(
+    root: Path,
+    key: SeriesKey,
+    entries: Sequence[DatasetFile],
+    *,
+    symbol: str,
+) -> Callable[[], Tuple[object, ...]]:
+    """한 시리즈를 **요청 시점에** 만드는 thunk (바이트 검증 → 파싱 → 정렬).
+
+    로드 시점과 규칙이 같다 — 순서만 미룬다. sha256 재대조도 여기서 일어나므로 손상된
+    파티션은 그 시리즈의 첫 행이 서빙되기 전에 :class:`DatasetIntegrityError` 로 실패한다
+    (게이트④의 보장은 "런이 소비하는 바이트를 대조한다"이지 "언제 대조하느냐"가 아니다).
+    """
+    ordered = tuple(entries)
+
+    def _build() -> Tuple[object, ...]:
+        rows: List[object] = []
+        for entry in ordered:
+            rows.extend(
+                _parse_member(
+                    entry, _verified_bytes(root, entry), symbol=symbol
+                )
+            )
+        built = tuple(_sorted_rows(key, rows))
+        logger.info(
+            "replay series materialized: %s@%s partitions=%d rows=%d",
+            key.series,
+            key.interval or "-",
+            len(ordered),
+            len(built),
+        )
+        return built
+
+    return _build
 
 
 # ── 거래소 규칙 스냅샷 ─────────────────────────────────────────────────────────────
@@ -335,8 +428,14 @@ def _verified_payload(
 
 
 # ── CSV 파싱 ─────────────────────────────────────────────────────────────────────
-def _parse_member(entry: DatasetFile, payload: bytes, *, symbol: str) -> List[object]:
-    """zip 1개(멤버 전량) → 시리즈별 행 목록."""
+def _parse_member(
+    entry: DatasetFile, payload: bytes, *, symbol: str, header_only: bool = False
+) -> List[object]:
+    """zip 1개(멤버 전량) → 시리즈별 행 목록.
+
+    ``header_only`` 는 **열 규약만** 확인하고 행을 만들지 않는다(로드 시점의 사전 점검).
+    같은 파서를 그대로 쓰므로 규약이 두 곳으로 갈라지지 않는다 — 검사 대상은 하나다.
+    """
     rows: List[object] = []
     try:
         with zipfile.ZipFile(io.BytesIO(payload)) as bundle:
@@ -347,7 +446,13 @@ def _parse_member(entry: DatasetFile, payload: bytes, *, symbol: str) -> List[ob
                 with bundle.open(member) as handle:
                     text = io.TextIOWrapper(handle, encoding="utf-8", newline="")
                     rows.extend(
-                        _parse_csv(entry, csv.reader(text), symbol=symbol, member=member)
+                        _parse_csv(
+                            entry,
+                            csv.reader(text),
+                            symbol=symbol,
+                            member=member,
+                            header_only=header_only,
+                        )
                     )
     except zipfile.BadZipFile as exc:
         raise DatasetIntegrityError(f"{entry.relative_path} is not a readable zip") from exc
@@ -355,26 +460,32 @@ def _parse_member(entry: DatasetFile, payload: bytes, *, symbol: str) -> List[ob
 
 
 def _parse_csv(
-    entry: DatasetFile, reader, *, symbol: str, member: str
+    entry: DatasetFile, reader, *, symbol: str, member: str, header_only: bool = False
 ) -> List[object]:
     where = f"{entry.relative_path}:{member}"
     if entry.series in (KLINES.name, MARK_PRICE_KLINES.name):
-        return _parse_kline_csv(reader, where=where)
+        return _parse_kline_csv(reader, where=where, header_only=header_only)
     if entry.series == FUNDING_RATE.name:
-        return _parse_funding_csv(reader, where=where)
+        return _parse_funding_csv(reader, where=where, header_only=header_only)
     if entry.series == METRICS.name:
-        return _parse_metrics_csv(reader, where=where, symbol=symbol)
+        return _parse_metrics_csv(
+            reader, where=where, symbol=symbol, header_only=header_only
+        )
     raise DatasetIntegrityError(f"no CSV contract for series {entry.series} ({where})")
 
 
-def _parse_kline_csv(reader, *, where: str) -> List[object]:
+def _parse_kline_csv(reader, *, where: str, header_only: bool = False) -> List[object]:
     rows: List[object] = []
     for index, raw in enumerate(reader):
         if not raw:
             continue
         if index == 0 and _is_header(raw[0]):
             _require_header(raw, KLINE_CSV_HEADER, where=where)
+            if header_only:
+                break
             continue
+        if header_only:
+            break
         if len(raw) < _KLINE_MIN_COLUMNS:
             raise DatasetIntegrityError(
                 f"{where} row {index} has {len(raw)} columns "
@@ -388,7 +499,7 @@ def _parse_kline_csv(reader, *, where: str) -> List[object]:
     return rows
 
 
-def _parse_funding_csv(reader, *, where: str) -> List[object]:
+def _parse_funding_csv(reader, *, where: str, header_only: bool = False) -> List[object]:
     rows: List[object] = []
     columns: Dict[str, int] = {}
     for index, raw in enumerate(reader):
@@ -397,7 +508,11 @@ def _parse_funding_csv(reader, *, where: str) -> List[object]:
         if index == 0 and _is_header(raw[0]):
             _require_header(raw, FUNDING_CSV_HEADER, where=where)
             columns = {name: position for position, name in enumerate(raw)}
+            if header_only:
+                break
             continue
+        if header_only:
+            break
         if not columns:
             # 헤더 없는 과거 파티션: 실측 열 순서를 좌표로 쓴다(이름이 없으니 순서가 계약).
             columns = {name: position for position, name in enumerate(FUNDING_CSV_HEADER)}
@@ -417,7 +532,9 @@ def _parse_funding_csv(reader, *, where: str) -> List[object]:
     return rows
 
 
-def _parse_metrics_csv(reader, *, where: str, symbol: str) -> List[object]:
+def _parse_metrics_csv(
+    reader, *, where: str, symbol: str, header_only: bool = False
+) -> List[object]:
     rows: List[object] = []
     header: Tuple[str, ...] = ()
     for index, raw in enumerate(reader):
@@ -432,7 +549,11 @@ def _parse_metrics_csv(reader, *, where: str, symbol: str) -> List[object]:
                 raise DatasetIntegrityError(
                     f"{where} metrics header is missing {missing} (header={list(header)})"
                 )
+            if header_only:
+                break
             continue
+        if header_only:
+            break
         if len(raw) != len(header):
             raise DatasetIntegrityError(
                 f"{where} row {index} has {len(raw)} columns for a {len(header)}-column header"

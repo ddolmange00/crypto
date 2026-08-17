@@ -339,6 +339,43 @@ def test_loader_builds_the_transport_row_shapes_from_archive_csv(tmp_path) -> No
     assert list(closes) == sorted(closes)
 
 
+def test_loader_defers_row_building_but_not_the_integrity_gate(tmp_path) -> None:
+    """행은 요청될 때 만들지만(RAM), 결함은 **런 시작 전에** 드러난다 (2026-08-17 RAM 수술).
+
+    지연 로딩의 위험은 두 가지이고 둘 다 여기서 잠근다:
+    ① **뒤늦은 실패** — 손상 파티션이 4만 틱째에 터지면 9시간 런이 통째로 버려진다.
+       그래서 로드는 행을 만들지 않으면서도 전 파티션의 sha256·크기·열 규약을 지금 확인한다.
+    ② **첫 요청 시점의 개찰** — 로드 이후 디스크가 바뀌었을 수도 있으므로, 시리즈를 실제로
+       만들 때 바이트를 **다시** 대조한다(조용히 오염된 행을 서빙하지 않는다).
+    """
+    dataset_root = build_dataset(tmp_path)
+    loaded = load_dataset(dataset_root)
+    # 로드 자체는 행을 만들지 않는다 — 만들어진 시리즈가 없다.
+    assert loaded.series == {}
+    assert loaded.planned_series  # 그래도 무엇을 공급할 수 있는지는 안다
+
+    manifest = DatasetManifest.read(dataset_root / MANIFEST_FILENAME)
+    entry = next(
+        item
+        for item in manifest.files
+        if item.series == KLINES.name
+        and item.interval == "15m"
+        and item.status is FileStatus.PRESENT
+    )
+    corrupted = bytearray((dataset_root / entry.relative_path).read_bytes())
+    corrupted[-1] ^= 0xFF
+    (dataset_root / entry.relative_path).write_bytes(bytes(corrupted))
+
+    # 로드 후에 손상된 파티션 = 첫 요청에서 크게 실패(조용한 오염 행 0).
+    with pytest.raises(DatasetIntegrityError, match="checksum mismatch"):
+        loaded.provider(SeriesKey(KLINES_SERIES, SYMBOL, "15m"))
+    # 실패한 시리즈는 캐시에 심기지 않는다 — 다음 요청도 같은 자리에서 실패한다.
+    with pytest.raises(DatasetIntegrityError, match="checksum mismatch"):
+        loaded.provider(SeriesKey(KLINES_SERIES, SYMBOL, "15m"))
+    # 손상되지 않은 다른 시리즈는 그대로 만들어진다(실패가 데이터셋 전체를 마비시키지 않는다).
+    assert loaded.provider(SeriesKey(FUNDING_RATE_SERIES, SYMBOL))
+
+
 def test_loader_reads_headerless_partitions_and_refuses_an_unknown_header(tmp_path) -> None:
     loaded = load_dataset(build_dataset(tmp_path / "old", kline_header=False))
     assert loaded.bar_close_times("15m")
