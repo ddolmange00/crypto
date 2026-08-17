@@ -59,6 +59,9 @@ import hashlib
 import io
 import logging
 import zipfile
+from array import array
+from collections import OrderedDict
+from collections.abc import Mapping as AbcMapping, Sequence as AbcSequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -141,6 +144,241 @@ _SERIES_VOCABULARY: Mapping[str, str] = {
 }
 # v1 이 싣지 않는 시리즈(모듈 docstring 참조 — 열 규약 미실측 + 최근 창 미발행).
 UNLOADED_SERIES: Tuple[str, ...] = (BOOK_TICKER.name,)
+
+# ── 지연 파티션 (2026-08-17 RAM 수술 2단계) ────────────────────────────────────────
+#: 파티션 단위로 살려두는 봉의 개수 상한(간격별). 기준은 **소비자의 최대 창**이고, 그것은
+#: capture 의 500봉(app/scan.py `_derive_fetch_limits`)이 아니라 exit 레인 공백 back-fill 의
+#: 페이지 크기다 — ``binance_rest._KLINES_RANGE_PAGE_LIMIT = 1000`` (실코드 확인). 파티션 1개 =
+#: 하루치이므로 상한 = ceil(1000 * interval_minutes / 1440) + 여유 2(경계 straddle + funding
+#: 좌표 역행). 간격이 길수록 파티션 수는 늘지만 하루치 행 수가 그만큼 적어 총량은 작다
+#: (4h = 169 파티션 × 6행, 1m = 3 파티션 × 1,440행).
+_LRU_LOOKBACK_BARS = 1000
+_LRU_SPARE_PARTITIONS = 2
+#: 간격 문자열 → 분. 데이터셋이 싣는 간격만 있으면 되고, 모르는 간격은 보수적으로 크게 잡는다.
+_INTERVAL_MINUTES: Mapping[str, int] = {
+    "1m": 1, "3m": 3, "5m": 5, "15m": 15, "30m": 30, "1h": 60, "2h": 120, "4h": 240,
+    "6h": 360, "8h": 480, "12h": 720, "1d": 1440,
+}
+_DEFAULT_INTERVAL_MINUTES = 1440
+
+
+def _lru_capacity(interval: str) -> int:
+    """이 간격의 창(500봉)을 덮는 데 필요한 일 파티션 수 + 여유."""
+    minutes = _INTERVAL_MINUTES.get(interval, _DEFAULT_INTERVAL_MINUTES)
+    span_days = -(-(_LRU_LOOKBACK_BARS * minutes) // 1440)  # ceil
+    return span_days + _LRU_SPARE_PARTITIONS
+
+
+class _MetricsRow(AbcMapping):
+    """metrics CSV 한 행 — 공유 헤더 + 값 튜플 (dict 대비 ~7배 작다).
+
+    아카이브 metrics 는 5년 창에서 52.5만 행이고 행마다 8칸이다. 행을 dict 로 들고 있으면
+    행당 ~1,198B(실측) = **629MB** 인데, 열 이름은 파티션 전체가 공유하므로 값만 튜플로 두면
+    행당 ~160B 로 줄어든다. 소비자 계약은 그대로 Mapping 이다(transport 는
+    ``column in row``·``row[column]``·``row.get`` 만 쓴다 — 실코드 확인).
+    """
+
+    __slots__ = ("_columns", "_values")
+
+    def __init__(self, columns: Mapping[str, int], values: Tuple[str, ...]) -> None:
+        self._columns = columns
+        self._values = values
+
+    def __getitem__(self, key: str) -> str:
+        try:
+            return self._values[self._columns[key]]
+        except KeyError:
+            raise KeyError(key) from None
+
+    def __iter__(self):
+        return iter(self._columns)
+
+    def __len__(self) -> int:
+        return len(self._columns)
+
+    def __repr__(self) -> str:  # 진단용 — dict 와 같은 모습
+        return repr(dict(self))
+
+
+class _PartitionedSeries(AbcSequence):
+    """봉 시리즈를 **일 파티션 단위로** 들고 있는 Sequence (전량 상주 금지).
+
+    5년 창의 kline 계열은 행이 526만이고 행당 ~688B 라 전량 상주가 3.6GB 다. 그런데 소비자는
+    전부 **움직이는 창**만 본다(capture 의 500봉 창, 마지막 확정봉, 정산 순간을 덮는 봉). 그래서
+    이 시퀀스는 두 가지만 항상 들고 있는다:
+
+    * **정수 좌표 전량** — openTime·closeTime 을 ``array('q')`` 로(행당 16B, 526만 행 = 84MB).
+      이것이 있어야 PIT 경계(bisect)와 전역 인덱싱이 행을 만들지 않고도 답해진다.
+    * **최근 파티션 LRU** — 실제 행은 간격별 :func:`_lru_capacity` 개 파티션만 살아 있고
+      나머지는 버려진다. 다시 필요하면 그 파티션만 다시 읽는다.
+
+    **정렬 계약**: 파티션 안은 종전과 같은 :func:`_sorted_rows` 로 정렬하고, 파티션 사이는
+    색인 시점에 **첫 openTime 기준으로 순서를 고정**한 뒤 전역 비감소를 검증한다. 즉 결과 순서는
+    종전(전량 정렬)과 같고, 어긋난 데이터셋은 조용히 재정렬되는 대신 크게 실패한다.
+
+    **무결성**: 파티션 바이트는 색인할 때와 **매 재구성 때마다** manifest sha256 과 대조한다.
+    LRU 에서 밀려난 뒤 다시 만져도 다시 대조하므로, 런 도중 교체된 파티션은 그 행이 서빙되기
+    전에 :class:`DatasetIntegrityError` 로 실패한다(캐시에도 남지 않는다).
+    """
+
+    __slots__ = ("_root", "_key", "_entries", "_symbol", "_open", "_close",
+                 "_offsets", "_cache", "_capacity", "_indexed", "_materializations")
+
+    def __init__(
+        self,
+        root: Path,
+        key: SeriesKey,
+        entries: Sequence[DatasetFile],
+        *,
+        symbol: str,
+    ) -> None:
+        self._root = root
+        self._key = key
+        self._entries: List[DatasetFile] = list(entries)
+        self._symbol = symbol
+        self._open = array("q")
+        self._close = array("q")
+        self._offsets: List[int] = []
+        self._cache: "OrderedDict[int, Tuple[object, ...]]" = OrderedDict()
+        self._capacity = _lru_capacity(key.interval)
+        self._indexed = False
+        self._materializations = 0
+
+    # -- 색인 ---------------------------------------------------------------
+    def _ensure_index(self) -> None:
+        if self._indexed:
+            return
+        # 색인은 **좌표만** 모은다. 파티션 행을 잠시라도 전부 들고 있으면(정렬 대기 등) 그 순간의
+        # 최고점이 곧 전량 상주와 같아지고(1m 5년 = 1.8GB), 해제 후에도 힙이 OS 에 돌아가지 않아
+        # RSS 가 내려오지 않는다. 그래서 파티션 하나를 만들고 → 좌표를 뽑고 → 즉시 버린다.
+        parsed: List[Tuple[int, DatasetFile, "array", "array"]] = []
+        for entry in self._entries:
+            rows = self._parse_partition(entry)
+            opens = array("q", (int(row[0]) for row in rows))
+            closes = array("q", (int(row[_CLOSE_TIME_COLUMN]) for row in rows))
+            first = opens[0] if opens else -1  # 빈 파티션은 순서 뒤로
+            parsed.append((first, entry, opens, closes))
+            del rows
+        # 파티션 순서 = 첫 openTime (파일 나열 순서를 신뢰하지 않는다 — 종전 전량 정렬과 동치).
+        parsed.sort(key=lambda item: item[0])
+        self._entries = [item[1] for item in parsed]
+        offset = 0
+        for _first, _entry, opens, closes in parsed:
+            self._offsets.append(offset)
+            self._open.extend(opens)
+            self._close.extend(closes)
+            offset += len(opens)
+        self._offsets.append(offset)
+        for position in range(1, len(self._open)):
+            if self._open[position] < self._open[position - 1]:
+                raise DatasetIntegrityError(
+                    f"{self._key.series}@{self._key.interval} openTime goes backwards at "
+                    f"row {position} ({self._open[position]} < {self._open[position - 1]}) — "
+                    "partitions overlap or a partition is misfiled"
+                )
+        self._indexed = True
+        logger.info(
+            "replay series indexed: %s@%s partitions=%d rows=%d lru=%d",
+            self._key.series,
+            self._key.interval or "-",
+            len(self._entries),
+            offset,
+            self._capacity,
+        )
+
+    def _parse_partition(self, entry: DatasetFile) -> Tuple[object, ...]:
+        """파티션 1개 → 정렬된 행 (바이트 재대조 포함). 실패는 캐시하지 않는다."""
+        rows = _parse_member(
+            entry, _verified_bytes(self._root, entry), symbol=self._symbol
+        )
+        self._materializations += 1
+        return tuple(_sorted_rows(self._key, rows))
+
+    def _remember(self, index: int, rows: Tuple[object, ...]) -> None:
+        self._cache[index] = rows
+        self._cache.move_to_end(index)
+        while len(self._cache) > self._capacity:
+            self._cache.popitem(last=False)
+
+    def _partition(self, index: int) -> Tuple[object, ...]:
+        rows = self._cache.get(index)
+        if rows is None:
+            rows = self._parse_partition(self._entries[index])
+        self._remember(index, rows)
+        return rows
+
+    # -- 정수 좌표 (행을 만들지 않는 빠른 길) ---------------------------------
+    def open_times(self) -> "array":
+        self._ensure_index()
+        return self._open
+
+    def close_times(self) -> "array":
+        self._ensure_index()
+        return self._close
+
+    @property
+    def materializations(self) -> int:
+        """파티션을 실제로 읽은 횟수 (LRU 적중률 진단·테스트용)."""
+        return self._materializations
+
+    @property
+    def resident_partitions(self) -> int:
+        return len(self._cache)
+
+    # -- Sequence -----------------------------------------------------------
+    def __len__(self) -> int:
+        self._ensure_index()
+        return len(self._open)
+
+    def __getitem__(self, item):
+        self._ensure_index()
+        if isinstance(item, slice):
+            start, stop, step = item.indices(len(self._open))
+            if step != 1:
+                return [self[position] for position in range(start, stop, step)]
+            return self._span(start, stop)
+        if item < 0:
+            item += len(self._open)
+        if not 0 <= item < len(self._open):
+            raise IndexError(item)
+        index = _bisect_right_list(self._offsets, item) - 1
+        return self._partition(index)[item - self._offsets[index]]
+
+    def _span(self, start: int, stop: int) -> List[object]:
+        """``[start, stop)`` 을 파티션 경계를 넘어 이어 붙인다 (창이 걸쳐도 한 리스트)."""
+        if stop <= start:
+            return []
+        rows: List[object] = []
+        index = _bisect_right_list(self._offsets, start) - 1
+        while index < len(self._entries) and self._offsets[index] < stop:
+            base = self._offsets[index]
+            partition = self._partition(index)
+            lower = max(start - base, 0)
+            upper = min(stop - base, len(partition))
+            if upper > lower:
+                rows.extend(partition[lower:upper])
+            index += 1
+        return rows
+
+    def __iter__(self):
+        self._ensure_index()
+        for index in range(len(self._entries)):
+            yield from self._partition(index)
+
+
+def _bisect_right_list(offsets: Sequence[int], value: int) -> int:
+    lower, upper = 0, len(offsets)
+    while lower < upper:
+        middle = (lower + upper) // 2
+        if value < offsets[middle]:
+            upper = middle
+        else:
+            lower = middle + 1
+    return lower
+
+
+#: kline 행에서 closeTime 이 있는 칸 (색인이 읽는 유일한 좌표 — 헤더 규약에서 파생).
+_CLOSE_TIME_COLUMN = KLINE_CSV_HEADER.index("close_time")
 
 
 @dataclass(frozen=True)
@@ -322,6 +560,15 @@ def _series_builder(
     (게이트④의 보장은 "런이 소비하는 바이트를 대조한다"이지 "언제 대조하느냐"가 아니다).
     """
     ordered = tuple(entries)
+
+    if key.series in (KLINES_SERIES, MARK_PRICE_KLINES_SERIES):
+        # 봉 계열만 파티션 지연 — 이 둘이 5년 RAM 의 대부분이다(1m 두 시리즈만 3.6GB).
+        # 나머지(metrics·fundingRate)는 전량 상주해도 작고, transport 의 라운드1 캐시가
+        # 그 시리즈의 **전체 모양**을 전제로 서 있어 굳이 쪼갤 이득이 없다.
+        def _lazy() -> Sequence[object]:
+            return _PartitionedSeries(root, key, ordered, symbol=symbol)
+
+        return _lazy
 
     def _build() -> Tuple[object, ...]:
         rows: List[object] = []
@@ -537,6 +784,7 @@ def _parse_metrics_csv(
 ) -> List[object]:
     rows: List[object] = []
     header: Tuple[str, ...] = ()
+    columns: Dict[str, int] = {}
     for index, raw in enumerate(reader):
         if not raw:
             continue
@@ -549,6 +797,8 @@ def _parse_metrics_csv(
                 raise DatasetIntegrityError(
                     f"{where} metrics header is missing {missing} (header={list(header)})"
                 )
+            # 열 이름은 파티션 전체가 공유한다 — 행마다 dict 를 만들지 않기 위한 좌표.
+            columns = {name: position for position, name in enumerate(header)}
             if header_only:
                 break
             continue
@@ -558,7 +808,7 @@ def _parse_metrics_csv(
             raise DatasetIntegrityError(
                 f"{where} row {index} has {len(raw)} columns for a {len(header)}-column header"
             )
-        row = {name: value.strip() for name, value in zip(header, raw)}
+        row = _MetricsRow(columns, tuple(value.strip() for value in raw))
         # 데이터셋은 단일 심볼이지만 아카이브 행이 심볼을 싣는다 — 다른 심볼이 섞여 들어오면
         # 그건 잘못 배치된 파일이므로 조용히 통과시키지 않는다.
         row_symbol = row.get(_METRICS_SYMBOL_COLUMN, symbol).upper()

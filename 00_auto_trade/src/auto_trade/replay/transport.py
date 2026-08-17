@@ -100,6 +100,7 @@ from __future__ import annotations
 
 import json
 import logging
+from array import array
 from bisect import bisect_left, bisect_right
 from collections.abc import Mapping as AbcMapping, Sequence as AbcSequence
 from dataclasses import dataclass, field
@@ -519,12 +520,32 @@ class HistoricalTransport:
             # 생기므로(1m·30일이면 요청당 43,200칸) 경계에서 바로 자른다 — 결과는 동일.
             page: Sequence[object] = bars[max(0, closed - limit) : closed]
         else:
-            window = [
-                row
-                for row in bars[:closed]
-                if (start_ms is None or _wire_int(row[_KLINE_OPEN_TIME_INDEX]) >= start_ms)
-                and (end_ms is None or _wire_int(row[_KLINE_OPEN_TIME_INDEX]) <= end_ms)
-            ]
+            # 창 파라미터가 있는 요청(exit 레인의 공백 back-fill)은 openTime 범위다. 확정
+            # 접두를 통째로 훑으면 지연 파티션이 전량 상주로 되돌아가므로, provider 가 정수
+            # 좌표를 갖고 있으면 경계를 bisect 로 먼저 좁힌 뒤 그 구간만 만든다 — 결과 동일.
+            open_times = getattr(bars, "open_times", None)
+            if callable(open_times):
+                coordinates = open_times()
+                lower = 0 if start_ms is None else bisect_left(coordinates, start_ms)
+                upper = (
+                    closed
+                    if end_ms is None
+                    else min(closed, bisect_right(coordinates, end_ms))
+                )
+                window: Sequence[object] = bars[lower:upper] if upper > lower else []
+            else:
+                window = [
+                    row
+                    for row in bars[:closed]
+                    if (
+                        start_ms is None
+                        or _wire_int(row[_KLINE_OPEN_TIME_INDEX]) >= start_ms
+                    )
+                    and (
+                        end_ms is None
+                        or _wire_int(row[_KLINE_OPEN_TIME_INDEX]) <= end_ms
+                    )
+                ]
             # 와이어 의미 그대로: startTime 이 있으면 그 지점부터 앞으로 limit 개(페이징),
             # 없으면 가장 최근 limit 개.
             page = window[:limit] if start_ms is not None else window[-limit:]
@@ -768,15 +789,46 @@ class HistoricalTransport:
             index = {}
             count = len(sorted_settlements)
             if count:
-                for bar in self._rows(mark_key):
-                    if not isinstance(bar, (list, tuple)) or len(bar) < _KLINE_MIN_WIRE_FIELDS:
-                        continue
-                    open_time = _wire_int(bar[_KLINE_OPEN_TIME_INDEX])
-                    close_time = _wire_int(bar[_KLINE_CLOSE_TIME_INDEX])
-                    cursor = bisect_left(sorted_settlements, open_time)
-                    while cursor < count and sorted_settlements[cursor] <= close_time:
-                        index.setdefault(sorted_settlements[cursor], bar)
-                        cursor += 1
+                rows = self._rows(mark_key)
+                open_times = getattr(rows, "open_times", None)
+                if callable(open_times):
+                    # 지연 파티션: 시리즈를 훑지 않고 **정산 시각당 한 자리**만 집는다.
+                    # 좌표 배열에서 그 순간을 덮는 봉의 위치를 bisect 로 찾고 그 행 하나만
+                    # 만든다(파티션 1개 상주). 종전 전량 주사는 5년 mark 1m 263만 행을 전부
+                    # 만들어야 해서 지연 로딩을 무력화했다.
+                    coordinates = open_times()
+                    total = len(coordinates)
+                    for settlement in sorted_settlements:
+                        position = bisect_right(coordinates, settlement) - 1
+                        if position < 0 or position >= total:
+                            continue
+                        # openTime 이 같은 봉이 여럿이면 **처음 것**을 고른다(느린 길의
+                        # ``setdefault`` 와 같은 선택). 봉이 겹치지 않는다는 전제는 provider 가
+                        # 색인 시점에 전역 비감소로 검증한다 — 겹치는 데이터셋은 거기서 실패한다.
+                        position = bisect_left(
+                            coordinates, coordinates[position], 0, position + 1
+                        )
+                        bar = rows[position]
+                        if (
+                            not isinstance(bar, (list, tuple))
+                            or len(bar) < _KLINE_MIN_WIRE_FIELDS
+                        ):
+                            continue
+                        if _wire_int(bar[_KLINE_CLOSE_TIME_INDEX]) >= settlement:
+                            index.setdefault(settlement, bar)
+                else:
+                    for bar in rows:
+                        if (
+                            not isinstance(bar, (list, tuple))
+                            or len(bar) < _KLINE_MIN_WIRE_FIELDS
+                        ):
+                            continue
+                        open_time = _wire_int(bar[_KLINE_OPEN_TIME_INDEX])
+                        close_time = _wire_int(bar[_KLINE_CLOSE_TIME_INDEX])
+                        cursor = bisect_left(sorted_settlements, open_time)
+                        while cursor < count and sorted_settlements[cursor] <= close_time:
+                            index.setdefault(sorted_settlements[cursor], bar)
+                            cursor += 1
             self._boundary_cache[mark_key] = index
         return index
 
@@ -868,25 +920,49 @@ class HistoricalTransport:
     def _closed_bars(
         self, key: SeriesKey, *, now_ms: int
     ) -> Tuple[Tuple[int, ...], Tuple[object, ...], int]:
-        """(확정시각 좌표, 봉 전량, 가상 now 까지 **확정된** 개수) — 형성 중인 봉은 경계 밖.
+        """(확정시각 좌표, 봉 시퀀스, 가상 now 까지 **확정된** 개수) — 형성 중인 봉은 경계 밖.
 
         사전 파싱 캐시(§__init__ 주석): 종전에는 매 조회가 전 행 closeTime 을 재파싱했다 —
         결과는 동일하고(같은 필터·같은 순서) 반복 파싱만 제거한다. 아카이브 봉은 이미
         시간 오름차순이지만 와이어 순서를 신뢰하지 않는 기존 계약 그대로 정렬해 둔다.
+
+        **행을 붙들지 않는다 (2026-08-17 RAM 수술 2단계)**: 좌표(정수)만 캐시하고 행은 provider
+        시퀀스가 소유한다. 종전처럼 행 튜플을 캐시에 담으면 지연 파티션이 아무것도 버릴 수 없어
+        (강한 참조) 5년 창에서 전량 상주로 되돌아간다. provider 가 좌표를 이미 정수 배열로
+        갖고 있으면(``close_times``) 그것을 그대로 빌려 쓰고 — 행을 한 번도 만들지 않는다 —
+        그렇지 않은 provider(테스트의 리스트·튜플)는 종전대로 훑어서 좌표를 만든다.
         """
         cached = self._bars_cache.get(key)
         if cached is None:
-            parsed: List[Tuple[int, object]] = []
-            for row in self._rows(key):
-                if not isinstance(row, (list, tuple)) or len(row) < _KLINE_MIN_WIRE_FIELDS:
-                    raise ValueError(
-                        f"{key.series} row must be a wire array of >= "
-                        f"{_KLINE_MIN_WIRE_FIELDS} fields"
-                    )
-                # 확정 시각 = closeTime + 1ms (closeTime 은 봉의 마지막 밀리초 자체다).
-                parsed.append((_wire_int(row[_KLINE_CLOSE_TIME_INDEX]) + 1, row))
-            parsed.sort(key=lambda item: item[0])
-            cached = (tuple(item[0] for item in parsed), tuple(item[1] for item in parsed))
+            rows = self._rows(key)
+            close_times = getattr(rows, "close_times", None)
+            if callable(close_times):
+                # 정수 좌표를 이미 가진 provider(지연 파티션) — 행을 하나도 만들지 않는다.
+                # 그 provider 는 파티션 순서를 색인 시점에 시간순으로 고정하고 전역 비감소를
+                # 검증하므로, 좌표와 행의 자리 대응이 보장된다(loader `_PartitionedSeries`).
+                # 좌표는 파이썬 int 튜플이 아니라 정수 배열로 든다 — 5년 창의 봉 좌표는
+                # 635만 개라 튜플이면 254MB(포인터+int 객체), 배열이면 51MB 다.
+                cached = (array("q", (stamp + 1 for stamp in close_times())), rows)
+            else:
+                # 순서를 약속하지 않는 provider(테스트의 리스트 등)는 종전대로 정렬해 둔다 —
+                # 좌표와 행이 같은 순서여야 하므로 정렬된 행 튜플을 함께 들고 있는다.
+                parsed: List[Tuple[int, object]] = []
+                for row in rows:
+                    if (
+                        not isinstance(row, (list, tuple))
+                        or len(row) < _KLINE_MIN_WIRE_FIELDS
+                    ):
+                        raise ValueError(
+                            f"{key.series} row must be a wire array of >= "
+                            f"{_KLINE_MIN_WIRE_FIELDS} fields"
+                        )
+                    # 확정 시각 = closeTime + 1ms (closeTime 은 봉의 마지막 밀리초 자체다).
+                    parsed.append((_wire_int(row[_KLINE_CLOSE_TIME_INDEX]) + 1, row))
+                parsed.sort(key=lambda item: item[0])
+                cached = (
+                    tuple(item[0] for item in parsed),
+                    tuple(item[1] for item in parsed),
+                )
             self._bars_cache[key] = cached
         available_index, rows = cached
         return available_index, rows, bisect_right(available_index, now_ms)

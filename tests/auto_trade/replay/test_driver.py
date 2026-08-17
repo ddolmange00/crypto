@@ -366,14 +366,103 @@ def test_loader_defers_row_building_but_not_the_integrity_gate(tmp_path) -> None
     corrupted[-1] ^= 0xFF
     (dataset_root / entry.relative_path).write_bytes(bytes(corrupted))
 
-    # 로드 후에 손상된 파티션 = 첫 요청에서 크게 실패(조용한 오염 행 0).
+    # 로드 후에 손상된 파티션 = **행이 나오는 첫 순간** 크게 실패(조용한 오염 행 0).
+    # provider() 자체는 좌표 객체를 돌려줄 뿐이라 바이트를 읽지 않는다 — 계약은 "행을 서빙하기
+    # 전에 실패한다"이지 "핸들을 주기 전에"가 아니다.
+    series = loaded.provider(SeriesKey(KLINES_SERIES, SYMBOL, "15m"))
     with pytest.raises(DatasetIntegrityError, match="checksum mismatch"):
-        loaded.provider(SeriesKey(KLINES_SERIES, SYMBOL, "15m"))
-    # 실패한 시리즈는 캐시에 심기지 않는다 — 다음 요청도 같은 자리에서 실패한다.
+        series[0]
+    # 실패한 파티션은 캐시에 심기지 않는다 — 다음 접근도 같은 자리에서 실패한다.
     with pytest.raises(DatasetIntegrityError, match="checksum mismatch"):
-        loaded.provider(SeriesKey(KLINES_SERIES, SYMBOL, "15m"))
+        len(series)
     # 손상되지 않은 다른 시리즈는 그대로 만들어진다(실패가 데이터셋 전체를 마비시키지 않는다).
     assert loaded.provider(SeriesKey(FUNDING_RATE_SERIES, SYMBOL))
+
+
+def test_partitioned_series_serves_the_same_rows_as_an_eager_read(tmp_path) -> None:
+    """지연 파티션은 **읽는 방법**만 바꾼다 — 값·순서·경계는 전량 상주와 같아야 한다.
+
+    5년 창의 봉 계열은 파티션 단위로만 상주하므로(1m 두 시리즈 3.6GB → LRU), 창이 파티션
+    경계를 걸치거나 좌표가 뒤로 갈 때 조용히 다른 행이 나오면 성적표가 통째로 거짓이 된다.
+    """
+    dataset_root = build_dataset(tmp_path)
+    loaded = load_dataset(dataset_root)
+    key = SeriesKey(KLINES_SERIES, SYMBOL, "15m")
+    series = loaded.provider(key)
+
+    # 기준: 같은 파티션들을 그냥 전량 파싱·정렬한 결과.
+    eager = []
+    manifest = DatasetManifest.read(dataset_root / MANIFEST_FILENAME)
+    for entry in sorted(
+        (
+            item
+            for item in manifest.files
+            if item.series == KLINES.name
+            and item.interval == "15m"
+            and item.status is FileStatus.PRESENT
+        ),
+        key=lambda item: item.partition,
+    ):
+        eager.extend(
+            loader_module._parse_member(
+                entry,
+                (dataset_root / entry.relative_path).read_bytes(),
+                symbol=SYMBOL,
+            )
+        )
+    eager.sort(key=lambda row: int(row[0]))
+
+    assert len(series) == len(eager)
+    assert list(series) == eager  # 전량 순회
+    assert series[0] == eager[0] and series[-1] == eager[-1]
+    # ① 파티션 경계를 걸치는 창 — 일 경계(96봉)를 사이에 둔 슬라이스.
+    assert list(series[90:102]) == eager[90:102]
+    # ② 좌표 역행 — funding 경계 조회가 실제로 하는 접근(뒤로 갔다 앞으로).
+    for position in (150, 3, 97, 0, len(eager) - 1, 50):
+        assert series[position] == eager[position]
+    # ③ 음수 인덱스·빈 슬라이스도 시퀀스 계약 그대로.
+    assert series[-1] == eager[-1]
+    assert list(series[5:5]) == []
+
+
+def test_partitioned_series_evicts_and_reverifies_on_re_touch(tmp_path) -> None:
+    """LRU 는 밀어낸 파티션을 **다시 검증하고** 다시 만든다 (오염 재유입 차단).
+
+    파티션이 캐시에서 밀려난 뒤 디스크가 바뀌었다면, 재접근은 바뀐 바이트를 조용히 서빙하는
+    대신 크게 실패해야 한다 — 런 도중 교체는 게이트④가 막는 사고 그 자체다.
+    """
+    dataset_root = build_dataset(tmp_path)
+    loaded = load_dataset(dataset_root)
+    series = loaded.provider(SeriesKey(KLINES_SERIES, SYMBOL, "15m"))
+    series._capacity = 1  # 파티션 2개짜리 데이터셋에서 확실히 축출이 일어나게 한다
+    series._cache.clear()
+
+    first = series[0]
+    baseline = series.materializations
+    assert series[0] == first  # 같은 파티션 재접근 = 캐시 적중(재파싱 0)
+    assert series.materializations == baseline
+
+    series[len(series) - 1]  # 다른 파티션 → 앞 파티션 축출
+    assert series.resident_partitions == 1
+    assert series[0] == first  # 재접근 = 다시 만들었지만 같은 행
+    assert series.materializations > baseline
+
+    # 축출된 상태에서 디스크가 바뀌면 재접근이 크게 실패한다(조용한 오염 0).
+    manifest = DatasetManifest.read(dataset_root / MANIFEST_FILENAME)
+    entry = next(
+        item
+        for item in manifest.files
+        if item.series == KLINES.name
+        and item.interval == "15m"
+        and item.status is FileStatus.PRESENT
+        and item.partition == manifest.files[0].partition
+    )
+    series._cache.clear()
+    corrupted = bytearray((dataset_root / entry.relative_path).read_bytes())
+    corrupted[-1] ^= 0xFF
+    (dataset_root / entry.relative_path).write_bytes(bytes(corrupted))
+    with pytest.raises(DatasetIntegrityError, match="checksum mismatch"):
+        [series[position] for position in range(len(series))]
 
 
 def test_loader_reads_headerless_partitions_and_refuses_an_unknown_header(tmp_path) -> None:
