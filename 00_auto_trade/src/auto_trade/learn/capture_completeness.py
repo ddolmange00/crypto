@@ -386,6 +386,28 @@ class SqliteCaptureCompletenessManifest:
                 connection.execute(
                     "ALTER TABLE capture_terminal_errors ADD COLUMN visible_at REAL"
                 )
+            # 2026-08-18 실사고: ``_seal_visibility`` 의 UPDATE 3개는 ``visible_at IS NULL``
+            # 만 만지는데 그 술어에 인덱스가 없어 **호출마다 전 테이블 풀스캔**이었다.
+            # 5년 리플레이에서 테이블이 수백만 행으로 자라며 봉인 비용이 선형 증가 →
+            # 런이 이차적으로 느려지다 사실상 정지(87f/8af 런 41~89분 무기록 실측,
+            # py-spy 스택 8표본 중 4개가 _seal_visibility). 부분 인덱스는 미봉인 행만
+            # 담으므로(정상 상태 = 거의 빈 인덱스) 쓰기 비용도 무시 가능하다.
+            # additive·idempotent DDL — 질의 결과·run_id·report 바이트 불변(성능 전용,
+            # 캠페인 코드 동결의 채점-동질성 예외 사유). 라이브 manage 틱의 동일 스캔도
+            # 함께 해소된다.
+            connection.executescript(
+                """
+                CREATE INDEX IF NOT EXISTS idx_capture_expectations_unsealed
+                    ON capture_expectations(expectation_committed_at)
+                    WHERE expectation_visible_at IS NULL;
+                CREATE INDEX IF NOT EXISTS idx_reconciled_receipts_unsealed
+                    ON reconciled_capture_receipts(reconciled_at)
+                    WHERE reconciliation_visible_at IS NULL;
+                CREATE INDEX IF NOT EXISTS idx_capture_terminal_errors_unsealed
+                    ON capture_terminal_errors(recorded_at)
+                    WHERE visible_at IS NULL;
+                """
+            )
         finally:
             connection.close()
 
