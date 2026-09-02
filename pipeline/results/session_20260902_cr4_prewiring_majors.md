@@ -101,7 +101,30 @@
 8. **모델-독립 검수 미수행**: 본 세션 검수는 Claude 2렌즈뿐(self-reviewed, no cross-model).
    review_priority(boot·reducer 인접) 계약상 `/deep-review` + `/indie-review` 가산 권장.
 
-## 커밋 상태 (대표님 판정 대기)
-워킹트리 = in-flight F축 편집(선행 세션) + 본 세션 수정이 섞인 미커밋 상태. CR-4 관제 요청
-①트리 freeze 커밋 ②`scripts/replay/run_one.py`(미추적) 커밋은 **타 세션 미검증 편집 + 위
-RED 1건을 포함**하므로 임의 커밋하지 않음 — 스쿼시/분할·RED 처리 방침은 대표님 판정 몫.
+## 다음 세션 큐 (2026-09-03 세션 종료 브리핑 — 착수 순 권장)
+
+1. **CR-2 shadow 배선 (관제 연동 — 메인)**: CR-4 게이트 전부 해제됨(기준 커밋 `b67759fe`).
+   shadow 기동 커맨드 실측 → control `jobs.json` 등록. ⚠️ **봇 기동 자체는 대표님 명시 승인
+   후에만**(정책 불변 — `./ctl` 경유, 수동 nohup 금지). 기동 전 `/indie-review` 모델-독립
+   가산 권장(이번 검수는 Claude 렌즈만 = self-reviewed 표기 상태).
+2. **stash@{0} F-1 완성**: D4 요청낭비 제거(topLSR 무소비 fetch·fundingInfo 6중복 — 시간당
+   ~2,880 GET, shadow 가동 품질 직결) + D3 basis 계측. `git stash pop` → **테스트부터**(킬
+   시점 미검증). 원 브리프 = `DESIGN_FLESH_AND_SKIN.md` §2-A D3/D4. freeze 커밋과 같은 파일
+   (capture/binance_rest/scan/observation_snapshots)이라 pop 충돌 가능 — 충돌 시 stash 쪽을
+   freeze 위에 재적용.
+3. **F-2 매크로/미장 증거축**: lead 설계 판정 완료분(①무키 Deribit GEX/Yahoo 키결박 해체
+   ②`MacroAlignmentFact` Route-A ③무기 편입은 비활성 스캐폴드까지). freeze 에
+   `observe/macro_alignment.py`·`macro_relation.py` 등 in-flight 진행분이 이미 들어갔으니
+   **잔여 델타부터 대조 후** 착수.
+4. F축 잔여: N4(파생 3블록 detector 수렴) · N6(롱 대칭 무기) · D8(freshness 계약).
+5. 검수 이월(전부 배선 후 무방 — 본 문서 §잔여 위험 + HANDOFF-cr4 하단 티켓): cluster 클래스
+   heat-패턴 통일(reducer 대수술·별도 슬라이스) / playbook overlay 억제 기록 보존 /
+   U1·U2·tolerance 1e-12 창 실측 probe / boot 게이트 실 store e2e / suppressed_action 타입
+   컬럼 / 데스크 실브라우저 QA · lightweight-charts SRI 1줄.
+6. 백테스트 캠페인 재개 = 🔒 대표님 판정(중단 지시 유지 상태). 재개 시 구판 성적표는 판
+   4/6 미달로 자동 재실행됨(소스 digest 변경 — 전량 재계산 비용 인지).
+
+## 커밋 상태 (2026-09-03 갱신: 전부 커밋·푸시 완료 — 대표님 전부 승인)
+freeze `b67759fe`(195파일 스쿼시, RED 근본 해소 후 스위트 6,037 green) · `run_one.py`
+`7538ddc5` · 인계 회신 `4eb61a97`. main 을 feature/f-axis-flesh 팁으로 ff 후 **origin 에
+main·feature 둘 다 푸시 완료**. stash@{0}(F-1 partial)만 미커밋 보존(위 큐 #2).
