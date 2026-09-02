@@ -73,5 +73,14 @@
    하트비트·kill 상태를 올리는 것은 별도 슬라이스.
 3. 모델-독립 검수는 boot.py 1파일 한정(14b·16k ctx). manage/service.py 등 대형 파일 검수 이월
    (전 세션 문서 §잔여 위험 8 항 후속).
-4. 전 세션 큐 #3~#6(F-2 잔여 델타 대조·N4/N6/D8·검수 이월·백테스트 재개 🔒)은 본 세션 이후 순.
-   단 **큐 서술의 F축 상태는 낡음** — PLAN.md 는 F축 완료(`[x]`)로 기록. 착수 전 델타 대조 필수.
+4. **큐 #3·#4 델타 대조 결과(본 세션 판정): 잔여 델타 0 — freeze 가 이미 완료 상태를 담고 있다.**
+   PLAN.md §4 는 F-2(keyless 결박 해체+Route-A+passive detector+allocation seam, active 편입
+   안 함)·F-3(N4 organ 수렴)·F-4(N6 LONG/SHORT 대칭)·F-5(D8 freshness) 전부 `[x]`(2026-08-18,
+   5935 passed)로 기록하고, 스팟 검증도 일치: `MacroAlignmentFact`(`macro_alignment.py:110`)·
+   `DetectionContext` 체인 실존, `deribit_endpoints.py` 키 파라미터 0(무키), macro/gamma 테스트
+   26 passed. 워킹트리 clean·stash 0 이라 미커밋 델타는 물리적으로 없음. 09-02 큐 #3·#4 는
+   낡은 서술이었다(§3-N 정정 — 09-02 세션이 freeze 내용을 전수 대조하지 않고 큐를 승계).
+5. 실행 가능한 잔여 = 큐 #5 검수 이월 티켓(전부 "배선 후 무방" — cluster heat-패턴 통일
+   [reducer 대수술·별도 슬라이스] / playbook overlay 억제 기록 보존 [manage 2렌즈 필수] /
+   U1·U2·tolerance 1e-12 실측 probe / boot 게이트 실 store e2e / suppressed_action 타입 컬럼 /
+   데스크 실브라우저 QA·SRI [🔒 앱 기동 승인 시]) + 큐 #6 백테스트 재개(🔒).
