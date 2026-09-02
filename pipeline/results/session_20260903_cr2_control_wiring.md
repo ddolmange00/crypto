@@ -65,6 +65,48 @@
 - `pytest` 표적: F-1 관련 5파일 176 passed → 신규 테스트 후 test_binance_rest 97 passed.
 - 봇 기동 0회 · 실거래 코드 0 불변 · 타 프로젝트 잡 4개 무변경.
 
+## 3-b. [부록] 대표님 판정 = "1회 수동 기동만" → 실기동 수행 (2026-09-03 00:57 KST)
+
+- 판정: keepalive 잡 활성화는 **보류**(staged 유지), `./ctl bot start` 1회만 승인.
+- 수행: `ctl bot start` → PID 10048(lock+cwd 소유증명). **boot reconcile 게이트 통과**
+  (reconciling→running — MAJOR-1 게이트의 첫 실기동 통과), 관측 하트비트 11초 전(정상),
+  kill_entries=0, 열린 포지션 0.
+- F-2 라이브 실증: `macro source capabilities: finnhub=configured fred=configured
+  yahoo=keyless_available deribit=keyless_available` + Deribit GEX BTC 828 instruments 수집 +
+  뉴스 20건 기록. 진입 레인 실동작(XRPUSDT long band_drifted 보류-재시도 판단).
+- keepalive 활성화(상시 자동 복구) = 단기 관측 후 대표님 재판정(CR-6 in_progress).
+
+## 3-c. [부록] 실가동 관측 결과 — 결함 2건 발견 (2026-09-03 01:00~01:15 KST 로그 감시)
+
+§3-O⑥(정적 검수가 못 잡는, 환경·시간이 개입해야 드러나는 계열)이 그대로 재현됐다.
+CR-4 무결점 검수·스위트 6,037 green 을 통과한 코드가 실가동 15분 만에 2건을 드러냈다.
+
+### 결함 A — 호스트 시계 -2.2초 (실세계·확정)
+- 증상: `exchange clock offset -2.2s ... REFUSED (1.0s safety bound)` 반복 — 봇이 offset 채택을
+  거부하고 +0.000 유지(설계 정상), 관측 데이터 품질 강등 가능 상태.
+- **근본원인 실측: Windows Time(W32Time) 서비스 미가동**(`w32tm` → 0x80070426). NTP 규율 부재로
+  22일간 RTC 드리프트(직전 런 -0.255s 채택 → 이번 -2.2s 거부). `Start-Service` 는 관리자 권한
+  부족으로 실패 — **대표님 액션**(내가 못 하는 이유 = 관리자 권한 필요):
+  관리자 PowerShell 에서 `Start-Service W32Time; w32tm /resync` (+영구화
+  `Set-Service W32Time -StartupType Automatic`).
+
+### 결함 B — entry/exit/manage/kill 틱 동기 TimeoutError 간헐 반복 (구조 진단·원인 잡 미확정)
+- 증상: 네 레인이 **함께** TimeoutError 로 실패(연속 1~4회) 후 회복을 반복. scan 은 대체로 독립.
+  하트비트는 내내 정상(41초 이하) — 봇은 degraded-but-working.
+- 구조 진단(실코드): 네 레인의 블로킹 본체는 전부 `_run_reducer` 경유 =
+  **`_reducer_executor(max_workers=1)` 단일 스레드 직렬**(`ticks.py:573,592,626,659`·`:286` —
+  mutation 단일경로 설계와 정합). 따라서 느린 reducer 잡 1개가 네 레인의 대기 틱을 동시에
+  timeout 시킨다 — 관측 시그니처와 정확히 일치.
+- 원인 잡은 `미확정`(가설): XRPUSDT 대기 leg 의 band 체크가 ~2초 간격으로 돌고 있어(entry 레인
+  로그) 그 안의 공개 GET/저널 write 가 네트워크·디스크 순단에서 수 초를 먹는 것으로 의심.
+  reducer 스레드 위에서 네트워크 I/O 가 도는지 여부·잡별 소요 계측이 후속 확인 대상.
+- 안전 평가: escalation 은 설계된 fail-closed 다(`worker_group.py:82-89` — 연속 5회 → worker
+  death → 재기동 예산 5회/rolling window → GIVEN_UP → **kill trip** + 텔레그램 경보). 무인
+  구간 최악 결과 = 진입 차단 래치이지 폭주가 아님. 열린 포지션 0.
+- 처분: 실가동 유지(승인된 관측 런) + 격상 신호만 감시(GIVEN_UP·kill trip·Traceback).
+  근본수정은 review_priority(entry/manage 레인) 계측→진단 슬라이스로 별도 수행(2렌즈 필수) —
+  라이브 중 hot-patch 금지.
+
 ## 4. 잔여 위험 · 이월
 1. **CR-6 (🔒)**: staged 잡 활성화 = 첫 기동 — 대표님 승인 대기. 승인 시 `jobs.json` 의
    entry 를 `staged_jobs`→`jobs` 로 이동만 하면 됨(뮤테이션 probe 로 doctor PASS 사전 확인됨).
