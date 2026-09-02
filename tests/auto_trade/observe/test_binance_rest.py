@@ -341,6 +341,25 @@ def test_funding_info_concurrent_symbols_are_single_flight() -> None:
     assert len(transport.requests) == 1
 
 
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ('[{"symbol":"BTCUSDT","fundingIntervalHours":4},'
+         '{"symbol":"BTCUSDT","fundingIntervalHours":8}]', "duplicate"),
+        ('[{"symbol":"BTCUSDT","fundingIntervalHours":true}]', "integer"),
+    ],
+)
+def test_funding_info_inner_rows_keep_fail_closed_validation(body, message) -> None:
+    # The cache refactor moved the WIRE read out of funding_schedule; the per-row
+    # acceptance (duplicate symbol rows, non-integer interval) must stay fail-closed
+    # behind it — a shared read must not soften what the per-symbol read rejected.
+    source = BinancePublicRestSource(
+        RecordingTransport({FUNDING_INFO_PATH: _response(body)}), monotonic=lambda: 0.0
+    )
+    with pytest.raises(ValueError, match=message):
+        source.funding_schedule("BTCUSDT", _funding_history("BTCUSDT"))
+
+
 def test_funding_schedule_preserves_historical_cadence_changes() -> None:
     from auto_trade.observe.models import FundingScheduleFact
 

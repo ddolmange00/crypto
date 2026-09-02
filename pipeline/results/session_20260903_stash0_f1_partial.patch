@@ -1,0 +1,920 @@
+diff --git a/00_auto_trade/src/auto_trade/infra/observation_snapshots.py b/00_auto_trade/src/auto_trade/infra/observation_snapshots.py
+index d7588dbc..dc0aa8d8 100644
+--- a/00_auto_trade/src/auto_trade/infra/observation_snapshots.py
++++ b/00_auto_trade/src/auto_trade/infra/observation_snapshots.py
+@@ -121,6 +121,18 @@ class ObservationSnapshotRow:
+     # future 03/08 consumer. Same two-level absence rule: ``None`` = predates the column / nothing
+     # supplied; a JSON ``null`` member = that EMA/slope ABSTAINED on this frame (short window).
+     trend_json: Optional[str] = None
++    # Additive (D3, 2026-08-18): the basis material. ``index_price`` is the spot index the
++    # SAME premiumIndex response already carried next to the mark
++    # (observe/sources/binance_rest.py ``_PREMIUM_FIELD_KEYS``) at zero extra request cost,
++    # and it rode along with zero consumers and zero storage — so basis, the perp-vs-spot
++    # dislocation every funding/crowding thesis is built on, could not even be CENSUSED.
++    # ``basis_fraction`` = (mark − index) / index as the scan lane computed it from those two
++    # numbers (pure algebra over values kept in the same row — re-derivable and auditable,
++    # not a judgment). Both are NULL when the leg was absent or non-VALID this frame, or when
++    # the index was zero: an absent basis is stored as absent, never as 0.0 (which would read
++    # downstream as a measured "no dislocation").
++    index_price: Optional[float] = None
++    basis_fraction: Optional[float] = None
+ 
+ 
+ def _epoch(value: datetime, name: str) -> float:
+@@ -188,6 +200,8 @@ class SqliteObservationSnapshotStore:
+                     bar_flow_json TEXT,
+                     range_vol_json TEXT,
+                     trend_json TEXT,
++                    index_price REAL,
++                    basis_fraction REAL,
+                     UNIQUE (symbol, observed_at)
+                 );
+                 """
+@@ -209,10 +223,17 @@ class SqliteObservationSnapshotStore:
+             row["name"]
+             for row in connection.execute("PRAGMA table_info(observation_snapshots)").fetchall()
+         }
+-        for column in ("bar_flow_json", "range_vol_json", "trend_json"):
++        for column, column_type in (
++            ("bar_flow_json", "TEXT"),
++            ("range_vol_json", "TEXT"),
++            ("trend_json", "TEXT"),
++            # D3 basis material: numeric, so a census aggregates it in SQL without parsing.
++            ("index_price", "REAL"),
++            ("basis_fraction", "REAL"),
++        ):
+             if column not in columns:
+                 connection.execute(
+-                    f"ALTER TABLE observation_snapshots ADD COLUMN {column} TEXT"
++                    f"ALTER TABLE observation_snapshots ADD COLUMN {column} {column_type}"
+                 )
+ 
+     # -- write ---------------------------------------------------------------
+@@ -235,6 +256,8 @@ class SqliteObservationSnapshotStore:
+         bar_flow_json: Optional[str] = None,
+         range_vol_json: Optional[str] = None,
+         trend_json: Optional[str] = None,
++        index_price: Optional[float] = None,
++        basis_fraction: Optional[float] = None,
+     ) -> bool:
+         """Append one observation summary; return True if a new row was inserted.
+ 
+@@ -243,7 +266,10 @@ class SqliteObservationSnapshotStore:
+         ``bar_flow_json`` and ``range_vol_json`` are the nullable fields — a symbol whose mark graded
+         non-VALID still gets a row (with the health diagnosis explaining why), so the observation plane
+         is never blank for a degraded symbol, and a producer that derived no flow / range-vol facts
+-        records ``NULL`` rather than an empty-but-present summary.
++        records ``NULL`` rather than an empty-but-present summary. ``index_price`` /
++        ``basis_fraction`` follow the same rule: a frame whose spot index was absent or
++        non-VALID (or whose index was zero, leaving the ratio undefined) stores NULL, never a
++        zeroed basis.
+         """
+         normalized = symbol.strip().upper()
+         if not normalized:
+@@ -259,8 +285,8 @@ class SqliteObservationSnapshotStore:
+                     symbol, observed_at, captured_at, frame_id, mark_price, data_health,
+                     regime, overlays, condition_evidence, condition_revision,
+                     level_book_quality, levels_json, bar_flow_json, range_vol_json,
+-                    trend_json
+-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
++                    trend_json, index_price, basis_fraction
++                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 """,
+                 (
+                     normalized,
+@@ -278,6 +304,8 @@ class SqliteObservationSnapshotStore:
+                     None if bar_flow_json is None else str(bar_flow_json),
+                     None if range_vol_json is None else str(range_vol_json),
+                     None if trend_json is None else str(trend_json),
++                    _finite_or_none(index_price),
++                    _finite_or_none(basis_fraction),
+                 ),
+             )
+             return cursor.rowcount > 0
+@@ -415,6 +443,8 @@ def _row_to_summary(row: sqlite3.Row) -> ObservationSnapshotRow:
+         bar_flow_json=row["bar_flow_json"] if "bar_flow_json" in row.keys() else None,
+         range_vol_json=row["range_vol_json"] if "range_vol_json" in row.keys() else None,
+         trend_json=row["trend_json"] if "trend_json" in row.keys() else None,
++        index_price=row["index_price"] if "index_price" in row.keys() else None,
++        basis_fraction=row["basis_fraction"] if "basis_fraction" in row.keys() else None,
+     )
+ 
+ 
+diff --git a/00_auto_trade/src/auto_trade/observe/sources/binance_rest.py b/00_auto_trade/src/auto_trade/observe/sources/binance_rest.py
+index 35dba2f5..75a9976c 100644
+--- a/00_auto_trade/src/auto_trade/observe/sources/binance_rest.py
++++ b/00_auto_trade/src/auto_trade/observe/sources/binance_rest.py
+@@ -22,8 +22,10 @@ executed by an injected transport — this module performs no network I/O.
+ from __future__ import annotations
+ 
+ import json
++import logging
+ import math
+ import re
++import threading
+ from dataclasses import dataclass
+ from datetime import datetime, timedelta, timezone
+ from typing import List, Mapping, Optional, Sequence, Tuple
+@@ -66,6 +68,8 @@ from auto_trade.observe.source_fields import (  # noqa: F401 — re-export for c
+     TOP_LONG_SHORT_RATIO_FIELD,
+ )
+ 
++logger = logging.getLogger(__name__)
++
+ PREMIUM_INDEX_PATH = "/fapi/v1/premiumIndex"
+ FUNDING_RATE_HISTORY_PATH = "/fapi/v1/fundingRate"
+ FUNDING_RATE_INFO_PATH = "/fapi/v1/fundingInfo"
+@@ -102,6 +106,13 @@ TAKER_RATIO_PATH = "/futures/data/takerlongshortRatio"
+ # documented constant plus its lock regression test
+ # (tests/auto_trade/observe/test_lsr_requirement_contract.py) are the valid anchor
+ # for the contract until that call site exists.
++#
++# ``TOP_LONG_SHORT_RATIO_FIELD`` stays listed although the RAW top-trader ratio is no longer
++# produced as a snapshot field (D4a, 2026-08-18 — that per-tick limit=1 GET had zero
++# consumers; only the derived divergence pair reads the endpoint now, through its own
++# limit=288 history fetch). The name is kept in the guard so a future re-introduction cannot
++# land as a builder requirement without tripping the same assert — the endpoint's lag
++# property did not change.
+ WEAPON_OWNED_FRESHNESS_FIELDS = (
+     "long_short_ratio",
+     "taker_buy_sell_ratio",
+@@ -169,6 +180,17 @@ _DIVERGENCE_HISTORY_LIMIT = 288
+ # never a silently truncated series, which a caller would read as "the market printed nothing there".
+ _KLINES_RANGE_PAGE_LIMIT = 1000
+ _KLINES_RANGE_MAX_PAGES = 5
++# ``/fapi/v1/fundingInfo`` single-flight window (D4b, 2026-08-18). Structural constant, not a
++# tuning dial: the endpoint is PARAMETERLESS — one response describes EVERY symbol — so the
++# per-symbol call the capture seam makes fetched the same bytes N times per scan tick (6x on
++# the core universe). What it carries (a venue-adjusted funding interval, 1..24h) is
++# quasi-static: Binance changes a symbol's cadence by scheduled announcement, never intraday,
++# so a window an order of magnitude shorter than the shortest possible interval (1h) cannot
++# hide a change that matters. It covers the NEGATIVE outcome too (see ``_funding_info_read``):
++# an unavailable fundingInfo stays unavailable for the window instead of being re-attempted
++# once per symbol — which is exactly the replay shape, where the historical transport serves
++# no fundingInfo and every attempt therefore raises.
++_FUNDING_INFO_CACHE_TTL_SECONDS = 60.0
+ # Minimum finite baseline sample size before a robust z is trustworthy — the
+ # legacy divergence_zscore default (positioning.py:115). Below it the pair drops.
+ _DIVERGENCE_MIN_SAMPLES = 20
+@@ -191,9 +213,12 @@ _EPOCH_MS_LOWER_BOUND = 1_000_000_000_000.0
+ # Value = (minimum, inclusive): inclusive=True allows the bound itself (>=).
+ _FIELD_DOMAIN_MIN: Mapping[str, Tuple[float, bool]] = {
+     "mark_price": (0.0, False),
++    # index_price joins the price bounds with D3 (2026-08-18): it is now STORED (the basis
++    # census) instead of riding along unread, and a non-positive spot index is both physically
++    # impossible and exactly the value that would poison basis = (mark − index) / index.
++    "index_price": (0.0, False),
+     "open_interest": (0.0, True),
+     "long_short_ratio": (0.0, False),
+-    "top_long_short_ratio": (0.0, False),
+     "taker_buy_sell_ratio": (0.0, False),
+ }
+ 
+@@ -571,6 +596,60 @@ def parse_aggregate_trades(
+     return tuple(trades)
+ 
+ 
++@dataclass(frozen=True)
++class _FundingInfoRead:
++    """One TTL-shared ``/fapi/v1/fundingInfo`` outcome (D4b — the response covers all symbols).
++
++    ``rows is None`` = the endpoint was unavailable/undecodable for this window (fail-open: the
++    caller then emits NO schedule fact and the venue-default 8h is never forced). An EMPTY
++    tuple is a different, meaningful outcome — a successful response listing no adjusted
++    symbol, i.e. every symbol runs the venue default. ``received_time`` is the physical
++    response clock of the fetch this outcome actually came from: a reused read reports when it
++    was really received and is never re-stamped with the reusing tick's clock.
++    """
++
++    fetched_at: datetime
++    rows: Optional[Tuple[object, ...]]
++    received_time: datetime
++    reason: str
++
++
++def _parse_funding_info(
++    response: TransportResponse, *, fetched_at: datetime
++) -> _FundingInfoRead:
++    """``/fapi/v1/fundingInfo`` response -> a shareable outcome (pure — no I/O, no state).
++
++    The same acceptance ladder the per-symbol reader applied before D4b, moved here intact so
++    the contract is byte-identical: a non-200, an empty body, unparseable JSON or a non-array
++    payload are all "unavailable" (``rows=None``), while an EMPTY array is a successful
++    response meaning "no symbol has adjusted funding parameters".
++    """
++    if response.status_code != 200:
++        reason = f"http_status:{response.status_code}"
++    elif not response.body.strip():
++        reason = "empty_response"
++    else:
++        try:
++            payload = json.loads(response.body)
++        except ValueError:
++            reason = "malformed_json"
++        else:
++            if isinstance(payload, list):
++                return _FundingInfoRead(
++                    fetched_at=fetched_at,
++                    rows=tuple(payload),
++                    received_time=response.received_time,
++                    reason="",
++                )
++            reason = f"unexpected_payload_type:{type(payload).__name__}"
++    return _FundingInfoRead(
++        fetched_at=fetched_at,
++        rows=None,
++        received_time=response.received_time,
++        reason=reason,
++    )
++
++
+ class BinancePublicRestSource:
+     """Assemble ``Observed[float]`` core fields from injected public GET responses.
+ 
+@@ -596,6 +675,13 @@ class BinancePublicRestSource:
+     ) -> None:
+         self._transport = transport
+         self._builder = request_builder or PublicMarketDataRequestBuilder.binance_usdm()
++        # fundingInfo single-flight state (D4b). The scan lane runs symbols on concurrent
++        # executor threads over ONE shared source instance, so this lock is what collapses the
++        # per-tick fan-out to a single GET instead of one-per-racing-thread. It is held ACROSS
++        # the fetch on purpose: a waiting thread would have issued that identical request
++        # itself anyway, so nothing is slower than the status quo it replaces.
++        self._funding_info_lock = threading.Lock()
++        self._funding_info_read_cache: Optional[_FundingInfoRead] = None
+ 
+     # -- public field producers ---------------------------------------------
+ 
+@@ -674,25 +760,27 @@ class BinancePublicRestSource:
+         Binance returns only symbols whose cap/floor/interval was adjusted.  A successful response
+         with no matching row therefore means the venue default 8-hour interval; a failed response
+         is unavailable and never silently coerced to that default.
++
++        The wire read is symbol-INDEPENDENT and TTL-shared across symbols
++        (:meth:`_funding_info_read`); only the row selection and validation below are per
++        symbol, so this method's own grading contract is unchanged.
+         """
+         _validate_symbol(symbol)
+         normalized = tuple(settlements)
+         if not normalized:
+             return None
+-        response = self._request(FUNDING_RATE_INFO_PATH, {})
++        anchor = max(normalized, key=lambda item: item.settlement_at)
++        # The TTL clock is the transport-derived availability instant of THIS symbol's funding
++        # history, never wall time — so a replay advancing a virtual clock expires the shared
++        # read on exactly the schedule a live run does (deterministic either way).
++        read = self._funding_info_read(anchor.available_at)
+         # Unlike ratio/history endpoints, an empty list is a successful and meaningful response:
+         # fundingInfo only lists symbols whose default funding parameters were adjusted.
+-        if response.status_code != 200 or not response.body.strip():
+-            return None
+-        try:
+-            payload = json.loads(response.body)
+-        except ValueError:
+-            return None
+-        if not isinstance(payload, list):
++        if read.rows is None:
+             return None
+         interval = 8
+         matches = []
+-        for index, raw in enumerate(payload):
++        for index, raw in enumerate(read.rows):
+             if not isinstance(raw, Mapping):
+                 raise ValueError(f"funding info row {index} must be an object")
+             if str(raw.get("symbol", "")).strip().upper() != symbol.strip().upper():
+@@ -710,8 +798,10 @@ class BinancePublicRestSource:
+                 raise ValueError("fundingIntervalHours must be an integer") from exc
+             if str(interval) != str(raw_interval).strip() or not 1 <= interval <= 24:
+                 raise ValueError("fundingIntervalHours must be an integer in [1, 24]")
+-        anchor = max(normalized, key=lambda item: item.settlement_at)
+-        available_at = max(response.received_time, anchor.available_at)
++        # The cadence fact is available once BOTH legs are in hand: the shared fundingInfo read
++        # (possibly received on an earlier tick — its own receive clock, never re-stamped) and
++        # this symbol's newest settlement.
++        available_at = max(read.received_time, anchor.available_at)
+         return FundingScheduleFact(
+             interval_hours=interval,
+             anchor_settlement_at=anchor.settlement_at,
+@@ -719,6 +809,59 @@ class BinancePublicRestSource:
+             historical_settlements=tuple(item.settlement_at for item in normalized),
+         )
+ 
++    def _funding_info_read(self, now: datetime) -> _FundingInfoRead:
++        """The TTL-shared ``/fapi/v1/fundingInfo`` outcome as of ``now`` (single-flight).
++
++        One GET per :data:`_FUNDING_INFO_CACHE_TTL_SECONDS` window instead of one per symbol
++        per scan tick — the response is parameterless and describes every symbol, so the
++        repetition bought nothing. ``now`` must be a transport-derived instant (see the
++        caller), which keeps expiry deterministic under a virtual replay clock; a ``now`` that
++        moved BACKWARDS (a fresh run reusing the process) counts as expired rather than
++        trusting a future-stamped entry.
++
++        A failure is cached as an explicit NEGATIVE outcome (``rows=None``) and logged once per
++        window with its reason — not swallowed silently, and not re-attempted per symbol. That
++        is the replay shape: the historical transport serves no fundingInfo, so before this the
++        rejection fired once per symbol per tick. :class:`CooldownRequired` is deliberately NOT
++        captured — it is a rate-limit control signal for the whole source, not a datum about
++        this endpoint, so it propagates exactly as before and leaves the cache untouched.
++        """
++        with self._funding_info_lock:
++            cached = self._funding_info_read_cache
++            if cached is not None:
++                age = (now - cached.fetched_at).total_seconds()
++                if 0.0 <= age < _FUNDING_INFO_CACHE_TTL_SECONDS:
++                    return cached
++            try:
++                response = self._request(FUNDING_RATE_INFO_PATH, {})
++            except CooldownRequired:
++                raise
++            except Exception as exc:  # noqa: BLE001 — kept as an explicit negative outcome
++                logger.warning(
++                    "fundingInfo read failed (%s: %s) — funding cadence unavailable for the "
++                    "next %.0fs (the venue default is NOT assumed)",
++                    type(exc).__name__,
++                    exc,
++                    _FUNDING_INFO_CACHE_TTL_SECONDS,
++                )
++                read = _FundingInfoRead(
++                    fetched_at=now,
++                    rows=None,
++                    received_time=now,
++                    reason=f"fetch_failed:{type(exc).__name__}",
++                )
++            else:
++                read = _parse_funding_info(response, fetched_at=now)
++                if read.rows is None:
++                    logger.warning(
++                        "fundingInfo unavailable (%s) — funding cadence unavailable for the "
++                        "next %.0fs (the venue default is NOT assumed)",
++                        read.reason,
++                        _FUNDING_INFO_CACHE_TTL_SECONDS,
++                    )
++            self._funding_info_read_cache = read
++            return read
++
+     def open_interest_field(self, symbol: str) -> Mapping[str, Observed[float]]:
+         _validate_symbol(symbol)
+         response = self._request(OPEN_INTEREST_PATH, {"symbol": symbol})
+@@ -749,15 +892,14 @@ class BinancePublicRestSource:
+             TAKER_RATIO_PATH, symbol, period, "taker_buy_sell_ratio", "buySellRatio"
+         )
+ 
+-    def top_long_short_ratio_field(
+-        self, symbol: str, period: str = _DEFAULT_RATIO_PERIOD
+-    ) -> Mapping[str, Observed[float]]:
+-        # Top-trader position ratio ("smart money"), same wire shape and grading
+-        # contract as the global crowd LSR — value key ``longShortRatio``
+-        # (binance_live_client.py:604-616).
+-        return self._latest_row_field(
+-            TOP_LSR_PATH, symbol, period, TOP_LONG_SHORT_RATIO_FIELD, "longShortRatio"
+-        )
++    # D4a (2026-08-18): the RAW top-trader ratio producer (``topLongShortPositionRatio``
++    # limit=1 — one GET per symbol per scan tick) is REMOVED. A tree-wide grep found zero
++    # consumers of the ``top_long_short_ratio`` snapshot field: no weapon declared it as a
++    # ``StrategyFieldRequirement`` and nothing read it off ``snapshot.fields``. The smart-money
++    # leg of that endpoint is still read — by ``positioning_divergence_fields`` below, through
++    # its own limit=288 history fetch, which is where every actual consumer (the RF3 crowd-fade
++    # family) gets it. Deleting the duplicate spends one less GET per symbol per tick without
++    # touching a single consumed value.
+ 
+     def positioning_divergence_fields(
+         self, symbol: str, period: str = _DEFAULT_RATIO_PERIOD
+diff --git a/01_flow_V3/01_observe/plan.md b/01_flow_V3/01_observe/plan.md
+index dd937ad3..808f003b 100644
+--- a/01_flow_V3/01_observe/plan.md
++++ b/01_flow_V3/01_observe/plan.md
+@@ -497,3 +497,27 @@ rg -n '[A-Z0-9_]+_ENABLED' 00_auto_trade/src/auto_trade/observe
+ 
+ - [x] **S0 미래 필드 lookahead (watermark가 candle만 게이트, field 미게이트)** ✅ 봉합 2026-07-17 (Task 2.5 구현 — 2렌즈(grok+codex) 검수 2라운드, skew 공유 상수·unassessed_fields 가시화·HEALTHY 불변식(None-time 포함)·중복 requirement ValueError. 408 passed EXIT=0. ⚠️신규 소비자 규칙: **data_health 무시하고 snapshot.fields raw 소비 금지** — HEALTHY 게이트 필수, arch test 후보) (`observe/builder.py:35-46,94`, `health.py:58-90`) — watermark = `min(captured_at, *required_times)`인데 `required_times`는 `requirement.required` field만 수집. `closed_candles`는 `close_time<=watermark`로 거르지만 **`fields=copied_fields`는 그대로**(watermark 무시). requirements 비거나 field가 requirement에 없으면 `assess_fields`가 평가 안 함 → `event_time>watermark`인 미래 field가 `HEALTHY`로 잔존 → LevelBook/detector가 미래값 소비. 현재 production `FieldRequirement` 생성자 미배선이라 잠재(배선 시 발현). → **필수 field-use registry + 모든 field `event_time<=watermark` 검증 강제** + field도 watermark로 게이트. (codex S0, lead CONFIRMED) ★배선 전 필수
+ - 상세 = [`pipeline/results/session_20260716_codex_4th_channel_review.md`](../../pipeline/results/session_20260716_codex_4th_channel_review.md)
++## F축 — 수집→판단 살 붙이기 (대표님 착수 2026-08-18)
++
++- [~] **F-1 / D4 요청 경제성·replay parity:** `fundingInfo`는 심볼 파라미터 없는 전체 응답이므로
++  `BinancePublicRestSource` 한 인스턴스에서 thread-safe 장주기 캐시로 공유한다. 성공 응답의 event/
++  receive clock은 최초 수신값을 보존하고, 실패는 짧게만 negative-cache해 복구를 막지 않는다.
++  `HistoricalTransport`는 역사 payload를 날조하지 않고 `[]`(venue-default 8h) 정적 응답을 명시적 replay
++  provenance와 함께 서빙한다. capture가 단독 `top_long_short_ratio(limit=1)`를 저장만 하고 소비하지 않는
++  요청은 제거하되, RF3의 crowd↔top divergence용 causal history 요청은 유지한다.
++- [~] **F-1 / D3 basis 계측:** `premiumIndex`가 추가 GET 없이 생산하는 `index_price`를 기존
++  `SymbolSnapshot.fields`에서 `observation_snapshots` append-only nullable 열로 전달한다. mark와 index의
++  원값·PIT clock을 보존하고 threshold/weapon 판단은 넣지 않는다. census/분포 산출은 이 원장을 읽는 후속
++  분석이며, 리플레이가 역사 index source를 갖지 않을 때는 NULL로 남긴다.
++- [ ] **F-3 / D6 OBI 계측:** 이미 수신하는 depth에서 정의·창·품질·freshness가 붙은 OBI fact를 observation
++  plane에 저장해 `LIQUIDITY_DROUGHT` 임계 census를 시작한다. 임계 확정 전 entry 차단 금지.
++- [ ] **F-5 / D8 freshness:** mark-only builder watermark와 weapon-owned lagged-field freshness를 섞지 않고,
++  필드별 기본 계약·키/producer 부재 reason을 typed surface로 확장한다. 조용한 1.0/빈값 폴백 금지.
++
++### F-1 검증
++
++- source 단위: 병렬/연속 심볼 schedule 조회가 cache TTL 안에서 `fundingInfo` GET 1회이며, TTL 뒤 갱신,
++  실패 negative-cache 뒤 재시도, duplicate/malformed row fail-closed가 유지된다.
++- capture 단위: top-LSR `limit=1` 요청 0, divergence history 요청은 유지, `index_price`는 snapshot에 도달한다.
++- replay 단위: `fundingInfo` 200 `[]`, funding schedule non-null/default-8h, 네트워크 capability 0·PIT clock 유지.
++- store 단위: 신규/기존 DB migration, nullable 과거행, index_price round-trip, mark/index 결손의 정직한 NULL.
+diff --git a/01_flow_V3/03_strategy/plan.md b/01_flow_V3/03_strategy/plan.md
+index 07e07d05..3c29bc1e 100644
+--- a/01_flow_V3/03_strategy/plan.md
++++ b/01_flow_V3/03_strategy/plan.md
+@@ -531,3 +531,16 @@ subset 및 boot fail-closed는 `00_auto_trade/src/auto_trade/scenario/blueprint.
+ - [ ] D03-07 evidence combination·multi-strategy boundary
+ - [ ] D03-08 code/store/cutover·E2E
+ - [ ] D03-09 acceptance proof·fault injection
++## F축 — 판단 살 붙이기 (대표님 착수 2026-08-18)
++
++- [~] **F-2 / N5 CROSS_ASSET_MACRO:** 미국 지수 관계성을 개별 심볼 하드코딩이나 독립 주문경로로 만들지
++  않는다. 공통 계약은 `macro producer → as_of/source/quality/revision이 있는 EvidenceGroup → detector의
++  structured facts → StrategyOpinion → 기존 Scenario/Thesis/Risk/Execution → decision journal/replay`다.
++  risk-on/off 정렬과 event-direction은 서로 다른 evidence member이며, 부재/휴장/stale/conflict를 reasoned
++  ABSTAIN으로 보존한다. 무기 1~2종은 이 계약의 첫 소비자일 뿐 계약 자체가 특정 무기에 종속되지 않는다.
++- [ ] **F-3 / N4 파생 3블록 수렴:** `SymbolSnapshot.trend_facts/bar_flow_facts/range_vol_facts`를 detector
++  공통 입력으로 승격하고, 무기 내부 EMA/ATR/CVD 재계산을 같은 의미의 organ fact로 치환한다. 의미가 다른
++  계산은 별도 이름·근거를 가져야 하며 byte-identical이라고 가정하지 않는다.
++- [ ] **F-4 / N6 LONG 대칭 weapon:** C1/C2/A6 예시의 문자 반전이 아니라 topping/continuation/breakdown이
++  표현하는 구조 클래스를 side-generic contract로 정의한 뒤 LONG evidence/test vectors를 추가한다. 전략은
++  opinion producer만 유지하고 04→05→06→07 단일 경로를 그대로 탄다.
+diff --git a/01_flow_V3/CHECKLIST.md b/01_flow_V3/CHECKLIST.md
+index 9d8d475d..83effe10 100644
+--- a/01_flow_V3/CHECKLIST.md
++++ b/01_flow_V3/CHECKLIST.md
+@@ -1,7 +1,7 @@
+ ---
+ type: checklist
+ status: active
+-updated: 2026-07-26
++updated: 2026-08-18
+ tags: [crypto, flow_v3, owner, command, verification]
+ ---
+ 
+@@ -16,7 +16,7 @@ tags: [crypto, flow_v3, owner, command, verification]
+ | 항목 | 판정 |
+ |---|---|
+ | V3 전체 | **🚀 V3 단독 정착(운영 cutover 2026-07-20 05:04) — V2 봇 중단 후 V2 코드 `5dbc104`로 전면 purge(대표님 지시)** |
+-| 현재 작업 | (08-09) **P2-D0 승격용 evidence 기반 보완 중.** exact manage semantic replay·전-plane capture·effect transition/economics·exit-review/kill-counterfactual source closure까지 구현했고, multi-parent protection expectation·capture root digest·recovery matrix를 계속 닫는다. |
++| 현재 작업 | (08-18) **F축 수집→판단 살 붙이기 착수.** F-1 D4 요청 낭비·fundingInfo replay seam+D3 basis 계측을 구현하고, F-2 N5 매크로/미장 공통 증거계약을 병행 설계한다. |
+ | 최신 완료 증거 | Phase 1 게이트 7/7·슬라이스 42·M9 이후 슬라이스 43 TP/SL 판단구역과 ADD retry 원자성까지 완료(`44a0c7e5`), 문서 SSOT 동기화 및 local `main` 통합 완료(`139ff938`). `tests/auto_trade` **3515 passed**(2026-07-26 fresh full run). |
+ | 아직 완료 아님 | Phase 2 승격용 evidence-capture·이월 계약 구현과 수익 게이트, purge 후 stale 참조·문서 정리(Phase 5 잔여) |
+ 
+@@ -27,6 +27,7 @@ tags: [crypto, flow_v3, owner, command, verification]
+ 
+ | 대표님 지시·의도 | 상태 | 확인 결과 | 상세·증거 |
+ |---|---:|---|---|
++| (08-18) 5년 백테스트 중단 후 F축 수집→판단 살 붙이기 진행 | 🟡 | 캠페인 워커·스케줄 태스크 0, 완료 런·4심볼 데이터셋·Replay Lab 인프라 보존. 현행 큐=F-1(D4+D3)→F-2(N5)→D6/N4→N6→D8/#8→승인된 앱 기동 시 실브라우저 QA | [중앙 실행 큐](PLAN.md#4-뭐부터-하나-작업-순서) · [감사 원장](DESIGN_FLESH_AND_SKIN.md) |
+ | V3를 00~10 단일 구조로 처음부터 재구축 | ✅ | Phase 1(V3 이론적 완성) 게이트 7/7 통과(2026-07-20)·V3 단독 cutover 완료. M6·M7·O6=Phase 2 이월 | [게이트 감사](../pipeline/results/session_20260720_phase1_gate_audit.md) · [현재 스냅샷](PLAN.md#6-현재-스냅샷-2026-07-26-갱신--상세--2-슬라이스-진행-현황-표) |
+ | (07-19) 미커밋 작업 정리·커밋 + 워크트리 정리 | ✅ | V2 4일치 56파일 회귀 6건 근본수정 후 주제별 4커밋(`aca22a2`·`6fee37b`·`1ab1d03`·`10e9915`) + grok S1 봉합(`ccbb83f`) · 워크트리 3개 백업 후 제거·고아 테스트 삭제 | [42i-d 세션 결과 선행 작업 절](../pipeline/results/session_20260719_slice42id_soft_facts.md) |
+ | (07-19) 대시보드 제대로 싹 업그레이드 | 🟡 | S1 표시결함 5종(`693d312`)+S2 거울 1차(도면 생애·조기컷 표면화)+S3 도리 정합(합성 라벨 격리·카탈로그 드리프트 2건 정정·SEQ 게이지 단일소스, `d25a2a6`) 완료. 잔여=B3~B6(성과 티어시트·엣지 스트립 등)은 백로그 SSOT 권고대로 V3 정산 스키마 확정 후 일괄 | [백로그 SSOT](../ops/dashboard.md) |
+diff --git a/01_flow_V3/PLAN.md b/01_flow_V3/PLAN.md
+index b6db78bc..8468da7e 100644
+--- a/01_flow_V3/PLAN.md
++++ b/01_flow_V3/PLAN.md
+@@ -1,7 +1,7 @@
+ ---
+ type: board
+ status: active
+-updated: 2026-07-26
++updated: 2026-08-18
+ tags: [crypto, flow_v3, plan, checklist, rebuild, aggressive, selectivity]
+ ---
+ # 01_flow_V3 — V3 세부 실행 계획 (PLAN)
+@@ -52,11 +52,29 @@ V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다.
+ 
+ ### 4. 뭐부터 하나 (작업 순서)
+ 
++> **🔴 2026-08-18 대표님 방향 전환:** 5년 Replay 캠페인은 중단한다. 완료 런·4심볼 데이터셋·Replay
++> Lab 인프라는 삭제하지 않고 재개 가능한 증거로 보존한다. 현행 실행 큐는 전면 감사
++> [`DESIGN_FLESH_AND_SKIN.md`](DESIGN_FLESH_AND_SKIN.md)의 **F축 — 수집→판단 살 붙이기**다.
++> 실행 순서는 아래와 같고, 세부 계약은 소유 layer plan에 둔다.
++>
++> 1. [~] **F-1 D4+D3:** 심볼마다 중복되는 `fundingInfo` 전체 응답을 source 공용 장주기 캐시로 수렴하고,
++>    replay는 정직한 static-default 응답을 서빙한다. 소비 0인 top-LSR `limit=1` 요청을 제거한다. 이미
++>    snapshot에 도달하는 `index_price`를 observation plane에 append-only 저장해 basis census를 시작한다.
++> 2. [~] **F-2 N5:** 매크로/미장(`CROSS_ASSET_MACRO`)을 특정 지수·무기 전용 분기가 아니라
++>    `producer → versioned EvidenceGroup → StrategyOpinion/Thesis → journal/replay` 공통 계약으로 설계·배선한다.
++> 3. [ ] **F-3 D6+N4:** OBI 계측을 시작하고, trend/bar_flow/range_vol 3블록을 detector가 공유 organ fact로
++>    소비하도록 수렴한다(CVD·수급 포함, 무기별 재계산 이원화 금지).
++> 4. [ ] **F-4 N6:** C1/C2/A6이 표현하는 구조 클래스의 LONG 대칭 weapon을 공통 계약으로 추가한다.
++> 5. [ ] **F-5 D8+#8:** 필드별 freshness 기본계약과 ticks 미조인·소창 PIT·blueprint 재조립 seam·
++>    fingerprint 2-slot을 원인 군집별로 닫는다.
++> 6. [ ] **F-6 desk QA:** 앱을 다음에 실제 기동하는 승인된 시점에 실브라우저 스크린샷 1회 검증한다.
++>    이 항목만은 앱/collector 기동 승인 없이 자동 실행하지 않는다.
++
+ > **🔴 2026-08-01 대표님 방향 전환 (아래 구 큐를 override):** "전략은 일단 다 없애버리고 아예 그냥
+ > 백테스팅 프로그램 개발하고 거기서 백테스트 돌리면서 전략 하나하나 수립하는거로 하자."
+ > → **현행 실행 큐 = [`11_replay/plan.md`](11_replay/plan.md)** (R0 조사 → R1 Replay Lab 뼈대 →
+ > R2 전략 재수립 루프 → R3 코덱스 findings 해소 + A-트랙 앱 네이티브화·최적화 병행).
+-> 봇 정지 상태(2026-08-01, 포지션 0) · 재가동 roster = 백테스트 통과 전략만. 아래 구 P2 큐는
++> **이 큐는 2026-08-18 F축 전환으로 중단·보존 상태다.** 봇 정지 상태(2026-08-01, 포지션 0) · 재가동 roster = 백테스트 통과 전략만. 아래 구 P2 큐는
+ > Replay Lab과 겹치는 항목(P2-D0 증거·재현성 등)을 R-슬라이스가 흡수하며, 잔여는 R3 재분류를 따른다.
+ 
+ #### (구 큐 — 2026-07-26, 상기 전환으로 동결)
+diff --git a/PHASE.md b/PHASE.md
+index dde7ed3e..5f512335 100644
+--- a/PHASE.md
++++ b/PHASE.md
+@@ -1,7 +1,7 @@
+ ---
+ type: board
+ status: active
+-updated: 2026-07-26
++updated: 2026-08-18
+ tags: [crypto, phase, roadmap, ssot]
+ ---
+ 
+@@ -16,8 +16,8 @@ tags: [crypto, phase, roadmap, ssot]
+ 
+ | Field | Value |
+ |---|---|
+-| Active Phase | **Phase 2-R — 봇 정지·Replay Lab 우선 (대표님 2026-08-01: "전략 다 내리고 백테스팅 프로그램 먼저 — 백테스트로 전략 하나하나 재수립"). 상시 가동은 앱 수명주기 결합(2026-08-04, CHECKLIST 행 16)으로 대체 — 앱 켤 때만 관측모드** |
+-| Immediate next task | Replay Lab 캠페인(`01_flow_V3/PLAN.md` §4 실행 큐 = `11_replay`) — 새 컴퓨터 도입 후 5년 백테스트 → 통과 전략 로스터 재수립 |
++| Active Phase | **Phase 2-F — 수집→판단 살 붙이기. 5년 Replay 캠페인은 대표님 2026-08-18 판정으로 중단했고, 완료 런·데이터셋·Replay Lab 인프라는 재개 가능 상태로 보존한다. 상시 가동은 앱 수명주기 결합(앱 켤 때만 paper-shadow 관측) 유지** |
++| Immediate next task | F축(`01_flow_V3/PLAN.md` §4): F-1 D4 요청 낭비·fundingInfo replay seam + D3 basis 계측 → F-2 N5 매크로/미장 공통 증거축·무기 |
+ | V3 target runtime | `paper-shadow @ mainnet public data` (주문·서명 코드 0) |
+ | V2 cutover state | 운영 cutover 완료(07-20 05:04) — V2 봇 중단 · V2 코드는 `5dbc104`로 전면 purge(대표님 지시 선집행) |
+ | Mainnet/live trading | 영구 차단 — 공개 시장데이터 읽기만 허용 |
+diff --git a/tests/auto_trade/app/test_scan_observation_snapshot.py b/tests/auto_trade/app/test_scan_observation_snapshot.py
+index 91f135c4..2e7314dd 100644
+--- a/tests/auto_trade/app/test_scan_observation_snapshot.py
++++ b/tests/auto_trade/app/test_scan_observation_snapshot.py
+@@ -12,6 +12,7 @@ import json
+ import sqlite3
+ from dataclasses import replace
+ from datetime import timedelta
++from urllib.parse import urlsplit
+ 
+ from auto_trade.app.scan import ScanPipeline, _summarize_bar_flow, _summarize_levels
+ from auto_trade.app.types import TickContext
+@@ -27,10 +28,12 @@ from auto_trade.observe.models import (
+     Timeframe,
+ )
+ from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
++from auto_trade.observe.sources.binance_rest import BinancePublicRestSource, PREMIUM_INDEX_PATH
+ from tests.auto_trade.manage.test_payoff import _book
+ from tests.auto_trade.scan_fixtures import (
+     BASE,
+     BASE_PRICE,
++    FakeScanTransport,
+     clock,
+     fake_materializing_assembly,
+     fake_source,
+@@ -64,6 +67,7 @@ def test_scan_records_observation_summary(tmp_path) -> None:
+     assert row is not None
+     assert row.observed_at == BASE  # the coherent watermark (point-in-time)
+     assert row.mark_price is not None and abs(row.mark_price - BASE_PRICE) < 1.0
++    assert row.index_price is None  # fixture carries no index leg; absence is not fabricated as zero
+     # regime is one of the bot's own labels (mirror — not re-judged here)
+     assert row.regime in {regime.value for regime in MarketRegime}
+     assert row.data_health == "healthy"  # mark is VALID in the fixture
+@@ -75,6 +79,32 @@ def test_scan_records_observation_summary(tmp_path) -> None:
+     assert any(node["kind"] == "vpvr_poc" for node in levels["nodes"])
+ 
+ 
++def test_scan_persists_valid_index_price_without_deriving_a_signal(tmp_path) -> None:
++    class IndexPriceTransport(FakeScanTransport):
++        def fetch(self, request):
++            response = super().fetch(request)
++            if urlsplit(request.url).path != PREMIUM_INDEX_PATH:
++                return response
++            payload = json.loads(response.body)
++            payload["indexPrice"] = "63950.25"
++            return replace(response, body=json.dumps(payload))
++
++    store = SqliteObservationSnapshotStore(tmp_path / "obs_snap.sqlite3")
++    pipeline = ScanPipeline(
++        source=BinancePublicRestSource(IndexPriceTransport()),
++        assembly=fake_materializing_assembly(),
++        config=_config(),
++        clock=clock,
++        monotonic=lambda: 0.0,
++        observation_snapshot_store=store,
++    )
++    asyncio.run(pipeline.run_scan(_tick()))
++
++    row = store.latest("BTCUSDT")
++    assert row is not None
++    assert row.index_price == 63950.25
++
++
+ def test_levels_summary_records_which_horizons_abstained(tmp_path) -> None:
+     """LV-1(codex S2): 빈 파티션의 **사유**가 영속돼야 사후 복기가 가능하다.
+ 
+diff --git a/tests/auto_trade/infra/test_observation_snapshots.py b/tests/auto_trade/infra/test_observation_snapshots.py
+index 16b6d419..d3752f56 100644
+--- a/tests/auto_trade/infra/test_observation_snapshots.py
++++ b/tests/auto_trade/infra/test_observation_snapshots.py
+@@ -40,7 +40,13 @@ def _levels_json() -> str:
+ 
+ 
+ def _record(
+-    store, symbol="BTCUSDT", observed_at=BASE, *, mark_price=64000.0, bar_flow_json=None
++    store,
++    symbol="BTCUSDT",
++    observed_at=BASE,
++    *,
++    mark_price=64000.0,
++    index_price=None,
++    bar_flow_json=None,
+ ):
+     return store.record(
+         symbol,
+@@ -48,6 +54,7 @@ def _record(
+         captured_at=observed_at + timedelta(seconds=1),
+         frame_id="frame-1",
+         mark_price=mark_price,
++        index_price=index_price,
+         data_health="healthy",
+         regime="trend",
+         overlays="vol_shock",
+@@ -61,7 +68,7 @@ def _record(
+ 
+ def test_record_round_trips_every_field(tmp_path) -> None:
+     store = SqliteObservationSnapshotStore(tmp_path / "obs_snap.sqlite3")
+-    assert _record(store) is True
++    assert _record(store, index_price=63950.0) is True
+ 
+     row = store.latest("BTCUSDT")
+     assert isinstance(row, ObservationSnapshotRow)
+@@ -70,6 +77,7 @@ def test_record_round_trips_every_field(tmp_path) -> None:
+     assert row.captured_at == BASE + timedelta(seconds=1)
+     assert row.frame_id == "frame-1"
+     assert row.mark_price == pytest.approx(64000.0)
++    assert row.index_price == pytest.approx(63950.0)
+     assert row.data_health == "healthy"
+     assert row.regime == "trend"
+     assert row.overlays == "vol_shock"
+@@ -235,6 +243,14 @@ def test_store_migrates_a_pre_column_database_in_place(tmp_path) -> None:
+     # The pre-column row survives unrewritten and honestly reports "not recorded".
+     legacy = store.latest("BTCUSDT")
+     assert legacy.frame_id == "frame-legacy" and legacy.bar_flow_json is None
++    assert legacy.index_price is None
+     # ... and a new append now carries the summary.
+-    assert _record(store, observed_at=BASE, bar_flow_json=_bar_flow_json()) is True
+-    assert json.loads(store.latest("BTCUSDT").bar_flow_json)["15m"]["lookback"] == 14
++    assert _record(
++        store,
++        observed_at=BASE,
++        index_price=63950.0,
++        bar_flow_json=_bar_flow_json(),
++    ) is True
++    newest = store.latest("BTCUSDT")
++    assert newest.index_price == pytest.approx(63950.0)
++    assert json.loads(newest.bar_flow_json)["15m"]["lookback"] == 14
+diff --git a/tests/auto_trade/observe/test_binance_rest.py b/tests/auto_trade/observe/test_binance_rest.py
+index 99330f4a..6b9da1f1 100644
+--- a/tests/auto_trade/observe/test_binance_rest.py
++++ b/tests/auto_trade/observe/test_binance_rest.py
+@@ -3,6 +3,8 @@ from __future__ import annotations
+ import inspect
+ import json
+ import math
++import threading
++from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
+ from datetime import datetime, timedelta, timezone
+ from pathlib import Path
+ from typing import Dict, List
+@@ -13,7 +15,12 @@ import pytest
+ from auto_trade.infra.market_data import PublicRestRequest
+ from auto_trade.observe.builder import build_symbol_snapshot
+ from auto_trade.observe.health import DataHealthState, FieldRequirement
+-from auto_trade.observe.models import MarketConditionSet, MarketRegime, Timeframe
++from auto_trade.observe.models import (
++    FundingSettlementFact,
++    MarketConditionSet,
++    MarketRegime,
++    Timeframe,
++)
+ from auto_trade.observe.quality import FieldQuality, FreshnessPolicy, assess_quality
+ from auto_trade.observe.sources.base import (
+     COOLDOWN_STATUS_CODES,
+@@ -30,6 +37,8 @@ from auto_trade.observe.sources.binance_rest import (
+     TOP_LONG_SHORT_RATIO_FIELD,
+     TOP_LSR_PATH,
+     BinancePublicRestSource,
++    _FUNDING_INFO_FAILURE_TTL_SECONDS,
++    _FUNDING_INFO_SUCCESS_TTL_SECONDS,
+     _robust_zscore,
+ )
+ 
+@@ -215,7 +224,6 @@ def test_funding_schedule_uses_adjusted_interval_and_exact_history_anchor() -> N
+ 
+ def test_successful_funding_info_absence_means_the_venue_default_interval() -> None:
+     settled_at = RECEIVED_AT - timedelta(hours=8)
+-    from auto_trade.observe.models import FundingSettlementFact
+ 
+     schedule = BinancePublicRestSource(
+         transport=RecordingTransport({FUNDING_INFO_PATH: _response("[]")})
+@@ -234,6 +242,121 @@ def test_successful_funding_info_absence_means_the_venue_default_interval() -> N
+     assert schedule is not None and schedule.interval_hours == 8
+ 
+ 
++def _funding_history(symbol: str) -> tuple[FundingSettlementFact, ...]:
++    return (
++        FundingSettlementFact(
++            settlement_at=RECEIVED_AT - timedelta(hours=8),
++            funding_rate=0.0001,
++            mark_price=65000.0,
++            available_at=RECEIVED_AT,
++            source=f"test:{symbol}",
++        ),
++    )
++
++
++def test_funding_info_success_is_shared_across_symbols_and_expires() -> None:
++    assert _FUNDING_INFO_FAILURE_TTL_SECONDS < _FUNDING_INFO_SUCCESS_TTL_SECONDS
++    now = [100.0]
++    transport = RecordingTransport(
++        {
++            FUNDING_INFO_PATH: _response(
++                json.dumps(
++                    [
++                        {"symbol": "BTCUSDT", "fundingIntervalHours": 4},
++                        {"symbol": "ETHUSDT", "fundingIntervalHours": 2},
++                    ]
++                )
++            )
++        }
++    )
++    source = BinancePublicRestSource(transport, monotonic=lambda: now[0])
++
++    btc = source.funding_schedule("BTCUSDT", _funding_history("BTCUSDT"))
++    eth = source.funding_schedule("ETHUSDT", _funding_history("ETHUSDT"))
++    assert (btc.interval_hours, eth.interval_hours) == (4, 2)
++    assert len(transport.requests) == 1
++
++    now[0] += _FUNDING_INFO_SUCCESS_TTL_SECONDS - 0.01
++    assert source.funding_schedule("BTCUSDT", _funding_history("BTCUSDT")) is not None
++    assert len(transport.requests) == 1
++    now[0] += 0.02
++    assert source.funding_schedule("BTCUSDT", _funding_history("BTCUSDT")) is not None
++    assert len(transport.requests) == 2
++
++
++def test_funding_info_failure_is_negative_cached_then_retried() -> None:
++    now = [10.0]
++    transport = RecordingTransport({FUNDING_INFO_PATH: _response("", status=500)})
++    source = BinancePublicRestSource(transport, monotonic=lambda: now[0])
++
++    assert source.funding_schedule("BTCUSDT", _funding_history("BTCUSDT")) is None
++    transport.responses[FUNDING_INFO_PATH] = _response("[]")
++    now[0] += _FUNDING_INFO_FAILURE_TTL_SECONDS - 0.01
++    assert source.funding_schedule("ETHUSDT", _funding_history("ETHUSDT")) is None
++    assert len(transport.requests) == 1
++
++    now[0] += 0.02
++    recovered = source.funding_schedule("ETHUSDT", _funding_history("ETHUSDT"))
++    assert recovered is not None and recovered.interval_hours == 8
++    assert len(transport.requests) == 2
++
++
++def test_funding_info_concurrent_symbols_are_single_flight() -> None:
++    class FirstFetchBlocks:
++        def __init__(self) -> None:
++            self.requests: List[PublicRestRequest] = []
++            self.first_entered = threading.Event()
++            self.release_first = threading.Event()
++
++        def fetch(self, request: PublicRestRequest) -> TransportResponse:
++            self.requests.append(request)
++            if len(self.requests) == 1:
++                self.first_entered.set()
++                assert self.release_first.wait(timeout=2.0)
++            return _response("[]")
++
++    transport = FirstFetchBlocks()
++    source = BinancePublicRestSource(transport, monotonic=lambda: 1.0)
++    second_started = threading.Event()
++
++    def second_call():
++        second_started.set()
++        return source.funding_schedule("ETHUSDT", _funding_history("ETHUSDT"))
++
++    with ThreadPoolExecutor(max_workers=2) as pool:
++        first = pool.submit(
++            source.funding_schedule, "BTCUSDT", _funding_history("BTCUSDT")
++        )
++        assert transport.first_entered.wait(timeout=1.0)
++        second = pool.submit(second_call)
++        assert second_started.wait(timeout=1.0)
++        try:
++            with pytest.raises(FutureTimeoutError):
++                second.result(timeout=0.05)
++        finally:
++            transport.release_first.set()
++        assert first.result(timeout=1.0) is not None
++        assert second.result(timeout=1.0) is not None
++
++    assert len(transport.requests) == 1
++
++
++@pytest.mark.parametrize(
++    ("body", "message"),
++    [
++        ('[{"symbol":"BTCUSDT","fundingIntervalHours":4},'
++         '{"symbol":"BTCUSDT","fundingIntervalHours":8}]', "duplicate"),
++        ('[{"symbol":"BTCUSDT","fundingIntervalHours":true}]', "integer"),
++    ],
++)
++def test_funding_info_inner_rows_keep_fail_closed_validation(body, message) -> None:
++    source = BinancePublicRestSource(
++        RecordingTransport({FUNDING_INFO_PATH: _response(body)}), monotonic=lambda: 0.0
++    )
++    with pytest.raises(ValueError, match=message):
++        source.funding_schedule("BTCUSDT", _funding_history("BTCUSDT"))
++
++
+ def test_funding_schedule_preserves_historical_cadence_changes() -> None:
+     from auto_trade.observe.models import FundingScheduleFact
+ 
+diff --git a/tests/auto_trade/observe/test_capture.py b/tests/auto_trade/observe/test_capture.py
+index d3e49712..5108cc3e 100644
+--- a/tests/auto_trade/observe/test_capture.py
++++ b/tests/auto_trade/observe/test_capture.py
+@@ -2,6 +2,8 @@
+ 
+ from __future__ import annotations
+ 
++from urllib.parse import parse_qsl, urlsplit
++
+ import pytest
+ 
+ from auto_trade.observe.builder import coherent_watermark
+@@ -25,6 +27,7 @@ from tests.auto_trade.scan_fixtures import (
+     GLOBAL_LSR_PATH,
+     KLINES_PATH,
+     TAKER_RATIO_PATH,
++    TOP_LSR_PATH,
+     clock,
+     fake_source,
+ )
+@@ -97,6 +100,22 @@ def test_fixed_length_window_fetches_exactly_the_injected_limits() -> None:
+     assert kline_limits == {tf.value: limit for tf, limit in SCAN_FETCH_LIMITS.items()}
+ 
+ 
++def test_capture_omits_unused_top_lsr_point_but_keeps_divergence_history() -> None:
++    transport = FakeScanTransport()
++    build_symbol_frame(
++        BinancePublicRestSource(transport),
++        "BTCUSDT",
++        clock=clock,
++        fetch_limits=SCAN_FETCH_LIMITS,
++    )
++    top_requests = [
++        dict(parse_qsl(urlsplit(request.url).query))
++        for request in transport.requests
++        if urlsplit(request.url).path == TOP_LSR_PATH
++    ]
++    assert [int(params["limit"]) for params in top_requests] == [288]
++
++
+ def test_extreme_funding_fraction_fires_derivative_dislocation() -> None:
+     snapshot = build_symbol_frame(
+         fake_source(funding=0.005),
+diff --git a/tests/auto_trade/replay/test_transport.py b/tests/auto_trade/replay/test_transport.py
+index 4befaae4..673a91fa 100644
+--- a/tests/auto_trade/replay/test_transport.py
++++ b/tests/auto_trade/replay/test_transport.py
+@@ -25,6 +25,7 @@ from auto_trade.observe.sources import binance_rest
+ from auto_trade.observe.sources.binance_rest import (
+     BOOK_TICKER_PATH,
+     DEPTH_PATH,
++    FUNDING_RATE_INFO_PATH,
+     FUNDING_RATE_HISTORY_PATH,
+     GLOBAL_LSR_PATH,
+     KLINES_PATH,
+@@ -213,6 +214,21 @@ def test_funding_history_uses_the_same_instant_archived_mark_boundary() -> None:
+     assert facts[0].source == "binance_archive_mark_1m_boundary_open"
+ 
+ 
++def test_funding_info_static_default_is_served_with_honest_replay_provenance() -> None:
++    clock, transport = _wired()
++    source = BinancePublicRestSource(transport, monotonic=lambda: clock.monotonic())
++    history = source.funding_rate_history(SYMBOL)
++
++    response = transport.fetch(_request(FUNDING_RATE_INFO_PATH, {}))
++    schedule = source.funding_schedule(SYMBOL, history)
++
++    assert response.status_code == 200 and response.body == "[]"
++    assert response.received_time == clock.now()
++    assert FUNDING_RATE_INFO_PATH in transport.served_paths
++    assert schedule is not None and schedule.interval_hours == 8
++    assert schedule.source == "replay_static_default_8h"
++
++
+ def _funding_dataset(*settlements: int) -> dict:
+     """표준 데이터셋 + 정산 시각만 갈아끼운 fundingRate 시리즈."""
+     rows = dataset()
+@@ -556,7 +572,7 @@ def test_unserved_allowlist_paths_fail_loudly_and_are_enumerated() -> None:
+ 
+     assert transport_module.SERVED_REST_PATHS <= _PUBLIC_REST_PATHS
+     unserved = _PUBLIC_REST_PATHS - transport_module.SERVED_REST_PATHS
+-    # 남는 경로는 정확히 이 여섯이다(늘어나면 방침을 다시 적어야 한다).
++    # 남는 경로는 정확히 이 다섯이다(늘어나면 방침을 다시 적어야 한다).
+     # aggTrades (maker 캠페인 슬라이스 A, 2026-08-05): 라이브 maker tape 입력 —
+     # 리플레이 데이터셋에 tape 소스가 실릴 때까지(캠페인 후속 슬라이스) 리플레이에선
+     # loud 실패가 정직하다(200 위장 = 빈 tape 를 "체결 없음"으로 둔갑 — X7 contiguous
+@@ -565,7 +581,6 @@ def test_unserved_allowlist_paths_fail_loudly_and_are_enumerated() -> None:
+         "/fapi/v1/aggTrades",
+         "/fapi/v1/depth",
+         "/fapi/v1/exchangeInfo",
+-        "/fapi/v1/fundingInfo",
+         "/fapi/v1/time",
+         "/futures/data/openInterestHist",
+     }
