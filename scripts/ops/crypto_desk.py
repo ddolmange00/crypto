@@ -1459,8 +1459,16 @@ class DeskHandler(BaseHTTPRequestHandler):
                     "add_plan_note": (add_plan or {}).get("note"),
                     "design_sl": row.get("design_sl"),
                 })
+            acct = account.get("account") or {}
+            seed = acct.get("seed")
             self._json(200, {
                 "available": True,
+                # 운영 탭 성과 셀 (대표님 2026-09-03 "% 중심") — 핸들러가 이미 쥔 v3_account 인용.
+                "performance": {
+                    "seed": seed,
+                    "today_realized": acct.get("today_realized"),
+                    "total_realized_net": acct.get("total_realized_net"),
+                },
                 "kill": admin.get("kill"),
                 "liveness": admin.get("liveness"),
                 "processes": {

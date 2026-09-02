@@ -1002,6 +1002,14 @@ function fmtQuote(x) {
   const n = Number(x); const cls = n > 0 ? 'r' : (n < 0 ? 'f' : '');
   return `<span class="${cls}">${n > 0 ? '+' : ''}${n.toLocaleString(undefined, { maximumFractionDigits: 2 })}</span>`;
 }
+function fmtQuoteWithPct(x, seed) {
+  // % 중심 표기 (대표님 2026-09-03): 절대액 뒤에 시드 대비 % 병기 — 시드 없으면 절대액만.
+  const base = fmtQuote(x);
+  if (x == null || !seed || !isFinite(seed) || Number(seed) <= 0) return base;
+  const p = 100 * Number(x) / Number(seed);
+  const cls = p > 0 ? 'r' : (p < 0 ? 'f' : '');
+  return `${base} <span class="${cls}" style="font-size:.85em">(${p > 0 ? '+' : ''}${p.toFixed(2)}%)</span>`;
+}
 function cell(k, v, hero) {
   return `<div class="cell"><span class="k">${k}</span><span class="v${hero ? ' hero' : ''}">${v}</span></div>`;
 }
@@ -1841,8 +1849,10 @@ async function loadTrade() {
     const bot = (j.processes || {}).bot || {};
     const today = j.today || {};
     const todayZero = ['gate_decisions', 'fills', 'manage_decisions'].every(k => today[k] === 0);
+    const perf = j.performance || {};
     $('trade-strip').innerHTML =
       cell('봇', bot.verdict ? `<b>${esc(bot.verdict)}</b>` : '미확인', true) +
+      cell('오늘 실현', fmtQuoteWithPct(perf.today_realized, perf.seed)) +
       cell('게이트(오늘)', num(today.gate_decisions, 0) + '건') +
       cell('체결(오늘)', num(today.fills, 0) + '건') +
       cell('관리(오늘)', num(today.manage_decisions, 0) + '건') +
@@ -2108,8 +2118,8 @@ async function loadPerf() {
     window._perfBaseStrip =
       cell('누적 수익률', a.return_pct != null ? pct(a.return_pct) : '미확인', true) +
       cell('잔고', a.balance != null ? num(a.balance) : '미확인') +
-      cell('누적 실현', fmtQuote(a.total_realized_net)) +
-      cell('오늘 실현', fmtQuote(a.today_realized)) +
+      cell('누적 실현', fmtQuoteWithPct(a.total_realized_net, a.seed)) +
+      cell('오늘 실현', fmtQuoteWithPct(a.today_realized, a.seed)) +
       cell('승률 · 평균 R', `${s.win_rate_real != null ? Number(s.win_rate_real).toFixed(1) + '%' : '—'}${s.avg_r_real != null ? ' · ' + Number(s.avg_r_real).toFixed(2) + 'R' : ''}`);
     paintPerfStrip();
   } catch (e) { dataFail('perf-left', '성과', 'loadPerf'); }
@@ -2682,9 +2692,11 @@ function loadPerfCharts() {
       ? '<span class="chip dim">원장 재구성 검증됨</span>'
       : (k.reconstruction_verified === false ? '<span class="chip bad">재구성 검증 실패</span>'
         : '<span class="chip dim">재구성 미검증</span>');
+    const mtmPct = (k.final_equity != null && k.seed) ? 100 * (k.final_equity / k.seed - 1) : null;
     window._perfExtraStrip =
-      cell('시가평가', k.final_equity != null ? num(k.final_equity) : '미확인') +
-      cell('미실현', fmtQuote(k.unrealized_now)) +
+      cell('시가평가', k.final_equity != null
+        ? `${num(k.final_equity)}${mtmPct != null ? ' ' + pct(mtmPct) : ''}` : '미확인') +
+      cell('미실현', fmtQuoteWithPct(k.unrealized_now, k.seed)) +
       cell('최대 낙폭', k.max_drawdown_pct != null ? pct(k.max_drawdown_pct) : '미확인') +
       cell('BTC 알파', k.alpha_vs_btc_pct != null ? pct(k.alpha_vs_btc_pct) : `<span style="font-size:11px;color:var(--tertiary)">${k.alpha_blank_reason || '미확인'}</span>`) +
       `<div class="cell"><span class="k">원장 검증</span><span class="v sm">${badge}</span></div>`;

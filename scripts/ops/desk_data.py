@@ -3940,6 +3940,8 @@ def perf_series(reader) -> dict:
         "growth_label": growth.get("label"),
         # KPI·배지 (구 대시보드 meta의 앱 축약 — 판정 문장은 리더 인용, 재작성 금지)
         "kpi": {
+            # 시드 = % 중심 표기의 분모 (대표님 2026-09-03: "성능이 % 로 확실하게 보이게")
+            "seed": (account.get("account") or {}).get("seed"),
             "final_equity": mtm_meta.get("final_equity"),
             "unrealized_now": mtm_meta.get("unrealized_now"),
             "max_drawdown_pct": mtm_meta.get("max_drawdown_pct"),

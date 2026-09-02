@@ -1863,3 +1863,19 @@ def test_extract_bot_alive_falls_back_to_lock_probe_when_enumeration_unavailable
     # lock 신호까지 없으면 종전 2순위(흔적 나이)로 — False 위장 금지
     assert mod._extract(admin(None, [{"age_min": 1.0}]))[2] is True
     assert mod._extract(admin(None))[2] is None
+
+
+def test_percent_first_performance_surfaces_are_wired():
+    """% 중심 표기 (대표님 2026-09-03 '성능이 확실하게 보이게'): 절대액 셀에 시드 대비 %를
+    병기하고, 운영 탭 스트립에 오늘 실현(%) 셀을 신설. 분모(seed)는 서버가 배선한다."""
+    ui = Path("scripts/ops/desk_ui.html").read_text(encoding="utf-8")
+    server = Path("scripts/ops/crypto_desk.py").read_text(encoding="utf-8")
+    data = Path("scripts/ops/desk_data.py").read_text(encoding="utf-8")
+    # 분모 생산: /api/trade performance.seed + perf_series kpi.seed
+    assert '"performance": {' in server and '"seed": seed' in server
+    assert '"seed": (account.get("account") or {}).get("seed")' in data
+    # 소비: 헬퍼 + 성과 스트립 % 병기 + 운영 탭 오늘 실현 셀
+    assert "function fmtQuoteWithPct" in ui
+    assert "fmtQuoteWithPct(a.total_realized_net, a.seed)" in ui
+    assert "fmtQuoteWithPct(perf.today_realized, perf.seed)" in ui
+    assert ui.count("fmtQuoteWithPct(") >= 5  # 정의 1 + 소비 4(누적·오늘·미실현·운영탭)
