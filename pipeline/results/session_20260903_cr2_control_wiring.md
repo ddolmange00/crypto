@@ -107,6 +107,26 @@ CR-4 무결점 검수·스위트 6,037 green 을 통과한 코드가 실가동 1
   근본수정은 review_priority(entry/manage 레인) 계측→진단 슬라이스로 별도 수행(2렌즈 필수) —
   라이브 중 hot-patch 금지.
 
+## 3-d. [부록] 데스크 앱 기동 실패 근본수정 (대표님 "앱 실행할 때 에러·대시보드 로딩 안 됨")
+
+- 증상(01:17 KST 실측 타임라인): 1차 ensure "desk did not come up within 10s" → 2차 ensure
+  "port 9103 occupied by a NON-desk process" 거부 → 앱 에러. 그러나 1차가 띄운 데스크는
+  orphan 으로 계속 부팅해 이후 완전 정상 서빙 중(서명 헤더 4ms 응답 실측 — PID 48200).
+- 근본원인: **"부팅 중인 우리 데스크" 상태가 두 판정 모두에서 오판됨.** ①readiness 하드
+  데드라인 10s < 부하 하 실측 콜드부트 17s+ ②소켓은 바인드됐지만 HTTP 스레드가 아직
+  응답 전인 창에서 한 발짜리 3s 서명 probe 실패 = foreign 판정. 머신 부하 배경 = LoL
+  게임 + 데스크 LLM(qwen2.5:14b, 11GB GPU 상주) + 봇 + (세션 중 돌린 dsr14-16k) —
+  같은 시간대 봇의 SSL 핸드셰이크 타임아웃·reducer 틱 타임아웃과 동근.
+- 수정(`116c3667`): readiness 10s→50s(`_DESK_READY_TIMEOUT_SECONDS`) + 무서명 리스너에
+  20s 서명 grace 루프(`_FOREIGN_PORT_GRACE_SECONDS` — 서명되면 제시·해제되면 fresh 기동·
+  끝까지 무서명이면 종전과 동일 거부 = 스푸핑 방어 불변). 셸 하드 타임아웃 75s 안에
+  최악 복합 70s. 신규 테스트 2건 + 기존 27/60 green. EXE 는 레포 스크립트를 직접
+  실행하므로 재빌드 불요 — 다음 앱 실행부터 적용.
+- 봇 관련 후속 실측: scan 레인이 SSL 핸드셰이크 타임아웃(3회)으로 연속 5회 예산을 소진해
+  **worker death→supervisor 재기동이 3회 발생 후 정상 복귀**(scan:15까지 진행, 하트비트
+  정상) — escalation 설계가 실제로 자가 회복함을 확인. 결함 B 의 원인 축은 reducer 직렬
+  + 네트워크/시스템 부하 복합으로 좁혀짐(계측 슬라이스는 유지).
+
 ## 4. 잔여 위험 · 이월
 1. **CR-6 (🔒)**: staged 잡 활성화 = 첫 기동 — 대표님 승인 대기. 승인 시 `jobs.json` 의
    entry 를 `staged_jobs`→`jobs` 로 이동만 하면 됨(뮤테이션 probe 로 doctor PASS 사전 확인됨).
