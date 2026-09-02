@@ -375,14 +375,16 @@ def test_teardown_keeps_the_bot_while_autotrade_is_on(toggle, monkeypatch):
     assert not hasattr(crypto_ctl_module(), "stop_dash")
 
 
-def test_teardown_stops_the_bot_when_autotrade_is_off(toggle, monkeypatch):
-    """OFF 면 앱 종료가 전부 정리한다 — 포지션이 남아 있어도 대표님 의사가 우선이다."""
+def test_teardown_never_stops_the_bot_even_when_autotrade_is_off(toggle, monkeypatch):
+    """대표님 계약 2026-09-03: 앱 종료와 봇 수명 완전 분리 — teardown 은 어떤 토글 상태에서도
+    봇을 건드리지 않는다(구 2026-08-10 계약의 OFF-절반 대체). 실사고: ctl 수동 기동 봇(토글
+    OFF)이 포지션 2건을 들고 있는데 앱 종료가 봇을 죽였다 — "설계한 적 없다"."""
     desk.set_autotrade(False)
     calls = _stub_ctl(monkeypatch, open_positions=3)
 
     desk._teardown(owner_token=None)
 
-    assert "stop_bot" in calls, "자동매매 OFF 인데 teardown 이 봇을 남겼다"
+    assert "stop_bot" not in calls, "앱 종료 teardown 이 봇을 정지시켰다 (2026-09-03 분리 계약 위반)"
 
 
 def crypto_ctl_module():

@@ -320,25 +320,26 @@ def test_new_desktop_owner_supersedes_stale_teardown(monkeypatch, tmp_path):
     assert "owner was superseded" in (tmp_path / "boot.log").read_text(encoding="utf-8")
 
 
-def test_teardown_serializes_bot_stop_before_next_owner_claim(monkeypatch, tmp_path):
+def test_teardown_serializes_desk_cleanup_before_next_owner_claim(monkeypatch, tmp_path):
+    """lifecycle lease 직렬화 계약: teardown 이 lease 를 잡고 있는 동안 새 owner claim 은
+    대기한다. (2026-09-03 봇-앱 분리 계약으로 teardown 은 봇을 건드리지 않으므로, 랑데부
+    지점을 구 stop_bot 훅에서 데스크 정리 경로의 포트 프로브로 옮겼다 — 계약 자체는 동일.)"""
     from scripts.ops import crypto_ctl, crypto_desk
 
     monkeypatch.setitem(sys.modules, "crypto_ctl", crypto_ctl)
     monkeypatch.setattr(crypto_desk, "_DESK_BOOT_LOG", tmp_path / "boot.log")
     monkeypatch.setattr(crypto_desk, "_DESK_OWNER_FILE", tmp_path / "owner")
     monkeypatch.setattr(crypto_desk, "_DESK_LIFECYCLE_LOCK", tmp_path / "lifecycle.lock")
-    monkeypatch.setattr(crypto_desk, "_port_in_use", lambda _port: False)
-    monkeypatch.setattr(crypto_ctl, "open_positions", lambda: 0)
 
-    stop_entered = threading.Event()
-    allow_stop = threading.Event()
+    probe_entered = threading.Event()
+    allow_probe = threading.Event()
     claim_finished = threading.Event()
     failures = []
 
-    def stop_bot(*_args):
-        stop_entered.set()
-        assert allow_stop.wait(2.0)
-        return 0
+    def blocking_port_probe(_port):
+        probe_entered.set()
+        assert allow_probe.wait(2.0)
+        return False
 
     def teardown_old():
         try:
@@ -353,15 +354,15 @@ def test_teardown_serializes_bot_stop_before_next_owner_claim(monkeypatch, tmp_p
         except BaseException as exc:
             failures.append(exc)
 
-    monkeypatch.setattr(crypto_ctl, "stop_bot", stop_bot)
+    monkeypatch.setattr(crypto_desk, "_port_in_use", blocking_port_probe)
     crypto_desk._claim_owner("old-window")
     teardown_thread = threading.Thread(target=teardown_old)
     claim_thread = threading.Thread(target=claim_new)
     teardown_thread.start()
-    assert stop_entered.wait(2.0)
+    assert probe_entered.wait(2.0)
     claim_thread.start()
     assert not claim_finished.wait(0.15)
-    allow_stop.set()
+    allow_probe.set()
     teardown_thread.join(2.0)
     claim_thread.join(2.0)
 

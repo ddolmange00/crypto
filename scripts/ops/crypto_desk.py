@@ -69,8 +69,8 @@ _DESK_BOOT_LOG = PROJECT_ROOT / "logs" / "crypto_desk_boot.log"
 _DESK_OWNER_FILE = PROJECT_ROOT / "logs" / ".crypto_desk_owner"
 _DESK_LIFECYCLE_LOCK = PROJECT_ROOT / "logs" / ".crypto_desk_lifecycle.lock"
 # 자동매매 토글 = 봇 수명주기의 SSOT (대표님 계약 2026-08-10).
-#   ON  → 앱을 꺼도 봇은 계속 돈다 (teardown 이 봇을 남긴다)
-#   OFF → 앱을 끄면 전부 꺼진다   (teardown 이 봇까지 정리한다)
+#   ON  → 앱을 꺼도 봇은 계속 돈다 · 앱 기동이 죽은 봇을 복원한다
+#   OFF → 봇 정지 상태(토글이 그 자리에서 정지) — 앱 종료는 봇을 건드리지 않는다(2026-09-03 계약)
 # 앱 수명주기가 아니라 이 토글이 봇을 소유한다. 파일은 재부팅을 견디는 durable 상태이고,
 # 존재 자체가 ON 이다(내용은 사람이 읽을 기록용). logs/ 가 아니라 런타임 데이터 옆에 두는 이유는
 # 로그 로테이션·정리가 매매 의사를 지워서는 안 되기 때문이다.
@@ -992,8 +992,9 @@ def _save_bundle_draft(text: str) -> dict:
 def _set_autotrade(enabled: bool) -> dict:
     """자동매매 토글을 세우고 봇 상태를 그에 맞춘다 — 토글이 봇 수명주기의 SSOT 다.
 
-    ON  : 토글을 durable 하게 기록하고 봇이 없으면 기동한다. 이후 앱을 꺼도 teardown 이 봇을 남긴다.
-    OFF : 토글을 지우고 봇을 정지한다. 이후 앱을 끄면 전부 꺼진다.
+    ON  : 토글을 durable 하게 기록하고 봇이 없으면 기동한다. 앱 수명과 무관하게 계속 돈다.
+    OFF : 토글을 지우고 봇을 **그 자리에서** 정지한다 — 이것이 봇을 끄는 유일한 화면 경로다
+          (2026-09-03 계약: 앱 종료 teardown 은 봇을 건드리지 않는다).
 
     토글을 **먼저** 기록하는 순서가 중요하다. 기동/정지 도중 프로세스가 죽어도 대표님의 의사는
     디스크에 남아 다음 ensure 가 그 의사대로 복원한다(반대 순서면 의사가 유실된다).
@@ -1402,7 +1403,7 @@ class DeskHandler(BaseHTTPRequestHandler):
                 "bot_alive": bot_alive,
                 # 자동매매 토글 = 봇 수명주기의 SSOT. bot_alive 와 별개로 보고한다:
                 # ON 인데 bot_alive=False 는 "복원 대상"(다음 ensure 가 되살린다)이지 정상이 아니고,
-                # OFF 인데 bot_alive=True 는 "앱 종료 시 정리 대상"이다. 둘을 한 값으로 접으면
+                # OFF 인데 bot_alive=True 는 "토글 밖에서 수동 기동된 봇"이다(앱 종료는 건드리지 않음). 둘을 한 값으로 접으면
                 # 그 두 상태가 화면에서 사라진다.
                 "autotrade_enabled": autotrade_enabled(),
                 "kill_active": kill_active,
@@ -1668,18 +1669,18 @@ def serve() -> None:
 
 
 def _teardown(owner_token: str | None = None) -> int:
-    """앱 종료 훅 (대표님 2026-08-04: "앱 켜면 돌아가고 앱 끄면 다시 꺼지게 — CPU 안 터지게").
+    """앱 종료 훅 — **데스크만 정리한다. 봇은 어떤 경우에도 건드리지 않는다.**
 
-    앱 수명주기 결합의 종료 절반: 셸이 종료 직전 이 CLI 를 분리 프로세스로 띄운다(--ensure 의
-    거울). 종료 순서와 도리:
-      ① 봇 — 판정 기준은 **자동매매 토글**이다(대표님 계약 2026-08-10 — 구 "열린 포지션이
-        있으면 남긴다" 기준을 대체했다. 아래 본문이 SSOT). ON 이면 앱만 내리고 봇은 남기고,
-        OFF 면 graceful 종료(crypto_ctl.stop_bot — SIGTERM→유예→SIGKILL escalate 내장,
-        타 프로젝트 hard-exclude 소유증명 포함) + 열린 포지션이 있으면 그 사실을 표면화한다.
-      ② 데스크 자신 — 서명 헤더로 소유를 증명한 포트 점유자만 SIGTERM. 마지막에 내리는 이유:
-        ①이 데스크의 reader 를 쓰지는 않지만, 실패 메시지를 남길 표면을 먼저 죽이지 않는다.
-      (구 ②단계였던 레거시 대시보드(:9102) 정리는 2026-08-17 은퇴 완료로 사라졌다 —
-       프로세스도 CLI 타깃도 더는 존재하지 않는다.)
+    대표님 계약 2026-09-03: "봇 돌아가는거랑 앱 끄는거랑 분리시켜놔줘 — 앱을 꺼도 자동매매
+    켜져있으면 자동매매는 돌아가야지." 이 계약이 구 2026-08-04("앱 끄면 다시 꺼지게")·
+    2026-08-10(토글 OFF 면 teardown 이 봇 정지) 계약의 봇-절반을 **대체**한다. 실사고
+    (2026-09-03 01:5x): ctl 수동 기동된 봇(토글 OFF)이 포지션 2건을 들고 있는데 앱 종료
+    teardown 이 봇을 죽였다 — 대표님 "설계한 적 없다".
+
+    봇 수명주기의 소유자는 자동매매 토글·kill·ctl 뿐이다:
+      * 자동매매 OFF 토글 = 그 자리에서 즉시 정지(``_set_autotrade`` — 앱 종료와 무관)
+      * 자동매매 ON + 봇 사망 = 다음 앱 기동(ensure)이 복원
+      * 앱 종료 = 데스크 프로세스만 정리(서명 헤더로 소유 증명된 포트 점유자만)
     """
     import signal as _signal
 
@@ -1694,31 +1695,13 @@ def _teardown(owner_token: str | None = None) -> int:
             return 0
 
         exit_code = 0
-        # 봇 수명주기의 소유자는 자동매매 토글이지 앱이 아니다 (대표님 계약 2026-08-10):
-        #   ON  → 앱을 꺼도 봇은 계속 돈다
-        #   OFF → 앱을 끄면 전부 꺼진다
-        # 열린 포지션은 더 이상 판정 기준이 아니다. OFF 인데 포지션이 남아 있으면 그것은
-        # 대표님이 자동매매를 끈 것이므로, 봇을 정지하되 그 사실을 반드시 표면화한다
-        # (보호 스톱이 사라지는 상태이므로 침묵하면 안 된다).
-        if autotrade_enabled():
-            print(
-                "teardown: 자동매매 ON — 봇은 계속 돕니다 (앱만 종료)",
-                file=sys.stderr,
-            )
-        else:
-            positions = crypto_ctl.open_positions()
-            if positions:
-                print(
-                    f"teardown: 자동매매 OFF 인데 열린 포지션 {positions}건 — 봇을 정지합니다."
-                    " 정지 중에는 보호 스톱이 관리되지 않습니다(자동매매를 다시 켜면 재개).",
-                    file=sys.stderr,
-                )
-            elif positions is None:
-                print(
-                    "teardown: 자동매매 OFF — 봇을 정지합니다 (열린 포지션 미확인)",
-                    file=sys.stderr,
-                )
-            exit_code |= crypto_ctl.stop_bot(crypto_ctl.DEFAULT_GRACE_SEC, False)
+        # 봇은 건드리지 않는다 (대표님 계약 2026-09-03 — 앱 종료와 봇 수명 완전 분리).
+        # 정지 경로는 자동매매 OFF 토글(즉시)·kill·ctl 뿐이며, teardown 은 상태를 알리기만 한다.
+        print(
+            "teardown: 봇 수명은 자동매매 토글 소유 — 앱 종료는 봇을 건드리지 않습니다"
+            f" (자동매매 {'ON' if autotrade_enabled() else 'OFF'})",
+            file=sys.stderr,
+        )
 
         desk_stopped = not _port_in_use(DESK_PORT)
         if _port_in_use(DESK_PORT):
@@ -1921,7 +1904,7 @@ def main() -> None:
     parser.add_argument("--observe-autostart", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--owner-token", help=argparse.SUPPRESS)
     parser.add_argument("--teardown", action="store_true",
-                        help="앱 종료 훅 — 자동매매 토글이 OFF 면 봇까지, 그리고 데스크를 내린다")
+                        help="앱 종료 훅 — 데스크만 내린다(봇은 어떤 경우에도 건드리지 않음 — 2026-09-03 계약)")
     args = parser.parse_args()
     if args.teardown:
         raise SystemExit(_teardown(args.owner_token))

@@ -1324,7 +1324,7 @@ function renderStatus(s) {
     at.style.color = on ? 'var(--label)' : '';
     at.title = on
       ? '자동매매 ON — 앱을 꺼도 봇은 계속 돕니다. 누르면 끕니다.'
-      : '자동매매 OFF — 앱을 끄면 봇도 함께 꺼집니다. 누르면 켭니다.';
+      : '자동매매 OFF — 봇 정지 상태입니다(앱 종료와 무관). 누르면 봇이 기동합니다.';
     at.dataset.on = on ? '1' : '0';
     if (on && s.bot_alive === false) at.textContent = '자동매매 ON (봇 정지 — 복원 대기)';
   }
@@ -1422,13 +1422,13 @@ async function ctl(target, action, msg) {
   setTimeout(refresh, 1500); setTimeout(() => { if (curPage === 'trade') loadTrade(); }, 1600);
 }
 async function autotrade() {
-  // 토글은 봇 수명주기의 SSOT — 여기서 켜면 앱을 꺼도 봇이 살아 있고, 끄면 앱 종료가 전부 정리한다.
+  // 토글은 봇 수명주기의 SSOT — 켜면 앱을 꺼도 봇이 살고, 끄면 그 자리에서 정지한다(앱 종료는 봇 무관 — 2026-09-03 계약).
   const btn = document.getElementById('autotrade-toggle');
   const on = btn && btn.dataset.on === '1';
   const next = !on;
   const msg = next
     ? '자동매매를 켭니까?\n\n봇이 기동하고, 앱을 꺼도 봇은 계속 돕니다.'
-    : '자동매매를 끕니까?\n\n봇이 정지하고, 이후 앱을 끄면 전부 꺼집니다.\n열린 포지션이 있으면 정지 중 보호 스톱이 관리되지 않습니다.';
+    : '자동매매를 끕니까?\n\n봇이 지금 정지합니다(앱 종료와 무관).\n열린 포지션이 있으면 정지 중 보호 스톱이 관리되지 않습니다.';
   if (!confirm(msg)) return;
   toast('실행 중…');
   try {
