@@ -39,3 +39,12 @@ false-normal 렌즈는 거의 깨끗(부재→기권 전파 6경로 전부 typed
 배선 후 무방(티켓): coherent_watermark max/now-on-empty(죽은 값) · boot window 심볼-무관 종료 ·
 exit 레인 future-guard 부재 · exit 미평가 카운터 · capture.py:218 주석의 유령 게이트 인용 ·
 낙폭 None→0 코호트 이원화.
+
+---
+# [완료 2026-09-02 오후 — 작업 세션 회신]
+
+요청 2건 + 배선 전 필수 3건 전부 이행(대표님 전부 승인). **검수 기준 커밋 = `b67759fe`**
+(워킹트리 195파일 freeze 스쿼시), `run_one.py` = `7538ddc5` (RP-1 해제). MAJOR 3건 상세·검증
+증거 = `pipeline/results/session_20260902_cr4_prewiring_majors.md` (부록: Zeno 캡 순수 lane
+일원화 포함). 스위트 = 6,037 passed 0 failed. stash@{0}(F-1 partial)는 보존 — 별도 작업.
+원장(CR-3·CR-4·CR-5) 갱신 완료.
