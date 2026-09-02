@@ -414,3 +414,70 @@ def test_force_order_join_uses_common_deadline_and_preserves_ownership_on_timeou
     boot, collector = asyncio.run(exercise())
     assert len(collector.join_timeouts) == 2
     assert boot.events.index("store.close") < boot.events.index("lease.release")
+
+
+# ── slow-blocking-operation observability (2026-09-03 결함 B 계측 — 관측 전용) ──────────────
+# entry/exit/manage/kill 은 1-스레드 reducer executor 를 직렬로 공유한다. 실가동에서 네 레인이
+# 동기 TimeoutError 를 반복했지만 "무엇이 스레드를 잡았는지"가 무기록이었다 — 아래 테스트는
+# 그 이름이 로그에 남는 계약과, 계측이 결과·예외 경로를 바꾸지 않는 계약을 잠근다.
+
+
+def _bare_ticks() -> RuntimeTicks:
+    ticks = object.__new__(RuntimeTicks)
+    ticks._initialize_executor_lifecycle()
+    ticks._initialize_runtime_state()
+    return ticks
+
+
+def _shutdown_ticks(ticks: RuntimeTicks) -> None:
+    ticks._reducer_executor.shutdown(wait=True)
+    ticks._background_executor.shutdown(wait=True)
+
+
+def test_slow_reducer_operation_is_named_in_the_log(caplog, monkeypatch) -> None:
+    from auto_trade.app import ticks as ticks_module
+
+    monkeypatch.setattr(ticks_module, "_SLOW_REDUCER_RUN_SECONDS", 0.0)
+    ticks = _bare_ticks()
+    try:
+        with caplog.at_level(logging.WARNING, logger="auto_trade.app.ticks"):
+            result = asyncio.run(ticks._run_reducer("probe-job", lambda: 42))
+        assert result == 42  # 계측은 반환값을 건드리지 않는다
+        slow = [r for r in caplog.records if "slow blocking operation" in r.getMessage()]
+        assert len(slow) == 1
+        message = slow[0].getMessage()
+        assert "probe-job" in message and "on reducer pool" in message
+        assert "queue-wait" in message and "run" in message
+    finally:
+        _shutdown_ticks(ticks)
+
+
+def test_slow_operation_warning_survives_the_original_exception(caplog, monkeypatch) -> None:
+    from auto_trade.app import ticks as ticks_module
+
+    monkeypatch.setattr(ticks_module, "_SLOW_REDUCER_RUN_SECONDS", 0.0)
+    ticks = _bare_ticks()
+
+    def explode() -> None:
+        raise ValueError("boom")
+
+    try:
+        with caplog.at_level(logging.WARNING, logger="auto_trade.app.ticks"):
+            with pytest.raises(ValueError, match="boom"):
+                asyncio.run(ticks._run_reducer("exploding-job", explode))
+        assert any(
+            "slow blocking operation exploding-job" in r.getMessage() for r in caplog.records
+        )
+    finally:
+        _shutdown_ticks(ticks)
+
+
+def test_fast_operations_stay_silent_at_default_thresholds(caplog) -> None:
+    ticks = _bare_ticks()
+    try:
+        with caplog.at_level(logging.WARNING, logger="auto_trade.app.ticks"):
+            assert asyncio.run(ticks._run_reducer("quick-job", lambda: "ok")) == "ok"
+            assert asyncio.run(ticks.run_background("quick-bg", lambda: "ok")) == "ok"
+        assert not [r for r in caplog.records if "slow blocking operation" in r.getMessage()]
+    finally:
+        _shutdown_ticks(ticks)

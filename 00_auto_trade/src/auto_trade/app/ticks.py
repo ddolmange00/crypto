@@ -108,6 +108,20 @@ class RuntimeQuiescenceTimeout(TimeoutError):
 # health snapshot cannot read "budget available" while the exchange is actively throttling. A
 # structural ops signal (not a financial dial); one minute comfortably covers a cluster of
 # throttled scan ticks at the default 30s cadence.
+# Slow-blocking-operation observability (2026-09-03 실가동 결함 B 계측 — 관측 전용, 거동 불변).
+# entry/exit/manage/kill 의 블로킹 본체는 전부 1-스레드 reducer executor 를 직렬로 공유하므로
+# (구조확정 2의 mutation 단일경로), 느린 잡 하나가 나머지 레인의 대기 틱을 동시에 timeout
+# 시킨다. 실사고에서 네 레인이 동기 TimeoutError 를 반복했지만 로그에 "무엇이 스레드를 잡고
+# 있었는지"가 없어 원인 잡을 특정할 수 없었다 — 이 임계는 그 이름을 남기기 위한 것이다.
+# 근거: 가장 빡빡한 레인 timeout = 4.0s (types.py DEFAULT_{ENTRY,EXIT,MANAGE}_TIMEOUT_SECONDS)
+#   → run 2.0s = 남의 예산 절반을 태운 시점(=용의자), wait 1.0s = 큐 대기가 이미 비정상(=피해자).
+# background executor 는 다중 스레드에 macro timeout 90s 가 상한이라 훨씬 느슨하게 잡는다
+# (gamma 10s 자체 예산·수집 GET 은 수십 초가 정상 범위일 수 있음).
+_SLOW_REDUCER_WAIT_SECONDS: float = 1.0
+_SLOW_REDUCER_RUN_SECONDS: float = 2.0
+_SLOW_BACKGROUND_WAIT_SECONDS: float = 5.0
+_SLOW_BACKGROUND_RUN_SECONDS: float = 30.0
+
 _COOLDOWN_OBSERVATION_WINDOW_SECONDS: float = 60.0
 
 # Hard local ceiling on the cold-registry boot window (see ``RuntimeTicks.kill_tick``). The window's
@@ -377,6 +391,7 @@ class RuntimeTicks:
         clean_label = label.strip()
         if not clean_label:
             raise ValueError("blocking operation label must be non-empty")
+        timed_call = self._time_blocking_operation(executor, clean_label, call, *args)
         with self._executor_state_lock:
             if not self._executor_admission_open or self._executors_closed:
                 raise RuntimeError(
@@ -384,7 +399,7 @@ class RuntimeTicks:
                 )
             # Submit while holding the admission lock: begin_shutdown cannot pass between the
             # admission decision and the Future becoming visible in the tracked set.
-            future = executor.submit(call, *args)
+            future = executor.submit(timed_call)
             self._inflight_blocking[future] = clean_label
         future.add_done_callback(self._retire_blocking_future)
         try:
@@ -402,6 +417,53 @@ class RuntimeTicks:
             if log_now:
                 self._log_detached_blocking_error(clean_label, future)
             raise
+
+    def _time_blocking_operation(
+        self,
+        executor: ThreadPoolExecutor,
+        label: str,
+        call: Callable[..., Any],
+        *args: object,
+    ) -> Callable[[], Any]:
+        """Wrap one blocking body so its queue-wait/run durations are observable.
+
+        Runs entirely in the worker thread; the awaiting tick's result/exception path is
+        unchanged (observability only). The WARN survives tick cancellation on purpose — a
+        cadence timeout cancels only the asyncio wrapper while the thread keeps running, and
+        that overrunning thread is exactly the culprit this log must name (결함 B: 네 레인
+        동기 TimeoutError 에서 원인 잡이 무기록이었다).
+        """
+        if executor is self._reducer_executor:
+            pool_name = "reducer"
+            wait_warn = _SLOW_REDUCER_WAIT_SECONDS
+            run_warn = _SLOW_REDUCER_RUN_SECONDS
+        else:
+            pool_name = "background"
+            wait_warn = _SLOW_BACKGROUND_WAIT_SECONDS
+            run_warn = _SLOW_BACKGROUND_RUN_SECONDS
+        submitted = time.monotonic()
+
+        def timed_call() -> Any:
+            started = time.monotonic()
+            try:
+                return call(*args)
+            finally:
+                finished = time.monotonic()
+                waited = started - submitted
+                ran = finished - started
+                if waited >= wait_warn or ran >= run_warn:
+                    logger.warning(
+                        "slow blocking operation %s on %s pool: queue-wait %.2fs run %.2fs "
+                        "(warn at wait>=%.1fs or run>=%.1fs)",
+                        label,
+                        pool_name,
+                        waited,
+                        ran,
+                        wait_warn,
+                        run_warn,
+                    )
+
+        return timed_call
 
     def _retire_blocking_future(self, future: Future[Any]) -> None:
         detached = False
