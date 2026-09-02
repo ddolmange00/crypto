@@ -156,6 +156,26 @@ CR-4 무결점 검수·스위트 6,037 green 을 통과한 코드가 실가동 1
   reconcile 첫 실통과**, 하트비트 6초 정상, 데스크 `bot_alive=true`(psutil 폴백 수정 실증)·
   `autotrade_enabled=true`. 이제 앱을 꺼도 봇은 계속 돈다.
 
+## 3-g. [부록] 결함 A 종결 + recovery kill 자가 회복 아크 실증 (2026-09-03 아침)
+
+- **결함 A(호스트 시계) 종결**: 대표님이 관리자 PS 로 `W32Time Automatic+Start+resync` 수행.
+  실측 로컬-바이낸스 offset **-0.084s**(종전 -2.2→-2.7s 드리프트 진행 중이었음). 봇 로그의
+  분당 REFUSED 가 재동기화 시점 이후 **0건**(마지막 REFUSED 라인 뒤 476줄 무재발).
+- **recovery kill 자가 회복 아크(설계 검증)**: 재기동 직후 `recovery:protective_only` kill
+  latch(epoch=1) — 원인 = 4h45m 정지 outage 로 XRP 의 exit-eval 워터마크 gap → 재무장 gap
+  guard 가 supersede 를 defer(구 STOP 유지 = 안전 방향) → 보호부채 3틱 지속 판정. 이후
+  XRP 가 **정상 경로로 익절 종결**(부분익절 21:47/21:48 net_r +1.04/+1.02 + 보호스톱 22:09
+  net_r +0.65 = **+50.49 USDT 실현**) → 부채 소멸 → healthy 3샘플 → **kill 자동 해제** →
+  신규 진입 재개(BTC·ETH 숏, 해제 이후 순서 로그로 확인 — 래치 중 진입 0). fail-closed
+  보호·자동 해제·재개가 전부 사람 개입 없이 완주.
+- **신규 계측 첫 수확(결함 B)**: slow-op WARN 이 원인 잡을 실명으로 지목 —
+  `manage on reducer pool run 2.09~3.17s`·`entry run 2.70s` (경고 근거 임계 2.0s). 결함 B
+  수술 슬라이스의 입력 확보.
+- 신규 이월: ①비정상 종료가 남긴 `mng-reduce` 효과 2건 `claimed` 잔존(청산은 정상 완결 —
+  stale artifact, boot reconcile 의 claimed-expiry 검토 대상 S2) ②`manage rearm deferred`
+  동일 INFO 가 틱마다 반복(수백 줄 로그 홍수 — 상태 변화시만 기록으로 S3) ③이전 종료의
+  phase→failed + 저널 DIVERGENCE 는 기존 이월 유지.
+
 ## 4. 잔여 위험 · 이월
 1. **CR-6 (🔒)**: staged 잡 활성화 = 첫 기동 — 대표님 승인 대기. 승인 시 `jobs.json` 의
    entry 를 `staged_jobs`→`jobs` 로 이동만 하면 됨(뮤테이션 probe 로 doctor PASS 사전 확인됨).
