@@ -127,6 +127,21 @@ CR-4 무결점 검수·스위트 6,037 green 을 통과한 코드가 실가동 1
   정상) — escalation 설계가 실제로 자가 회복함을 확인. 결함 B 의 원인 축은 reducer 직렬
   + 네트워크/시스템 부하 복합으로 좁혀짐(계측 슬라이스는 유지).
 
+## 3-e. [부록] 데스크 모바일 보강 (대표님: 배율·KST·실시간 표시·모바일 짤림) — `72d7a781`
+
+- 배율: `/api/trade` 정규화가 리더의 `leverage` 를 떨어뜨리던 소비자 배선 단절(§3-O①) 봉합 →
+  포지션 표 "배율" 열(라이브 실측 XRP/DOGE 2x). KST: 공용 포맷터 KST 화 + 상단 현재 KST
+  초시계·데이터 신선도(실시간≤20s/지연≤60s/두절 — 폴링 7s 근거). 모바일: ≤36rem 에서 넓은
+  표 자기 스크롤(`.content overflow:clip` 짤림의 뿌리) 외 재배열 — headless 실측 가로
+  오버플로 0·데스크탑 조성 불변. **부수 발견 결함 봉합**: psutil 없는 시스템 파이썬 데스크가
+  프로세스 열거 불가를 "봇 0개"로 위장해 가동 중 봇을 '정지'로 방송(§3-O② 조용한 폴백) →
+  열거 불가 정직 보고 + flock 점유(lock_held) 1.5순위. 테스트 182 passed. 구 orphan 데스크
+  교체 재기동으로 발효(서명·마커·API 실측).
+- 봇 종료 관측(01:5x KST): scan:40 까지 가동 후 `stopping → failed` — 트리거는 자동매매 OFF
+  상태의 앱 수명주기 결합(앱 종료 = 봇 종료, 설계 거동)으로 추정(`미확정` — 종료 요청 주체
+  로그 무기록), **종료 정리 중 failed 상태 + 직전 manage 저널 DIVERGENCE 1건은 이월 티켓**
+  (포지션 2건은 durable — 다음 부팅 reconcile 복귀 대상). 재기동 = 대표님 판단.
+
 ## 4. 잔여 위험 · 이월
 1. **CR-6 (🔒)**: staged 잡 활성화 = 첫 기동 — 대표님 승인 대기. 승인 시 `jobs.json` 의
    entry 를 `staged_jobs`→`jobs` 로 이동만 하면 됨(뮤테이션 probe 로 doctor PASS 사전 확인됨).
@@ -146,3 +161,18 @@ CR-4 무결점 검수·스위트 6,037 green 을 통과한 코드가 실가동 1
    [reducer 대수술·별도 슬라이스] / playbook overlay 억제 기록 보존 [manage 2렌즈 필수] /
    U1·U2·tolerance 1e-12 실측 probe / boot 게이트 실 store e2e / suppressed_action 타입 컬럼 /
    데스크 실브라우저 QA·SRI [🔒 앱 기동 승인 시]) + 큐 #6 백테스트 재개(🔒).
+
+## 5. [부록] 관측 런 종료 — 런타임 phase `failed` (2026-09-03 01:4X KST, CR-2 세션 기록)
+
+- 타임라인(로그 실측): manage 저널 **DIVERGENCE** 1건(DOGE leg, `manage-7f737134ddfcb73d3e493fb4`,
+  digest 불일치 — 핸들러는 fail-soft 설계라 사인 아님, `manage_execution.py:2522-2545` 실확인 +
+  PIT `manage.decision_divergence` 이벤트 기록) → 직후 `phase -> stopping` → **`phase -> failed`**.
+- **stop 요청자·cleanup 실패 사유는 로그 무기록**(grep stop_reason/graceful/cleanup 0건) — `미확인`.
+  후보(미검증): 데스크 앱 수명주기 결합의 teardown / 병렬 세션의 조작 / cleanup 타임아웃.
+  stop-initiator·cleanup-failure 로깅 부재 자체를 관측성 결함으로 이월.
+- 종료 시점 상태: shadow 포지션 2(XRPUSDT·DOGEUSDT long) durable store 잔존 — 재기동 시 boot
+  reconcile 복귀 대상(두 심볼 모두 config 내라 MAJOR-1 게이트 통과 예정). kill 0. 실자금 0.
+- 이 런의 수확: boot 게이트 실통과 · F-2 매크로 라이브 실증 · scan worker death→supervisor
+  자가회복 3회 실증(병렬 세션 §3-d) · 결함 A(W32Time)·B(reducer 직렬 병목) · DIVERGENCE 실샘플
+  1건 · stop 관측성 공백. **본 세션(CR-2)은 여기서 봇 조작 종료** — 재기동은 대표님 판정,
+  결함 B 후속은 병렬 세션이 `ticks.py` 수정 진행 중이라 그쪽 소유로 넘긴다(충돌 방지).
