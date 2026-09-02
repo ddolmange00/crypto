@@ -18,6 +18,10 @@ from typing import Dict, Iterable, List, Optional, Sequence
 
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts._console import configure_utf8_console
 DEFAULT_PATTERNS = [
     "AGENTS.md",
     "pipeline/orchestrator.md",
@@ -287,6 +291,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    configure_utf8_console()
     args = parse_args(argv or sys.argv[1:])
     if args.self_test:
         return run_self_test()

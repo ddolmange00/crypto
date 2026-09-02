@@ -3,6 +3,8 @@ from __future__ import annotations
 import inspect
 import json
 import math
+import threading
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, List
@@ -13,7 +15,12 @@ import pytest
 from auto_trade.infra.market_data import PublicRestRequest
 from auto_trade.observe.builder import build_symbol_snapshot
 from auto_trade.observe.health import DataHealthState, FieldRequirement
-from auto_trade.observe.models import MarketConditionSet, MarketRegime, Timeframe
+from auto_trade.observe.models import (
+    FundingSettlementFact,
+    MarketConditionSet,
+    MarketRegime,
+    Timeframe,
+)
 from auto_trade.observe.quality import FieldQuality, FreshnessPolicy, assess_quality
 from auto_trade.observe.sources.base import (
     COOLDOWN_STATUS_CODES,
@@ -30,6 +37,8 @@ from auto_trade.observe.sources.binance_rest import (
     TOP_LONG_SHORT_RATIO_FIELD,
     TOP_LSR_PATH,
     BinancePublicRestSource,
+    _FUNDING_INFO_FAILURE_TTL_SECONDS,
+    _FUNDING_INFO_SUCCESS_TTL_SECONDS,
     _robust_zscore,
 )
 
@@ -215,7 +224,6 @@ def test_funding_schedule_uses_adjusted_interval_and_exact_history_anchor() -> N
 
 def test_successful_funding_info_absence_means_the_venue_default_interval() -> None:
     settled_at = RECEIVED_AT - timedelta(hours=8)
-    from auto_trade.observe.models import FundingSettlementFact
 
     schedule = BinancePublicRestSource(
         transport=RecordingTransport({FUNDING_INFO_PATH: _response("[]")})
@@ -232,6 +240,105 @@ def test_successful_funding_info_absence_means_the_venue_default_interval() -> N
     )
 
     assert schedule is not None and schedule.interval_hours == 8
+
+
+def _funding_history(symbol: str) -> tuple[FundingSettlementFact, ...]:
+    return (
+        FundingSettlementFact(
+            settlement_at=RECEIVED_AT - timedelta(hours=8),
+            funding_rate=0.0001,
+            mark_price=65000.0,
+            available_at=RECEIVED_AT,
+            source=f"test:{symbol}",
+        ),
+    )
+
+
+def test_funding_info_success_is_shared_across_symbols_and_expires() -> None:
+    assert _FUNDING_INFO_FAILURE_TTL_SECONDS < _FUNDING_INFO_SUCCESS_TTL_SECONDS
+    now = [100.0]
+    transport = RecordingTransport(
+        {
+            FUNDING_INFO_PATH: _response(
+                json.dumps(
+                    [
+                        {"symbol": "BTCUSDT", "fundingIntervalHours": 4},
+                        {"symbol": "ETHUSDT", "fundingIntervalHours": 2},
+                    ]
+                )
+            )
+        }
+    )
+    source = BinancePublicRestSource(transport, monotonic=lambda: now[0])
+
+    btc = source.funding_schedule("BTCUSDT", _funding_history("BTCUSDT"))
+    eth = source.funding_schedule("ETHUSDT", _funding_history("ETHUSDT"))
+    assert (btc.interval_hours, eth.interval_hours) == (4, 2)
+    assert len(transport.requests) == 1
+
+    now[0] += _FUNDING_INFO_SUCCESS_TTL_SECONDS - 0.01
+    assert source.funding_schedule("BTCUSDT", _funding_history("BTCUSDT")) is not None
+    assert len(transport.requests) == 1
+    now[0] += 0.02
+    assert source.funding_schedule("BTCUSDT", _funding_history("BTCUSDT")) is not None
+    assert len(transport.requests) == 2
+
+
+def test_funding_info_failure_is_negative_cached_then_retried() -> None:
+    now = [10.0]
+    transport = RecordingTransport({FUNDING_INFO_PATH: _response("", status=500)})
+    source = BinancePublicRestSource(transport, monotonic=lambda: now[0])
+
+    assert source.funding_schedule("BTCUSDT", _funding_history("BTCUSDT")) is None
+    transport.responses[FUNDING_INFO_PATH] = _response("[]")
+    now[0] += _FUNDING_INFO_FAILURE_TTL_SECONDS - 0.01
+    assert source.funding_schedule("ETHUSDT", _funding_history("ETHUSDT")) is None
+    assert len(transport.requests) == 1
+
+    now[0] += 0.02
+    recovered = source.funding_schedule("ETHUSDT", _funding_history("ETHUSDT"))
+    assert recovered is not None and recovered.interval_hours == 8
+    assert len(transport.requests) == 2
+
+
+def test_funding_info_concurrent_symbols_are_single_flight() -> None:
+    class FirstFetchBlocks:
+        def __init__(self) -> None:
+            self.requests: List[PublicRestRequest] = []
+            self.first_entered = threading.Event()
+            self.release_first = threading.Event()
+
+        def fetch(self, request: PublicRestRequest) -> TransportResponse:
+            self.requests.append(request)
+            if len(self.requests) == 1:
+                self.first_entered.set()
+                assert self.release_first.wait(timeout=2.0)
+            return _response("[]")
+
+    transport = FirstFetchBlocks()
+    source = BinancePublicRestSource(transport, monotonic=lambda: 1.0)
+    second_started = threading.Event()
+
+    def second_call():
+        second_started.set()
+        return source.funding_schedule("ETHUSDT", _funding_history("ETHUSDT"))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(
+            source.funding_schedule, "BTCUSDT", _funding_history("BTCUSDT")
+        )
+        assert transport.first_entered.wait(timeout=1.0)
+        second = pool.submit(second_call)
+        assert second_started.wait(timeout=1.0)
+        try:
+            with pytest.raises(FutureTimeoutError):
+                second.result(timeout=0.05)
+        finally:
+            transport.release_first.set()
+        assert first.result(timeout=1.0) is not None
+        assert second.result(timeout=1.0) is not None
+
+    assert len(transport.requests) == 1
 
 
 def test_funding_schedule_preserves_historical_cadence_changes() -> None:

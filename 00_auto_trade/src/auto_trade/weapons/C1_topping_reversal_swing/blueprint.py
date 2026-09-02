@@ -1,9 +1,9 @@
 """Exact pattern-retest blueprint for C1 topping reversals."""
 
 from auto_trade.observe.models import MarketRegime
-from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
+from auto_trade.scenario.blueprint import AnchorContract, ScenarioBlueprint
 from auto_trade.scenario.geometry_primitives.ladder import LADDER_ADD_TRIGGER_KEY, LadderConfig
-from auto_trade.scenario.geometry_primitives.pattern_retest import build_short_pattern_retest_candidate
+from auto_trade.scenario.geometry_primitives.pattern_retest import build_pattern_retest_candidate
 from auto_trade.scenario.geometry_primitives.structural_target import DEFAULT_STRUCTURAL_TARGET_POLICY
 from auto_trade.scenario.models import ThesisKind
 from auto_trade.strategy.models import AnchorKind, Side
@@ -13,11 +13,15 @@ class ToppingReversalSwingBlueprint(ScenarioBlueprint):
     declared_trigger_keys = frozenset(
         {
             ("c1_topping_neckline_retest", "new_closed_15m_rejects_neckline_after_break"),
+            ("c1_bottoming_neckline_retest", "new_closed_15m_holds_neckline_after_break"),
             LADDER_ADD_TRIGGER_KEY,
         }
     )
     declared_invalidation_rules = frozenset(
-        {"closed_15m_above_topping_pattern_boundary"}
+        {
+            "closed_15m_above_topping_pattern_boundary",
+            "closed_15m_below_bottoming_pattern_boundary",
+        }
     )
     # S6: signal-driven exit — this weapon's thesis_kind + runner (style is derived at materialization)
     thesis_kind = ThesisKind.CONTINUATION
@@ -30,7 +34,7 @@ class ToppingReversalSwingBlueprint(ScenarioBlueprint):
             blueprint_id="C1_TOPPING_REVERSAL_SWING_V1",
             version=1,
             owner_strategy_id="C1_topping_reversal_swing",
-            supported_sides=frozenset({Side.SHORT}),
+            supported_sides=frozenset({Side.LONG, Side.SHORT}),
             anchor_contract=AnchorContract(
                 all_of=frozenset(
                     {AnchorKind.PATTERN_NECKLINE.value, "pattern_invalidity"}
@@ -47,22 +51,47 @@ class ToppingReversalSwingBlueprint(ScenarioBlueprint):
         *,
         target_policy=DEFAULT_STRUCTURAL_TARGET_POLICY,
     ):
-        return build_short_pattern_retest_candidate(
+        is_short = opinion.side is Side.SHORT
+        return build_pattern_retest_candidate(
             blueprint=self,
             opinion=opinion,
             level_book=level_book,
             snapshot=snapshot,
             allowed_regimes=frozenset({MarketRegime.TREND, MarketRegime.TRANSITION}),
-            allowed_pattern_types=frozenset(
-                {"double_top", "head_shoulders", "rising_wedge"}
+            allowed_pattern_types=(
+                frozenset({"double_top", "head_shoulders", "rising_wedge"})
+                if is_short
+                else frozenset(
+                    {"double_bottom", "inverse_head_shoulders", "falling_wedge"}
+                )
             ),
-            trigger_event="c1_topping_neckline_retest",
-            trigger_confirmation="new_closed_15m_rejects_neckline_after_break",
-            invalidation_rule="closed_15m_above_topping_pattern_boundary",
+            trigger_event=(
+                "c1_topping_neckline_retest"
+                if is_short
+                else "c1_bottoming_neckline_retest"
+            ),
+            trigger_confirmation=(
+                "new_closed_15m_rejects_neckline_after_break"
+                if is_short
+                else "new_closed_15m_holds_neckline_after_break"
+            ),
+            invalidation_rule=(
+                "closed_15m_above_topping_pattern_boundary"
+                if is_short
+                else "closed_15m_below_bottoming_pattern_boundary"
+            ),
             invalidation_buffer_atr=self.invalidation_buffer_atr,
             trigger_patience_seconds=4500,
-            claim="a completed topping structure breaks support and rejects its first retest",
-            expected_path="the broken neckline acts as resistance before rotation to the nearest eligible LevelBook structure",
+            claim=(
+                "a completed topping structure breaks support and rejects its first retest"
+                if is_short
+                else "a completed bottoming structure breaks resistance and holds its first retest"
+            ),
+            expected_path=(
+                "the broken neckline acts as resistance before rotation to the nearest eligible LevelBook structure"
+                if is_short
+                else "the broken neckline acts as support before rotation to the nearest eligible LevelBook structure"
+            ),
             # 조건부 2차 진입 사다리 opt-in (2026-07-22, 대표님 "자본배분이랑 rung 기하 둘 다 고쳐").
             # C1 은 primitive 가 이미 지원하는 사다리를 **의도적으로 opt-out** 하고 있었고, 그 결과
             # 자본 100% 를 leg1 에 몰아 2차를 살 돈이 남지 않았다. C1 은 라이브 시나리오 119건 /

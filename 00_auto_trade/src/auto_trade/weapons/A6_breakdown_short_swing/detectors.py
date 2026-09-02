@@ -59,10 +59,10 @@ from auto_trade.strategy.primitives import (
     candles,
     clamp01,
     detection,
-    ema,
     ema_lookback,
     integer_parameter,
     parameter,
+    trend_ema,
     usable,
 )
 
@@ -95,12 +95,11 @@ def _gated_field_value(context: DetectionContext, name: str) -> float:
     return float(context.snapshot.fields[name].value)
 
 
-@dataclass(frozen=True)
-class BreakdownShortStructureDetector:
-    """1h downtrend + 15m dead-cat rejection + breakdown, filtered by RSI/4h/setup."""
+class _DirectionalA6StructureDetector:
+    """One sign-aware EMA rejection kernel shared by A6 LONG and SHORT."""
 
+    side: ClassVar[Side]
     produced_anchor_kinds: ClassVar[frozenset[str]] = _ANCHOR_KINDS
-    detector_id: str = "a6_breakdown_short_structure"
     strategy_id: str = _STRATEGY
     evidence_group: EvidenceGroup = EvidenceGroup.STRUCTURE
 
@@ -142,6 +141,7 @@ class BreakdownShortStructureDetector:
             context, "a6_bounce_vol_decay_pct", 10.0, lower=0.0, upper=100.0
         )
         rsi_short_min = parameter(context, "a6_rsi_short_min", 30.0, lower=0.0, upper=100.0)
+        rsi_long_max = parameter(context, "a6_rsi_long_max", 70.0, lower=0.0, upper=100.0)
         sl_mult = parameter(context, "a6_atr_sl_mult", 1.50, lower=0.0, upper=10.0)
         if ema_fast_4h >= ema_slow_4h:
             raise DetectorConfigurationError("a6 4h EMA periods must be ordered fast < slow")
@@ -193,15 +193,21 @@ class BreakdownShortStructureDetector:
         # realised funding cash per A6 fill, so realised R can be split by funding sign.
         funding = _gated_field_value(context, "funding_rate")
         max_funding = parameter(context, "a6_max_funding_rate", 0.0005, lower=0.0, upper=0.05)
-        if funding > max_funding:  # legacy :105 strict '>' — exactly the threshold passes
+        if (
+            self.side is Side.SHORT and funding > max_funding
+        ):  # legacy :105 strict '>' — exactly the threshold passes
             return None
 
         # 1h downtrend (legacy :121-124): last 1h close must not be above the 1h EMA20.
         closes_1h = tuple(bar.close for bar in bars_1h)
-        ema20_1h = ema(closes_1h, ema_period_1h)
+        ema20_1h = trend_ema(context, Timeframe.H1, ema_period_1h)
+        if ema20_1h is None:
+            return None
         if not ema20_1h > 0:
             return None
-        if closes_1h[-1] > ema20_1h:
+        if self.side is Side.SHORT and closes_1h[-1] > ema20_1h:
+            return None
+        if self.side is Side.LONG and closes_1h[-1] < ema20_1h:
             return None
 
         # 15m dead-cat rejection + breakdown (legacy :145-153). EMA20/RSI are
@@ -210,9 +216,9 @@ class BreakdownShortStructureDetector:
         # The EMA is fed its own warm-up window, not the narrow analysis slice: ATR/RSI/
         # bounce/volume stay on the calibrated ``lookback_15m`` bars while the mean is
         # warmed over ``ema_lookback(period)``. Both windows end on the same trigger bar.
-        ema20_15m = ema(
-            tuple(bar.close for bar in available_15m[-ema_window_15m:]), ema_period_15m
-        )
+        ema20_15m = trend_ema(context, Timeframe.M15, ema_period_15m)
+        if ema20_15m is None:
+            return None
         if not ema20_15m > 0:
             return None
         prior_15m, trigger = bars_15m[:-1], bars_15m[-1]
@@ -220,8 +226,12 @@ class BreakdownShortStructureDetector:
         atr = warmed_wilder_atr(available_15m[:-1], atr_period)
         if atr is None or atr <= 0:
             return None
-        breakdown = trigger.close < ema20_15m  # legacy :152 (prev.low break relaxed away)
-        if not breakdown:
+        breaks_mean = (
+            trigger.close < ema20_15m
+            if self.side is Side.SHORT
+            else trigger.close > ema20_15m
+        )
+        if not breaks_mean:
             return None
 
         # WPN-1 — the declared premise, actually implemented. The legacy chain only asked
@@ -237,12 +247,20 @@ class BreakdownShortStructureDetector:
         #   (d) bounce leg   — a real rally leg into that high, measured against the recent
         #                      swing low, so "no bounce at all" can no longer pass
         # Combined the four admit 24.4% of breakdown bars in the same replay (vs 96.4%).
-        near_ema_from_below = (
-            previous.close < ema20_15m
-            and previous.high >= ema20_15m - ema_touch_atr * atr
-            and (ema20_15m - previous.close) <= pullback_tol_atr * atr
+        near_ema_rejection = (
+            (
+                previous.close < ema20_15m
+                and previous.high >= ema20_15m - ema_touch_atr * atr
+                and (ema20_15m - previous.close) <= pullback_tol_atr * atr
+            )
+            if self.side is Side.SHORT
+            else (
+                previous.close > ema20_15m
+                and previous.low <= ema20_15m + ema_touch_atr * atr
+                and (previous.close - ema20_15m) <= pullback_tol_atr * atr
+            )
         )
-        if not near_ema_from_below:
+        if not near_ema_rejection:
             return None
         # The leg low is taken from bars STRICTLY BEFORE ``previous`` (grok REFUTE 2026-07-27):
         # with ``previous`` inside its own window, a single wide-wicked bar's high-low range
@@ -252,8 +270,16 @@ class BreakdownShortStructureDetector:
         bounce_window = prior_15m[-bounce_lookback:-1]
         if not bounce_window:
             return None
-        bounce_low = min(bar.low for bar in bounce_window)
-        bounce_leg_atr = (previous.high - bounce_low) / atr
+        pullback_extreme = (
+            min(bar.low for bar in bounce_window)
+            if self.side is Side.SHORT
+            else max(bar.high for bar in bounce_window)
+        )
+        bounce_leg_atr = (
+            (previous.high - pullback_extreme) / atr
+            if self.side is Side.SHORT
+            else (pullback_extreme - previous.low) / atr
+        )
         if bounce_leg_atr < min_bounce_atr:
             return None  # nothing bounced — there is no dead cat to reject
 
@@ -261,7 +287,11 @@ class BreakdownShortStructureDetector:
         rsi_value = warmed_wilder_rsi(
             tuple(bar.close for bar in available_15m), rsi_period
         )
-        if rsi_value is None or rsi_value < rsi_short_min:
+        if rsi_value is None:
+            return None
+        if self.side is Side.SHORT and rsi_value < rsi_short_min:
+            return None
+        if self.side is Side.LONG and rsi_value > rsi_long_max:
             return None
 
         # 4h alignment (legacy :162-171 was a clear-UPTREND *block*). WPN-1 promotes it to
@@ -274,9 +304,16 @@ class BreakdownShortStructureDetector:
         # conjunction is an actual promotion, and it admits 1382/3079 (44.9%), so the AND is
         # what is implemented here.
         closes_4h = tuple(bar.close for bar in bars_4h)
-        ema20_4h = ema(closes_4h, ema_fast_4h)
-        ema50_4h = ema(closes_4h, ema_slow_4h)
-        if not (trigger.close < ema20_4h and ema20_4h < ema50_4h):
+        ema20_4h = trend_ema(context, Timeframe.H4, ema_fast_4h)
+        ema50_4h = trend_ema(context, Timeframe.H4, ema_slow_4h)
+        if ema20_4h is None or ema50_4h is None:
+            return None
+        aligned_4h = (
+            trigger.close < ema20_4h and ema20_4h < ema50_4h
+            if self.side is Side.SHORT
+            else trigger.close > ema20_4h and ema20_4h > ema50_4h
+        )
+        if not aligned_4h:
             return None
 
         # Short setup quality (legacy :178-181): a low-volume dead-cat bounce OR a bearish
@@ -300,8 +337,8 @@ class BreakdownShortStructureDetector:
         if vol_state is None:
             return None
         volume_decayed = vol_state.vol_pct <= -bounce_vol_decay_pct
-        bearish_pattern = directional_reversal_pattern(bars_15m, Side.SHORT)
-        if not volume_decayed and not bearish_pattern:
+        reversal_pattern = directional_reversal_pattern(bars_15m, self.side)
+        if not volume_decayed and not reversal_pattern:
             return None
 
         # Orderly-approach gate (legacy :187-193): block only a panic approach that
@@ -312,7 +349,7 @@ class BreakdownShortStructureDetector:
         # with this chain's dead-cat geometry (a trigger closing below the 15m EMA20).
         # The two are near-disjoint in practice, not provably impossible, so the gate
         # is kept as a live belt; the classification itself is proven at the organ level.
-        approach = classify_approach_character(available_15m, Side.SHORT)
+        approach = classify_approach_character(available_15m, self.side)
         if (
             approach is not None
             and approach.character == "panic"
@@ -321,8 +358,10 @@ class BreakdownShortStructureDetector:
             return None
 
         broken_level = ema20_15m  # the rejected dead-cat resistance
-        leg_band = AnchorBand(
-            trigger.close, (trigger.close + broken_level) / 2.0, broken_level
+        leg_band = (
+            AnchorBand(trigger.close, (trigger.close + broken_level) / 2.0, broken_level)
+            if self.side is Side.SHORT
+            else AnchorBand(broken_level, (trigger.close + broken_level) / 2.0, trigger.close)
         )
         # Re-anchor the legacy 1.50*ATR stop buffer onto the broken level (EMA20),
         # not the trigger close. Legacy entry is the trigger close (a market fill,
@@ -335,9 +374,11 @@ class BreakdownShortStructureDetector:
         # level) whenever ATR > 0, so a deep breakdown (depth_atr >= 1.50) no longer
         # sits below entry.high and is no longer silently rejected by the blueprint's
         # a6_short_stop_invalid check.
-        stop_price = broken_level + sl_mult * atr  # re-anchored legacy :250 short SL
+        stop_price = broken_level + (
+            sl_mult * atr if self.side is Side.SHORT else -sl_mult * atr
+        )
         stop_band = AnchorBand(stop_price, stop_price, stop_price)
-        breakdown_depth_atr = (broken_level - trigger.close) / atr
+        breakout_depth_atr = abs(trigger.close - broken_level) / atr
 
         tf_seconds = int((trigger.close_time - trigger.open_time).total_seconds())
         expires_at = trigger.close_time + timedelta(seconds=tf_seconds * ttl_bars)
@@ -361,13 +402,15 @@ class BreakdownShortStructureDetector:
             "min_bounce_atr": min_bounce_atr,
             "bounce_vol_decay_pct": bounce_vol_decay_pct,
             "rsi_short_min": rsi_short_min,
+            "rsi_long_max": rsi_long_max,
             "max_funding_rate": max_funding,
             "atr_sl_mult": sl_mult,
             "ttl_bars": ttl_bars,
+            "side": self.side.value,
         }
         fingerprint = _config_fingerprint(config)
         source_id = (
-            f"{context.snapshot.symbol}:a6-breakdown:"
+            f"{context.snapshot.symbol}:a6-{self.side.value}:"
             f"{trigger.close_time.isoformat()}:{fingerprint[:16]}"
         )
         leg_anchor = MicroAnchor(
@@ -378,7 +421,11 @@ class BreakdownShortStructureDetector:
             band=leg_band,
             owner_strategy_id=_STRATEGY,
             frame_id=context.snapshot.frame_id,
-            source="closed_15m_deadcat_breakdown_leg:trigger_close_to_ema20",
+            source=(
+                "closed_15m_deadcat_breakdown_leg:trigger_close_to_ema20"
+                if self.side is Side.SHORT
+                else "closed_15m_pullback_breakout_leg:ema20_to_trigger_close"
+            ),
             observed_at=trigger.open_time,
             confirmed_at=trigger.close_time,
             expires_at=expires_at,
@@ -387,9 +434,13 @@ class BreakdownShortStructureDetector:
             anchor_id=f"{source_id}:stop",
             kind=AnchorKind.PRIOR_STOP,
             symbol=context.snapshot.symbol,
-            role=LevelRole.RESISTANCE,
+            role=(LevelRole.RESISTANCE if self.side is Side.SHORT else LevelRole.SUPPORT),
             band=stop_band,
-            source=f"legacy_breakdown_swing_stop:broken_ema20_plus_atr_mult={sl_mult:.12g}",
+            source=(
+                f"legacy_breakdown_swing_stop:broken_ema20_plus_atr_mult={sl_mult:.12g}"
+                if self.side is Side.SHORT
+                else f"breakout_swing_stop:broken_ema20_minus_atr_mult={sl_mult:.12g}"
+            ),
             owner_strategy_id=_STRATEGY,
             frame_id=context.snapshot.frame_id,
             observed_at=trigger.open_time,
@@ -397,7 +448,11 @@ class BreakdownShortStructureDetector:
             expires_at=expires_at,
         )
         facts = {
-            "event": "closed_15m_1h_downtrend_deadcat_breakdown",
+            "event": (
+                "closed_15m_1h_downtrend_deadcat_breakdown"
+                if self.side is Side.SHORT
+                else "closed_15m_1h_uptrend_pullback_breakout"
+            ),
             "prior_window_excludes_trigger": True,
             "timeframe": Timeframe.M15.value,
             "config_fingerprint": fingerprint,
@@ -409,41 +464,73 @@ class BreakdownShortStructureDetector:
             "pullback_proximity": abs(previous.close - ema20_15m) / ema20_15m,
             "pullback_proximity_atr": (ema20_15m - previous.close) / atr,
             "bounce_leg_atr": bounce_leg_atr,
-            "bounce_low": bounce_low,
+            "pullback_extreme": pullback_extreme,
             "trigger_close": trigger.close,
             "rsi_15m": rsi_value,
             "ema20_4h": ema20_4h,
             "ema50_4h": ema50_4h,
             "atr_15m": atr,
-            "breakdown_depth_atr": breakdown_depth_atr,
+            "break_depth_atr": breakout_depth_atr,
             "bounce_vol_pct": vol_state.vol_pct,
             "setup_volume_decayed": volume_decayed,
-            "setup_bearish_pattern": bearish_pattern,
+            (
+                "setup_bearish_pattern"
+                if self.side is Side.SHORT
+                else "setup_bullish_pattern"
+            ): reversal_pattern,
             "approach_character": approach.character if approach is not None else "none",
             "trigger_close_time": trigger.close_time.isoformat(),
         }
+        if self.side is Side.SHORT:
+            # Persisted/report consumers still use the historical names.
+            facts["bounce_low"] = pullback_extreme
+            facts["breakdown_depth_atr"] = breakout_depth_atr
+        else:
+            facts["pullback_high"] = pullback_extreme
+            facts["breakout_depth_atr"] = breakout_depth_atr
         return detection(
             context,
             detector_id=self.detector_id,
-            side=Side.SHORT,
+            side=self.side,
             group=self.evidence_group,
             # strength 형상(바닥 + 붕괴 깊이) 다이얼 — 하드코드 0.55/0.20 승격(N9/N10).
             strength=clamp01(
                 parameter(context, "a6_strength_base", 0.55, lower=0.0, upper=1.0)
                 + parameter(context, "a6_strength_span", 0.20, lower=0.0, upper=1.0)
-                * min(breakdown_depth_atr, 1.0)
+                * min(breakout_depth_atr, 1.0)
             ),
             reliability=parameter(context, "a6_reliability", 0.60, lower=0.0, upper=1.0),
             facts=facts,
             reason=(
-                "1h downtrend with a 15m dead-cat rejection of the EMA20 and a closed "
-                "breakdown below it"
+                "1h downtrend with a 15m dead-cat rejection of the EMA20 and a closed breakdown below it"
+                if self.side is Side.SHORT
+                else "1h uptrend with a 15m pullback rejection of the EMA20 and a closed breakout above it"
             ),
             anchor_id=None,
             micro_anchors=(leg_anchor, stop_anchor),
-            invalidation_hint="a closed 15m bar recovers above the breakdown ATR stop",
+            invalidation_hint=(
+                "a closed 15m bar recovers above the breakdown ATR stop"
+                if self.side is Side.SHORT
+                else "a closed 15m bar loses the breakout ATR stop"
+            ),
             expires_at=expires_at,
         )
 
 
-__all__ = ["BreakdownShortStructureDetector"]
+@dataclass(frozen=True)
+class BreakdownShortStructureDetector(_DirectionalA6StructureDetector):
+    """1h downtrend + 15m dead-cat rejection + closed breakdown."""
+
+    side: ClassVar[Side] = Side.SHORT
+    detector_id: str = "a6_breakdown_short_structure"
+
+
+@dataclass(frozen=True)
+class BreakoutLongStructureDetector(_DirectionalA6StructureDetector):
+    """Price-reflected 1h uptrend + 15m pullback rejection + closed breakout."""
+
+    side: ClassVar[Side] = Side.LONG
+    detector_id: str = "a6_breakout_long_structure"
+
+
+__all__ = ["BreakdownShortStructureDetector", "BreakoutLongStructureDetector"]

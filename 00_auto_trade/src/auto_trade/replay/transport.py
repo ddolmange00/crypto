@@ -124,6 +124,7 @@ from auto_trade.observe.sources.binance_rest import (
     # 라이브가 경로를 바꿀 때 리플레이만 조용히 어긋난다(원칙 3 · §3-O 소비자 배선).
     BOOK_TICKER_PATH,
     DEPTH_PATH,
+    FUNDING_RATE_INFO_PATH,
     FUNDING_RATE_HISTORY_PATH,
     GLOBAL_LSR_PATH,
     KLINES_PATH,
@@ -131,6 +132,7 @@ from auto_trade.observe.sources.binance_rest import (
     PREMIUM_INDEX_PATH,
     TAKER_RATIO_PATH,
     TOP_LSR_PATH,
+    _FUNDING_INFO_SOURCE_HEADER,
 )
 from auto_trade.replay.book_model import ModeledBook
 from auto_trade.replay.clock import VirtualClock
@@ -246,6 +248,7 @@ SERVED_REST_PATHS = frozenset(
     {
         KLINES_PATH,
         PREMIUM_INDEX_PATH,
+        FUNDING_RATE_INFO_PATH,
         FUNDING_RATE_HISTORY_PATH,
         BOOK_TICKER_PATH,
         *_METRICS_SERVED_PATHS,
@@ -320,7 +323,6 @@ class _FundingSeries:
     #: provider 순서의 조립 결과(아직 노출된 적 없는 행은 ``None``).
     enriched: List[Optional[dict]] = field(default_factory=list)
     #: ``sorted_times`` 기준으로 여기까지의 접두는 이미 조립됐다(단조 증가하는 now 의 상한).
-    filled: int = 0
 
 
 class HistoricalTransport:
@@ -445,6 +447,20 @@ class HistoricalTransport:
             )
         elif path == PREMIUM_INDEX_PATH:
             payload = self._premium_index_payload(parameters, now_ms=now_ms)
+        elif path == FUNDING_RATE_INFO_PATH:
+            if parameters:
+                raise ValueError("fundingInfo replay request must be parameterless")
+            # The archive has no historical cadence-change series. An empty successful Binance
+            # response means "no adjusted symbols" (venue default 8h); the internal provenance
+            # header prevents this static replay assumption from masquerading as a live fact.
+            return TransportResponse(
+                status_code=200,
+                body="[]",
+                headers=_JSON_HEADERS
+                + ((_FUNDING_INFO_SOURCE_HEADER, "replay_static_default_8h"),),
+                received_time=received_time,
+                received_monotonic=received_monotonic,
+            )
         elif path == FUNDING_RATE_HISTORY_PATH:
             payload = self._funding_rate_history_payload(parameters, now_ms=now_ms)
         elif path in _METRICS_SERVED_PATHS:
@@ -662,9 +678,32 @@ class HistoricalTransport:
         high = bisect_right(series.sorted_times, upper)
         low = 0 if start_ms is None else bisect_left(series.sorted_times, start_ms)
         if start_ms is None and end_ms is None:
-            # 창 없는 요청(= 라이브 소비자 경로)은 노출 접두 전체를 조립한다 — 종전과 같은
-            # 순서·같은 시점에 결함 행이 드러나도록 접두 단위로만 앞당긴다(now 는 단조 증가).
-            self._fill_funding(series, symbol, stop=high)
+            # Monthly funding archives contain rows before a short execution window. The dataset
+            # carries one causal 1m mark seed day; emulate the live latest-page response over the
+            # supported causal suffix instead of trying to enrich unrelated month-prefix rows for
+            # which this dataset intentionally has no mark evidence.
+            mark_key = SeriesKey(
+                MARK_PRICE_KLINES_SERIES, symbol, self._mark_price_interval
+            )
+            mark_rows = self._rows(mark_key)
+            if not mark_rows:
+                raise HistoricalDatasetGap(f"no mark-price rows for funding history {symbol}")
+            first_mark_ms = _wire_int(mark_rows[0][_KLINE_OPEN_TIME_INDEX])
+            supported = tuple(
+                position
+                for position in series.order[:high]
+                if series.times[position] >= first_mark_ms
+            )
+            if high and not supported:
+                raise HistoricalDatasetGap(
+                    f"fundingRate history predates every PIT mark for {symbol}"
+                )
+            page = supported[-limit:]
+            for position in sorted(page):
+                if series.enriched[position] is None:
+                    series.enriched[position] = self._funding_wire_row(
+                        series, position, symbol
+                    )
         else:
             pending = [
                 position
@@ -673,9 +712,9 @@ class HistoricalTransport:
             ]
             for position in sorted(pending):
                 series.enriched[position] = self._funding_wire_row(series, position, symbol)
-        page = series.order[low:high]
-        # 와이어 의미 그대로: startTime 이 있으면 그 지점부터 앞으로 limit 개, 없으면 최근 limit 개.
-        page = page[:limit] if start_ms is not None else page[-limit:]
+            page = series.order[low:high]
+            # Explicit startTime pages forward; an end-only request returns the latest rows.
+            page = page[:limit] if start_ms is not None else page[-limit:]
         # 얕은 사본으로 낸다 — 호출자가 payload 를 만져도 캐시가 오염되지 않는다.
         return [dict(series.enriched[position]) for position in page]
 
@@ -702,15 +741,6 @@ class HistoricalTransport:
             )
             self._funding_cache[key] = series
         return series
-
-    def _fill_funding(self, series: _FundingSeries, symbol: str, *, stop: int) -> None:
-        """``sorted_times`` 접두 ``[filled, stop)`` 를 조립한다(이미 채운 구간은 건너뛴다)."""
-        if stop <= series.filled:
-            return
-        for position in sorted(series.order[series.filled : stop]):
-            if series.enriched[position] is None:
-                series.enriched[position] = self._funding_wire_row(series, position, symbol)
-        series.filled = stop
 
     def _funding_wire_row(
         self, series: _FundingSeries, position: int, symbol: str

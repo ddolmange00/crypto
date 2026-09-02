@@ -1,11 +1,19 @@
 """Manifest for the active RF1_band_fade_scalp weapon."""
 
 from auto_trade.observe.indicators import wilder_adx_lookback
-from auto_trade.observe.models import MarketRegime, Timeframe
+from auto_trade.observe.models import TREND_FACT_VERSION, MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
 from auto_trade.strategy.primitives import ema_lookback
-from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
+from auto_trade.strategy.spec import (
+    CandleRequirement,
+    DerivedOrgan,
+    GapPolicy,
+    OrganCutoffPolicy,
+    OrganRequirement,
+    StrategySpec,
+    StrategyState,
+)
 
 from .blueprint import BandFadeReversionBlueprint
 from .detectors import KeltnerRsiBandReentryDetector, VwapSigmaBandReversionDetector
@@ -52,6 +60,16 @@ SPEC = StrategySpec(
                 "rf1_vwap_atr_period",
             ),
             lookback_parameter="rf1_lookback_bars",
+        ),
+    ),
+    organ_requirements=(
+        OrganRequirement(
+            DerivedOrgan.TREND,
+            Timeframe.M15,
+            frozenset(),
+            TREND_FACT_VERSION,
+            cutoff_policy=OrganCutoffPolicy.PRIOR_PREFIX,
+            ema_period_parameters=("rf1_keltner_period",),
         ),
     ),
     parameters={

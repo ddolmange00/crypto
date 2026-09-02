@@ -213,6 +213,26 @@ class SqliteMacroObservationStore:
             ).fetchall()
         return [self._row(row) for row in rows]
 
+    def history_all(self, since: datetime, as_of: datetime) -> List[MacroObservationRow]:
+        """All macro rows in ``[since, as_of]`` under one point-in-time ceiling.
+
+        N5 relation measurement consumes the cross-asset universe as one frame.  A single query
+        keeps every component on the same decision ceiling and avoids one SQLite round-trip per
+        optional provider.  Ordering is deterministic for equal collection instants.
+        """
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT observed_at, kind, symbol, value, change_pct, prev_close,
+                       event_time, session_state, freshness
+                FROM macro_observations
+                WHERE observed_at >= ? AND observed_at <= ?
+                ORDER BY observed_at ASC, kind ASC, symbol ASC, seq ASC
+                """,
+                (_epoch(since, "since"), _epoch(as_of, "as_of")),
+            ).fetchall()
+        return [self._row(row) for row in rows]
+
     @staticmethod
     def _row(row: sqlite3.Row) -> MacroObservationRow:
         return MacroObservationRow(

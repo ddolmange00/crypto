@@ -1,4 +1,4 @@
-"""Manifest for the C2 bearish-continuation weapon."""
+"""Manifest for the C2 direction-symmetric continuation weapon."""
 
 from auto_trade.observe.indicators import wilder_adx_lookback
 from auto_trade.observe.models import MarketRegime, Timeframe
@@ -7,7 +7,9 @@ from auto_trade.strategy.models import EvidenceGroup, Side
 from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
 from auto_trade.weapons.C2_bear_continuation_swing.blueprint import BearContinuationSwingBlueprint
 from auto_trade.weapons.C2_bear_continuation_swing.detectors import (
+    AscendingTriangleStructureDetector,
     BearFlagStructureDetector,
+    BullFlagStructureDetector,
     DescendingTriangleStructureDetector,
 )
 from auto_trade.weapons.C2_bear_continuation_swing.evaluators import (
@@ -18,17 +20,19 @@ from auto_trade.weapons.C2_bear_continuation_swing.evaluators import (
 
 SPEC = StrategySpec(
     strategy_id="C2_bear_continuation_swing",
-    label="Bearish continuation chart patterns",
+    label="Direction-symmetric continuation chart patterns",
     family="chart_pattern",
     style="swing",
     detector_ids=(
         "c2_bear_flag_structure",
         "c2_descending_triangle_structure",
+        "c2_bull_flag_structure",
+        "c2_ascending_triangle_structure",
     ),
     blueprint_id="C2_BEAR_CONTINUATION_SWING_V1",
     required_evidence=frozenset({EvidenceGroup.STRUCTURE}),
     state=StrategyState.ACTIVE,
-    supported_sides=frozenset({Side.SHORT}),
+    supported_sides=frozenset({Side.LONG, Side.SHORT}),
     allowed_regimes=frozenset({MarketRegime.TREND}),
     field_requirements=(),
     candle_requirements=(
@@ -74,7 +78,12 @@ SPEC = StrategySpec(
 WEAPON = WeaponManifest(
     strategy_id=SPEC.strategy_id,
     spec=SPEC,
-    detectors=(BearFlagStructureDetector(), DescendingTriangleStructureDetector()),
+    detectors=(
+        BearFlagStructureDetector(),
+        DescendingTriangleStructureDetector(),
+        BullFlagStructureDetector(),
+        AscendingTriangleStructureDetector(),
+    ),
     blueprint=BearContinuationSwingBlueprint(),
     trigger_evaluators=TRIGGER_EVALUATORS,
     invalidation_evaluators=INVALIDATION_EVALUATORS,

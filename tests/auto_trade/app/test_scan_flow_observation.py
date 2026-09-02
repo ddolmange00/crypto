@@ -14,7 +14,7 @@ import pytest
 
 from auto_trade.app.scan import ScanPipeline, _OI_FIELD, _TAKER_FIELD
 from auto_trade.app.types import TickContext
-from auto_trade.infra.config import RuntimeConfig, RuntimeMode
+from auto_trade.infra.config import APP_SCAN_INTERVAL_KEY, RuntimeConfig, RuntimeMode
 from auto_trade.infra.flow_observations import SqliteFlowObservationStore
 from auto_trade.observe.sources.binance_rest import CORE_FIELD_NAMES
 from tests.auto_trade.scan_fixtures import (
@@ -25,8 +25,11 @@ from tests.auto_trade.scan_fixtures import (
 )
 
 
-def _config():
-    return RuntimeConfig(mode=RuntimeMode.SHADOW, symbols=("BTCUSDT",))
+def _config(*, scan_interval=None):
+    tuning = {} if scan_interval is None else {APP_SCAN_INTERVAL_KEY: scan_interval}
+    return RuntimeConfig(
+        mode=RuntimeMode.SHADOW, symbols=("BTCUSDT",), numeric_tuning=tuning
+    )
 
 
 def _pipeline(store):
@@ -54,6 +57,16 @@ def test_scan_records_point_in_time_flow_observation(tmp_path) -> None:
     assert epoch == BASE.timestamp()  # observed_at == the coherent watermark (point-in-time)
     assert oi == pytest.approx(12345.6)
     assert mark == pytest.approx(64000.0)
+    window = store.read_window_snapshot(
+        "BTCUSDT",
+        oi_since=BASE - timedelta(hours=1),
+        taker_since=BASE - timedelta(hours=1),
+        funding_since=BASE - timedelta(days=1),
+        as_of=BASE,
+    )
+    assert len(window.oi) == 1
+    assert window.oi[0][0] == BASE.timestamp()
+    assert window.oi[0][1] == pytest.approx(12345.6)
 
     taker = store.taker_buckets("BTCUSDT", BASE - timedelta(days=1), BASE + timedelta(days=1))
     assert len(taker) == 1 and taker[0][1] == pytest.approx(1.05)
@@ -74,6 +87,17 @@ def test_flow_observation_field_names_track_producer_ssot() -> None:
     # drift-lock: the literal OI/taker keys must stay members of the producer core field set.
     assert _OI_FIELD in CORE_FIELD_NAMES
     assert _TAKER_FIELD in CORE_FIELD_NAMES
+
+
+def test_scan_derives_mark_age_from_cadence_under_policy_cap() -> None:
+    pipeline = ScanPipeline(
+        source=fake_source(),
+        assembly=fake_materializing_assembly(),
+        config=_config(scan_interval=10.0),
+        clock=clock,
+        monotonic=lambda: 0.0,
+    )
+    assert pipeline._mark_max_age_seconds == 30.0
 
 
 class _RaisingStore:

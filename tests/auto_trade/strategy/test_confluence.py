@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 from auto_trade.strategy.confluence import combine_detections
@@ -7,14 +8,27 @@ from auto_trade.strategy.models import (
     Side,
     SignalDetection,
 )
-from auto_trade.strategy.spec import StrategySpec, StrategyState
+from auto_trade.observe.models import TREND_FACT_VERSION, Timeframe
+from auto_trade.strategy.spec import (
+    CandleRequirement,
+    DerivedOrgan,
+    GapPolicy,
+    OrganCutoffPolicy,
+    OrganRequirement,
+    StrategySpec,
+    StrategyState,
+)
 
 
 NOW = datetime(2026, 7, 16, tzinfo=timezone.utc)
 
 
-def _spec(required=frozenset({EvidenceGroup.STRUCTURE}), detector_ids=("d1",)):
-    return StrategySpec(
+def _spec(
+    required=frozenset({EvidenceGroup.STRUCTURE}),
+    detector_ids=("d1",),
+    **overrides,
+):
+    values = dict(
         strategy_id="A_pullback_swing",
         label="Trend pullback",
         family="A_trend",
@@ -24,6 +38,8 @@ def _spec(required=frozenset({EvidenceGroup.STRUCTURE}), detector_ids=("d1",)):
         required_evidence=required,
         state=StrategyState.ACTIVE,
     )
+    values.update(overrides)
+    return StrategySpec(**values)
 
 
 def _detection(detector_id="d1", group=EvidenceGroup.STRUCTURE, side=Side.LONG, **overrides):
@@ -157,6 +173,40 @@ def test_opinion_identity_binds_canonical_detection_facts_and_invalidation() -> 
     assert first.opinion_id == reordered.opinion_id
     assert first.opinion_id != changed_fact.opinion_id
     assert first.opinion_id != changed_invalidation.opinion_id
+
+
+def test_opinion_identity_binds_shared_organ_formula_and_cutoff_contract() -> None:
+    candle_requirement = CandleRequirement(
+        Timeframe.M15, 1, 900.0, GapPolicy.REJECT
+    )
+    base_requirement = OrganRequirement(
+        DerivedOrgan.TREND,
+        Timeframe.M15,
+        frozenset({"ema:20"}),
+        TREND_FACT_VERSION,
+    )
+    base = _spec(
+        candle_requirements=(candle_requirement,),
+        organ_requirements=(base_requirement,),
+    )
+    version_changed = _spec(
+        candle_requirements=(candle_requirement,),
+        organ_requirements=(replace(base_requirement, formula_version="trend_same_math_v999"),),
+    )
+    cutoff_changed = _spec(
+        candle_requirements=(candle_requirement,),
+        organ_requirements=(
+            replace(base_requirement, cutoff_policy=OrganCutoffPolicy.PRIOR_PREFIX),
+        ),
+    )
+
+    detection = (_detection(facts={"ema": 100.0}),)
+    assert _combine(base, detection).opinion_id != _combine(
+        version_changed, detection
+    ).opinion_id
+    assert _combine(base, detection).opinion_id != _combine(
+        cutoff_changed, detection
+    ).opinion_id
 
 
 def test_abstain_identity_binds_external_detector_failure_reason():

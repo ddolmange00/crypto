@@ -1,10 +1,17 @@
 """Manifest for the active BM3_day5m_transition_day weapon."""
 
-from auto_trade.observe.models import MarketRegime, Timeframe
+from auto_trade.observe.models import TREND_FACT_VERSION, MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
 from auto_trade.strategy.pattern_primitives import supertrend_lookback, wilder_lookback
-from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
+from auto_trade.strategy.spec import (
+    CandleRequirement,
+    DerivedOrgan,
+    GapPolicy,
+    OrganRequirement,
+    StrategySpec,
+    StrategyState,
+)
 
 from .blueprint import Day5mTransitionBlueprint
 from .detectors import (
@@ -64,6 +71,15 @@ SPEC = StrategySpec(
             GapPolicy.REJECT,
             indicator_period_parameters=("bm3_chop_atr_period",),
             lookback_parameter="bm3_h1_history",
+        ),
+    ),
+    organ_requirements=(
+        OrganRequirement(
+            DerivedOrgan.TREND,
+            Timeframe.H1,
+            frozenset(),
+            TREND_FACT_VERSION,
+            ema_period_parameters=("bm3_ema_fast_1h", "bm3_ema_slow_1h"),
         ),
     ),
     parameters={

@@ -10,6 +10,7 @@ bars can never be a confirmed pivot yet.
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -33,6 +34,7 @@ from auto_trade.observe.indicators import (
     cvd_slope_per_bar,
     ema_series,
     ema_stack,
+    warmed_ema_stack,
     normalized_slope,
     warmed_wilder_adx,
     warmed_wilder_atr,
@@ -619,13 +621,36 @@ def test_build_trend_facts_carries_the_stack_and_the_slope_of_the_window():
 
     closes = tuple(bar.close for bar in ramp)
     assert facts.ema_periods == DEFAULT_EMA_STACK_PERIODS
-    assert facts.ema_values == ema_stack(closes, DEFAULT_EMA_STACK_PERIODS)
+    assert facts.ema_values == warmed_ema_stack(closes, DEFAULT_EMA_STACK_PERIODS)
     assert facts.ema(9) == ema_series(closes, 9)[-1]
     assert facts.ema(50) is None  # 39 bars < 50
     assert facts.slope_lookback == TREND_ATR_PERIOD
-    # 0.5 price/bar over the window's own ATR (TR is a constant 4.0 on this ramp).
+    # The fixed Wilder suffix needs 140 bars; a shorter frame abstains instead of publishing a
+    # fetch-depth-dependent normalization.
     assert wilder_atr(ramp, TREND_ATR_PERIOD) == pytest.approx(4.0)
-    assert facts.slope_atr_per_bar == pytest.approx(0.125)
+    assert facts.slope_atr_per_bar is None
+
+
+def test_trend_facts_carry_stable_prior_prefix_and_trigger_sensitive_latest_ema():
+    series = tuple(
+        _bar(index, open_=close - 1.0, high=close + 2.0, low=close - 2.0, close=close)
+        for index, close in enumerate(_EMA_CLOSES)
+    )
+    changed_last = replace(
+        series[-1],
+        open=series[-1].open + 25.0,
+        high=series[-1].high + 25.0,
+        low=series[-1].low + 25.0,
+        close=series[-1].close + 25.0,
+    )
+    first = build_trend_facts(series, ema_periods=(20, 50))
+    second = build_trend_facts((*series[:-1], changed_last), ema_periods=(20, 50))
+
+    assert first.prior_ema_values == second.prior_ema_values
+    assert first.ema_values != second.ema_values
+    assert first.ema(20, cutoff_policy="prior_prefix") == second.ema(
+        20, cutoff_policy="prior_prefix"
+    )
 
 
 def test_build_trend_facts_abstains_member_wise_on_a_bare_window():

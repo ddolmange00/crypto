@@ -45,6 +45,7 @@ import threading
 import time
 import urllib.request
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -307,6 +308,118 @@ def _reader():
             # 조립(llm_context)을 같은 소스로 읽게 하기 위한 단일 진입점(이원화 금지).
             _READER = desk_data.build_reader()
         return _READER
+
+
+def _hyperliquid_collector_loop() -> None:
+    """Refresh the credential-free public cohort on an isolated 15-minute lane."""
+    try:
+        from auto_trade.infra.hyperliquid_observations import (
+            SqliteHyperliquidObservationStore,
+        )
+        from auto_trade.observe.hyperliquid_collector import HyperliquidCohortCollector
+        from auto_trade.observe.sources.hyperliquid_transport import (
+            HyperliquidPublicTransport,
+        )
+        from auto_trade.observe.sources.hyperliquid_source import (
+            parse_verified_wallet_identities,
+        )
+
+        target = PROJECT_ROOT / "data" / "auto_trade_runtime" / "hyperliquid_observations.sqlite3"
+        labels_path = PROJECT_ROOT / "config" / "hyperliquid_verified_wallets.json"
+        identities = parse_verified_wallet_identities(
+            json.loads(labels_path.read_text(encoding="utf-8"))
+        )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        collector = HyperliquidCohortCollector(
+            HyperliquidPublicTransport(timeout_seconds=30.0),
+            SqliteHyperliquidObservationStore(target),
+            verified_identities=identities,
+        )
+    except Exception as exc:
+        _append_boot_log(
+            f"hyperliquid cohort disabled: {type(exc).__name__}: {exc}"
+        )
+        return
+    while True:
+        try:
+            result = collector.capture()
+            _append_boot_log(
+                "hyperliquid cohort captured: "
+                f"{result.successful_wallets}/{result.attempted_wallets} wallets"
+            )
+        except Exception as exc:
+            _append_boot_log(
+                f"hyperliquid cohort refresh failed: {type(exc).__name__}: {exc}"
+            )
+        time.sleep(900.0)
+
+
+def _macro_refresh_seconds(now: datetime) -> float:
+    """Tighten polling only around a known release; otherwise protect public sources."""
+    try:
+        from auto_trade.observe.macro_calendar import all_events
+
+        deltas = [
+            (event.scheduled_at.astimezone(timezone.utc) - now).total_seconds()
+            for event in all_events()
+        ]
+        nearest = min((abs(delta) for delta in deltas), default=float("inf"))
+    except Exception:  # noqa: BLE001 — scheduler remains fail-soft
+        return 3600.0
+    if nearest <= 2 * 60:
+        return 30.0
+    if nearest <= 10 * 60:
+        return 60.0
+    if nearest <= 60 * 60:
+        return 120.0
+    # A blind 24h sleep can jump over tomorrow's T-1h release window.  Sleep until that
+    # boundary (capped at one day), then re-evaluate and enter the 120/60/30s cadence.
+    future = [delta for delta in deltas if delta > 60 * 60]
+    until_window = min((delta - 60 * 60 for delta in future), default=86400.0)
+    return max(30.0, min(86400.0, until_window))
+
+
+def _briefing_observation_collector_loop() -> None:
+    """Own macro/public observation producers without touching trading runtime state."""
+    from scripts.macro.fetch_macro_releases import run_collection_cycle as collect_macro
+    from scripts.social.fetch_public_figure_posts import run_collection_cycle as collect_people
+
+    data_dir = PROJECT_ROOT / "data" / "auto_trade_runtime"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    next_macro = 0.0
+    next_people = 0.0
+    while True:
+        monotonic_now = time.monotonic()
+        wall_now = datetime.now(timezone.utc)
+        if monotonic_now >= next_macro:
+            macro_receipt = {}
+            try:
+                macro_receipt = collect_macro(data_dir, now=wall_now)
+                _append_boot_log(
+                    "macro briefing captured: "
+                    f"{macro_receipt['inserted']}/{macro_receipt['rows']} new rows"
+                )
+            except Exception as exc:  # noqa: BLE001 — public source failure is isolated
+                _append_boot_log(
+                    f"macro briefing refresh failed: {type(exc).__name__}: {exc}"
+                )
+            next_macro = monotonic_now + _macro_refresh_seconds(wall_now)
+        if monotonic_now >= next_people:
+            people_receipt = {}
+            try:
+                people_receipt = collect_people(data_dir, now=wall_now)
+                _append_boot_log(
+                    "public figure briefing captured: "
+                    f"{people_receipt['inserted']} new rows"
+                )
+            except Exception as exc:  # noqa: BLE001
+                _append_boot_log(
+                    f"public figure briefing refresh failed: {type(exc).__name__}: {exc}"
+                )
+            # Official-institution RSS is due every 5m; the collector itself keeps
+            # person/account feeds on their independent 10m cadence.
+            next_people = monotonic_now + 300.0
+        time.sleep(30.0)
 
 
 _CACHE_REASONS: dict = {}
@@ -619,10 +732,23 @@ def _briefing() -> dict:
         brief = raw_brief or {"blank_reason": _cache_reason("desk_brief") or "브리핑 스토어 읽기 실패(사유 미기록)"}
         if brief.get("market_thesis") or brief.get("blank_reason"):
             ai = {
+                "schema": brief.get("schema"),
                 "thesis": brief.get("market_thesis"),
+                "crypto_state": brief.get("crypto_state"),
+                "structure_read": brief.get("structure_read"),
+                "tactical_plan": brief.get("tactical_plan"),
+                "catalyst_watch": brief.get("catalyst_watch"),
+                "risk_watch": brief.get("risk_watch"),
                 "us_impact": brief.get("us_impact_on_crypto"),
                 "event_watch": brief.get("event_watch"),
                 "caveats": brief.get("caveats"),
+                "evidence_ids": brief.get("evidence_ids") or [],
+                "input_digest": brief.get("input_digest"),
+                "evidence_as_of": brief.get("evidence_as_of"),
+                "age_seconds": brief.get("age_seconds"),
+                "evidence_age_seconds": brief.get("evidence_age_seconds"),
+                "stale": brief.get("stale"),
+                "last_error": brief.get("last_error"),
                 "model": brief.get("model"),
                 "generated_at": brief.get("generated_at_utc"),
                 "blank_reason": brief.get("blank_reason"),
@@ -1154,12 +1280,16 @@ class DeskHandler(BaseHTTPRequestHandler):
         if self.path == "/api/markets":
             # 헤지펀드 브리핑 재료(미장·크립토·캘린더·뉴스) — desk_data가 섹션별 fail-soft 캐시 소유.
             import desk_data
-            payload = desk_data.markets_payload()
+            payload = desk_data.markets_payload(_reader())
             # 봇 수집 뉴스(임팩트 관측 동반)가 있으면 우선, RSS는 폴백.
             bot_items = desk_data.bot_news(_reader())
             if bot_items:
                 payload["news"] = bot_items
             self._json(200, payload)
+            return
+        if self.path == "/api/hyperliquid/cohort":
+            payload = _cached("hyperliquid_cohort", _reader().hyperliquid_cohort)
+            self._json(200, payload or _unavailable("hyperliquid_cohort"))
             return
         if self.path.startswith("/api/observe/ai"):
             # AI 방향성 판독 — LLM 생성이 수십 초라 페이지 로딩과 분리(UI 가 비동기로 채움)
@@ -1502,6 +1632,16 @@ def serve() -> None:
     threading.Thread(target=_notifier_loop, args=(state,), daemon=True, name="desk-notifier").start()
     threading.Thread(target=_direction_recorder_loop, daemon=True, name="direction-recorder").start()
     threading.Thread(target=_llm_scheduler_loop, daemon=True, name="llm-scheduler").start()
+    threading.Thread(
+        target=_hyperliquid_collector_loop,
+        daemon=True,
+        name="hyperliquid-cohort",
+    ).start()
+    threading.Thread(
+        target=_briefing_observation_collector_loop,
+        daemon=True,
+        name="briefing-observations",
+    ).start()
     print(f"crypto desk on http://{DESK_HOST}:{DESK_PORT} (data: crypto_reader in-process)")
     server.serve_forever()
 
@@ -1701,13 +1841,23 @@ def _ensure(owner_token: str | None = None) -> int:
     """Ensure the signed desk surface is ready; never wait for optional bot startup."""
     previous_owner = _claim_owner(owner_token)
     try:
-        if _port_in_use(DESK_PORT):
+        port_in_use = _port_in_use(DESK_PORT)
+        if port_in_use:
             if not _desk_owns_port(DESK_PORT):
-                raise SystemExit(
-                    f"port {DESK_PORT} is occupied by a NON-desk process — refusing to present it "
-                    "as the trading desk (change CRYPTO_DESK_PORT or free the port)"
+                # close -> immediate reopen race: the old signed Desk may finish teardown
+                # between the TCP connect and HTTP signature probe. Re-check the socket after
+                # that bounded probe; only a listener that is still present and unsigned is
+                # treated as foreign. Never present or terminate an unsigned listener.
+                port_in_use = _port_in_use(DESK_PORT)
+                if port_in_use:
+                    raise SystemExit(
+                        f"port {DESK_PORT} is occupied by a NON-desk process — refusing to present it "
+                        "as the trading desk (change CRYPTO_DESK_PORT or free the port)"
+                    )
+                _append_boot_log(
+                    f"desk port {DESK_PORT} released during ownership probe; starting a fresh server"
                 )
-        else:
+        if not port_in_use:
             _append_boot_log(f"starting desk server on {DESK_HOST}:{DESK_PORT}")
             _spawn_logged_detached(
                 [_python_bin(windowed=True), "-X", "utf8", str(Path(__file__).resolve())]

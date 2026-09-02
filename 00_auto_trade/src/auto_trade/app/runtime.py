@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import signal
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any, Optional
 
 from auto_trade.app.composition import WeaponAssembly
-from auto_trade.app.ports import BootPort, LeasePort, ScanPipelinePort, WorkerGroupPort
+from auto_trade.app.ports import BootPort, LeasePort, WorkerGroupPort
 from auto_trade.app.types import (
     DEFAULT_SCAN_TIMEOUT_SECONDS,
     AppHealth,
@@ -32,13 +33,17 @@ class RuntimeController:
         config: RuntimeConfig,
         boot: BootPort,
         workers: WorkerGroupPort,
-        scan: ScanPipelinePort,
+        scan_runner: Callable[[TickContext], Awaitable[Any]],
         weapons: WeaponAssembly,
     ) -> None:
         self._config = config
         self._boot = boot
         self._workers = workers
-        self._scan = scan
+        # RuntimeTicks.scan_tick is the production port: manual and scheduled scans must share its
+        # single-flight/quiescence lane. There is deliberately no raw ScanPipeline fallback.
+        if not callable(scan_runner):
+            raise TypeError("scan_runner must be callable")
+        self._scan_runner = scan_runner
         if not isinstance(weapons, WeaponAssembly):
             raise TypeError("weapons must be a validated WeaponAssembly")
         if not weapons.weapon_ids:
@@ -151,11 +156,17 @@ class RuntimeController:
                 # consumer-side in app.types (DEFAULT_SCAN_TIMEOUT_SECONDS).
                 deadline_monotonic=started + scan_timeout,
             )
-            return await self._scan.run_scan(context)
+            return await self._scan_runner(context)
 
     async def stop(self, reason: str) -> None:
         async with self._get_transition_lock():
-            if self._phase in (RuntimePhase.STOPPED, RuntimePhase.FAILED):
+            if self._phase is RuntimePhase.STOPPED:
+                return
+            # FAILED can still own a live worker, open store, or singleton lease after a bounded
+            # quiescence timeout. A later stop is the recovery path once the real operation exits.
+            if self._phase is RuntimePhase.FAILED and not (
+                self._workers_started or self._store_open or self._lease is not None
+            ):
                 return
             self._stop_reason = reason.strip() or "unspecified"
             self._phase = RuntimePhase.STOPPING
@@ -203,27 +214,33 @@ class RuntimeController:
 
     async def _release_resources(self) -> list[BaseException]:
         errors: list[BaseException] = []
+        workers_quiesced = True
         if self._workers_started:
             try:
                 await self._workers.stop()
             except BaseException as exc:
                 errors.append(exc)
-            finally:
+                # A failed worker stop means executor quiescence was not proved. Closing a pooled
+                # store or releasing its ownership lease can let a new process acquire the same DB
+                # while the old writer is alive. Keep the whole ownership chain for a retry.
+                workers_quiesced = False
+            else:
                 self._workers_started = False
-        if self._store_open:
+        if self._store_open and workers_quiesced:
             try:
                 await self._boot.close_store()
             except BaseException as exc:
                 errors.append(exc)
-            finally:
+            else:
                 self._store_open = False
-        if self._lease is not None:
+        if self._lease is not None and workers_quiesced and not self._store_open:
             lease = self._lease
-            self._lease = None
             try:
                 await lease.release()
             except BaseException as exc:
                 errors.append(exc)
+            else:
+                self._lease = None
         return errors
 
 

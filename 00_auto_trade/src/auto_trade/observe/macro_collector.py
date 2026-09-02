@@ -1,4 +1,4 @@
-"""O6 macro-context collector (Stage 1 — assemble + journal, ZERO trading impact).
+"""O6 macro-context collector (assemble, journal, and publish typed context).
 
 One :meth:`MacroContextCollector.collect_and_record` cycle:
 
@@ -15,16 +15,16 @@ One :meth:`MacroContextCollector.collect_and_record` cycle:
      its source ``event_time`` (point-in-time provenance),
   7. logs DEAD feeds and an exhausting calendar.
 
-NOTHING here is read by detector / materializer / risk. It is a pure observation lane.
+Manage/risk use bounded shrink-only priors. N5 now projects the same frame into a raw
+``MacroAlignmentFact`` carried to strategy detectors, but no active weapon declares that evidence
+yet; relation direction and weapon promotion remain gated on the persisted forward census.
 The whole cycle is wrapped so a caller loop can never be killed by a macro outage
 (matching the scan lane's isolation discipline).
 
-WIRING: ``app/bootstrap.py`` composes this collector via ``build_macro_collector`` when a macro
-data-vendor key is configured, and ``app/worker_group.py`` runs it as the NON-critical ``macro``
-loop on a SLOW cadence (minutes — NOT the ~2s scan lane; the macro cadence and external-IO failure
-modes are distinct). Being wired does not make it a consumer: no judgment/order path reads what it
-produces, and the loop is non-critical so a persistently dead feed shows up in ``loop_health`` and
-the logs rather than in a kill trip.
+WIRING: production ``app/bootstrap.py`` always composes the keyless Yahoo/Deribit lanes and adds
+Finnhub/FRED independently when each credential exists. ``app/worker_group.py`` runs it as the NON-critical ``macro``
+loop on a SLOW cadence (minutes — NOT the scan lane); the loop is non-critical so a persistently
+dead feed shows up in ``loop_health`` and logs rather than in a kill trip.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ from dataclasses import replace
 from types import MappingProxyType
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable, Dict, Optional, Sequence
+from typing import Callable, Dict, Mapping, Optional, Sequence
 
 from auto_trade.infra.gex_observations import SqliteGexObservationStore
 from auto_trade.infra.macro_observations import SqliteMacroObservationStore
@@ -97,7 +97,7 @@ _LEVEL_HISTORY_DAYS = 90
 # FRED daily macro series (design §1.1 correct-host probe: DGS10, VIXCLS return HTTP 200).
 DEFAULT_FRED_SERIES = ("DGS10", "VIXCLS")
 
-_MACRO_DB_FILENAME = "macro_observations.sqlite3"
+MACRO_OBSERVATIONS_DB_FILENAME = "macro_observations.sqlite3"
 _NEWS_DB_FILENAME = "news_observations.sqlite3"
 _GEX_DB_FILENAME = "gex_observations.sqlite3"
 
@@ -140,19 +140,41 @@ def env_macro_credentials(host_key: str) -> Optional[str]:
     return None
 
 
+def macro_source_capabilities(
+    credential_provider: Callable[[str], Optional[str]] = env_macro_credentials,
+) -> Mapping[str, str]:
+    """Secret-free composition capability for every macro lane.
+
+    Values deliberately expose configuration class only — never the key, its length,
+    prefix, or vendor response.  ``keyless_available`` means the lane can be composed
+    without a credential; it is not a claim that the remote host is currently healthy.
+    """
+
+    return MappingProxyType(
+        {
+            "finnhub": (
+                "configured" if bool(credential_provider("finnhub")) else "missing_credential"
+            ),
+            "fred": "configured" if bool(credential_provider("fred")) else "missing_credential",
+            "yahoo": "keyless_available",
+            "deribit": "keyless_available",
+        }
+    )
+
+
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
 class MacroContextCollector:
-    """Assemble + journal one :class:`MarketContext` per cycle (record-only, fail-soft)."""
+    """Assemble, journal and publish one :class:`MarketContext` per cycle (fail-soft)."""
 
     def __init__(
         self,
         *,
-        quote_source: FinnhubQuoteSource,
+        quote_source: Optional[FinnhubQuoteSource],
         index_source: Optional["YahooIndexSource"] = None,
-        fred_source: FredSeriesSource,
+        fred_source: Optional[FredSeriesSource],
         store: Optional[SqliteMacroObservationStore],
         clock: Callable[[], datetime] = _utc_now,
         policy: Optional[MacroFreshnessPolicy] = None,
@@ -170,8 +192,10 @@ class MacroContextCollector:
         gamma_refresh_seconds: float = _GAMMA_REFRESH_SECONDS,
         gamma_budget_seconds: float = _GAMMA_BUDGET_SECONDS,
         monotonic: Callable[[], float] = time.monotonic,
+        source_capabilities: Optional[Mapping[str, str]] = None,
     ) -> None:
         self._quote_source = quote_source
+        self._source_capabilities = MappingProxyType(dict(source_capabilities or {}))
         # Index level feed (Yahoo). None / empty symbols = OFF, and the collector is then
         # byte-identical to before — an unofficial vendor is never a precondition for a cycle.
         self._index_source = index_source
@@ -188,9 +212,8 @@ class MacroContextCollector:
         self._fred_series = tuple(fred_series)
         self._event_resolver = event_resolver
         # B4 plumbing (optional): publish each assembled MarketContext to a latest-context holder the
-        # manage tick reads. None (Stage-1 record-only / every keyless deploy) keeps the collector a
-        # pure journal lane — no consumer, byte-identical to before. Publishing is fail-soft so a sink
-        # error never sinks the collection cycle.
+        # manage/scan ticks read. None keeps the collector a pure journal lane. Publishing is
+        # fail-soft so a sink error never sinks the collection cycle.
         self._context_sink = context_sink
         # DISPLAY-ONLY news lane (2026-07-22). Both None on any deploy without the credential, which
         # keeps this collector byte-identical to before. The articles never enter MarketContext and
@@ -228,6 +251,12 @@ class MacroContextCollector:
         self._gamma_cache: Dict[str, GammaProfile] = {}
         self._gamma_refreshed_at: Dict[str, datetime] = {}
 
+    @property
+    def source_capabilities(self) -> Mapping[str, str]:
+        """The secret-free lane-composition fact surfaced at boot and on the desk."""
+
+        return self._source_capabilities
+
     def collect_and_record(self, now: Optional[datetime] = None) -> MarketContext:
         """Run one collection cycle.
 
@@ -247,20 +276,21 @@ class MacroContextCollector:
     def _collect(self, now: datetime) -> MarketContext:
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("now must be timezone-aware")
+        # ``now`` is the cycle/fetch start. It is useful for source calls, but it is not the
+        # knowledge-availability instant: no field may become PIT-visible before every judgment-
+        # bearing fetch that contributes to the frame has returned.
         state = session_state(now)
         fields: Dict[str, MacroField] = {}
 
-        for symbol in self._etf_symbols:
-            fields[symbol] = self._etf_field(symbol, now, state)
+        if self._quote_source is not None:
+            for symbol in self._etf_symbols:
+                fields[symbol] = self._etf_field(symbol, now, state)
         if self._index_source is not None:
             for symbol in self._index_symbols:
                 fields[symbol] = self._index_field(symbol, now, state)
-        for series_id in self._fred_series:
-            fields[series_id] = self._fred_field(series_id, now)
-
-        events = self._event_resolver(now)
-        us_market = UsMarketContext(resolved_at=now, session_state=state, fields=fields)
-        level_regimes = self._level_regimes(fields, now)
+        if self._fred_source is not None:
+            for series_id in self._fred_series:
+                fields[series_id] = self._fred_field(series_id, now)
 
         # The news lane now feeds a JUDGMENT (severity -> entry sizing), so it must be polled and
         # classified BEFORE the context is assembled rather than appended after it. Its fail-soft
@@ -268,8 +298,16 @@ class MacroContextCollector:
         # failure and returns ``None``, which ``MarketContext.news_severity`` reads as NONE. A news
         # outage therefore leaves sizing exactly as it was — an absent feed is not a hazard.
         news = self._news_assessment(now)
+        resolved_at = self._completion_time(now)
+        state = session_state(resolved_at)
+        fields = self._regrade_fields(fields, resolved_at, state)
+        events = self._event_resolver(resolved_at)
+        us_market = UsMarketContext(
+            resolved_at=resolved_at, session_state=state, fields=fields
+        )
+        level_regimes = self._level_regimes(fields, resolved_at)
         context = MarketContext(
-            resolved_at=now,
+            resolved_at=resolved_at,
             us_market=us_market,
             events=events,
             news=news,
@@ -291,11 +329,50 @@ class MacroContextCollector:
         # Now the record-only options lane, and a SECOND publish carrying its result. Same
         # ``resolved_at``, so the holder's monotonic guard accepts it as an enrichment of this cycle
         # rather than as an older frame.
-        refreshed = self._gamma_profiles(now)
+        refreshed = self._gamma_profiles(resolved_at)
         if refreshed != context.option_gamma:
             context = replace(context, option_gamma=refreshed)
             self._publish(context)
         return context
+
+    def _completion_time(self, started_at: datetime) -> datetime:
+        """Return an aware post-fetch availability time, never before ``started_at``.
+
+        ``started_at`` remains the requested market/as-of instant. The wall clock is read only
+        after the fetches return and becomes the knowledge coordinate used by PIT storage. The
+        clamp preserves deterministic injected clocks and prevents a backwards host-clock step
+        from back-dating an observation.
+        """
+
+        completed_at = self._clock()
+        if completed_at.tzinfo is None or completed_at.utcoffset() is None:
+            raise ValueError("clock must return a timezone-aware datetime")
+        return max(started_at, completed_at)
+
+    def _regrade_fields(
+        self,
+        fields: Mapping[str, MacroField],
+        resolved_at: datetime,
+        state: UsSessionState,
+    ) -> Dict[str, MacroField]:
+        """Grade source event times against the same post-fetch instant the frame publishes."""
+
+        regraded: Dict[str, MacroField] = {}
+        for name, field in fields.items():
+            if field.kind == "fred":
+                freshness = grade_daily_freshness(
+                    event_time=field.event_time, now=resolved_at
+                )
+            else:
+                policy = self._index_policy if field.kind == "index" else self._policy
+                freshness = grade_freshness(
+                    event_time=field.event_time,
+                    now=resolved_at,
+                    policy=policy,
+                    state=state,
+                )
+            regraded[name] = replace(field, freshness=freshness)
+        return regraded
 
     def _news_assessment(self, now: datetime):
         """Poll + journal headlines, then classify them. ``None`` on ANY failure or absent lane.
@@ -305,11 +382,13 @@ class MacroContextCollector:
         neither one shrinks an order.
         """
         try:
-            self._collect_news(now)
+            resolved_at = self._collect_news(now)
             if self._news_store is None:
                 return None
-            rows = self._news_store.recent(now, limit=max(self._news_limit, 20))
-            return classify_news(rows, as_of=now)
+            rows = self._news_store.recent(
+                resolved_at, limit=max(self._news_limit, 20)
+            )
+            return classify_news(rows, as_of=resolved_at)
         except Exception:  # noqa: BLE001 - a headline must never break the macro cycle
             logger.exception("news severity lane failed (isolated; sizing unchanged)")
             return None
@@ -611,7 +690,7 @@ class MacroContextCollector:
             except Exception:  # noqa: BLE001 - a journal write must never abort the cycle
                 logger.exception("macro observation journal write failed for %s", field.name)
 
-    def _collect_news(self, observed_at: datetime) -> None:
+    def _collect_news(self, fetch_started_at: datetime) -> datetime:
         """Poll + journal crypto headlines (display-only, fully fail-soft).
 
         Isolated from every macro field: a feed outage, a vendor error, or a store fault is logged
@@ -620,12 +699,13 @@ class MacroContextCollector:
         re-polling the same recent articles each cycle inserts each headline once.
         """
         if self._news_source is None or self._news_store is None:
-            return
+            return fetch_started_at
         try:
             articles = self._news_source.fetch(limit=self._news_limit)
         except Exception:  # noqa: BLE001 - display-only lane, never aborts the cycle
             logger.warning("crypto news feed unavailable this cycle", exc_info=True)
-            return
+            return self._completion_time(fetch_started_at)
+        observed_at = self._completion_time(fetch_started_at)
         inserted = 0
         for article in articles:
             try:
@@ -643,6 +723,7 @@ class MacroContextCollector:
                 logger.exception("news journal write failed for %s", article.article_id)
         if inserted:
             logger.info("news feed: %d new headline(s) recorded", inserted)
+        return observed_at
 
     def _publish(self, context: MarketContext) -> None:
         """Publish the assembled context to the optional latest-context holder (B4, fail-soft)."""
@@ -683,8 +764,8 @@ def build_macro_collector(
     ``transport`` is injectable as a fake under test; production builds the env-keyed
     :class:`MacroRestTransport`. The store lives on the DEDICATED ``macro_observations.sqlite3``
     file at ``base_path`` (isolated from every trading-critical sqlite plane). ``context_sink``
-    (optional) receives each assembled MarketContext for the B4 manage-tick read; None keeps the
-    collector record-only.
+    (optional) receives each assembled MarketContext for the B4 manage/N5 scan read; None keeps the
+    collector journal-only.
 
     ``gamma_transport`` is the INN-1 options lane's own KEY-LESS transport (Deribit public GET). It
     is a separate injection point from ``transport`` because the two surfaces have different
@@ -695,28 +776,45 @@ def build_macro_collector(
     base.mkdir(parents=True, exist_ok=True)
     macro_transport = transport or MacroRestTransport(credential_provider)
     options_transport = gamma_transport or DeribitPublicRestTransport()
-    store = SqliteMacroObservationStore(base / _MACRO_DB_FILENAME)
+    capabilities = macro_source_capabilities(credential_provider)
+    has_finnhub = capabilities["finnhub"] == "configured"
+    has_fred = capabilities["fred"] == "configured"
+    logger.info(
+        "macro source capabilities: finnhub=%s fred=%s yahoo=%s deribit=%s",
+        capabilities["finnhub"],
+        capabilities["fred"],
+        capabilities["yahoo"],
+        capabilities["deribit"],
+    )
+    store = SqliteMacroObservationStore(base / MACRO_OBSERVATIONS_DB_FILENAME)
     return MacroContextCollector(
-        quote_source=FinnhubQuoteSource(macro_transport),
+        quote_source=FinnhubQuoteSource(macro_transport) if has_finnhub else None,
+        etf_symbols=DEFAULT_ETF_SYMBOLS if has_finnhub else (),
         # Index LEVELS (^VIX / ^TNX) via the key-less Yahoo feed — the regime information the ETF
         # proxies structurally cannot carry. Unofficial vendor: every failure degrades to DEAD and
         # is dropped from scoring, so this can never block or distort a cycle.
         index_source=YahooIndexSource(macro_transport),
         index_symbols=DEFAULT_INDEX_SYMBOLS,
-        fred_source=FredSeriesSource(macro_transport),
+        fred_source=FredSeriesSource(macro_transport) if has_fred else None,
+        fred_series=DEFAULT_FRED_SERIES if has_fred else (),
         store=store,
         clock=clock,
         context_sink=context_sink,
         # Display-only news lane on the SAME allowlisted transport/credential the quote source
         # already uses — no new host, no new secret, no trading consumer.
-        news_source=FinnhubNewsSource(macro_transport),
-        news_store=SqliteNewsObservationStore(base / _NEWS_DB_FILENAME),
+        news_source=FinnhubNewsSource(macro_transport) if has_finnhub else None,
+        news_store=(
+            SqliteNewsObservationStore(base / _NEWS_DB_FILENAME)
+            if has_finnhub
+            else None
+        ),
         # INN-1 dealer-gamma lane: key-less Deribit public GETs on their OWN allowlist/transport,
         # journaled to their OWN sqlite plane, on their own slow sub-cadence. Record-only — no
         # judgment consumer exists, and the sign convention is declared-not-proven (option_gamma).
         gamma_source=DeribitOptionChainSource(options_transport),
         gamma_store=SqliteGexObservationStore(base / _GEX_DB_FILENAME),
         gamma_currencies=DEFAULT_GAMMA_CURRENCIES,
+        source_capabilities=capabilities,
     )
 
 
@@ -725,8 +823,10 @@ __all__ = [
     "DEFAULT_GAMMA_CURRENCIES",
     "DEFAULT_INDEX_SYMBOLS",
     "DEFAULT_FRED_SERIES",
+    "MACRO_OBSERVATIONS_DB_FILENAME",
     "MacroCollectionError",
     "MacroContextCollector",
     "build_macro_collector",
     "env_macro_credentials",
+    "macro_source_capabilities",
 ]

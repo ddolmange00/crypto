@@ -1,7 +1,7 @@
 """Single-symbol SymbolSnapshot assembly — the I-2 production capture call-site.
 
 This is the seam that turns injected public GET responses into one coherent
-:class:`SymbolSnapshot`: fetch the fixed per-timeframe kline windows, call the six
+:class:`SymbolSnapshot`: fetch the fixed per-timeframe kline windows, call the five
 core/derived field producers, wire the O5 market-condition classifier over the same
 watermark-truncated closed H1 window the builder will store, and mint the snapshot.
 
@@ -14,12 +14,11 @@ Two cross-boundary reconciliations live here (both documented, both locked by te
    The assembly is the single place that reconciles the two: the producer's
    ``mark_price`` is stored under the canonical snapshot key ``mark``.
 
-2. Weapon-owned freshness (I-1a slice-30 deferred safety review). The five point-in-time
-   positioning ratios lag the capture clock by up to one 5m bucket, so registering any of
-   them as a *builder* ``FieldRequirement`` drags the coherent watermark back and evicts
-   fresh candles (locked by tests/auto_trade/observe/test_lsr_requirement_contract.py).
-   ``assert_no_weapon_owned_freshness_requirements`` is the call-site guard that fails
-   loudly if a future edit wires one.
+2. Consumer-owned freshness.  Every produced scalar has a policy in
+   ``observe/source_fields.py``, but only mark is universal/coherent.  Registering a lagged
+   consumer-owned field as a *builder* ``FieldRequirement`` would drag the watermark back
+   and evict fresh candles. ``assert_no_weapon_owned_freshness_requirements`` retains the
+   positioning-specific regression guard; registry completeness locks the broader rule.
 
 Deferred to the I-3/I-4 mutation lane (surfaced here so the follow-up owner sees them):
 
@@ -29,16 +28,14 @@ Deferred to the I-3/I-4 mutation lane (surfaced here so the follow-up owner sees
   downstream entry-lane consumer that reads ``mark.meta.quality`` directly. Re-asserting
   mark freshness against the *entry* clock (not just the capture clock) is an I-3/I-4
   obligation, not this observe seam's.
-- Interval dial not wired. This seam has no notion of the scan cadence; ``_MARK_MAX_AGE_
-  SECONDS`` hard-codes 3x the V2 default (30s). Threading the live ``scan_interval`` dial
-  (infra.config ``APP_SCAN_INTERVAL_KEY``) into the mark age ceiling is an I-3/I-4 wiring
-  task — capture stays cadence-agnostic until then.
+- Mark age is injected by ScanPipeline from the live scan cadence and capped by the central
+  policy. Direct capture callers retain the policy cap default for deterministic fixtures.
 """
 
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Callable, Mapping, Optional, Tuple
+from typing import Callable, Mapping, Optional, Sequence, Tuple
 
 from auto_trade.observe.builder import build_symbol_snapshot, coherent_watermark
 from auto_trade.observe.conditions import classify_market_conditions
@@ -49,21 +46,35 @@ from auto_trade.observe.cascade import (
 )
 from auto_trade.observe.event_window import EventWindowFact
 import logging
+import math
 
 from auto_trade.observe.indicators import warmed_wilder_atr
 from auto_trade.observe.sources.binance_ws import ForceOrderRead
 from auto_trade.observe.health import FieldRequirement
 from auto_trade.observe.models import CandleBar, SymbolSnapshot, Timeframe
+from auto_trade.observe.orderbook_imbalance import (
+    OBI_DEPTH_LIMIT,
+    REASON_FETCH_FAILED as OBI_REASON_FETCH_FAILED,
+    REASON_DERIVATION_FAILED as OBI_REASON_DERIVATION_FAILED,
+    build_orderbook_imbalance,
+    unavailable as obi_unavailable,
+)
 from auto_trade.observe.quality import FieldQuality, Observed
+from auto_trade.observe.source_fields import (
+    MARK_FIELD,
+    PRODUCER_MARK_FIELD,
+    SOURCE_FIELD_POLICIES,
+    field_freshness_policy,
+)
 from auto_trade.observe.sources.binance_rest import (
-    WEAPON_OWNED_FRESHNESS_FIELDS,
     BinancePublicRestSource,
 )
+from auto_trade.observe.sources.base import CooldownRequired
 
 
 # Producer field name -> canonical snapshot field name (D-item reconciliation, above).
-_PRODUCER_MARK_FIELD = "mark_price"
-MARK_FIELD = "mark"
+# The names themselves live beside the central per-field freshness registry.
+_PRODUCER_MARK_FIELD = PRODUCER_MARK_FIELD
 FUNDING_FIELD = "funding_rate"
 
 # ── kline fetch limits (structural dials — not tuning knobs) ─────────────────────────
@@ -94,19 +105,6 @@ FUNDING_FIELD = "funding_rate"
 CLOSED_BAR_FETCH_MARGIN = 5
 O5_H1_MIN_HISTORY_BARS = 495
 
-# ── mark price freshness (the single universal builder requirement) ──────────────────
-# The mark price is the one field the whole pipeline structurally needs (the level book
-# returns UNUSABLE without it, levels/book.py:92-104), and its premiumIndex event_time
-# tracks the capture clock (~now), so requiring it never drags the coherent watermark
-# (contrast the 5m-lagging positioning ratios). The age ceiling is 3x the default 30s
-# scan cadence (config/settings.py ``scan_interval_seconds=30``, the V2 SSOT): a mark
-# older than this means the price anchor is genuinely stale, not merely between scans.
-# Every other field's freshness is owned by the consuming weapon's
-# StrategyFieldRequirement, so none of them are builder requirements.
-_MARK_MAX_AGE_SECONDS = 90.0
-
-
-
 logger = logging.getLogger(__name__)
 
 def assert_no_weapon_owned_freshness_requirements(
@@ -120,7 +118,11 @@ def assert_no_weapon_owned_freshness_requirements(
     tests/auto_trade/observe/test_lsr_requirement_contract.py). This guard rejects such
     an edit at assembly time rather than letting it degrade production silently.
     """
-    weapon_owned = frozenset(WEAPON_OWNED_FRESHNESS_FIELDS)
+    # The legacy positioning tuple remains a compatibility export, but D8 broadens
+    # the guard to every registry member that is not the universal coherent anchor.
+    weapon_owned = frozenset(
+        name for name, policy in SOURCE_FIELD_POLICIES.items() if not policy.coherent_required
+    )
     offenders = tuple(
         sorted(
             requirement.name
@@ -135,16 +137,28 @@ def assert_no_weapon_owned_freshness_requirements(
         )
 
 
-def builder_requirements() -> Tuple[FieldRequirement, ...]:
+def builder_requirements(
+    mark_max_age_seconds: Optional[float] = None,
+) -> Tuple[FieldRequirement, ...]:
     """The builder ``FieldRequirement`` tuple: mark only (the universal price anchor).
 
     Every other produced field rides along unassessed at the builder layer — their
     freshness is weapon-owned. The weapon-owned guard is asserted before returning so the
     contract can never drift.
     """
+    policy = field_freshness_policy(MARK_FIELD)
+    max_age = (
+        policy.max_event_age_seconds
+        if mark_max_age_seconds is None
+        else float(mark_max_age_seconds)
+    )
+    if not math.isfinite(max_age) or max_age <= 0.0 or max_age > policy.max_event_age_seconds:
+        raise ValueError(
+            "mark_max_age_seconds must be positive and no greater than the policy ceiling"
+        )
     requirements = (
         FieldRequirement(
-            MARK_FIELD, _MARK_MAX_AGE_SECONDS, _MARK_MAX_AGE_SECONDS, required=True
+            MARK_FIELD, max_age, max_age, required=True
         ),
     )
     assert_no_weapon_owned_freshness_requirements(requirements)
@@ -180,6 +194,8 @@ def build_symbol_frame(
     conditions_dials: Optional[Mapping[str, float]] = None,
     event_window: Optional[EventWindowFact] = None,
     force_order_reader: Optional[Callable[[str, datetime], "ForceOrderRead"]] = None,
+    trend_ema_periods: Optional[Mapping[Timeframe, Sequence[int]]] = None,
+    mark_max_age_seconds: Optional[float] = None,
 ) -> SymbolSnapshot:
     """Assemble one coherent :class:`SymbolSnapshot` for ``symbol`` from public GETs.
 
@@ -226,7 +242,6 @@ def build_symbol_frame(
     produced.update(source.open_interest_field(symbol))
     produced.update(source.long_short_ratio_field(symbol))
     produced.update(source.taker_buy_sell_ratio_field(symbol))
-    produced.update(source.top_long_short_ratio_field(symbol))
     produced.update(source.positioning_divergence_fields(symbol))
 
     # Exact funding-charge facts are optional accounting evidence.  They never pull
@@ -257,6 +272,17 @@ def build_symbol_frame(
         )
         funding_schedule = None
 
+    # D6 samples every configured symbol independently of opportunity/position state. Reusing
+    # entry/manage depth would select only fired setups and bias the census. This optional public
+    # snapshot never invalidates the coherent mark frame: failure becomes a typed unavailable fact.
+    try:
+        depth_snapshot = source.depth(symbol, OBI_DEPTH_LIMIT)
+    except CooldownRequired:
+        raise
+    except Exception:  # noqa: BLE001 — optional observation plane, fail closed
+        logger.warning("depth census fetch failed symbol=%s", symbol, exc_info=True)
+        depth_snapshot = None
+
     # Funding for O5: pass the raw observation regardless of grade (classify_market_
     # conditions handles a non-VALID sample by not firing DERIVATIVE_DISLOCATION), so the
     # overlay decision is independent of whether funding is kept in the snapshot fields.
@@ -265,14 +291,41 @@ def build_symbol_frame(
     captured_at, monotonic_now = clock()
     if captured_at.tzinfo is None or captured_at.utcoffset() is None:
         raise ValueError("clock captured_at must be timezone-aware")
+    if depth_snapshot is None:
+        orderbook_imbalance = obi_unavailable(
+            symbol, captured_at, OBI_REASON_FETCH_FAILED, requested_limit=OBI_DEPTH_LIMIT
+        )
+    else:
+        try:
+            orderbook_imbalance = build_orderbook_imbalance(
+                symbol,
+                depth_snapshot,
+                as_of=captured_at,
+                requested_limit=OBI_DEPTH_LIMIT,
+            )
+        except (ArithmeticError, ValueError):
+            logger.warning("depth census derivation failed symbol=%s", symbol, exc_info=True)
+            orderbook_imbalance = obi_unavailable(
+                symbol,
+                captured_at,
+                OBI_REASON_DERIVATION_FAILED,
+                book=depth_snapshot,
+                requested_limit=OBI_DEPTH_LIMIT,
+            )
 
+    undeclared = set(produced) - set(SOURCE_FIELD_POLICIES)
+    if undeclared:
+        raise RuntimeError(
+            "produced snapshot fields have no freshness policy: "
+            + ", ".join(sorted(undeclared))
+        )
     fields = {
         name: observed
         for name, observed in produced.items()
         if _include_field(name, observed)
     }
 
-    requirements = builder_requirements()
+    requirements = builder_requirements(mark_max_age_seconds)
     watermark = coherent_watermark(fields, requirements, captured_at)
     # Same bound the builder applies to H1 (min of the watermark and the H1 receive clock) so the
     # H1 handed to the O5 classifier stays byte-identical to the H1 the snapshot stores.
@@ -345,6 +398,8 @@ def build_symbol_frame(
         klines_received_times=klines_received,
         funding_settlements=funding_settlements,
         funding_schedule=funding_schedule,
+        orderbook_imbalance=orderbook_imbalance,
+        trend_ema_periods=trend_ema_periods,
     )
 
 

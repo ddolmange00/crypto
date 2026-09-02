@@ -580,3 +580,8 @@ intake record 생성/사용 시 경로 포함. 역할 산출은 `pipeline/result
 8. Applied now:
 9. Deferred to phase:
 10. Blocked items requiring 대표님 decision:
+
+## 작업원장 (중앙 소유 — 2026-09-02)
+이 프로젝트의 작업원장은 `C:/Users/ddolm/orca/control/tasks/crypto.jsonl` 이다(중앙 관제 소유).
+- 진행상황·남은작업 갱신은 **그 파일에** append/수정한다(형식: {id,title,status,owner:me|ai,due,blocked_by,updated})
+- 이 프로젝트 폴더에 tasks.jsonl 을 **새로 만들지 않는다**(구 위치 — 삭제 사고로 중앙 이동됨)

@@ -242,12 +242,12 @@ def _module_scope_nodes(tree: ast.AST):
 
 
 def _is_spec_parameters(node: ast.AST) -> bool:
-    """``<...>SPEC.parameters`` 표현인가."""
+    """``SPEC.parameters`` 또는 deterministic factory의 ``spec.parameters``인가."""
     return (
         isinstance(node, ast.Attribute)
         and node.attr == "parameters"
         and isinstance(node.value, ast.Name)
-        and node.value.id.endswith("SPEC")
+        and (node.value.id.endswith("SPEC") or node.value.id == "spec")
     )
 
 
@@ -267,7 +267,10 @@ def _construction_consumed_parameters(package_name: str) -> tuple[tuple[str, int
         if not path.exists():
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in _module_scope_nodes(tree):
+        # Factory bodies are now part of the construction contract: assembly invokes them
+        # deterministically after applying overrides. Inspect the whole colocated construction
+        # surface instead of only import-time statements.
+        for node in ast.walk(tree):
             if isinstance(node, ast.Subscript) and _is_spec_parameters(node.value):
                 key = node.slice
                 if isinstance(key, ast.Constant) and isinstance(key.value, str):
@@ -299,7 +302,7 @@ def _opaque_construction_uses(package_name: str) -> tuple[tuple[str, int, str], 
         if not path.exists():
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in _module_scope_nodes(tree):
+        for node in ast.walk(tree):
             if isinstance(node, ast.Assign) and _is_spec_parameters(node.value):
                 found.append(("alias_assignment", node.lineno, file_name))
             elif isinstance(node, ast.keyword) and node.arg is None and _is_spec_parameters(node.value):
@@ -440,3 +443,15 @@ def test_promoted_blueprint_wait_dials_reach_the_blueprint_instance() -> None:
             declared = float(parameters[key])
             assert declared.is_integer(), f"{strategy_id}:{key} is truncated at construction"
             assert getattr(blueprint, attribute) == declared
+
+
+def test_every_construction_bound_manifest_has_a_byte_equivalent_default_factory() -> None:
+    manifests = {
+        item.strategy_id: item
+        for item in discover_weapon_manifests()
+        if item.construction_bound_parameters
+    }
+    for strategy_id, manifest in manifests.items():
+        rebuilt = manifest.rebuild_blueprint(manifest.spec)
+        assert type(rebuilt) is type(manifest.blueprint), strategy_id
+        assert rebuilt.__dict__ == manifest.blueprint.__dict__, strategy_id

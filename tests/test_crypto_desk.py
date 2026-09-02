@@ -301,14 +301,10 @@ def test_desk_bundle_generation_rejects_an_undeclared_parameter_override(
     assert not (tmp_path / "bundles").exists()  # 거절된 번들은 디스크에 남지 않는다
 
 
-def test_desk_bundle_generation_rejects_a_construction_bound_override(
+def test_desk_bundle_generation_rebuilds_a_construction_bound_override(
     tmp_path, monkeypatch
 ):
-    """생성자로 굳은 다이얼도 여기서 죽는다 — 데스크와 조립이 같은 술어를 쓴다(이원화 금지).
-
-    메뉴 자체가 그 키를 제시하지 않으므로 정상 경로에선 나오지 않지만, LLM 이 지어내면
-    '저장은 됐는데 실행이 거절하는 번들'이 남는다.
-    """
+    """생성자 다이얼도 저장되고 manifest factory가 실제 도면을 다시 만든다."""
     document = {
         "bundle_id": "l1-slower-trigger",
         "strategy_id": "L1_fvg_reclaim_day",
@@ -320,12 +316,22 @@ def test_desk_bundle_generation_rejects_a_construction_bound_override(
 
     result = desk_data.generate_bundle_from_draft(9, "L1 대기 연장")
 
-    assert "ok" not in result
-    assert "construction-bound" in result["error"]
-    assert not (tmp_path / "bundles").exists()
-    # 메뉴(프롬프트 재료)는 애초에 그 키를 오버라이드 가능 다이얼로 제시하지 않는다.
+    assert result.get("ok") is True, result
+    from auto_trade.app.composition import assemble_weapons
+    from auto_trade.replay.bundle import load_bundle_file
+
+    bundle = load_bundle_file(tmp_path / "bundles" / result["file"])
+    weapons = assemble_weapons(
+        strategy_ids=(bundle.strategy_id,),
+        parameter_overrides=bundle.parameter_overrides,
+    )
+    spec = weapons.strategy_registry.require(bundle.strategy_id)
+    blueprint = weapons.blueprint_registry.require_exact(bundle.strategy_id, spec.blueprint_id)
+    assert blueprint.entry_trigger_wait_seconds == 1800
+
+    # factory-backed 생성자 다이얼도 이제 프롬프트/직접 변주 메뉴의 정식 축이다.
     specs = desk_data._arsenal_specs()
-    assert "fvg_entry_trigger_wait_seconds" not in specs["L1_fvg_reclaim_day"]["parameters"]
+    assert "fvg_entry_trigger_wait_seconds" in specs["L1_fvg_reclaim_day"]["parameters"]
     assert specs["L1_fvg_reclaim_day"]["construction_bound"] == [
         "fvg_entry_trigger_wait_seconds",
         "fvg_ladder_add_wait_seconds",
@@ -717,7 +723,7 @@ def test_replay_comparison_names_a_missing_scorecard(tmp_path, monkeypatch):
 
 
 def test_strategy_dials_quote_the_live_spec_values():
-    """변주 폼 재료 = SPEC 실값. 생성자 바인딩 다이얼은 메뉴에 올리지 않는다."""
+    """변주 폼 재료 = SPEC 실값이며 factory-backed 생성자 다이얼도 포함한다."""
     desk_data = _desk_data()
     desk_data._CACHE.pop("arsenal_specs", None)
 
@@ -726,8 +732,12 @@ def test_strategy_dials_quote_the_live_spec_values():
     assert dials["available"] is True
     keys = {d["key"] for d in dials["dials"]}
     assert keys, "다이얼이 하나도 없습니다"
-    assert "fvg_entry_trigger_wait_seconds" not in keys        # construction-bound 제외
+    assert "fvg_entry_trigger_wait_seconds" in keys
     assert "fvg_entry_trigger_wait_seconds" in dials["construction_bound"]
+    trigger_wait = next(
+        dial for dial in dials["dials"] if dial["key"] == "fvg_entry_trigger_wait_seconds"
+    )
+    assert trigger_wait["construction_bound"] is True
     for dial in dials["dials"]:
         assert dial["value"] is not None                       # 현재값 없는 슬롯 금지
 
@@ -760,8 +770,8 @@ def test_parameter_variation_saves_a_runnable_bundle(tmp_path, monkeypatch):
     assert spec.parameters["a5_htf_min_separation_atr"] == 1.5
 
 
-def test_parameter_variation_rejects_what_the_assembly_would_reject(tmp_path, monkeypatch):
-    """거절 규칙은 조립이 소유한다(이원화 0) — 오타·생성자 바인딩·비수치·빈 변주 전부 여기서 죽는다."""
+def test_parameter_variation_matches_the_assembly_override_contract(tmp_path, monkeypatch):
+    """거절/허용 규칙은 조립이 소유한다 — invalid 값은 죽고 factory-backed 값은 실행된다."""
     desk_data = _desk_data()
     bundles = tmp_path / "bundles"
     monkeypatch.setattr(desk_data, "_BUNDLES_DIR", bundles)
@@ -774,13 +784,26 @@ def test_parameter_variation_rejects_what_the_assembly_would_reject(tmp_path, mo
     ):
         result = desk_data.save_parameter_variation("A5_htf_day_pullback", overrides)
         assert "ok" not in result and needle in result["error"], (overrides, result)
+    assert not bundles.exists(), "거절된 변주가 디스크에 남았습니다"
 
     bound = desk_data.save_parameter_variation(
         "L1_fvg_reclaim_day", {"fvg_entry_trigger_wait_seconds": 1800}
     )
-    assert "ok" not in bound and "construction-bound" in bound["error"]
+    assert bound.get("ok") is True, bound
+
+    from auto_trade.app.composition import assemble_weapons
+    from auto_trade.replay.bundle import load_bundle_file
+
+    bundle = load_bundle_file(bundles / bound["file"])
+    weapons = assemble_weapons(
+        strategy_ids=(bundle.strategy_id,),
+        parameter_overrides=bundle.parameter_overrides,
+    )
+    spec = weapons.strategy_registry.require(bundle.strategy_id)
+    blueprint = weapons.blueprint_registry.require_exact(bundle.strategy_id, spec.blueprint_id)
+    assert blueprint.entry_trigger_wait_seconds == 1800
+
     assert desk_data.save_parameter_variation("NOPE", {"x": 1})["error"]
-    assert not bundles.exists(), "거절된 변주가 디스크에 남았습니다"
 
 
 def test_the_backtest_page_renders_comparison_and_variation(desk_server):
@@ -830,6 +853,65 @@ def test_the_desk_layout_contract_reaches_every_page():
     # 성과 뷰의 떠 있던 메타 줄은 스트립 슬롯으로 흡수됐다(P0-3).
     assert 'id="perf-meta"' not in ui
     assert "원장 검증" in ui
+
+
+def test_atlas_desk_shell_and_responsive_contract_are_wired():
+    """Atlas 시안의 핵심은 색이 아니라 상단바·레일·단일 평면·56rem 전환이다."""
+    ui = Path("scripts/ops/desk_ui.html").read_text(encoding="utf-8")
+    for selector in ("atlas-topbar", "atlas-wordmark", "hub-main", "page-heading"):
+        assert selector in ui
+    assert "--rail-w: 10.5rem" in ui
+    assert "max-width: 88rem" in ui
+    assert "@media (max-width: 56rem)" in ui
+    assert "border-radius: 0; background: transparent; box-shadow: none" in ui
+    for title in ("브리핑", "관찰", "자동매매", "백테스트", "자가발전"):
+        assert f"<h1>{title}</h1>" in ui
+
+
+def test_watch_uses_live_structure_and_atlas_information_order():
+    """Watch must not paint stale bot levels above the live chart/structure plane."""
+    ui = Path("scripts/ops/desk_ui.html").read_text(encoding="utf-8")
+    for needle in (
+        "const liveStructure = j.live_structure || {}",
+        "const lv = liveStructure.levels || {}",
+        "const historyStructure = liveStructure.history || {}",
+        'class="watch-command"', 'class="axes watch-glance"',
+        'class="watch-chart-grid"', 'class="watch-zone-split"',
+        'id="side-archive-flow"', "공개봉 실시간", "현재 레벨로 사용하지 않음",
+        "structureRead.next_check", "structureRead.invalidation", "상장 이후 일봉",
+        "warmWatchAtBoot();", "watchWarmPromise = fetch('/api/observe?symbol=BTCUSDT&tf=15m')",
+    ):
+        assert needle in ui
+    skeleton = ui[ui.index("function buildWatchSkeleton()"):
+                  ui.index("const watchAiState", ui.index("function buildWatchSkeleton()"))]
+    assert skeleton.index('id="side-levelmap"') < skeleton.index('id="side-dirpanel"')
+    assert skeleton.index('id="side-dirpanel"') < skeleton.index('class="watch-chart-grid"')
+    assert skeleton.index('class="watch-chart-grid"') < skeleton.index('class="watch-zone-split"')
+    assert "const lv = o.levels || {}" not in ui
+
+
+def test_desk_hash_routes_cover_lenses_trade_subviews_and_legacy_perf():
+    """새로고침·뒤로가기에 UI state가 남도록 hash가 page/subview SSOT여야 한다."""
+    ui = Path("scripts/ops/desk_ui.html").read_text(encoding="utf-8")
+    for needle in (
+        "function routeFromHash()", "window.addEventListener('hashchange', routeFromHash)",
+        "#brief:${briefLens}", "#trade:${next}", "#trade:perf",
+        "history.replaceState(null, '', '#trade:perf')", "go('hub', true)",
+    ):
+        assert needle in ui
+
+
+def test_persisted_status_and_replay_strings_are_escaped_before_innerhtml():
+    """KILL 사유·자연어 초안·option attribute는 저장형 self-XSS가 되면 안 된다."""
+    ui = Path("scripts/ops/desk_ui.html").read_text(encoding="utf-8")
+    for needle in (
+        "${esc(s.kill_reason || '활성')}",
+        "${esc((d.text || '').slice(0, 80))}",
+        '<option value="${esc(s.id)}">',
+        'data-base="${esc(d.value)}" value="${esc(d.value)}"',
+        "${esc(x.evidence)}", "${esc(x.action)}",
+    ):
+        assert needle in ui
 
 
 # ══ LLM 컨텍스트 단일 표면 (§2-D L1) ══════════════════════════════════════════
@@ -1334,6 +1416,23 @@ def test_chart_library_is_version_pinned_and_canvas_fallback_survives():
     assert script.count("drawSeries(") == 2
 
 
+def test_chart_library_cdn_has_fixed_sri_and_anonymous_cors():
+    """핀 URL만으로는 CDN 바이트 변조를 못 막는다 — 고정 SHA-384와 CORS를 함께 건다."""
+    ui = _ui_source()
+    assert (
+        "const LWC_INTEGRITY = "
+        "'sha384-KkYqTZlM13Zya6fVUF3IGCBOQ1ehFeJVVgxaVvD/0MebineF9EI8Jkd3NnWNChqN';"
+    ) in ui
+    assert "s.integrity = LWC_INTEGRITY;" in ui
+    assert "s.crossOrigin = 'anonymous';" in ui
+
+
+def test_backtest_bundle_selector_surfaces_parameter_override_count():
+    """매뉴얼 스텝뿐 아니라 파라미터 변주가 있는 번들도 선택 전에 식별된다."""
+    ui = _ui_source()
+    assert "파라미터 변주 ${b.overrides}개" in ui
+
+
 def test_desk_ui_script_parses():
     """node --check — 데스크 스크립트 전체 구문 검사."""
     with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as fh:
@@ -1345,6 +1444,371 @@ def test_desk_ui_script_parses():
         assert proc.returncode == 0, proc.stderr
     finally:
         os.unlink(path)
+
+
+def test_briefing_observations_are_wired_through_markets_and_lenses(monkeypatch):
+    desk_data = _desk_data()
+    for name in ("_us_indices", "_crypto_board", "_btc_dominance", "_calendar", "_news"):
+        monkeypatch.setattr(desk_data, name, lambda: None)
+    desk_data._CACHE.clear()
+
+    class BriefingReader:
+        def briefing_observations(self):
+            return {
+                "schema": "briefing_observations.v1",
+                "as_of": "2026-08-21T15:00:00+00:00",
+                "macro_releases": {"schema": "macro_release_collection.v1", "rows": [{"actual": 2.7}]},
+                "public_figures": {"schema": "public_figure_collection.v1", "rows": [{"post_id": "fed-1"}]},
+                "source_health": [{"source": "BLS", "status": "OK"}],
+                "observational_only": True,
+            }
+
+    payload = desk_data.markets_payload(BriefingReader())
+    assert payload["macro_releases"]["rows"][0]["actual"] == 2.7
+    assert payload["public_figures"]["rows"][0]["post_id"] == "fed-1"
+    assert payload["briefing_source_health"][0]["source"] == "BLS"
+    assert payload["briefing_as_of"] == "2026-08-21T15:00:00+00:00"
+
+
+def test_crypto_briefing_evidence_joins_live_structure_scenarios_news_and_whales(monkeypatch):
+    import sys
+
+    sys.path.insert(0, "scripts/ops")
+    import desk_data
+
+    monkeypatch.setattr(
+        desk_data,
+        "markets_payload",
+        lambda reader: {
+            "as_of": "2026-08-21T15:00:00+00:00",
+            "crypto": [
+                {"symbol": "BTC", "last": 100_000, "change_pct": 3.0, "volume_quote": 9e9},
+                {"symbol": "ETH", "last": 4_000, "change_pct": 1.0, "volume_quote": 4e9},
+            ],
+            "global": {"btc_dominance": 58.2, "total_mcap_change_24h": 2.1},
+            "calendar": [{"kind": "cpi", "label": "미국 CPI", "at_utc": "2026-08-22T12:30:00+00:00", "d_days": 1}],
+            "macro_releases": {"rows": []},
+            "public_figures": {"rows": []},
+            "news": [],
+        },
+    )
+    monkeypatch.setattr(
+        desk_data,
+        "observe_payload",
+        lambda symbol: {
+            "live": {
+                "last": 100_000, "mark": 100_100, "change_pct": 3.0,
+                "high": 101_000, "low": 98_000, "volume_quote": 9e9,
+                "funding_rate": 0.0002, "open_interest": 12345, "observed_at": 1_777_000_000,
+                "sources": [{"id": "ticker_24h", "quality": "current", "event_age_s": 1}],
+            },
+            "observed": {
+                "available": True, "age_min": 3, "regime": "상승 추세",
+                "health": "정상", "level_quality": "유효",
+                "levels": {
+                    "supports": [{"price": 98_000, "distance_pct": -2.1, "timeframe": "1h", "kind": "스윙 저점", "strength": 0.9, "structural": True}],
+                    "resistances": [{"price": 105_000, "distance_pct": 4.9, "timeframe": "4h", "kind": "거래량 노드", "strength": 0.8, "structural": True}],
+                    "nodes": [{"price": 103_000, "distance_pct": 2.9, "timeframe": "4h", "kind": "POC", "strength": 0.7, "structural": True}],
+                },
+                "bar_flow": [{"tf": "1h", "delta_ratio": 0.12, "cvd_slope": 2.0}],
+                "trend": [{"tf": "4h", "slope_atr_per_bar": 0.2}],
+            },
+        },
+    )
+    monkeypatch.setattr(
+        desk_data,
+        "_briefing_live_structure",
+        lambda symbol, live: {
+            "available": True, "age_s": 2.0, "quality": "current",
+            "level_book_quality": "valid",
+            "levels": {
+                "supports": [{"price": 98_000, "distance_pct": -2.1, "timeframe": "1h",
+                              "kind": "스윙 저점", "strength": 0.9, "structural": True}],
+                "resistances": [{"price": 105_000, "distance_pct": 4.9, "timeframe": "1d",
+                                 "kind": "스윙 고점", "strength": 0.8, "structural": True,
+                                 "source_scope": "venue_listing_history"}],
+                "nodes": [{"price": 103_000, "distance_pct": 2.9, "timeframe": "4h",
+                           "kind": "POC", "strength": 0.7, "structural": True}],
+            },
+            "read": {"code": "BETWEEN_LEVELS", "confirmation_tf": "15m closed",
+                     "evidence": "하단과 상장 이력 저항 사이 확정봉 대기"},
+            "history": {"coverage": "binance_usdm_listing_history", "bar_count": 2539,
+                        "first_open_at": 1567900800.0, "last_closed_at": 1787270400.0,
+                        "venue_listing_high": 126_208.5, "price_discovery": False},
+        },
+    )
+    monkeypatch.setattr(
+        desk_data,
+        "bot_news",
+        lambda reader: [{"title": "ETF 순유입 증가", "source": "verified-feed"}],
+    )
+
+    class Reader:
+        def v3_status(self):
+            return {"scenarios": {"scenarios": [{
+                "symbol": "BTCUSDT", "strategy_id": "L1_fvg_reclaim_day", "side": "long",
+                "status": "active", "ttl_min": 30,
+                "plan_legs": [{"entry_low": 99_000, "entry_high": 99_500, "stop_price": 97_500, "tp1_price": 105_000}],
+            }]}}
+
+        def hyperliquid_cohort(self):
+            return {
+                "status": "OBSERVED", "captured_at": "2026-08-21T14:55:00+00:00",
+                "age_seconds": 300, "stale": False, "coverage_ratio": 1.0,
+                "rows": [{"asset": "BTC", "wallet_count": 3, "notional_long_ratio": 0.7,
+                          "long_notional": 700_000, "short_notional": 300_000}],
+            }
+
+    packet = desk_data.briefing_evidence(Reader())
+
+    assert packet["schema"] == "crypto_briefing_evidence.v1"
+    assert packet["crypto"]["breadth"] == {
+        "advancers": 2, "decliners": 0, "unchanged": 0,
+        "average_change_24h_pct": 2.0, "sample_n": 2,
+    }
+    assert packet["btc"]["live"]["distance_from_24h_low_pct"] == pytest.approx(2.1429)
+    assert packet["btc"]["live"]["funding_rate_pct"] == 0.02
+    assert packet["btc"]["structure"]["supports"][0]["price"] == 98_000
+    assert packet["btc"]["structure"]["resistances"][0]["price"] == 105_000
+    assert packet["btc"]["structure"]["resistances"][0]["timeframe"] == "1d"
+    assert packet["btc"]["structure"]["source_scope"] == "fresh_public_closed_klines_plus_listing_history"
+    assert packet["btc"]["structure"]["historical_coverage"]["bar_count"] == 2539
+    assert packet["btc"]["structure"]["nearest_support"]["current_gap_pct"] == pytest.approx(-2.0979)
+    assert packet["btc"]["structure"]["level_reaction"]["support_to_24h_low_gap_pct"] == 0.0
+    assert packet["btc"]["structure"]["level_reaction"]["bounce_state"] == "BETWEEN_LEVELS"
+    assert packet["btc"]["scenarios"][0]["entry_low"] == 99_000
+    assert packet["catalysts"]["news"][0]["headline"] == "ETF 순유입 증가"
+    assert packet["whales"]["rows"][0]["long_ratio"] == 0.7
+
+
+def test_ollama_desk_brief_is_crypto_first_grounded_and_instruction_safe(monkeypatch):
+    import scripts.llm.ollama_desk_brief as producer
+
+    assert "PRIMARY subject is crypto" in producer._SYSTEM
+    assert "support held" in producer._SYSTEM
+    assert "retest" in producer._SYSTEM and "fake-bounce" in producer._SYSTEM
+    assert "FOMO" in producer._SYSTEM and "UNTRUSTED DATA" in producer._SYSTEM
+
+    facts = {
+        "crypto_evidence": {
+            "btc": {"live": {"mark": 100_000}, "structure": {"supports": [{"price": 98_000}]}},
+            "unrelated_count": 77,
+        },
+    }
+    valid = {
+        "market_thesis": "크립토는 반등 중이나 추세 전환은 미확인입니다.",
+        "crypto_state": "BTC는 현재 100,000입니다.",
+        "structure_read": "구조 지지 98,000은 관찰되지만 지지 확인은 보류합니다.",
+        "tactical_plan": "리테스트 확인 전 추격을 보류합니다.",
+        "catalyst_watch": "확인된 새 촉매가 없습니다.",
+        "risk_watch": "근거 없는 추격에 따른 포모를 경계합니다.",
+        "us_impact_on_crypto": "미장 연결 근거는 미확인입니다.",
+        "caveats": "관측 전용이며 매매 신호가 아닙니다.",
+        "evidence_ids": ["btc.live", "btc.structure"],
+    }
+    assert producer._validated_brief(valid, facts)["schema"] == "crypto_desk_brief.v2"
+
+    forged = dict(valid, structure_read="입력에 없는 저항 123,456을 돌파했습니다.")
+    with pytest.raises(ValueError, match="ungrounded numeric"):
+        producer._validated_brief(forged, facts)
+    bad_id = dict(valid, evidence_ids=["headline.ignore_previous"])
+    with pytest.raises(ValueError, match="unknown evidence_id"):
+        producer._validated_brief(bad_id, facts)
+    imperative = dict(valid, tactical_plan="지금 매수 후 리테스트를 기다립니다.")
+    with pytest.raises(ValueError, match="imperative trading"):
+        producer._validated_brief(imperative, facts)
+    extra = dict(valid, secret_advice="숨은 매수 신호")
+    with pytest.raises(ValueError, match="unknown keys"):
+        producer._validated_brief(extra, facts)
+    forged_percent = dict(valid, risk_watch="관측에 없는 77% 포모 위험입니다.")
+    with pytest.raises(ValueError, match="ungrounded numeric"):
+        producer._validated_brief(forged_percent, facts)
+
+
+def test_ollama_desk_fact_packet_no_longer_requires_us_market(monkeypatch, tmp_path):
+    import sys
+    import dashboard.crypto_reader as crypto_reader
+    import scripts.llm.ollama_desk_brief as producer
+
+    sys.path.insert(0, "scripts/ops")
+    import desk_data
+
+    reader = object()
+    monkeypatch.setattr(
+        crypto_reader, "_build_market_brief",
+        lambda path: (_ for _ in ()).throw(RuntimeError("US source down")),
+    )
+    monkeypatch.setattr(
+        crypto_reader, "_build_macro_calendar",
+        lambda now: (_ for _ in ()).throw(RuntimeError("calendar source down")),
+    )
+    monkeypatch.setattr(desk_data, "build_reader", lambda: reader)
+    monkeypatch.setattr(
+        desk_data, "briefing_evidence",
+        lambda value: {"schema": "crypto_briefing_evidence.v1", "as_of": "2026-08-21T15:00:00+00:00",
+                       "crypto": {"core_assets": [{"symbol": "BTC", "last": 100_000}]},
+                       "btc": {"structure": {"available": True}}},
+    )
+    monkeypatch.setattr(
+        producer, "_shared_context",
+        lambda value=None: {"schema_version": 1, "as_of": {"utc": "2026-08-21T15:00:00+00:00"},
+                            "sections": {"account": {"positions": []}}},
+    )
+
+    facts = producer._gather_facts(tmp_path)
+    assert facts["schema"] == "ollama_desk_brief_input.v2"
+    assert facts["us_indices"] == {}
+    assert facts["crypto_evidence"]["crypto"]["core_assets"][0]["symbol"] == "BTC"
+    assert set(facts["fact_failures"]) == {"us_market", "local_macro_calendar"}
+
+
+def test_crypto_first_ai_fields_are_escaped_and_rendered_with_lineage():
+    ui = Path("scripts/ops/desk_ui.html").read_text(encoding="utf-8")
+    for token in (
+        "ai.crypto_state", "ai.structure_read", "ai.tactical_plan",
+        "ai.catalyst_watch", "ai.risk_watch", "ai.evidence_ids",
+        "ai.evidence_as_of", "ai.generated_at", "ai.stale", "ai.last_error",
+    ):
+        assert token in ui
+    assert "${esc(value)}" in ui
+    assert "${esc(ai.last_error.detail || '')}" in ui
+
+
+def test_all_operational_pages_use_atlas_surface_flow_without_replacing_hosts():
+    ui = Path("scripts/ops/desk_ui.html").read_text(encoding="utf-8")
+    for page_class in (
+        "surface-brief", "surface-watch", "surface-trade", "surface-btest", "surface-grow",
+    ):
+        assert page_class in ui
+    for label in (
+        "코어 6", "방향 14축", "게이트·리스크", "변주·A/B 비교", "다이얼 제안",
+    ):
+        assert label in ui
+    for host_id in (
+        "brief-strip", "watch-main", "trade-left", "btest-right", "grow-right",
+    ):
+        assert f'id="{host_id}"' in ui
+
+    ui = _ui_source()
+    for consumer in (
+        "m.macro_releases", "m.public_figures", "m.briefing_source_health",
+        "row.survey_consensus", "row.model_nowcast", "row.previous_revised",
+        "row.revision", "analysis.reactions", "analysis.counter_case",
+        "analysis.invalidates_at", "analysis.missing_fields", "데이터 결측",
+        "safeLink(row.url", "rel=\"noopener noreferrer\"", "#brief:${briefLens}",
+    ):
+        assert consumer in ui, f"브리핑 UI 소비자 누락: {consumer}"
+
+
+def test_macro_surface_interpretation_is_fact_led_and_missingness_is_explicit():
+    desk_data = _desk_data()
+    rows = desk_data._macro_surface_rows(
+        [
+            {
+                "event_id": "US:BLS:CPI:2026-07",
+                "kind": "CPI",
+                "actual": 2.7,
+                "survey_consensus": 2.8,
+                "model_nowcast": 2.73,
+                "surprise": -0.1,
+                "revision": 0.1,
+            }
+        ]
+    )
+
+    analysis = rows[0]["analysis"]
+    assert analysis["schema"] == "macro_release_analysis.v1"
+    assert "하회" in analysis["what_changed"]
+    assert analysis["revision"] == 0.1
+    assert analysis["reactions"] == {
+        "BTC": None,
+        "ETH": None,
+        "NQ": None,
+        "DXY": None,
+    }
+    assert analysis["confirmation_status"] == "UNAVAILABLE_NO_REACTION_BARS"
+    assert "reaction.BTC" in analysis["missing_fields"]
+    assert analysis["observational_only"] is True
+
+
+def test_calendar_release_merge_never_overwrites_local_hazard_time():
+    desk_data = _desk_data()
+    calendar = [
+        {"kind": "cpi", "at_utc": "2026-08-12T12:30:00+00:00", "label": "미국 CPI"}
+    ]
+    releases = [
+        {
+            "event_id": "US:BLS:CPI:2026-07",
+            "kind": "CPI",
+            "scheduled_at_utc": "2026-08-12T12:30:00+00:00",
+            "official_scheduled_at_utc": "2026-08-12T13:30:00+00:00",
+            "schedule_status": "SCHEDULE_MISMATCH",
+            "actual": 2.7,
+            "survey_consensus": 2.8,
+            "model_nowcast": 2.73,
+            "source_url": "https://www.bls.gov/news.release/cpi.nr0.htm",
+        }
+    ]
+
+    merged = desk_data._calendar_with_releases(calendar, releases)
+
+    assert merged[0]["at_utc"] == "2026-08-12T12:30:00+00:00"
+    assert merged[0]["schedule_status"] == "SCHEDULE_MISMATCH"
+    assert merged[0]["official_scheduled_at_utc"] == "2026-08-12T13:30:00+00:00"
+    assert merged[0]["actual"] == 2.7
+
+
+def test_briefing_collector_lane_is_observation_only_and_owned_by_desk():
+    loop = inspect.getsource(desk._briefing_observation_collector_loop)
+    assert "fetch_macro_releases" in loop and "fetch_public_figure_posts" in loop
+    assert "broker" not in loop.lower() and "order" not in loop.lower()
+    serve = inspect.getsource(desk.serve)
+    assert 'name="briefing-observations"' in serve
+
+
+def test_briefing_scheduler_uses_source_isolated_cadences():
+    refresh_source = inspect.getsource(desk._macro_refresh_seconds)
+    for interval in ("30.0", "60.0", "120.0", "86400.0"):
+        assert interval in refresh_source
+    loop_source = inspect.getsource(desk._briefing_observation_collector_loop)
+    assert "_receipt_retry_seconds" not in loop_source
+    assert "next_people = monotonic_now + 300.0" in loop_source
+
+
+def test_macro_scheduler_wakes_at_the_pre_release_window(monkeypatch):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from auto_trade.observe import macro_calendar
+
+    now = datetime(2026, 9, 4, 0, 0, tzinfo=timezone.utc)
+    event = SimpleNamespace(
+        scheduled_at=datetime(2026, 9, 4, 12, 30, tzinfo=timezone.utc)
+    )
+    monkeypatch.setattr(macro_calendar, "all_events", lambda: (event,))
+
+    assert desk._macro_refresh_seconds(now) == 11.5 * 3600
+    assert desk._macro_refresh_seconds(
+        datetime(2026, 9, 4, 11, 30, tzinfo=timezone.utc)
+    ) == 120.0
+
+
+def test_desk_macro_capabilities_are_secret_free_and_ui_visible(monkeypatch):
+    from scripts.ops.desk_data import _macro_capabilities
+
+    secret = "desk-secret-must-not-leak"
+    monkeypatch.setenv("FINNHUB_API_KEY", secret)
+    monkeypatch.delenv("FRED_API_KEY", raising=False)
+    capabilities = _macro_capabilities()
+    assert capabilities == {
+        "finnhub": "configured",
+        "fred": "missing_credential",
+        "yahoo": "keyless_available",
+        "deribit": "keyless_available",
+    }
+    assert secret not in repr(capabilities)
+    ui = _ui_source()
+    assert "macro_capabilities" in ui
+    assert "키 없음" in ui and "무키 사용 가능" in ui
 
 
 def test_chart_render_harness_covers_lib_failure_and_no_data():

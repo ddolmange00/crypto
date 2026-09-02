@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from urllib.parse import parse_qsl, urlsplit
+
 import pytest
 
 from auto_trade.observe.builder import coherent_watermark
@@ -12,7 +15,8 @@ from auto_trade.observe.capture import (
     builder_requirements,
 )
 from auto_trade.observe.health import DataHealthState, FieldRequirement
-from auto_trade.observe.models import MarketOverlay, Timeframe
+from auto_trade.observe.models import BookLevel, MarketOverlay, OrderBookSnapshot, Timeframe
+from auto_trade.observe.orderbook_imbalance import REASON_DERIVATION_FAILED
 from auto_trade.observe.sources.binance_rest import (
     BinancePublicRestSource,
     WEAPON_OWNED_FRESHNESS_FIELDS,
@@ -25,6 +29,7 @@ from tests.auto_trade.scan_fixtures import (
     GLOBAL_LSR_PATH,
     KLINES_PATH,
     TAKER_RATIO_PATH,
+    TOP_LSR_PATH,
     clock,
     fake_source,
 )
@@ -49,6 +54,14 @@ def test_builder_requirements_are_mark_only_and_pass_the_guard() -> None:
     assert requirements[0].required is True
     # Does not raise — the produced requirement set is guard-clean.
     assert_no_weapon_owned_freshness_requirements(requirements)
+
+
+def test_builder_mark_age_accepts_derived_value_but_rejects_above_policy_cap() -> None:
+    requirement = builder_requirements(30.0)[0]
+    assert requirement.max_transport_age_seconds == 30.0
+    assert requirement.max_cache_age_seconds == 30.0
+    with pytest.raises(ValueError, match="policy ceiling"):
+        builder_requirements(91.0)
 
 
 # ── field-name reconciliation (producer mark_price -> canonical mark) ──
@@ -95,6 +108,62 @@ def test_fixed_length_window_fetches_exactly_the_injected_limits() -> None:
     assert kline_limits[Timeframe.H1.value] == SCAN_FETCH_LIMITS[Timeframe.H1]
     assert set(kline_limits) == {tf.value for tf in SCAN_FETCH_LIMITS}
     assert kline_limits == {tf.value: limit for tf, limit in SCAN_FETCH_LIMITS.items()}
+
+
+def test_capture_omits_unused_top_lsr_point_but_keeps_divergence_history() -> None:
+    transport = FakeScanTransport()
+    build_symbol_frame(
+        BinancePublicRestSource(transport),
+        "BTCUSDT",
+        clock=clock,
+        fetch_limits=SCAN_FETCH_LIMITS,
+    )
+    top_requests = [
+        dict(parse_qsl(urlsplit(request.url).query))
+        for request in transport.requests
+        if urlsplit(request.url).path == TOP_LSR_PATH
+    ]
+    assert [int(params["limit"]) for params in top_requests] == [288]
+
+
+def test_capture_samples_depth_once_for_unbiased_obi_census() -> None:
+    transport = FakeScanTransport()
+    snapshot = build_symbol_frame(
+        BinancePublicRestSource(transport),
+        "BTCUSDT",
+        clock=clock,
+        fetch_limits=SCAN_FETCH_LIMITS,
+    )
+
+    depth_requests = [
+        dict(parse_qsl(urlsplit(request.url).query))
+        for request in transport.requests
+        if urlsplit(request.url).path == "/fapi/v1/depth"
+    ]
+    assert depth_requests == [{"symbol": "BTCUSDT", "limit": "100"}]
+    assert snapshot.orderbook_imbalance is not None
+    assert snapshot.orderbook_imbalance.usable
+
+
+def test_optional_obi_derivation_failure_does_not_abort_mark_frame(monkeypatch) -> None:
+    source = fake_source()
+    huge_book = OrderBookSnapshot(
+        last_update_id=99,
+        bids=(BookLevel(1.0e200, 1.0e200),),
+        asks=(BookLevel(1.0001e200, 1.0e200),),
+        received_at=BASE,
+    )
+    monkeypatch.setattr(source, "depth", lambda _symbol, _limit: huge_book)
+
+    snapshot = build_symbol_frame(
+        source, "BTCUSDT", clock=clock, fetch_limits=SCAN_FETCH_LIMITS
+    )
+
+    assert snapshot.data_health.state is DataHealthState.HEALTHY
+    fact = snapshot.orderbook_imbalance
+    assert fact is not None and not fact.usable
+    assert fact.reason == REASON_DERIVATION_FAILED
+    assert fact.last_update_id == 99 and fact.received_at == BASE
 
 
 def test_extreme_funding_fraction_fires_derivative_dislocation() -> None:

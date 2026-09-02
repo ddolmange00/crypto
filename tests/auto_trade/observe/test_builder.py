@@ -12,14 +12,18 @@ from auto_trade.observe.indicators import (
     DEFAULT_EMA_STACK_PERIODS,
     build_bar_flow_facts,
     ema_stack,
+    warmed_ema_stack,
 )
 from auto_trade.observe.models import (
     BarFlowFacts,
+    BookLevel,
     CandleBar,
     MarketConditionSet,
     MarketRegime,
+    OrderBookSnapshot,
     Timeframe,
 )
+from auto_trade.observe.orderbook_imbalance import build_orderbook_imbalance
 from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
 
 
@@ -150,7 +154,7 @@ def _ramp_bars(count: int) -> tuple[CandleBar, ...]:
     )
 
 
-def _ramp_snapshot():
+def _ramp_snapshot(orderbook_imbalance=None):
     return build_symbol_snapshot(
         symbol="BTCUSDT",
         fields={"mark": _observed(101.0, NOW - timedelta(seconds=1))},
@@ -159,6 +163,7 @@ def _ramp_snapshot():
         market_conditions=_conditions(),
         captured_at=NOW,
         monotonic_now=11.0,
+        orderbook_imbalance=orderbook_imbalance,
     )
 
 
@@ -171,9 +176,9 @@ def test_builder_mounts_per_timeframe_trend_facts_over_the_truncated_window() ->
     # Derived from the SAME closed window the snapshot exposes (not the raw fetch).
     closes = tuple(bar.close for bar in snapshot.candles[Timeframe.H1])
     assert facts.ema_periods == DEFAULT_EMA_STACK_PERIODS
-    assert facts.ema_values == ema_stack(closes, DEFAULT_EMA_STACK_PERIODS)
+    assert facts.ema_values == warmed_ema_stack(closes, DEFAULT_EMA_STACK_PERIODS)
     assert facts.ema(9) is not None and facts.ema(50) is None  # 39 bars
-    assert facts.slope_atr_per_bar == pytest.approx(0.125)  # 0.5/bar over the 4.0 ATR
+    assert facts.slope_atr_per_bar is None  # below the fixed Wilder suffix
 
 
 def test_builder_trend_facts_follow_the_watermark_truncation() -> None:
@@ -192,7 +197,7 @@ def test_builder_trend_facts_follow_the_watermark_truncation() -> None:
 
     kept = snapshot.candles[Timeframe.H1]
     assert len(kept) == 38
-    assert snapshot.trend_facts[Timeframe.H1].ema_values == ema_stack(
+    assert snapshot.trend_facts[Timeframe.H1].ema_values == warmed_ema_stack(
         tuple(bar.close for bar in kept), DEFAULT_EMA_STACK_PERIODS
     )
 
@@ -202,6 +207,24 @@ def test_builder_frame_id_is_byte_unchanged_by_the_trend_facts_mount() -> None:
     # function of the hashed candles, so admitting them to the fingerprint would add zero
     # discriminating power while invalidating every persisted frame reference.
     assert _ramp_snapshot().frame_id == "frame-702843da898079c3628d4a0e"
+
+
+def test_obi_absence_preserves_legacy_identity_and_raw_change_moves_frame_id() -> None:
+    def fact(bid_quantity: float):
+        book = OrderBookSnapshot(
+            last_update_id=9,
+            bids=(BookLevel(99.99, bid_quantity),),
+            asks=(BookLevel(100.01, 1.0),),
+            received_at=NOW,
+        )
+        return build_orderbook_imbalance("BTCUSDT", book, as_of=NOW)
+
+    legacy = _ramp_snapshot()
+    first = _ramp_snapshot(fact(2.0))
+    second = _ramp_snapshot(fact(3.0))
+
+    assert legacy.frame_id == "frame-702843da898079c3628d4a0e"
+    assert len({legacy.frame_id, first.frame_id, second.frame_id}) == 3
 
 
 def test_snapshot_rejects_trend_facts_for_a_timeframe_it_has_no_candles_for() -> None:

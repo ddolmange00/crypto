@@ -32,6 +32,7 @@ from auto_trade.levels.models import (
 from auto_trade.levels.query import level_precision
 from auto_trade.levels.swing import build_swing_levels
 from auto_trade.observe.health import DataHealth, DataHealthState
+from auto_trade.observe.indicators import build_trend_facts
 from auto_trade.observe.models import (
     CandleBar,
     MarketConditionSet,
@@ -148,6 +149,10 @@ def _snapshot(*, regime, m15, h1=None, mark=None):
         coherent_watermark=NOW,
         fields={"mark": observed},
         candles=candles,
+        trend_facts={
+            timeframe: build_trend_facts(series)
+            for timeframe, series in candles.items()
+        },
         data_health=DataHealth(DataHealthState.HEALTHY),
         market_conditions=MarketConditionSet(
             primary_regime=regime,

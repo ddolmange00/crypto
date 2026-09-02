@@ -48,6 +48,7 @@ from auto_trade.replay.driver import (
     REPLAY_MANAGE_MODE,
     REPORT_VERSION,
     ReplayStoreExists,
+    runtime_source_content_digest,
     run_replay,
 )
 from auto_trade.replay.report import (
@@ -65,8 +66,10 @@ DEFAULT_HISTORY_ROOT = "data/replay/strategy_history"
 #: 4 = ``manage_mode``(어떤 관리 권한으로 채점했는가) — A4-b 부터 모든 배치 행은 매뉴얼-only 로
 #: 채점된다(격자 재량 억제). 판 3 이하 행은 "격자 + 매뉴얼" 혼합 성적이므로 새 행과 같은 잣대로
 #: 비교하면 안 된다. 5 = IS/OOS 홀드아웃 요약(``split_*``) — 판 4 이하 행은 과적합 가드 없이
-#: 읽힌 단일 창 성적이다.
-BATCH_VERSION = 5
+#: 읽힌 단일 창 성적이다. 6 = 억제 크기(``manage_suppressed_by_action``) + 실현-전용 낙폭 개명
+#: (``max_realized_drawdown_fraction`` — 구 ``max_drawdown_fraction`` 은 미실현 미포함 한계를
+#: 이름이 숨겼다. report_version 4 와 같은 축).
+BATCH_VERSION = 6
 
 #: 배치 성적표의 **기준 관리 매뉴얼** — 번들이 매뉴얼을 주지 않은 전략은 이것으로 채점된다.
 #:
@@ -220,8 +223,13 @@ def _playbook_document(playbook: ManagementPlaybook) -> Dict[str, object]:
     }
 
 
-def _existing_report(runs_root: Path, run_id: str) -> Optional[dict]:
-    """이미 존재하는 런의 성적표 — **판이 같을 때만** 재사용한다.
+def _existing_report(
+    runs_root: Path,
+    run_id: str,
+    *,
+    expected_runtime_source_digest: str,
+) -> Optional[dict]:
+    """이미 존재하는 런의 성적표 — **판과 런타임 소스가 같을 때만** 재사용한다.
 
     run_id 가 이미 채점 모드를 먹으므로(``driver._run_id``) 옛 격자 런과는 id 부터 다르지만, 그것은
     소금 하나에 의존하는 방어다. 판 대조는 2차 방어다(재검수 채택): 판이 다른 성적표는 다른 스키마·
@@ -240,6 +248,15 @@ def _existing_report(runs_root: Path, run_id: str) -> Optional[dict]:
             run_id,
             document.get("report_version"),
             REPORT_VERSION,
+        )
+        return None
+    observed_digest = document.get("runtime_source_digest")
+    if observed_digest != expected_runtime_source_digest:
+        logger.warning(
+            "existing report %s has runtime source digest %r (expected %s) — not reused",
+            run_id,
+            observed_digest,
+            expected_runtime_source_digest,
         )
         return None
     return document
@@ -300,7 +317,11 @@ def run_batch(
             except ReplayStoreExists as exc:
                 # 같은 입력 재실행 = typed clean-store refusal → 기존 리포트 재사용.
                 # 경로 문자열을 '/'로 파싱하지 않는다(Windows '\\' 경로와 동일 계약).
-                doc = _existing_report(runs_root, exc.run_id)
+                doc = _existing_report(
+                    runs_root,
+                    exc.run_id,
+                    expected_runtime_source_digest=runtime_source_content_digest(),
+                )
                 if doc is None:
                     raise
                 row["reused"] = True
@@ -313,6 +334,9 @@ def run_batch(
                 # 않는다). 재사용된 옛 리포트(판 1)는 이 키가 없어 ``None`` 으로 남고, 그 자체가
                 # "격자와 함께 채점된 행"이라는 정직한 표시다.
                 "manage_mode": doc.get("manage_mode"),
+                # 억제 크기 — 리포트가 센 값을 그대로 옮긴다(배치가 다시 세지 않는다). 판 3 이하
+                # 리포트는 이 키가 없어 None 으로 남고, 그것이 "억제 크기 미기재 성적"의 표시다.
+                "manage_suppressed_by_action": funnel.get("manage_suppressed_by_action"),
                 "candidates": funnel.get("scan_candidates"),
                 "entry_fills": funnel.get("entry_fills"),
                 "closes": economics.get("closes"),
@@ -320,7 +344,10 @@ def run_batch(
                 "losses": economics.get("losses"),
                 "net_r_sum": economics.get("net_r_sum"),
                 "return_fraction": economics.get("return_fraction"),
-                "max_drawdown_fraction": economics.get("max_drawdown_fraction"),
+                # 실현 청산 곡선 낙폭(미실현 미포함) — report_version 4 개명을 그대로 따른다.
+                "max_realized_drawdown_fraction": economics.get(
+                    "max_realized_drawdown_fraction"
+                ),
                 "fees_paid": economics.get("fees_paid"),
             })
             try:
@@ -440,12 +467,6 @@ def main() -> None:
     from auto_trade.replay._cli import configure_utf8_console
 
     configure_utf8_console()
-    # 캠페인 로그 위생(2026-08-18 실측): HistoricalTransport 가 fundingInfo 를 미서빙이라
-    # capture 가 매 틱 예외+트레이스백을 경고 로깅한다 — 분당 ~6MB × 4청크 = 며칠 캠페인에
-    # 수십 GB 디스크 오염. 채점(run_id·report 바이트)은 로깅과 무관하므로 CLI 진입점에서만
-    # 그 한 로거를 침묵시킨다(라이브 봇 경로 무접촉 — capture 의 로깅 계약은 그대로다).
-    # 근본 해소(transport 의 fundingInfo 서빙 또는 1회 기록)는 이월 #8-③ 소관.
-    logging.getLogger("auto_trade.observe.capture").setLevel(logging.CRITICAL)
     parser = argparse.ArgumentParser(description="R2 strategy scorecard batch")
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--strategies", default="", help="comma ids (default: all weapons)")

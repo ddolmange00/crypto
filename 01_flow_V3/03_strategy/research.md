@@ -565,3 +565,50 @@ roster/scan/entry/scenario/backtest caller는 production composition과 open-sta
 **manifest 축 설계 (구현=승인 후)**: `layer_target ∈ {observe_fact, strategy_detector}`(전 57=strategy_detector) + `observe_producer_gap: frozenset[str]`(split 9만 non-empty). startup fail-closed: gap non-empty인데 미배선이면 REWRITTEN 승격 금지(S7 item-7 강제).
 
 **안전(candidate, 독립검증 대상)**: mainnet 누수 0(split network=공개 GET/WS). SpotPerpCVD·CrowdFade zscore "record 전 read"(과거만) — observe 이전 시 record/read 순서(lookahead 0) 보존 회귀 필요. Tier1 mutable state 이전 시 재현성 재검.
+
+## 2026-08-18 — N5 매크로/미장 관계축 보강 조사
+
+### 로컬 실사
+
+- `EvidenceGroup.CROSS_ASSET_MACRO`는 타입만 있고 detector/requirement/manifest/test 소비는 inspected
+  scope(`00_auto_trade/src/auto_trade`, `tests/auto_trade`)에서 찾지 못했다.
+- 수집·PIT store·manage prior는 이미 존재하지만 strategy `DetectionContext`에는 macro fact가 없다.
+- `app/bootstrap.py`가 Finnhub/FRED credential 존재 여부로 collector 전체를 묶어 keyless Yahoo
+  `^VIX/^TNX`와 Deribit lane까지 함께 비활성화한다. 공급자별 capability 분리가 먼저다.
+- `scenario/geometry_primitives/ladder.py`는 모든 group score 평균을 allocation에 사용하므로 macro group을
+  단순 추가하면 position allocation이 조용히 변한다. allocation 참여 group의 명시 계약이 선행돼야 한다.
+
+### 외부 1차 출처와 채택 판단
+
+- Liu·Tsyvinski·Wu, *Common Risk Factors in Cryptocurrency*는 crypto market/size/momentum 세 요인이
+  횡단 기대수익을 설명한다고 보고한다. 미국 자산 관계는 crypto-native factor를 대체하는 총점이 아니라
+  별도 supporting/conditional evidence여야 한다.
+  https://www.nber.org/papers/w25882
+- BIS IFC의 Bitcoin determinant 연구는 S&P/Nasdaq의 양(+) 영향 결과와 전통 자산과의 무상관 결과가
+  문헌에 공존함을 정리한다. 고정 부호 risk-on/risk-off 규칙보다 rolling relation과 typed abstain이 맞다.
+  https://www.bis.org/ifc/publ/ifcb61_08.pdf
+- 고빈도 lead/lag 연구는 관계가 일중 고정이 아니며 거시 발표·미국장 개장 같은 시점에 바뀐다고 보고한다.
+  crypto 전용 결과로 과장하지 않고 session-aware lag 후보를 평가해야 한다는 방법론 근거로만 채택한다.
+  https://arxiv.org/abs/1111.7103
+- BIS의 달러·자본흐름 연구와 2025 FX 리뷰는 달러/VIX의 위험선호 대리 역할과 상관관계 반전 사례를
+  함께 보여준다. UUP/VIXY/TLT/TNX 부호를 영구 상수로 두지 않고 관측된 beta/correlation에 맡긴다.
+  https://www.bis.org/publ/qtrpdf/r_qt2409d.htm
+  https://www.bis.org/publ/qtrpdf/r_qt2512b.htm
+
+### 채택 계약
+
+`US asset source → versioned CrossAssetFrame → symbol별 rolling correlation/beta/lead-lag/residual
+strength(PIT fact) → ContextRequirement → CROSS_ASSET_MACRO detection → StrategyOpinion/Thesis`.
+관계 fact는 방향 없는 측정이고 long/short/risk-on/decoupling은 detector 판단이다. 최소 표본·coverage·freshness
+미달은 macro 의존 detector만 abstain하며 비매크로 weapon을 막지 않는다. replay에 같은 global frame이 없으면
+live fetch나 중립값을 만들지 않는다.
+
+### 2026-08-18 적용 판정
+
+- **Applied now:** 공급자별 credential 결박 해체, raw `MacroAlignmentFact`의 PIT content revision·고정
+  universe coverage·field freshness, tick당 1회 Route-A(`DetectionContext`), 선언형 `MacroRequirement`,
+  geometry allocation group allowlist.
+- **Deferred by prior owner decision:** rolling relation detector와 active weapon 편입. 현재 durable
+  `macro_observations`·`observation_snapshots`의 forward census로 예측력을 판정한 뒤 진행한다.
+- **Rejected:** 기존 `risk_score`의 고정 부호를 N5 전략 방향으로 재사용하거나, replay에서 global macro
+  frame이 없을 때 live fetch/0점 중립을 합성하는 방법.

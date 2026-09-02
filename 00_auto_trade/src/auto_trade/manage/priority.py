@@ -323,6 +323,10 @@ _REALIZED_REDUCE_SOFTEN_SITUATIONS = frozenset(
 # PROFIT_BARRIER_REJECTION is absent because its producer already self-latches — it cannot reach
 # here spent. EVENT_WINDOW_APPROACHING has no producer today; it is listed so that adding one cannot
 # reintroduce the freeze silently.
+# 이 집합의 소비자는 아래 ``resolve_manage_action`` 의 SPENT-PARTIAL RELEASE 하나다(선출 양보
+# 의미론). 캡 **적용** 범위는 2026-09-02 부터 service 의 조립 지점이 소유하며(SIGNAL_DECAY 제외
+# 격자 partial 전체 — 예전의 predicate ``is_partial_budget_capped_situation`` 은 그 게이트가
+# 유일한 소비자여서 함께 은퇴), 이 집합은 캡 범위가 아니라 "latch 하는 3종의 선출 해제"만 정한다.
 _PARTIAL_BUDGET_CAPPED_SITUATIONS = frozenset(
     {
         Situation.REGIME_TRANSITION,

@@ -600,6 +600,39 @@ class SqliteDecisionJournal:
             rows = connection.execute(sql, params).fetchall()
         return tuple(self._row_to_record(row) for row in rows)
 
+    def suppression_counts(self, reason_prefix: str) -> "dict[str, int]":
+        """Count suppressed-decision rows by original action (bounded reporting aggregate).
+
+        Reads ONLY rows whose journaled ``reason`` starts with ``reason_prefix`` (the predicate is
+        pushed into SQL — an exact ``substr`` compare, not LIKE, because a prefix like
+        ``manual_only_suppressed:`` carries ``_`` LIKE-wildcards), keyed by the typed
+        ``suppressed_action``; a legacy row without the typed key falls back to the reason suffix.
+
+        Deliberately NOT the digest-checked record path (``records``/``read`` own decision CONTENT):
+        this is a report-time COUNT, and re-verifying every row here would let ONE corrupt unrelated
+        row destroy the scorecard of an already-finished replay run. A malformed ``record_json`` blob
+        extracts as NULL (the ``iif(json_valid(...))`` guard, same contract as the L2 day index
+        above) and is simply not counted.
+        """
+        if not reason_prefix:
+            raise ValueError("reason_prefix must be non-empty")
+        sql = (
+            "SELECT json_extract(iif(json_valid(record_json), record_json, '{}'),"
+            " '$.reason') AS reason,"
+            " json_extract(iif(json_valid(record_json), record_json, '{}'),"
+            " '$.suppressed_action') AS suppressed_action"
+            " FROM manage_decisions"
+            " WHERE substr(json_extract(iif(json_valid(record_json), record_json, '{}'),"
+            " '$.reason'), 1, ?) = ?"
+        )
+        counts: dict[str, int] = {}
+        with self._connect() as connection:
+            rows = connection.execute(sql, (len(reason_prefix), reason_prefix)).fetchall()
+        for row in rows:
+            action = row["suppressed_action"] or str(row["reason"])[len(reason_prefix):]
+            counts[action] = counts.get(action, 0) + 1
+        return counts
+
     def latest_record_for_position(
         self,
         position_id: str,

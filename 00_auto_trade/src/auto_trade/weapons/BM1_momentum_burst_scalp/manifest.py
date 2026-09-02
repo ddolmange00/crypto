@@ -1,11 +1,18 @@
 """Manifest for the active BM1_momentum_burst_scalp weapon."""
 
 from auto_trade.observe.indicators import wilder_adx_lookback, wilder_lookback
-from auto_trade.observe.models import MarketRegime, Timeframe
+from auto_trade.observe.models import TREND_FACT_VERSION, MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.weapons.BM1_momentum_burst_scalp.detectors import H1_HISTORY_DEFAULT
 from auto_trade.strategy.models import EvidenceGroup
-from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
+from auto_trade.strategy.spec import (
+    CandleRequirement,
+    DerivedOrgan,
+    GapPolicy,
+    OrganRequirement,
+    StrategySpec,
+    StrategyState,
+)
 
 from .blueprint import MomentumBurstScalpBlueprint
 from .detectors import MomentumBurstFlowDetector, MomentumBurstTrendDetector
@@ -40,6 +47,15 @@ SPEC = StrategySpec(
             3600.0,
             GapPolicy.REJECT,
             lookback_parameter="bm1_h1_history",
+        ),
+    ),
+    organ_requirements=(
+        OrganRequirement(
+            DerivedOrgan.TREND,
+            Timeframe.H1,
+            frozenset(),
+            TREND_FACT_VERSION,
+            ema_period_parameters=("bm1_h1_ema_fast", "bm1_h1_ema_slow"),
         ),
     ),
     parameters={

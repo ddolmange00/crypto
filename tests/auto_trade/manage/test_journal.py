@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from auto_trade.execute.protection import ProtectionExpectationV1
 from auto_trade.manage.intent import build_add_intent, build_flatten_directive, build_tighten_directive
 from auto_trade.manage.journal import (
     ManageDecisionRecord,
@@ -111,6 +113,140 @@ def test_record_round_trip_is_byte_stable_and_digest_is_deterministic():
     assert decision_record_digest(record) == decision_record_digest(
         deserialize_decision_record(encoded)
     )
+
+
+def test_expected_protection_topology_round_trips_and_binds_decision_content() -> None:
+    topology = (
+        ProtectionExpectationV1("entry-a", "protect-a", 0.60),
+        ProtectionExpectationV1("entry-b", "protect-b", 0.15),
+    )
+    record = ManageDecisionRecord(
+        decision_id="manage-partial-topology",
+        position_id="scn-1:leg-1:BTCUSDT:long",
+        frame_id="manage:frame-partial-topology",
+        observed_at=T0,
+        available_at=T0,
+        position_version=3,
+        situation="tp1_reached",
+        action="partial_exit",
+        route="risk_reduce",
+        reason="accepted",
+        suppressed_situations=(),
+        favorable_r=1.4,
+        max_favorable_r=2.1,
+        directive_action="reduce",
+        directive_quantity=0.25,
+        directive_close_position=False,
+        directive_residual_quantity=0.75,
+        directive_full_close=False,
+        expected_protection_topology=topology,
+    )
+
+    encoded = serialize_decision_record(record)
+    decoded = deserialize_decision_record(encoded)
+    assert decoded == record
+    assert decoded.expected_protection_topology == topology
+    assert decision_record_digest(record) == decision_record_digest(decoded)
+
+    changed = ManageDecisionRecord(
+        **{
+            **record.__dict__,
+            "expected_protection_topology": (
+                ProtectionExpectationV1("entry-a", "protect-a", 0.55),
+                ProtectionExpectationV1("entry-b", "protect-b", 0.20),
+            ),
+        }
+    )
+    assert decision_record_digest(changed) != decision_record_digest(record)
+
+    legacy_payload = json.loads(encoded)
+    legacy_payload.pop("expected_protection_topology")
+    legacy = deserialize_decision_record(
+        json.dumps(legacy_payload, sort_keys=True, separators=(",", ":"))
+    )
+    assert legacy.expected_protection_topology is None
+
+
+@pytest.mark.parametrize(
+    "topology",
+    [
+        (
+            ProtectionExpectationV1("entry-a", "protect-a", 0.60),
+            ProtectionExpectationV1("entry-a", "protect-b", 0.15),
+        ),
+        (
+            ProtectionExpectationV1("entry-a", "protect-a", 0.60),
+            ProtectionExpectationV1("entry-b", "protect-a", 0.15),
+        ),
+        (
+            ProtectionExpectationV1("entry-a", "protect-a", 0.50),
+            ProtectionExpectationV1("entry-b", "protect-b", 0.15),
+        ),
+    ],
+)
+def test_expected_protection_topology_rejects_duplicate_or_wrong_total(topology) -> None:
+    with pytest.raises(ValueError, match="topology"):
+        ManageDecisionRecord(
+            decision_id="manage-partial-topology-invalid",
+            position_id="scn-1:leg-1:BTCUSDT:long",
+            frame_id="manage:frame-partial-topology-invalid",
+            observed_at=T0,
+            available_at=T0,
+            position_version=3,
+            situation="tp1_reached",
+            action="partial_exit",
+            route="risk_reduce",
+            reason="accepted",
+            suppressed_situations=(),
+            favorable_r=1.4,
+            max_favorable_r=2.1,
+            directive_action="reduce",
+            directive_quantity=0.25,
+            directive_close_position=False,
+            directive_residual_quantity=0.75,
+            directive_full_close=False,
+            expected_protection_topology=topology,
+        )
+
+
+def test_typed_suppressed_action_round_trips_and_legacy_reason_stays_readable():
+    record = ManageDecisionRecord(
+        decision_id="manage-suppressed",
+        position_id="scn-1:leg-1:BTCUSDT:long",
+        frame_id="manage:frame-suppressed",
+        observed_at=T0,
+        available_at=T0,
+        position_version=3,
+        situation="regime_transition",
+        action="hold",
+        route="none",
+        reason="manual_only_suppressed:partial_exit",
+        suppressed_situations=(),
+        favorable_r=1.0,
+        max_favorable_r=1.2,
+        suppressed_action="partial_exit",
+        suppressed_action_verified=True,
+    )
+    encoded = serialize_decision_record(record)
+    decoded = deserialize_decision_record(encoded)
+    assert decoded.suppressed_action == "partial_exit"
+    assert decoded.suppressed_action_verified
+
+    legacy_payload = json.loads(encoded)
+    legacy_payload.pop("suppressed_action")
+    legacy = deserialize_decision_record(
+        json.dumps(legacy_payload, sort_keys=True, separators=(",", ":"))
+    )
+    assert legacy.suppressed_action is None
+    assert not legacy.suppressed_action_verified
+
+    with pytest.raises(ValueError, match="same action"):
+        ManageDecisionRecord(
+            **{
+                **record.__dict__,
+                "reason": "manual_only_suppressed:tighten_stop",
+            }
+        )
 
 
 def test_build_decision_record_flatten_carries_directive_summary_and_r_coordinates():

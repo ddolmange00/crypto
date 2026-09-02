@@ -169,6 +169,7 @@ def test_a_lattice_partial_is_not_executed_but_is_recorded() -> None:
 
     assert manual.decision.situation is Situation.REGIME_TRANSITION  # 사실은 그대로 발화
     assert manual.decision.action is ManageAction.HOLD
+    assert manual.suppressed_action is ManageAction.PARTIAL_EXIT
     assert manual.decision.required_downstream_route is DownstreamRoute.NONE
     assert manual.directive is None                                  # 집행 표면 0
     assert manual.reason == f"{REASON_MANUAL_ONLY_SUPPRESSED}:partial_exit"
@@ -215,6 +216,7 @@ def test_a_lattice_trail_is_not_executed_but_is_recorded() -> None:
     assert manual.decision.situation is Situation.TREND_ALIVE
     assert manual.decision.action is ManageAction.HOLD
     assert manual.directive is None
+    assert manual.suppressed_action is ManageAction.TIGHTEN_STOP
     assert manual.reason == f"{REASON_MANUAL_ONLY_SUPPRESSED}:tighten_stop"
 
 

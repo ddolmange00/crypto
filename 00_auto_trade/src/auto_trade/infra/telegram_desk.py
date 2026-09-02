@@ -229,9 +229,14 @@ def _process_alive(lock_path: Path) -> Tuple[Optional[bool], Optional[int], str]
     except (OSError, ValueError, IndexError):
         return None, None, "lock 파싱 실패"
     if os.name == "nt":
+        # import 는 try 밖에서 판정한다: try 안에 두면 ImportError 가 except 절의 ``psutil``
+        # 이름 평가에서 UnboundLocalError 로 둔갑해(미설치 기기 실측) 상태 조회 전체가 죽는다 —
+        # 진단 계측은 강등하지 크래시하지 않는다.
         try:
             import psutil
-
+        except ImportError:
+            return None, pid, "PID 확인 실패(psutil 미설치)"
+        try:
             process = psutil.Process(pid)
             alive = process.is_running() and process.status() != psutil.STATUS_ZOMBIE
             return alive, pid, "생존" if alive else "죽은 PID"
@@ -966,11 +971,20 @@ class TelegramCommandDesk:
         self._thread.start()
         logger.info("telegram command desk started (chat allowlist + reply keyboard)")
 
-    def stop(self, *, join_timeout: float = 2.0) -> None:
+    def request_stop(self) -> None:
+        """Deny further command handling without waiting for the polling thread."""
+
         self._stop.set()
+
+    def stop(self, *, join_timeout: float = 2.0) -> None:
+        """Stop within the caller-owned deadline or fail loudly while retaining the thread."""
+
+        self.request_stop()
         thread = self._thread
         if thread is not None and thread.is_alive():
-            thread.join(timeout=join_timeout)
+            thread.join(timeout=max(0.0, float(join_timeout)))
+        if thread is not None and thread.is_alive():
+            raise TimeoutError("telegram command desk did not stop before the shutdown deadline")
         self._thread = None
 
     # ── dispatch (also used by tests without network) ───────────────────

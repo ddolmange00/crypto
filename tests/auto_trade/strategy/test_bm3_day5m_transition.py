@@ -34,6 +34,7 @@ from auto_trade.observe.models import (
     SymbolSnapshot,
     Timeframe,
 )
+from auto_trade.observe.indicators import build_trend_facts
 from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
 from auto_trade.scenario.blueprint import BlueprintCannotMaterialize
 from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
@@ -109,17 +110,22 @@ def _snapshot_5m(*, regime, m5, h1, overlay=None):
             quality=FieldQuality.VALID,
         ),
     )
+    candles = {
+        Timeframe.M5: prepend_flat_history(
+            m5, SPEC.candle_requirements[0].minimum_bars
+        ),
+        Timeframe.H1: h1,
+    }
     return SymbolSnapshot(
         frame_id="frame-1",
         symbol="BTCUSDT",
         captured_at=NOW,
         coherent_watermark=NOW,
         fields={"mark": mark},
-        candles={
-            Timeframe.M5: prepend_flat_history(
-                m5, SPEC.candle_requirements[0].minimum_bars
-            ),
-            Timeframe.H1: h1,
+        candles=candles,
+        trend_facts={
+            timeframe: build_trend_facts(series)
+            for timeframe, series in candles.items()
         },
         data_health=DataHealth(DataHealthState.HEALTHY),
         market_conditions=MarketConditionSet(

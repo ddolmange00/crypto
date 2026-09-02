@@ -16,22 +16,24 @@ legacy did, it does not justify keeping a threshold that filters nothing.
 """
 
 from auto_trade.observe.indicators import wilder_lookback
-from auto_trade.observe.models import MarketRegime, Timeframe
+from auto_trade.observe.models import TREND_FACT_VERSION, MarketRegime, Timeframe
 from auto_trade.observe.source_fields import SOURCE_NAME
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup, Side
 from auto_trade.strategy.primitives import ema_lookback
 from auto_trade.strategy.spec import (
     CandleRequirement,
+    DerivedOrgan,
     FieldValueKind,
     GapPolicy,
+    OrganRequirement,
     StrategyFieldRequirement,
     StrategySpec,
     StrategyState,
 )
 
 from .blueprint import BreakdownShortSwingBlueprint
-from .detectors import BreakdownShortStructureDetector
+from .detectors import BreakdownShortStructureDetector, BreakoutLongStructureDetector
 from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
 
@@ -51,14 +53,14 @@ _LOOKBACK_4H = max(50, ema_lookback(_EMA_SLOW_4H))
 
 SPEC = StrategySpec(
     strategy_id="A6_breakdown_short_swing",
-    label="Dead-cat breakdown short (1h downtrend + 15m EMA20 rejection)",
+    label="Direction-symmetric EMA pullback rejection and continuation",
     family="trend_breakdown",
     style="swing",
-    detector_ids=("a6_breakdown_short_structure",),
+    detector_ids=("a6_breakdown_short_structure", "a6_breakout_long_structure"),
     blueprint_id="A6_BREAKDOWN_SHORT_SWING_V1",
     required_evidence=frozenset({EvidenceGroup.STRUCTURE}),
     state=StrategyState.ACTIVE,
-    supported_sides=frozenset({Side.SHORT}),
+    supported_sides=frozenset({Side.LONG, Side.SHORT}),
     allowed_regimes=frozenset({MarketRegime.TREND, MarketRegime.TRANSITION}),
     field_requirements=(
         StrategyFieldRequirement(
@@ -99,6 +101,29 @@ SPEC = StrategySpec(
             14400.0,
             GapPolicy.REJECT,
             lookback_parameter="a6_lookback_bars_4h",
+        ),
+    ),
+    organ_requirements=(
+        OrganRequirement(
+            DerivedOrgan.TREND,
+            Timeframe.M15,
+            frozenset(),
+            TREND_FACT_VERSION,
+            ema_period_parameters=("a6_ema_period_15m",),
+        ),
+        OrganRequirement(
+            DerivedOrgan.TREND,
+            Timeframe.H1,
+            frozenset(),
+            TREND_FACT_VERSION,
+            ema_period_parameters=("a6_ema_period_1h",),
+        ),
+        OrganRequirement(
+            DerivedOrgan.TREND,
+            Timeframe.H4,
+            frozenset(),
+            TREND_FACT_VERSION,
+            ema_period_parameters=("a6_ema_fast_4h", "a6_ema_slow_4h"),
         ),
     ),
     parameters={
@@ -148,6 +173,9 @@ SPEC = StrategySpec(
         "a6_bounce_vol_decay_pct": 10.0,
         # tier_thresholds.yaml:56 btc.scalp.neutral.rsi_short[0] = 30 (live cell).
         "a6_rsi_short_min": 30.0,
+        # LONG mirror: overbought breakout exhaustion ceiling. Funding remains advisory-only
+        # for LONG until realised-R evidence supports a directional gate.
+        "a6_rsi_long_max": 70.0,
         # tier_thresholds.yaml:59,105 btc.{scalp,swing}.neutral.atr_sl_mult = 1.50 (both
         # neutral cells; only the "off" regime is 1.80). The slice brief cited "1.80",
         # but that value is the engine fallback _DEFAULT_ATR_SL_MULT_SWING (:45), whose
@@ -172,7 +200,7 @@ SPEC = StrategySpec(
 WEAPON = WeaponManifest(
     strategy_id=SPEC.strategy_id,
     spec=SPEC,
-    detectors=(BreakdownShortStructureDetector(),),
+    detectors=(BreakdownShortStructureDetector(), BreakoutLongStructureDetector()),
     blueprint=BreakdownShortSwingBlueprint(),
     trigger_evaluators=TRIGGER_EVALUATORS,
     invalidation_evaluators=INVALIDATION_EVALUATORS,

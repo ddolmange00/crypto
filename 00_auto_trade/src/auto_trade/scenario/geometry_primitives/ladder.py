@@ -56,7 +56,7 @@ from auto_trade.scenario.models import (
     TriggerSpec,
 )
 from auto_trade.scenario.geometry_primitives.structural_target import StructuralTargetPolicy
-from auto_trade.strategy.models import Side
+from auto_trade.strategy.models import EvidenceGroup, Side
 
 # The (event, confirmation) trigger key stamped on every ADD rung leg. A weapon that opts into a
 # ladder MUST add this to its ``declared_trigger_keys`` so the blueprint-declaration contract accepts
@@ -180,17 +180,29 @@ class LadderConfig:
             raise ValueError("boundary_margin_frac must be in [0, 1)")
 
 
-def opinion_confidence(opinion) -> float:
-    """A [0, 1] confidence proxy = the mean of the opinion's present evidence group scores.
+ALLOCATION_CONFIDENCE_GROUPS = frozenset(
+    {
+        EvidenceGroup.STRUCTURE,
+        EvidenceGroup.VOLUME_FLOW,
+        EvidenceGroup.TREND_MOMENTUM,
+        EvidenceGroup.POSITIONING_SENTIMENT,
+        EvidenceGroup.EXECUTION_LIQUIDITY,
+    }
+)
 
-    ``StrategyOpinion.group_scores`` maps each :class:`EvidenceGroup` to a [0, 1] score; their mean
-    is a breadth-weighted overall conviction (more groups scoring high = a stronger, better-confirmed
-    setup). An empty mapping -> a neutral ``0.5`` (mid split), never a fabricated high grade. This is
-    a documented grade proxy (forward-reweight target), not an intuited constant.
+
+def opinion_confidence(opinion) -> float:
+    """A [0, 1] geometry confidence from explicitly admitted evidence groups.
+
+    N5 introduces ``CROSS_ASSET_MACRO`` as contextual evidence.  It is deliberately excluded until
+    its forward relation is measured: merely attaching a new evidence group must not silently alter
+    LEG1/ADD allocation.  Adding a group to this allowlist is therefore an explicit allocation-policy
+    change, not a side effect of detector registration.  An empty admitted mapping -> neutral 0.5.
     """
     scores = [
         float(v)
-        for v in opinion.group_scores.values()
+        for group, v in opinion.group_scores.items()
+        if group in ALLOCATION_CONFIDENCE_GROUPS
         if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
     ]
     if not scores:
@@ -352,6 +364,7 @@ __all__ = [
     "LADDER_ADD_TRIGGER_KEY",
     "LadderConfig",
     "add_rung_band",
+    "ALLOCATION_CONFIDENCE_GROUPS",
     "ladder_add_trigger",
     "ladder_legs_and_allocation",
     "ladder_split",

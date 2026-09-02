@@ -15,6 +15,7 @@ from auto_trade.app.scan import (
     ScanPipeline,
     _NETWORK_RETRY_MAX_ATTEMPTS,
     _derive_fetch_limits,
+    _derive_trend_ema_periods,
 )
 from auto_trade.app.types import DEFAULT_SCAN_TIMEOUT_SECONDS, ScanReport, TickContext
 from auto_trade.app.types import (
@@ -34,6 +35,7 @@ from auto_trade.observe.models import Timeframe
 from auto_trade.observe.sources.base import CooldownRetryPolicy
 from auto_trade.observe.sources.binance_rest import (
     BinancePublicRestSource,
+    DEPTH_PATH,
     PREMIUM_INDEX_PATH,
 )
 from auto_trade.observe.sources.base import TransportNetworkError, TransportResponse
@@ -189,6 +191,28 @@ def test_period_change_expands_the_same_fetch_contract_used_by_the_gate() -> Non
     assert _derive_fetch_limits(changed)[Timeframe.M15] == 216
 
 
+def test_parameter_bound_trend_ema_demand_lifts_producer_periods_and_fetch_depth() -> None:
+    base = assemble_weapons(["BM2_vol_contraction_scalp"])
+    spec = base.strategy_registry.active_specs[0]
+    parameters = dict(spec.parameters)
+    parameters.update(bm2_ema_fast_1h=30.0, bm2_ema_slow_1h=200.0)
+    changed_spec = replace(spec, parameters=parameters)
+    changed = replace(
+        base,
+        strategy_registry=replace(base.strategy_registry, specs=(changed_spec,)),
+    )
+
+    assert set(_derive_trend_ema_periods(changed)[Timeframe.H1]) >= {
+        9,
+        20,
+        21,
+        30,
+        50,
+        200,
+    }
+    assert _derive_fetch_limits(changed)[Timeframe.H1] == 605
+
+
 # ── per-tick deadline consumption (was a decorative TickContext field) ──
 
 
@@ -284,9 +308,10 @@ def test_one_symbol_failure_is_isolated_from_the_rest() -> None:
 # ── cooldown (429) retry consumption ──
 
 
-def test_cooldown_exhaustion_records_error_and_sleeps() -> None:
+@pytest.mark.parametrize("cooldown_path", (PREMIUM_INDEX_PATH, DEPTH_PATH))
+def test_cooldown_exhaustion_records_error_and_sleeps(cooldown_path) -> None:
     source = BinancePublicRestSource(
-        transport=FakeScanTransport(cooldown_paths=frozenset({PREMIUM_INDEX_PATH}))
+        transport=FakeScanTransport(cooldown_paths=frozenset({cooldown_path}))
     )
     sleep = RecordingSleep()
     pipeline = _pipeline(
@@ -452,7 +477,7 @@ def _run_once_and_capture(config: RuntimeConfig) -> TickContext:
             config=config,
             boot=boot,
             workers=WorkerSpy(boot.events),
-            scan=scan,
+            scan_runner=scan.run_scan,
             weapons=WEAPON_ASSEMBLY,
         )
         await controller.start()

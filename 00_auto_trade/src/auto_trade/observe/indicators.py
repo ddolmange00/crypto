@@ -472,6 +472,7 @@ def hurst_from_closes(
 #            trend_fast_ema/trend_slow_ema, A5/A6/BM1/BM2/BM3 h1 fast/slow, RF4
 #            rf4_ema_fast_period/rf4_ema_slow_period — all defaulted 20/50).
 DEFAULT_EMA_STACK_PERIODS: Tuple[int, ...] = (9, 20, 21, 50)
+EMA_WARMUP_FACTOR = 3
 
 # The 빗각 horizon is NOT a free dial: the slope window is the ATR period, so numerator
 # (drift per bar) and denominator (bar volatility) are measured over the SAME window and
@@ -531,6 +532,34 @@ def ema_stack(
     return tuple(resolved)
 
 
+def ema_lookback(period: int) -> int:
+    """Fixed suffix length shared by observation facts and strategy consumers."""
+    _validate_ema_period(period)
+    return period * EMA_WARMUP_FACTOR
+
+
+def warmed_ema(values: Sequence[float], period: int) -> Optional[float]:
+    """SMA-seeded EMA over exactly the final three periods, or ``None`` below that floor."""
+    required = ema_lookback(period)
+    if len(values) < required:
+        return None
+    return ema_series(tuple(values)[-required:], period)[-1]
+
+
+def warmed_ema_stack(
+    values: Sequence[float], periods: Sequence[int] = DEFAULT_EMA_STACK_PERIODS
+) -> Tuple[Optional[float], ...]:
+    """Depth-invariant current EMA for each strictly ordered declared period."""
+    ordered = tuple(periods)
+    if not ordered:
+        raise ValueError("EMA stack must declare at least one period")
+    for period in ordered:
+        _validate_ema_period(period)
+    if any(left >= right for left, right in zip(ordered, ordered[1:])):
+        raise ValueError("EMA stack periods must be strictly ascending (fast to slow)")
+    return tuple(warmed_ema(values, period) for period in ordered)
+
+
 def normalized_slope(
     values: Sequence[float], atr: Optional[float], lookback: int
 ) -> Optional[float]:
@@ -584,18 +613,11 @@ def build_trend_facts(
     closes = tuple(bar.close for bar in series)
     return TrendFacts(
         ema_periods=tuple(ema_periods),
-        ema_values=ema_stack(closes, ema_periods),
+        ema_values=warmed_ema_stack(closes, ema_periods),
+        prior_ema_values=warmed_ema_stack(closes[:-1], ema_periods),
         slope_lookback=atr_period,
-        # ⚠️ LATENT COUPLING, deliberately left (2026-08-10, §3-J — flagged rather than half-fixed):
-        # this ATR is RAW, and ``candles()`` hands over the whole fetched window, so this recorded
-        # fact is a function of fetch DEPTH. Raising the H1 floor to 495 therefore shifts the H1
-        # ``trend_facts`` rows at that boundary. Tolerated here because the block has zero judgment
-        # consumers (2026-08-10 감사) — it is a census record, not a decision input. The obvious
-        # patch (``warmed_wilder_atr``) is NOT the right one: it imposes a 140-bar floor on EVERY
-        # timeframe, which would silently abstain the M1 block and leave M5 with 4 bars of headroom.
-        # The real fix is a pinned per-timeframe suffix for this producer — its own slice.
         slope_atr_per_bar=normalized_slope(
-            closes, wilder_atr(series, atr_period), atr_period
+            closes, warmed_wilder_atr(series, atr_period), atr_period
         ),
     )
 
@@ -1000,6 +1022,7 @@ __all__ = [
     "BAR_FLOW_LOOKBACK",
     "BAR_FLOW_MIN_SAMPLES",
     "DEFAULT_EMA_STACK_PERIODS",
+    "EMA_WARMUP_FACTOR",
     "RANGE_VOL_BASELINE",
     "RANGE_VOL_MIN_SAMPLES",
     "RANGE_VOL_PERIOD",
@@ -1012,6 +1035,7 @@ __all__ = [
     "build_bar_flow_facts",
     "build_range_vol_facts",
     "build_trend_facts",
+    "ema_lookback",
     "confirmed_swing_highs",
     "confirmed_swing_lows",
     "cumulative_volume_delta",
@@ -1019,6 +1043,8 @@ __all__ = [
     "cvd_slope_per_bar",
     "ema_series",
     "ema_stack",
+    "warmed_ema",
+    "warmed_ema_stack",
     "garman_klass_variance",
     "anis_lloyd_expected_rs",
     "hurst_exponent",

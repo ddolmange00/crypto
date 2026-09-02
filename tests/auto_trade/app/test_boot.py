@@ -11,6 +11,9 @@ fix queries row existence directly (``AuthorityVersionStore.is_uninitialized``).
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
+
+import pytest
 
 from auto_trade.app.boot import AppBoot
 from auto_trade.app.venue_bracket import config_bracket_version
@@ -103,6 +106,36 @@ def test_kill_tripped_before_publish_is_not_mistaken_for_a_fresh_boot(tmp_path) 
     state = effect_store.authority_store().read()
     assert state.kill_entries is True
     assert state.kill_reason == "drawdown:limit"
+
+
+def test_shrunken_symbol_config_with_open_positions_fails_boot_loudly(tmp_path) -> None:
+    # ④ Config-shrink gate (CR-4 MAJOR-1): an open shadow position whose symbol was dropped from
+    # ``config.symbols`` must fail the boot LOUDLY. Without the gate the boot succeeds and the
+    # portfolio reducer then fails EVERY kill tick (its cluster map is derived from config.symbols)
+    # — a durable kill latches while the position sits permanently unmanaged, silently.
+    config = _config()  # BTCUSDT, ETHUSDT
+    boot, effect_store = _boot(tmp_path, config)
+    effect_store.read_shadow_account = lambda: SimpleNamespace(
+        open_positions=(SimpleNamespace(symbol="SOLUSDT"),)
+    )
+
+    with pytest.raises(RuntimeError, match="SOLUSDT"):
+        _open_and_reconcile(boot)
+
+
+def test_open_position_within_config_symbols_passes_the_shrink_gate(tmp_path) -> None:
+    # ④b The gate only fires on genuinely orphaned symbols: a position covered by config.symbols
+    # falls through to the normal open-position path (no reconciler wired here -> fail-closed
+    # protective-only report, exactly the pre-gate behavior).
+    config = _config()
+    boot, effect_store = _boot(tmp_path, config)
+    effect_store.read_shadow_account = lambda: SimpleNamespace(
+        open_positions=(SimpleNamespace(symbol="BTCUSDT"),)
+    )
+
+    report = _open_and_reconcile(boot)
+
+    assert report.ready_for_new_entries is False
 
 
 def test_fail_closed_read_does_not_clear_a_real_kill(tmp_path) -> None:

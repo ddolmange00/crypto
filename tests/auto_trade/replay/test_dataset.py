@@ -148,6 +148,9 @@ def test_url_assembly_matches_the_measured_archive_layout() -> None:
     assert plan[("markPriceKlines", "1h", "2025-06-02")].url == (
         f"{base}/daily/markPriceKlines/BTCUSDT/1h/BTCUSDT-1h-2025-06-02.zip"
     )
+    assert plan[("markPriceKlines", "1m", "2025-05-31")].url == (
+        f"{base}/daily/markPriceKlines/BTCUSDT/1m/BTCUSDT-1m-2025-05-31.zip"
+    )
     # bookTicker/metrics/fundingRate는 interval 디렉터리가 없다(시리즈명이 파일명에 들어간다).
     assert plan[("bookTicker", "", "2025-06-01")].url == (
         f"{base}/daily/bookTicker/BTCUSDT/BTCUSDT-bookTicker-2025-06-01.zip"
@@ -169,8 +172,8 @@ def test_plan_is_deterministic_and_independent_of_interval_input_order() -> None
 
     assert ascending.dataset_id == shuffled.dataset_id
     assert [p.url for p in ascending.plan()] == [p.url for p in shuffled.plan()]
-    # 2일 창 × 2 interval × klines/markPrice = 8, bookTicker 2, metrics 2, fundingRate 1
-    assert len(ascending.plan()) == 13
+    # Base 13 files + one causal pre-window 1m mark seed for funding-history enrichment.
+    assert len(ascending.plan()) == 14
 
 
 def test_recent_days_window_is_inclusive_on_both_ends() -> None:
@@ -326,13 +329,13 @@ def test_excluding_an_optional_series_changes_the_dataset_identity_and_the_plan(
         "fundingRate",
     ]
     assert not [planned for planned in lean.plan() if planned.series == "bookTicker"]
-    # 2일 창 × 2 interval × klines/markPrice = 8, metrics 2, fundingRate 1 (bookTicker 0)
-    assert len(lean.plan()) == 11
-    # 하위호환: 제외가 없으면 spec digest 입력이 이 기능 이전과 바이트 단위로 같다 — 이미
-    # 축복된 30일 프로브 데이터셋의 실제 디렉터리 이름(2026-08-16 디스크 실측)이 그대로 나온다.
+    # Base 11 files + the causal pre-window 1m mark seed.
+    assert len(lean.plan()) == 12
+    # Seed support is identity-bearing: the same execution dates cannot alias an older manifest
+    # that omitted the pre-window funding mark evidence.
     assert (
         DatasetSpec.for_recent_days("BTCUSDT", 30, end_date=date(2026, 7, 30)).dataset_id
-        == "BTCUSDT_2026-07-01_2026-07-30_3c5a186bee3f"
+        == "BTCUSDT_2026-07-01_2026-07-30_494b74e62725"
     )
 
 
@@ -438,7 +441,7 @@ def test_cli_skip_series_plans_without_the_excluded_series(tmp_path: Path, caplo
         "plan excluded: series=bookTicker files=0 (never requested — --skip-series)", ""
     )
     assert "plan excluded: series=bookTicker files=0" in messages
-    assert "plan total: files=11" in messages
+    assert "plan total: files=12" in messages
 
 
 def test_cli_refuses_to_skip_a_required_series(tmp_path: Path) -> None:
@@ -701,7 +704,7 @@ def test_dry_run_prints_the_plan_without_downloading(tmp_path: Path, caplog) -> 
         "BTCUSDT-fundingRate-2025-06.zip" in messages
     )
     assert "plan count: series=metrics files=2" in messages
-    assert "plan total: files=13" in messages
+    assert "plan total: files=14" in messages
 
 
 def test_cli_rejects_symbols_outside_the_approved_universe(tmp_path: Path) -> None:

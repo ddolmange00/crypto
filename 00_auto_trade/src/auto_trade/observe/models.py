@@ -18,6 +18,11 @@ from auto_trade.observe.health import (
 )
 from auto_trade.observe.quality import Observed
 
+TREND_FACT_VERSION = "trend_fixed_suffix_v2"
+BAR_FLOW_FACT_VERSION = "bar_flow_prior_baseline_v1"
+RANGE_VOL_FACT_VERSION = "range_vol_prior_baseline_v1"
+DERIVED_FACT_CUTOFF_LATEST = "include_latest_closed"
+
 
 def _aware(value: datetime, name: str) -> None:
     if value.tzinfo is None or value.utcoffset() is None:
@@ -276,6 +281,9 @@ class TrendFacts:
     ema_values: Tuple[Optional[float], ...]
     slope_lookback: int
     slope_atr_per_bar: Optional[float]
+    prior_ema_values: Tuple[Optional[float], ...] = ()
+    formula_version: str = TREND_FACT_VERSION
+    cutoff_policy: str = DERIVED_FACT_CUTOFF_LATEST
 
     def __post_init__(self) -> None:
         periods = tuple(self.ema_periods)
@@ -292,6 +300,12 @@ class TrendFacts:
         for value in values:
             if value is not None and (not math.isfinite(value) or value <= 0):
                 raise ValueError("trend facts EMA values must be finite and positive")
+        prior_values = tuple(self.prior_ema_values)
+        if prior_values and len(prior_values) != len(periods):
+            raise ValueError("trend facts prior EMA values must align 1:1 to the periods")
+        for value in prior_values:
+            if value is not None and (not math.isfinite(value) or value <= 0):
+                raise ValueError("trend facts prior EMA values must be finite and positive")
         if (
             isinstance(self.slope_lookback, bool)
             or not isinstance(self.slope_lookback, int)
@@ -300,17 +314,34 @@ class TrendFacts:
             raise ValueError("trend facts slope_lookback must be an integer of at least two")
         if self.slope_atr_per_bar is not None and not math.isfinite(self.slope_atr_per_bar):
             raise ValueError("trend facts slope_atr_per_bar must be finite when present")
+        version = self.formula_version.strip()
+        cutoff = self.cutoff_policy.strip()
+        if not version or not cutoff:
+            raise ValueError("trend facts formula_version and cutoff_policy must be non-empty")
         object.__setattr__(self, "ema_periods", periods)
         object.__setattr__(self, "ema_values", values)
+        object.__setattr__(self, "prior_ema_values", prior_values)
+        object.__setattr__(self, "formula_version", version)
+        object.__setattr__(self, "cutoff_policy", cutoff)
 
-    def ema(self, period: int) -> Optional[float]:
+    def ema(
+        self, period: int, *, cutoff_policy: str = DERIVED_FACT_CUTOFF_LATEST
+    ) -> Optional[float]:
         """The current EMA of ``period``, or ``None`` when the window was too short.
 
         Raises for a period this fact does not carry: an undeclared period is a wiring
         error, and returning ``None`` for it would be indistinguishable from "declared but
         not yet seeded" (fail-closed rather than silently neutral).
         """
-        for declared, value in zip(self.ema_periods, self.ema_values):
+        if cutoff_policy == DERIVED_FACT_CUTOFF_LATEST:
+            values = self.ema_values
+        elif cutoff_policy == "prior_prefix":
+            if not self.prior_ema_values:
+                return None
+            values = self.prior_ema_values
+        else:
+            raise ValueError(f"unsupported trend EMA cutoff policy {cutoff_policy}")
+        for declared, value in zip(self.ema_periods, values):
             if declared == period:
                 return value
         raise ValueError(f"trend facts carry no EMA period {period}")
@@ -355,6 +386,8 @@ class BarFlowFacts:
     delta_z_baseline_bars: int
     cvd_slope: Optional[float]
     divergence: Optional[float]
+    formula_version: str = BAR_FLOW_FACT_VERSION
+    cutoff_policy: str = DERIVED_FACT_CUTOFF_LATEST
 
     def __post_init__(self) -> None:
         if (
@@ -383,6 +416,12 @@ class BarFlowFacts:
             value = getattr(self, name)
             if value is not None and not -1.0 <= value <= 1.0:
                 raise ValueError(f"bar flow facts {name} must lie in [-1, +1]")
+        version = self.formula_version.strip()
+        cutoff = self.cutoff_policy.strip()
+        if not version or not cutoff:
+            raise ValueError("bar flow facts formula_version and cutoff_policy must be non-empty")
+        object.__setattr__(self, "formula_version", version)
+        object.__setattr__(self, "cutoff_policy", cutoff)
 
 
 @dataclass(frozen=True)
@@ -421,6 +460,8 @@ class RangeVolFacts:
     gk_pct: Optional[float]
     samples: int
     baseline_bars: int
+    formula_version: str = RANGE_VOL_FACT_VERSION
+    cutoff_policy: str = DERIVED_FACT_CUTOFF_LATEST
 
     def __post_init__(self) -> None:
         for name in ("samples", "baseline_bars"):
@@ -448,6 +489,12 @@ class RangeVolFacts:
                 raise ValueError(
                     "range vol facts gk_pct cannot be present with an empty baseline"
                 )
+        version = self.formula_version.strip()
+        cutoff = self.cutoff_policy.strip()
+        if not version or not cutoff:
+            raise ValueError("range vol facts formula_version and cutoff_policy must be non-empty")
+        object.__setattr__(self, "formula_version", version)
+        object.__setattr__(self, "cutoff_policy", cutoff)
 
 
 @dataclass(frozen=True)
@@ -494,6 +541,93 @@ class OrderBookSnapshot:
             raise ValueError("crossed order book")
         if self.received_at is not None:
             _aware(self.received_at, "received_at")
+
+
+@dataclass(frozen=True)
+class OrderBookImbalanceFact:
+    """Sign-free D6 depth census fact over one symmetric mid-price band."""
+
+    symbol: str
+    usable: bool
+    reason: str
+    formula_version: str
+    window_bps: float
+    bid_notional: Optional[float]
+    ask_notional: Optional[float]
+    imbalance: Optional[float]
+    spread_bps: Optional[float]
+    bid_levels: int
+    ask_levels: int
+    last_update_id: Optional[int]
+    received_at: Optional[datetime]
+    available_at: datetime
+    fresh_until: Optional[datetime]
+    requested_limit: int = 100
+    bid_band_covered: bool = False
+    ask_band_covered: bool = False
+
+    def __post_init__(self) -> None:
+        symbol = self.symbol.strip().upper()
+        reason = self.reason.strip()
+        version = self.formula_version.strip()
+        if not symbol or not reason or not version:
+            raise ValueError("OBI symbol, reason and formula_version must be non-empty")
+        if not math.isfinite(self.window_bps) or self.window_bps <= 0:
+            raise ValueError("OBI window_bps must be finite and positive")
+        for name in ("bid_levels", "ask_levels", "requested_limit"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"OBI {name} must be an integer")
+        if min(self.bid_levels, self.ask_levels) < 0 or self.requested_limit <= 0:
+            raise ValueError("OBI level counts must be non-negative")
+        if not isinstance(self.bid_band_covered, bool) or not isinstance(
+            self.ask_band_covered, bool
+        ):
+            raise ValueError("OBI band coverage flags must be bools")
+        _aware(self.available_at, "available_at")
+        if self.received_at is not None:
+            _aware(self.received_at, "received_at")
+        if self.fresh_until is not None:
+            _aware(self.fresh_until, "fresh_until")
+        if self.last_update_id is not None and (
+            isinstance(self.last_update_id, bool)
+            or not isinstance(self.last_update_id, int)
+            or self.last_update_id < 0
+        ):
+            raise ValueError("OBI last_update_id must be a non-negative integer")
+        numeric = (self.bid_notional, self.ask_notional, self.imbalance, self.spread_bps)
+        if any(value is not None and not math.isfinite(value) for value in numeric):
+            raise ValueError("OBI numeric values must be finite or None")
+        if self.imbalance is not None and not -1.0 <= self.imbalance <= 1.0:
+            raise ValueError("OBI imbalance must be in [-1, 1]")
+        if self.bid_notional is not None and self.bid_notional < 0:
+            raise ValueError("OBI bid_notional must be non-negative")
+        if self.ask_notional is not None and self.ask_notional < 0:
+            raise ValueError("OBI ask_notional must be non-negative")
+        if self.spread_bps is not None and self.spread_bps < 0:
+            raise ValueError("OBI spread_bps must be non-negative")
+        if (
+            self.received_at is not None
+            and self.fresh_until is not None
+            and self.fresh_until < self.received_at
+        ):
+            raise ValueError("OBI fresh_until cannot precede received_at")
+        if self.usable:
+            if any(value is None for value in numeric):
+                raise ValueError("usable OBI fact requires every numeric value")
+            if self.received_at is None or self.fresh_until is None or self.last_update_id is None:
+                raise ValueError("usable OBI fact requires sequence and freshness coordinates")
+            if self.available_at != self.received_at:
+                raise ValueError("REST OBI availability must equal physical receive time")
+            if self.reason != "observed":
+                raise ValueError("usable OBI reason must be observed")
+            if not self.bid_band_covered or not self.ask_band_covered:
+                raise ValueError("usable OBI requires full symmetric-band coverage")
+            if (self.bid_notional or 0.0) + (self.ask_notional or 0.0) <= 0.0:
+                raise ValueError("usable OBI requires positive total notional")
+        object.__setattr__(self, "symbol", symbol)
+        object.__setattr__(self, "reason", reason)
+        object.__setattr__(self, "formula_version", version)
 
 
 @dataclass(frozen=True)
@@ -721,6 +855,7 @@ class SymbolSnapshot:
     range_vol_facts: Mapping[Timeframe, "RangeVolFacts"] = _NO_RANGE_VOL_FACTS
     funding_settlements: Tuple[FundingSettlementFact, ...] = ()
     funding_schedule: Optional[FundingScheduleFact] = None
+    orderbook_imbalance: Optional[OrderBookImbalanceFact] = None
 
     def __post_init__(self) -> None:
         frame_id = self.frame_id.strip()
@@ -799,6 +934,13 @@ class SymbolSnapshot:
                 raise ValueError("funding_schedule must be FundingScheduleFact")
             if self.funding_schedule.available_at > self.captured_at:
                 raise ValueError("funding schedule cannot be known after snapshot capture")
+        if self.orderbook_imbalance is not None:
+            if not isinstance(self.orderbook_imbalance, OrderBookImbalanceFact):
+                raise ValueError("orderbook_imbalance must be an OrderBookImbalanceFact")
+            if self.orderbook_imbalance.symbol != symbol:
+                raise ValueError("orderbook_imbalance symbol differs from snapshot")
+            if self.orderbook_imbalance.available_at > self.captured_at:
+                raise ValueError("orderbook_imbalance is future-dated")
 
         object.__setattr__(self, "frame_id", frame_id)
         object.__setattr__(self, "symbol", symbol)

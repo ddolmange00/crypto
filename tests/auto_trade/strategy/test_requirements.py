@@ -5,15 +5,29 @@ from datetime import timedelta
 
 import pytest
 
-from auto_trade.observe.models import CandleBar, MarketRegime, Timeframe
+from auto_trade.observe.models import (
+    TREND_FACT_VERSION,
+    CandleBar,
+    MarketRegime,
+    Timeframe,
+    TrendFacts,
+)
+from auto_trade.observe.macro_alignment import from_market_context
+from auto_trade.observe.macro_calendar import resolve_event_context
+from auto_trade.observe.market_context import MacroField, MarketContext, UsMarketContext
+from auto_trade.observe.us_session import MacroFreshness, UsSessionState
 from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.evaluator import StrategyEvaluator
 from auto_trade.strategy.models import EvidenceGroup, OpinionDisposition, Side
 from auto_trade.strategy.requirements import effective_candle_bars, requirement_disqualifiers
 from auto_trade.strategy.spec import (
     CandleRequirement,
+    DerivedOrgan,
     FieldValueKind,
     GapPolicy,
+    MacroRequirement,
+    OrganCutoffPolicy,
+    OrganRequirement,
     StrategyFieldRequirement,
     StrategySpec,
     StrategyState,
@@ -136,6 +150,41 @@ def test_invalid_strategy_requirement_configuration_is_rejected() -> None:
             GapPolicy.REJECT,
             indicator_period_parameters=("mystery_period",),
         )
+    with pytest.raises(ValueError, match="required_fields"):
+        MacroRequirement(
+            name="us_equity",
+            required_fields=frozenset(),
+            minimum_coverage=1.0,
+            accept_session_closed=False,
+            max_context_age_seconds=600.0,
+        )
+    with pytest.raises(ValueError, match="minimum_coverage"):
+        MacroRequirement(
+            name="us_equity",
+            required_fields=frozenset({"SPY"}),
+            minimum_coverage=0.0,
+            accept_session_closed=False,
+            max_context_age_seconds=600.0,
+        )
+    with pytest.raises(ValueError, match="declared together"):
+        _spec(macro_requirements=(_macro_requirement(),))
+    with pytest.raises(ValueError, match="declared together"):
+        _spec(
+            required_evidence=frozenset(
+                {EvidenceGroup.STRUCTURE, EvidenceGroup.CROSS_ASSET_MACRO}
+            )
+        )
+    with pytest.raises(ValueError, match="share a declared candle timeframe"):
+        _spec(
+            organ_requirements=(
+                OrganRequirement(
+                    DerivedOrgan.TREND,
+                    Timeframe.H1,
+                    frozenset({"ema:20"}),
+                    TREND_FACT_VERSION,
+                ),
+            )
+        )
 
 
 def test_recursive_indicator_period_is_bound_to_the_effective_candle_window() -> None:
@@ -239,6 +288,85 @@ def test_missing_candle_or_wrong_regime_abstains_before_detector_execution() -> 
         assert all(item.disposition is OpinionDisposition.ABSTAIN for item in opinions)
 
 
+def test_organ_requirement_checks_presence_version_cutoff_and_members() -> None:
+    requirement = OrganRequirement(
+        DerivedOrgan.TREND,
+        Timeframe.M15,
+        frozenset({"ema:20"}),
+        TREND_FACT_VERSION,
+    )
+    spec = _spec(organ_requirements=(requirement,))
+    base = _valid_snapshot()
+
+    assert "required_organ_missing:trend:15m" in requirement_disqualifiers(
+        DetectionContext(base, _book(), spec, NOW)
+    )
+
+    def reasons(fact: TrendFacts):
+        snapshot = replace(base, trend_facts={Timeframe.M15: fact})
+        return requirement_disqualifiers(DetectionContext(snapshot, _book(), spec, NOW))
+
+    assert not any(
+        item.startswith("required_organ_")
+        for item in reasons(TrendFacts((20,), (100.0,), 14, None))
+    )
+    assert "required_organ_version:trend:15m" in reasons(
+        TrendFacts((20,), (100.0,), 14, None, formula_version="old")
+    )
+    assert "required_organ_member_missing:trend:15m:ema:20" in reasons(
+        TrendFacts((20,), (None,), 14, None)
+    )
+
+    prior_requirement = replace(
+        requirement,
+        cutoff_policy=OrganCutoffPolicy.PRIOR_PREFIX,
+    )
+    prior_spec = _spec(organ_requirements=(prior_requirement,))
+    prior_snapshot = replace(
+        base,
+        trend_facts={
+            Timeframe.M15: TrendFacts(
+                (20,),
+                (101.0,),
+                14,
+                None,
+                prior_ema_values=(100.0,),
+            )
+        },
+    )
+    assert not any(
+        item.startswith("required_organ_")
+        for item in requirement_disqualifiers(
+            DetectionContext(prior_snapshot, _book(), prior_spec, NOW)
+        )
+    )
+
+
+def test_parameter_bound_ema_requirement_fails_closed_without_raising() -> None:
+    requirement = OrganRequirement(
+        DerivedOrgan.TREND,
+        Timeframe.M15,
+        frozenset(),
+        TREND_FACT_VERSION,
+        ema_period_parameters=("probe_ema_period",),
+    )
+    spec = _spec(
+        parameters={"probe_ema_period": 30.0},
+        organ_requirements=(requirement,),
+    )
+    snapshot = replace(
+        _valid_snapshot(),
+        trend_facts={
+            Timeframe.M15: TrendFacts((20,), (100.0,), 14, None)
+        },
+    )
+
+    assert requirement.resolved_members(spec.parameters) == frozenset({"ema:30"})
+    assert requirement_disqualifiers(
+        DetectionContext(snapshot, _book(), spec, NOW)
+    ) == ("required_organ_member_missing:trend:15m:ema:30",)
+
+
 def test_unsupported_side_is_explicit_abstain_while_supported_side_evaluates() -> None:
     detector = ProbeDetector()
     snapshot = _valid_snapshot()
@@ -252,6 +380,144 @@ def test_unsupported_side_is_explicit_abstain_while_supported_side_evaluates() -
     assert detector.calls == 1
     assert "unsupported_side" in by_side[Side.SHORT].disqualifiers
     assert by_side[Side.SHORT].disposition is OpinionDisposition.ABSTAIN
+
+
+def _macro_fact(
+    *,
+    freshness: MacroFreshness = MacroFreshness.FRESH,
+    resolved_at=NOW,
+):
+    context = MarketContext(
+        resolved_at=resolved_at,
+        us_market=UsMarketContext(
+            resolved_at=resolved_at,
+            session_state=(
+                UsSessionState.REGULAR
+                if freshness is MacroFreshness.FRESH
+                else UsSessionState.CLOSED_WEEKEND
+            ),
+            fields={
+                "SPY": MacroField(
+                    name="SPY",
+                    kind="etf",
+                    value=650.0,
+                    change_pct=0.4,
+                    prev_close=647.4,
+                    event_time=resolved_at - timedelta(seconds=30),
+                    freshness=freshness,
+                ),
+                "QQQ": MacroField(
+                    name="QQQ",
+                    kind="etf",
+                    value=None,
+                    event_time=None,
+                    freshness=MacroFreshness.DEAD,
+                ),
+            },
+        ),
+        events=resolve_event_context(resolved_at),
+    )
+    return from_market_context(context)
+
+
+def _macro_requirement(*, accept_session_closed=False, minimum_coverage=0.5):
+    return MacroRequirement(
+        name="us_equity",
+        required_fields=frozenset({"SPY", "QQQ"}),
+        minimum_coverage=minimum_coverage,
+        accept_session_closed=accept_session_closed,
+        max_context_age_seconds=600.0,
+    )
+
+
+def test_macro_requirement_is_scoped_to_declaring_strategy_and_coverage() -> None:
+    base = DetectionContext(_valid_snapshot(), _book(), _spec(), NOW)
+    assert not any(reason.startswith("macro_") for reason in requirement_disqualifiers(base))
+
+    macro_evidence = frozenset(
+        {EvidenceGroup.STRUCTURE, EvidenceGroup.CROSS_ASSET_MACRO}
+    )
+    spec = _spec(
+        required_evidence=macro_evidence,
+        macro_requirements=(_macro_requirement(),),
+    )
+    valid = DetectionContext(
+        _valid_snapshot(), _book(), spec, NOW, macro_alignment=_macro_fact()
+    )
+    assert not any(reason.startswith("macro_") for reason in requirement_disqualifiers(valid))
+
+    too_strict = _spec(
+        required_evidence=macro_evidence,
+        macro_requirements=(_macro_requirement(minimum_coverage=1.0),)
+    )
+    reasons = requirement_disqualifiers(
+        DetectionContext(
+            _valid_snapshot(), _book(), too_strict, NOW, macro_alignment=_macro_fact()
+        )
+    )
+    assert "macro_feed_unavailable:us_equity" in reasons
+
+
+def test_macro_requirement_distinguishes_closed_session_from_dead_or_stale() -> None:
+    closed_fact = _macro_fact(freshness=MacroFreshness.SESSION_CLOSED)
+    macro_evidence = frozenset(
+        {EvidenceGroup.STRUCTURE, EvidenceGroup.CROSS_ASSET_MACRO}
+    )
+    closed_spec = _spec(
+        required_evidence=macro_evidence,
+        macro_requirements=(_macro_requirement(),),
+    )
+    reasons = requirement_disqualifiers(
+        DetectionContext(
+            _valid_snapshot(), _book(), closed_spec, NOW, macro_alignment=closed_fact
+        )
+    )
+    assert "macro_session_closed:us_equity" in reasons
+
+    accepted_spec = _spec(
+        required_evidence=macro_evidence,
+        macro_requirements=(_macro_requirement(accept_session_closed=True),)
+    )
+    accepted = requirement_disqualifiers(
+        DetectionContext(
+            _valid_snapshot(), _book(), accepted_spec, NOW, macro_alignment=closed_fact
+        )
+    )
+    assert not any(reason.startswith("macro_") for reason in accepted)
+
+    stale = _macro_fact(resolved_at=NOW - timedelta(seconds=601))
+    stale_reasons = requirement_disqualifiers(
+        DetectionContext(
+            _valid_snapshot(), _book(), accepted_spec, NOW, macro_alignment=stale
+        )
+    )
+    assert "macro_context_stale:us_equity" in stale_reasons
+
+
+def test_closed_session_does_not_mask_an_independent_feed_gap() -> None:
+    strict = _spec(
+        required_evidence=frozenset(
+            {EvidenceGroup.STRUCTURE, EvidenceGroup.CROSS_ASSET_MACRO}
+        ),
+        macro_requirements=(
+            _macro_requirement(
+                accept_session_closed=False,
+                minimum_coverage=1.0,
+            ),
+        ),
+    )
+    reasons = requirement_disqualifiers(
+        DetectionContext(
+            _valid_snapshot(),
+            _book(),
+            strict,
+            NOW,
+            macro_alignment=_macro_fact(freshness=MacroFreshness.SESSION_CLOSED),
+        )
+    )
+
+    assert "macro_feed_unavailable:us_equity" in reasons
+    assert "macro_session_closed:us_equity" not in reasons
 
 
 def test_pilot_specs_declare_exact_regime_and_closed_candle_requirements() -> None:

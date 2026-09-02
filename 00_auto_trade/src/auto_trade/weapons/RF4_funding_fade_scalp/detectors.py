@@ -52,10 +52,10 @@ from auto_trade.strategy.primitives import (
     candles,
     clamp01,
     detection,
-    ema,
     ema_lookback,
     integer_parameter,
     parameter,
+    trend_ema,
     usable,
 )
 
@@ -192,8 +192,10 @@ class FundingContrarianFadeDetector:
             return None
 
         closes_1h = tuple(bar.close for bar in available_1h[-ema_window_1h:])
-        ema_fast_1h = ema(closes_1h, ema_fast_period)
-        ema_slow_1h = ema(closes_1h, ema_slow_period)
+        ema_fast_1h = trend_ema(context, Timeframe.H1, ema_fast_period)
+        ema_slow_1h = trend_ema(context, Timeframe.H1, ema_slow_period)
+        if ema_fast_1h is None or ema_slow_1h is None:
+            return None
 
         prior, trigger = bars_15m[:-1], bars_15m[-1]
         atr = warmed_wilder_atr(available_15m[:-1], atr_period)

@@ -10,7 +10,9 @@ from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.models import EvidenceGroup, Side
 from auto_trade.strategy.pattern_primitives import PatternGeometry
 from auto_trade.weapons.C2_bear_continuation_swing.detectors import (
+    AscendingTriangleStructureDetector,
     BearFlagStructureDetector,
+    BullFlagStructureDetector,
     DescendingTriangleStructureDetector,
     _wilder_adx,
 )
@@ -88,11 +90,24 @@ def _context(series, *, parameters=None):
     )
 
 
-def _opinion(detection):
+def _reflect(series, axis=210.0):
+    return tuple(
+        replace(
+            bar,
+            open=axis - bar.open,
+            high=axis - bar.low,
+            low=axis - bar.high,
+            close=axis - bar.close,
+        )
+        for bar in series
+    )
+
+
+def _opinion(detection, *, side=Side.SHORT):
     return combine_detections(
         WEAPON.spec,
         (detection,),
-        side=Side.SHORT,
+        side=side,
         symbol="BTCUSDT",
         frame_id="frame-1",
         evaluated_at=NOW,
@@ -150,6 +165,39 @@ def test_c2_adx_threshold_is_inclusive_and_parameter_owned() -> None:
     assert detector.evaluate(
         _context(series, parameters={"c2_adx_min": adx + 0.001})
     ) is None
+
+
+@pytest.mark.parametrize(
+    ("detector", "series", "pattern_type"),
+    (
+        (BullFlagStructureDetector(), _bear_flag(), "bull_flag"),
+        (
+            AscendingTriangleStructureDetector(),
+            _descending_triangle(),
+            "ascending_triangle",
+        ),
+    ),
+)
+def test_c2_long_detectors_are_price_reflections_without_future_bars(
+    detector, series, pattern_type
+) -> None:
+    reflected = _reflect(series)
+    detection = detector.evaluate(_context(reflected))
+
+    assert detection is not None
+    assert detection.side is Side.LONG
+    assert detection.observed_at == reflected[-1].close_time
+    assert detection.facts["pattern_type"] == pattern_type
+    neckline = next(
+        anchor for anchor in detection.micro_anchors
+        if anchor.kind.value == "pattern_neckline"
+    )
+    invalidation = next(
+        anchor for anchor in detection.micro_anchors
+        if anchor.kind.value == "pattern_invalidity"
+    )
+    assert neckline.role.value == "resistance"
+    assert invalidation.role.value == "support"
 
 
 def test_descending_triangle_requires_strictly_lower_highs_and_close_break() -> None:
@@ -223,10 +271,60 @@ def test_c2_blueprint_rejects_levelbook_structure_beyond_measured_cap() -> None:
     assert result.code == "pattern_target_missing"
 
 
-def test_c2_manifest_is_short_only_with_exact_two_subtype_detectors() -> None:
-    assert WEAPON.spec.supported_sides == frozenset({Side.SHORT})
+def test_c2_long_blueprint_has_mirrored_stop_target_and_trigger_geometry() -> None:
+    series = _reflect(_bear_flag())
+    snapshot = _snapshot(regime=MarketRegime.TREND, m15=series)
+    detection = BullFlagStructureDetector().evaluate(_context(series))
+    assert detection is not None
+
+    result = materialize_scenario(
+        _opinion(detection, side=Side.LONG),
+        _book(),
+        snapshot,
+        BlueprintRegistry((WEAPON.blueprint,)),
+    )
+
+    assert result.action is MaterializationAction.MATERIALIZED
+    assert result.candidate is not None
+    candidate = result.candidate
+    assert candidate.side is Side.LONG
+    assert candidate.legs[0].trigger.event == "c2_bull_cont_retest"
+    assert candidate.invalidation.boundary < candidate.legs[0].band.low
+    assert candidate.payoff.targets[0].band.low > candidate.legs[0].band.high
+
+
+def test_c2_long_opinion_rejects_a_short_only_pattern_subtype() -> None:
+    series = _reflect(_bear_flag())
+    detection = BullFlagStructureDetector().evaluate(_context(series))
+    assert detection is not None
+    geometry = detection.micro_anchors[0].geometry_payload
+    assert isinstance(geometry, PatternGeometry)
+    mismatched = replace(geometry, pattern_type="bear_flag")
+    detection = replace(
+        detection,
+        micro_anchors=tuple(
+            replace(anchor, geometry_payload=mismatched)
+            for anchor in detection.micro_anchors
+        ),
+    )
+
+    result = materialize_scenario(
+        _opinion(detection, side=Side.LONG),
+        _book(),
+        _snapshot(regime=MarketRegime.TREND, m15=series),
+        BlueprintRegistry((WEAPON.blueprint,)),
+    )
+
+    assert result.action is MaterializationAction.REJECT
+    assert result.code == "pattern_subtype_unsupported"
+
+
+def test_c2_manifest_is_direction_symmetric_with_exact_four_subtype_detectors() -> None:
+    assert WEAPON.spec.supported_sides == frozenset({Side.LONG, Side.SHORT})
     assert WEAPON.spec.required_evidence == frozenset({EvidenceGroup.STRUCTURE})
     assert WEAPON.spec.detector_ids == (
         "c2_bear_flag_structure",
         "c2_descending_triangle_structure",
+        "c2_bull_flag_structure",
+        "c2_ascending_triangle_structure",
     )

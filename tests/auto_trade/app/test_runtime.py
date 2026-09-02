@@ -93,7 +93,7 @@ def test_runtime_rejects_unvalidated_weapon_id_set() -> None:
             config=RuntimeConfig(mode=RuntimeMode.SHADOW),
             boot=boot,
             workers=WorkerSpy(boot.events),
-            scan=ScanSpy(),
+            scan_runner=ScanSpy().run_scan,
             weapons=frozenset({"A_pullback_swing"}),  # type: ignore[arg-type]
         )
 
@@ -106,7 +106,7 @@ def test_boot_order_reconciles_before_workers_and_stop_cleans_up_in_reverse() ->
             config=RuntimeConfig(mode=RuntimeMode.SHADOW),
             boot=boot,
             workers=workers,
-            scan=ScanSpy(),
+            scan_runner=ScanSpy().run_scan,
             weapons=WEAPON_ASSEMBLY,
         )
         await controller.start()
@@ -143,7 +143,7 @@ def test_boot_failure_never_starts_workers_and_releases_resources() -> None:
             config=RuntimeConfig(mode=RuntimeMode.SHADOW),
             boot=boot,
             workers=workers,
-            scan=ScanSpy(),
+            scan_runner=ScanSpy().run_scan,
             weapons=WEAPON_ASSEMBLY,
         )
         with pytest.raises(RuntimeError, match="reconcile failed"):
@@ -167,7 +167,7 @@ def test_start_and_stop_are_idempotent_and_scan_uses_one_public_port() -> None:
             config=RuntimeConfig(mode=RuntimeMode.SHADOW),
             boot=boot,
             workers=workers,
-            scan=scan,
+            scan_runner=scan.run_scan,
             weapons=WEAPON_ASSEMBLY,
         )
         await controller.start()
@@ -200,7 +200,7 @@ def test_incomplete_reconcile_starts_protective_workers_but_never_entry(report) 
             config=RuntimeConfig(mode=RuntimeMode.SHADOW),
             boot=boot,
             workers=workers,
-            scan=ScanSpy(),
+            scan_runner=ScanSpy().run_scan,
             weapons=WEAPON_ASSEMBLY,
         )
         await controller.start()
@@ -227,7 +227,7 @@ def test_partial_worker_start_failure_still_stops_children_closes_store_and_rele
             config=RuntimeConfig(mode=RuntimeMode.SHADOW),
             boot=boot,
             workers=workers,
-            scan=ScanSpy(),
+            scan_runner=ScanSpy().run_scan,
             weapons=WEAPON_ASSEMBLY,
         )
         with pytest.raises(RuntimeError, match="child start failed"):
@@ -241,33 +241,73 @@ def test_partial_worker_start_failure_still_stops_children_closes_store_and_rele
     assert controller.health().phase is RuntimePhase.FAILED
 
 
-def test_stop_cleanup_attempts_every_resource_and_reports_all_failures() -> None:
-    class FailingCleanupBoot(BootSpy):
-        async def close_store(self) -> None:
-            self.events.append("store.close")
-            raise RuntimeError("close failed")
-
+def test_worker_stop_failure_preserves_store_and_lease_then_retry_releases_both() -> None:
     class FailingStopWorkers(WorkerSpy):
+        fail = True
+
         async def stop(self) -> None:
             self.events.append("workers.stop")
-            raise RuntimeError("stop failed")
+            if self.fail:
+                raise RuntimeError("stop failed")
+            self.stopped = True
 
     async def exercise():
-        boot = FailingCleanupBoot()
+        boot = BootSpy()
         workers = FailingStopWorkers(boot.events)
         controller = RuntimeController(
             config=RuntimeConfig(mode=RuntimeMode.SHADOW),
             boot=boot,
             workers=workers,
-            scan=ScanSpy(),
+            scan_runner=ScanSpy().run_scan,
             weapons=WEAPON_ASSEMBLY,
         )
         await controller.start()
         with pytest.raises(RuntimeCleanupError) as captured:
             await controller.stop("test")
+        assert "lease.release" not in boot.events
+        assert "store.close" not in boot.events
+        workers.fail = False
+        await controller.stop("retry")
         return controller, boot, captured.value
 
     controller, boot, error = asyncio.run(exercise())
-    assert "lease.release" in boot.events
-    assert len(error.errors) == 2
-    assert controller.health().phase is RuntimePhase.FAILED
+    assert boot.events.index("workers.stop") < boot.events.index("store.close")
+    assert boot.events.index("store.close") < boot.events.index("lease.release")
+    assert len(error.errors) == 1
+    assert str(error.errors[0]) == "stop failed"
+    assert controller.health().phase is RuntimePhase.STOPPED
+
+
+def test_store_close_failure_is_still_reported_after_successful_worker_stop() -> None:
+    class FailingCleanupBoot(BootSpy):
+        fail = True
+
+        async def close_store(self) -> None:
+            self.events.append("store.close")
+            if self.fail:
+                raise RuntimeError("close failed")
+
+    async def exercise():
+        boot = FailingCleanupBoot()
+        workers = WorkerSpy(boot.events)
+        controller = RuntimeController(
+            config=RuntimeConfig(mode=RuntimeMode.SHADOW),
+            boot=boot,
+            workers=workers,
+            scan_runner=ScanSpy().run_scan,
+            weapons=WEAPON_ASSEMBLY,
+        )
+        await controller.start()
+        with pytest.raises(RuntimeCleanupError) as captured:
+            await controller.stop("test")
+        assert "lease.release" not in boot.events
+        boot.fail = False
+        await controller.stop("retry")
+        return controller, boot, captured.value
+
+    controller, boot, error = asyncio.run(exercise())
+    assert boot.events.index("workers.stop") < boot.events.index("store.close")
+    assert boot.events.index("store.close") < boot.events.index("lease.release")
+    assert len(error.errors) == 1
+    assert str(error.errors[0]) == "close failed"
+    assert controller.health().phase is RuntimePhase.STOPPED

@@ -1,11 +1,19 @@
 """Manifest for the active A5_htf_day_pullback weapon."""
 
 from auto_trade.observe.indicators import wilder_lookback
-from auto_trade.observe.models import MarketRegime, Timeframe
+from auto_trade.observe.models import TREND_FACT_VERSION, MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
 from auto_trade.strategy.primitives import ema_lookback
-from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
+from auto_trade.strategy.spec import (
+    CandleRequirement,
+    DerivedOrgan,
+    GapPolicy,
+    OrganCutoffPolicy,
+    OrganRequirement,
+    StrategySpec,
+    StrategyState,
+)
 
 from .blueprint import HtfDayPullbackBlueprint
 from .detectors import HtfDayPullbackStructureDetector, HtfTrendAlignmentDetector
@@ -55,6 +63,23 @@ SPEC = StrategySpec(
             3600.0,
             GapPolicy.REJECT,
             indicator_period_parameters=("a5_atr_period_1h",),
+        ),
+    ),
+    organ_requirements=(
+        OrganRequirement(
+            DerivedOrgan.TREND,
+            Timeframe.M15,
+            frozenset(),
+            TREND_FACT_VERSION,
+            cutoff_policy=OrganCutoffPolicy.PRIOR_PREFIX,
+            ema_period_parameters=("a5_ema_fast_15m",),
+        ),
+        OrganRequirement(
+            DerivedOrgan.TREND,
+            Timeframe.H1,
+            frozenset(),
+            TREND_FACT_VERSION,
+            ema_period_parameters=("a5_ema_fast_1h", "a5_ema_slow_1h"),
         ),
     ),
     parameters={

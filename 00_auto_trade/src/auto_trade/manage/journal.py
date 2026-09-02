@@ -33,6 +33,10 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Mapping, Optional, Tuple
 
+from auto_trade.execute.protection import (
+    PROTECTION_QUANTITY_TOLERANCE,
+    ProtectionExpectationV1,
+)
 from auto_trade.manage.charter import charter_digest
 from auto_trade.manage.intent import (
     FlattenDirective,
@@ -63,6 +67,7 @@ from auto_trade.manage.evaluations import (
     compose_producer_facts,
 )
 from auto_trade.manage.models import (
+    ManageAction,
     ManageDecision,
     ManageMode,
     ProposedGeometry,
@@ -334,6 +339,7 @@ class ManageDecisionRecord:
     suppressed_situations: Tuple[str, ...]
     favorable_r: Optional[float]
     max_favorable_r: Optional[float]
+    suppressed_action: Optional[str] = None
     # Risk-reducing directive summary (execution parameters) — all None when no directive assembled.
     directive_action: Optional[str] = None
     directive_quantity: Optional[float] = None
@@ -341,6 +347,10 @@ class ManageDecisionRecord:
     directive_stop_price: Optional[float] = None
     directive_residual_quantity: Optional[float] = None
     directive_full_close: Optional[bool] = None
+    # Decision-time authoritative parent→child allocation if a PARTIAL REDUCE fills completely and
+    # leaves a residual position. Sparse CONTENT: None is a legacy/unprovable expectation, never an
+    # invitation to infer the expected topology from children created later.
+    expected_protection_topology: Optional[Tuple[ProtectionExpectationV1, ...]] = None
     # Risk-increasing add-intent summary — all None when no add intent assembled.
     add_planned_leg_id: Optional[str] = None
     add_band_low: Optional[float] = None
@@ -504,6 +514,9 @@ class ManageDecisionRecord:
     # would make ``deserialize(serialize(record)) != record`` for a legacy record and fire a phantom
     # "round-trip mismatch" in ``learn.attribution.replay_decision_journal`` for every pre-Slice-10 row.
     available_at_verified: bool = field(default=True, compare=False)
+    # False only when decoding a legacy payload with no typed suppression key. It permits the old
+    # reason-only representation without rewriting/digesting a fact that was never stored.
+    suppressed_action_verified: bool = field(default=False, compare=False)
 
     def __post_init__(self) -> None:
         for name in (
@@ -530,6 +543,25 @@ class ManageDecisionRecord:
             _require_text(value, "suppressed situation") for value in self.suppressed_situations
         )
         object.__setattr__(self, "suppressed_situations", suppressed)
+        if self.suppressed_action is not None:
+            try:
+                original_action = ManageAction(
+                    _require_text(self.suppressed_action, "suppressed_action")
+                )
+            except ValueError as exc:
+                raise ValueError("suppressed_action must be a ManageAction value") from exc
+            if original_action is ManageAction.HOLD:
+                raise ValueError("suppressed_action must name the original non-HOLD action")
+            if self.action != ManageAction.HOLD.value or self.route != "none":
+                raise ValueError("suppressed_action requires final HOLD action and NONE route")
+            expected = f"manual_only_suppressed:{original_action.value}"
+            if self.reason != expected:
+                raise ValueError("suppressed_action and reason must describe the same action")
+            object.__setattr__(self, "suppressed_action", original_action.value)
+        elif self.suppressed_action_verified and self.reason.startswith(
+            "manual_only_suppressed:"
+        ):
+            raise ValueError("manual-only suppression reason requires suppressed_action")
         object.__setattr__(
             self, "favorable_r", _require_optional_finite(self.favorable_r, "favorable_r")
         )
@@ -597,6 +629,7 @@ class ManageDecisionRecord:
                 raise ValueError("protection_version must be an int when present")
             if self.protection_version < 0:
                 raise ValueError("protection_version must be non-negative")
+        self._normalize_expected_protection_topology()
         self._normalize_cell_axes()
         self._normalize_charter_census()
         self._normalize_signal_census()
@@ -617,6 +650,34 @@ class ManageDecisionRecord:
             and not self.add_band_low < self.add_band_high
         ):
             raise ValueError("add_band low must be below high")
+
+    def _normalize_expected_protection_topology(self) -> None:
+        topology = self.expected_protection_topology
+        if topology is None:
+            return
+        if not isinstance(topology, tuple) or not topology:
+            raise ValueError("expected protection topology must be a non-empty tuple")
+        if not all(isinstance(item, ProtectionExpectationV1) for item in topology):
+            raise ValueError("expected protection topology values are invalid")
+        normalized = tuple(sorted(topology, key=lambda item: item.parent_client_order_id))
+        parent_ids = tuple(item.parent_client_order_id for item in normalized)
+        child_ids = tuple(item.protective_client_order_id for item in normalized)
+        if len(parent_ids) != len(set(parent_ids)) or len(child_ids) != len(set(child_ids)):
+            raise ValueError("expected protection topology parent and child ids must be unique")
+        if (
+            self.directive_action != "reduce"
+            or self.directive_close_position is not False
+            or self.directive_full_close is not False
+            or self.directive_residual_quantity is None
+            or self.directive_residual_quantity <= 0
+        ):
+            raise ValueError("expected protection topology requires a residual partial reduce")
+        if abs(
+            math.fsum(item.protected_quantity for item in normalized)
+            - self.directive_residual_quantity
+        ) > PROTECTION_QUANTITY_TOLERANCE:
+            raise ValueError("expected protection topology quantity must equal the residual")
+        object.__setattr__(self, "expected_protection_topology", normalized)
 
     def _normalize_charter_census(self) -> None:
         """Validate the S1 charter census — ALL FIVE or NONE, and every scalar usable.
@@ -835,6 +896,7 @@ def build_decision_record(
     reason: str,
     favorable_r: Optional[float],
     max_favorable_r: Optional[float],
+    suppressed_action: Optional[ManageAction] = None,
     available_at: Optional[datetime] = None,
     lifecycle: Optional[LifecycleTransition] = None,
     pending: Optional[LifecyclePendingFacts] = None,
@@ -845,6 +907,7 @@ def build_decision_record(
     conviction_delta: Optional[float] = None,
     conviction_n_groups: Optional[int] = None,
     barrier_bank_suppressed: Optional[str] = None,
+    expected_protection_topology: Optional[Tuple[ProtectionExpectationV1, ...]] = None,
 ) -> ManageDecisionRecord:
     """Assemble the durable record for an elected manage decision (pure — no I/O, no recompute).
 
@@ -910,12 +973,17 @@ def build_decision_record(
         suppressed_situations=tuple(s.value for s in decision.suppressed_situations),
         favorable_r=favorable_r,
         max_favorable_r=max_favorable_r,
+        suppressed_action=(
+            None if suppressed_action is None else suppressed_action.value
+        ),
+        suppressed_action_verified=True,
         directive_action=summary["directive_action"],
         directive_quantity=summary["directive_quantity"],
         directive_close_position=summary["directive_close_position"],
         directive_stop_price=summary["directive_stop_price"],
         directive_residual_quantity=summary["directive_residual_quantity"],
         directive_full_close=summary["directive_full_close"],
+        expected_protection_topology=expected_protection_topology,
         add_planned_leg_id=None if add_intent is None else add_intent.planned_add_leg_id,
         add_band_low=None if add_intent is None else add_intent.add_band[0],
         add_band_high=None if add_intent is None else add_intent.add_band[1],
@@ -1450,6 +1518,10 @@ _SPARSE_KEYS: Tuple[str, ...] = (
     # S3 barrier-bank suppression — CONTENT (inside the digest): a pure function of the frame's own
     # tick inputs, so a frozen-frame re-record recomputes identically (no phantom conflict).
     "barrier_bank_suppressed",
+    # Typed original action for PLAYBOOK_ONLY demotion. CONTENT, sparse for legacy compatibility.
+    "suppressed_action",
+    # P2-D0 exact multi-parent expectation — decision CONTENT, never provenance.
+    "expected_protection_topology",
 )
 
 
@@ -1488,7 +1560,17 @@ def _record_payload(record: ManageDecisionRecord) -> Mapping[str, object]:
         value = getattr(record, key)
         if value is None:
             continue
-        payload[key] = value.isoformat() if isinstance(value, datetime) else value
+        if key == "expected_protection_topology":
+            payload[key] = [
+                {
+                    "parent_client_order_id": item.parent_client_order_id,
+                    "protective_client_order_id": item.protective_client_order_id,
+                    "protected_quantity": item.protected_quantity,
+                }
+                for item in value
+            ]
+        else:
+            payload[key] = value.isoformat() if isinstance(value, datetime) else value
     return payload
 
 
@@ -1552,8 +1634,10 @@ def deserialize_decision_record(encoded: str) -> ManageDecisionRecord:
         observed_at if available_raw is None else datetime.fromisoformat(available_raw)
     )
     pending_since_raw = payload.get("pending_since")
+    topology_raw = payload.get("expected_protection_topology")
     return ManageDecisionRecord(
         available_at_verified=available_raw is not None,
+        suppressed_action_verified="suppressed_action" in payload,
         # M10 sparse keys: absent -> None (a pre-M10 row, or a tick with no lifecycle/pending facts).
         lifecycle_before=payload.get("lifecycle_before"),
         lifecycle_after=payload.get("lifecycle_after"),
@@ -1596,6 +1680,18 @@ def deserialize_decision_record(encoded: str) -> ManageDecisionRecord:
         conviction_n_groups=payload.get("conviction_n_groups"),
         # S3 barrier-bank suppression audit: absent -> None (a pre-slice row / no suppression).
         barrier_bank_suppressed=payload.get("barrier_bank_suppressed"),
+        expected_protection_topology=(
+            None
+            if topology_raw is None
+            else tuple(
+                ProtectionExpectationV1(
+                    parent_client_order_id=item["parent_client_order_id"],
+                    protective_client_order_id=item["protective_client_order_id"],
+                    protected_quantity=item["protected_quantity"],
+                )
+                for item in topology_raw
+            )
+        ),
         decision_id=payload["decision_id"],
         position_id=payload["position_id"],
         frame_id=payload["frame_id"],
@@ -1609,6 +1705,7 @@ def deserialize_decision_record(encoded: str) -> ManageDecisionRecord:
         suppressed_situations=tuple(payload["suppressed_situations"]),
         favorable_r=payload["favorable_r"],
         max_favorable_r=payload["max_favorable_r"],
+        suppressed_action=payload.get("suppressed_action"),
         directive_action=payload["directive_action"],
         directive_quantity=payload["directive_quantity"],
         directive_close_position=payload["directive_close_position"],

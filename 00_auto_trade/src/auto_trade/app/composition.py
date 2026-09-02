@@ -217,10 +217,9 @@ def _apply_parameter_overrides(
     * **선언된 키만** — SPEC 에 없는 키는 조용히 무시되면(=detector 기본값 그대로) "오버라이드된
       digest 아래의 오버라이드 안 된 런"이 된다. 오타 하나가 성적표를 거짓말로 만들므로 선언 키
       전량을 인용하며 거절한다.
-    * **런타임에 읽히는 키만** — 일부 다이얼은 임포트 시점에 도면 **생성자로 주입돼 인스턴스에
-      굳는다**(``WeaponManifest.construction_bound_parameters``). spec 을 갈아끼워도 그 인스턴스는
-      옛 값을 그대로 쓰므로 오버라이드가 무효인데 digest 만 달라진다 = 위와 정확히 같은 거짓
-      성적표다. 선언된 키라도 이 부류면 거절한다(축 미배선을 침묵이 아니라 오류로 말한다).
+    * **생성자 다이얼 재조립** — ``construction_bound_parameters`` 중 하나가 바뀌면 manifest의
+      deterministic ``blueprint_factory``로 도면을 새 spec에서 다시 만든다. factory가 없거나 새
+      도면이 계약을 어기면 조립 전체가 fail-closed 된다.
     """
     if len(manifests) != 1:
         raise WeaponParameterOverrideError(
@@ -244,26 +243,6 @@ def _apply_parameter_overrides(
                     2,
                     f"undeclared parameter override(s) {list(unknown)} — "
                     f"declared parameters are {sorted(declared)}",
-                ),
-            )
-        )
-    construction_bound = tuple(
-        sorted(
-            key
-            for key in parameter_overrides
-            if key in manifest.construction_bound_parameters
-        )
-    )
-    if construction_bound:
-        raise WeaponParameterOverrideError(
-            (
-                WeaponViolation(
-                    manifest.strategy_id,
-                    2,
-                    f"construction-bound dial(s) {list(construction_bound)} — override axis "
-                    "not wired for these keys yet (they are injected into the blueprint "
-                    "instance at import time, so an override would change the bundle digest "
-                    "without changing the run); runtime-read dials only",
                 ),
             )
         )
@@ -295,7 +274,21 @@ def _apply_parameter_overrides(
                 ),
             )
         ) from exc
-    return (replace(manifest, spec=spec),)
+    blueprint = manifest.blueprint
+    if set(parameter_overrides) & set(manifest.construction_bound_parameters):
+        try:
+            blueprint = manifest.rebuild_blueprint(spec)
+        except (TypeError, ValueError) as exc:
+            raise WeaponParameterOverrideError(
+                (
+                    WeaponViolation(
+                        manifest.strategy_id,
+                        2,
+                        f"blueprint rebuild rejected the parameter override: {exc}",
+                    ),
+                )
+            ) from exc
+    return (replace(manifest, spec=spec, blueprint=blueprint),)
 
 
 def validate_parameter_overrides(

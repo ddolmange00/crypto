@@ -365,12 +365,17 @@ entry/manage 공용 `LatestMarketContext` 소비는 존재한다. 그러나 로�
 - [x] `observe/macro_calendar.py`의 네트워크 불필요 일정 판정을 credential-free publisher로 분리하고
   `app/bootstrap.py`·`app/worker_group.py`에서 항상 조립한다. Finnhub/FRED numeric field 수집만 credential 조건부다.
   ✅실물감사 2026-08-01: `observe/event_window.py:346-417` + `bootstrap.py:530-539` 무조건 조립 + `test_event_window.py`·`test_macro_calendar.py`
+- [x] Desk 관측 plane에서 BLS ICS 공식 일정을 `event_id`/발표시각/publisher로 로컬 hazard와 대조하고
+  `MATCHED|SCHEDULE_MISMATCH`를 표시한다(2026-08-21). 이 영수증은 관측·수동검토 입력일 뿐
+  `EventWindowPublisher` 권위가 아니며 `scheduled_at_utc`를 덮지 않는다. 실제 판단 승격은 아래 O6
+  revision parity/replay receipt가 끝난 뒤 별도 수행한다. 증거=`session_20260821_crypto_desk_data_update.md`.
 - [x] versioned `EventWindowFact(event_kind, window, scheduled_at, resolved_at, available_at,
   context_revision, source_status, schedule_digest, schedule_exhausted)`를 단일 사실 계약으로 만든다.
   ✅실물감사 2026-08-01: `observe/event_window.py:135-204` + 6-way source_status + `test_event_window.py`
 - [~] `observe/latest_context.py`에 monotonic revision/CAS를 두어 older publication을 거부하고 restart 뒤에도
   revision·nested timestamp coherence를 검증한다. — older 거부·CAS 실재(`latest_context.py:98-116`+테스트), revision은 in-process 전용으로 설계 변경(restart 동일성은 schedule_digest로 대체)
-- [x] `observe/conditions.py`는 EVENT_WINDOW 사실만 snapshot/scenario에 싣는다. 전략별 hard disqualifier와
+- [~] `observe/conditions.py`는 EVENT_WINDOW 상태를 evidence/overlay로 snapshot/scenario에 싣는다. typed
+  `EventWindowFact` 자체와 revision은 아직 `SymbolSnapshot`·journal 종단에 결속되지 않았다. 전략별 hard disqualifier와
   risk size-only 정책은 분리하며, overlay 활성화가 기존 0.5 sizing을 전면 진입거부로 바꾸지 못한다.
   ✅실물감사 2026-08-01: `conditions.py:57-67`("never an entry veto") + `test_conditions_event_window.py:175,184,195`·`test_entry_event_axis.py:387`
 - [ ] `app/entry_execution.py`·`manage/service.py`·06 approval·09 journal이 동일 context revision을 소비하고
@@ -486,8 +491,9 @@ rg -n '[A-Z0-9_]+_ENABLED' 00_auto_trade/src/auto_trade/observe
   post-watermark exclusion, deterministic frame identity와 durable capture/replay integration 완료)
 - [x] O5 market condition facts (2026-07-18 슬라이스31 — 2축 regime, overlays,
   hysteresis, PIT/lookahead guards와 scan consumer 배선 완료)
-- [~] O6 context — credential-free producer·단일 EventWindowFact는 착지 완료(2026-08-01 실물감사:
-  `event_window.py:135,346`+`bootstrap.py:537`), **실제 잔여 = 09 journal provenance뿐**(learn/·decision_journal에 event_window 0건)
+- [~] O6 context — credential-free producer·단일 EventWindowFact·entry/manage sizing은 착지 완료.
+  **잔여 = typed fact를 snapshot→scenario→risk→manage→09 journal의 한 revision으로 결속하고 독립 holder
+  재읽기를 제거하는 것**이다.
 - [x] core6 public-data shadow smoke (Stage 3 I5 public-data shadow E2E)
 - [x] 02/03 consumer architecture tests — ✅2026-08-01 잠금 완료: `strategy/test_architecture.py::test_levels_strategy_weapons_never_import_observe_transport` + `observe/source_fields.py` 상수 분리(같은 날 강등→재승격)
 
@@ -497,3 +503,21 @@ rg -n '[A-Z0-9_]+_ENABLED' 00_auto_trade/src/auto_trade/observe
 
 - [x] **S0 미래 필드 lookahead (watermark가 candle만 게이트, field 미게이트)** ✅ 봉합 2026-07-17 (Task 2.5 구현 — 2렌즈(grok+codex) 검수 2라운드, skew 공유 상수·unassessed_fields 가시화·HEALTHY 불변식(None-time 포함)·중복 requirement ValueError. 408 passed EXIT=0. ⚠️신규 소비자 규칙: **data_health 무시하고 snapshot.fields raw 소비 금지** — HEALTHY 게이트 필수, arch test 후보) (`observe/builder.py:35-46,94`, `health.py:58-90`) — watermark = `min(captured_at, *required_times)`인데 `required_times`는 `requirement.required` field만 수집. `closed_candles`는 `close_time<=watermark`로 거르지만 **`fields=copied_fields`는 그대로**(watermark 무시). requirements 비거나 field가 requirement에 없으면 `assess_fields`가 평가 안 함 → `event_time>watermark`인 미래 field가 `HEALTHY`로 잔존 → LevelBook/detector가 미래값 소비. 현재 production `FieldRequirement` 생성자 미배선이라 잠재(배선 시 발현). → **필수 field-use registry + 모든 field `event_time<=watermark` 검증 강제** + field도 watermark로 게이트. (codex S0, lead CONFIRMED) ★배선 전 필수
 - 상세 = [`pipeline/results/session_20260716_codex_4th_channel_review.md`](../../pipeline/results/session_20260716_codex_4th_channel_review.md)
+
+## F축 — 수집→판단 살 붙이기 (2026-08-18)
+
+- [x] **F-1/D4 요청 경제성:** parameterless `fundingInfo`를 source 인스턴스 공용 5분
+  singleflight/cache로 수렴했다. 실패는 15초 negative-cache 뒤 재시도하며 cooldown은 그대로 전파한다.
+  replay는 역사 cadence를 측정한 척하지 않고 `[]`를 `replay_static_default_8h` provenance로 서빙한다.
+  소비자를 찾지 못한 raw top-LSR `limit=1` capture만 제거하고 divergence `limit=288` history는 유지한다.
+- [x] **F-1/D3 basis 계측 기반:** 같은 `premiumIndex` 응답의 valid `index_price` 원값을
+  `observation_snapshots` nullable REAL 열에 append-only 저장한다. basis 판단·임계·weapon은 추가하지 않는다.
+- [x] **F-3/D6 OBI 계측:** 10bp symmetric-mid notional fact를 매 scan의 독립 depth census로 생산하고,
+  band truncation·429 cooldown·future/stale/provenance·numeric invariant를 fail-closed 처리해 observation
+  plane에 저장한다. 임계/방향 판단은 추가하지 않는다.
+- [x] **F-5/D8 freshness:** 전 Binance scalar field의 기본 정책 registry, cadence-derived mark ceiling,
+  OI source event-time PIT, strict-causal FlowReader anchor, secret-free macro capability와 fetch-completion
+  availability를 typed surface로 확장했다.
+
+검증: source TTL/negative-cache/concurrency, capture request shape, 신규·legacy DB migration,
+scan persistence, replay provenance를 관련 테스트로 잠근다.

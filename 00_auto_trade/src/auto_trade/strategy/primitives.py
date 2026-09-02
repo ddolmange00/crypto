@@ -4,15 +4,22 @@ from __future__ import annotations
 
 import math
 import statistics
+import hashlib
+import json
 from datetime import datetime, timedelta
 from typing import Iterable, Optional, Sequence
 
 from auto_trade.levels.models import LevelBookQuality
 from auto_trade.observe.health import DataHealthState
-from auto_trade.observe.indicators import ema_series
+from auto_trade.observe.indicators import (
+    EMA_WARMUP_FACTOR,
+    ema_lookback,
+    warmed_ema,
+)
 from auto_trade.observe.models import CandleBar, MarketRegime, Timeframe
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
 from auto_trade.strategy.models import EvidenceGroup, MicroAnchor, Side, SignalDetection
+from auto_trade.strategy.spec import OrganCutoffPolicy
 
 
 def parameter(
@@ -88,23 +95,12 @@ def candles(
 # (1-alpha)^(2*period) ≈ e^-4 < 2% — warmed — while keeping the window small enough for every
 # fetchable timeframe. The FIXED window is the point: the value no longer depends on how many
 # bars happened to be supplied.
-EMA_WARMUP_FACTOR = 3
-
-
-def ema_lookback(period: int) -> int:
-    """Bars an EMA(period) call requires — callers size ``candles()`` minimums and manifest
-    ``CandleRequirement``s with THIS, never with the bare period."""
-    return period * EMA_WARMUP_FACTOR
-
-
 def ema(values: Sequence[float], period: int) -> float:
     """Deterministic warmed EMA: SMA-seeded, computed over EXACTLY the last ``ema_lookback(period)``
     observations regardless of how many are supplied.
 
-    Delegates to ``observe/indicators.py::ema_series`` (same seeding, alpha, operation order —
-    but NOT the same window: the observe layer's ``ema_stack``/``build_trend_facts`` run over the
-    full supplied series. A consumer comparing this seam's value against an observe-layer EMA of
-    the same period must expect that window difference — quant S3-2 2026-08-01, latent lock).
+    Delegates to the observation layer's fixed-suffix organ, so a strategy read and
+    ``SymbolSnapshot.trend_facts`` now share one EMA definition and one warm-up window.
     The fixed-window truncation is the reproducibility contract: supplying 264 bars or 150 bars
     yields the SAME number, so live/replay/backtest can never diverge on window depth. The strict
     raise (rather than the organ's ``()`` abstention) stays: a detector asking for an EMA it has
@@ -113,12 +109,30 @@ def ema(values: Sequence[float], period: int) -> float:
     """
     if period < 2:
         raise ValueError("EMA period must be >= 2")
-    window = ema_lookback(period)
-    if len(values) < window:
+    value = warmed_ema(values, period)
+    if value is None:
+        window = ema_lookback(period)
         raise ValueError(
             f"EMA({period}) requires at least {window} observations (3x warm-up truncation)"
         )
-    return ema_series(tuple(values)[-window:], period)[-1]
+    return value
+
+
+def trend_ema(
+    context: DetectionContext,
+    timeframe: Timeframe,
+    period: int,
+    *,
+    cutoff_policy: OrganCutoffPolicy = OrganCutoffPolicy.INCLUDE_LATEST_CLOSED,
+) -> Optional[float]:
+    """Read a declared EMA from the snapshot's shared trend fact, fail-closed on drift."""
+    fact = context.snapshot.trend_facts.get(timeframe)
+    if fact is None:
+        return None
+    try:
+        return fact.ema(period, cutoff_policy=cutoff_policy.value)
+    except ValueError:
+        return None
 
 
 def median_volume(series: Sequence[CandleBar]) -> float:
@@ -149,6 +163,31 @@ def detection(
     if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, int) or ttl_seconds <= 0:
         raise ValueError("detection ttl_seconds must be a positive integer")
     expiry = expires_at or context.evaluated_at + timedelta(seconds=ttl_seconds)
+    behavior_payload = {
+        "strategy_id": context.strategy.strategy_id,
+        "parameters": {
+            key: context.strategy.parameters[key]
+            for key in sorted(context.strategy.parameters)
+        },
+    }
+    behavior_fingerprint = hashlib.sha256(
+        json.dumps(
+            behavior_payload,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+    ).hexdigest()
+    copied_facts = dict(facts)
+    # Existing detector-local config fingerprints intentionally omit score/TTL-only dials so
+    # anchor/source identity remains stable across attribution tuning. They are the structural
+    # slot; a detector without such a subset falls back to the full resolved behavior contract.
+    identity_fingerprint = copied_facts.get("config_fingerprint")
+    if not isinstance(identity_fingerprint, str) or not identity_fingerprint:
+        identity_fingerprint = behavior_fingerprint
+        copied_facts["config_fingerprint"] = identity_fingerprint
+    copied_facts["identity_fingerprint"] = identity_fingerprint
+    copied_facts["behavior_fingerprint"] = behavior_fingerprint
     return SignalDetection(
         detector_id=detector_id,
         strategy_id=context.strategy.strategy_id,
@@ -160,7 +199,7 @@ def detection(
         observed_at=context.snapshot.coherent_watermark,
         expires_at=expiry,
         frame_id=context.snapshot.frame_id,
-        facts=facts,
+        facts=copied_facts,
         reason=reason,
         anchor_hints=(anchor_id,) if anchor_id is not None else (),
         micro_anchors=micro_anchors,
@@ -178,5 +217,6 @@ __all__ = [
     "integer_parameter",
     "median_volume",
     "parameter",
+    "trend_ema",
     "usable",
 ]

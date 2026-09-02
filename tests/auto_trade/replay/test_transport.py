@@ -25,6 +25,7 @@ from auto_trade.observe.sources import binance_rest
 from auto_trade.observe.sources.binance_rest import (
     BOOK_TICKER_PATH,
     DEPTH_PATH,
+    FUNDING_RATE_INFO_PATH,
     FUNDING_RATE_HISTORY_PATH,
     GLOBAL_LSR_PATH,
     KLINES_PATH,
@@ -213,6 +214,21 @@ def test_funding_history_uses_the_same_instant_archived_mark_boundary() -> None:
     assert facts[0].source == "binance_archive_mark_1m_boundary_open"
 
 
+def test_funding_info_static_default_is_served_with_honest_replay_provenance() -> None:
+    clock, transport = _wired()
+    source = BinancePublicRestSource(transport, monotonic=clock.monotonic)
+    history = source.funding_rate_history(SYMBOL)
+
+    response = transport.fetch(_request(FUNDING_RATE_INFO_PATH, {}))
+    schedule = source.funding_schedule(SYMBOL, history)
+
+    assert response.status_code == 200 and response.body == "[]"
+    assert response.received_time == clock.now()
+    assert FUNDING_RATE_INFO_PATH in transport.served_paths
+    assert schedule is not None and schedule.interval_hours == 8
+    assert schedule.source == "replay_static_default_8h"
+
+
 def _funding_dataset(*settlements: int) -> dict:
     """표준 데이터셋 + 정산 시각만 갈아끼운 fundingRate 시리즈."""
     rows = dataset()
@@ -291,8 +307,23 @@ def test_settlement_predating_every_mark_bar_still_fails_loudly() -> None:
     """
     _, transport = _wired(dataset_rows=_funding_dataset(_ms(0) - 60_000))
 
-    with pytest.raises(HistoricalDatasetGap, match="lacks a PIT boundary mark"):
+    with pytest.raises(HistoricalDatasetGap, match="predates every PIT mark"):
         transport.fetch(_request(FUNDING_RATE_HISTORY_PATH, {"symbol": SYMBOL}))
+
+
+def test_short_window_funding_history_skips_unsupported_month_prefix_but_keeps_anchor() -> None:
+    """A monthly archive prefix outside the causal mark seed cannot kill tick zero."""
+    unsupported = _ms(0) - 8 * 60 * 60 * 1000
+    anchor = _ms(0)
+    later = _ms(3)
+    _, transport = _wired(
+        dataset_rows=_funding_dataset(unsupported, anchor, later)
+    )
+
+    rows = _funding_rows(transport)
+    assert [row["fundingTime"] for row in rows] == [anchor, later]
+    assert all(int(row["fundingTime"]) >= _ms(0) for row in rows)
+    assert rows[0]["_markPriceSource"] == "binance_archive_mark_1m_boundary_open"
 
 
 def test_response_clocks_come_from_the_virtual_timeline() -> None:
@@ -556,7 +587,7 @@ def test_unserved_allowlist_paths_fail_loudly_and_are_enumerated() -> None:
 
     assert transport_module.SERVED_REST_PATHS <= _PUBLIC_REST_PATHS
     unserved = _PUBLIC_REST_PATHS - transport_module.SERVED_REST_PATHS
-    # 남는 경로는 정확히 이 여섯이다(늘어나면 방침을 다시 적어야 한다).
+    # 남는 경로는 정확히 이 다섯이다(늘어나면 방침을 다시 적어야 한다).
     # aggTrades (maker 캠페인 슬라이스 A, 2026-08-05): 라이브 maker tape 입력 —
     # 리플레이 데이터셋에 tape 소스가 실릴 때까지(캠페인 후속 슬라이스) 리플레이에선
     # loud 실패가 정직하다(200 위장 = 빈 tape 를 "체결 없음"으로 둔갑 — X7 contiguous
@@ -565,7 +596,6 @@ def test_unserved_allowlist_paths_fail_loudly_and_are_enumerated() -> None:
         "/fapi/v1/aggTrades",
         "/fapi/v1/depth",
         "/fapi/v1/exchangeInfo",
-        "/fapi/v1/fundingInfo",
         "/fapi/v1/time",
         "/futures/data/openInterestHist",
     }

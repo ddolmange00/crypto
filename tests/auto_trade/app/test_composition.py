@@ -317,25 +317,35 @@ def test_parameter_overrides_are_rejected_by_the_spec_when_the_window_breaks() -
         )
 
 
-def test_a_construction_bound_dial_cannot_be_overridden() -> None:
-    """도면 생성자로 굳은 다이얼은 spec 교체가 닿지 않는다 — 무효 오버라이드를 침묵이 아니라
-    거절로 만든다(그대로 돌면 오버라이드된 digest 아래 오버라이드 안 된 거동이 남는다)."""
+def test_a_construction_bound_dial_rebuilds_the_blueprint() -> None:
+    """생성자 다이얼은 spec과 도면을 같은 deterministic factory 경로로 바꾼다."""
     composition = _composition_module()
+    assembly = composition.assemble_weapons(
+        strategy_ids=("L1_fvg_reclaim_day",),
+        parameter_overrides={"fvg_entry_trigger_wait_seconds": 1800.0},
+    )
+    spec = assembly.strategy_registry.require("L1_fvg_reclaim_day")
+    blueprint = assembly.blueprint_registry.require_exact(
+        "L1_fvg_reclaim_day", spec.blueprint_id
+    )
+    assert spec.parameters["fvg_entry_trigger_wait_seconds"] == 1800.0
+    assert blueprint.entry_trigger_wait_seconds == 1800
+    assert blueprint.ladder_add_wait_seconds == 900
+
     with pytest.raises(
-        composition.WeaponParameterOverrideError, match="construction-bound"
-    ) as exc_info:
+        composition.WeaponParameterOverrideError, match="whole seconds"
+    ):
         composition.assemble_weapons(
             strategy_ids=("L1_fvg_reclaim_day",),
-            parameter_overrides={"fvg_entry_trigger_wait_seconds": 1800.0},
+            parameter_overrides={"fvg_entry_trigger_wait_seconds": 900.5},
         )
 
-    assert "fvg_entry_trigger_wait_seconds" in str(exc_info.value)
     # 같은 무기의 런타임-판독 다이얼은 여전히 열려 있다(축을 통째로 닫지 않는다).
-    spec = composition.assemble_weapons(
+    runtime_spec = composition.assemble_weapons(
         strategy_ids=("L1_fvg_reclaim_day",),
         parameter_overrides={"fvg_reliability": 0.8},
     ).strategy_registry.require("L1_fvg_reclaim_day")
-    assert spec.parameters["fvg_reliability"] == 0.8
+    assert runtime_spec.parameters["fvg_reliability"] == 0.8
 
 
 def test_an_empty_override_mapping_leaves_the_live_assembly_untouched() -> None:

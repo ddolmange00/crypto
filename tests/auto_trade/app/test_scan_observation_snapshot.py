@@ -12,6 +12,7 @@ import json
 import sqlite3
 from dataclasses import replace
 from datetime import timedelta
+from urllib.parse import urlsplit
 
 from auto_trade.app.scan import ScanPipeline, _summarize_bar_flow, _summarize_levels
 from auto_trade.app.types import TickContext
@@ -27,10 +28,12 @@ from auto_trade.observe.models import (
     Timeframe,
 )
 from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
+from auto_trade.observe.sources.binance_rest import BinancePublicRestSource, PREMIUM_INDEX_PATH
 from tests.auto_trade.manage.test_payoff import _book
 from tests.auto_trade.scan_fixtures import (
     BASE,
     BASE_PRICE,
+    FakeScanTransport,
     clock,
     fake_materializing_assembly,
     fake_source,
@@ -64,6 +67,7 @@ def test_scan_records_observation_summary(tmp_path) -> None:
     assert row is not None
     assert row.observed_at == BASE  # the coherent watermark (point-in-time)
     assert row.mark_price is not None and abs(row.mark_price - BASE_PRICE) < 1.0
+    assert row.index_price is None  # missing index leg remains honest NULL
     # regime is one of the bot's own labels (mirror — not re-judged here)
     assert row.regime in {regime.value for regime in MarketRegime}
     assert row.data_health == "healthy"  # mark is VALID in the fixture
@@ -73,6 +77,71 @@ def test_scan_records_observation_summary(tmp_path) -> None:
     # the VPVR level book was summarized; the satisfiable-anchor fixture always emits a POC node
     levels = json.loads(row.levels_json)
     assert any(node["kind"] == "vpvr_poc" for node in levels["nodes"])
+
+
+def test_scan_persists_valid_index_price_without_deriving_a_signal(tmp_path) -> None:
+    class IndexPriceTransport(FakeScanTransport):
+        def fetch(self, request):
+            response = super().fetch(request)
+            if urlsplit(request.url).path != PREMIUM_INDEX_PATH:
+                return response
+            payload = json.loads(response.body)
+            payload["indexPrice"] = "63950.25"
+            return replace(response, body=json.dumps(payload))
+
+    store = SqliteObservationSnapshotStore(tmp_path / "obs_snap.sqlite3")
+    pipeline = ScanPipeline(
+        source=BinancePublicRestSource(IndexPriceTransport()),
+        assembly=fake_materializing_assembly(),
+        config=_config(),
+        clock=clock,
+        monotonic=lambda: 0.0,
+        observation_snapshot_store=store,
+    )
+    asyncio.run(pipeline.run_scan(_tick()))
+
+    row = store.latest("BTCUSDT")
+    assert row is not None and row.index_price == 63950.25
+
+
+def test_scan_persists_typed_obi_census_payload(tmp_path) -> None:
+    store = SqliteObservationSnapshotStore(tmp_path / "obs.sqlite3")
+    pipeline = ScanPipeline(
+        source=fake_source(),
+        assembly=fake_materializing_assembly(),
+        config=RuntimeConfig(mode=RuntimeMode.SHADOW, symbols=("BTCUSDT",)),
+        clock=clock,
+        monotonic=lambda: 0.0,
+        observation_snapshot_store=store,
+    )
+
+    asyncio.run(pipeline.run_scan(_tick()))
+
+    row = store.latest("BTCUSDT")
+    assert row is not None
+    payload = json.loads(row.obi_json)
+    assert payload["usable"] is True
+    assert payload["formula_version"] == "symmetric_mid_notional_v1"
+    assert payload["imbalance"] > 0.0
+    assert payload["last_update_id"] == 42
+
+
+def test_obi_census_survives_a_downstream_level_builder_failure(tmp_path, monkeypatch) -> None:
+    def fail_levels(*_args, **_kwargs):
+        raise RuntimeError("level fault")
+
+    monkeypatch.setattr("auto_trade.app.scan.build_level_book", fail_levels)
+    store = SqliteObservationSnapshotStore(tmp_path / "obs.sqlite3")
+
+    report = asyncio.run(_pipeline(store).run_scan(_tick()))
+
+    assert report.outcomes[0].error is not None
+    row = store.latest("BTCUSDT")
+    assert row is not None
+    assert json.loads(row.obi_json)["reason"] == "observed"
+    levels = json.loads(row.levels_json)
+    assert row.level_book_quality == "unusable"
+    assert levels["error"] == "level_build_failed:RuntimeError"
 
 
 def test_levels_summary_records_which_horizons_abstained(tmp_path) -> None:
@@ -167,6 +236,8 @@ def test_bar_flow_summary_quotes_the_snapshot_facts_verbatim() -> None:
     # A mirror, not a re-derivation: every value is the organ's own reading, keyed by timeframe.
     assert set(summary) == {Timeframe.H1.value}
     assert summary[Timeframe.H1.value] == {
+        "formula_version": facts.formula_version,
+        "cutoff_policy": facts.cutoff_policy,
         "lookback": facts.lookback,
         "delta_ratio": facts.delta_ratio,
         "delta_z": facts.delta_z,
@@ -191,6 +262,8 @@ def test_bar_flow_summary_keeps_abstained_members_as_explicit_nulls() -> None:
     summary = _summarize_bar_flow(_flow_snapshot(with_taker=False))
 
     assert summary[Timeframe.H1.value] == {
+        "formula_version": "bar_flow_prior_baseline_v1",
+        "cutoff_policy": "include_latest_closed",
         "lookback": BAR_FLOW_LOOKBACK,
         "delta_ratio": None,
         "delta_z": None,
@@ -227,6 +300,8 @@ def test_scan_records_the_bar_flow_summary_per_timeframe(tmp_path) -> None:
     for timeframe, reads in flow.items():
         assert timeframe in {member.value for member in Timeframe}
         assert set(reads) == {
+            "formula_version",
+            "cutoff_policy",
             "lookback",
             "delta_ratio",
             "delta_z",
@@ -254,6 +329,8 @@ def test_scan_records_the_range_vol_summary_per_timeframe(tmp_path) -> None:
     for timeframe, reads in range_vol.items():
         assert timeframe in {member.value for member in Timeframe}
         assert set(reads) == {
+            "formula_version",
+            "cutoff_policy",
             "gk_vol",
             "rs_vol",
             "gk_pct",

@@ -4,8 +4,9 @@ V3 persisted no OI / taker / funding TIME-SERIES: the coherent-snapshot registry
 the effect store holds only execution/shadow rows, so the two P2 flow detectors
 (:mod:`auto_trade.manage.flow_facts`) had no rolling distribution to z-score against and stayed
 dormant (``flow_reads=None``). This store is that missing producer: one append-only row per symbol
-per scan tick — ``{observed_at, open_interest, taker_buy_sell_ratio (+event_time), funding_rate
-(+event_time), mark_price}`` captured at the coherent watermark (point-in-time). The
+per scan tick — ``{observed_at, open_interest (+source event_time),
+taker_buy_sell_ratio (+event_time), funding_rate (+event_time), mark_price}`` captured at
+the coherent watermark (point-in-time). The
 :class:`auto_trade.app.flow_reader.FlowObservationReader` reads a rolling window and derives the
 z / percentile / run inputs (research.md §5 "percentile/z 만이 문헌-정합"; a min-n gate returns
 ``None`` until a real distribution exists, so the detectors abstain until history accrues and then
@@ -34,7 +35,7 @@ import sqlite3
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -63,14 +64,17 @@ def _epoch(value: datetime, name: str) -> float:
 
 @dataclass(frozen=True)
 class FlowObservationWindow:
-    """Three flow series read from one SQLite WAL snapshot."""
+    """Four source-time flow series read from one SQLite WAL snapshot."""
 
-    oi_price: Tuple[Tuple[float, Optional[float], Optional[float]], ...]
+    oi: Tuple[Tuple[float, float], ...]
+    mark: Tuple[Tuple[float, float], ...]
     taker: Tuple[Tuple[float, float], ...]
     funding: Tuple[Tuple[float, float], ...]
     oi_available_at: Optional[float] = None
+    mark_available_at: Optional[float] = None
     taker_available_at: Optional[float] = None
     funding_available_at: Optional[float] = None
+    funding_current_event_time: Optional[float] = None
 
 
 class SqliteFlowObservationStore:
@@ -116,6 +120,7 @@ class SqliteFlowObservationStore:
                     symbol TEXT NOT NULL,
                     observed_at REAL NOT NULL,
                     open_interest REAL,
+                    open_interest_event_time REAL,
                     mark_price REAL,
                     taker_ratio REAL,
                     taker_event_time REAL,
@@ -138,6 +143,13 @@ class SqliteFlowObservationStore:
                 connection.execute(
                     "ALTER TABLE flow_observations ADD COLUMN available_at REAL"
                 )
+            if "open_interest_event_time" not in columns:
+                # A legacy OI value's source time is unrecoverable. Keep it NULL so the
+                # factor reader excludes it; backfilling observed_at would be the exact
+                # stale-VALID re-timestamping this column exists to prevent.
+                connection.execute(
+                    "ALTER TABLE flow_observations ADD COLUMN open_interest_event_time REAL"
+                )
             # The UNIQUE(symbol, observed_at) index already serves every (symbol, observed_at)
             # range scan the reader issues, so no additional index is created.
 
@@ -149,6 +161,7 @@ class SqliteFlowObservationStore:
         observed_at: datetime,
         *,
         open_interest: Optional[float] = None,
+        open_interest_event_time: Optional[datetime] = None,
         mark_price: Optional[float] = None,
         taker_ratio: Optional[float] = None,
         taker_event_time: Optional[datetime] = None,
@@ -161,8 +174,8 @@ class SqliteFlowObservationStore:
         Idempotent: a duplicate ``(symbol, observed_at)`` (a crash-replayed scan tick with the same
         coherent watermark) is an ``INSERT OR IGNORE`` no-op and returns False. Each flow field is
         nullable and independent — a tick where only the mark graded VALID stores the mark and leaves
-        OI/taker/funding NULL (the reader treats a NULL as "no sample this tick"). A taker/funding
-        value is only meaningful with its bucket ``event_time`` (the reader dedups by it), so the
+        OI/taker/funding NULL (the reader treats a NULL as "no sample this tick"). Every flow value
+        is meaningful only with its source ``event_time`` (the reader dedups/ages by it), so the
         caller pairs them; a value without its event_time is stored as NULL/NULL.
         """
         normalized = symbol.strip().upper()
@@ -174,11 +187,16 @@ class SqliteFlowObservationStore:
         )
         if available_epoch < observed_epoch:
             raise ValueError("available_at must not precede observed_at")
+        oi_value, oi_epoch = self._paired(
+            open_interest, open_interest_event_time, "open_interest_event_time"
+        )
         taker_value, taker_epoch = self._paired(taker_ratio, taker_event_time, "taker_event_time")
         funding_value, funding_epoch = self._paired(
             funding_rate, funding_event_time, "funding_event_time"
         )
         future_boundary = available_epoch + FUTURE_SKEW_TOLERANCE_SECONDS
+        if oi_epoch is not None and oi_epoch > future_boundary:
+            raise ValueError("open_interest_event_time exceeds the availability future-skew boundary")
         if taker_epoch is not None and taker_epoch > future_boundary:
             raise ValueError("taker_event_time exceeds the availability future-skew boundary")
         if funding_epoch is not None and funding_epoch > future_boundary:
@@ -188,15 +206,16 @@ class SqliteFlowObservationStore:
             cursor = connection.execute(
                 """
                 INSERT OR IGNORE INTO flow_observations (
-                    symbol, observed_at, open_interest, mark_price,
+                    symbol, observed_at, open_interest, open_interest_event_time, mark_price,
                     taker_ratio, taker_event_time, funding_rate, funding_event_time
                     , available_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     normalized,
                     observed_epoch,
-                    _finite_or_none(open_interest),
+                    oi_value,
+                    oi_epoch,
                     _finite_or_none(mark_price),
                     taker_value,
                     taker_epoch,
@@ -245,10 +264,32 @@ class SqliteFlowObservationStore:
             connection.execute("BEGIN")
             oi_rows = connection.execute(
                 """
-                SELECT observed_at, open_interest, mark_price, available_at
+                SELECT open_interest_event_time AS event_time, open_interest AS value,
+                       MAX(available_at) AS available_at
                 FROM flow_observations
                 WHERE symbol = ? AND observed_at >= ? AND observed_at <= ?
                   AND available_at IS NOT NULL AND available_at <= ?
+                  AND open_interest IS NOT NULL AND open_interest_event_time IS NOT NULL
+                  AND open_interest_event_time >= ? AND open_interest_event_time <= ?
+                GROUP BY open_interest_event_time
+                ORDER BY open_interest_event_time ASC
+                """,
+                (
+                    normalized,
+                    _epoch(oi_since, "oi_since"),
+                    as_of_epoch,
+                    as_of_epoch,
+                    _epoch(oi_since, "oi_since"),
+                    as_of_epoch + FUTURE_SKEW_TOLERANCE_SECONDS,
+                ),
+            ).fetchall()
+            mark_rows = connection.execute(
+                """
+                SELECT observed_at AS event_time, mark_price AS value, available_at
+                FROM flow_observations
+                WHERE symbol = ? AND observed_at >= ? AND observed_at <= ?
+                  AND available_at IS NOT NULL AND available_at <= ?
+                  AND mark_price IS NOT NULL
                 ORDER BY observed_at ASC
                 """,
                 (normalized, _epoch(oi_since, "oi_since"), as_of_epoch, as_of_epoch),
@@ -280,6 +321,7 @@ class SqliteFlowObservationStore:
                 SELECT
                     CAST(funding_event_time / ? AS INTEGER) AS grid,
                     funding_rate AS value,
+                    funding_event_time AS current_event_time,
                     MAX(observed_at) AS obs,
                     available_at AS available_at
                 FROM flow_observations
@@ -311,10 +353,8 @@ class SqliteFlowObservationStore:
         finally:
             connection.close()
         return FlowObservationWindow(
-            oi_price=tuple(
-                (row["observed_at"], row["open_interest"], row["mark_price"])
-                for row in oi_rows
-            ),
+            oi=tuple((row["event_time"], row["value"]) for row in oi_rows),
+            mark=tuple((row["event_time"], row["value"]) for row in mark_rows),
             taker=tuple((row["event_time"], row["value"]) for row in taker_rows),
             funding=tuple(
                 (float(row["grid"]) * _FUNDING_SETTLEMENT_GRID_SECONDS, row["value"])
@@ -323,23 +363,28 @@ class SqliteFlowObservationStore:
             oi_available_at=max(
                 (row["available_at"] for row in oi_rows), default=None
             ),
+            mark_available_at=max(
+                (row["available_at"] for row in mark_rows), default=None
+            ),
             taker_available_at=max(
                 (row["available_at"] for row in taker_rows), default=None
             ),
             funding_available_at=max(
                 (row["available_at"] for row in funding_rows), default=None
             ),
+            funding_current_event_time=(
+                funding_rows[-1]["current_event_time"] if funding_rows else None
+            ),
         )
 
     def oi_price_samples(
         self, symbol: str, since: datetime, as_of: datetime
     ) -> List[Tuple[float, Optional[float], Optional[float]]]:
-        """``(observed_at_epoch, open_interest, mark_price)`` rows in ``[since, as_of]``, ascending.
+        """Legacy raw ``(observed_at, OI, mark)`` diagnostic rows, ascending.
 
-        One row per scan tick (OI updates every poll, so no bucket dedup applies here). The reader
-        derives the 1h-ΔOI rolling z (needs the OI series + a 1h-ago partner per anchor) and the 1h
-        price return (needs the mark series) from this single joint window. ``as_of`` is the
-        no-lookahead ceiling — never returns an observation recorded after the decision instant.
+        Kept for desk/tests that inspect scan writes. Decision factors do not use this method:
+        :meth:`read_window_snapshot` exposes OI by its preserved source event time and mark by its
+        coherent watermark. ``as_of`` remains the knowledge-time no-lookahead ceiling here.
         """
         rows = self._range(
             symbol,
@@ -349,6 +394,38 @@ class SqliteFlowObservationStore:
             extra="",
         )
         return [(row["observed_at"], row["open_interest"], row["mark_price"]) for row in rows]
+
+    def mark_samples_known_between(
+        self, symbol: str, since: datetime, as_of: datetime
+    ) -> List[Tuple[datetime, float]]:
+        """Valid marks keyed by when the process knew them, under one PIT ceiling.
+
+        ``observed_at`` is the coherent market watermark, while ``available_at`` is the knowledge
+        clock.  A macro/crypto relation must pair a macro publication only with a mark whose
+        ``available_at`` is no later than that publication; returning the latter explicitly makes
+        that invariant impossible for the relation builder to confuse with market event time.
+        """
+        normalized = symbol.strip().upper()
+        lower = _epoch(since, "since")
+        upper = _epoch(as_of, "as_of")
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT available_at, mark_price
+                FROM flow_observations
+                WHERE symbol = ?
+                  AND observed_at >= ? AND observed_at <= ?
+                  AND available_at IS NOT NULL
+                  AND available_at >= ? AND available_at <= ?
+                  AND mark_price IS NOT NULL
+                ORDER BY available_at ASC, seq ASC
+                """,
+                (normalized, lower, upper, lower, upper),
+            ).fetchall()
+        return [
+            (datetime.fromtimestamp(float(row["available_at"]), tz=timezone.utc), float(row["mark_price"]))
+            for row in rows
+        ]
 
     def taker_buckets(
         self, symbol: str, since: datetime, as_of: datetime

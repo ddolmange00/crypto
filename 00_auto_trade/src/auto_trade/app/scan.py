@@ -49,8 +49,13 @@ from auto_trade.app.gamma_pin import (
     currency_for_symbol,
 )
 from auto_trade.app.snapshot_registry import CoherentSnapshotRegistry
-from auto_trade.app.types import ScanReport, SymbolScanOutcome, TickContext
-from auto_trade.infra.config import RuntimeConfig
+from auto_trade.app.types import (
+    DEFAULT_SCAN_INTERVAL_SECONDS,
+    ScanReport,
+    SymbolScanOutcome,
+    TickContext,
+)
+from auto_trade.infra.config import APP_SCAN_INTERVAL_KEY, RuntimeConfig
 from auto_trade.infra.flow_observations import SqliteFlowObservationStore
 from auto_trade.infra.observation_snapshots import (
     ObservationSnapshotConfig,
@@ -86,6 +91,8 @@ from auto_trade.levels.config import LevelConfig
 from auto_trade.levels.models import LevelBook
 from auto_trade.manage.evidence import MANAGE_CANDLE_WINDOW_BARS
 from auto_trade.strategy.requirements import effective_candle_bars
+from auto_trade.strategy.spec import DerivedOrgan
+from auto_trade.observe.indicators import DEFAULT_EMA_STACK_PERIODS, ema_lookback
 from auto_trade.observe.capture import (
     CLOSED_BAR_FETCH_MARGIN,
     FUNDING_FIELD,
@@ -95,12 +102,29 @@ from auto_trade.observe.capture import (
 )
 from auto_trade.observe.event_window import EventWindowFact, EventWindowPublisher
 from auto_trade.observe.gamma_fact import GammaPinFact
+from auto_trade.observe.macro_alignment import (
+    MACRO_ALIGNMENT_MAX_AGE_SECONDS,
+    REASON_CLOCK_UNREADABLE as MACRO_REASON_CLOCK_UNREADABLE,
+    REASON_COLLECTOR_UNWIRED as MACRO_REASON_COLLECTOR_UNWIRED,
+    REASON_CONTEXT_UNAVAILABLE as MACRO_REASON_CONTEXT_UNAVAILABLE,
+    REASON_READ_FAILED as MACRO_REASON_READ_FAILED,
+    MacroAlignmentFact,
+    abstain as macro_abstain,
+    from_market_context,
+)
+from auto_trade.observe.macro_relation import (
+    REASON_READ_FAILED as MACRO_RELATION_READ_FAILED,
+    REASON_STORE_UNWIRED as MACRO_RELATION_STORE_UNWIRED,
+    MacroRelationFact,
+    abstain as macro_relation_abstain,
+)
 from auto_trade.observe.health import describe_data_health
 from auto_trade.observe.latest_context import LatestMarketContextHolder
 from auto_trade.observe.cascade import CASCADE_ATR15_WINDOW_BARS
 from auto_trade.observe.sources.binance_ws import ForceOrderCollector
 from auto_trade.observe.models import SymbolSnapshot, Timeframe, timeframe_seconds
 from auto_trade.observe.quality import FieldQuality
+from auto_trade.observe.source_fields import INDEX_PRICE_FIELD, mark_max_age_for_scan_cadence
 from auto_trade.observe.sources.base import (
     CooldownRequired,
     CooldownRetryPolicy,
@@ -306,6 +330,8 @@ def _summarize_bar_flow(snapshot: SymbolSnapshot) -> Optional[dict]:
         return None
     return {
         timeframe.value: {
+            "formula_version": facts.formula_version,
+            "cutoff_policy": facts.cutoff_policy,
             "lookback": facts.lookback,
             "delta_ratio": facts.delta_ratio,
             "delta_z": facts.delta_z,
@@ -350,6 +376,8 @@ def _summarize_range_vol(snapshot: SymbolSnapshot) -> Optional[dict]:
         return None
     return {
         timeframe.value: {
+            "formula_version": facts.formula_version,
+            "cutoff_policy": facts.cutoff_policy,
             "gk_vol": facts.gk_vol,
             "rs_vol": facts.rs_vol,
             "gk_pct": facts.gk_pct,
@@ -390,9 +418,15 @@ def _summarize_trend(snapshot: SymbolSnapshot) -> Optional[dict]:
         return None
     return {
         timeframe.value: {
+            "formula_version": facts.formula_version,
+            "cutoff_policy": facts.cutoff_policy,
             "ema": {
                 str(period): value
                 for period, value in zip(facts.ema_periods, facts.ema_values)
+            },
+            "prior_ema": {
+                str(period): value
+                for period, value in zip(facts.ema_periods, facts.prior_ema_values)
             },
             "slope_lookback": facts.slope_lookback,
             "slope_atr_per_bar": facts.slope_atr_per_bar,
@@ -401,6 +435,32 @@ def _summarize_trend(snapshot: SymbolSnapshot) -> Optional[dict]:
         for timeframe, facts in sorted(
             snapshot.trend_facts.items(), key=lambda item: item[0].value
         )
+    }
+
+
+def _summarize_obi(snapshot: SymbolSnapshot) -> Optional[dict]:
+    """D6 fact verbatim for the unbiased per-symbol depth census."""
+    fact = snapshot.orderbook_imbalance
+    if fact is None:
+        return None
+    return {
+        "usable": fact.usable,
+        "reason": fact.reason,
+        "formula_version": fact.formula_version,
+        "window_bps": fact.window_bps,
+        "bid_notional": fact.bid_notional,
+        "ask_notional": fact.ask_notional,
+        "imbalance": fact.imbalance,
+        "spread_bps": fact.spread_bps,
+        "bid_levels": fact.bid_levels,
+        "ask_levels": fact.ask_levels,
+        "last_update_id": fact.last_update_id,
+        "received_at": None if fact.received_at is None else fact.received_at.isoformat(),
+        "available_at": fact.available_at.isoformat(),
+        "fresh_until": None if fact.fresh_until is None else fact.fresh_until.isoformat(),
+        "requested_limit": fact.requested_limit,
+        "bid_band_covered": fact.bid_band_covered,
+        "ask_band_covered": fact.ask_band_covered,
     }
 
 
@@ -430,6 +490,19 @@ def _derive_fetch_limits(assembly: WeaponAssembly) -> Mapping[Timeframe, int]:
             per_timeframe[requirement.timeframe] = max(
                 per_timeframe.get(requirement.timeframe, 0), effective
             )
+        for requirement in spec.organ_requirements:
+            if requirement.organ is not DerivedOrgan.TREND:
+                continue
+            periods = tuple(
+                int(member.split(":", 1)[1])
+                for member in requirement.resolved_members(spec.parameters)
+                if member.startswith("ema:")
+            )
+            if periods:
+                per_timeframe[requirement.timeframe] = max(
+                    per_timeframe.get(requirement.timeframe, 0),
+                    max(ema_lookback(period) for period in periods),
+                )
     per_timeframe[Timeframe.H1] = max(
         per_timeframe.get(Timeframe.H1, 0), O5_H1_MIN_HISTORY_BARS
     )
@@ -451,6 +524,28 @@ def _derive_fetch_limits(assembly: WeaponAssembly) -> Mapping[Timeframe, int]:
             timeframe: bars + CLOSED_BAR_FETCH_MARGIN
             for timeframe, bars in per_timeframe.items()
         }
+    )
+
+
+def _derive_trend_ema_periods(
+    assembly: WeaponAssembly,
+) -> Mapping[Timeframe, Tuple[int, ...]]:
+    """Fold active parameter-bound EMA demand into the shared observation producer."""
+    demands: dict[Timeframe, set[int]] = {}
+    for spec in assembly.strategy_registry.active_specs:
+        for requirement in spec.organ_requirements:
+            if requirement.organ is not DerivedOrgan.TREND:
+                continue
+            periods = demands.setdefault(
+                requirement.timeframe, set(DEFAULT_EMA_STACK_PERIODS)
+            )
+            periods.update(
+                int(member.split(":", 1)[1])
+                for member in requirement.resolved_members(spec.parameters)
+                if member.startswith("ema:")
+            )
+    return MappingProxyType(
+        {timeframe: tuple(sorted(periods)) for timeframe, periods in demands.items()}
     )
 
 
@@ -486,6 +581,9 @@ class ScanPipeline:
         ] = None,
         gamma_pin_reader: Optional[
             Callable[[datetime], Mapping[str, GammaPinFact]]
+        ] = None,
+        macro_relation_reader: Optional[
+            Callable[[str, datetime], MacroRelationFact]
         ] = None,
     ) -> None:
         if not isinstance(assembly, WeaponAssembly):
@@ -527,7 +625,12 @@ class ScanPipeline:
         # weapon then sees a reasoned abstain rather than a fabricated "no pin" (B1 precedent,
         # observe/conditions.py ``no_feed(collector_unwired)``).
         self._gamma_pin_reader = gamma_pin_reader
+        self._macro_relation_reader = macro_relation_reader
         self._flow_observation_config = flow_observation_config or FlowObservationConfig()
+        scan_interval = float(
+            config.numeric_tuning.get(APP_SCAN_INTERVAL_KEY, DEFAULT_SCAN_INTERVAL_SECONDS)
+        )
+        self._mark_max_age_seconds = mark_max_age_for_scan_cadence(scan_interval)
         # When present, each captured SymbolSnapshot + its level book is ALSO summarized to the
         # durable observation-summary plane (the always-visible observation producer): one row per
         # symbol per tick mirroring what the bot observed (mark, regime + overlays, VPVR levels,
@@ -587,6 +690,7 @@ class ScanPipeline:
         # Derived once from the assembled arsenal (immutable per pipeline): the per-tick
         # kline window that auto-tracks the active weapons' bar requirements + O5 floor.
         self._fetch_limits = _derive_fetch_limits(assembly)
+        self._trend_ema_periods = _derive_trend_ema_periods(assembly)
 
     def _refresh_event_window(self) -> Optional[EventWindowFact]:
         """Publish + read the tick's EVENT_WINDOW fact (one reading for every symbol of this frame).
@@ -657,6 +761,59 @@ class ScanPipeline:
             logger.warning("gamma pin read failed", exc_info=True)
             return blind_facts(REASON_READ_FAILED)
 
+    def _refresh_macro_alignment(self) -> MacroAlignmentFact:
+        """Project one numeric macro frame for this tick; total and reasoned on every failure."""
+        if self._market_context_holder is None:
+            return macro_abstain(MACRO_REASON_COLLECTOR_UNWIRED)
+        try:
+            now = self._clock()[0]
+        except Exception:  # noqa: BLE001 — an observation axis never aborts a scan tick
+            logger.debug("macro alignment refresh could not read the clock", exc_info=True)
+            return macro_abstain(MACRO_REASON_CLOCK_UNREADABLE)
+        try:
+            context = self._market_context_holder.latest_within(
+                now, MACRO_ALIGNMENT_MAX_AGE_SECONDS
+            )
+            if context is None:
+                return macro_abstain(MACRO_REASON_CONTEXT_UNAVAILABLE)
+            return from_market_context(context)
+        except Exception:  # noqa: BLE001 — a broken context/read cannot abort the scan tick
+            logger.warning("macro alignment read failed", exc_info=True)
+            return macro_abstain(MACRO_REASON_READ_FAILED)
+
+    def _refresh_macro_relations(self) -> Mapping[str, MacroRelationFact]:
+        """Read one causal relation fact per symbol before this tick starts capture.
+
+        All symbols share the exact same ``as_of``.  The method runs in the executor because both
+        source planes are SQLite; completing it before ``scan_one`` is scheduled guarantees that a
+        mark written by this scan tick cannot enter its own relation measurement.
+        """
+        try:
+            as_of = self._clock()[0]
+        except Exception:  # noqa: BLE001 — capture will retain its own clock failure semantics
+            logger.warning("macro relation refresh could not read the clock", exc_info=True)
+            return MappingProxyType({})
+        facts = {}
+        for symbol in self._config.symbols:
+            if self._macro_relation_reader is None:
+                facts[symbol] = macro_relation_abstain(
+                    symbol, as_of, MACRO_RELATION_STORE_UNWIRED
+                )
+                continue
+            try:
+                fact = self._macro_relation_reader(symbol, as_of)
+                if not isinstance(fact, MacroRelationFact):
+                    raise TypeError("macro relation reader returned a non-fact")
+                if fact.symbol != symbol or fact.as_of != as_of:
+                    raise ValueError("macro relation reader changed the symbol/as_of contract")
+                facts[symbol] = fact
+            except Exception:  # noqa: BLE001 — observation failure cannot abort a scan tick
+                logger.warning("macro relation read failed for %s", symbol, exc_info=True)
+                facts[symbol] = macro_relation_abstain(
+                    symbol, as_of, MACRO_RELATION_READ_FAILED
+                )
+        return MappingProxyType(facts)
+
     async def run_scan(self, tick: TickContext) -> ScanReport:
         capture_expectations = self._open_capture_expectations(tick)
         semaphore = asyncio.Semaphore(self._max_concurrency)
@@ -665,6 +822,10 @@ class ScanPipeline:
         # ``observed_at <= now``, so grading before capture is strictly conservative (it can only
         # withhold a row, never surface one the frame could not have known).
         gamma_pins = self._refresh_gamma_pins()
+        macro_alignment = self._refresh_macro_alignment()
+        macro_relations = await asyncio.get_running_loop().run_in_executor(
+            None, self._refresh_macro_relations
+        )
 
         async def scan_one(
             symbol: str,
@@ -680,6 +841,8 @@ class ScanPipeline:
                     deadline_monotonic=tick.deadline_monotonic,
                     event_window=event_window,
                     gamma_pin=self._symbol_gamma_pin(symbol, gamma_pins),
+                    macro_alignment=macro_alignment,
+                    macro_relation=macro_relations.get(symbol),
                 )
 
         results = await asyncio.gather(
@@ -789,13 +952,21 @@ class ScanPipeline:
         deadline_monotonic: float,
         event_window: Optional[EventWindowFact] = None,
         gamma_pin: Optional[GammaPinFact] = None,
+        macro_alignment: Optional[MacroAlignmentFact] = None,
+        macro_relation: Optional[MacroRelationFact] = None,
     ) -> _SymbolScanResult:
         loop = asyncio.get_running_loop()
         attempt = 1
         while True:
             try:
                 return await loop.run_in_executor(
-                    None, self._scan_symbol_sync, symbol, event_window, gamma_pin
+                    None,
+                    self._scan_symbol_sync,
+                    symbol,
+                    event_window,
+                    gamma_pin,
+                    macro_alignment,
+                    macro_relation,
                 )
             except _FrameFailed as failed:
                 # A captured frame that died downstream: same error outcome the bare exception
@@ -855,6 +1026,8 @@ class ScanPipeline:
         symbol: str,
         event_window: Optional[EventWindowFact] = None,
         gamma_pin: Optional[GammaPinFact] = None,
+        macro_alignment: Optional[MacroAlignmentFact] = None,
+        macro_relation: Optional[MacroRelationFact] = None,
     ) -> _SymbolScanResult:
         snapshot = build_symbol_frame(
             self._source,
@@ -868,6 +1041,8 @@ class ScanPipeline:
                 if self._force_order_collector is None
                 else self._force_order_collector.read
             ),
+            trend_ema_periods=self._trend_ema_periods,
+            mark_max_age_seconds=self._mark_max_age_seconds,
         )
         # Publish the coherent capture before downstream weapon evaluation: the snapshot is
         # the successful product of symbol capture, and a later weapon-loop failure is
@@ -881,7 +1056,14 @@ class ScanPipeline:
         # lane dies: any downstream failure is re-raised as ``_FrameFailed`` carrying one ERROR cell
         # per strategy x side, and the caller turns it into the identical error outcome.
         try:
-            return self._judge_frame(symbol, snapshot, evaluated_at, gamma_pin)
+            return self._judge_frame(
+                symbol,
+                snapshot,
+                evaluated_at,
+                gamma_pin,
+                macro_alignment,
+                macro_relation,
+            )
         except (CooldownRequired, TransportNetworkError):
             raise  # transport verdicts keep their own retry semantics untouched
         except _FrameFailed:
@@ -895,9 +1077,16 @@ class ScanPipeline:
         snapshot: SymbolSnapshot,
         evaluated_at: datetime,
         gamma_pin: Optional[GammaPinFact] = None,
+        macro_alignment: Optional[MacroAlignmentFact] = None,
+        macro_relation: Optional[MacroRelationFact] = None,
     ) -> _SymbolScanResult:
         """Levels + weapon loop + this frame's denominator records (no durable disposition write)."""
-        level_book = build_level_book(snapshot, self._level_config)
+        try:
+            level_book = build_level_book(snapshot, self._level_config)
+        except Exception as exc:
+            if self._observation_snapshot_store is not None:
+                self._record_observation_snapshot(snapshot, None, level_error=exc)
+            raise
         if self._observation_snapshot_store is not None:
             self._record_observation_snapshot(snapshot, level_book)
 
@@ -925,6 +1114,8 @@ class ScanPipeline:
                     strategy=spec,
                     evaluated_at=evaluated_at,
                     gamma_pin=gamma_pin,
+                    macro_alignment=macro_alignment,
+                    macro_relation=macro_relation,
                 )
                 opinions = self._evaluator.evaluate(context, situation_hint=spec.family)
                 for opinion in opinions:
@@ -1399,7 +1590,7 @@ class ScanPipeline:
             return
         try:
             mark_value, _ = _valid_field(snapshot, MARK_FIELD)
-            oi_value, _ = _valid_field(snapshot, _OI_FIELD)
+            oi_value, oi_event_time = _valid_field(snapshot, _OI_FIELD)
             taker_value, taker_event_time = _valid_field(snapshot, _TAKER_FIELD)
             funding_value, funding_event_time = _valid_field(snapshot, FUNDING_FIELD)
             if (
@@ -1413,6 +1604,7 @@ class ScanPipeline:
                 snapshot.symbol,
                 snapshot.coherent_watermark,
                 open_interest=oi_value,
+                open_interest_event_time=oi_event_time,
                 mark_price=mark_value,
                 taker_ratio=taker_value,
                 taker_event_time=taker_event_time,
@@ -1435,7 +1627,11 @@ class ScanPipeline:
             )
 
     def _record_observation_snapshot(
-        self, snapshot: SymbolSnapshot, level_book: LevelBook
+        self,
+        snapshot: SymbolSnapshot,
+        level_book: Optional[LevelBook],
+        *,
+        level_error: Optional[BaseException] = None,
     ) -> None:
         """Append this snapshot's observation summary to the durable plane (fail-soft, off crit path).
 
@@ -1458,11 +1654,13 @@ class ScanPipeline:
             return
         try:
             mark_value, _ = _valid_field(snapshot, MARK_FIELD)
+            index_value, _ = _valid_field(snapshot, INDEX_PRICE_FIELD)
             conditions = snapshot.market_conditions
             overlays = ",".join(sorted(overlay.value for overlay in conditions.overlays))
             bar_flow = _summarize_bar_flow(snapshot)
             range_vol = _summarize_range_vol(snapshot)
             trend = _summarize_trend(snapshot)
+            obi = _summarize_obi(snapshot)
             store.record(
                 snapshot.symbol,
                 snapshot.coherent_watermark,
@@ -1476,11 +1674,30 @@ class ScanPipeline:
                 overlays=overlays,
                 condition_evidence=json.dumps(list(conditions.evidence)),
                 condition_revision=conditions.revision,
-                level_book_quality=level_book.quality.value,
-                levels_json=json.dumps(_summarize_levels(level_book, mark_value)),
+                level_book_quality=(
+                    level_book.quality.value if level_book is not None else "unusable"
+                ),
+                levels_json=json.dumps(
+                    _summarize_levels(level_book, mark_value)
+                    if level_book is not None
+                    else {
+                        "mark_price": mark_value,
+                        "supports": [],
+                        "resistances": [],
+                        "nodes": [],
+                        "structure_abstained_timeframes": [],
+                        "error": (
+                            "level_build_failed"
+                            if level_error is None
+                            else f"level_build_failed:{type(level_error).__name__}"
+                        ),
+                    }
+                ),
                 bar_flow_json=None if bar_flow is None else json.dumps(bar_flow),
                 range_vol_json=None if range_vol is None else json.dumps(range_vol),
                 trend_json=None if trend is None else json.dumps(trend),
+                index_price=index_value,
+                obi_json=None if obi is None else json.dumps(obi),
             )
             config = self._observation_snapshot_config
             store.maybe_prune(

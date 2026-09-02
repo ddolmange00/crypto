@@ -22,6 +22,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from scripts._console import configure_utf8_console
 from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
 DEFAULT_ACTION_JOURNAL = Settings.ai_native_actions_path
 DEFAULT_TRADE_LOG = Settings.trade_log_path
@@ -575,6 +576,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    configure_utf8_console()
     args = parse_args(argv or sys.argv[1:])
     report = build_report(
         action_journal=Path(args.action_journal),

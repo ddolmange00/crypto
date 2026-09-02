@@ -13,6 +13,7 @@ from datetime import datetime
 from enum import Enum
 import hashlib
 import json
+import math
 from typing import Iterable, Optional, Protocol, Tuple
 
 from auto_trade.infra.effect_store import ExecutionTraceV1, PostRiskDispositionV1
@@ -342,12 +343,12 @@ def _require_protection_children(
     status: ClosureStatus,
     *,
     expected: bool,
-    expected_allocations: Optional[tuple[tuple[str, float], ...]],
+    expected_topology: Optional[tuple[tuple[str, str, float], ...]],
     children: tuple[ExecutionTraceV1, ...],
 ) -> tuple[Tuple[JoinEdgeV1, ...], ClosureStatus]:
     if not expected:
         return edges + (_edge("protection_children", EdgeStatus.NOT_APPLICABLE),), status
-    if expected_allocations is None:
+    if expected_topology is None:
         if not children:
             return (
                 edges
@@ -377,29 +378,64 @@ def _require_protection_children(
             ),
             ClosureStatus.LEGACY_UNVERIFIED if valid_children else ClosureStatus.CONFLICT,
         )
-    expected_map = {client_order_id: quantity for client_order_id, quantity in expected_allocations}
+    if not expected_topology:
+        return (
+            edges
+            + (
+                _edge(
+                    "protection_children",
+                    EdgeStatus.CONFLICT if children else EdgeStatus.MISSING,
+                    reason=(
+                        "protective children exist without a parent projection"
+                        if children
+                        else "open funded parent has no protective child"
+                    ),
+                ),
+            ),
+            ClosureStatus.CONFLICT if children else ClosureStatus.GAP,
+        )
+    expected_map = {
+        child_id: (parent_id, quantity)
+        for parent_id, child_id, quantity in expected_topology
+    }
+    expected_parent_ids = tuple(parent_id for parent_id, _, _ in expected_topology)
     invalid_expected = (
-        len(expected_map) != len(expected_allocations)
-        or any(quantity <= 0 for quantity in expected_map.values())
+        len(expected_map) != len(expected_topology)
+        or len(expected_parent_ids) != len(set(expected_parent_ids))
+        or any(
+            not math.isfinite(quantity) or quantity <= 0
+            for _, quantity in expected_map.values()
+        )
     )
     child_map = {child.client_order_id: child for child in children}
     # One funded parent owns exactly one live protective order.  Replaced/canceled children are
     # excluded by the caller; a second live or merely PREPARED child is an integrity conflict.
     exact = (
-        len(expected_map) == 1
-        and not invalid_expected
+        not invalid_expected
+        and len(child_map) == len(children)
         and set(child_map) == set(expected_map)
     )
     if exact:
         exact = all(
             child.action.value == "protect"
             and child.order_kind is OrderKind.STOP_MARKET
-            and abs(child.requested_quantity - expected_map[client_order_id]) <= 1e-9
+            and child.parent_client_order_id == expected_map[client_order_id][0]
+            and abs(child.requested_quantity - expected_map[client_order_id][1]) <= 1e-9
             and child.projection_status in {"new", "partially_filled"}
+            and child.source_approval_id is not None
+            and child.actual_approval_id == child.source_approval_id
+            and child.actual_reservation_id is None
+            and child.effect_id is not None
+            and child.state_clock_quality == "pit_complete"
             for client_order_id, child in child_map.items()
         )
     if exact:
-        topology = tuple(sorted((key, expected_map[key]) for key in expected_map))
+        topology = tuple(
+            sorted(
+                (parent_id, child_id, quantity)
+                for child_id, (parent_id, quantity) in expected_map.items()
+            )
+        )
         topology_digest = hashlib.sha256(
             json.dumps(topology, separators=(",", ":")).encode()
         ).hexdigest()
@@ -410,7 +446,7 @@ def _require_protection_children(
                     "protection_children",
                     EdgeStatus.PRESENT,
                     topology_digest,
-                    f"count={len(topology)};quantity={sum(expected_map.values()):.12g}",
+                    f"count={len(topology)};quantity={math.fsum(value[1] for value in expected_map.values()):.12g}",
                 ),
             ),
             status,
@@ -646,7 +682,10 @@ def build_join_closure_manifests(
             execution_edges,
             status,
             expected=bool(trace.fill_event_ids) and trace.position_open,
-            expected_allocations=trace.active_protection_quantities,
+            expected_topology=tuple(
+                (trace.client_order_id, child_id, quantity)
+                for child_id, quantity in trace.active_protection_quantities
+            ),
             children=tuple(
                 item
                 for item in traces
@@ -685,8 +724,9 @@ def build_join_closure_manifests(
             if trace.position_id == record.position_id
             and trace.action.value == record.directive_action
         )
-        if not matches:
+        if len(matches) != 1:
             conflict = bool(decision_matches)
+            duplicate = len(matches) > 1
             results.append(
                 JoinClosureManifestV1(
                     as_of=as_of,
@@ -703,15 +743,20 @@ def build_join_closure_manifests(
                             "effect",
                             EdgeStatus.CONFLICT if conflict else EdgeStatus.MISSING,
                             reason=(
-                                "manage execution position/action differs from durable decision"
-                                if conflict
-                                else "executable manage decision has no execution attempt"
+                                "manage decision produced multiple matching execution attempts"
+                                if duplicate
+                                else (
+                                    "manage execution position/action differs from durable decision"
+                                    if conflict
+                                    else "executable manage decision has no execution attempt"
+                                )
                             ),
                         ),
                     ),
                     closure_status=ClosureStatus.CONFLICT if conflict else ClosureStatus.GAP,
                 )
             )
+            consumed_orders.update(trace.client_order_id for trace in matches)
             continue
         for trace in matches:
             consumed_orders.add(trace.client_order_id)
@@ -724,12 +769,28 @@ def build_join_closure_manifests(
                 review_source_conflict=review_conflicts.get(trace.position_id, False),
                 risk_required=False,
             )
-            if trace.action.value == "reduce" and trace.fill_event_ids and trace.position_open:
+            if (
+                trace.action.value == "reduce"
+                and trace.fill_event_ids
+                and trace.projection_status != "partially_filled"
+                and trace.position_open
+            ):
                 execution_edges, status = _require_protection_children(
                     execution_edges,
                     status,
                     expected=True,
-                    expected_allocations=None,
+                    expected_topology=(
+                        None
+                        if record.expected_protection_topology is None
+                        else tuple(
+                            (
+                                item.parent_client_order_id,
+                                item.protective_client_order_id,
+                                item.protected_quantity,
+                            )
+                            for item in record.expected_protection_topology
+                        )
+                    ),
                     children=tuple(
                         item
                         for item in decision_matches

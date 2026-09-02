@@ -25,12 +25,34 @@ def _store(tmp_path) -> SqliteFlowObservationStore:
 
 def test_record_is_point_in_time_and_idempotent(tmp_path) -> None:
     store = _store(tmp_path)
+    source_time = T - timedelta(seconds=7)
     # symbol is normalized to upper, so "btcusdt" and "BTCUSDT" are one row.
-    assert store.record("btcusdt", T, open_interest=1000.0, mark_price=64000.0) is True
-    assert store.record("BTCUSDT", T, open_interest=1000.0, mark_price=64000.0) is False
+    assert store.record(
+        "btcusdt",
+        T,
+        open_interest=1000.0,
+        open_interest_event_time=source_time,
+        mark_price=64000.0,
+    ) is True
+    assert store.record(
+        "BTCUSDT",
+        T,
+        open_interest=1000.0,
+        open_interest_event_time=source_time,
+        mark_price=64000.0,
+    ) is False
     rows = store.oi_price_samples("BTCUSDT", T - timedelta(hours=1), T + timedelta(hours=1))
     # observed_at stored as the exact watermark epoch (point-in-time).
     assert rows == [(T.timestamp(), 1000.0, 64000.0)]
+    window = store.read_window_snapshot(
+        "BTCUSDT",
+        oi_since=T - timedelta(hours=1),
+        taker_since=T - timedelta(hours=1),
+        funding_since=T - timedelta(days=1),
+        as_of=T,
+    )
+    assert window.oi == ((source_time.timestamp(), 1000.0),)
+    assert window.mark == ((T.timestamp(), 64000.0),)
 
 
 def test_append_only_across_watermarks_is_ascending(tmp_path) -> None:
@@ -50,6 +72,26 @@ def test_oi_price_window_ceilings_on_as_of_no_lookahead(tmp_path) -> None:
     store.record("BTCUSDT", T + timedelta(seconds=60), mark_price=999.0)  # future vs as_of == T
     rows = store.oi_price_samples("BTCUSDT", T - timedelta(hours=1), T)
     assert rows == [(T.timestamp(), None, 100.0)]  # the later observation is excluded
+
+
+def test_mark_samples_use_available_at_as_the_pit_coordinate(tmp_path) -> None:
+    store = _store(tmp_path)
+    first_available = T + timedelta(seconds=5)
+    late_available = T + timedelta(minutes=2)
+    store.record("BTCUSDT", T, mark_price=100.0, available_at=first_available)
+    # Old coherent watermark, learned only after the query ceiling: this must stay invisible.
+    store.record(
+        "BTCUSDT",
+        T + timedelta(seconds=30),
+        mark_price=101.0,
+        available_at=late_available,
+    )
+
+    rows = store.mark_samples_known_between(
+        "BTCUSDT", T - timedelta(minutes=1), T + timedelta(minutes=1)
+    )
+
+    assert rows == [(first_available, 100.0)]
 
 
 def test_taker_dedup_by_5m_bucket(tmp_path) -> None:
@@ -89,11 +131,25 @@ def test_funding_dedup_by_8h_settlement_grid_takes_latest_representative(tmp_pat
     assert funding == [(float(grid_earlier), 0.02), (float(grid_current), 0.015)]
 
 
-def test_value_without_event_time_is_not_a_bucket(tmp_path) -> None:
+def test_value_without_event_time_is_not_a_flow_sample(tmp_path) -> None:
     store = _store(tmp_path)
     # a taker/funding value with no event_time cannot be deduped, so it is stored NULL/NULL.
-    store.record("BTCUSDT", T, taker_ratio=0.9, taker_event_time=None)
+    store.record(
+        "BTCUSDT",
+        T,
+        open_interest=1000.0,
+        taker_ratio=0.9,
+        taker_event_time=None,
+    )
     assert store.taker_buckets("BTCUSDT", T - timedelta(days=1), T + timedelta(days=1)) == []
+    snapshot = store.read_window_snapshot(
+        "BTCUSDT",
+        oi_since=T - timedelta(days=1),
+        taker_since=T - timedelta(days=1),
+        funding_since=T - timedelta(days=1),
+        as_of=T,
+    )
+    assert snapshot.oi == ()
 
 
 def test_non_finite_values_are_dropped_to_null(tmp_path) -> None:
@@ -128,7 +184,11 @@ def test_record_rejects_naive_datetime(tmp_path) -> None:
 
 @pytest.mark.parametrize(
     ("value_key", "time_key"),
-    (("taker_ratio", "taker_event_time"), ("funding_rate", "funding_event_time")),
+    (
+        ("open_interest", "open_interest_event_time"),
+        ("taker_ratio", "taker_event_time"),
+        ("funding_rate", "funding_event_time"),
+    ),
 )
 def test_record_rejects_flow_event_beyond_availability(tmp_path, value_key, time_key) -> None:
     store = _store(tmp_path)
@@ -190,7 +250,7 @@ def test_late_insert_is_not_backdated_into_an_earlier_pit_read(tmp_path) -> None
         funding_since=T - timedelta(days=1),
         as_of=T + timedelta(minutes=1),
     )
-    assert early.oi_price == ()
+    assert early.oi == () and early.mark == ()
     visible = store.read_window_snapshot(
         "BTCUSDT",
         oi_since=T - timedelta(hours=1),
@@ -198,8 +258,9 @@ def test_late_insert_is_not_backdated_into_an_earlier_pit_read(tmp_path) -> None
         funding_since=T - timedelta(days=1),
         as_of=available_at,
     )
-    assert visible.oi_price == ((T.timestamp(), None, 100.0),)
-    assert visible.oi_available_at == available_at.timestamp()
+    assert visible.oi == ()
+    assert visible.mark == ((T.timestamp(), 100.0),)
+    assert visible.mark_available_at == available_at.timestamp()
 
 
 def test_legacy_row_with_unknown_availability_stays_excluded(tmp_path) -> None:
@@ -229,3 +290,44 @@ def test_legacy_row_with_unknown_availability_stays_excluded(tmp_path) -> None:
     assert store.oi_price_samples(
         "BTCUSDT", T - timedelta(minutes=1), T + timedelta(minutes=1)
     ) == []
+
+
+def test_legacy_oi_is_not_backfilled_with_the_scan_watermark(tmp_path) -> None:
+    path = tmp_path / "legacy-oi.sqlite3"
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE flow_observations (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                symbol TEXT NOT NULL,
+                observed_at REAL NOT NULL,
+                open_interest REAL,
+                mark_price REAL,
+                taker_ratio REAL,
+                taker_event_time REAL,
+                funding_rate REAL,
+                funding_event_time REAL,
+                available_at REAL,
+                UNIQUE (symbol, observed_at)
+            )
+            """
+        )
+        connection.execute(
+            "INSERT INTO flow_observations "
+            "(symbol, observed_at, open_interest, available_at) VALUES (?, ?, ?, ?)",
+            ("BTCUSDT", T.timestamp(), 1000.0, T.timestamp()),
+        )
+    store = SqliteFlowObservationStore(path)
+    snapshot = store.read_window_snapshot(
+        "BTCUSDT",
+        oi_since=T - timedelta(minutes=1),
+        taker_since=T - timedelta(minutes=1),
+        funding_since=T - timedelta(days=1),
+        as_of=T,
+    )
+    assert snapshot.oi == ()
+    with sqlite3.connect(path) as connection:
+        value = connection.execute(
+            "SELECT open_interest_event_time FROM flow_observations"
+        ).fetchone()[0]
+    assert value is None

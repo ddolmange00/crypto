@@ -22,6 +22,7 @@ from auto_trade.observe.models import (
     SymbolSnapshot,
     Timeframe,
 )
+from auto_trade.observe.indicators import build_trend_facts
 from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
 from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.evaluator import StrategyEvaluator
@@ -170,6 +171,10 @@ def _snapshot(
         coherent_watermark=NOW,
         fields={"mark": mark},
         candles=candles,
+        trend_facts={
+            timeframe: build_trend_facts(series)
+            for timeframe, series in candles.items()
+        },
         data_health=DataHealth(health),
         market_conditions=MarketConditionSet(regime, frozenset(), ("fixture",), NOW, 1),
     )
@@ -476,6 +481,7 @@ def test_discovered_detector_registry_has_exact_owned_detectors() -> None:
         "a5_pullback_breakout_structure",
         "a5_htf_trend_alignment",
         "a6_breakdown_short_structure",
+        "a6_breakout_long_structure",
         "bm2_squeeze_breakout_structure",
         "bm2_squeeze_volume_expansion",
         "breakout_acceptance",
@@ -491,10 +497,15 @@ def test_discovered_detector_registry_has_exact_owned_detectors() -> None:
         "bm3_supertrend_flip_structure",
         "bm3_flip_volume_expansion",
         "c1_double_top_structure",
+        "c1_double_bottom_structure",
         "c1_head_shoulders_structure",
+        "c1_inverse_head_shoulders_structure",
         "c1_rising_wedge_structure",
+        "c1_falling_wedge_structure",
         "c2_bear_flag_structure",
+        "c2_bull_flag_structure",
         "c2_descending_triangle_structure",
+        "c2_ascending_triangle_structure",
         "rf1_keltner_rsi_band_reentry",
         "rf1_vwap_sigma_band_reversion",
         "rf3_crowd_top_divergence_fade",

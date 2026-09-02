@@ -49,9 +49,9 @@ import asyncio
 import logging
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-from typing import Callable, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from auto_trade.app.scan import ScanPipeline
 from auto_trade.app.snapshot_registry import CoherentSnapshotRegistry
@@ -89,6 +89,19 @@ def _local_wall_now() -> datetime:
     return datetime.now(timezone.utc)
 
 logger = logging.getLogger(__name__)
+
+
+class RuntimeQuiescenceTimeout(TimeoutError):
+    """The runtime shutdown deadline elapsed while blocking work was still alive."""
+
+    def __init__(self, timeout_seconds: float, labels: tuple[str, ...]) -> None:
+        self.timeout_seconds = timeout_seconds
+        self.labels = labels
+        joined = ", ".join(labels)
+        super().__init__(
+            "runtime executor quiescence deadline exceeded after "
+            f"{timeout_seconds:.3f}s; {len(labels)} blocking operation(s) still running: {joined}"
+        )
 
 # Recent-rate-pressure window: once the scan lane exhausts its per-symbol cooldown retries
 # (HTTP 429/418), the runtime reports rate budget as UNAVAILABLE for this many seconds so the
@@ -264,9 +277,35 @@ class RuntimeTicks:
         # (many public-GET symbol threads) can never starve the kill loop while entry/exit holds
         # the reducer lock. The single worker also runs entry/exit/kill in submission order.
         # Threads are spawned lazily on first submit; ``close`` shuts it down at runtime stop.
+        self._initialize_executor_lifecycle()
+        self._initialize_runtime_state()
+
+    def _initialize_executor_lifecycle(self) -> None:
+        """Create executor/tracker state before any worker can submit blocking work."""
+
         self._reducer_executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="v3-reducer"
         )
+        # Every other synchronous tick body used to run in asyncio's DEFAULT executor. Cancelling
+        # the awaiting tick marks only its asyncio wrapper cancelled; the underlying callable keeps
+        # running and may still hold a pooled SQLite checkout. Own this executor so shutdown can
+        # track the real ``concurrent.futures.Future`` lifetime instead of the cancelled wrapper.
+        # The omitted max_workers intentionally preserves ThreadPoolExecutor's/default-executor's
+        # platform default concurrency. Both pools are released only AFTER bounded quiescence and
+        # always with wait=False (worker_group owns the deadline).
+        self._background_executor = ThreadPoolExecutor(thread_name_prefix="v3-background")
+        self._executor_state_lock = threading.Lock()
+        self._inflight_blocking: dict[object, str] = {}
+        self._detached_blocking: set[object] = set()
+        # A cadence timeout cancels only the outer awaiter. Keep the real scan lifetime here so
+        # the next cadence/manual request joins it instead of mutating the same stores concurrently.
+        self._active_scan_operation: Optional[asyncio.Task[Any]] = None
+        self._executor_admission_open = True
+        self._executors_closed = False
+
+    def _initialize_runtime_state(self) -> None:
+        """Initialize non-executor state after the lifecycle seam is ready."""
+
         # Guards cross-thread state (kill tick runs in an executor thread; scan/boot signals
         # are set on the event loop). Monotonic wall clock lives here too.
         self._state_lock = threading.Lock()
@@ -314,12 +353,160 @@ class RuntimeTicks:
         with self._state_lock:
             self._boot_ready = ready
 
+    # -- blocking-call lifecycle ---------------------------------------------
+
+    async def run_background(self, label: str, call: Callable[..., Any], *args: object) -> Any:
+        """Run one non-reducer blocking operation on the owned, tracked executor.
+
+        This is public only for the two worker-group-owned bodies (macro collection and critical
+        authority trip). RuntimeTicks' own blocking bodies use the same seam below.
+        """
+
+        return await self._run_tracked(self._background_executor, label, call, *args)
+
+    async def _run_reducer(self, label: str, call: Callable[..., Any], *args: object) -> Any:
+        return await self._run_tracked(self._reducer_executor, label, call, *args)
+
+    async def _run_tracked(
+        self,
+        executor: ThreadPoolExecutor,
+        label: str,
+        call: Callable[..., Any],
+        *args: object,
+    ) -> Any:
+        clean_label = label.strip()
+        if not clean_label:
+            raise ValueError("blocking operation label must be non-empty")
+        with self._executor_state_lock:
+            if not self._executor_admission_open or self._executors_closed:
+                raise RuntimeError(
+                    f"runtime blocking-operation admission is closed: {clean_label}"
+                )
+            # Submit while holding the admission lock: begin_shutdown cannot pass between the
+            # admission decision and the Future becoming visible in the tracked set.
+            future = executor.submit(call, *args)
+            self._inflight_blocking[future] = clean_label
+        future.add_done_callback(self._retire_blocking_future)
+        try:
+            return await asyncio.wrap_future(future)
+        except asyncio.CancelledError:
+            # asyncio cancellation cannot stop an already-running thread. Mark the real Future so
+            # a later root exception is logged exactly once instead of disappearing with the
+            # cancelled wrapper. The lock resolves callback-vs-cancellation ordering.
+            log_now = False
+            with self._executor_state_lock:
+                if future in self._inflight_blocking:
+                    self._detached_blocking.add(future)
+                elif future.done():
+                    log_now = True
+            if log_now:
+                self._log_detached_blocking_error(clean_label, future)
+            raise
+
+    def _retire_blocking_future(self, future: Future[Any]) -> None:
+        detached = False
+        with self._executor_state_lock:
+            label = self._inflight_blocking.pop(future, "blocking-operation")
+            if future in self._detached_blocking:
+                self._detached_blocking.remove(future)
+                detached = True
+        if detached:
+            self._log_detached_blocking_error(label, future)
+
+    @staticmethod
+    def _log_detached_blocking_error(label: str, future: Future[Any]) -> None:
+        if future.cancelled():
+            return
+        try:
+            error = future.exception()
+        except BaseException as exc:  # defensive: completion callbacks must never fail
+            error = exc
+        if error is not None:
+            logger.error(
+                "detached blocking operation failed: %s",
+                label,
+                exc_info=(type(error), error, error.__traceback__),
+            )
+
+    def _retire_scan_operation(self, future: asyncio.Future[Any]) -> None:
+        error: Optional[BaseException] = None
+        if not future.cancelled():
+            try:
+                error = future.exception()
+            except BaseException as exc:  # defensive: callback must always retire the operation
+                error = exc
+        with self._executor_state_lock:
+            self._inflight_blocking.pop(future, None)
+            if self._active_scan_operation is future:
+                self._active_scan_operation = None
+        if error is not None:
+            logger.error(
+                "tracked scan operation failed",
+                exc_info=(type(error), error, error.__traceback__),
+            )
+
+    def _retire_completed_locked(self) -> list[tuple[str, Future[Any]]]:
+        """Retire already-finished entries while preserving detached root exceptions."""
+
+        detached_done: list[tuple[str, Future[Any]]] = []
+        done = [future for future in self._inflight_blocking if future.done()]
+        for future in done:
+            label = self._inflight_blocking.pop(future, "blocking-operation")
+            if future in self._detached_blocking:
+                self._detached_blocking.remove(future)
+                detached_done.append((label, future))
+        return detached_done
+
+    def begin_shutdown(self) -> None:
+        """Atomically deny new blocking work before worker cancellation begins."""
+
+        with self._executor_state_lock:
+            self._executor_admission_open = False
+
+    async def wait_for_quiescence(self, timeout_seconds: float) -> None:
+        """Wait up to ``timeout_seconds`` for every admitted operation's REAL lifetime."""
+
+        self.begin_shutdown()
+        timeout = max(0.0, float(timeout_seconds))
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while True:
+            with self._executor_state_lock:
+                # Callbacks normally retire completed work. Filtering here also closes the tiny
+                # submit-completed-before-callback-registration race without trusting callback timing.
+                detached_done = self._retire_completed_locked()
+                labels = tuple(sorted(self._inflight_blocking.values()))
+            for label, future in detached_done:
+                self._log_detached_blocking_error(label, future)
+            if not labels:
+                return
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise RuntimeQuiescenceTimeout(timeout, labels)
+            await asyncio.sleep(min(0.01, remaining))
+
     # -- ticks ---------------------------------------------------------------
 
-    async def scan_tick(self, tick: TickContext) -> None:
+    async def scan_tick(self, tick: TickContext) -> Any:
+        # ScanPipeline itself fans out blocking symbol work on asyncio's default executor. Keep a
+        # separately tracked inner task and shield it from CadencedLoop cancellation. A timed-out
+        # scan is JOINED by the next request; a second real scan must not overlap it.
+        clean_label = f"scan:{tick.tick_id}"
+        with self._executor_state_lock:
+            if not self._executor_admission_open or self._executors_closed:
+                raise RuntimeError(
+                    f"runtime blocking-operation admission is closed: {clean_label}"
+                )
+            operation = self._active_scan_operation
+            if operation is None or operation.done():
+                operation = asyncio.create_task(
+                    self._run_scan_operation(tick), name=f"scan-operation:{tick.tick_id}"
+                )
+                self._active_scan_operation = operation
+                self._inflight_blocking[operation] = clean_label
+                operation.add_done_callback(self._retire_scan_operation)
         try:
-            report = await self._scan_pipeline.run_scan(tick)
-            self._observe_scan(report)
+            return await asyncio.shield(operation)
         finally:
             # Closes the cold-registry boot window on ANY termination — success, exception, or the
             # loop's per-tick timeout cancellation (``CadencedLoop`` wraps the tick in
@@ -328,6 +515,13 @@ class RuntimeTicks:
             # scan tick ends, a reducer failure is a real signal again and trips as before.
             with self._state_lock:
                 self._boot_scan_complete = True
+
+    async def _run_scan_operation(self, tick: TickContext) -> Any:
+        """Run and observe one real scan lifetime exactly once, independent of outer timeouts."""
+
+        report = await self._scan_pipeline.run_scan(tick)
+        self._observe_scan(report)
+        return report
 
     async def watch_tick(self, tick: TickContext) -> None:
         # ONE TIMELINE (R1 게이트⑧, 2026-08-01): watcher 의 cache_age 는
@@ -371,18 +565,12 @@ class RuntimeTicks:
                 "of decision clock %s (lookahead guard; frame retried next tick)",
                 len(dropped), dropped, now.isoformat(),
             )
-        loop = asyncio.get_running_loop()
-        await loop.run_in_executor(
-            None, self._run_watch_sync, coherent, now, monotonic_now
-        )
+        await self.run_background("watch", self._run_watch_sync, coherent, now, monotonic_now)
 
     async def entry_tick(self, tick: TickContext) -> None:
-        loop = asyncio.get_running_loop()
         async with self._reducer_guard():
             now = self._monotonic_now()
-            report = await loop.run_in_executor(
-                self._reducer_executor, self._entry_pipeline.run_once, now
-            )
+            report = await self._run_reducer("entry", self._entry_pipeline.run_once, now)
         # deep-review S2 (2026-08-04): per-intent 격리가 오류를 리포트에 담는데 리포트를 버리면
         # 실패가 100% 침묵한다(watch 레인 :544 와 동일 클래스). 거동 불변 — 표면화만.
         errors = getattr(report, "intent_errors", ()) or ()
@@ -399,12 +587,9 @@ class RuntimeTicks:
         # concurrent path with the entry tick (they share the effect-outbox fencing lease, so
         # an overlap would stale one fence) and keeps the reducer's checkpoint watermark
         # nondecreasing under the one monotonic clock.
-        loop = asyncio.get_running_loop()
         async with self._reducer_guard():
             now = self._monotonic_now()
-            report = await loop.run_in_executor(
-                self._reducer_executor, self._exit_pipeline.run_once, now
-            )
+            report = await self._run_reducer("exit", self._exit_pipeline.run_once, now)
         # safety S2-1 (2026-07-27): per-position isolation inside the pipeline swallows close
         # failures into the report — discarding it here made a permanently un-closeable position
         # (e.g. a mis-injected economics value, a store contract trip) INVISIBLE while its
@@ -436,12 +621,9 @@ class RuntimeTicks:
         # is intended to settle first, but the safety does NOT depend on cross-loop ordering — a
         # closed position is excluded by read_open_protective_positions and the claim-time residual
         # bound denies any stale reduce (double-close guard), so either order is safe.
-        loop = asyncio.get_running_loop()
         async with self._reducer_guard():
             now = self._monotonic_now()
-            report = await loop.run_in_executor(
-                self._reducer_executor, self._manage_pipeline.run_once, now
-            )
+            report = await self._run_reducer("manage", self._manage_pipeline.run_once, now)
         # deep-review S2: per-position 격리 오류의 침묵 폐기 봉합(위 entry 레인과 동일).
         errors = getattr(report, "errors", ()) or getattr(report, "position_errors", ()) or ()
         if errors:
@@ -472,10 +654,9 @@ class RuntimeTicks:
                 tick.tick_id,
             )
             return
-        loop = asyncio.get_running_loop()
         async with self._reducer_guard():
             now = self._monotonic_now()
-            await loop.run_in_executor(self._reducer_executor, self._run_kill_sync, now)
+            await self._run_reducer("kill", self._run_kill_sync, now)
 
     def _in_cold_registry_boot_window(self) -> bool:
         """True only while NO mark has ever been published AND no scan tick has finished.
@@ -501,17 +682,29 @@ class RuntimeTicks:
             return True
 
     def close(self) -> None:
-        """Shut down the dedicated reducer executor (called once at runtime stop).
+        """Release owned executors after the caller has proved quiescence.
 
-        JOINS the worker (``wait=True``): the callers that run right after this close the
-        stores' pooled SQLite handles (``boot.close_store`` / ``AssembledRuntime.close``),
-        and a reducer op still in flight would be holding one. The wait is bounded — one
-        worker, sub-second ops whose worst case is the stores' 10s sqlite busy timeout —
-        and cannot self-join: the only callers are the worker group's stop() and the replay
-        driver's teardown, both on the event-loop thread, and no reducer-side pipeline can
-        reach either (``run_once``/``_run_kill_sync`` never touch the lifecycle).
+        Never joins here: AppWorkerGroup applies the single bounded shutdown deadline first.
+        A direct/replay caller must have no in-flight work; otherwise closing would recreate the
+        store-use-after-close seam this lifecycle contract exists to eliminate.
         """
-        self._reducer_executor.shutdown(wait=True)
+
+        self.begin_shutdown()
+        with self._executor_state_lock:
+            detached_done = self._retire_completed_locked()
+            labels = tuple(sorted(self._inflight_blocking.values()))
+            if labels:
+                raise RuntimeError(
+                    "cannot close RuntimeTicks while blocking operations are running: "
+                    + ", ".join(labels)
+                )
+            if self._executors_closed:
+                return
+            self._executors_closed = True
+        for label, future in detached_done:
+            self._log_detached_blocking_error(label, future)
+        self._background_executor.shutdown(wait=False, cancel_futures=True)
+        self._reducer_executor.shutdown(wait=False, cancel_futures=True)
 
     def _reducer_guard(self) -> asyncio.Lock:
         # Lazy single-loop lock (Python 3.9): the first entry/kill tick creates it inside the
@@ -530,13 +723,11 @@ class RuntimeTicks:
         """
         if self._exchange_clock is None:
             return
-        loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, self._exchange_clock.refresh)
+        await self.run_background("clock", self._exchange_clock.refresh)
 
     async def calibration_tick(self, tick: TickContext) -> None:
         now = self._wall_now()
-        loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, self._run_calibration_sync, now)
+        await self.run_background("calibration", self._run_calibration_sync, now)
 
     async def passive_tape_tick(self, tick: TickContext) -> None:
         """working maker 주문의 aggTrades tape 를 전진시킨다 (maker E collector lane).
@@ -551,9 +742,8 @@ class RuntimeTicks:
         if collector is None:
             return
         now = self._wall_now()
-        loop = asyncio.get_running_loop()
-        report = await loop.run_in_executor(
-            None, collector.collect_once, now, tick.deadline_monotonic
+        report = await self.run_background(
+            "passive_tape", collector.collect_once, now, tick.deadline_monotonic
         )
         if report.deadline_deferred:
             logger.warning(
@@ -599,8 +789,7 @@ class RuntimeTicks:
         ):
             return
         now = self._wall_now()
-        loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, self._run_exit_review_sync, now)
+        await self.run_background("exit_review", self._run_exit_review_sync, now)
 
     async def graduation_proof_tick(self, tick: TickContext) -> None:
         """Compute the record-only graduation proof for every cell and persist the proposals.
@@ -615,8 +804,7 @@ class RuntimeTicks:
         if self._graduation_proposal_store is None:
             return
         now = self._wall_now()
-        loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, self._run_graduation_proof_sync, now)
+        await self.run_background("graduation_proof", self._run_graduation_proof_sync, now)
 
     # -- sync tick bodies (executor-bridged) ---------------------------------
 
@@ -1057,4 +1245,4 @@ class RuntimeTicks:
         return self._clock()
 
 
-__all__ = ["RuntimeTicks"]
+__all__ = ["RuntimeQuiescenceTimeout", "RuntimeTicks"]

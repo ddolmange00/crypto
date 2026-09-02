@@ -362,8 +362,10 @@ class DatasetSpec:
                 "end_date": self.end_date.isoformat(),
                 "intervals": list(self.intervals),
                 # 제외가 없으면 시리즈 전량이므로 이 목록은 구 데이터셋과 **바이트 단위로 같다**
-                # (기존 dataset_id 불변). 제외가 있으면 목록이 줄어 id 가 갈라진다 = 다른 데이터셋.
+                # unless the support contract below changes. A seed-bearing dataset is intentionally
+                # a different identity from an older manifest with the same execution dates.
                 "series": [series.name for series in self.included_series],
+                "funding_mark_seed_days": 1,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -395,11 +397,21 @@ class DatasetSpec:
         """받아야 할 오브젝트 전량 — 순서까지 결정론적(같은 spec = 같은 계획)."""
         planned: list[DatasetFilePlan] = []
         for series in self.included_series:
-            partitions = (
-                self.daily_partitions() if series.cadence == _DAILY else self.monthly_partitions()
-            )
             intervals = self.intervals if series.per_interval else ("",)
             for interval in intervals:
+                partitions = (
+                    self.daily_partitions()
+                    if series.cadence == _DAILY
+                    else self.monthly_partitions()
+                )
+                # fundingRate is monthly, so a mid-month execution window contains settlements
+                # before its first day. The live history call needs the latest causal settlement
+                # anchor, including its charge mark. One prior 1m mark day is sufficient for every
+                # venue cadence (<=24h) and avoids either dropping the anchor or attaching a later
+                # current mark. Other intervals keep the declared execution window exactly.
+                if series is MARK_PRICE_KLINES and interval == "1m":
+                    seed = (self.start_date - timedelta(days=1)).isoformat()
+                    partitions = (seed, *partitions)
                 for partition in partitions:
                     object_path = series.object_path(self.symbol, partition, interval)
                     planned.append(

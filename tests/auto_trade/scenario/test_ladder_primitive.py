@@ -81,6 +81,21 @@ def test_opinion_confidence_is_mean_of_present_group_scores() -> None:
     assert opinion_confidence(_FakeOpinion({})) == 0.5  # empty -> neutral, never fabricated
 
 
+def test_unvalidated_macro_group_cannot_silently_change_allocation_confidence() -> None:
+    native = _FakeOpinion(
+        {EvidenceGroup.STRUCTURE: 0.8, EvidenceGroup.TREND_MOMENTUM: 0.4}
+    )
+    with_macro = _FakeOpinion(
+        {
+            **native.group_scores,
+            EvidenceGroup.CROSS_ASSET_MACRO: 0.0,
+        }
+    )
+
+    assert opinion_confidence(native) == pytest.approx(0.6)
+    assert opinion_confidence(with_macro) == pytest.approx(0.6)
+
+
 # ── structure-anchored ADD rung geometry ─────────────────────────────────────
 
 

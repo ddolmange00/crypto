@@ -116,6 +116,7 @@ from auto_trade.manage.intent import (
     FlattenDirective,
     ManageIntent,
     ManageProtectiveDirective,
+    ReduceDirective,
     TightenDirective,
     build_add_intent,
     build_cancel_resting_directive,
@@ -269,6 +270,7 @@ REASON_ADD_SUPPRESSED_BY_TIGHTEN_GEOMETRY = "add_suppressed_by_tighten_geometry"
 #     :class:`LifecyclePendingFacts`). An ageless or expired pending effect never suppresses, so a
 #     re-issue is always possible and no position can be frozen out of exiting.
 REASON_EXIT_ALREADY_IN_FLIGHT = "exit_already_in_flight"
+REASON_PARTIAL_BUDGET_EXHAUSTED = "partial_budget_exhausted"
 # P2-M6 #4 support-lane observability (§3-N① — a wired lane whose firing rate is unmeasurable is
 # not finished). One of these is journalled on EVERY tick a SECONDARY support fact fires without
 # producing an add, so "how often does support actually add" is answerable from the journal alone.
@@ -555,6 +557,9 @@ class ManageTickPlan:
     reason: str
     add_lane_deferred: bool
     journal_entries: Tuple[ManageJournalEntry, ...]
+    # Original lattice action when PLAYBOOK_ONLY demotes a discretionary decision to HOLD.
+    # None for every unsuppressed plan; this is attribution only and never an execution route.
+    suppressed_action: Optional[ManageAction] = None
     add_intent: Optional[ManageIntent] = None
     cancel_resting: Optional[CancelRestingDirective] = None
     # M10: the reduced lifecycle ``before -> after`` + ``transition_reason`` for this tick. The app
@@ -588,6 +593,16 @@ class ManageTickPlan:
             raise ValueError("decision must be a ManageDecision")
         if not self.journal_entries:
             raise ValueError("a manage tick plan must carry at least one journal entry")
+        if self.suppressed_action is not None:
+            if not isinstance(self.suppressed_action, ManageAction):
+                raise ValueError("suppressed_action must be a ManageAction or None")
+            if self.suppressed_action is ManageAction.HOLD:
+                raise ValueError("suppressed_action must name the original non-HOLD action")
+            if self.decision.action is not ManageAction.HOLD:
+                raise ValueError("a suppressed action requires a final HOLD decision")
+            expected = f"{REASON_MANUAL_ONLY_SUPPRESSED}:{self.suppressed_action.value}"
+            if self.reason != expected:
+                raise ValueError("suppressed_action and reason must describe the same action")
         if not all(isinstance(fact, SituationFact) for fact in self.firing_facts):
             raise ValueError("firing_facts must contain SituationFact values")
         if not all(
@@ -1777,6 +1792,24 @@ def run_manage_tick(
             directive_ttl_sec=directive_ttl_sec,
             tighten_abstain=tighten_abstain,
         )
+        # Zeno-캡의 단일 소유 지점 (2렌즈 REFUTE 채택, 2026-09-02): pinned floor 를 넘는 요청은
+        # **여기 순수 lane 에서** 캡한다 — 저널·semantic replay digest·expected topology 전부가
+        # 이 plan 에서 나오므로, app 집행기가 수량을 처음 바꾸면 그 셋이 전부 집행과 어긋난다
+        # (실측: 캡 재시도마다 topology 가드 fail-closed + replay DIVERGED 오염). 게이트는
+        # 격자 partial 전체이고 예외는 SIGNAL_DECAY 하나(절대-목표 래칫 — 캡이 진행형 스케일아웃을
+        # 얼림, priority.py 집합 주석)다. 플레이북 reduce 는 plan 이후 overlay 로 붙어 여기 안
+        # 온다. **선출-해제 집합(_PARTIAL_BUDGET_CAPPED_SITUATIONS)은 별개 관심사로 불변** —
+        # 그것은 "스텝 재시도 없이 latch 하는 3종의 선출 양보"지 캡 적용 범위가 아니다.
+        # 집행기의 ``_cap_partial_reduce`` 는 백스톱(+floor 영속·exhausted 소유)으로 남고,
+        # 캡된 approval 재적용은 no-op 이라 두 지점이 어긋날 수 없다.
+        if (
+            isinstance(directive, ReduceDirective)
+            and decision.situation is not Situation.SIGNAL_DECAY
+        ):
+            directive, reason = _cap_partial_directive_to_runner_floor(
+                directive,
+                frame,
+            )
         if suppressed_by_mode is not None:
             # 억제는 무발화가 아니라 **사유가 있는 무행동**이다: 격자가 하려던 액션을 사유에 실어
             # 저널·durable 원장(ManageDecisionRecord.reason)에 남긴다. 이 문자열이 없으면 채점된
@@ -2111,6 +2144,9 @@ def run_manage_tick(
         reason=reason,
         add_lane_deferred=add_lane_deferred,
         journal_entries=journal_entries,
+        suppressed_action=(
+            None if suppressed_by_mode is None else suppressed_by_mode.action
+        ),
         add_intent=add_intent,
         cancel_resting=cancel_resting,
         lifecycle_transition=lifecycle,
@@ -2764,6 +2800,42 @@ def _assemble_add_intent(
         ttl_sec=directive_ttl_sec,
     )
     return intent, REASON_ADD_INTENT_ASSEMBLED
+
+
+def _cap_partial_directive_to_runner_floor(
+    directive: ReduceDirective,
+    frame: ManageFrame,
+) -> tuple[Optional[ReduceDirective], str]:
+    """Make the durable runner-floor cap part of the pure, replayable plan.
+
+    The app executor still rechecks the same floor immediately before its paper fill, but it must not
+    be the first place that changes quantity: the decision journal and semantic replay digest are
+    produced from this plan.  An exhausted floor is an attributed no-effect tick, not an executable
+    REDUCE expectation.  A non-exhausted cap rewrites both quantity and residual together.
+    """
+
+    position = frame.position
+    floor = position.partial_residual_floor
+    if floor is None:
+        return directive, REASON_ACCEPTED
+    allowed = position.open_quantity - floor
+    if allowed <= 1e-12:
+        return None, REASON_PARTIAL_BUDGET_EXHAUSTED
+    if directive.approval.quantity <= allowed + 1e-12:
+        return directive, REASON_ACCEPTED
+    approval = replace(directive.approval, quantity=allowed)
+    return (
+        replace(
+            directive,
+            approval=approval,
+            supersede=replace(
+                directive.supersede,
+                residual_quantity=position.open_quantity - allowed,
+                full_close=False,
+            ),
+        ),
+        REASON_ACCEPTED,
+    )
 
 
 def _assemble_directive(

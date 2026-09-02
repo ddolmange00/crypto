@@ -11,8 +11,9 @@ Putting the US-index / macro-event facts here — NOT on ``SymbolSnapshot`` — 
 
 Every macro field carries its OWN ``event_time`` and ``MacroFreshness`` grade, so the
 point-in-time journal records field-level provenance (the lookahead-safety requirement).
-Stage 1 has ZERO consumers: nothing in detector / materializer / risk reads this — it is
-assembled, journaled, and (optionally) displayed, nothing more.
+Manage/risk consume bounded shrink-only priors from this frame. N5 projects it through the separate
+raw ``MacroAlignmentFact`` contract; strategy owns relation/direction judgment and no active weapon
+declares that evidence before its forward census.
 """
 
 from __future__ import annotations
@@ -40,7 +41,7 @@ class MacroField:
     """
 
     name: str  # "SPY", "QQQ", "DGS10", …
-    kind: str  # "etf" | "fred"
+    kind: str  # "etf" | "index" | "fred"
     value: Optional[float]
     event_time: Optional[datetime]
     freshness: MacroFreshness
@@ -79,7 +80,7 @@ class UsMarketContext:
 
 @dataclass(frozen=True)
 class MarketContext:
-    """The symbol-agnostic macro context for one observation frame (Stage 1: record-only)."""
+    """The symbol-agnostic macro context for one observation frame."""
 
     resolved_at: datetime
     us_market: UsMarketContext

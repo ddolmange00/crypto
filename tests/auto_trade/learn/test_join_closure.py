@@ -3,7 +3,10 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import timedelta
 
+import pytest
+
 from auto_trade.execute.models import OrderAction, OrderKind
+from auto_trade.execute.protection import ProtectionExpectationV1
 from auto_trade.infra.effect_store import ExecutionTraceV1, PostRiskDispositionV1
 from auto_trade.learn.calibration import CalibrationOutcomeRefV1
 from auto_trade.learn.capture_completeness import CaptureResult, CaptureStatus
@@ -123,6 +126,7 @@ def test_open_funded_parent_requires_exact_active_protection_topology() -> None:
         effect_id="protect-effect",
         projection_status="new",
         requested_quantity=0.75,
+        state_clock_quality="pit_complete",
     )
     manifest = next(
         item
@@ -589,6 +593,235 @@ def test_partial_reduce_requires_same_decision_same_position_protection() -> Non
         edge.edge == "protection_children" and edge.status is EdgeStatus.MISSING
         for edge in manifest.edges
     )
+
+
+def test_completed_partial_reduce_joins_exact_multi_parent_protection_topology() -> None:
+    topology = (
+        ProtectionExpectationV1("entry-a", "protect-a", 0.60),
+        ProtectionExpectationV1("entry-b", "protect-b", 0.15),
+    )
+    record = manage_record(
+        directive_action="reduce",
+        directive_quantity=0.25,
+        directive_close_position=False,
+        directive_residual_quantity=0.75,
+        directive_full_close=False,
+        expected_protection_topology=topology,
+    )
+    reduce_trace = _trace(
+        source_decision_id=record.decision_id,
+        source_intent_id="management-reduce",
+        source_intent_digest="management-reduce-digest",
+        source_reservation_id=None,
+        actual_reservation_id=None,
+        action=OrderAction.REDUCE,
+        position_id=record.position_id,
+        fill_event_ids=("reduce-fill",),
+        projection_status="filled",
+        position_open=True,
+    )
+    children = tuple(
+        _trace(
+            client_order_id=item.protective_client_order_id,
+            source_decision_id=record.decision_id,
+            source_intent_id=f"management-protect-{index}",
+            source_intent_digest=f"management-protect-digest-{index}",
+            source_approval_id=f"protect-approval-{index}",
+            source_reservation_id=None,
+            actual_approval_id=f"protect-approval-{index}",
+            actual_reservation_id=None,
+            parent_client_order_id=item.parent_client_order_id,
+            action=OrderAction.PROTECT,
+            effect_id=f"protect-effect-{index}",
+            position_id=record.position_id,
+            projection_status="new",
+            requested_quantity=item.protected_quantity,
+            state_clock_quality="pit_complete",
+        )
+        for index, item in enumerate(topology)
+    )
+
+    manifest = next(
+        item
+        for item in build_join_closure_manifests(
+            as_of=BASE,
+            manage_records=(record,),
+            execution_traces=(reduce_trace, *children),
+        )
+        if item.root_kind == "manage"
+    )
+    assert any(
+        edge.edge == "protection_children" and edge.status is EdgeStatus.PRESENT
+        for edge in manifest.edges
+    )
+
+    swapped_parent = replace(children[0], parent_client_order_id="entry-b")
+    conflict = next(
+        item
+        for item in build_join_closure_manifests(
+            as_of=BASE,
+            manage_records=(record,),
+            execution_traces=(reduce_trace, swapped_parent, children[1]),
+        )
+        if item.root_kind == "manage"
+    )
+    assert conflict.closure_status is ClosureStatus.CONFLICT
+    assert any(
+        edge.edge == "protection_children" and edge.status is EdgeStatus.CONFLICT
+        for edge in conflict.edges
+    )
+
+
+def test_manage_root_rejects_multiple_matching_execution_attempts() -> None:
+    record = manage_record(
+        directive_action="reduce",
+        directive_quantity=0.25,
+        directive_close_position=False,
+        directive_residual_quantity=0.75,
+        directive_full_close=False,
+    )
+    traces = tuple(
+        _trace(
+            client_order_id=f"reduce-{index}",
+            source_decision_id=record.decision_id,
+            source_intent_id=f"management-reduce-{index}",
+            source_intent_digest=f"management-reduce-digest-{index}",
+            source_reservation_id=None,
+            actual_reservation_id=None,
+            action=OrderAction.REDUCE,
+            position_id=record.position_id,
+            fill_event_ids=(f"reduce-fill-{index}",),
+            projection_status="filled",
+            position_open=True,
+            state_clock_quality="pit_complete",
+        )
+        for index in range(2)
+    )
+
+    manifests = tuple(
+        item
+        for item in build_join_closure_manifests(
+            as_of=BASE,
+            manage_records=(record,),
+            execution_traces=traces,
+        )
+        if item.root_kind == "manage"
+    )
+    assert len(manifests) == 1
+    assert manifests[0].closure_status is ClosureStatus.CONFLICT
+    assert any(
+        edge.edge == "effect"
+        and edge.status is EdgeStatus.CONFLICT
+        and edge.reason == "manage decision produced multiple matching execution attempts"
+        for edge in manifests[0].edges
+    )
+
+
+@pytest.mark.parametrize(
+    "child_overrides",
+    [
+        {"state_clock_quality": "legacy_unverified"},
+        {"effect_id": None},
+        {"actual_approval_id": "different-approval"},
+    ],
+)
+def test_manage_root_rejects_protection_child_without_pit_effect_lineage(
+    child_overrides,
+) -> None:
+    topology = (
+        ProtectionExpectationV1("entry-a", "protect-a", 0.75),
+    )
+    record = manage_record(
+        directive_action="reduce",
+        directive_quantity=0.25,
+        directive_close_position=False,
+        directive_residual_quantity=0.75,
+        directive_full_close=False,
+        expected_protection_topology=topology,
+    )
+    reduce_trace = _trace(
+        source_decision_id=record.decision_id,
+        source_intent_id="management-reduce",
+        source_intent_digest="management-reduce-digest",
+        source_reservation_id=None,
+        actual_reservation_id=None,
+        action=OrderAction.REDUCE,
+        position_id=record.position_id,
+        fill_event_ids=("reduce-fill",),
+        projection_status="filled",
+        position_open=True,
+        state_clock_quality="pit_complete",
+    )
+    child_payload = dict(
+        client_order_id="protect-a",
+        source_decision_id=record.decision_id,
+        source_intent_id="management-protect",
+        source_intent_digest="management-protect-digest",
+        source_approval_id="protect-approval",
+        source_reservation_id=None,
+        actual_approval_id="protect-approval",
+        actual_reservation_id=None,
+        parent_client_order_id="entry-a",
+        action=OrderAction.PROTECT,
+        effect_id="protect-effect",
+        position_id=record.position_id,
+        projection_status="new",
+        requested_quantity=0.75,
+        state_clock_quality="pit_complete",
+    )
+    child_payload.update(child_overrides)
+    child = _trace(**child_payload)
+
+    manifest = next(
+        item
+        for item in build_join_closure_manifests(
+            as_of=BASE,
+            manage_records=(record,),
+            execution_traces=(reduce_trace, child),
+        )
+        if item.root_kind == "manage"
+    )
+    assert manifest.closure_status is ClosureStatus.CONFLICT
+    assert any(
+        edge.edge == "protection_children" and edge.status is EdgeStatus.CONFLICT
+        for edge in manifest.edges
+    )
+
+
+def test_thin_partial_reduce_does_not_require_new_protection_children() -> None:
+    record = manage_record(
+        directive_action="reduce",
+        directive_quantity=0.25,
+        directive_close_position=False,
+        directive_residual_quantity=0.75,
+        directive_full_close=False,
+        expected_protection_topology=(
+            ProtectionExpectationV1("entry-a", "protect-a", 0.75),
+        ),
+    )
+    reduce_trace = _trace(
+        source_decision_id=record.decision_id,
+        source_intent_id="management-reduce",
+        source_intent_digest="management-reduce-digest",
+        source_reservation_id=None,
+        actual_reservation_id=None,
+        action=OrderAction.REDUCE,
+        position_id=record.position_id,
+        fill_event_ids=("reduce-partial-fill",),
+        projection_status="partially_filled",
+        position_open=True,
+    )
+
+    manifest = next(
+        item
+        for item in build_join_closure_manifests(
+            as_of=BASE,
+            manage_records=(record,),
+            execution_traces=(reduce_trace,),
+        )
+        if item.root_kind == "manage"
+    )
+    assert not any(edge.edge == "protection_children" for edge in manifest.edges)
 
 
 def test_manage_execution_position_or_action_mismatch_is_a_conflict() -> None:

@@ -124,6 +124,7 @@ def _context(
                 141,
             )
         },
+        trend_facts={},
         market_conditions=conditions,
     )
     return DetectionContext(snapshot, _book(), _spec(), NOW)
@@ -267,12 +268,28 @@ def test_parameter_only_revision_changes_detection_identity_and_impossible_rsi_r
 
     assert first is not None and second is not None
     assert first.facts["config_fingerprint"] != second.facts["config_fingerprint"]
+    assert first.facts["identity_fingerprint"] != second.facts["identity_fingerprint"]
+    assert first.facts["behavior_fingerprint"] != second.facts["behavior_fingerprint"]
     assert first != second
 
     parameters["scalp3m_rsi_high"] = 100.0
     impossible = replace(context.strategy, parameters=parameters)
     with pytest.raises(DetectorConfigurationError, match="RSI"):
         Scalp3mMeanReversionDetector().evaluate(replace(context, strategy=impossible))
+
+
+def test_score_ttl_revision_preserves_identity_but_changes_behavior_fingerprint() -> None:
+    context = _context(Side.LONG)
+    first = Scalp3mMeanReversionDetector().evaluate(context)
+    parameters = dict(context.strategy.parameters)
+    parameters["scalp3m_detection_ttl_seconds"] = 720.0
+    revised = replace(context.strategy, parameters=parameters)
+    second = Scalp3mMeanReversionDetector().evaluate(replace(context, strategy=revised))
+
+    assert first is not None and second is not None
+    assert first.facts["identity_fingerprint"] == second.facts["identity_fingerprint"]
+    assert first.facts["behavior_fingerprint"] != second.facts["behavior_fingerprint"]
+    assert first.expires_at != second.expires_at
 
 
 def _watch_snapshot(snapshot, *, mark: float, at, candles) -> object:
@@ -294,6 +311,7 @@ def _watch_snapshot(snapshot, *, mark: float, at, candles) -> object:
             )
         },
         candles={Timeframe.M3: candles},
+        trend_facts={},
     )
 
 

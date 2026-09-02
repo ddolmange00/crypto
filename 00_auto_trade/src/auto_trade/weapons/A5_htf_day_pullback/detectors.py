@@ -42,12 +42,13 @@ from auto_trade.strategy.primitives import (
     candles,
     clamp01,
     detection,
-    ema,
     ema_lookback,
     integer_parameter,
     parameter,
+    trend_ema,
     usable,
 )
+from auto_trade.strategy.spec import OrganCutoffPolicy
 
 
 _STRATEGY = "A5_htf_day_pullback"
@@ -130,7 +131,14 @@ class HtfDayPullbackStructureDetector:
         pullback_bar = prior[-1]  # legacy bar[-2]
         # Trigger-excluded closes of the FULL fetched window: the organ truncates them to the
         # warm-up window, so the EMA20 no longer depends on how deep the lookback dial is.
-        ema20 = ema(tuple(bar.close for bar in available[:-1]), ema_period)
+        ema20 = trend_ema(
+            context,
+            Timeframe.M15,
+            ema_period,
+            cutoff_policy=OrganCutoffPolicy.PRIOR_PREFIX,
+        )
+        if ema20 is None:
+            return None
         if not ema20 > 0:
             return None
         atr = warmed_wilder_atr(available[:-1], atr_period)
@@ -303,8 +311,10 @@ class HtfTrendAlignmentDetector:
         if series is None:
             return None
         closes = [bar.close for bar in series]
-        fast_value = ema(closes, fast)
-        slow_value = ema(closes, slow)
+        fast_value = trend_ema(context, Timeframe.H1, fast)
+        slow_value = trend_ema(context, Timeframe.H1, slow)
+        if fast_value is None or slow_value is None:
+            return None
         if not slow_value > 0:
             return None
         if fast_value > slow_value:

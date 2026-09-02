@@ -100,10 +100,10 @@ _DEFAULT_RESTART_POLICY = RestartPolicy(
     initial_backoff_seconds=1.0,
     max_backoff_seconds=_CRITICAL_MAX_BACKOFF_SECONDS,
 )
-# Bounded graceful-shutdown deadline: on stop, the supervisor is awaited this long before its
-# task is cancelled, so a worker stuck mid-executor-call can never block shutdown forever
-# (the async side unblocks on cancel; the loop's own per-tick timeout bounds any in-flight
-# tick). 15s comfortably exceeds the non-calibration per-tick timeouts.
+# Bounded graceful-shutdown deadline shared by supervisor cancellation AND executor quiescence.
+# Cancelling an asyncio wrapper does not stop its underlying thread, so stop first closes blocking
+# admission, then tracks the callable's real Future lifetime inside RuntimeTicks. Store teardown is
+# denied if this one deadline expires. 15s comfortably exceeds the non-calibration tick timeouts.
 _SHUTDOWN_DEADLINE_SECONDS = 15.0
 
 
@@ -130,10 +130,9 @@ class AppWorkerGroup:
         # Observation-only alert layer (None -> disabled). A critical worker's death is alerted
         # here in addition to the kill trip below; fail-soft inside the notifier.
         self._notifier = notifier
-        # O6 macro-context lane (None -> not wired; the runtime only builds it when a data-vendor
-        # key is configured — see bootstrap). Record-only in Stage 1: it assembles + journals a
-        # MarketContext and NOTHING in the judgment/order path reads it, so its presence or
-        # absence cannot change any trading decision.
+        # O6 macro-context lane. Production builds keyless Yahoo/Deribit capabilities and adds each
+        # credentialed vendor independently. It publishes raw N5 strategy facts, but no active
+        # weapon declares them before the forward census.
         self._macro_collector = macro_collector
         # Inbound Telegram command desk (None / unconfigured -> no getUpdates thread). Observation
         # + operator kill-clear only; never on the judgment/order path. Started with the worker
@@ -161,8 +160,8 @@ class AppWorkerGroup:
             "graduation_proof": False,
             "clock": False,
             # NON-critical: a macro-feed outage is graded DEAD + logged, never escalated to a
-            # kill trip. A dead macro loop degrades to "no macro context" (record-only, so no
-            # trading effect), exactly like the clock loop degrading to raw-local time.
+            # kill trip. A dead macro loop degrades to a reasoned no-context fact; no active macro
+            # weapon exists in this slice.
             "macro": False,
         }
         # Loops are built AFTER the criticality table: a critical loop's policy carries the
@@ -273,9 +272,8 @@ class AppWorkerGroup:
         )
         loop_specs = list(specs)
         if self._macro_collector is not None:
-            # O6 macro-context lane (record-only) — appended only when a collector is wired, so a
-            # runtime with no data-vendor key (every test, any keyless deploy) has no macro loop and
-            # its worker set is byte-identical to before this slice.
+            # O6 macro-context lane — production wires keyless Yahoo/Deribit; isolated replay/test
+            # composition does not unless it explicitly injects a collector.
             loop_specs.append(
                 (
                     "macro",
@@ -298,7 +296,7 @@ class AppWorkerGroup:
         }
 
     async def _macro_tick(self, tick: TickContext) -> None:
-        """Run one macro-context collect+journal cycle off the event loop (record-only).
+        """Run one macro-context collect+journal/publish cycle off the event loop.
 
         The collector does blocking vendor GETs, so it runs in the default executor (never the
         loop thread), mirroring ``clock_tick``/``calibration_tick``. Per-field feed outages are
@@ -309,8 +307,9 @@ class AppWorkerGroup:
         """
         if self._macro_collector is None:
             return
-        loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, self._macro_collector.collect_and_record)
+        await self._ticks.run_background(
+            "macro", self._macro_collector.collect_and_record
+        )
 
     async def start(self, *, allow_new: bool) -> None:
         if self._task is not None:
@@ -345,40 +344,59 @@ class AppWorkerGroup:
                 logger.warning("telegram command desk failed to start", exc_info=True)
 
     async def stop(self) -> None:
-        if self._force_order_collector is not None:
-            self._force_order_collector.stop()
+        # Admission closes BEFORE any stop signal can cancel an asyncio wrapper. From this point
+        # onward every already-admitted concurrent Future remains visible until its real callable
+        # exits; no tick can race a new executor submission into the quiescence check.
+        self._ticks.begin_shutdown()
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._shutdown_deadline
+        collector = self._force_order_collector
+        collector_stop_error: Optional[BaseException] = None
+        if collector is not None:
+            try:
+                collector.request_stop()
+            except Exception as exc:  # noqa: BLE001
+                collector_stop_error = exc
         if self._stop is not None:
             self._stop.set()
+        desk = self._telegram_desk
+        desk_stop_error: Optional[BaseException] = None
+        if desk is not None:
+            try:
+                # Signal before joining the supervisor so a long-poll can unwind concurrently.
+                desk.request_stop()
+            except Exception as exc:  # noqa: BLE001
+                desk_stop_error = exc
         task = self._task
         self._task = None
-        if task is None:
-            desk = self._telegram_desk
-            if desk is not None:
-                try:
-                    desk.stop()
-                except Exception:  # noqa: BLE001
-                    logger.debug("telegram desk stop (idle) failed", exc_info=True)
-            return
-        try:
-            await asyncio.wait_for(task, timeout=self._shutdown_deadline)
-        except asyncio.TimeoutError:
-            logger.error(
-                "worker group did not stop within %.1fs; workers cancelled",
-                self._shutdown_deadline,
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("worker group supervisor raised during stop")
-        finally:
-            # Loops are stopped: release the dedicated reducer executor thread.
-            self._ticks.close()
-            desk = self._telegram_desk
-            if desk is not None:
-                try:
-                    desk.stop()
-                except Exception:  # noqa: BLE001
-                    logger.debug("telegram desk stop failed", exc_info=True)
+        if task is not None:
+            try:
+                await asyncio.wait_for(
+                    task, timeout=max(0.0, deadline - loop.time())
+                )
+            except asyncio.TimeoutError:
+                logger.error(
+                    "worker group supervisor did not stop within %.1fs; workers cancelled",
+                    self._shutdown_deadline,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("worker group supervisor raised during stop")
+
+        # The supervisor being done means only the asyncio wrappers are done. Join the REAL
+        # executor futures and the desk thread inside the SAME remaining deadline before stores
+        # can close. TelegramCommandDesk retains its thread and raises if the bound expires.
+        await self._ticks.wait_for_quiescence(max(0.0, deadline - loop.time()))
+        if collector is not None:
+            if collector_stop_error is not None:
+                raise collector_stop_error
+            collector.stop(join_timeout=max(0.0, deadline - loop.time()))
+        if desk is not None:
+            if desk_stop_error is not None:
+                raise desk_stop_error
+            desk.stop(join_timeout=max(0.0, deadline - loop.time()))
+        self._ticks.close()
 
     def loop_health(self) -> Mapping[str, LoopHealth]:
         return {name: loop.health() for name, loop in self._loops.items()}
@@ -391,9 +409,10 @@ class AppWorkerGroup:
         # notifier). Sent BEFORE the trip so the alert lands even if the trip write is slow.
         if self._notifier is not None:
             self._notifier.notify_worker_death(name)
-        loop = asyncio.get_running_loop()
-        await loop.run_in_executor(
-            None, self._authority.trip_if_clear, f"worker_critical:{name}"
+        await self._ticks.run_background(
+            "critical_authority_trip",
+            self._authority.trip_if_clear,
+            f"worker_critical:{name}",
         )
 
 

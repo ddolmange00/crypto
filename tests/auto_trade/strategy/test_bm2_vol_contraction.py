@@ -16,11 +16,17 @@ from datetime import timedelta
 
 import pytest
 
+from auto_trade.observe.indicators import (
+    build_bar_flow_facts,
+    build_range_vol_facts,
+    build_trend_facts,
+)
 from auto_trade.observe.models import MarketOverlay, MarketRegime, OBSERVE_ONLY_OVERLAYS, Timeframe
 from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
 from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.evaluator import StrategyEvaluator
 from auto_trade.strategy.models import AnchorKind, OpinionDisposition, Side
+from auto_trade.strategy.spec import DerivedOrgan
 from auto_trade.strategy.pattern_primitives import (
     bollinger_bands,
     bollinger_bandwidth_series,
@@ -69,8 +75,12 @@ def _spec(**overrides):
 
 
 def _context(closes, volumes, h1, *, regime=MarketRegime.RANGE, overlay=None, spec=None):
+    buy_share = 0.60 if closes[-1] > closes[-2] else 0.40
     m15 = prepend_flat_history(
-        _bars(closes, minutes=15, volumes=volumes),
+        tuple(
+            replace(bar, taker_buy_volume=bar.volume * buy_share)
+            for bar in _bars(closes, minutes=15, volumes=volumes)
+        ),
         SPEC.candle_requirements[0].minimum_bars,
     )
     snapshot = _snapshot(regime=regime, m15=m15, h1=h1)
@@ -78,7 +88,16 @@ def _context(closes, volumes, h1, *, regime=MarketRegime.RANGE, overlay=None, sp
         snapshot.market_conditions,
         overlays=frozenset(() if overlay is None else {overlay}),
     )
-    snapshot = replace(snapshot, market_conditions=conditions)
+    snapshot = replace(
+        snapshot,
+        market_conditions=conditions,
+        trend_facts={
+            Timeframe.M15: build_trend_facts(m15),
+            Timeframe.H1: build_trend_facts(h1),
+        },
+        bar_flow_facts={Timeframe.M15: build_bar_flow_facts(m15)},
+        range_vol_facts={Timeframe.M15: build_range_vol_facts(m15)},
+    )
     return DetectionContext(snapshot, _book(), spec or _spec(), NOW)
 
 
@@ -95,13 +114,9 @@ def _vols(trigger=320.0):
 
 
 def _opinions(closes, volumes, h1, *, regime=MarketRegime.RANGE, evaluated_at=NOW):
-    m15 = prepend_flat_history(
-        _bars(closes, minutes=15, volumes=volumes),
-        SPEC.candle_requirements[0].minimum_bars,
-    )
-    snapshot = _snapshot(regime=regime, m15=m15, h1=h1)
+    context = _context(closes, volumes, h1, regime=regime)
     return StrategyEvaluator(all_detectors()).evaluate(
-        DetectionContext(snapshot, _book(), _spec(), evaluated_at),
+        replace(context, evaluated_at=evaluated_at),
         situation_hint="volatility_contraction",
     )
 
@@ -114,9 +129,8 @@ def _candidate(opinions, side: Side):
 
 
 def test_long_structure_emits_three_anchors_on_a_squeeze_break() -> None:
-    detection = VolatilityContractionStructureDetector().evaluate(
-        _context(_long_closes(), _vols(), _RISING_H1)
-    )
+    context = _context(_long_closes(), _vols(), _RISING_H1)
+    detection = VolatilityContractionStructureDetector().evaluate(context)
 
     assert detection is not None
     assert detection.side is Side.LONG
@@ -130,6 +144,7 @@ def test_long_structure_emits_three_anchors_on_a_squeeze_break() -> None:
     assert detection.facts["trigger_close"] > detection.facts["bb_upper"]
     # legacy SL = max(recent_low, close - 1.5*ATR, BB middle) → the band mid here.
     assert detection.facts["structural_stop"] == pytest.approx(detection.facts["bb_middle"])
+    assert detection.facts["ema_fast_1h"] == context.snapshot.trend_facts[Timeframe.H1].ema(20)
 
 
 def test_short_structure_is_the_mirror() -> None:
@@ -318,6 +333,9 @@ def test_bm2_is_a_discovered_active_weapon_with_a_registered_blueprint() -> None
     assert blueprint.supported_sides == frozenset({Side.LONG, Side.SHORT})
     assert WEAPON.strategy_id == "BM2_vol_contraction_scalp"
     assert SPEC.style == "scalp"
+    assert {(item.organ, item.timeframe) for item in spec.organ_requirements} == {
+        (DerivedOrgan.TREND, Timeframe.H1),
+    }
 
 
 def test_bm2_detectors_declare_factual_anchor_kinds() -> None:

@@ -1056,7 +1056,15 @@ def test_every_replay_run_is_scored_manual_only_and_says_so(tmp_path, monkeypatc
     )
     document = json.loads(report.to_json())
     assert document["manage_mode"] == "playbook_only"
-    assert document["report_version"] == 2
+    assert document["report_version"] == driver_module.REPORT_VERSION == 4
+    assert document["runtime_source_digest"] == report.runtime_source_digest
+    assert report.runtime_source_digest == driver_module.runtime_source_content_digest()
+    # 판 4 (CR-4 MAJOR-2/3): 모드 라벨만이 아니라 자기 한계 선언 + 억제 크기가 함께 실린다.
+    assert document["manage_mode_note"] == driver_module.REPLAY_MANAGE_MODE_NOTE
+    assert isinstance(document["funnel"]["manage_suppressed_by_action"], dict)
+    # 낙폭은 실현-전용 이름으로만 실린다(무한정 구명은 제거 — 낙관 편향 오독 차단).
+    assert "max_realized_drawdown_fraction" in document["economics"]
+    assert "max_drawdown_fraction" not in document["economics"]
 
 
 def test_the_manage_mode_is_part_of_the_run_identity(monkeypatch) -> None:
@@ -1070,6 +1078,7 @@ def test_the_manage_mode_is_part_of_the_run_identity(monkeypatch) -> None:
         tick_count=20,
         book_model=None,
         mark_price_interval="1m",
+        runtime_source_digest="runtime-v1",
     )
     manual_only = replay_driver._run_id(**arguments)
     monkeypatch.setattr(replay_driver, "REPLAY_MANAGE_MODE", ManageMode.LATTICE)
@@ -1086,12 +1095,44 @@ def test_indicator_warmup_contract_is_part_of_run_identity(monkeypatch) -> None:
         tick_count=20,
         book_model=None,
         mark_price_interval="1m",
+        runtime_source_digest="runtime-v1",
     )
     first = replay_driver._run_id(**arguments)
     monkeypatch.setattr(
         replay_driver, "INDICATOR_WARMUP_CONTRACT_VERSION", "future-contract"
     )
     assert replay_driver._run_id(**arguments) != first
+
+
+def test_runtime_source_digest_is_deterministic_and_tracks_dirty_contents(tmp_path) -> None:
+    """커밋 SHA 가 같아도 실제 런타임 소스 바이트가 바뀌면 다른 코드 identity 다."""
+    source_root = tmp_path / "auto_trade"
+    (source_root / "replay").mkdir(parents=True)
+    (source_root / "__init__.py").write_text("", encoding="utf-8")
+    runtime_file = source_root / "replay" / "engine.py"
+    runtime_file.write_text("VALUE = 1\n", encoding="utf-8")
+
+    first = replay_driver.runtime_source_content_digest(source_root)
+    assert first == replay_driver.runtime_source_content_digest(source_root)
+
+    runtime_file.write_text("VALUE = 2\n", encoding="utf-8")
+    second = replay_driver.runtime_source_content_digest(source_root)
+    assert second != first
+    assert len(first) == len(second) == 64
+
+    arguments = dict(
+        manifest_digest="manifest",
+        config_digest="config",
+        bundle=None,
+        step_interval="15m",
+        warmup_ticks=10,
+        tick_count=20,
+        book_model=None,
+        mark_price_interval="1m",
+    )
+    assert replay_driver._run_id(**arguments, runtime_source_digest=first) != (
+        replay_driver._run_id(**arguments, runtime_source_digest=second)
+    )
 
 
 # ── 번들 = 실행 단위 (R1-6) ───────────────────────────────────────────────────────
@@ -1191,23 +1232,39 @@ def test_a_bundle_with_an_undeclared_override_is_refused_before_the_run(tmp_path
     assert not runs_root.exists()
 
 
-def test_a_construction_bound_override_is_refused_before_the_run(tmp_path) -> None:
-    """도면 생성자로 굳은 다이얼(L1 트리거 대기)은 조립이 못 바꾼다 — 사전 게이트가 그 사실을
-    런 시작 전에 말한다(그냥 돌면 digest 만 다른 같은 거동의 성적표가 남는다)."""
-    runs_root = tmp_path / "runs"
-    with pytest.raises(ReplayRefused, match="construction-bound") as exc_info:
-        run_replay(
-            build_dataset(tmp_path),
-            bundle=_bundle(
-                strategy_id="L1_fvg_reclaim_day",
-                overrides={"fvg_entry_trigger_wait_seconds": 1800.0},
-            ),
-            runs_root=runs_root,
-            max_ticks=1,
-        )
+def test_a_construction_bound_override_rebuilds_the_replay_blueprint(
+    tmp_path, monkeypatch
+) -> None:
+    """생성자 다이얼 변주는 digest 라벨만이 아니라 실제 replay 도면의 wait 를 바꾼다."""
+    captured = {}
+    real_build = driver_module.build_runtime
 
-    assert "fvg_entry_trigger_wait_seconds" in str(exc_info.value)
-    assert not runs_root.exists()
+    def _spy(config, **kwargs):
+        runtime = real_build(config, **kwargs)
+        captured["runtime"] = runtime
+        return runtime
+
+    monkeypatch.setattr(driver_module, "build_runtime", _spy)
+    report = run_replay(
+        build_dataset(tmp_path),
+        bundle=_bundle(
+            strategy_id="L1_fvg_reclaim_day",
+            overrides={"fvg_entry_trigger_wait_seconds": 1800.0},
+        ),
+        runs_root=tmp_path / "runs",
+        max_ticks=1,
+    )
+
+    spec = captured["runtime"].weapons.strategy_registry.require("L1_fvg_reclaim_day")
+    blueprint = captured["runtime"].weapons.blueprint_registry.require_exact(
+        "L1_fvg_reclaim_day", spec.blueprint_id
+    )
+    assert spec.parameters["fvg_entry_trigger_wait_seconds"] == 1800.0
+    assert blueprint.entry_trigger_wait_seconds == 1800
+    assert blueprint.ladder_add_wait_seconds == 900
+    assert report.bundle_parameter_overrides == {
+        "fvg_entry_trigger_wait_seconds": 1800.0
+    }
 
 
 def test_parameter_overrides_without_a_narrowed_strategy_cannot_be_expressed(tmp_path) -> None:
@@ -1531,3 +1588,68 @@ def test_replay_drive_runs_the_kill_lane_source_lock() -> None:
     assert source.index('("manage", ticks.manage_tick)') < source.index(
         '("kill", ticks.kill_tick)'
     )  # 라이브 워커 순서(manage 뒤 kill) 동일
+
+
+# ── CR-4 MAJOR-2: 성적표가 매뉴얼-only 억제의 크기를 액션별로 센다 ──────────────────
+
+
+def test_funnel_counts_manual_only_suppressions_by_action(tmp_path) -> None:
+    """``manage_suppressed_by_action`` = 09 저널의 ``manual_only_suppressed:<action>`` 행 집계.
+
+    집계는 저널의 bounded SQL aggregate(``suppression_counts``) 소유다: typed
+    ``suppressed_action`` 이 원 액션 SSOT, 없으면(구판 행) 사유 접미 폴백, 억제가 아닌 사유와
+    malformed 행은 세지 않는다 — 성적표가 억제 크기를 부풀리지 않는다. 실 sqlite 로 검증한다
+    (digest 미검증 계약: 무관 행의 corruption 이 성적표 작성을 죽이면 안 된다).
+    """
+    import sqlite3
+    from types import SimpleNamespace
+
+    from auto_trade.infra.decision_journal import SqliteDecisionJournal
+
+    journal = SqliteDecisionJournal(tmp_path / "manage_journal.sqlite3")
+    rows = (
+        ("d1", '{"reason": "manual_only_suppressed:tighten_stop", "suppressed_action": "tighten_stop"}'),
+        ("d2", '{"reason": "manual_only_suppressed:tighten_stop", "suppressed_action": "tighten_stop"}'),
+        # 구판 행: typed 키 부재 -> 사유 접미 폴백
+        ("d3", '{"reason": "manual_only_suppressed:partial_exit"}'),
+        # 억제가 아닌 사유 + malformed blob — 어느 쪽도 세지 않고, 집계를 죽이지도 않는다.
+        ("d4", '{"reason": "lattice_elected"}'),
+        ("d5", "not json at all"),
+    )
+    with sqlite3.connect(journal._path) as connection:
+        for decision_id, record_json in rows:
+            connection.execute(
+                "INSERT INTO manage_decisions "
+                "(decision_id, position_id, observed_at, payload_digest, record_json) "
+                "VALUES (?, 'p1', '2026-09-02T00:00:00+00:00', 'test-digest', ?)",
+                (decision_id, record_json),
+            )
+
+    runtime = SimpleNamespace(
+        scan_disposition_store=None,
+        risk_decision_store=None,
+        decision_journal=journal,
+    )
+    account = SimpleNamespace(open_positions=())
+
+    funnel = driver_module._funnel(runtime, fills=(), ticks=7, account=account)
+
+    assert dict(funnel.manage_suppressed_by_action) == {
+        "tighten_stop": 2,
+        "partial_exit": 1,
+    }
+    assert funnel.as_document()["manage_suppressed_by_action"] == {
+        "partial_exit": 1,
+        "tighten_stop": 2,
+    }
+
+
+def test_economics_drawdown_carries_the_realized_only_name() -> None:
+    """CR-4 MAJOR-3: 낙폭 필드는 실현 청산 곡선 전용임을 이름이 말한다(구명 잔존 0)."""
+    from dataclasses import fields
+
+    names = {item.name for item in fields(driver_module.ReplayEconomics)}
+    assert "max_realized_drawdown_quote" in names
+    assert "max_realized_drawdown_fraction" in names
+    assert "max_drawdown_quote" not in names
+    assert "max_drawdown_fraction" not in names

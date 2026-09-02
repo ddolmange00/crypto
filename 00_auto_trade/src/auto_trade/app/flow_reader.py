@@ -42,7 +42,15 @@ from typing import List, Optional, Protocol, Sequence, Tuple
 
 from auto_trade.infra.flow_observations import FlowObservationWindow
 from auto_trade.manage.flow_facts import FlowMetricEvidence, FlowReads
+from auto_trade.observe.health import FUTURE_SKEW_TOLERANCE_SECONDS
 from auto_trade.observe.robust_stats import MAD_TO_SIGMA, median_sorted, percentile_rank, robust_zscore
+from auto_trade.observe.source_fields import MARK_FIELD, field_freshness_policy
+
+
+_OI_POLICY = field_freshness_policy("open_interest")
+_MARK_POLICY = field_freshness_policy(MARK_FIELD)
+_TAKER_POLICY = field_freshness_policy("taker_buy_sell_ratio")
+_FUNDING_POLICY = field_freshness_policy("funding_rate")
 
 
 @dataclass(frozen=True)
@@ -75,6 +83,13 @@ class FlowObservationConfig:
     # trustworthy percentile (>=20 -> the 95th pct is distinguishable at ~5% granularity).
     funding_pct_window_sec: float = 2592000.0  # 30 days
     funding_min_samples: int = 20
+    # Current-anchor ceilings come from the central per-field registry. They are
+    # independent of the rolling distribution window: a 30d funding baseline may be
+    # valid while its newest reading is stale, in which case the current factor abstains.
+    oi_current_max_age_sec: float = _OI_POLICY.max_event_age_seconds
+    mark_current_max_age_sec: float = _MARK_POLICY.max_event_age_seconds
+    taker_current_max_age_sec: float = _TAKER_POLICY.max_event_age_seconds
+    funding_current_max_age_sec: float = _FUNDING_POLICY.max_event_age_seconds
     # retention = max factor need + this margin; pruned no more often than this interval on the hot path.
     retention_margin_sec: float = 3600.0
     prune_min_interval_sec: float = 3600.0
@@ -86,6 +101,10 @@ class FlowObservationConfig:
             "price_return_lookback_sec",
             "taker_z_window_sec",
             "funding_pct_window_sec",
+            "oi_current_max_age_sec",
+            "mark_current_max_age_sec",
+            "taker_current_max_age_sec",
+            "funding_current_max_age_sec",
             "retention_margin_sec",
             "prune_min_interval_sec",
         ):
@@ -129,19 +148,7 @@ class FlowObservationConfig:
 
 
 class FlowObservationQueries(Protocol):
-    """The narrow windowed reads the flow reader needs (satisfied by the sqlite store)."""
-
-    def oi_price_samples(
-        self, symbol: str, since: datetime, as_of: datetime
-    ) -> List[Tuple[float, Optional[float], Optional[float]]]: ...
-
-    def taker_buckets(
-        self, symbol: str, since: datetime, as_of: datetime
-    ) -> List[Tuple[float, float]]: ...
-
-    def funding_settlements(
-        self, symbol: str, since: datetime, as_of: datetime
-    ) -> List[Tuple[float, float]]: ...
+    """The atomic PIT window read the flow reader needs (satisfied by the sqlite store)."""
 
     def read_window_snapshot(
         self,
@@ -313,11 +320,14 @@ def _status_reason(
     minimum_n: int = 0,
     scale: Optional[float] = None,
     needs_scale: bool = False,
+    current_fresh: bool = True,
 ) -> Tuple[str, Optional[str]]:
     if value is not None and math.isfinite(value):
         return "measured", None
     if not current_present:
         return "unevaluable", "missing_current"
+    if not current_fresh:
+        return "unevaluable", "stale_current"
     if not lag_present:
         return "unevaluable", "missing_lag"
     if baseline_n < minimum_n:
@@ -325,6 +335,41 @@ def _status_reason(
     if needs_scale and (scale is None or scale <= 0.0):
         return "unevaluable", "degenerate_scale"
     return "unevaluable", "nonfinite"
+
+
+def _current_anchor_is_fresh(
+    samples: Sequence[Tuple[float, float]],
+    as_of_epoch: float,
+    max_age_seconds: float,
+) -> bool:
+    """Whether the newest strictly causal source anchor is current enough to decide from."""
+
+    anchor = _value_at_or_before(samples, as_of_epoch)
+    if anchor is None:
+        return False
+    age = as_of_epoch - anchor[0]
+    return 0.0 <= age <= max_age_seconds
+
+
+def _strictly_causal_samples(
+    samples: Sequence[Tuple[float, float]], as_of_epoch: float
+) -> List[Tuple[float, float]]:
+    """Drop source-time rows that did not yet exist at the decision instant.
+
+    The store may admit a tiny future timestamp to tolerate venue/host skew for capture health.
+    That transport tolerance is not permission to use the row in a replay or decision statistic.
+    """
+
+    return [(epoch, value) for epoch, value in samples if epoch <= as_of_epoch]
+
+
+def _event_epoch_is_fresh(
+    event_epoch: Optional[float], as_of_epoch: float, max_age_seconds: float
+) -> bool:
+    if event_epoch is None or not math.isfinite(event_epoch):
+        return False
+    age = as_of_epoch - event_epoch
+    return -FUTURE_SKEW_TOLERANCE_SECONDS <= age <= max_age_seconds
 
 
 class FlowObservationReader:
@@ -342,8 +387,8 @@ class FlowObservationReader:
         config = self._config
         as_of_epoch = as_of.timestamp()
 
-        # OI + mark share one joint window wide enough for the OI z (window + a 1h partner) AND the
-        # price return; split into per-field ascending series (drop the NULLs of the other field).
+        # One atomic store read returns independent per-field source-time series. The lower ceiling
+        # is wide enough for both the OI z (window + a 1h partner) and the mark return.
         oi_since = as_of - timedelta(
             seconds=config.oi_z_window_sec
             + config.oi_return_lookback_sec
@@ -358,31 +403,65 @@ class FlowObservationReader:
             funding_since=funding_since,
             as_of=as_of,
         )
-        oi_price = list(snapshot.oi_price)
-        oi_samples = [(epoch, oi) for epoch, oi, _ in oi_price if oi is not None]
-        mark_samples = [(epoch, mark) for epoch, _, mark in oi_price if mark is not None]
-
-        oi_delta_z = rolling_delta_z(
-            oi_samples,
-            as_of_epoch,
-            config.oi_return_lookback_sec,
-            config.lookback_tolerance_sec,
-            config.oi_z_window_sec,
-            config.oi_min_samples,
+        # Capture accepts a tiny source-clock lead, but judgment remains strictly causal. Filtering
+        # once here gives freshness, rolling statistics, evidence counts and digests one shared
+        # ``event_time <= as_of`` input rather than letting each consumer choose a different anchor.
+        oi_samples = _strictly_causal_samples(snapshot.oi, as_of_epoch)
+        mark_samples = _strictly_causal_samples(snapshot.mark, as_of_epoch)
+        oi_current_fresh = _current_anchor_is_fresh(
+            oi_samples, as_of_epoch, config.oi_current_max_age_sec
         )
-        price_change_frac = windowed_return(
-            mark_samples,
-            as_of_epoch,
-            config.price_return_lookback_sec,
-            config.lookback_tolerance_sec,
+        mark_current_fresh = _current_anchor_is_fresh(
+            mark_samples, as_of_epoch, config.mark_current_max_age_sec
         )
 
-        taker = list(snapshot.taker)
-        taker_ratio_z = rolling_ratio_z(taker, config.taker_min_samples)
-        taker_ratio_run_signed = signed_run(taker, config.taker_run_max_bars)
+        oi_delta_z = (
+            rolling_delta_z(
+                oi_samples,
+                as_of_epoch,
+                config.oi_return_lookback_sec,
+                config.lookback_tolerance_sec,
+                config.oi_z_window_sec,
+                config.oi_min_samples,
+            )
+            if oi_current_fresh
+            else None
+        )
+        price_change_frac = (
+            windowed_return(
+                mark_samples,
+                as_of_epoch,
+                config.price_return_lookback_sec,
+                config.lookback_tolerance_sec,
+            )
+            if mark_current_fresh
+            else None
+        )
+
+        taker = _strictly_causal_samples(snapshot.taker, as_of_epoch)
+        taker_current_fresh = _current_anchor_is_fresh(
+            taker, as_of_epoch, config.taker_current_max_age_sec
+        )
+        taker_ratio_z = (
+            rolling_ratio_z(taker, config.taker_min_samples)
+            if taker_current_fresh
+            else None
+        )
+        taker_ratio_run_signed = (
+            signed_run(taker, config.taker_run_max_bars) if taker_current_fresh else None
+        )
 
         funding = list(snapshot.funding)
-        funding_pct_rank = funding_percentile(funding, config.funding_min_samples)
+        funding_current_fresh = _event_epoch_is_fresh(
+            snapshot.funding_current_event_time,
+            as_of_epoch,
+            config.funding_current_max_age_sec,
+        )
+        funding_pct_rank = (
+            funding_percentile(funding, config.funding_min_samples)
+            if funding_current_fresh
+            else None
+        )
 
         oi_anchor = _value_at_or_before(oi_samples, as_of_epoch)
         oi_pair = _lagged_pair(
@@ -413,6 +492,7 @@ class FlowObservationReader:
             minimum_n=config.oi_min_samples,
             scale=oi_scale,
             needs_scale=True,
+            current_fresh=oi_current_fresh,
         )
 
         mark_pair = _lagged_pair(
@@ -425,6 +505,7 @@ class FlowObservationReader:
             price_change_frac,
             current_present=_value_at_or_before(mark_samples, as_of_epoch) is not None,
             lag_present=mark_pair is not None,
+            current_fresh=mark_current_fresh,
         )
 
         taker_baseline = [ratio for _, ratio in taker[:-1]]
@@ -436,12 +517,14 @@ class FlowObservationReader:
             minimum_n=config.taker_min_samples,
             scale=taker_scale,
             needs_scale=True,
+            current_fresh=taker_current_fresh,
         )
         run_status, run_reason = _status_reason(
             float(taker_ratio_run_signed) if taker_ratio_run_signed is not None else None,
             current_present=bool(taker),
             baseline_n=len(taker),
             minimum_n=1,
+            current_fresh=taker_current_fresh,
         )
 
         funding_values = [rate for _, rate in funding]
@@ -451,6 +534,7 @@ class FlowObservationReader:
             current_present=bool(funding),
             baseline_n=len(funding_values),
             minimum_n=config.funding_min_samples,
+            current_fresh=funding_current_fresh,
         )
 
         evidence = (
@@ -486,7 +570,7 @@ class FlowObservationReader:
                 window_end_epoch=as_of_epoch,
                 support_start_epoch=oi_since.timestamp(),
                 support_end_epoch=as_of_epoch,
-                available_at_epoch=snapshot.oi_available_at,
+                available_at_epoch=snapshot.mark_available_at,
                 current_raw=(mark_pair[0] if mark_pair is not None else None),
                 lag_raw=(mark_pair[1] if mark_pair is not None else None),
                 sample_digest=_sample_digest(mark_samples),

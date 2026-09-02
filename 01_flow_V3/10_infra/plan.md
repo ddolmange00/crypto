@@ -178,6 +178,25 @@ code_target: 00_auto_trade/src/auto_trade/infra/
   완료. **잔여:** disk-full/journal failure, out-of-order context publication, evidence-plane 각 durable boundary
   전수 fault injection. 따라서 I10a 전체 완료가 아니다.
 
+### I11 Desk briefing observation plane (2026-08-21)
+
+- [x] 실행 원장과 분리된 `macro_releases.sqlite3`·`public_figure_posts.sqlite3`를 WAL/busy-timeout,
+  immutable evidence, PIT cutoff 계약으로 추가했다. account/order/signing/broker table·import는 없다.
+- [x] BLS actual/ICS와 verified RSS를 원천별 실패·429·cadence로 격리했다. 기관 RSS 5분, public figure
+  10분, BLS schedule 1일, 발표창 actual 30/60/120초이며 한 원천의 Retry-After가 다른 원천을 늦추지 않는다.
+- [x] source health는 last-attempt와 last-success age를 분리하고, 실패 poll이 오래된 성공값을 fresh로
+  위장하지 않는다. URL의 credential-like query key는 저장 전에 제거한다.
+- [x] Desk :9103 reader/API/UI에 macro·people·source-health와 HIP-3 equity 분리, XSS-safe 링크,
+  schedule mismatch, 실제/설문/모델/이전/수정/반응·결측을 배선했다.
+- [x] 201 targeted tests, `py_compile`, secret/order static scan, temp DB 격리 Chrome smoke, 독립 QA S0=0.
+- [ ] source-health 과거 receipt 복원용 append-only history는 Task 18 replay 전에 구현한다. 현재 mutable
+  latest row는 미래 receipt를 과거 cutoff에 노출하지 않지만 당시 과거 상태를 복원하지는 않는다.
+- [ ] 실제 model-nowcast/components/BTC·ETH·NQ·DXY reaction producer와 Task 18~20 decision bundle은
+  현행 Phase 순서에서 별도 슬라이스다. UI는 이 값이 없을 때 명시적 결측으로 표시하며 추정값을 만들지 않는다.
+- [ ] 실제 source collector 단발 smoke는 runtime/collector 기동 명시승인 뒤 temp persistence로 수행한다.
+
+증거: `pipeline/results/session_20260821_crypto_desk_data_update.md`.
+
 ## 3. 기존 파일 수정·삭제
 
 > **역사 이관 기준(비활성):** 아래 `trade/`·구 config 경로는 V3 설계 당시 migration source다. V2 코드는
@@ -225,6 +244,8 @@ I10a에서 추적한다. `.env` 값 변경과 runtime 시작은 별도 명시승
 - [~] I10 stress/safety — kill/store/data fault matrix(`test_shadow_x10_crash.py` 10종)·safety scan·restart storm 실재;
   잔여: disk full/corruption/clock skew 주입
 - [ ] I10a evidence durability/recovery matrix (Phase 2 P2-D0/M10 선행)
+- [~] I11 Desk briefing observation plane — 원장/collector/reader/API/5-lens UI와 격리 검증 완료;
+  실제 source smoke 승인, health history, model/reaction producer는 위 명시 잔여
 - [-] legacy migration/delete — V2 `5dbc104` purge로 종료; Phase 5는 stale 문서 참조 정리만 소유
 
 ## 5. 검증

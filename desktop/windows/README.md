@@ -56,6 +56,9 @@ UI URL: `http://127.0.0.1:9103/` (WebView2 / Edge Chromium 필요 — Windows 10
 | **봇 미기동** | 앱 UI의 봇 시작(또는 `ctl.bat bot start`, 승인 후)으로 paper-shadow 가동 후 데이터 누적 |
 
 창이 열리지 않거나 ensure/teardown이 실패하면 `logs\crypto_trader_windows.log`를 확인합니다.
+로그는 UTF-8 원문을 보존하며, 구형 Windows console code page가 `—` 같은 문자를 표현하지 못해도
+패키징 셸이 2차 `UnicodeEncodeError`로 종료하지 않습니다. 앱 종료 직후 다시 열어 이전 Desk가 9103을
+놓는 순간과 겹쳐도 포트를 재확인한 뒤 fresh signed Desk로 수렴합니다.
 데스크 서버·선택적 관측 자동기동의 백그라운드 출력은 `logs\crypto_desk_boot.log`에 남습니다.
 이 로그에는 `.env` 값이나 자격증명을 기록하지 않습니다.
 
@@ -64,8 +67,8 @@ UI URL: `http://127.0.0.1:9103/` (WebView2 / Edge Chromium 필요 — Windows 10
 1. 앱 기동 → `crypto_desk.py --ensure` (데스크 :9103)
 2. 창에 데스크 UI 로드
 3. 앱 종료 → `crypto_desk.py --teardown`
-   - 열린 포지션이 있으면 봇은 **유지** (보호 루프 지속)
-   - 포지션 0이면 봇 graceful 종료
+   - durable autotrade toggle이 ON이면 봇을 유지한다
+   - toggle이 OFF이면 열린 포지션은 경고로 표시하고 봇은 graceful 종료한다
 
 ## 로컬 LLM
 

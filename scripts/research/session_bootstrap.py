@@ -16,6 +16,12 @@ from typing import Dict, List, Optional, Sequence
 
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts._console import configure_utf8_console
+
+
 PHASE_PATH = ROOT / "PHASE.md"
 RESULTS_DIR = ROOT / "pipeline" / "results"
 SESSION_NAME_RE = re.compile(r"session_(\d{8})(?:_(\d{4})(?=_|\.))?")
@@ -116,6 +122,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    configure_utf8_console()
     args = parse_args(argv or sys.argv[1:])
     data = build_bootstrap(limit=max(0, args.latest))
     if args.json:

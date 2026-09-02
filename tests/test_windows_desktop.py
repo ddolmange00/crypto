@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import builtins
+import io
 import importlib.util
 import subprocess
 import sys
@@ -130,6 +131,27 @@ def test_windowed_shell_logs_nonzero_ensure_when_stderr_stream_is_absent(tmp_pat
 
     assert shell._run_desk_flag("--ensure", wait=True) == 7
     assert "ensure failed" in log.read_text(encoding="utf-8")
+
+
+def test_windowed_shell_legacy_stderr_cannot_mask_unicode_ensure_failure(tmp_path, monkeypatch):
+    shell = _load_shell()
+    log = tmp_path / "crypto_trader_windows.log"
+    failed = subprocess.CompletedProcess(
+        ["fake"], 7, stdout="", stderr="port occupied — retry → close",
+    )
+    raw = io.BytesIO()
+    legacy_stderr = io.TextIOWrapper(raw, encoding="cp949", errors="strict")
+    monkeypatch.setattr(shell, "ERROR_LOG", log)
+    monkeypatch.setattr(shell, "run_hidden", lambda *_args, **_kwargs: failed)
+    monkeypatch.setattr(shell.sys, "stderr", legacy_stderr)
+
+    assert shell._run_desk_flag("--ensure", wait=True) == 7
+    legacy_stderr.flush()
+    rendered = raw.getvalue().decode("cp949")
+    assert "UnicodeEncodeError" not in rendered
+    assert r"\u2014" in rendered
+    assert "→" in rendered or r"\u2192" in rendered
+    assert "port occupied — retry → close" in log.read_text(encoding="utf-8")
 
 
 def test_async_teardown_redirects_output_to_durable_shell_log(tmp_path, monkeypatch):
@@ -363,6 +385,36 @@ def test_failed_ensure_restores_previous_desktop_owner(monkeypatch, tmp_path):
         crypto_desk._ensure("new-window")
 
     assert (tmp_path / "owner").read_text(encoding="ascii").strip() == "old-window"
+
+
+def test_ensure_rechecks_port_after_signature_probe_race(monkeypatch, tmp_path):
+    from scripts.ops import crypto_desk
+
+    port_states = iter([True, False])
+    spawned = []
+    scheduled = []
+    monkeypatch.setattr(crypto_desk, "_DESK_BOOT_LOG", tmp_path / "boot.log")
+    monkeypatch.setattr(crypto_desk, "_DESK_OWNER_FILE", tmp_path / "owner")
+    monkeypatch.setattr(crypto_desk, "_DESK_LIFECYCLE_LOCK", tmp_path / "lifecycle.lock")
+    monkeypatch.setattr(crypto_desk, "_port_in_use", lambda _port: next(port_states))
+    monkeypatch.setattr(crypto_desk, "_desk_owns_port", lambda _port: False)
+    monkeypatch.setattr(
+        crypto_desk,
+        "_spawn_logged_detached",
+        lambda cmd: spawned.append(list(cmd)) or object(),
+    )
+    monkeypatch.setattr(crypto_desk, "_wait_for_desk_ready", lambda _timeout: True)
+    monkeypatch.setattr(
+        crypto_desk,
+        "_schedule_observe_mode_bot",
+        lambda token=None: scheduled.append(token),
+    )
+
+    assert crypto_desk._ensure("new-window") == 0
+    assert len(spawned) == 1
+    assert Path(spawned[0][0]).name.lower() in {"python.exe", "pythonw.exe"}
+    assert scheduled == ["new-window"]
+    assert "released during ownership probe" in (tmp_path / "boot.log").read_text(encoding="utf-8")
 
 
 def test_windows_taskkill_failure_preserves_owner_and_returns_failure(monkeypatch, tmp_path):

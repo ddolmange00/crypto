@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qs
@@ -141,6 +142,35 @@ def test_handle_text_help_and_unknown(tmp_path: Path) -> None:
     help_text = desk.handle_text("/help")
     assert "도움말" in help_text and "한국시간" in help_text
     assert "모르는 명령" in desk.handle_text("/nope")
+
+
+def test_stop_retains_live_poll_thread_until_a_later_bounded_retry(tmp_path: Path) -> None:
+    release = threading.Event()
+    started = threading.Event()
+
+    def blocked_poll() -> None:
+        started.set()
+        release.wait()
+
+    desk = TelegramCommandDesk(
+        token="t",
+        chat_id="1",
+        formatter=RuntimeStatusFormatter(DeskPaths(tmp_path)),
+        authority_store=None,
+        transport=RecordingTransport(),
+    )
+    thread = threading.Thread(target=blocked_poll, daemon=True)
+    desk._thread = thread
+    thread.start()
+    assert started.wait(timeout=1.0)
+
+    with pytest.raises(TimeoutError, match="shutdown deadline"):
+        desk.stop(join_timeout=0.01)
+    assert desk._thread is thread
+
+    release.set()
+    desk.stop(join_timeout=1.0)
+    assert desk._thread is None
 
 
 def test_button_label_and_v2_aliases(tmp_path: Path) -> None:

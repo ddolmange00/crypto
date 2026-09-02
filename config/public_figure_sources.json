@@ -1,0 +1,16 @@
+{
+  "schema": "public_figure_sources.v1",
+  "sources": [
+    {
+      "person_id": "FEDERAL_RESERVE_BOARD",
+      "display_name": "Federal Reserve Board",
+      "account_type": "OFFICIAL_INSTITUTION",
+      "platform": "RSS",
+      "url": "https://www.federalreserve.gov/feeds/press_all.xml",
+      "verification": "DOMAIN_OWNED",
+      "evidence_url": "https://www.federalreserve.gov/feeds/feeds.htm",
+      "mapped_symbols": [],
+      "mapped_assets": ["BTC", "ETH", "SOL", "XRP", "BNB", "DOGE"]
+    }
+  ]
+}

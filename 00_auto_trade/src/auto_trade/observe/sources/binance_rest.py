@@ -22,11 +22,14 @@ executed by an injected transport — this module performs no network I/O.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
+import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import List, Mapping, Optional, Sequence, Tuple
+from typing import Callable, List, Mapping, Optional, Sequence, Tuple
 
 from auto_trade.infra.market_data import PublicMarketDataRequestBuilder
 from auto_trade.observe.health import FUTURE_SKEW_TOLERANCE_SECONDS
@@ -62,9 +65,12 @@ from auto_trade.observe.source_fields import (  # noqa: F401 — re-export for c
     CORE_FIELD_NAMES,
     CROWD_TOP_DIVERGENCE_FIELD,
     CROWD_TOP_DIVERGENCE_Z_FIELD,
+    PRODUCER_TO_SNAPSHOT_FIELD,
     SOURCE_NAME,
     TOP_LONG_SHORT_RATIO_FIELD,
 )
+
+logger = logging.getLogger(__name__)
 
 PREMIUM_INDEX_PATH = "/fapi/v1/premiumIndex"
 FUNDING_RATE_HISTORY_PATH = "/fapi/v1/fundingRate"
@@ -169,6 +175,12 @@ _DIVERGENCE_HISTORY_LIMIT = 288
 # never a silently truncated series, which a caller would read as "the market printed nothing there".
 _KLINES_RANGE_PAGE_LIMIT = 1000
 _KLINES_RANGE_MAX_PAGES = 5
+# fundingInfo is a parameterless, all-symbol response. A valid snapshot is shared for five
+# minutes; failures are retried after fifteen seconds so an outage is not amplified by the
+# concurrent symbol fan-out but recovery is not hidden for a full success window.
+_FUNDING_INFO_SUCCESS_TTL_SECONDS = 300.0
+_FUNDING_INFO_FAILURE_TTL_SECONDS = 15.0
+_FUNDING_INFO_SOURCE_HEADER = "x-auto-trade-funding-info-source"
 # Minimum finite baseline sample size before a robust z is trustworthy — the
 # legacy divergence_zscore default (positioning.py:115). Below it the pair drops.
 _DIVERGENCE_MIN_SAMPLES = 20
@@ -191,6 +203,7 @@ _EPOCH_MS_LOWER_BOUND = 1_000_000_000_000.0
 # Value = (minimum, inclusive): inclusive=True allows the bound itself (>=).
 _FIELD_DOMAIN_MIN: Mapping[str, Tuple[float, bool]] = {
     "mark_price": (0.0, False),
+    "index_price": (0.0, False),
     "open_interest": (0.0, True),
     "long_short_ratio": (0.0, False),
     "top_long_short_ratio": (0.0, False),
@@ -571,6 +584,61 @@ def parse_aggregate_trades(
     return tuple(trades)
 
 
+@dataclass(frozen=True)
+class _FundingInfoRead:
+    """One source-wide fundingInfo outcome, including an explicit negative result."""
+
+    rows: Optional[Tuple[object, ...]]
+    received_time: Optional[datetime]
+    source: str
+    cached_at_monotonic: float
+    ttl_seconds: float
+    reason: str = ""
+
+
+def _funding_info_source(response: TransportResponse) -> str:
+    for name, value in response.headers:
+        if name.strip().lower() == _FUNDING_INFO_SOURCE_HEADER:
+            normalized = value.strip()
+            if normalized:
+                return normalized
+    return "binance_usdm_funding_info"
+
+
+def _parse_funding_info_response(
+    response: TransportResponse, *, cached_at_monotonic: float
+) -> _FundingInfoRead:
+    reason = ""
+    payload: object = None
+    if response.status_code != 200:
+        reason = f"http_status:{response.status_code}"
+    elif not response.body.strip():
+        reason = "empty_response"
+    else:
+        try:
+            payload = json.loads(response.body)
+        except ValueError:
+            reason = "malformed_json"
+        if not reason and not isinstance(payload, list):
+            reason = f"unexpected_payload_type:{type(payload).__name__}"
+    if reason:
+        return _FundingInfoRead(
+            rows=None,
+            received_time=response.received_time,
+            source="binance_usdm_funding_info",
+            cached_at_monotonic=cached_at_monotonic,
+            ttl_seconds=_FUNDING_INFO_FAILURE_TTL_SECONDS,
+            reason=reason,
+        )
+    return _FundingInfoRead(
+        rows=tuple(payload),
+        received_time=response.received_time,
+        source=_funding_info_source(response),
+        cached_at_monotonic=cached_at_monotonic,
+        ttl_seconds=_FUNDING_INFO_SUCCESS_TTL_SECONDS,
+    )
+
+
 class BinancePublicRestSource:
     """Assemble ``Observed[float]`` core fields from injected public GET responses.
 
@@ -593,9 +661,14 @@ class BinancePublicRestSource:
         self,
         transport: PublicRestTransport,
         request_builder: Optional[PublicMarketDataRequestBuilder] = None,
+        *,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._transport = transport
         self._builder = request_builder or PublicMarketDataRequestBuilder.binance_usdm()
+        self._monotonic = monotonic
+        self._funding_info_lock = threading.Lock()
+        self._funding_info_cache: Optional[_FundingInfoRead] = None
 
     # -- public field producers ---------------------------------------------
 
@@ -679,20 +752,14 @@ class BinancePublicRestSource:
         normalized = tuple(settlements)
         if not normalized:
             return None
-        response = self._request(FUNDING_RATE_INFO_PATH, {})
+        read = self._funding_info_read()
         # Unlike ratio/history endpoints, an empty list is a successful and meaningful response:
         # fundingInfo only lists symbols whose default funding parameters were adjusted.
-        if response.status_code != 200 or not response.body.strip():
-            return None
-        try:
-            payload = json.loads(response.body)
-        except ValueError:
-            return None
-        if not isinstance(payload, list):
+        if read.rows is None:
             return None
         interval = 8
         matches = []
-        for index, raw in enumerate(payload):
+        for index, raw in enumerate(read.rows):
             if not isinstance(raw, Mapping):
                 raise ValueError(f"funding info row {index} must be an object")
             if str(raw.get("symbol", "")).strip().upper() != symbol.strip().upper():
@@ -711,13 +778,51 @@ class BinancePublicRestSource:
             if str(interval) != str(raw_interval).strip() or not 1 <= interval <= 24:
                 raise ValueError("fundingIntervalHours must be an integer in [1, 24]")
         anchor = max(normalized, key=lambda item: item.settlement_at)
-        available_at = max(response.received_time, anchor.available_at)
+        if read.received_time is None:  # rows are present only for a real response
+            raise RuntimeError("fundingInfo cache invariant: successful rows need receive time")
+        available_at = max(read.received_time, anchor.available_at)
         return FundingScheduleFact(
             interval_hours=interval,
             anchor_settlement_at=anchor.settlement_at,
             available_at=available_at,
             historical_settlements=tuple(item.settlement_at for item in normalized),
+            source=read.source,
         )
+
+    def _funding_info_read(self) -> _FundingInfoRead:
+        """Return the all-symbol fundingInfo snapshot with lock-backed single-flight."""
+
+        now = float(self._monotonic())
+        if not math.isfinite(now) or now < 0:
+            raise ValueError("monotonic clock must be finite and non-negative")
+        with self._funding_info_lock:
+            cached = self._funding_info_cache
+            if cached is not None:
+                age = now - cached.cached_at_monotonic
+                if 0.0 <= age < cached.ttl_seconds:
+                    return cached
+            try:
+                response = self._request(FUNDING_RATE_INFO_PATH, {})
+            except CooldownRequired:
+                raise
+            except Exception as exc:  # optional fact: cache the explicit unavailable outcome
+                read = _FundingInfoRead(
+                    rows=None,
+                    received_time=None,
+                    source="binance_usdm_funding_info",
+                    cached_at_monotonic=now,
+                    ttl_seconds=_FUNDING_INFO_FAILURE_TTL_SECONDS,
+                    reason=f"transport_error:{type(exc).__name__}",
+                )
+                logger.warning("fundingInfo unavailable: %s", read.reason)
+            else:
+                read = _parse_funding_info_response(
+                    response, cached_at_monotonic=now
+                )
+                if read.rows is None:
+                    logger.warning("fundingInfo unavailable: %s", read.reason)
+            self._funding_info_cache = read
+            return read
 
     def open_interest_field(self, symbol: str) -> Mapping[str, Observed[float]]:
         _validate_symbol(symbol)
@@ -846,9 +951,11 @@ class BinancePublicRestSource:
                 self._failure(receive_response, FieldQuality.INVALID, "future_source_timestamp")
             )
         return {
-            CROWD_TOP_DIVERGENCE_FIELD: self._valid_observed(current, receive_response, event_time),
+            CROWD_TOP_DIVERGENCE_FIELD: self._valid_observed(
+                CROWD_TOP_DIVERGENCE_FIELD, current, receive_response, event_time
+            ),
             CROWD_TOP_DIVERGENCE_Z_FIELD: self._valid_observed(
-                z_score, receive_response, event_time
+                CROWD_TOP_DIVERGENCE_Z_FIELD, z_score, receive_response, event_time
             ),
         }
 
@@ -1140,8 +1247,10 @@ class BinancePublicRestSource:
         }
 
     def _valid_observed(
-        self, value: float, response: TransportResponse, event_time: datetime
+        self, name: str, value: float, response: TransportResponse, event_time: datetime
     ) -> Observed[float]:
+        if name not in PRODUCER_TO_SNAPSHOT_FIELD:
+            raise RuntimeError(f"produced field has no freshness policy: {name}")
         return Observed(
             value,
             FieldMeta(
@@ -1210,6 +1319,8 @@ class BinancePublicRestSource:
         value_key: str,
         ts_key: str,
     ) -> Observed[float]:
+        if name not in PRODUCER_TO_SNAPSHOT_FIELD:
+            raise RuntimeError(f"produced field has no freshness policy: {name}")
         if value_key not in row:
             return self._failure(
                 response, FieldQuality.INVALID, f"missing_key:{value_key}"

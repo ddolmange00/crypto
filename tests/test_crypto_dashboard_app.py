@@ -300,6 +300,56 @@ def test_desk_brief_top_level_in_state(tmp_path, monkeypatch):
     assert st["desk_brief"]["market_thesis"] == "리스크오프"
 
 
+def test_desk_brief_v2_preserves_lineage_freshness_and_last_failure(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+
+    from dashboard.crypto_reader import _build_desk_brief
+    from scripts.llm.ollama_desk_brief import _ensure_store
+
+    store = tmp_path / "ollama_desk_brief.sqlite3"
+    now = datetime.now(timezone.utc).isoformat()
+    document = {
+        "schema": "crypto_desk_brief.v2",
+        "market_thesis": "크립토 반등, 전환 미확인",
+        "crypto_state": "BTC 우위",
+        "structure_read": "지지 98,000 · 저항 105,000",
+        "tactical_plan": "리테스트 대기",
+        "catalyst_watch": "CPI 주시",
+        "risk_watch": "저항 추격 포모 경계",
+        "us_impact_on_crypto": "미장 약세 부담",
+        "caveats": "관측 전용",
+        "evidence_ids": ["btc.live", "btc.structure"],
+    }
+    con = _ensure_store(store)
+    con.execute(
+        "INSERT INTO desk_brief "
+        "(id,market_thesis,us_impact_on_crypto,event_watch,caveats,model,generated_at,brief_json,input_digest,input_as_of,schema_version) "
+        "VALUES (1,?,?,?,?,?,?,?,?,?,?)",
+        (document["market_thesis"], document["us_impact_on_crypto"], document["catalyst_watch"],
+         document["caveats"], "qwen2.5:14b", now, json.dumps(document, ensure_ascii=False),
+         "a" * 64, now, document["schema"]),
+    )
+    con.execute(
+        "INSERT INTO desk_brief_attempts "
+        "(attempted_at,input_digest,input_as_of,model,status,error_code,error_detail) "
+        "VALUES (?,?,?,?, 'ERROR', ?, ?)",
+        (now, "b" * 64, now, "qwen2.5:14b", "ValueError", "unknown evidence_id"),
+    )
+    con.commit()
+    con.close()
+    monkeypatch.setenv("CRYPTO_V3_OLLAMA_DESK_DB", str(store))
+
+    brief = _build_desk_brief()
+
+    assert brief["schema"] == "crypto_desk_brief.v2"
+    assert brief["structure_read"] == "지지 98,000 · 저항 105,000"
+    assert brief["tactical_plan"] == "리테스트 대기"
+    assert brief["input_digest"] == "a" * 64
+    assert brief["evidence_ids"] == ["btc.live", "btc.structure"]
+    assert brief["stale"] is False
+    assert brief["last_error"]["code"] == "ValueError"
+
+
 def _make_social_store(path: Path, fng: int, fng_prev: int, trending: list[tuple]) -> None:
     con = sqlite3.connect(str(path))
     con.execute("CREATE TABLE social_sentiment (id INTEGER PRIMARY KEY CHECK (id=1), fng_value INTEGER, "

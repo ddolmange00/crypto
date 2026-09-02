@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import math
+from dataclasses import dataclass
 from datetime import datetime
-from typing import Optional
+from typing import Iterable, Optional
 
 from auto_trade.execute.lifecycle import (
     ExecutionProjection,
@@ -11,6 +14,106 @@ from auto_trade.execute.lifecycle import (
     ProtectionEvent,
     ProtectionEventKind,
 )
+
+
+PROTECTION_QUANTITY_TOLERANCE = 1e-9
+
+
+@dataclass(frozen=True)
+class ProtectionExpectationV1:
+    """One decision-time parent→protective-child quantity expectation."""
+
+    parent_client_order_id: str
+    protective_client_order_id: str
+    protected_quantity: float
+
+    def __post_init__(self) -> None:
+        for name in ("parent_client_order_id", "protective_client_order_id"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be non-empty")
+            object.__setattr__(self, name, value.strip())
+        value = self.protected_quantity
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("protected_quantity must be finite and positive")
+        normalized = float(value)
+        if not math.isfinite(normalized) or normalized <= 0:
+            raise ValueError("protected_quantity must be finite and positive")
+        object.__setattr__(self, "protected_quantity", normalized)
+
+
+def protection_child_id(idempotency_key: str, parent_client_order_id: str) -> str:
+    """Return the stable protective child identity shared by planning and execution."""
+
+    if not isinstance(idempotency_key, str) or not idempotency_key.strip():
+        raise ValueError("idempotency_key must be non-empty")
+    if not isinstance(parent_client_order_id, str) or not parent_client_order_id.strip():
+        raise ValueError("parent_client_order_id must be non-empty")
+    parent_tag = hashlib.sha256(parent_client_order_id.strip().encode()).hexdigest()[:12]
+    return f"mng-protect:{idempotency_key.strip()}:{parent_tag}"
+
+
+def plan_protection_topology(
+    *,
+    idempotency_key: str,
+    residual_quantity: float,
+    funded_parents: Iterable[tuple[str, float]],
+) -> tuple[ProtectionExpectationV1, ...]:
+    """Allocate one residual across funded parents in deterministic identity order.
+
+    The function owns both the allocation rule and child identity.  It fails closed when the
+    decision-time parent set cannot fully cover the residual; callers must keep the existing stop
+    rather than persist or execute a partial topology.
+    """
+
+    if isinstance(residual_quantity, bool) or not isinstance(
+        residual_quantity, (int, float)
+    ):
+        raise ValueError("residual_quantity must be finite and positive")
+    residual = float(residual_quantity)
+    if not math.isfinite(residual) or residual <= 0:
+        raise ValueError("residual_quantity must be finite and positive")
+
+    normalized: list[tuple[str, float]] = []
+    seen: set[str] = set()
+    for raw_parent_id, raw_quantity in funded_parents:
+        if not isinstance(raw_parent_id, str) or not raw_parent_id.strip():
+            raise ValueError("funded parent id must be non-empty")
+        parent_id = raw_parent_id.strip()
+        if parent_id in seen:
+            raise ValueError("funded parent ids must be unique")
+        seen.add(parent_id)
+        if isinstance(raw_quantity, bool) or not isinstance(raw_quantity, (int, float)):
+            raise ValueError("funded parent quantity must be finite and positive")
+        quantity = float(raw_quantity)
+        if not math.isfinite(quantity):
+            raise ValueError("funded parent quantity must be finite")
+        if quantity <= 0:
+            raise ValueError("funded parent quantity must be positive")
+        normalized.append((parent_id, quantity))
+
+    if math.fsum(quantity for _, quantity in normalized) + PROTECTION_QUANTITY_TOLERANCE < residual:
+        raise ValueError("funded parent capacity cannot cover residual quantity")
+
+    remaining = residual
+    planned: list[ProtectionExpectationV1] = []
+    for parent_id, capacity in sorted(normalized):
+        if remaining <= PROTECTION_QUANTITY_TOLERANCE:
+            break
+        credit = min(remaining, capacity)
+        if credit <= PROTECTION_QUANTITY_TOLERANCE:
+            continue
+        planned.append(
+            ProtectionExpectationV1(
+                parent_client_order_id=parent_id,
+                protective_client_order_id=protection_child_id(idempotency_key, parent_id),
+                protected_quantity=credit,
+            )
+        )
+        remaining -= credit
+    if remaining > PROTECTION_QUANTITY_TOLERANCE:
+        raise ValueError("funded parent capacity cannot cover residual quantity")
+    return tuple(planned)
 from auto_trade.execute.models import (
     ApprovedOrder,
     ManagementApproval,
@@ -200,7 +303,11 @@ def protection_consumed_from_fill(
 
 
 __all__ = [
+    "PROTECTION_QUANTITY_TOLERANCE",
+    "ProtectionExpectationV1",
     "plan_protection",
+    "plan_protection_topology",
+    "protection_child_id",
     "protection_ack_event",
     "protection_lost_event",
     "protection_lost_from_cancellation",

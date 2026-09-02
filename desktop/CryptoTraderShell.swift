@@ -1,7 +1,7 @@
 // CryptoTrader 네이티브 셸 — WKWebView 단일 창 (2026-08-01 · 수명주기 결합 2026-08-04)
 // 역할: ①관제 데스크(:9103) 보장 기동(python3 crypto_desk.py --ensure — kill 래치 활성 시
 // 관측모드 봇 자동 기동 포함) ②네이티브 창에 데스크 UI 로드 ③앱 종료 시 전체 teardown
-// (--teardown — 봇은 열린 포지션 0일 때만 종료, 보호 지속 도리).
+// (--teardown — 봇 수명주기는 durable autotrade toggle이 소유하고 열린 포지션은 경고로만 표시).
 // 대표님 2026-08-04: "앱 켜면 돌아가고 앱 끄면 다시 꺼지게 — CPU 안 터지게" — 봇·데스크는
 // 앱 수명주기에 결합한다(구 "독립 프로세스 불변식"은 이 지시로 폐기).
 // 빌드: scripts/ops/build_desktop_app.sh (swiftc — 의존성 설치 0)
@@ -69,10 +69,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        // 앱 종료 = 봇·대시보드·데스크 전부 종료 (대표님 2026-08-04 수명주기 결합).
+        // 앱 종료 = 데스크 teardown 요청. 봇 수명주기는 durable autotrade toggle 계약을 따른다.
         // 분리 프로세스로 던지고 기다리지 않는다: teardown 은 봇 graceful 유예(최대 20s)를
         // 포함하므로 여기서 wait 하면 앱 종료가 그만큼 멈춘다 — 자식은 부모 종료 후에도
-        // 완주한다. 정책(포지션 있으면 봇 유지·서명 없는 포트 불간섭)은 전부 파이썬 쪽
+        // 완주한다. 정책(autotrade ON=유지/OFF=graceful stop, 열린 포지션=경고)은 전부 파이썬 쪽
         // (--teardown)이 소유하고 셸은 트리거만 한다.
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/bin/env")

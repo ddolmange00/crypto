@@ -4,7 +4,7 @@
 Lifecycle (same contract as the Swift app):
   1. On start  → ``pythonw scripts/ops/crypto_desk.py --ensure`` (no console flash)
   2. Show UI   → WebView2 window at http://127.0.0.1:9103/
-  3. On close  → ``--teardown`` (hidden; bot kept if open positions exist)
+  3. On close  → ``--teardown`` (hidden; bot lifecycle follows the durable autotrade toggle)
 
 Run (no terminal):
   desktop\\windows\\Launch CryptoTrader.vbs
@@ -79,6 +79,31 @@ def _write_error_log(message: str) -> None:
         pass
 
 
+def _write_stream_safe(stream, message: str) -> None:
+    """Best-effort diagnostics for frozen/windowed streams with a legacy code page.
+
+    PyInstaller's windowed traceback stream can still report ``cp949`` even though every
+    child is launched with ``-X utf8``.  Never let a secondary diagnostic write replace the
+    original Desk failure with ``UnicodeEncodeError``; the full text is already in the UTF-8 log.
+    """
+
+    if stream is None:
+        return
+    try:
+        stream.write(message)
+        return
+    except UnicodeEncodeError:
+        encoding = getattr(stream, "encoding", None) or "ascii"
+        safe = message.encode(encoding, errors="backslashreplace").decode(encoding)
+        try:
+            stream.write(safe)
+            return
+        except (OSError, UnicodeError):
+            return
+    except OSError:
+        return
+
+
 def _python(*, windowed: bool = True) -> str:
     override = os.environ.get("CRYPTO_OPS_PYTHON")
     if override:
@@ -121,8 +146,7 @@ def _run_desk_flag(flag: str, *, wait: bool) -> int:
         if proc.returncode != 0 and proc.stderr:
             # Surface ensure failure text in the MessageBox path via stderr stash.
             _write_error_log(f"desk {flag} exit={proc.returncode}\n{proc.stderr}")
-            if sys.stderr is not None:
-                sys.stderr.write(proc.stderr)
+            _write_stream_safe(sys.stderr, proc.stderr)
         return int(proc.returncode)
     # teardown must not block window close (bot graceful stop can take ~20s)
     ERROR_LOG.parent.mkdir(parents=True, exist_ok=True)
@@ -141,7 +165,7 @@ def _fail_dialog(message: str) -> None:
 
         ctypes.windll.user32.MessageBoxW(0, message, "CryptoTrader", 0x10)
     except Exception:
-        print(message, file=sys.stderr)
+        _write_stream_safe(sys.stderr, message + "\n")
 
 
 def _self_test() -> dict:

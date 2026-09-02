@@ -39,12 +39,13 @@ from auto_trade.strategy.primitives import (
     candles,
     clamp01,
     detection,
-    ema,
     ema_lookback,
     integer_parameter,
     parameter,
+    trend_ema,
     usable,
 )
+from auto_trade.strategy.spec import OrganCutoffPolicy
 
 
 _STRATEGY = "RF1_band_fade_scalp"
@@ -240,7 +241,14 @@ class KeltnerRsiBandReentryDetector:
         # Pattern/band geometry keeps the configured analysis window. Recursive
         # organs consume their separate fixed warm-up suffix.
         ema_closes = tuple(bar.close for bar in available[:-1])[-ema_window:]
-        middle = ema(ema_closes, period)
+        middle = trend_ema(
+            context,
+            Timeframe.M15,
+            period,
+            cutoff_policy=OrganCutoffPolicy.PRIOR_PREFIX,
+        )
+        if middle is None:
+            return None
         kc_low = middle - multiplier * atr
         kc_high = middle + multiplier * atr
         if not 0 < kc_low <= middle <= kc_high:

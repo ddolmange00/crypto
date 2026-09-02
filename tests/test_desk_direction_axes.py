@@ -13,7 +13,7 @@ import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -638,6 +638,7 @@ def test_observe_extras_wires_public_live_inputs_not_old_reader_funding(monkeypa
         lambda _symbol: {"last": 100.0, "funding_rate": 0.001, "observed_at": time.time()},
     )
     monkeypatch.setattr(desk_data, "_fill_markers", lambda _symbol: [])
+    monkeypatch.setattr(desk_data, "_historical_daily_window", lambda _symbol: ())
     monkeypatch.setattr(desk_data, "_active_plans_from_store", lambda: {})
     monkeypatch.setattr(desk_data, "direction_panel", lambda _symbol: {"available": False})
     monkeypatch.setattr(
@@ -658,6 +659,222 @@ def test_observe_extras_wires_public_live_inputs_not_old_reader_funding(monkeypa
     assert "-12.3000%" not in crowding["text"]
     assert result["direction"]["regime"] == "추세"
     assert result["direction"]["bot_regime_context"] == "횡보"
+
+
+def test_live_structure_reuses_closed_level_book_and_current_mark() -> None:
+    """Desk live plane uses public closed candles; stale bot rows are not an input."""
+    now_s = time.time()
+    rows_by_tf = {}
+    intervals = {"3m": 180_000, "5m": 300_000, "15m": 900_000,
+                 "1h": 3_600_000, "4h": 14_400_000}
+    for tf, interval_ms in intervals.items():
+        end_open = int(now_s * 1000 // interval_ms) * interval_ms - interval_ms
+        rows = []
+        for index in range(120):
+            open_ms = end_open - (119 - index) * interval_ms
+            wave = ((index % 20) - 10) / 5.0
+            close = 100.0 + wave
+            rows.append({
+                "t": open_ms, "close_ms": open_ms + interval_ms - 1,
+                "o": close - 0.2, "h": close + 1.0, "l": close - 1.0,
+                "c": close, "v": 1000.0 if index % 20 in (2, 17) else 100.0,
+                "quote_volume": None, "trade_count": 10, "taker_buy": 50.0,
+                "taker_buy_quote": None, "is_closed": True, "progress": 1.0,
+                "fetched_at": now_s,
+            })
+        rows_by_tf[tf] = rows
+
+    result = desk_data._build_live_structure(
+        "BTCUSDT", rows_by_tf,
+        {"mark": 100.0, "last": 100.0, "high": 108.0, "low": 92.0,
+         "source_time_ms": int(now_s * 1000)},
+    )
+
+    assert result["schema"] == "desk_live_structure.v1"
+    assert result["available"] is True and result["observational_only"] is True
+    assert result["quality"] == "current"
+    assert all(row["price"] < 100.0 for row in result["levels"]["supports"])
+    assert all(row["price"] > 100.0 for row in result["levels"]["resistances"])
+    assert all(row["low"] <= row["price"] <= row["high"]
+               for key in ("supports", "resistances", "nodes")
+               for row in result["levels"][key])
+    assert {row["kind"] for row in result["references"]} >= {"24h_low", "24h_high"}
+
+
+def _daily_candles_with_repeated_overhead(*, days: int = 48, start=None):
+    """Two confirmed daily pivot touches at 110 above a 105 mark."""
+    from auto_trade.observe.models import CandleBar
+
+    start = start or datetime(2026, 1, 1, tzinfo=timezone.utc)
+    rows = []
+    for index in range(days):
+        high = 110.0 if index in (10, 30) else 101.0
+        rows.append(CandleBar(
+            open_time=start + timedelta(days=index),
+            close_time=start + timedelta(days=index + 1),
+            open=100.0, high=high, low=99.0, close=100.0, volume=1000.0,
+        ))
+    return tuple(rows)
+
+
+def test_historical_daily_structure_recovers_overhead_resistance_from_listing_history() -> None:
+    candles = _daily_candles_with_repeated_overhead()
+
+    history = desk_data._historical_daily_structure(
+        candles, 105.0, now=candles[-1].close_time + timedelta(hours=12)
+    )
+
+    assert history["schema"] == "desk_historical_structure.v1"
+    assert history["available"] is True
+    assert history["coverage"] == "binance_usdm_listing_history"
+    assert history["bar_count"] == len(candles)
+    assert history["price_discovery"] is False
+    assert any(row["timeframe"] == "1d" and row["touch_count"] == 2
+               and row["price"] == pytest.approx(110.0)
+               for row in history["resistances"])
+
+
+def test_live_structure_merges_daily_history_without_widening_bot_levelbook_window() -> None:
+    now_s = time.time()
+    rows_by_tf = {}
+    for tf, interval_ms in {"15m": 900_000, "1h": 3_600_000, "4h": 14_400_000}.items():
+        end_open = int(now_s * 1000 // interval_ms) * interval_ms - interval_ms
+        rows_by_tf[tf] = [{
+            "t": end_open - (47 - index) * interval_ms,
+            "close_ms": end_open - (47 - index) * interval_ms + interval_ms - 1,
+            "o": 100.0, "h": 101.0, "l": 99.0, "c": 100.0, "v": 1000.0,
+            "quote_volume": None, "trade_count": 10, "taker_buy": 500.0,
+            "taker_buy_quote": None, "is_closed": True, "progress": 1.0,
+            "fetched_at": now_s,
+        } for index in range(48)]
+
+    result = desk_data._build_live_structure(
+        "BTCUSDT", rows_by_tf,
+        {"mark": 105.0, "last": 105.0, "high": 106.0, "low": 98.0,
+         "source_time_ms": int(now_s * 1000)},
+        historical_candles=_daily_candles_with_repeated_overhead(
+            start=datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+            - timedelta(days=48)
+        ),
+    )
+
+    assert result["history"]["available"] is True
+    assert any("1d" in zone["timeframes"] for zone in result["zones"]["resistances"])
+    assert any(row["timeframe"] == "1d" for row in result["levels"]["resistances"])
+
+
+def test_history_above_all_traded_bars_is_price_discovery_not_fabricated_resistance() -> None:
+    candles = _daily_candles_with_repeated_overhead()
+
+    history = desk_data._historical_daily_structure(
+        candles, 120.0, now=candles[-1].close_time + timedelta(hours=12)
+    )
+
+    assert history["price_discovery"] is True
+    assert history["venue_listing_high"] == pytest.approx(110.0)
+    assert history["resistances"] == []
+    assert history["price_discovery_note"]
+
+
+def test_incomplete_history_cannot_authorize_venue_price_discovery() -> None:
+    candles = _daily_candles_with_repeated_overhead()
+
+    history = desk_data._historical_daily_structure(
+        candles, 120.0, now=candles[-1].close_time + timedelta(days=3)
+    )
+
+    assert history["available"] is False
+    assert history["coverage"] == "incomplete"
+    assert history.get("price_discovery") is not True
+    assert history["resistances"] == []
+
+
+def test_history_fetch_reuses_allowlisted_range_source_for_the_full_daily_contract() -> None:
+    candles = _daily_candles_with_repeated_overhead()
+
+    class Source:
+        def __init__(self):
+            self.call = None
+
+        def klines_range(self, symbol, timeframe, start, end):
+            self.call = (symbol, timeframe, start, end)
+            return candles
+
+    source = Source()
+    end = datetime(2026, 8, 21, 12, tzinfo=timezone.utc)
+    fetched = desk_data._fetch_historical_daily_candles(
+        "BTCUSDT", now=end, source=source
+    )
+
+    symbol, timeframe, start, requested_end = source.call
+    assert fetched == candles
+    assert symbol == "BTCUSDT"
+    assert timeframe.value == "1d"
+    assert start == datetime(2019, 1, 1, tzinfo=timezone.utc)
+    assert requested_end == end - timedelta(minutes=15)
+
+
+def test_history_window_is_single_flight_cached_between_watch_polls(monkeypatch) -> None:
+    candles = _daily_candles_with_repeated_overhead()
+    calls = []
+    monkeypatch.setattr(
+        desk_data,
+        "_fetch_historical_daily_candles",
+        lambda symbol: calls.append(symbol) or candles,
+    )
+
+    first = desk_data._historical_daily_window("BTCUSDT")
+    second = desk_data._historical_daily_window("BTCUSDT")
+
+    assert first == second == candles
+    assert calls == ["BTCUSDT"]
+
+
+def test_live_structure_reaction_requires_closed_15m_confirmation() -> None:
+    zones = {
+        "micro_supports": [{"role": "support", "low": 99.4, "mid": 99.5, "high": 99.6,
+                            "distance_pct": -1.0}],
+        "micro_resistances": [],
+        "supports": [{"role": "support", "low": 98.0, "mid": 98.5, "high": 99.0,
+                      "distance_pct": -1.5}],
+        "resistances": [{"role": "resistance", "low": 104.0, "mid": 104.5, "high": 105.0,
+                         "distance_pct": 4.5}],
+    }
+    held = desk_data._live_structure_read(
+        zones,
+        {"15m": [
+            {"is_closed": True, "c": 100.0, "l": 99.5, "h": 101.0},
+            {"is_closed": True, "c": 100.5, "l": 98.5, "h": 101.0},
+            {"is_closed": False, "c": 97.0, "l": 96.0, "h": 101.0},
+        ]},
+        100.5,
+    )
+    reclaim = desk_data._live_structure_read(
+        zones,
+        {"15m": [
+            {"is_closed": True, "c": 97.5, "l": 97.0, "h": 98.0},
+            {"is_closed": True, "c": 100.0, "l": 97.5, "h": 100.5},
+        ]},
+        100.0,
+    )
+    fake_bounce = desk_data._live_structure_read(
+        zones,
+        {"15m": [
+            {"is_closed": True, "c": 99.0, "l": 98.8, "h": 99.2},
+            {"is_closed": True, "c": 99.2, "l": 98.9, "h": 99.55},
+            {"is_closed": False, "c": 100.2, "l": 99.0, "h": 100.4},
+        ]},
+        99.2,
+    )
+
+    assert held["code"] == "SUPPORT_REACTION"
+    assert held["active_zone"]["low"] == 99.4
+    assert held["confirmation_tf"] == "15m closed"
+    assert reclaim["code"] == "RECLAIM_WAIT_RETEST"
+    assert "리테스트" in reclaim["label"]
+    assert reclaim["next_check"] and reclaim["invalidation"]
+    assert fake_bounce["code"] == "FAKE_BOUNCE_RISK"
+    assert "확정봉" in fake_bounce["next_check"]
 
 
 def test_direction_ai_is_digest_keyed_and_forbidden_to_override_engine(monkeypatch) -> None:
@@ -856,9 +1073,11 @@ def test_watch_ai_payload_cache_rehydrates_rebuilt_dom() -> None:
     assert ">다시 확인</button>" in html
     assert "if (aiFetchedFor === curSym) return" not in html
     assert "esc(j.text || '').replace" in html  # LLM 문장을 HTML로 직접 주입하지 않는다
-    assert "진행봉 포함 · 전략 조건부 도구" in html
+    assert "진행봉 preview · 확정봉 병기" in html
+    assert "진행봉은 preview이며 방향 점수에 확정 근거처럼 합산하지 않습니다." in html
     assert "측정 진행 ${Number(m.elapsed_min || 0).toFixed(0)}" in html
-    assert "봇이 마지막으로 저장한 확정봉 기록" in html
+    assert "봇 마지막 저장본" in html
+    assert "현재 레벨로 사용하지 않음" in html
     assert "axisQ = { current: '현재', received_only: '수신시각만'" in html
     assert "미래 ${Math.abs(n).toFixed(0)}초" in html
     assert "창 ${at(x.window_start)}~${at(x.window_end)}" in html

@@ -1,4 +1,4 @@
-"""Shared fail-closed materialization for short chart-pattern retests."""
+"""Shared fail-closed materialization for direction-symmetric chart-pattern retests."""
 
 from __future__ import annotations
 
@@ -38,7 +38,9 @@ from auto_trade.strategy.pattern_primitives import PatternGeometry
 
 
 _PATTERN_INVALIDITY = AnchorKind("pattern_invalidity")
-_APEX_PATTERNS = frozenset({"rising_wedge", "descending_triangle"})
+_APEX_PATTERNS = frozenset(
+    {"rising_wedge", "falling_wedge", "descending_triangle", "ascending_triangle"}
+)
 # ``book.nodes`` carries only {VPVR_LVN, VPVR_POC} (HVN is emitted with an S/R role — levels/
 # book.py), so this node-target scan admits exactly the POC magnet. HVN sat here as a dead member
 # (the inverse of the manage-side POC 사문) — narrowed 2026-07-28 (B6 이월 판정); the consumer-set
@@ -86,7 +88,7 @@ def _require_pattern_anchor(
     return payload
 
 
-def _breakdown_bar(snapshot, geometry: PatternGeometry):
+def _break_bar(snapshot, geometry: PatternGeometry):
     if geometry.timeframe is not Timeframe.M15:
         raise BlueprintCannotMaterialize("pattern_trigger_timeframe_unsupported")
     source = tuple(snapshot.candles.get(geometry.timeframe, ()))
@@ -110,33 +112,48 @@ def _nearest_structural_target(
     entry: PriceBand,
     measured,
     *,
+    side: Side,
     target_policy: StructuralTargetPolicy,
 ):
-    candidates = tuple(level_book.supports) + tuple(
+    directional = level_book.supports if side is Side.SHORT else level_book.resistances
+    candidates = tuple(directional) + tuple(
         level for level in level_book.nodes if level.kind in _NODE_TARGET_KINDS
     )
-    candidates = tuple(level for level in candidates if level.hi < entry.low)
+    candidates = tuple(
+        level
+        for level in candidates
+        if (level.hi < entry.low if side is Side.SHORT else level.lo > entry.high)
+    )
+    reference = entry.low if side is Side.SHORT else entry.high
     candidates = tuple(
         level
         for level in candidates
         if target_clears_cost(
             level,
-            reference=entry.low,
-            side=Side.SHORT,
+            reference=reference,
+            side=side,
             policy=target_policy,
         )
     )
     if measured is not None:
         cap = measured.band.mid
-        if cap >= entry.low:
+        if (side is Side.SHORT and cap >= entry.low) or (
+            side is Side.LONG and cap <= entry.high
+        ):
             raise BlueprintCannotMaterialize("pattern_measured_move_wrong_side")
-        candidates = tuple(level for level in candidates if level.lo >= cap)
+        candidates = tuple(
+            level
+            for level in candidates
+            if (level.lo >= cap if side is Side.SHORT else level.hi <= cap)
+        )
     if not candidates:
         raise BlueprintCannotMaterialize("pattern_target_missing")
-    return max(candidates, key=lambda level: (level.mid, level.id))
+    if side is Side.SHORT:
+        return max(candidates, key=lambda level: (level.mid, level.id))
+    return min(candidates, key=lambda level: (level.mid, level.id))
 
 
-def build_short_pattern_retest_candidate(
+def build_pattern_retest_candidate(
     *,
     blueprint,
     opinion,
@@ -155,8 +172,9 @@ def build_short_pattern_retest_candidate(
     ladder_config: Optional[LadderConfig] = None,
     target_policy: StructuralTargetPolicy = DEFAULT_STRUCTURAL_TARGET_POLICY,
 ) -> ScenarioCandidate:
-    if opinion.side is not Side.SHORT:
+    if opinion.side not in (Side.LONG, Side.SHORT):
         raise BlueprintCannotMaterialize("pattern_side_unsupported")
+    side = opinion.side
     if snapshot.market_conditions.primary_regime not in allowed_regimes:
         raise BlueprintCannotMaterialize("pattern_regime_unsupported", defer=True)
 
@@ -168,14 +186,14 @@ def build_short_pattern_retest_candidate(
         owner_strategy_id=blueprint.owner_strategy_id,
         opinion=opinion,
         snapshot=snapshot,
-        expected_role=LevelRole.SUPPORT,
+        expected_role=(LevelRole.SUPPORT if side is Side.SHORT else LevelRole.RESISTANCE),
     )
     _require_pattern_anchor(
         invalidation,
         owner_strategy_id=blueprint.owner_strategy_id,
         opinion=opinion,
         snapshot=snapshot,
-        expected_role=LevelRole.RESISTANCE,
+        expected_role=(LevelRole.RESISTANCE if side is Side.SHORT else LevelRole.SUPPORT),
         geometry=geometry,
     )
     if measured is not None:
@@ -184,7 +202,7 @@ def build_short_pattern_retest_candidate(
             owner_strategy_id=blueprint.owner_strategy_id,
             opinion=opinion,
             snapshot=snapshot,
-            expected_role=LevelRole.SUPPORT,
+            expected_role=(LevelRole.SUPPORT if side is Side.SHORT else LevelRole.RESISTANCE),
             geometry=geometry,
         )
     if geometry.pattern_type not in allowed_pattern_types:
@@ -199,20 +217,25 @@ def build_short_pattern_retest_candidate(
         raise BlueprintCannotMaterialize("pattern_neckline_geometry_mismatch")
 
     entry = PriceBand(neckline.band.low, neckline.band.high, neckline.band.mid)
-    break_bar = _breakdown_bar(snapshot, geometry)
-    if break_bar.close >= entry.low:
+    break_bar = _break_bar(snapshot, geometry)
+    if side is Side.SHORT and break_bar.close >= entry.low:
         raise BlueprintCannotMaterialize("pattern_breakdown_not_confirmed")
+    if side is Side.LONG and break_bar.close <= entry.high:
+        raise BlueprintCannotMaterialize("pattern_breakout_not_confirmed")
 
     target = _nearest_structural_target(
         level_book,
         entry,
         measured,
+        side=side,
         target_policy=target_policy,
     )
     target_band = PriceBand(target.lo, target.hi, target.mid)
     buffer = geometry.atr_at_confirmation * invalidation_buffer_atr
-    boundary = invalidation.band.mid + buffer
-    if boundary <= entry.high:
+    boundary = invalidation.band.mid + (buffer if side is Side.SHORT else -buffer)
+    if side is Side.SHORT and boundary <= entry.high:
+        raise BlueprintCannotMaterialize("pattern_invalidation_geometry_invalid")
+    if side is Side.LONG and (boundary >= entry.low or boundary <= 0):
         raise BlueprintCannotMaterialize("pattern_invalidation_geometry_invalid")
 
     anchors = (neckline, invalidation) + (() if measured is None else (measured,))
@@ -257,8 +280,8 @@ def build_short_pattern_retest_candidate(
         on_fail="cancel_scenario",
     )
     if enable_ladder:
-        # Opt-in grade-differentiated conditional 2nd-entry rung = a SHORT rally-retest between the
-        # broken-support entry and the pattern invalidation boundary (fires only under the 08 dynamic
+        # Opt-in grade-differentiated conditional 2nd-entry rung lies between the broken-level entry
+        # and the pattern invalidation boundary (fires only under the 08 dynamic
         # composite). A degenerate gap falls back to the single leg (byte-identical). Callers that do
         # NOT opt in keep the exact single-leg candidate below. Current production callers opt in;
         # the branch remains the primitive's explicit compatibility contract for direct callers.
@@ -320,7 +343,11 @@ def build_short_pattern_retest_candidate(
                 "level_target_became_unavailable",
             ),
             eligibility_conditions=(
-                "closed_m15_breakdown_reverified",
+                (
+                    "closed_m15_breakdown_reverified"
+                    if side is Side.SHORT
+                    else "closed_m15_breakout_reverified"
+                ),
                 "new_closed_m15_retest_required",
                 "levelbook_target_within_measured_cap",
             ),
@@ -331,4 +358,12 @@ def build_short_pattern_retest_candidate(
     )
 
 
-__all__ = ["build_short_pattern_retest_candidate"]
+def build_short_pattern_retest_candidate(**kwargs) -> ScenarioCandidate:
+    """Compatibility wrapper for the historical short-only primitive."""
+    opinion = kwargs.get("opinion")
+    if opinion is None or opinion.side is not Side.SHORT:
+        raise BlueprintCannotMaterialize("pattern_side_unsupported")
+    return build_pattern_retest_candidate(**kwargs)
+
+
+__all__ = ["build_pattern_retest_candidate", "build_short_pattern_retest_candidate"]

@@ -23,10 +23,10 @@ from auto_trade.strategy.primitives import (
     candles,
     clamp01,
     detection,
-    ema,
     ema_lookback,
     integer_parameter,
     parameter,
+    trend_ema,
     usable,
 )
 from auto_trade.strategy.models import AnchorBand, AnchorKind, EvidenceGroup, MicroAnchor, Side, SignalDetection
@@ -400,8 +400,10 @@ class MomentumBurstTrendDetector:
         side = shape[0]
         h1_closes = tuple(bar.close for bar in h1)
         # organ seam(3x 고정창 절단)으로 계산 — 공급 깊이 무관 결정론 + warm 보장 (quant S2-1).
-        h1_fast = ema(h1_closes, config.h1_fast)
-        h1_slow = ema(h1_closes, config.h1_slow)
+        h1_fast = trend_ema(context, Timeframe.H1, config.h1_fast)
+        h1_slow = trend_ema(context, Timeframe.H1, config.h1_slow)
+        if h1_fast is None or h1_slow is None:
+            return None
         if (side is Side.LONG and h1_fast <= h1_slow) or (side is Side.SHORT and h1_fast >= h1_slow):
             return None
         histograms = _macd_histograms(tuple(bar.close for bar in m15), config.macd_fast, config.macd_slow, config.macd_signal)

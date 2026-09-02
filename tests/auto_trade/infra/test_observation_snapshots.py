@@ -40,7 +40,14 @@ def _levels_json() -> str:
 
 
 def _record(
-    store, symbol="BTCUSDT", observed_at=BASE, *, mark_price=64000.0, bar_flow_json=None
+    store,
+    symbol="BTCUSDT",
+    observed_at=BASE,
+    *,
+    mark_price=64000.0,
+    index_price=None,
+    bar_flow_json=None,
+    obi_json=None,
 ):
     return store.record(
         symbol,
@@ -48,6 +55,7 @@ def _record(
         captured_at=observed_at + timedelta(seconds=1),
         frame_id="frame-1",
         mark_price=mark_price,
+        index_price=index_price,
         data_health="healthy",
         regime="trend",
         overlays="vol_shock",
@@ -56,12 +64,13 @@ def _record(
         level_book_quality="valid",
         levels_json=_levels_json(),
         bar_flow_json=bar_flow_json,
+        obi_json=obi_json,
     )
 
 
 def test_record_round_trips_every_field(tmp_path) -> None:
     store = SqliteObservationSnapshotStore(tmp_path / "obs_snap.sqlite3")
-    assert _record(store) is True
+    assert _record(store, index_price=63950.0, obi_json='{"imbalance":0.25}') is True
 
     row = store.latest("BTCUSDT")
     assert isinstance(row, ObservationSnapshotRow)
@@ -70,6 +79,8 @@ def test_record_round_trips_every_field(tmp_path) -> None:
     assert row.captured_at == BASE + timedelta(seconds=1)
     assert row.frame_id == "frame-1"
     assert row.mark_price == pytest.approx(64000.0)
+    assert row.index_price == pytest.approx(63950.0)
+    assert json.loads(row.obi_json)["imbalance"] == pytest.approx(0.25)
     assert row.data_health == "healthy"
     assert row.regime == "trend"
     assert row.overlays == "vol_shock"
@@ -235,6 +246,17 @@ def test_store_migrates_a_pre_column_database_in_place(tmp_path) -> None:
     # The pre-column row survives unrewritten and honestly reports "not recorded".
     legacy = store.latest("BTCUSDT")
     assert legacy.frame_id == "frame-legacy" and legacy.bar_flow_json is None
+    assert legacy.index_price is None
+    assert legacy.obi_json is None
     # ... and a new append now carries the summary.
-    assert _record(store, observed_at=BASE, bar_flow_json=_bar_flow_json()) is True
-    assert json.loads(store.latest("BTCUSDT").bar_flow_json)["15m"]["lookback"] == 14
+    assert _record(
+        store,
+        observed_at=BASE,
+        index_price=63950.0,
+        bar_flow_json=_bar_flow_json(),
+        obi_json='{"reason":"observed","imbalance":0.25}',
+    ) is True
+    newest = store.latest("BTCUSDT")
+    assert newest.index_price == pytest.approx(63950.0)
+    assert json.loads(newest.bar_flow_json)["15m"]["lookback"] == 14
+    assert json.loads(newest.obi_json)["imbalance"] == pytest.approx(0.25)

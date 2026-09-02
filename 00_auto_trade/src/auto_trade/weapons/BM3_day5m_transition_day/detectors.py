@@ -56,10 +56,10 @@ from auto_trade.strategy.primitives import (
     candles,
     clamp01,
     detection,
-    ema,
     ema_lookback,
     integer_parameter,
     parameter,
+    trend_ema,
     usable,
 )
 
@@ -211,8 +211,10 @@ def _setup(context: DetectionContext, config: _Config) -> Optional[_Setup]:
     # but the 1h>=150 candle requirement makes the flat case (EMA equal) the only
     # None branch here, which V3 treats as fail-closed (session_20260718 slice21).
     h1_closes = [bar.close for bar in h1]
-    ema_fast = ema(h1_closes, config.ema_fast_1h)
-    ema_slow = ema(h1_closes, config.ema_slow_1h)
+    ema_fast = trend_ema(context, Timeframe.H1, config.ema_fast_1h)
+    ema_slow = trend_ema(context, Timeframe.H1, config.ema_slow_1h)
+    if ema_fast is None or ema_slow is None:
+        return None
     if not ema_slow > 0:
         return None
     if ema_fast > ema_slow:

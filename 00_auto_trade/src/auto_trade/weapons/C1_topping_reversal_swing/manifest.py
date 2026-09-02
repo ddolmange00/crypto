@@ -7,8 +7,11 @@ from auto_trade.strategy.models import EvidenceGroup, Side
 from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
 from auto_trade.weapons.C1_topping_reversal_swing.blueprint import ToppingReversalSwingBlueprint
 from auto_trade.weapons.C1_topping_reversal_swing.detectors import (
+    DoubleBottomStructureDetector,
     DoubleTopStructureDetector,
+    FallingWedgeStructureDetector,
     HeadShouldersStructureDetector,
+    InverseHeadShouldersStructureDetector,
     RisingWedgeStructureDetector,
 )
 from auto_trade.weapons.C1_topping_reversal_swing.evaluators import (
@@ -19,18 +22,21 @@ from auto_trade.weapons.C1_topping_reversal_swing.evaluators import (
 
 SPEC = StrategySpec(
     strategy_id="C1_topping_reversal_swing",
-    label="Topping reversal chart patterns",
+    label="Direction-symmetric reversal chart patterns",
     family="chart_pattern",
     style="swing",
     detector_ids=(
         "c1_double_top_structure",
         "c1_head_shoulders_structure",
         "c1_rising_wedge_structure",
+        "c1_double_bottom_structure",
+        "c1_inverse_head_shoulders_structure",
+        "c1_falling_wedge_structure",
     ),
     blueprint_id="C1_TOPPING_REVERSAL_SWING_V1",
     required_evidence=frozenset({EvidenceGroup.STRUCTURE}),
     state=StrategyState.ACTIVE,
-    supported_sides=frozenset({Side.SHORT}),
+    supported_sides=frozenset({Side.LONG, Side.SHORT}),
     allowed_regimes=frozenset({MarketRegime.TREND, MarketRegime.TRANSITION}),
     field_requirements=(),
     candle_requirements=(
@@ -80,6 +86,9 @@ WEAPON = WeaponManifest(
         DoubleTopStructureDetector(),
         HeadShouldersStructureDetector(),
         RisingWedgeStructureDetector(),
+        DoubleBottomStructureDetector(),
+        InverseHeadShouldersStructureDetector(),
+        FallingWedgeStructureDetector(),
     ),
     blueprint=ToppingReversalSwingBlueprint(),
     trigger_evaluators=TRIGGER_EVALUATORS,

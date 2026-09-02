@@ -1,3 +1,6 @@
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 from scripts.diagnostics.impact_scope import classify_path, classify_paths
@@ -61,3 +64,30 @@ def test_task_packet_uses_root_phase_ssot():
     assert PHASE_PATH.name == "PHASE.md"
     assert PHASE_PATH.parent == Path(__file__).resolve().parents[1]
     assert PHASE_PATH.is_file()
+
+
+def test_task_packet_emits_utf8_when_windows_inherited_cp949():
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "cp949"
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "scripts/research/task_packet.py",
+            "--goal",
+            "증거 결속 — 검증",
+            "--paths",
+            "PHASE.md",
+        ],
+        cwd=PHASE_PATH.parent,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=30,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
+    rendered = result.stdout.decode("utf-8")
+    assert "증거 결속 — 검증" in rendered
+    assert "Task Packet" in rendered

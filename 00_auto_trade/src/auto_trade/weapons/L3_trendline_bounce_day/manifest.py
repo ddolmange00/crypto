@@ -60,18 +60,27 @@ SPEC = StrategySpec(
         "max_frame_age_seconds": 900.0,
     },
 )
+
+
+def _build_blueprint(spec: StrategySpec) -> TrendlineBounceDayBlueprint:
+    values = (
+        spec.parameters["trendline_entry_trigger_wait_seconds"],
+        spec.parameters["trendline_ladder_add_wait_seconds"],
+    )
+    if any(not float(value).is_integer() for value in values):
+        raise ValueError("trendline trigger wait seconds must be whole seconds")
+    return TrendlineBounceDayBlueprint(
+        entry_trigger_wait_seconds=int(values[0]),
+        ladder_add_wait_seconds=int(values[1]),
+    )
+
+
 WEAPON = WeaponManifest(
     strategy_id=SPEC.strategy_id,
     spec=SPEC,
     detectors=(TrendlineBounceDetector(),),
-    blueprint=TrendlineBounceDayBlueprint(
-        entry_trigger_wait_seconds=int(
-            SPEC.parameters["trendline_entry_trigger_wait_seconds"]
-        ),
-        ladder_add_wait_seconds=int(SPEC.parameters["trendline_ladder_add_wait_seconds"]),
-    ),
-    # 위 두 값은 임포트 시점에 도면 인스턴스로 굳는다 = 백테스트 spec 교체가 닿지 않는다.
-    # 선언해 두면 조립이 그 키의 오버라이드를 조용히 무시하는 대신 거절한다(A3-b).
+    blueprint=_build_blueprint(SPEC),
+    blueprint_factory=_build_blueprint,
     construction_bound_parameters=frozenset(
         {"trendline_entry_trigger_wait_seconds", "trendline_ladder_add_wait_seconds"}
     ),

@@ -13,6 +13,10 @@ from typing import Dict, Iterable, List, Optional, Sequence
 
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts._console import configure_utf8_console
 
 # V3 live tree (2026-07-20): the V2 `trade/`/`engine/` trees were purged (commit 5dbc104).
 # Live execution-sensitive code now lives ONLY under 00_auto_trade/src/auto_trade/**.
@@ -406,6 +410,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    configure_utf8_console()
     args = parse_args(argv or sys.argv[1:])
     if args.self_test:
         return run_self_test()

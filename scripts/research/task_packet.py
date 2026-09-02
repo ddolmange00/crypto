@@ -15,6 +15,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.diagnostics.impact_scope import classify_paths
+from scripts._console import configure_utf8_console
 
 
 PHASE_PATH = ROOT / "PHASE.md"
@@ -130,6 +131,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    configure_utf8_console()
     args = parse_args(argv or sys.argv[1:])
     packet = build_task_packet(args.goal, args.paths, args.notes)
     if args.out:

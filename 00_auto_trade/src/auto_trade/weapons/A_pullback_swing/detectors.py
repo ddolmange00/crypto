@@ -13,10 +13,10 @@ from auto_trade.strategy.primitives import (
     candles,
     clamp01,
     detection,
-    ema,
     ema_lookback,
     integer_parameter,
     parameter,
+    trend_ema,
     usable,
 )
 from auto_trade.strategy.models import EvidenceGroup, Side, SignalDetection
@@ -157,8 +157,10 @@ class TrendContinuationQualityDetector:
         if series is None:
             return None
         closes = [bar.close for bar in series]
-        fast_value = ema(closes, fast)
-        slow_value = ema(closes, slow)
+        fast_value = trend_ema(context, Timeframe.H1, fast)
+        slow_value = trend_ema(context, Timeframe.H1, slow)
+        if fast_value is None or slow_value is None:
+            return None
         separation = abs(fast_value - slow_value) / slow_value
         side = Side.LONG if fast_value > slow_value and closes[-1] > fast_value else None
         if fast_value < slow_value and closes[-1] < fast_value:

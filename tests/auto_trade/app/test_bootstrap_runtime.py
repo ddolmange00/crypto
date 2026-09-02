@@ -15,6 +15,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 
+from auto_trade.app import bootstrap as bootstrap_module
 from auto_trade.app.bootstrap import AssembledRuntime, build_runtime, config_bracket_version
 from auto_trade.app.fees import resolve_round_trip_cost_fraction, resolve_taker_fee
 from auto_trade.app.types import RuntimePhase
@@ -118,8 +119,8 @@ def test_build_runtime_assembles_every_port(tmp_path) -> None:
     assembled = _build(tmp_path)
     assert assembled.controller is not None
     assert assembled.weapons.weapon_ids  # discovered arsenal wired in
-    # The scan pipeline the controller runs is the same one the ticks drive.
-    assert assembled.ticks._scan_pipeline is assembled.controller._scan
+    # Manual and scheduled scans share RuntimeTicks' tracked single-flight port.
+    assert assembled.controller._scan_runner == assembled.ticks.scan_tick
 
 
 def test_fee_co_injection_is_the_real_path(tmp_path) -> None:
@@ -396,6 +397,9 @@ def _mute_force_order_collector(assembled) -> None:
         def start(self) -> None:
             return None
 
+        def request_stop(self) -> None:
+            return None
+
         def stop(self, **_kwargs) -> None:
             return None
 
@@ -503,6 +507,32 @@ class _CallCountingMacroCollector:
     def collect_and_record(self, now=None):  # noqa: ANN001 - matches the collector signature
         self.calls += 1
         return None
+
+
+def test_keyless_production_composition_still_wires_public_macro_lanes(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.delenv("FINNHUB_API_KEY", raising=False)
+    monkeypatch.delenv("FRED_API_KEY", raising=False)
+    market_transport = FakeRuntimeTransport()
+    macro = _CallCountingMacroCollector()
+    built = []
+
+    monkeypatch.setattr(
+        bootstrap_module,
+        "UrllibPublicRestTransport",
+        lambda **_kwargs: market_transport,
+    )
+
+    def _build_macro(*args, **kwargs):
+        built.append((args, kwargs))
+        return macro
+
+    monkeypatch.setattr(bootstrap_module, "build_macro_collector", _build_macro)
+    assembled = build_runtime(_config(), base_path=tmp_path)
+
+    assert len(built) == 1
+    assert "macro" in assembled.workers.loop_health()
 
 
 def test_macro_lane_is_wired_non_critical_and_drives_the_collector(

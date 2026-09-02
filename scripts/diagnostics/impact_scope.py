@@ -17,6 +17,10 @@ from typing import Dict, Iterable, List, Optional, Sequence, Set
 
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts._console import configure_utf8_console
 
 
 @dataclass(frozen=True)
@@ -175,6 +179,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    configure_utf8_console()
     args = parse_args(argv or sys.argv[1:])
     result = classify_paths(args.paths)
     if args.json:

@@ -153,9 +153,11 @@ def replay_manage_decision(
         # 입력이 그 모드를 말하면 리플레이도 같은 강등을 적용해야 한다 — 아니면 채점된 런의 모든
         # 억제 틱이 phantom DIVERGED 로 읽힌다(그 자체가 거짓 신호다). 판 1(옛 행)은 LATTICE 라
         # 이 분기가 없던 때와 동일하다.
+        replayed_suppressed_action = None
         if inputs.manage_mode is ManageMode.PLAYBOOK_ONLY and is_manual_only_suppressed(
             replayed.situation, replayed.action
         ):
+            replayed_suppressed_action = replayed.action.value
             replayed = suppress_manual_only_decision(replayed)
     except Exception as exc:
         return SemanticReplayResult(
@@ -178,6 +180,11 @@ def replay_manage_decision(
         ),
         "policy_version": (context.policy_version, replayed.policy_version),
     }
+    if record.suppressed_action_verified:
+        checks["suppressed_action"] = (
+            record.suppressed_action,
+            replayed_suppressed_action,
+        )
     divergences = tuple(
         f"{name}:stored={stored!r}:replayed={actual!r}"
         for name, (stored, actual) in checks.items()
@@ -344,6 +351,13 @@ def _replay_full_pipeline(
         ),
         "policy_version": (context.policy_version, replayed_plan.decision.policy_version),
     }
+    if record.suppressed_action_verified:
+        checks["suppressed_action"] = (
+            record.suppressed_action,
+            None
+            if replayed_plan.suppressed_action is None
+            else replayed_plan.suppressed_action.value,
+        )
     divergences.extend(
         f"{name}:stored={stored!r}:replayed={actual!r}"
         for name, (stored, actual) in checks.items()

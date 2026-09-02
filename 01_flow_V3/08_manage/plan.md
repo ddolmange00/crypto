@@ -152,10 +152,9 @@ code_target: 00_auto_trade/src/auto_trade/manage/
   재계산·claim-time residual 바운드·CANCEL_RESTING 42j) = intent.py docstring 명시
 - [x] M5 add (42i-f/g 완료 — adds.py P5 생산자·이중 ADD 잠금·06 R4'' 관문·07 실행·다중-parent
   보호. 잔여=PYRAMID 선출 승격(의도된 fail-safe 억제)·L4 LEG2 lock(05 producer 대기)뿐)
-- [x] M6 secondary/reverse — "없음"으로 적힌 3축 전부 착지 완료(실물감사 2026-08-01):
-  SECONDARY live producer(`secondary.py:244,370` SAME만)·secondary ADD geometry(`:406 secondary_add_band`·`:280 rung_id`)·
-  terminal-proof reverse lifecycle(`reverse.py:111` CANDIDATE→…→CONSUMED/EXPIRED + `reverse_store.py`) +
-  `test_secondary.py`·`test_secondary_fires_end_to_end.py`·`test_reverse_lifecycle.py`·`test_manage_reverse_execution.py`
+- [x] M6 secondary — SAME/OPPOSITE/CORRELATED 분류와 SAME 전용 live producer·ADD geometry는 완료
+  (`secondary.py` + `test_secondary.py`·`test_secondary_fires_end_to_end.py`). 자동 reverse는
+  2026-07-29 대표님 판정으로 전면 철거했으며 새 전략·시나리오의 03→06→07 재판단만 허용한다.
 - [~] M7 LLM proposal (typed identity/version/TTL/confidence와 clamp 단위코어만 구현. production caller·
   provider/outbox·prompt/raw/parsed/clamp/final journal·final ManagePlan 재주입·06/07 attribution은 없음)
 - [x] M8 06/07 integration (42g: 06 `evaluate_management_intent` R4'' 완료 — blended 5불변식·
@@ -206,8 +205,8 @@ code_target: 00_auto_trade/src/auto_trade/manage/
   (sign-flip 배제 — 문헌 반증)·결측=abstain, `8564cf9`,
   [결과](../../pipeline/results/session_20260719_slice42ih_killexit_flow.md)).
   **h 후속 현행 정정**: ①flow producer는 완료 — 잔여는 장기 derived factor/non-fire evidence journal과
-  composed E2E ②`manual:`은 활성 — 잔여는 비용정직 drawdown counterfactual consumer와 실제 처분 승격
-  (🔒대표님 승인), `daily_loss:` 별도 처분 ③42i-g batch-3는 완료 이력)
+  composed E2E ②`manual:`·`daily_loss:` 처분과 비용정직 counterfactual consumer는 완료.
+  `drawdown:` 신규 trip은 2026-08-04 영구잠금 제거 지시로 은퇴 ③42i-g batch-3는 완료 이력)
 - [x] M9 attribution/replay — M9-a durable 결정 저널(suppressed 포함) → M9-b 09 point-in-time
   이벤트 원장 durable+bootstrap → M9-c attribution/replay 코어 완결(`87d3df6`, 2026-07-20).
   능동 조기컷 arming(09 IC)·runner survival/regret의 후속 튜닝은 별도 이월 계약이다.
@@ -225,19 +224,20 @@ code_target: 00_auto_trade/src/auto_trade/manage/
 - [x] 5쌍 실 CAS 경합 잠금 — `test_manage_pending_restart.py:682,733,779,808,831,900` winner≤1·protection parity (실물감사 2026-08-01)
 - [x] restart property·NaN/inf·대칭·statement-boundary crash injection — `test_manage_pending_restart.py:322,956,974`·`test_lifecycle_pending.py:193,324`·`test_service_lifecycle_pending.py:331,356` (실물감사 2026-08-01)
 
-#### P2-M6 — secondary/reverse
+#### P2-M6 — secondary 완료 / 자동 reverse 철거
 
 - [x] SAME/OPPOSITE/CORRELATED producer + digest·freshness·dedup — `secondary.py:130,244,155,288`(미매핑=CORRELATED 승격 금지) + `test_secondary.py` (실물감사 2026-08-01)
 - [x] SAME만 SECONDARY_SIGNAL_SUPPORTS + 전용 add geometry·leg ownership — `secondary.py:350,370,406,280,440,480` + 종단 테스트 (실물감사 2026-08-01)
-- [x] ReverseProposal durable lifecycle + 미종단 동안 opposite 0 — `reverse.py:111-125`(동일 상태집합)·`:19-34` terminal 3증거·`reverse_store.py` + 테스트 (실물감사 2026-08-01)
-- [x] terminal 이후 strict clock 새 scenario만 재통과 + claim 직전 재검 — `reverse.py:34 REVALIDATED` + `test_reverse_lifecycle.py:196,343-504` (실물감사 2026-08-01)
-- [x] 테스트 3파일 + crash-after-exit·stale·kill retrip·exactly-once·대칭 — 전부 실재(`test_reverse_lifecycle.py:291,434,397,356,202,594,828`) (실물감사 2026-08-01)
+- [-] 자동 reverse 계열은 끝물 반대 전환 위험 때문에 2026-07-29 전면 철거했다. OPPOSITE는 관측
+  증거이며 자동 재진입 권한이 없다. 손절 이후 새 전략·시나리오가 방향을 처음부터 다시 판단한다.
 
 #### P2-KX — kill counterfactual
 
-- [~] `kill_exit.would_flatten` 확장 — book identity·depth·fee/impact/slippage·net_r 착지(`kill_counterfactual.py:81,166` + 테스트)·policy_version은 조인 지점 실재; **잔여 = equity/drawdown facts만**(estimate·조인 레코드에 미발견, 실물감사 2026-08-01)
+- [x] `kill_exit.would_flatten` 확장 — book identity·depth·fee/impact/slippage·net_r와 policy_version,
+  09 outcome join까지 착지. `drawdown:` 신규 episode producer는 2026-08-04 은퇴했으므로 승격 표본을
+  만들거나 flatten으로 복구하지 않는다.
 - [x] 09 outcome consumer 동일 kill epoch 조인 — `exit_review.py:320,357,372,261-279`(markout final/peak/trough·net-R) + `test_exit_review.py:624` PIT-bounded (실물감사 2026-08-01)
-- [x] `manual:` flatten 유지·`drawdown:/daily_loss:` 승인 전 비활성 — `service.py:1250-1254` allowlist={manual:}, 우회 활성화 흔적 0 (제약 준수 확인 2026-08-01)
+- [x] `manual:`·`daily_loss:` flatten 유지. `drawdown:`은 과거 ghost latch 해제와 호환 관측만 보존한다.
 
 #### P2-M7 — LLM proposal runtime
 
@@ -251,7 +251,8 @@ code_target: 00_auto_trade/src/auto_trade/manage/
 - [ ] P0/P1·hard SL 완화, 수량·레버리지·broker 직접 제안, 신규 add band 생성은 금지한다. LLM 단독
   P4 HOLD→FULL_EXIT는 deterministic evidence corroboration 또는 동일 priority band가 없으면 허용하지 않는다.
 - [ ] final plan은 기존 lane에만 재주입한다. ADD는 06→07, reduce/protect는 기존 protective lane이며
-  proposal 전용 주문경로를 만들지 않는다. 외부 provider credential·실호출 활성은 별도 대표님 승인 대상이다.
+  proposal 전용 주문경로를 만들지 않는다. 외부 LLM 제품 결정은 2026-07-26 승인됐지만 provider
+  credential·`.env`·runtime 활성은 별도 명시 승인 대상이다.
 - [ ] 테스트 파일=`tests/auto_trade/manage/test_llm_clamp.py`, `test_llm_proposal_outbox.py`,
   `tests/auto_trade/app/test_manage_llm_routing.py`; parser/fallback/restart/idempotency/06 deny/P0-P1 불변을 포함한다.
 - [-] legacy migration/delete — V2 `5dbc104` purge로 종료; Phase 5는 stale 문서 참조 정리만 소유

@@ -82,7 +82,13 @@ from auto_trade.execute.models import (
     build_protective_order,
     build_reduce_order,
 )
-from auto_trade.execute.protection import protection_ack_event
+from auto_trade.execute.protection import (
+    PROTECTION_QUANTITY_TOLERANCE,
+    ProtectionExpectationV1,
+    plan_protection_topology,
+    protection_ack_event,
+    protection_child_id,
+)
 from auto_trade.execute.shadow import ShadowBook, ShadowLevel, simulate_aggressive_fill
 from auto_trade.infra.decision_journal import (
     DecisionContextConflict,
@@ -833,6 +839,33 @@ class _AddEvaluationCapture:
     sizing: SizingTrace = field(default_factory=SizingTrace)
     book_received_at: Optional[datetime] = None
 
+
+
+def _topology_matches(
+    current: Tuple[ProtectionExpectationV1, ...],
+    expected: Tuple[ProtectionExpectationV1, ...],
+) -> bool:
+    """Decision-time vs arm-time protection topology equality, quantity-tolerant.
+
+    Identity (parent/protective ids, order, count) is compared EXACTLY — an id/parent-set change is
+    the real "topology changed after decision" hazard the guard exists for. Quantities compare within
+    ``PROTECTION_QUANTITY_TOLERANCE`` (1e-9): the expectation's residual comes from plan arithmetic
+    (``open - allowed``) while the arm-time residual is the store's post-fill open, whose fill is a
+    per-level accumulation the shadow book treats as complete at ``unfilled <= 1e-9`` — a bit-exact
+    ``!=`` re-fails the capped-partial retry on a 1-ulp fill residue, which is exactly the
+    non-convergence the pure-lane cap was fixed to end (2렌즈 REFUTE S2, 2026-09-02).
+    """
+    if len(current) != len(expected):
+        return False
+    for lhs, rhs in zip(current, expected):
+        if (
+            lhs.parent_client_order_id != rhs.parent_client_order_id
+            or lhs.protective_client_order_id != rhs.protective_client_order_id
+        ):
+            return False
+        if abs(lhs.protected_quantity - rhs.protected_quantity) > PROTECTION_QUANTITY_TOLERANCE:
+            return False
+    return True
 
 
 def _partial_budget_exhausted(position) -> bool:
@@ -1766,6 +1799,11 @@ class ManageExecutionPipeline:
                 entry.route,
                 entry.reason,
             )
+        expected_protection_topology = self._expected_residual_protection_topology(
+            plan,
+            position,
+            as_of=frame.observed_at,
+        )
         # S8: the census IS a decision input now — it was read ONCE above (before ``run_manage_tick``)
         # and that same read feeds both the tick and this record (no second read = no intra-tick
         # drift between what was judged and what is journalled). The WRITE stays deliberately
@@ -1812,6 +1850,7 @@ class ManageExecutionPipeline:
             conviction=conviction,
             group_evidence=evidence,
             flow_reads=flow_reads,
+            expected_protection_topology=expected_protection_topology,
         )
         # S9: fold this tick's conformance into the durable trough (monotone MIN — the
         # ``peak_favorable_price`` twin: idempotent, crash-safe, never rewinds). "그림에서 한 번
@@ -1840,7 +1879,15 @@ class ManageExecutionPipeline:
                     exc_info=True,
                 )
         # Execute the elected protective directive first (unchanged reduce/tighten/rearm/hold lane).
-        outcome = self._execute_plan(plan, position, mark, lease, now, snapshot=snapshot)
+        outcome = self._execute_plan(
+            plan,
+            position,
+            mark,
+            lease,
+            now,
+            snapshot=snapshot,
+            expected_protection_topology=expected_protection_topology,
+        )
         # P2-KX kill-exit evidence lane: price THIS position's kill-demanded flatten on executable
         # book + fee + latency and record it point-in-time. Orthogonal to the directive, fail-soft,
         # deduped per (reason, position, kill epoch).
@@ -1912,6 +1959,9 @@ class ManageExecutionPipeline:
         conviction: Optional["Conviction"] = None,
         group_evidence: Optional[Mapping[ConvictionGroup, GroupEvidence]] = None,
         flow_reads: Optional[FlowReads] = None,
+        expected_protection_topology: Optional[
+            Tuple[ProtectionExpectationV1, ...]
+        ] = None,
     ) -> None:
         """Durably attribute the elected decision (M9-a) + append its 09 reference event (M9-b).
 
@@ -2027,6 +2077,7 @@ class ManageExecutionPipeline:
                 directive=plan.directive,
                 add_intent=plan.add_intent,
                 reason=plan.reason,
+                suppressed_action=plan.suppressed_action,
                 favorable_r=favorable_r,
                 max_favorable_r=max_favorable_r,
                 available_at=available_at,
@@ -2052,6 +2103,7 @@ class ManageExecutionPipeline:
                 # S3: the barrier-bank suppression audit (None -> the key stays absent) — the only
                 # durable trace of an approach-suppressed bank tick (sensor-off REFUTE fix).
                 barrier_bank_suppressed=plan.barrier_bank_suppressed,
+                expected_protection_topology=expected_protection_topology,
             )
         except Exception:  # never let record assembly abort the tick
             self._fail_decision_capture(capture_expectation, "record_build")
@@ -2979,6 +3031,9 @@ class ManageExecutionPipeline:
         now: datetime,
         *,
         snapshot: SymbolSnapshot | None = None,
+        expected_protection_topology: Optional[
+            Tuple[ProtectionExpectationV1, ...]
+        ] = None,
     ) -> _Outcome:
         funding_schedule = None if snapshot is None else snapshot.funding_schedule
         directive = plan.directive
@@ -3107,7 +3162,13 @@ class ManageExecutionPipeline:
             # directive's residual_stop_price (a BE graft when BREAKEVEN_EARNED co-fired, 42j-a) raises
             # the residual stop to breakeven on this tick when it is more protective than the recorded.
             rearm_coids = self._arm_residual_stop(
-                plan, position, mark, lease, now, graft_stop=directive.residual_stop_price
+                plan,
+                position,
+                mark,
+                lease,
+                now,
+                graft_stop=directive.residual_stop_price,
+                expected_protection_topology=expected_protection_topology,
             )
             if not rearm_coids:
                 # No stop source to re-arm the residual: leave the old bracket in place (it still
@@ -3340,6 +3401,7 @@ class ManageExecutionPipeline:
             # ``exhausted``. A spent capped partial can no longer reduce anything, so it must stop
             # occupying the P3 election and starving the P4 trail (2026-08-11 c527 second instance).
             partial_budget_exhausted=_partial_budget_exhausted(position),
+            partial_residual_floor=position.tp1_residual_floor,
             # The immutable per-position threshold document stamped at the entry fill. Decoded ONCE per
             # tick here: S2's consumers read their payoff-core thresholds off it (proof / giveback cap +
             # ladder / breakeven R / breakeven bar delay) and the decision journal records its birth
@@ -4706,6 +4768,9 @@ class ManageExecutionPipeline:
         now: datetime,
         *,
         graft_stop: Optional[float] = None,
+        expected_protection_topology: Optional[
+            Tuple[ProtectionExpectationV1, ...]
+        ] = None,
     ) -> frozenset[str]:
         # Re-arm the STOP(s) for the REAL residual (42f contract ①: the post-fill open, not the
         # snapshot). A close-position STOP closes whatever is open (F1), so the residual is
@@ -4735,6 +4800,7 @@ class ManageExecutionPipeline:
             now,
             enforce_loss_side=False,
             source_decision_id=getattr(plan.decision, "decision_id", None),
+            expected_protection_topology=expected_protection_topology,
         )
 
     def _funded_stop_parents(self, position: OpenProtectedPosition):
@@ -4758,6 +4824,59 @@ class ManageExecutionPipeline:
             )
         )
 
+    def _expected_residual_protection_topology(
+        self,
+        plan: ManageTickPlan,
+        position: OpenProtectedPosition,
+        *,
+        as_of: datetime,
+    ) -> Optional[Tuple[ProtectionExpectationV1, ...]]:
+        """Build the authoritative pre-execution topology from PIT-complete funded parents.
+
+        ``None`` means legacy/unprovable.  It is never reconstructed from protective children and
+        never falls back to the current-state funded-parent reader used by the execution lane.
+        """
+
+        directive = plan.directive
+        if not isinstance(directive, ReduceDirective):
+            return None
+        residual = directive.supersede.residual_quantity
+        if directive.supersede.full_close or residual <= PROTECTION_QUANTITY_TOLERANCE:
+            return None
+        try:
+            traces = self._effect_store.read_execution_traces(as_of=as_of)
+            candidates = tuple(
+                trace
+                for trace in traces
+                if trace.position_id == self._position_id(position)
+                and trace.action in {OrderAction.ENTRY, OrderAction.ADD}
+                and trace.cumulative_filled_quantity > PROTECTION_QUANTITY_TOLERANCE
+            )
+            if not candidates or any(
+                trace.state_clock_quality != "pit_complete"
+                or not trace.fill_event_ids
+                or trace.projection_status
+                not in {ExecutionStatus.FILLED.value, ExecutionStatus.PARTIALLY_FILLED.value}
+                for trace in candidates
+            ):
+                return None
+            return plan_protection_topology(
+                idempotency_key=plan.decision.idempotency_key,
+                residual_quantity=residual,
+                funded_parents=tuple(
+                    (trace.client_order_id, trace.cumulative_filled_quantity)
+                    for trace in candidates
+                ),
+            )
+        except Exception:
+            logger.warning(
+                "manage protection expectation unavailable (legacy-unverified) position=%s decision=%s",
+                self._position_id(position),
+                plan.decision.decision_id,
+                exc_info=True,
+            )
+            return None
+
     def _arm_stop(
         self,
         idempotency_key: str,
@@ -4770,6 +4889,9 @@ class ManageExecutionPipeline:
         *,
         enforce_loss_side: bool = True,
         source_decision_id: Optional[str] = None,
+        expected_protection_topology: Optional[
+            Tuple[ProtectionExpectationV1, ...]
+        ] = None,
     ) -> frozenset[str]:
         """Re-arm protective STOP(s) totaling ``quantity`` at ``stop_price``, parent-aware.
 
@@ -4804,27 +4926,61 @@ class ManageExecutionPipeline:
                     position.entry_client_order_id, stop_price, mark,
                 )
                 return frozenset()
-        remaining = quantity
+        parents = self._funded_stop_parents(position)
+        try:
+            current_topology = plan_protection_topology(
+                idempotency_key=idempotency_key,
+                residual_quantity=quantity,
+                funded_parents=tuple(
+                    (parent.client_order_id, parent.cumulative_filled_quantity)
+                    for parent in parents
+                ),
+            )
+        except ValueError:
+            logger.warning(
+                "manage protective topology cannot cover residual position=%s decision=%s",
+                self._position_id(position),
+                source_decision_id,
+                exc_info=True,
+            )
+            return frozenset()
+        if expected_protection_topology is not None and not _topology_matches(
+            current_topology, expected_protection_topology
+        ):
+            logger.warning(
+                "manage protective topology changed after decision (fail-closed) position=%s decision=%s",
+                self._position_id(position),
+                source_decision_id,
+            )
+            return frozenset()
+        parent_by_id = {parent.client_order_id: parent for parent in parents}
+        if len(parent_by_id) != len(parents) or any(
+            item.parent_client_order_id not in parent_by_id for item in current_topology
+        ):
+            logger.warning(
+                "manage protective topology parent set is ambiguous position=%s decision=%s",
+                self._position_id(position),
+                source_decision_id,
+            )
+            return frozenset()
         armed: set[str] = set()
-        for parent_projection in self._funded_stop_parents(position):
-            if remaining <= _QTY_TOLERANCE:
-                break
-            credit = min(remaining, parent_projection.cumulative_filled_quantity)
-            if credit <= _QTY_TOLERANCE:
-                continue
+        for item in current_topology:
+            parent_projection = parent_by_id[item.parent_client_order_id]
             coid = self._arm_one_stop(
                 idempotency_key,
                 position,
                 parent_projection,
                 stop_price,
-                credit,
+                item.protected_quantity,
                 lease,
                 now,
                 source_decision_id=source_decision_id,
+                protective_client_order_id=item.protective_client_order_id,
             )
             if coid is not None:
                 armed.add(coid)
-                remaining -= credit
+        if len(armed) != len(current_topology):
+            return frozenset()
         return frozenset(armed)
 
     def _arm_one_stop(
@@ -4838,12 +4994,17 @@ class ManageExecutionPipeline:
         now: datetime,
         *,
         source_decision_id: Optional[str] = None,
+        protective_client_order_id: Optional[str] = None,
     ) -> Optional[str]:
         """Arm ONE close_position STOP parented to ``parent_projection``, crediting ``credit``."""
         parent_tag = hashlib.sha256(
             parent_projection.client_order_id.encode()
         ).hexdigest()[:12]
-        stop_coid = f"mng-protect:{idempotency_key}:{parent_tag}"
+        stop_coid = (
+            protection_child_id(idempotency_key, parent_projection.client_order_id)
+            if protective_client_order_id is None
+            else protective_client_order_id
+        )
         if self._effect_store.outbox_state(stop_coid) is not None:
             # An outbox row alone does NOT prove the leg is protecting: prepare_management (below) writes
             # the outbox row AND a PREPARED projection together, so a crash BETWEEN prepare and the NEW

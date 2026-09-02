@@ -17,6 +17,7 @@ from datetime import datetime, timezone, timedelta
 
 if str(Path(__file__).resolve().parents[2]) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts._console import configure_utf8_console
 from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
 
 ROOT = Path(os.getcwd())   # 현재 프로젝트 디렉토리
@@ -228,6 +229,7 @@ def _multi_project_brief() -> int:
 
 
 def main():
+    configure_utf8_console()
     parser = argparse.ArgumentParser()
     parser.add_argument("--short", action="store_true")
     parser.add_argument("--json", action="store_true")

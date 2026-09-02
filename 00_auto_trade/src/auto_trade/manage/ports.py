@@ -141,6 +141,11 @@ class PositionSnapshot:
     # the P3 election to the protective trail (``priority._PARTIAL_BUDGET_CAPPED_SITUATIONS``);
     # releasing on merely-open would cancel the legitimate re-fire. ``False`` = 기존 거동.
     partial_budget_exhausted: bool = False
+    # Exact durable runner floor behind the two booleans above. The pure service uses it to cap a
+    # repeated partial after an intervening ADD before the plan is journalled/digested; ``None`` is
+    # legacy/no episode. Keeping the scalar in the replay frame makes live and semantic replay use
+    # the same quantity rather than letting the app mutate a plan after its pure replay boundary.
+    partial_residual_floor: Optional[float] = None
     # S1 (2026-07-27) per-position management charter: the book's thresholds re-expressed in the units
     # of the geometry THIS position was born with (``manage/charter.py``), frozen at the entry fill and
     # carried here like every other birth fact — 08 reads it, never re-derives or revises it (§3-J, the
@@ -178,6 +183,10 @@ class PositionSnapshot:
         _require_positive(self.entry_price, "entry_price")
         _require_non_negative(self.open_quantity, "open_quantity")
         _require_non_negative(self.add_filled_quantity, "add_filled_quantity")
+        if self.partial_residual_floor is not None:
+            _require_non_negative(
+                self.partial_residual_floor, "partial_residual_floor"
+            )
         for name in (
             "current_stop",
             "liquidation_guard_price",

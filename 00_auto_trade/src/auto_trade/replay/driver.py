@@ -43,13 +43,11 @@ sleep 은 0 이다. 봉이 닫힌 그 순간으로 점프하므로 transport 는
 두어 **벽시계가 결과를 바꾸지 못하게** 한다(재현성).
 
 **재현성**: ``run_id`` 는 (manifest digest, 번들 digest, config digest, step, warmup, 틱 수,
-호가 모델 파라미터, mark 해상도, indicator warm-up contract)의 해시다 — 벽시계가 들어가지 않으므로 같은 입력의 두 런은 같은
-run_id 와 **같은 리포트 JSON** 을 만든다. 결과를 바꾸는 *런타임 입력*은 전부 id 에 들어간다.
-정직화(grok REFUTE 2026-08-05): **코드 전체 digest는 id 에 없다** — 다만 동일 외부 입력에서도
-수치를 직접 바꾸는 indicator warm-up 계약은 명시적으로 묶는다. 그 밖의 엔진 커밋이 바뀌면(예: kill 레인
-추가) 같은 id 가 다른 성적을 낼 수 있다. 같은 id 의 store 재사용은 거부되므로 오염 혼합은
-없지만, 성적 비교는 항상 "어느 코드로 돌았나"를 세션 기록으로 함께 봐야 한다(의도적 정책:
-코드 digest 를 넣으면 무관한 커밋마다 전 런 캐시가 무효화된다).
+호가 모델 파라미터, mark 해상도, indicator warm-up contract, **런타임 소스 내용 digest**)의
+해시다 — 벽시계가 들어가지 않으므로 같은 입력의 두 런은 같은 run_id 와 **같은 리포트 JSON** 을
+만든다. 소스 digest 는 커밋 SHA 가 아니라 ``auto_trade/**/*.py`` 의 경로+실제 바이트를 정렬해
+해시하므로 커밋하지 않은 수정도 다른 런이 된다. 리포트가 그 64자리 digest 를 그대로 인용하고,
+배치는 digest 가 없거나 현재 소스와 다른 옛 리포트를 재사용하지 않는다.
 그래서 실행마다 다른 store 를 쓰도록 run 디렉터리가 이미 있으면 거부한다(과거 런의 잔여 상태가
 다음 런의 성적표에 섞이는 것이 재현성의 첫 번째 파괴 경로다).
 
@@ -82,6 +80,7 @@ from auto_trade.observe.indicators import INDICATOR_WARMUP_CONTRACT_VERSION
 from auto_trade.infra.market_data import PublicRestRequest
 from auto_trade.infra.notify import TelegramNotifier
 from auto_trade.manage.models import ManageMode
+from auto_trade.manage.service import REASON_MANUAL_ONLY_SUPPRESSED
 from auto_trade.learn.risk_decisions import RiskVerdict
 from auto_trade.learn.scan_disposition import ScanDisposition
 from auto_trade.strategy.evaluator import DETECTOR_CONFIGURATION_ERROR_PREFIX
@@ -116,9 +115,12 @@ REPORT_FILENAME = "report.json"
 #: 틱 데드라인 예산(초). 리플레이엔 지킬 cadence 가 없으므로 넉넉히 두어 호스트 속도가
 #: 결과(스킵된 심볼)를 바꾸지 못하게 한다 — 벽시계 비의존 = 재현성 계약의 일부.
 _TICK_BUDGET_SECONDS = 86_400.0
-#: 성적표 스키마 판 — 2 = ``manage_mode``(이 런의 08 관리 권한)를 싣는 첫 판. 판 1 성적표는
-#: 격자가 함께 채점된 런이므로 새 런과 같은 성적으로 읽으면 안 된다(옛 파일은 고쳐 쓰지 않는다).
-REPORT_VERSION = 2
+#: 성적표 스키마 판 — 2 = ``manage_mode``(이 런의 08 관리 권한), 3 = 실제 런타임 소스
+#: 바이트의 digest, 4 = 매뉴얼-only 억제 크기(``funnel.manage_suppressed_by_action`` +
+#: ``manage_mode_note``) + 실현-전용 낙폭 개명(``max_realized_drawdown_*`` — 구
+#: ``max_drawdown_*`` 는 미실현 미포함인데 무한정 이름이었다). 판 2 이하는 dirty tree 를
+#: 식별할 수 없고, 판 3 이하는 억제 크기를 말하지 않으므로 새 런과 재사용하지 않는다.
+REPORT_VERSION = 4
 #: 집행 fidelity 등급 (lead 판정 2026-08-01, 11_replay/plan.md "게이트 진행" ⑤):
 #: "진입 집행 = 모델 체결 + fidelity 등급 명시(MODELED)로 우회 — R1-7 리포트에 등급 필수 인용".
 #: 어휘 SSOT 는 모델이 소유한다(등급 문자열이 두 곳에서 갈라지면 리포트가 거짓말한다).
@@ -140,10 +142,63 @@ BUNDLE_EFFECT_PLAYBOOK = "playbook"
 #: 함께 채점했는지가 다시 불분명해진다(A4-a 실측: 30일 런 하나에 tighten 21·partial 3 발화).
 #: 라이브는 이 값을 절대 받지 않는다 — ``build_runtime`` 이 라이브 조립에서 거부한다.
 REPLAY_MANAGE_MODE = ManageMode.PLAYBOOK_ONLY
+#: 성적표가 실어 나르는 매뉴얼-only 채점 모드의 자기 한계 선언 (CR-4 2차 검수 MAJOR-2).
+#: 이 성적표가 shadow 승인의 근거 문서이므로, "격자를 껐다"는 사실만이 아니라 **껐을 때 무엇이
+#: 얼마나 억제됐는가**(``funnel.manage_suppressed_by_action``)와 그 카운트의 정직한 범위를
+#: 함께 말한다(2렌즈 REFUTE 반영). 카운트 = 선출 뒤 HOLD 로 강등돼 저널에
+#: ``manual_only_suppressed:<action>`` 으로 남은 격자 재량 액션(게이트 ②)뿐:
+#: * 생산 지점 4곳에서 닫힌 대안(conviction·degree·realized-reduce-soften·time-axis, 게이트 ①)과
+#:   증강 ADD 레인 차단(게이트 ③, 로그만 남고 durable 흔적 0)은 선출 자체가 없어 안 세어진다 —
+#:   게이트 ① 폐쇄는 ②에 도달하는 **액션 라벨 자체를 바꿀 수 있다**(예: 완화가 닫혀 보수 기저
+#:   PARTIAL/EXIT 로 선출된 뒤 억제 — 격자였다면 TIGHTEN 이었을 조합).
+#: * 매뉴얼 스텝이 발화한 틱은 저널 사유가 ``playbook_*`` 로 대체돼(overlay 계약) 그 틱의
+#:   억제는 카운트에 없다 — 스텝을 선언한 번들의 카운트는 하한이다.
+REPLAY_MANAGE_MODE_NOTE = (
+    "playbook_only: 08 lattice discretionary actions (trail tighten / undeclared partial / "
+    "early-exit demotions / ADD) were NOT executed. funnel.manage_suppressed_by_action counts "
+    "ONLY elected-then-suppressed actions (journal reason manual_only_suppressed:<action>); it is "
+    "a LOWER BOUND: alternates closed at their four production points (conviction / degree / "
+    "realized-reduce-soften / time-axis) and the blocked ADD lane leave no counted trace, "
+    "production-point closure can change which action label gets counted, and a tick whose "
+    "playbook step fired journals the step reason instead of the suppression."
+)
 #: 거래소 규칙(수량 격자) 등급 — 데이터셋 스냅샷을 서빙한 런.
 EXCHANGE_INFO_SNAPSHOT_GRADE = "SNAPSHOT_AT_DOWNLOAD"
 #: 스냅샷 없는 (구) 데이터셋 — 조립이 실측 폴백 표 + 최소치 상향 편향으로 내려간 런.
 EXCHANGE_INFO_FALLBACK_GRADE = "MEASURED_FALLBACK_BIASED"
+
+_RUNTIME_SOURCE_DIGEST_VERSION = b"auto-trade-runtime-source-v1\0"
+
+
+def runtime_source_content_digest(source_root: Optional[Path] = None) -> str:
+    """``auto_trade`` 런타임 Python 소스의 결정론적 내용 digest.
+
+    git metadata 를 읽지 않는다. 정렬한 상대경로와 파일 바이트를 길이-prefix 로 묶으므로 같은
+    checkout 의 미커밋 수정도 identity 를 바꾸고, 경로/내용 경계가 달라 생기는 이어붙임 충돌도
+    없다. 테스트의 격리 소스 트리 외에는 기본 package root 만 읽는다.
+    """
+    root = (
+        Path(source_root).resolve()
+        if source_root is not None
+        else Path(__file__).resolve().parents[1]
+    )
+    sources = sorted(
+        (path for path in root.rglob("*.py") if path.is_file()),
+        key=lambda path: path.relative_to(root).as_posix(),
+    )
+    if not sources:
+        raise ValueError(f"runtime source root carries no Python files: {root}")
+
+    digest = hashlib.sha256()
+    digest.update(_RUNTIME_SOURCE_DIGEST_VERSION)
+    for path in sources:
+        relative = path.relative_to(root).as_posix().encode("utf-8")
+        content = path.read_bytes()
+        digest.update(len(relative).to_bytes(8, "big"))
+        digest.update(relative)
+        digest.update(len(content).to_bytes(8, "big"))
+        digest.update(content)
+    return digest.hexdigest()
 
 
 class ReplayRefused(RuntimeError):
@@ -228,9 +283,18 @@ class ReplayFunnel:
     positions_opened: int
     positions_closed: int
     open_positions_at_end: int
+    #: 매뉴얼-only 채점이 **선출 뒤 억제**한 격자 재량 액션의 크기 — ``{액션: 건수}``
+    #: (09 저널의 ``manual_only_suppressed:<action>`` 행 집계). 이 필드가 0필드였을 때
+    #: 성적표는 "격자를 껐다"고만 말하고 얼마나 껐는지 침묵했다(CR-4 MAJOR-2). 범위의 정직한
+    #: 한계는 :data:`REPLAY_MANAGE_MODE_NOTE` 가 소유한다(생산 지점에서 닫힌 대안은 미포함).
+    manage_suppressed_by_action: Mapping[str, int] = field(default_factory=dict)
 
-    def as_document(self) -> Dict[str, int]:
-        return dict(sorted(asdict(self).items()))
+    def as_document(self) -> Dict[str, object]:
+        document: Dict[str, object] = dict(sorted(asdict(self).items()))
+        document["manage_suppressed_by_action"] = dict(
+            sorted(self.manage_suppressed_by_action.items())
+        )
+        return document
 
 
 @dataclass(frozen=True)
@@ -249,8 +313,15 @@ class ReplayEconomics:
     win_rate: Optional[float]
     net_r_sum: Optional[float]
     net_r_average: Optional[float]
-    max_drawdown_quote: float
-    max_drawdown_fraction: float
+    #: **실현 청산 곡선**(청산 fill 의 net_pnl 누적)의 최대 낙폭 — 미실현 excursion 미포함
+    #: (CR-4 MAJOR-3 개명: 구 ``max_drawdown_*`` 는 이 한계를 이름이 숨겼다). 열린 포지션이
+    #: 물려 있는 구간의 마크 기준 손실은 여기 잡히지 않으므로, 라이브 kill 의 마크 기반
+    #: drawdown(``risk/portfolio_reducer`` equity 낙폭)과 **비교 금지** — 같은 창이라도 이 값이
+    #: 체계적으로 작다(낙관 편향 방향). 추가 한계 2건(2렌즈 REFUTE): 곡선은 SYSTEM_CLOSE 를
+    #: 제외하지 않는 **전 청산 체결** 대상이고(net-R 코호트와 분모 다름), ``net_pnl is None``
+    #: 슬라이스는 0 으로 접혀 낙폭을 낙관 방향으로 민다.
+    max_realized_drawdown_quote: float
+    max_realized_drawdown_fraction: float
 
     def as_document(self) -> Dict[str, object]:
         return dict(sorted(asdict(self).items()))
@@ -297,6 +368,7 @@ class ReplayReport:
     window_end: datetime
     step_interval: str
     config_digest: str
+    runtime_source_digest: str
     funnel: ReplayFunnel
     economics: ReplayEconomics
     fidelity: ReplayFidelity
@@ -314,6 +386,9 @@ class ReplayReport:
     #: 이 런의 08 관리 권한 (:data:`REPLAY_MANAGE_MODE`). 성적표만 보고 "격자가 함께 채점됐는가"를
     #: 답할 수 있어야 한다 — 라벨 없는 성적표는 A4-a 의 실패(격자+매뉴얼 혼합 채점)를 반복한다.
     manage_mode: str = REPLAY_MANAGE_MODE.value
+    #: 모드의 자기 한계 선언 — 무엇이 집행되지 않았고 억제 카운트가 무엇을/무엇만 세는지
+    #: (:data:`REPLAY_MANAGE_MODE_NOTE`). 성적표만 읽는 소비자가 카운트를 전수로 오독하지 않게 한다.
+    manage_mode_note: str = REPLAY_MANAGE_MODE_NOTE
     report_version: int = REPORT_VERSION
 
     def as_document(self) -> Dict[str, object]:
@@ -337,7 +412,9 @@ class ReplayReport:
                 ),
             },
             "config_digest": self.config_digest,
+            "runtime_source_digest": self.runtime_source_digest,
             "manage_mode": self.manage_mode,
+            "manage_mode_note": self.manage_mode_note,
             "funnel": self.funnel.as_document(),
             "economics": self.economics.as_document(),
             "fidelity": self.fidelity.as_document(),
@@ -387,6 +464,8 @@ def run_replay(
     리포트의 ``window_start``/``window_end`` 가 실제로 돈 구간을 말한다.
     """
     _refuse_invalid_parameter_overrides(bundle)
+    # 데이터셋 로드가 길어져도 run identity 는 호출 시점의 dirty source tree 를 가리킨다.
+    runtime_source_digest = runtime_source_content_digest()
     loaded = load_dataset(dataset_dir)
     manifest = loaded.manifest
     _refuse_incomplete_dataset(loaded)
@@ -429,6 +508,7 @@ def run_replay(
         tick_count=len(boundaries),
         book_model=book_model,
         mark_price_interval=mark_price_interval,
+        runtime_source_digest=runtime_source_digest,
     )
     base_path = Path(runs_root) / run_id
     if base_path.exists() and any(base_path.iterdir()):
@@ -506,6 +586,7 @@ def run_replay(
             run_id=run_id,
             config=config,
             bundle=bundle,
+            runtime_source_digest=runtime_source_digest,
             step_interval=step_interval,
             window_start=start,
             window_end=_instant(boundaries[-1]),
@@ -680,6 +761,7 @@ def _build_report(
     run_id: str,
     config: RuntimeConfig,
     bundle: Optional[StrategyBundle],
+    runtime_source_digest: str,
     step_interval: str,
     window_start: datetime,
     window_end: datetime,
@@ -698,6 +780,7 @@ def _build_report(
         window_end=window_end,
         step_interval=step_interval,
         config_digest=config.digest,
+        runtime_source_digest=runtime_source_digest,
         funnel=_funnel(runtime, fills=fills, ticks=ticks, account=account),
         economics=_economics(fills=fills, account=account),
         fidelity=_fidelity(loaded, transport),
@@ -747,6 +830,16 @@ def _funnel(
         for record in runtime.risk_decision_store.records():
             verdicts[record.verdict] += 1
 
+    # 매뉴얼-only 억제 크기 (CR-4 MAJOR-2): 09 저널이 남긴 ``manual_only_suppressed:<action>``
+    # 행을 액션별로 센다. 사유 접두 SSOT = ``manage.service.REASON_MANUAL_ONLY_SUPPRESSED``.
+    # 집계는 저널의 bounded SQL aggregate 를 쓴다(2렌즈 REFUTE 채택) — 전량 records() 로드는
+    # (a) 무관한 행 1개의 digest corruption 이 다 끝난 런의 성적표 작성 자체를 죽이고
+    # (b) 카운트 하나에 저널 전체를 메모리로 올린다. typed ``suppressed_action`` 이 원 액션
+    # SSOT 이고 레거시 행만 사유 접미 폴백이다(폴백 소유 = 저널 메서드).
+    suppressed_by_action = runtime.decision_journal.suppression_counts(
+        f"{REASON_MANUAL_ONLY_SUPPRESSED}:"
+    )
+
     opened = {fill.position_id for fill in fills if _is_open_action(fill)}
     closed = {fill.position_id for fill in fills if not _is_open_action(fill)}
     return ReplayFunnel(
@@ -767,6 +860,7 @@ def _funnel(
         positions_opened=len(opened),
         positions_closed=len(closed),
         open_positions_at_end=len(account.open_positions),
+        manage_suppressed_by_action=suppressed_by_action,
     )
 
 
@@ -829,8 +923,9 @@ def _economics(*, fills: Sequence[object], account) -> ReplayEconomics:
         net_r_sum=sum(net_rs) if net_rs else None,
         net_r_average=(sum(net_rs) / len(net_rs)) if net_rs else None,
         # ``trough`` 는 0 이하이므로 부호를 뒤집어 크기로 낸다(무매매 런의 -0.0 표기 방지).
-        max_drawdown_quote=abs(trough),
-        max_drawdown_fraction=(abs(trough) / seed) if seed > 0 else 0.0,
+        # 실현 청산 곡선의 낙폭이다 — 필드 주석(ReplayEconomics)의 비교 금지 계약 참조.
+        max_realized_drawdown_quote=abs(trough),
+        max_realized_drawdown_fraction=(abs(trough) / seed) if seed > 0 else 0.0,
     )
 
 
@@ -930,6 +1025,7 @@ def _run_id(
     tick_count: int,
     book_model: Optional[ModeledBook],
     mark_price_interval: str,
+    runtime_source_digest: str,
 ) -> str:
     payload = json.dumps(
         {
@@ -953,6 +1049,8 @@ def _run_id(
             # 같은 run_id 를 갖고, 배치의 "기존 리포트 재사용" 경로가 **매뉴얼-only 행에 격자 성적을
             # 조용히 되먹인다** — 재현성 축의 구멍이자 §3-O 조용한 폴백.
             "manage_mode": REPLAY_MANAGE_MODE.value,
+            # 실제 package source 바이트를 먹으므로 같은 commit 의 dirty tree 도 다른 런이다.
+            "runtime_source_digest": runtime_source_digest,
         },
         sort_keys=True,
         separators=(",", ":"),
@@ -986,5 +1084,6 @@ __all__ = [
     "ReplayMisconfigured",
     "ReplayRefused",
     "ReplayReport",
+    "runtime_source_content_digest",
     "run_replay",
 ]

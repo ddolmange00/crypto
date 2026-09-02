@@ -1,10 +1,21 @@
 """Manifest for the active BM2_vol_contraction_scalp weapon."""
 
 from auto_trade.observe.indicators import wilder_lookback
-from auto_trade.observe.models import MarketRegime, Timeframe
+from auto_trade.observe.models import (
+    TREND_FACT_VERSION,
+    MarketRegime,
+    Timeframe,
+)
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
-from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
+from auto_trade.strategy.spec import (
+    CandleRequirement,
+    DerivedOrgan,
+    GapPolicy,
+    OrganRequirement,
+    StrategySpec,
+    StrategyState,
+)
 
 from .blueprint import VolatilityContractionScalpBlueprint
 from .detectors import (
@@ -54,6 +65,15 @@ SPEC = StrategySpec(
             3600.0,
             GapPolicy.REJECT,
             lookback_parameter="bm2_h1_history",
+        ),
+    ),
+    organ_requirements=(
+        OrganRequirement(
+            DerivedOrgan.TREND,
+            Timeframe.H1,
+            frozenset(),
+            TREND_FACT_VERSION,
+            ema_period_parameters=("bm2_ema_fast_1h", "bm2_ema_slow_1h"),
         ),
     ),
     parameters={

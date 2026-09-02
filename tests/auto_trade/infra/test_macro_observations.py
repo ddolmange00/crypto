@@ -120,6 +120,31 @@ def test_history_window(tmp_path) -> None:
     assert [r.value for r in rows] == [1.0, 2.0, 3.0]
 
 
+def test_history_all_is_pit_ceilinged_and_stably_ordered(tmp_path) -> None:
+    store = _store(tmp_path)
+    t0 = _utc(2026, 7, 22, 15, 0)
+    for minute, (kind, symbol, value) in enumerate(
+        (("etf", "SPY", 1.0), ("index", "^VIX", 2.0), ("etf", "SPY", 3.0))
+    ):
+        observed_at = t0 + timedelta(minutes=minute)
+        store.record(
+            observed_at=observed_at,
+            kind=kind,
+            symbol=symbol,
+            value=value,
+            event_time=observed_at,
+            session_state="REGULAR",
+            freshness="FRESH",
+        )
+
+    rows = store.history_all(t0, t0 + timedelta(minutes=1))
+
+    assert [(row.observed_at, row.kind, row.symbol) for row in rows] == [
+        (t0.timestamp(), "etf", "SPY"),
+        ((t0 + timedelta(minutes=1)).timestamp(), "index", "^VIX"),
+    ]
+
+
 def test_prune(tmp_path) -> None:
     store = _store(tmp_path)
     store.record(

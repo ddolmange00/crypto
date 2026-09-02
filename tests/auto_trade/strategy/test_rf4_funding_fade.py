@@ -16,6 +16,7 @@ from auto_trade.observe.models import (
     SymbolSnapshot,
     Timeframe,
 )
+from auto_trade.observe.indicators import build_trend_facts
 from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
 from auto_trade.observe.sources.binance_rest import SOURCE_NAME
 from auto_trade.scenario.blueprint import BlueprintCannotMaterialize
@@ -164,21 +165,26 @@ def _observed(
 def _snapshot(*, funding, m15=None, h1=None, fields=None, regime=MarketRegime.RANGE):
     if fields is None:
         fields = {"funding_rate": _observed(funding)}
+    candles = {
+        Timeframe.M15: prepend_flat_history(
+            m15 if m15 is not None else _m15_flat(),
+            next(r.minimum_bars for r in SPEC.candle_requirements if r.timeframe is Timeframe.M15),
+        ),
+        Timeframe.H1: prepend_flat_history(
+            h1 if h1 is not None else _h1_flat(),
+            next(r.minimum_bars for r in SPEC.candle_requirements if r.timeframe is Timeframe.H1),
+        ),
+    }
     return SymbolSnapshot(
         frame_id="frame-1",
         symbol="BTCUSDT",
         captured_at=NOW,
         coherent_watermark=NOW,
         fields=fields,
-        candles={
-            Timeframe.M15: prepend_flat_history(
-                m15 if m15 is not None else _m15_flat(),
-                next(r.minimum_bars for r in SPEC.candle_requirements if r.timeframe is Timeframe.M15),
-            ),
-            Timeframe.H1: prepend_flat_history(
-                h1 if h1 is not None else _h1_flat(),
-                next(r.minimum_bars for r in SPEC.candle_requirements if r.timeframe is Timeframe.H1),
-            ),
+        candles=candles,
+        trend_facts={
+            timeframe: build_trend_facts(series)
+            for timeframe, series in candles.items()
         },
         data_health=DataHealth(DataHealthState.HEALTHY),
         market_conditions=MarketConditionSet(regime, frozenset(), ("fixture",), NOW, 1),

@@ -272,6 +272,7 @@ def test_invariant_2_requires_construction_bound_names_to_be_declared_dials() ->
         base,
         spec=replace(base.spec, parameters={"dial": 1.0}),
         construction_bound_parameters=frozenset({"dial"}),
+        blueprint_factory=lambda spec: base.blueprint,
     )
     validate_weapon(dialled)  # 선언된 다이얼이면 통과
     assert dialled.construction_bound_parameters == frozenset({"dial"})

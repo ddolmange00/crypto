@@ -121,6 +121,13 @@ class ObservationSnapshotRow:
     # future 03/08 consumer. Same two-level absence rule: ``None`` = predates the column / nothing
     # supplied; a JSON ``null`` member = that EMA/slope ABSTAINED on this frame (short window).
     trend_json: Optional[str] = None
+    # Additive D3 census input: the spot-index leg from the same premiumIndex response as mark.
+    # None means the producer did not supply a valid leg; it is never coerced to zero.
+    index_price: Optional[float] = None
+    # D6 scheduled depth census. JSON carries the raw symmetric-band notionals, signed imbalance,
+    # formula/window version, sequence and receive/freshness coordinates. NULL means the row predates
+    # D6; an unusable fetch is a non-NULL typed payload with its reason.
+    obi_json: Optional[str] = None
 
 
 def _epoch(value: datetime, name: str) -> float:
@@ -188,6 +195,8 @@ class SqliteObservationSnapshotStore:
                     bar_flow_json TEXT,
                     range_vol_json TEXT,
                     trend_json TEXT,
+                    index_price REAL,
+                    obi_json TEXT,
                     UNIQUE (symbol, observed_at)
                 );
                 """
@@ -214,6 +223,14 @@ class SqliteObservationSnapshotStore:
                 connection.execute(
                     f"ALTER TABLE observation_snapshots ADD COLUMN {column} TEXT"
                 )
+        if "index_price" not in columns:
+            connection.execute(
+                "ALTER TABLE observation_snapshots ADD COLUMN index_price REAL"
+            )
+        if "obi_json" not in columns:
+            connection.execute(
+                "ALTER TABLE observation_snapshots ADD COLUMN obi_json TEXT"
+            )
 
     # -- write ---------------------------------------------------------------
 
@@ -235,6 +252,8 @@ class SqliteObservationSnapshotStore:
         bar_flow_json: Optional[str] = None,
         range_vol_json: Optional[str] = None,
         trend_json: Optional[str] = None,
+        index_price: Optional[float] = None,
+        obi_json: Optional[str] = None,
     ) -> bool:
         """Append one observation summary; return True if a new row was inserted.
 
@@ -259,8 +278,8 @@ class SqliteObservationSnapshotStore:
                     symbol, observed_at, captured_at, frame_id, mark_price, data_health,
                     regime, overlays, condition_evidence, condition_revision,
                     level_book_quality, levels_json, bar_flow_json, range_vol_json,
-                    trend_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    trend_json, index_price, obi_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     normalized,
@@ -278,6 +297,8 @@ class SqliteObservationSnapshotStore:
                     None if bar_flow_json is None else str(bar_flow_json),
                     None if range_vol_json is None else str(range_vol_json),
                     None if trend_json is None else str(trend_json),
+                    _finite_or_none(index_price),
+                    None if obi_json is None else str(obi_json),
                 ),
             )
             return cursor.rowcount > 0
@@ -415,6 +436,8 @@ def _row_to_summary(row: sqlite3.Row) -> ObservationSnapshotRow:
         bar_flow_json=row["bar_flow_json"] if "bar_flow_json" in row.keys() else None,
         range_vol_json=row["range_vol_json"] if "range_vol_json" in row.keys() else None,
         trend_json=row["trend_json"] if "trend_json" in row.keys() else None,
+        index_price=row["index_price"] if "index_price" in row.keys() else None,
+        obi_json=row["obi_json"] if "obi_json" in row.keys() else None,
     )
 
 

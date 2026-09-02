@@ -34,6 +34,7 @@ except ModuleNotFoundError:  # pragma: no cover - supports direct script executi
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from scripts._console import configure_utf8_console
 from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
 DEFAULT_ENV = ROOT / ".env"
 DEFAULT_BROKER_POSITIONS = Settings.binance_virtual_positions_path
@@ -474,6 +475,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    configure_utf8_console()
     args = parse_args(argv or sys.argv[1:])
     report = build_report(
         env_path=Path(args.env_path),

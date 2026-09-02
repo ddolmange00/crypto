@@ -84,6 +84,7 @@ from auto_trade.infra.decision_journal import SqliteDecisionJournal
 from auto_trade.infra.effect_store import SqliteEffectStore
 from auto_trade.infra.flow_observations import SqliteFlowObservationStore
 from auto_trade.infra.gex_observations import SqliteGexObservationStore
+from auto_trade.infra.macro_observations import SqliteMacroObservationStore
 from auto_trade.infra.kill import (
     AuthorityVersionStore,
     KillPolicyTuning,
@@ -129,12 +130,14 @@ from auto_trade.observe.capture import MARK_FIELD, builder_requirements
 from auto_trade.observe.event_window import EventWindowPublisher
 from auto_trade.observe.latest_context import LatestMarketContextHolder
 from auto_trade.observe.macro_collector import (
+    MACRO_OBSERVATIONS_DB_FILENAME,
     MacroContextCollector,
     build_macro_collector,
-    env_macro_credentials,
 )
+from auto_trade.observe.macro_relation import MacroRelationReader
 from auto_trade.observe.models import CandleBar, Timeframe, timeframe_seconds
 from auto_trade.observe.quality import FreshnessPolicy
+from auto_trade.observe.source_fields import mark_max_age_for_scan_cadence
 from auto_trade.observe.risk_score import RiskScoreConfig
 from auto_trade.observe.sources.base import PublicRestTransport
 from auto_trade.observe.sources.binance_rest import BinancePublicRestSource
@@ -242,14 +245,14 @@ class AssembledRuntime:
         on Windows until a GC pass). Call this after the run's last read.
 
         Idempotent and non-destructive: a store whose pool was closed reopens on next use.
-        Callers should still stop the worker threads first (``RuntimeTicks.close`` joins the
-        reducer worker), but that is hygiene, not a safety precondition: ``asyncio.run`` joins
-        the loop's DEFAULT executor only when the whole ``run()`` returns — long after a
-        ``stop()`` reaches here — and a cancelled tick cannot interrupt a callable already
-        inside it. Relying on that ordering is what faulted the process (2026-08-16); the pool
-        now waits an in-flight checkout out instead (``infra/sqlite_conn`` module docstring).
+        RuntimeTicks is closed FIRST. Its close is non-blocking but refuses while any tracked
+        executor/default-executor-owning scan operation is still alive, so even a direct batch
+        caller cannot close a pool under a cancelled tick's surviving callable. AppWorkerGroup
+        normally proves bounded quiescence before reaching this seam; this is the final invariant,
+        not a second wait.
         """
 
+        self.ticks.close()
         for store in (
             self.effect_store,
             self.scenario_store,
@@ -272,7 +275,9 @@ class AssembledRuntime:
                 logger.warning("store close failed during runtime teardown", exc_info=True)
 
 
-def _mark_freshness_policy() -> FreshnessPolicy:
+def _mark_freshness_policy(
+    scan_interval_seconds: float = DEFAULT_SCAN_INTERVAL_SECONDS,
+) -> FreshnessPolicy:
     """Derive the watch tick's mark freshness policy from the builder's mark requirement SSOT.
 
     The scenario watcher re-grades the mark against this policy; sourcing it from
@@ -280,7 +285,8 @@ def _mark_freshness_policy() -> FreshnessPolicy:
     a single SSOT — the same contract the builder graded the mark under at capture time, no dual
     standard.
     """
-    for requirement in builder_requirements():
+    max_age = mark_max_age_for_scan_cadence(scan_interval_seconds)
+    for requirement in builder_requirements(max_age):
         if requirement.name == MARK_FIELD:
             return FreshnessPolicy(
                 requirement.max_transport_age_seconds,
@@ -664,10 +670,16 @@ def build_runtime(
         else UrllibPublicRestTransport(clock=lambda: exchange_clock.now_with_monotonic())
     )
     exchange_clock = clock if clock is not None else ExchangeClock(rest_transport)
-    source = BinancePublicRestSource(rest_transport)
+    source = BinancePublicRestSource(
+        rest_transport,
+        monotonic=lambda: exchange_clock.now_with_monotonic()[1],
+    )
     # One mark-freshness SSOT object drives BOTH the registry's coherent ``current`` filter (frame-age
     # gate for the reducer's marks) and the watch tick's per-field mark re-grade — no dual standard.
-    mark_freshness_policy = _mark_freshness_policy()
+    scan_interval_seconds = float(
+        config.numeric_tuning.get(APP_SCAN_INTERVAL_KEY, DEFAULT_SCAN_INTERVAL_SECONDS)
+    )
+    mark_freshness_policy = _mark_freshness_policy(scan_interval_seconds)
     registry = CoherentSnapshotRegistry(mark_freshness_policy)
 
     # Minimal Telegram alerts (V3-self-contained; inert when credentials are unset). Attached as
@@ -679,20 +691,19 @@ def build_runtime(
         else build_telegram_notifier_from_env(ledger_path=base / _NOTIFY_LEDGER_FILENAME)
     )
 
-    # O6 macro-context collector (Stage 1 — record-only, ZERO trading impact). Built from env
-    # ONLY when a data-vendor key is configured (Finnhub / FRED), mirroring the notifier's
-    # "inert when unset" convention: a keyless deploy (and every test) wires no macro collector,
-    # so no macro worker exists and the trading path is byte-identical to before this slice.
+    # O6 macro-context collector. A production runtime always builds the public/keyless lanes
+    # (Yahoo index levels and Deribit options); Finnhub/FRED sub-lanes are enabled independently
+    # only when their own credential exists. An injected market transport identifies a replay or
+    # test harness and remains isolated unless it explicitly injects ``macro_collector`` too.
     # Its durable store lives on a DEDICATED macro_observations.sqlite3 at ``base`` (isolated
-    # from every trading/learning sqlite plane), and it is read by NOTHING in the judgment or
-    # order path — it only assembles + journals a MarketContext on a slow (minutes) cadence.
+    # from every trading/learning sqlite plane). It assembles + journals a MarketContext on a slow
+    # cadence; scan projects only its raw PIT components into the N5 strategy fact. No active weapon
+    # declares that fact yet, so this slice adds no macro direction/order authority.
     # B4 plumbing: one latest-context holder the macro worker publishes to and the manage tick reads
     # (PIT+staleness-guarded). Created unconditionally so the manage pipeline is always wired; it stays
     # empty (manage read → None → 기존 거동) unless a macro collector actually publishes to it.
     macro_context_holder = LatestMarketContextHolder()
-    if macro_collector is None and (
-        env_macro_credentials("finnhub") or env_macro_credentials("fred")
-    ):
+    if macro_collector is None and transport is None:
         macro_collector = build_macro_collector(
             base,
             context_sink=macro_context_holder.publish,
@@ -760,8 +771,21 @@ def build_runtime(
     # (one observation SSOT, no dual source). One config governs both the reader windows/min-n and the
     # scan-side retention/prune cadence.
     flow_observation_store = SqliteFlowObservationStore(observations_db)
-    flow_observation_config = FlowObservationConfig()
+    flow_observation_config = FlowObservationConfig(
+        mark_current_max_age_sec=mark_freshness_policy.max_transport_age_seconds
+    )
     flow_reader = FlowObservationReader(flow_observation_store, flow_observation_config)
+    # N5 Route-B reads the SAME durable files the slow macro writer and scan flow writer append.
+    # The reader owns no network path and every read is ceilinged at one pre-capture ``as_of``.
+    # A separate store object is intentional: the macro writer runs on another worker/cadence and
+    # opens per operation, so sharing mutable connection state would create coupling for no gain.
+    macro_observation_store = SqliteMacroObservationStore(
+        base / MACRO_OBSERVATIONS_DB_FILENAME
+    )
+    macro_relation_reader = MacroRelationReader(
+        macro_observation_store,
+        flow_observation_store,
+    )
 
     # Always-visible observation-summary plane: the scan lane appends one per-symbol summary per tick
     # (mark, regime + overlays, VPVR levels, health) so a downstream consumer can render an
@@ -951,6 +975,7 @@ def build_runtime(
         # closes) — observation tag only until the census sizes the cohort.
         stop_loss_close_reader=effect_store.recent_protective_loss_close,
         gamma_pin_reader=gamma_pin_reader,
+        macro_relation_reader=macro_relation_reader.read,
     )
 
     calibration_store = SqliteCalibrationStore(
@@ -1286,8 +1311,9 @@ def build_runtime(
         # Worker-death alert: when a critical loop exhausts its restart budget the supervisor
         # trips the kill AND (here) notifies which worker died. Inert when unconfigured.
         notifier=notifier,
-        # O6 macro lane (record-only, non-critical). None when no data-vendor key is set -> no
-        # macro loop is registered at all (worker set unchanged).
+        # O6 macro lane (non-critical). Production includes keyless Yahoo/Deribit even without a
+        # vendor credential; an injected replay/test transport remains isolated unless explicitly
+        # supplied a collector.
         macro_collector=macro_collector,
         telegram_desk=telegram_desk if telegram_desk.configured else None,
     )
@@ -1295,7 +1321,7 @@ def build_runtime(
         config=config,
         boot=boot,
         workers=workers,
-        scan=scan_pipeline,
+        scan_runner=ticks.scan_tick,
         weapons=weapons,
     )
 

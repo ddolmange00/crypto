@@ -54,8 +54,18 @@ from auto_trade.strategy.models import AnchorKind, Side
 # the old ``mark_inside_*`` confirmation resolve to no evaluator and the 05 watcher defers
 # them as ``trigger_unavailable`` (entry/watcher.py:224) rather than arming a chase entry,
 # which is the intended outcome: they were built on the premises this slice replaced.
-_TRIGGER_KEY = ("a6_breakdown_retest_limit", "new_closed_15m_reclaims_breakdown_leg")
-_INVALIDATION_RULE = "a6_closed_bar_recovers_breakdown_stop"
+_SHORT_TRIGGER_KEY = (
+    "a6_breakdown_retest_limit",
+    "new_closed_15m_reclaims_breakdown_leg",
+)
+_LONG_TRIGGER_KEY = (
+    "a6_breakout_retest_limit",
+    "new_closed_15m_holds_breakout_leg",
+)
+# Backward-compatible module name used by historical tests and persisted tooling.
+_TRIGGER_KEY = _SHORT_TRIGGER_KEY
+_SHORT_INVALIDATION_RULE = "a6_closed_bar_recovers_breakdown_stop"
+_LONG_INVALIDATION_RULE = "a6_closed_bar_loses_breakout_stop"
 # Mirrors the detector gate: a 1h downtrend premise, so {TREND, TRANSITION} is
 # allowed and RANGE/UNKNOWN stay fail-closed (slice-23 design pass).
 _ALLOWED_REGIMES = frozenset({MarketRegime.TREND, MarketRegime.TRANSITION})
@@ -65,8 +75,12 @@ _TF_SECONDS = 900  # M15 trigger cadence
 
 
 class BreakdownShortSwingBlueprint(ScenarioBlueprint):
-    declared_trigger_keys = frozenset({_TRIGGER_KEY, LADDER_ADD_TRIGGER_KEY})
-    declared_invalidation_rules = frozenset({_INVALIDATION_RULE})
+    declared_trigger_keys = frozenset(
+        {_SHORT_TRIGGER_KEY, _LONG_TRIGGER_KEY, LADDER_ADD_TRIGGER_KEY}
+    )
+    declared_invalidation_rules = frozenset(
+        {_SHORT_INVALIDATION_RULE, _LONG_INVALIDATION_RULE}
+    )
     # S6: signal-driven exit — this weapon's thesis_kind + runner (style is derived at materialization)
     thesis_kind = ThesisKind.CONTINUATION
     runner_fraction = 0.6
@@ -76,7 +90,7 @@ class BreakdownShortSwingBlueprint(ScenarioBlueprint):
             blueprint_id="A6_BREAKDOWN_SHORT_SWING_V1",
             version=1,
             owner_strategy_id="A6_breakdown_short_swing",
-            supported_sides=frozenset({Side.SHORT}),
+            supported_sides=frozenset({Side.LONG, Side.SHORT}),
             anchor_contract=AnchorContract(
                 all_of=frozenset(
                     {AnchorKind.IMPULSE_LEG.value, AnchorKind.PRIOR_STOP.value}
@@ -94,8 +108,13 @@ class BreakdownShortSwingBlueprint(ScenarioBlueprint):
     ):
         if snapshot.market_conditions.primary_regime not in _ALLOWED_REGIMES:
             raise BlueprintCannotMaterialize("a6_regime_unsupported", defer=True)
-        if opinion.side is not Side.SHORT:
+        if opinion.side not in (Side.LONG, Side.SHORT):
             raise BlueprintCannotMaterialize("a6_side_unsupported")
+        is_short = opinion.side is Side.SHORT
+        trigger_key = _SHORT_TRIGGER_KEY if is_short else _LONG_TRIGGER_KEY
+        invalidation_rule = (
+            _SHORT_INVALIDATION_RULE if is_short else _LONG_INVALIDATION_RULE
+        )
         leg = require_micro_anchor(opinion, AnchorKind.IMPULSE_LEG)
         stop = require_micro_anchor(opinion, AnchorKind.PRIOR_STOP)
         if any(
@@ -106,10 +125,17 @@ class BreakdownShortSwingBlueprint(ScenarioBlueprint):
 
         entry = PriceBand(leg.band.low, leg.band.high, leg.band.mid)
         boundary = stop.band.mid  # degenerate PRIOR_STOP band carries the SL price
-        if boundary <= entry.high:
+        if is_short and boundary <= entry.high:
             raise BlueprintCannotMaterialize("a6_short_stop_invalid")
+        if not is_short and (boundary >= entry.low or boundary <= 0):
+            raise BlueprintCannotMaterialize("a6_long_stop_invalid")
 
-        target = self._select_target(entry, level_book, target_policy=target_policy)
+        target = self._select_target(
+            entry,
+            level_book,
+            side=opinion.side,
+            target_policy=target_policy,
+        )
         if target is None:
             raise BlueprintCannotMaterialize("a6_no_valid_target")
         target_anchor_id, target_band = target
@@ -140,8 +166,8 @@ class BreakdownShortSwingBlueprint(ScenarioBlueprint):
             anchor_id=leg.anchor_id,
             band=entry,
             trigger=TriggerSpec(
-                _TRIGGER_KEY[0],
-                _TRIGGER_KEY[1],
+                trigger_key[0],
+                trigger_key[1],
                 _TF_SECONDS * _RETEST_BARS,
                 Timeframe.M15.value,
                 leg.confirmed_at,
@@ -171,14 +197,25 @@ class BreakdownShortSwingBlueprint(ScenarioBlueprint):
             fallback_reserve_frac=0.0,
             single_leg_reason=(
                 "single closed-bar dead-cat breakdown entry toward the nearest support"
+                if is_short
+                else "single closed-bar pullback breakout entry toward the nearest resistance"
             ),
             ladder_reason=(
                 "closed-bar dead-cat breakdown entry with a conditional 2nd-entry ladder rung"
+                if is_short
+                else "closed-bar pullback breakout entry with a conditional 2nd-entry ladder rung"
             ),
         )
         claim = (
-            "a 1h downtrend rejects a 15m dead-cat bounce at the EMA20 and continues "
-            "down toward the nearest structural support"
+            (
+                "a 1h downtrend rejects a 15m dead-cat bounce at the EMA20 and continues "
+                "down toward the nearest structural support"
+            )
+            if is_short
+            else (
+                "a 1h uptrend rejects a 15m pullback at the EMA20 and continues "
+                "up toward the nearest structural resistance"
+            )
         )
         return ScenarioCandidate(
             scenario_id=f"scenario-{digest[:20]}",
@@ -197,12 +234,16 @@ class BreakdownShortSwingBlueprint(ScenarioBlueprint):
             invalidation=InvalidationSpec(
                 anchor_id=stop.anchor_id,
                 boundary=boundary,
-                observation_rule=_INVALIDATION_RULE,
+                observation_rule=invalidation_rule,
                 noise_buffer=0.0,
             ),
             payoff=PayoffPlan(
                 (TargetSpec("tp1", target_anchor_id, target_band, 1.0),),
-                "structure_trail_while_downtrend_holds",
+                (
+                    "structure_trail_while_downtrend_holds"
+                    if is_short
+                    else "structure_trail_while_uptrend_holds"
+                ),
                 _TF_SECONDS * _MAX_HOLDING_BARS,
             ),
             allocation=allocation,
@@ -211,8 +252,16 @@ class BreakdownShortSwingBlueprint(ScenarioBlueprint):
                 claim=claim,
                 evidence_refs=evidence_refs + (leg.anchor_id, stop.anchor_id),
                 disqualifiers=(
-                    "downtrend_bias_flipped",
-                    "dead_cat_bounce_reclaimed_ema20",
+                    (
+                        "downtrend_bias_flipped"
+                        if is_short
+                        else "uptrend_bias_flipped"
+                    ),
+                    (
+                        "dead_cat_bounce_reclaimed_ema20"
+                        if is_short
+                        else "pullback_lost_ema20"
+                    ),
                     "target_distance_consumed_by_execution_cost",
                 ),
                 eligibility_conditions=(
@@ -220,20 +269,28 @@ class BreakdownShortSwingBlueprint(ScenarioBlueprint):
                     "risk_overlays_absent",
                 ),
                 geometry_refs=(leg.anchor_id, stop.anchor_id, target_anchor_id),
-                expected_path="the dead-cat rejection holds and price extends to the nearest support",
+                expected_path=(
+                    "the dead-cat rejection holds and price extends to the nearest support"
+                    if is_short
+                    else "the pullback rejection holds and price extends to the nearest resistance"
+                ),
                 invalidation_ref=stop.anchor_id,
             ),
         )
 
     @staticmethod
-    def _select_target(entry, level_book, *, target_policy):
-        candidates = [level for level in level_book.supports if level.hi < entry.low]
+    def _select_target(entry, level_book, *, side, target_policy):
+        candidates = (
+            [level for level in level_book.supports if level.hi < entry.low]
+            if side is Side.SHORT
+            else [level for level in level_book.resistances if level.lo > entry.high]
+        )
         # 비용 하한(왕복수수료 / max_entry_cost_r)을 넘는 가장 가까운 목표. 하한 안쪽 후보는
         # 정확히 맞아도 수수료가 먹는다 — 거부가 아니라 다음 구조로 민다(SSOT=structural_target).
         level = nearest_target_clearing_cost(
             candidates,
-            reference=entry.low,
-            side=Side.SHORT,
+            reference=(entry.low if side is Side.SHORT else entry.high),
+            side=side,
             policy=target_policy,
         )
         if level is not None:

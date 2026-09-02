@@ -17,15 +17,15 @@ TWO SAFETY GATES on the read (both here, not at the call site, so no consumer ca
     field event_time — a SESSION_CLOSED field legitimately holds an old close while the worker
     itself ran seconds ago.
 
-Absent publish (keyless deploy / every test with no macro worker) -> ``latest_within`` returns
+Absent publish (replay/test harness with no injected macro worker) -> ``latest_within`` returns
 None forever -> the manage tick's ``macro_context`` is None -> 기존 거동 그대로.
 
 TWO INDEPENDENT LANES, ONE HOLDER (P2-O6)
 =========================================
 The holder carries two lanes with DIFFERENT producers, DIFFERENT clocks and SEPARATE slots:
 
-  * the NUMERIC lane (US index / FRED fields, level regimes, gamma) — credentialed, slow, published
-    by the macro collector and read by ``latest_within``;
+  * the NUMERIC lane (US index / FRED fields, level regimes, gamma) — mixed keyless/credentialed,
+    slow, published by the macro collector and read by ``latest_within``;
   * the EVENT lane (the FOMC/CPI/NFP schedule) — credential-free (``observe/event_window``),
     published every scan tick and read by ``latest_event_window``.
 
@@ -142,8 +142,8 @@ class LatestMarketContextHolder:
     def latest_within(self, now: datetime, max_age_seconds: float) -> Optional[MarketContext]:
         """The held NUMERIC frame iff it is in the past (<= now) AND fresher than ``max_age_seconds``.
 
-        Returns None when no numeric frame has been published (keyless deploy: the event lane
-        publishes into its own slot and never fabricates a numeric frame here), the held frame
+        Returns None when no numeric frame has been published (for example an isolated replay/test
+        harness; production keyless Yahoo/Deribit lanes can publish here), the held frame
         resolved AFTER ``now`` (clock-skew lookahead guard), or it is older than the staleness bound.
         """
         if now.tzinfo is None or now.utcoffset() is None:

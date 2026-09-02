@@ -531,3 +531,19 @@ subset 및 boot fail-closed는 `00_auto_trade/src/auto_trade/scenario/blueprint.
 - [ ] D03-07 evidence combination·multi-strategy boundary
 - [ ] D03-08 code/store/cutover·E2E
 - [ ] D03-09 acceptance proof·fault injection
+
+## F축 — N5/N4/N6 (2026-08-18)
+
+- [x] **N5 매크로/미장 공통 증거축:** 공급자별 capability를 분리해 keyless Yahoo/Deribit을 항상
+  조립하고, `MarketContext → MacroAlignmentFact(PIT content revision/coverage/freshness) →
+  MacroRequirement → DetectionContext` Route-A와 persisted macro/crypto census의 symbol별 rolling
+  correlation/beta/lead-lag/residual strength fact → passive CROSS_ASSET_MACRO detector를 배선했다.
+  fact에는 고정 side/risk score를 넣지 않으며, 미선언 기존 무기는 검사 0이다.
+- [x] **allocation seam 선행 봉합:** geometry allocation 참여 group allowlist를 명시해 검증 전
+  `CROSS_ASSET_MACRO` score가 추가돼도 기존 LEG1/ADD confidence를 바꾸지 못하게 잠갔다.
+- [ ] **N5 무기 편입 게이트:** forward census의 예측력 판정 전 active weapon/방향 의견은 신설하지 않는다.
+- [x] **N4 파생 3블록 수렴:** typed organ requirement/demand/cutoff/formula identity를 만들고 기존 weapon의
+  동의어 EMA 계산을 trend organ으로 전수 수렴했다. bar-flow/range-vol fact도 같은 계약으로 도달 가능하다.
+  CVD/GK 신규 hard gate는 기존 의미의 수렴이 아니므로 별도 검증 전 active 판단에 넣지 않는다.
+- [x] **N6 LONG 대칭:** C1/C2/A6의 구조 클래스를 같은 manifest ID 아래 공통 side-parametric
+  blueprint/geometry 계약으로 대칭화했다. A6 funding은 SHORT legacy gate/LONG advisory-only로 보존한다.

@@ -1,7 +1,7 @@
 ---
 type: board
 status: active
-updated: 2026-07-26
+updated: 2026-08-18
 tags: [crypto, phase, roadmap, ssot]
 ---
 
@@ -16,8 +16,8 @@ tags: [crypto, phase, roadmap, ssot]
 
 | Field | Value |
 |---|---|
-| Active Phase | **Phase 2-R — 봇 정지·Replay Lab 우선 (대표님 2026-08-01: "전략 다 내리고 백테스팅 프로그램 먼저 — 백테스트로 전략 하나하나 재수립"). 상시 가동은 앱 수명주기 결합(2026-08-04, CHECKLIST 행 16)으로 대체 — 앱 켤 때만 관측모드** |
-| Immediate next task | Replay Lab 캠페인(`01_flow_V3/PLAN.md` §4 실행 큐 = `11_replay`) — 새 컴퓨터 도입 후 5년 백테스트 → 통과 전략 로스터 재수립 |
+| Active Phase | **Phase 2-G0 — promotion-grade evidence closure 진행 중. F축은 2026-08-18 완료했고, 중단한 5년 Replay 캠페인의 런·데이터셋·Replay Lab은 보존한다.** |
+| Immediate next task | **P2-D0/I10a:** multi-parent 보호 기대 topology·capture root/content digest·counterfactual·disk-full/backup recovery를 닫은 뒤 O6→M7→D1 순으로 진행 |
 | V3 target runtime | `paper-shadow @ mainnet public data` (주문·서명 코드 0) |
 | V2 cutover state | 운영 cutover 완료(07-20 05:04) — V2 봇 중단 · V2 코드는 `5dbc104`로 전면 purge(대표님 지시 선집행) |
 | Mainnet/live trading | 영구 차단 — 공개 시장데이터 읽기만 허용 |
@@ -26,8 +26,9 @@ tags: [crypto, phase, roadmap, ssot]
 Phase 1(V3 이론적 완성)은 2026-07-20 완료됐고(§4 게이트 7/7), 같은 날 05:04 대표님 지시로 V3 단독
 운영 cutover가 이뤄졌다(V2 봇 중단). 이후 07-20 대표님 지시로 V2 코드·데이터·테스트가 `5dbc104`로 전면
 purge됐다. 최신 증거 = 슬라이스 42 전체(a~j)·M9-a/b/c 학습 귀인(`1bb4e22`·`87d3df6`)과
-슬라이스 43 TP/SL 판단구역·구조 목표 비용 하한·ADD retry 원자성 봉합이고, 현재 `tests/auto_trade`
-**`3515 passed`**(2026-07-26 lead 실행)다.
+슬라이스 43 TP/SL 판단구역·구조 목표 비용 하한·ADD retry 원자성 봉합이다. 최신 저장된 전체 회귀 증거는
+F축 완료 세션의 **`5935 passed, 1 skipped`**(2026-08-18)이며, 이후 변경은 각 슬라이스의 표적 검증과
+최종 전체 회귀로 다시 증명한다.
 잔여 계약의 횡단 순서는 `01_flow_V3/PLAN.md`, 세부 소유는 `01_observe`·`06_risk`·`08_manage`·
 `09_learn`·`10_infra`의 `plan.md`다. 2026-07-26 감사로 기존 이월 문구 중 **flow 이력 생산자와
 ADVERSE/REVERSAL 소비 배선은 이미 완료**, `manual:` kill_exit도 이미 실제 활성임을 재확인했다.
@@ -60,7 +61,7 @@ PHASE.md
 |---|---|---|---|
 | **1** | V3 단일 폐회로의 이론적 완성 | **✅ 완료 (2026-07-20)** | §4 게이트 7/7 · `01_flow_V3/PLAN.md` |
 | **2** | paper-shadow 최종 검증·수익 게이트 | **진행 중** (cutover 07-20 05:04 · diagnostic/provisional 누적 + 승격용 evidence 준비) | 준비 게이트 뒤 promotion-grade 누적·Stage 4 |
-| **3** | V3 정본을 읽는 전용 Dashboard | 🟡 최소본 완료 · 전용 표면 대기 | 대시보드가 V3 store(`runtime.sqlite3`) 직독(cutover 동반) · 전용 재구축은 이월 |
+| **3** | V3 정본을 읽는 전용 Desk | **✅ 완료** | 구 :9102 Dashboard 삭제·Desk :9103 일원화, V3 원장 직독·실브라우저 QA 완료(2026-08-18) |
 | **4** | Telegram 알림·조회 관제 | 🟡 알림+조회 desk 구현 · 재시작 후 운용 | V3 알림 + `infra/telegram_desk.py` 명령(`/status`·`/positions`·`/today`·`/market`·`/news`·`/macro`·`/kill`·`/killclear`) · financial kill 원격 해제 없음 |
 | **5** | V2 정리 | 🟡 V2 코드 purge 선집행(`5dbc104`) · 잔여 정리는 승인 후 | cutover는 07-20 05:04 완료 · V2 코드 삭제는 대표님 지시로 선집행됨 |
 
@@ -99,9 +100,13 @@ paper-shadow 원장에서만 발생한다. 외부 주문·서명 adapter는 두�
 - [ ] **승격용 데이터 준비 게이트:** candidate/abstain/defer/reject/error 분모, 결정시점 feature·freshness·
   정책버전, 06 deny, 실행결과, counterfactual, capture-completeness를 append-only로 보존하고 semantic replay·
   restart parity를 증명
-- [ ] M6 secondary/reverse 종단 계약, M7 proposal journal·기존 06/07 재라우팅, O6 단일 EVENT_WINDOW fact,
-  drawdown kill counterfactual evaluator 구현. **M10 manage-core는 완료**; 상위 P2-M10은 10 I10a의
-  capture-completeness/cross-WAL/disk-full·journal/out-of-order/backup recovery 증명 때문에 계속 열림.
+- [ ] O6 `EventWindowFact`를 snapshot→scenario→risk→manage→journal의 한 revision으로 결속하고,
+  M7 proposal journal·기존 06/07 재라우팅과 D1 통합 승격 verifier를 구현
+- [x] M6 SAME-side secondary는 완료. 자동 reverse는 2026-07-29 대표님 판정으로 철거했으며 재구축하지 않음
+- [x] KX 비용정직 counterfactual/outcome join과 `daily_loss:` 처분은 완료. `drawdown:` 신규 trip은
+  영구잠금 구조 때문에 2026-08-04 은퇴했으며 과거 ghost latch 해제·호환 관측만 유지
+- [~] **M10 manage-core는 완료**; 상위 P2-M10은 10 I10a의 capture-completeness/cross-WAL/
+  disk-full·journal/out-of-order/backup recovery 증명 때문에 계속 열림
 - [ ] 전 계층 완성 후 nested walk-forward와 untouched holdout 실행
 - [ ] 전략×regime×side×style 셀별 표본·net-R·payoff·비용·MDD 판정
 - [ ] funding cost, KST 일일 경계, 02~06시 유동성, CPI/FOMC, stablecoin depeg 반영
@@ -122,12 +127,14 @@ effect transition clock과 fee·funding·slippage·book economics도 append-only
 [`01_flow_V3/DESIGN_PROFIT_BREAKTHROUGH.md`](01_flow_V3/DESIGN_PROFIT_BREAKTHROUGH.md)의
 **G0(P2 큐)→G1(기대값 양전환)→G2(러너 공장·사냥)→G3(사이징 6배)→G4(차별화)→G5(수익 게이트)** —
 북극성 = 일 +10% 이상(§0.3 목표 고정). 대표님 4건 일괄 승인(07-26): ①G3 사이징 6배 = **상시 승인**
-(적용 점화 = G1 실측 통과 즉시, 재승인 불요 — 다이얼 콤보는 설계 §5-A/G3) ②`drawdown:`/`daily_loss:`
-실처분 승격(P2-KX evaluator 완성 후 적용) ③M7 외부 LLM 실호출 ④본 게이트 구조의 SSOT 편입.
+(적용 점화 = G1 실측 통과 즉시, 재승인 불요 — 다이얼 콤보는 설계 §5-A/G3) ②`daily_loss:`
+실처분은 적용 완료. 당시 `drawdown:` 승인은 08-04 영구잠금 제거 지시로 supersede되어 재활성 대상이 아님
+③M7 외부 LLM 실호출 제품 결정 승인(credential·env·runtime 활성은 별도) ④본 게이트 구조의 SSOT 편입.
 
 ## 6. Phase 3~5 제품 표면과 cutover
 
-- Dashboard와 Telegram은 V3 원장·상태의 read-only consumer다. 별도 매매 판단이나 주문 경로를 만들지 않는다.
+- Desk·Telegram의 데이터/LLM 표면은 V3 원장·상태를 read-only로 소비한다. 명시적 운영 제어는 확인 절차를
+  거쳐 기존 관리 CLI/runtime seam에 위임하며, 별도 매매 판단이나 주문 경로를 만들지 않는다.
 - cutover는 V3 paper-shadow 진입점으로의 전환이며 mainnet 주문 활성화가 아니다(07-20 05:04 완료).
 - **V2 코드 정리 선집행(2026-07-20):** cutover 후 대표님 지시("V2 지워버리자")로 `trade/`·`bot_app/`·`bot.py`·
   `main.py`·`backtest.py`·V2 데이터·테스트가 `5dbc104`로 전면 purge됐다. 보존 = `data/auto_trade_runtime`

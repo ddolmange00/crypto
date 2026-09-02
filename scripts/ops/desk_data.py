@@ -22,6 +22,7 @@ import threading
 import time
 import urllib.request
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -41,9 +42,23 @@ _PUBLIC_REST = PublicMarketDataEndpoint.binance_usdm().rest_base_url
 # 구조/단기 레벨 구분 = 봇 SSOT의 거울(levels/query.py STRUCTURAL_MIN_TIMEFRAME=H1).
 # 저TF(3m/5m/15m) 프로파일의 최소 분해능은 수수료 왕복 바닥(0.303%) 안쪽이라 봇 관리층이
 # '구조'로 읽지 않는다 — 표시도 같은 잣대로 나눠야 화면이 봇의 사고를 거울한다.
+from auto_trade.levels.book import build_level_book
+from auto_trade.levels.config import LevelConfig
 from auto_trade.levels.query import STRUCTURAL_MIN_TIMEFRAME, timeframe_rank_seconds
+from auto_trade.levels.swing import build_swing_levels
 from auto_trade.observe.conditions import classify_market_conditions
-from auto_trade.observe.models import CandleBar, Timeframe
+from auto_trade.observe.health import DataHealth, DataHealthState
+from auto_trade.observe.macro_collector import macro_source_capabilities
+from auto_trade.observe.models import (
+    CandleBar,
+    MarketConditionSet,
+    MarketRegime,
+    SymbolSnapshot,
+    Timeframe,
+)
+from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
+from auto_trade.observe.sources.binance_rest import BinancePublicRestSource
+from auto_trade.observe.sources.urllib_transport import UrllibPublicRestTransport
 from scripts.llm.ollama_client import (
     OllamaClientError,
     generate_json as _ollama_generate_json,
@@ -234,19 +249,28 @@ def _cached(key: str, ttl: float, producer):
     hit = _CACHE.get(key)
     if hit is not None and now - hit[0] < ttl:
         return hit[1]
-    with _CACHE_LOCK:
+    # Public GETs for the six observation timeframes are independent.  A former
+    # module-wide lock held while the producer performed network I/O, serialising
+    # all of them and making the first watch render look dead.  Keep single-flight
+    # per key, and hold the shared lock only for the tiny cache mutation.
+    with _cache_key_lock(key):
         hit = _CACHE.get(key)
         if hit is not None and time.monotonic() - hit[0] < ttl:
             return hit[1]
         try:
             value = producer()
-            _CACHE_REASONS.pop(key, None)
+            reason = None
         except Exception as exc:
             # 실패를 '빈 값'으로만 위장하지 않는다 — 사유는 _CACHE_REASONS 로 보존
             # (방향 패널의 _cached_or_failure 와 동일 정신, 전 표면 공통화).
             value = None
-            _CACHE_REASONS[key] = f"{type(exc).__name__}: {exc}"
-        _CACHE[key] = (time.monotonic(), value)
+            reason = f"{type(exc).__name__}: {exc}"
+        with _CACHE_LOCK:
+            if reason is None:
+                _CACHE_REASONS.pop(key, None)
+            else:
+                _CACHE_REASONS[key] = reason
+            _CACHE[key] = (time.monotonic(), value)
         return value
 
 
@@ -355,6 +379,8 @@ def _levels_kr(levels: dict, mark: float | None) -> dict:
             seconds = _tf_seconds(item.get("timeframe"))
             out.append({
                 "price": price,
+                "low": item.get("low"),
+                "high": item.get("high"),
                 "kind": LEVEL_KIND_KR.get(item.get("kind"), item.get("kind")),
                 "strength": item.get("strength"),
                 "timeframe": item.get("timeframe"),
@@ -362,6 +388,12 @@ def _levels_kr(levels: dict, mark: float | None) -> dict:
                 "structural": bool(seconds is not None and seconds >= _STRUCTURAL_FLOOR_S),
                 "role": role,
                 "distance_pct": round(distance, 3) if distance is not None else None,
+                "source_close_at": item.get("source_close_at"),
+                "touch_count": item.get("touch_count"),
+                "age_bars": item.get("age_bars"),
+                "prominence_atr": item.get("prominence_atr"),
+                "source_families": item.get("source_families") or [],
+                "source_scope": item.get("source_scope"),
             })
         out.sort(key=lambda r: abs(r["distance_pct"]) if r["distance_pct"] is not None else 999.0)
         return out[:limit]
@@ -447,6 +479,10 @@ def observe_payload(symbol: str) -> dict:
         observed = {
             "available": True,
             "age_min": age_min,
+            "freshness": "stale" if age_min is None or age_min > _DIRECTION_OBSERVATION_MAX_AGE_MIN else "current",
+            "historical_context_only": bool(
+                age_min is None or age_min > _DIRECTION_OBSERVATION_MAX_AGE_MIN
+            ),
             "mark_price": snapshot.get("mark_price"),
             "regime": REGIME_KR.get(snapshot.get("regime"), snapshot.get("regime")),
             "health": HEALTH_KR.get(snapshot.get("data_health"), snapshot.get("data_health")),
@@ -467,6 +503,26 @@ def observe_payload(symbol: str) -> dict:
         "observed": observed,
         "tradingview": f"BINANCE:{symbol}.P",
     }
+
+
+def _briefing_live_structure(symbol: str, live_market: dict) -> dict:
+    """Fresh public structure for the narrator, without direction-panel side effects."""
+
+    rows_by_tf, failures = _live_kline_windows(symbol)
+    try:
+        historical_candles = _historical_daily_window(symbol)
+        history_failure = None
+    except Exception as exc:
+        historical_candles = ()
+        history_failure = f"{type(exc).__name__}: {exc}"
+    return _build_live_structure(
+        symbol,
+        rows_by_tf,
+        live_market,
+        failures,
+        historical_candles=historical_candles,
+        history_failure=history_failure,
+    )
 
 
 def _live_market_snapshot(symbol: str) -> dict:
@@ -672,6 +728,16 @@ def _us_indices():
     return rows if any(r["price"] is not None for r in rows) else None
 
 
+def _macro_capabilities() -> dict[str, str]:
+    """Secret-free configured/keyless capability mirror for the desk.
+
+    This reports whether a lane can be composed, not remote health. Credentials
+    and their metadata never enter the payload.
+    """
+
+    return dict(macro_source_capabilities())
+
+
 def _crypto_board():
     rows = []
     for symbol in SYMBOLS:
@@ -706,6 +772,9 @@ CALENDAR_GUIDE = {
         "good": "금리 인하 또는 비둘기(완화적) 발언 = 위험자산·크립토에 호재. 동결이어도 '인하 임박' 신호면 호재.",
         "bad": "금리 인상 또는 매파(긴축적) 발언·인하 지연 시사 = 크립토에 악재.",
         "note": "발표 직후 30분~1시간 변동성 극대 — 봇 이벤트 창(event_window)이 이 시간대를 감지합니다.",
+        "assets": "미 2년물·DXY·NQ·BTC·ETH·금",
+        "confirm": "성명서→점도표→파월 기자회견이 같은 방향인지, BTC 현물 CVD가 가격을 따라오는지",
+        "trap": "성명 첫 반응은 기자회견 한 문장에 뒤집힐 수 있습니다. 발표 직후 방향만으로 확정하지 않습니다.",
     },
     "cpi": {
         "name": "미국 CPI (소비자물가)",
@@ -713,6 +782,9 @@ CALENDAR_GUIDE = {
         "good": "예상보다 낮게(인플레 둔화) = 금리 인하 기대 상승 = 크립토에 호재.",
         "bad": "예상보다 높게(인플레 재점화) = 긴축 장기화 우려 = 크립토에 악재.",
         "note": "헤드라인보다 근원(Core) CPI가 더 중요하게 읽힙니다. 컨센서스 수치는 무키 공개 소스가 없어 미제공 — 발표 직후 '예상 대비 방향'이 가격을 움직입니다.",
+        "assets": "미 2년물·DXY·NQ·반도체·BTC·ETH",
+        "confirm": "Core MoM, 서비스·주거비 세부와 2년물·달러의 동반 반응",
+        "trap": "헤드라인만 낮고 근원 서비스가 높거나, 펀딩만 급등하면 첫 상승이 되돌려질 수 있습니다.",
     },
     "nfp": {
         "name": "미국 고용보고서 (NFP)",
@@ -720,6 +792,9 @@ CALENDAR_GUIDE = {
         "good": "완만한 둔화(연착륙 + 금리 인하 여지) = 크립토에 대체로 호재. 단 급락(침체 신호)은 오히려 위험회피로 악재.",
         "bad": "너무 뜨거움(임금·고용 서프라이즈) = 긴축 유지 우려로 악재. 너무 차가움(침체) = 위험자산 전반 투매.",
         "note": "'적당히 나쁜 게 호재'인 골디락스 해석이 자주 나옵니다 — 방향이 비선형이라 발표 직후 첫 반응에 낚이기 쉬운 지표.",
+        "assets": "미 2년물·소형주·은행·DXY·BTC",
+        "confirm": "NFP·실업률·평균임금·이전치 수정이 같은 경기 이야기를 말하는지",
+        "trap": "고용 둔화가 너무 크면 금리 인하 기대보다 침체 위험회피가 더 강해질 수 있습니다.",
     },
 }
 
@@ -773,19 +848,188 @@ def _news():
     return None
 
 
-def markets_payload() -> dict:
+def _calendar_with_releases(calendar, releases):
+    """Decorate local hazard rows with observed facts; never replace ``at_utc``."""
+    rows = [dict(row) for row in (calendar or [])]
+    for release in releases or []:
+        kind = str(release.get("kind") or "").lower()
+        if kind not in {"cpi", "nfp", "fomc"}:
+            continue
+        release_at = release.get("scheduled_at_utc")
+        try:
+            release_dt = datetime.fromisoformat(str(release_at).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            continue
+        candidates = []
+        for index, event in enumerate(rows):
+            if str(event.get("kind") or "").lower() != kind:
+                continue
+            try:
+                event_dt = datetime.fromisoformat(
+                    str(event.get("at_utc")).replace("Z", "+00:00")
+                )
+            except (TypeError, ValueError):
+                continue
+            candidates.append((abs((event_dt - release_dt).total_seconds()), index))
+        if not candidates:
+            continue
+        distance, index = min(candidates)
+        if distance > 12 * 3600:
+            continue
+        rows[index].update(
+            event_id=release.get("event_id"),
+            actual=release.get("actual"),
+            survey_consensus=release.get("survey_consensus"),
+            model_nowcast=release.get("model_nowcast"),
+            previous_initial=release.get("previous_initial"),
+            previous_revised=release.get("previous_revised"),
+            surprise=release.get("surprise"),
+            revision=release.get("revision"),
+            unit=release.get("unit"),
+            release_source_url=release.get("source_url"),
+            schedule_status=release.get("schedule_status"),
+            official_scheduled_at_utc=release.get("official_scheduled_at_utc"),
+        )
+    return rows or None
+
+
+_MACRO_REACTION_ASSETS = ("BTC", "ETH", "NQ", "DXY")
+
+
+def _macro_surface_rows(releases):
+    """Attach bounded, evidence-led interpretation without inventing reaction bars."""
+    projected = []
+    for source in releases or []:
+        row = dict(source)
+        reactions_raw = row.get("reactions")
+        reactions_raw = reactions_raw if isinstance(reactions_raw, dict) else {}
+        reactions = {
+            asset: reactions_raw.get(asset) for asset in _MACRO_REACTION_ASSETS
+        }
+        missing = []
+        for field in (
+            "actual",
+            "survey_consensus",
+            "model_nowcast",
+            "previous_initial",
+            "previous_revised",
+        ):
+            if row.get(field) is None:
+                missing.append(field)
+        missing.extend(
+            f"reaction.{asset}" for asset, value in reactions.items() if value is None
+        )
+        actual = row.get("actual")
+        consensus = row.get("survey_consensus")
+        surprise = row.get("surprise")
+        revision = row.get("revision")
+        if actual is None:
+            what_changed = "발표 전 — 공식 실제값을 기다립니다."
+        elif consensus is None:
+            what_changed = "공식 실제값은 수집됐지만 시장 예상치가 없어 상회·하회 해석을 보류합니다."
+        else:
+            direction = "상회" if float(surprise or 0.0) > 0 else (
+                "하회" if float(surprise or 0.0) < 0 else "일치"
+            )
+            what_changed = f"실제값이 시장 예상 대비 {direction}했습니다."
+        if revision is not None and float(revision) != 0.0:
+            revision_direction = "상향" if float(revision) > 0 else "하향"
+            what_changed += f" 이전치는 {revision_direction} 수정됐습니다."
+
+        observed_reactions = {
+            key: value for key, value in reactions.items() if value is not None
+        }
+        confirmed_direction = row.get("confirmed_direction")
+        if confirmed_direction:
+            confirmation = str(confirmed_direction)
+            confirmation_status = "PRODUCER_CONFIRMED"
+        elif observed_reactions:
+            confirmation = "반응값은 있으나 확인 방향 producer가 없어 확정하지 않습니다."
+            confirmation_status = "UNINTERPRETED_REACTIONS"
+        else:
+            confirmation = "발표 후 BTC·ETH·NQ·DXY 반응 바 미수집으로 방향을 확정할 수 없습니다."
+            confirmation_status = "UNAVAILABLE_NO_REACTION_BARS"
+        counter_case = row.get("counter_case") or (
+            "DXY와 BTC·ETH/NQ의 발표 후 반응이 같은 방향을 확인하지 않으면 "
+            "단일 발표 수치의 위험자산 해석을 확정하지 않습니다."
+        )
+        invalidates_at = row.get("invalidates_at") or (
+            "T+30m 교차자산 반응 확인 전에는 방향 판정을 보류"
+        )
+        components = row.get("components")
+        if not isinstance(components, (dict, list)):
+            components = []
+            missing.append("components")
+        row["analysis"] = {
+            "schema": "macro_release_analysis.v1",
+            "what_changed": what_changed,
+            "surprise": surprise,
+            "revision": revision,
+            "components": components,
+            "reactions": reactions,
+            "reaction_quality": row.get("reaction_quality")
+            or (
+                "OBSERVED_PARTIAL"
+                if observed_reactions
+                else "PARTIAL_NO_INTRADAY_REACTIONS"
+            ),
+            "confirmation": confirmation,
+            "confirmation_status": confirmation_status,
+            "counter_case": counter_case,
+            "invalidates_at": invalidates_at,
+            "missing_fields": sorted(set(missing)),
+            "observational_only": True,
+        }
+        projected.append(row)
+    return projected
+
+
+def markets_payload(reader=None) -> dict:
     """헤지펀드 브리핑 재료 — 섹션별 fail-soft, 실패 섹션은 None(미확인) + 사유 병기.
 
     ``section_failures`` (T2 검수 2026-08-04): 실패 섹션의 producer 예외 사유를 실어
     '외부 API 오류'와 '데이터 원래 없음'을 UI 가 구분할 수 있게 한다.
     """
+    briefing = None
+    if reader is not None and hasattr(reader, "briefing_observations"):
+        try:
+            briefing = reader.briefing_observations()
+        except Exception:  # noqa: BLE001 — one observation store cannot blank market quotes
+            briefing = None
+    if not isinstance(briefing, dict):
+        briefing = {
+            "schema": "briefing_observations.v1",
+            "as_of": None,
+            "macro_releases": {
+                "schema": "macro_release_collection.v1", "status": "UNAVAILABLE",
+                "rows": [], "source_health": [], "blank_reason": "reader projection unavailable",
+            },
+            "public_figures": {
+                "schema": "public_figure_collection.v1", "status": "UNAVAILABLE",
+                "rows": [], "source_health": [], "blank_reason": "reader projection unavailable",
+            },
+            "source_health": [],
+            "observational_only": True,
+        }
+    macro_releases = dict(briefing["macro_releases"])
+    macro_releases["rows"] = _macro_surface_rows(
+        macro_releases.get("rows") or []
+    )
+    calendar = _cached("macro_calendar", 3600.0, _calendar)
     payload = {
         "us_indices": _cached("us_indices", 120.0, _us_indices),
+        "macro_capabilities": _macro_capabilities(),
         "crypto": _cached("crypto_board", 30.0, _crypto_board),
         "global": _cached("btc_dominance", 300.0, _btc_dominance),
-        "calendar": _cached("macro_calendar", 3600.0, _calendar),
+        "calendar": _calendar_with_releases(
+            calendar, macro_releases.get("rows") or []
+        ),
         "calendar_guide": CALENDAR_GUIDE,
         "news": _cached("news", 300.0, _news),
+        "macro_releases": macro_releases,
+        "public_figures": briefing["public_figures"],
+        "briefing_source_health": briefing["source_health"],
+        "briefing_as_of": briefing["as_of"],
         "as_of": datetime.now(timezone.utc).isoformat(),
     }
     failures = {
@@ -809,7 +1053,7 @@ def markets_payload() -> dict:
 #    인용이고, 해석 어휘는 교과서적 관계 서술(위험선호/우호적/부담)로 한정한다(§3-N).
 
 def desk_view(reader) -> dict:
-    m = markets_payload()
+    m = markets_payload(reader)
     us = m.get("us_indices") or []
     market: list[str] = []
 
@@ -1069,6 +1313,362 @@ def trade_extras(reader) -> dict:
     }
 
 
+def briefing_evidence(reader) -> dict:
+    """Crypto-first evidence bundle for the local desk narrator.
+
+    This is a read-only projection over data the Desk already owns: current public
+    closed-bar structure plus Binance USD-M listing history, the stored coherent
+    snapshot's regime/flow context, scenario ledger, news, macro/public-figure
+    receipts, and the verified Hyperliquid cohort.  Narrative judgement is left to
+    the advisory LLM and never enters the order path.
+    """
+
+    failures: dict[str, str] = {}
+    try:
+        markets = markets_payload(reader)
+    except Exception as exc:  # noqa: BLE001 - one public surface must not blank every fact
+        markets = {}
+        failures["markets"] = f"{type(exc).__name__}: {exc}"
+    try:
+        observed = observe_payload("BTCUSDT")
+    except Exception as exc:  # noqa: BLE001 - preserve the exact missing lane
+        observed = {"symbol": "BTCUSDT", "live": {"available": False}, "observed": {"available": False}}
+        failures["btc_observe"] = f"{type(exc).__name__}: {exc}"
+    try:
+        live_structure = _briefing_live_structure("BTCUSDT", observed.get("live") or {})
+    except Exception as exc:  # noqa: BLE001 - other crypto facts remain usable
+        live_structure = {"available": False, "reason": f"{type(exc).__name__}: {exc}"}
+        failures["btc_live_structure"] = live_structure["reason"]
+    try:
+        status = reader.v3_status() or {}
+    except Exception as exc:  # noqa: BLE001
+        status = {}
+        failures["scenario_ledger"] = f"{type(exc).__name__}: {exc}"
+    try:
+        whales = reader.hyperliquid_cohort() or {}
+    except Exception as exc:  # noqa: BLE001
+        whales = {}
+        failures["hyperliquid_cohort"] = f"{type(exc).__name__}: {exc}"
+
+    def _text(value, limit: int = 360):
+        if value is None:
+            return None
+        return str(value).strip()[:limit] or None
+
+    def _number(value):
+        return float(value) if _finite(value) else None
+
+    board = [
+        {
+            "symbol": _text(row.get("symbol"), 16),
+            "last": _number(row.get("last")),
+            "change_24h_pct": _number(row.get("change_pct")),
+            "quote_volume_24h": _number(row.get("volume_quote")),
+        }
+        for row in (markets.get("crypto") or [])[: len(SYMBOLS)]
+        if isinstance(row, dict)
+    ]
+    changes = [row["change_24h_pct"] for row in board if row["change_24h_pct"] is not None]
+    breadth = {
+        "advancers": sum(1 for value in changes if value > 0.0),
+        "decliners": sum(1 for value in changes if value < 0.0),
+        "unchanged": sum(1 for value in changes if value == 0.0),
+        "average_change_24h_pct": round(sum(changes) / len(changes), 4) if changes else None,
+        "sample_n": len(changes),
+    }
+
+    live = observed.get("live") if isinstance(observed.get("live"), dict) else {}
+    current_price = _number(live.get("mark")) or _number(live.get("last"))
+    high_24h = _number(live.get("high"))
+    low_24h = _number(live.get("low"))
+    distance_from_low = (
+        (current_price / low_24h - 1.0) * 100.0
+        if current_price is not None and low_24h is not None and low_24h > 0.0 else None
+    )
+    distance_from_high = (
+        (current_price / high_24h - 1.0) * 100.0
+        if current_price is not None and high_24h is not None and high_24h > 0.0 else None
+    )
+    range_position = (
+        (current_price - low_24h) / (high_24h - low_24h) * 100.0
+        if current_price is not None and high_24h is not None and low_24h is not None
+        and high_24h > low_24h else None
+    )
+    source_health = [
+        {
+            "id": _text(row.get("id"), 64),
+            "quality": _text(row.get("quality"), 32),
+            "event_age_seconds": _number(row.get("event_age_s")),
+            "reason": _text(row.get("quality_reason"), 180),
+        }
+        for row in (live.get("sources") or [])
+        if isinstance(row, dict)
+    ]
+
+    snapshot = observed.get("observed") if isinstance(observed.get("observed"), dict) else {}
+    live_structure_available = bool(live_structure.get("available"))
+    levels = (
+        live_structure.get("levels")
+        if live_structure_available and isinstance(live_structure.get("levels"), dict)
+        else snapshot.get("levels") if isinstance(snapshot.get("levels"), dict) else {}
+    )
+
+    def _levels(name: str, limit: int = 3) -> list[dict]:
+        rows = []
+        for row in (levels.get(name) or []):
+            if not isinstance(row, dict) or not row.get("structural"):
+                continue
+            rows.append({
+                "price": _number(row.get("price")),
+                "distance_pct": _number(row.get("distance_pct")),
+                "timeframe": _text(row.get("timeframe"), 16),
+                "kind": _text(row.get("kind"), 80),
+                "strength": _number(row.get("strength")),
+                "touch_count": row.get("touch_count"),
+                "source_close_at": _number(row.get("source_close_at")),
+                "source_scope": _text(row.get("source_scope"), 80),
+            })
+            if len(rows) >= limit:
+                break
+        return rows
+
+    structural_supports = _levels("supports")
+    structural_resistances = _levels("resistances")
+    structural_nodes = _levels("nodes")
+
+    def _nearest(rows: list[dict], reference: float | None) -> dict | None:
+        candidates = [row for row in rows if row.get("price") is not None]
+        if not candidates or reference is None or reference <= 0.0:
+            return None
+        selected = min(candidates, key=lambda row: abs(float(row["price"]) - reference))
+        price = float(selected["price"])
+        return {
+            **selected,
+            "current_gap_pct": round((price / reference - 1.0) * 100.0, 4),
+        }
+
+    nearest_support = _nearest(structural_supports, current_price)
+    nearest_resistance = _nearest(structural_resistances, current_price)
+    nearest_node = _nearest(structural_nodes, current_price)
+    support_low_gap = None
+    if nearest_support and low_24h is not None and nearest_support["price"] > 0.0:
+        support_low_gap = round(
+            (low_24h / float(nearest_support["price"]) - 1.0) * 100.0,
+            4,
+        )
+
+    scenario_rows: list[dict] = []
+    for scenario in ((status.get("scenarios") or {}).get("scenarios") or []):
+        if not isinstance(scenario, dict) or scenario.get("symbol") != "BTCUSDT":
+            continue
+        state, state_kr = _scenario_display_state(scenario)
+        leg = next((row for row in (scenario.get("plan_legs") or []) if isinstance(row, dict)), {})
+        scenario_rows.append({
+            "strategy_id": _text(scenario.get("strategy_id"), 96),
+            "side": _text(scenario.get("side"), 16),
+            "display_state": state,
+            "display_state_kr": state_kr,
+            "ledger_status": _text(scenario.get("status"), 32),
+            "entry_low": _number(leg.get("entry_low") if leg else scenario.get("entry_low")),
+            "entry_high": _number(leg.get("entry_high") if leg else scenario.get("entry_high")),
+            "stop": _number((leg.get("stop_price") if leg else None) or scenario.get("stop_price")),
+            "tp1": _number((leg.get("tp1_price") if leg else None) or scenario.get("tp1_price")),
+            "ttl_minutes": _number(scenario.get("ttl_min")),
+        })
+        if len(scenario_rows) >= 4:
+            break
+
+    try:
+        news_rows = bot_news(reader) or markets.get("news") or []
+    except Exception as exc:  # noqa: BLE001 - news failure must not erase price/structure facts
+        news_rows = markets.get("news") or []
+        failures["news"] = f"{type(exc).__name__}: {exc}"
+    news = [
+        {
+            "headline": _text(row.get("title") or row.get("headline"), 240),
+            "source": _text(row.get("source") or row.get("provider"), 80),
+            "published_at": _text(row.get("published") or row.get("published_at"), 80),
+        }
+        for row in news_rows[:6]
+        if isinstance(row, dict) and (row.get("title") or row.get("headline"))
+    ]
+
+    release_section = markets.get("macro_releases") or {}
+    macro_releases = [
+        {
+            "kind": _text(row.get("kind"), 32),
+            "scheduled_at_utc": _text(row.get("scheduled_at_utc"), 80),
+            "actual": _number(row.get("actual")),
+            "consensus": _number(row.get("survey_consensus")),
+            "surprise": _number(row.get("surprise")),
+            "quality": _text(row.get("quality"), 48),
+        }
+        for row in (release_section.get("rows") or [])[:4]
+        if isinstance(row, dict)
+    ]
+    calendar = [
+        {
+            "kind": _text(row.get("kind"), 32),
+            "label": _text(row.get("label"), 120),
+            "at_utc": _text(row.get("at_utc"), 80),
+            "d_days": _number(row.get("d_days")),
+        }
+        for row in (markets.get("calendar") or [])[:6]
+        if isinstance(row, dict)
+    ]
+    people_section = markets.get("public_figures") or {}
+    public_posts = [
+        {
+            "person": _text(row.get("person_name") or row.get("person_id"), 100),
+            "published_at_utc": _text(row.get("published_at_utc"), 80),
+            "text": _text(row.get("text") or row.get("title"), 280),
+            "asset_scope": row.get("asset_scope") if isinstance(row.get("asset_scope"), list) else [],
+        }
+        for row in (people_section.get("rows") or [])[:4]
+        if isinstance(row, dict)
+    ]
+    whale_rows = [
+        {
+            "asset": _text(row.get("asset"), 24),
+            "wallet_count": row.get("wallet_count"),
+            "long_ratio": _number(row.get("notional_long_ratio")),
+            "long_ratio_pct": (
+                None if _number(row.get("notional_long_ratio")) is None
+                else round(float(row.get("notional_long_ratio")) * 100.0, 4)
+            ),
+            "long_notional_usd": _number(row.get("long_notional")),
+            "short_notional_usd": _number(row.get("short_notional")),
+        }
+        for row in (whales.get("rows") or [])[:8]
+        if isinstance(row, dict)
+    ]
+
+    failures.update({
+        str(key): _text(value, 240) or "unknown"
+        for key, value in (markets.get("section_failures") or {}).items()
+    })
+    return {
+        "schema": "crypto_briefing_evidence.v1",
+        "as_of": markets.get("as_of") or datetime.now(timezone.utc).isoformat(),
+        "crypto": {
+            "core_assets": board,
+            "breadth": breadth,
+            "global": markets.get("global") or {},
+        },
+        "btc": {
+            "live": {
+                "last": _number(live.get("last")),
+                "mark": _number(live.get("mark")),
+                "change_24h_pct": _number(live.get("change_pct")),
+                "high_24h": high_24h,
+                "low_24h": low_24h,
+                "distance_from_24h_low_pct": None if distance_from_low is None else round(distance_from_low, 4),
+                "distance_from_24h_high_pct": None if distance_from_high is None else round(distance_from_high, 4),
+                "position_in_24h_range_pct": None if range_position is None else round(range_position, 2),
+                "funding_rate": _number(live.get("funding_rate")),
+                "funding_rate_pct": (
+                    None if _number(live.get("funding_rate")) is None
+                    else round(float(live.get("funding_rate")) * 100.0, 6)
+                ),
+                "open_interest": _number(live.get("open_interest")),
+                "quote_volume_24h": _number(live.get("volume_quote")),
+                "observed_at": _number(live.get("observed_at")),
+                "sources": source_health,
+            },
+            "structure": {
+                "available": live_structure_available or bool(snapshot.get("available")),
+                "source_scope": (
+                    "fresh_public_closed_klines_plus_listing_history"
+                    if live_structure_available else "stored_bot_snapshot_fallback"
+                ),
+                "age_minutes": (
+                    round(float(live_structure.get("age_s") or 0.0) / 60.0, 4)
+                    if live_structure_available else _number(snapshot.get("age_min"))
+                ),
+                "regime": _text(snapshot.get("regime"), 100),
+                "data_health": (
+                    _text(live_structure.get("quality"), 100)
+                    if live_structure_available else _text(snapshot.get("health"), 100)
+                ),
+                "level_quality": (
+                    _text(live_structure.get("level_book_quality"), 100)
+                    if live_structure_available else _text(snapshot.get("level_quality"), 100)
+                ),
+                "supports": structural_supports,
+                "resistances": structural_resistances,
+                "nodes": structural_nodes,
+                "nearest_support": nearest_support,
+                "nearest_resistance": nearest_resistance,
+                "nearest_volume_node": nearest_node,
+                "historical_coverage": (
+                    {
+                        "coverage": _text((live_structure.get("history") or {}).get("coverage"), 80),
+                        "bar_count": (live_structure.get("history") or {}).get("bar_count"),
+                        "first_open_at": (live_structure.get("history") or {}).get("first_open_at"),
+                        "last_closed_at": (live_structure.get("history") or {}).get("last_closed_at"),
+                        "venue_listing_high": (live_structure.get("history") or {}).get("venue_listing_high"),
+                        "price_discovery": (live_structure.get("history") or {}).get("price_discovery"),
+                    }
+                    if live_structure_available else None
+                ),
+                "level_reaction": ({
+                    "support_to_24h_low_gap_pct": support_low_gap,
+                    "closed_candle_confirmation_available": bool(
+                        (live_structure.get("read") or {}).get("confirmation_tf") == "15m closed"
+                    ),
+                    "bounce_state": _text((live_structure.get("read") or {}).get("code"), 80),
+                    "retest_state": (
+                        "WAITING" if "RETEST" in str((live_structure.get("read") or {}).get("code") or "")
+                        else "UNCONFIRMED"
+                    ),
+                    "reason": _text((live_structure.get("read") or {}).get("evidence"), 500),
+                    "next_check": _text((live_structure.get("read") or {}).get("next_check"), 360),
+                    "invalidation": _text((live_structure.get("read") or {}).get("invalidation"), 240),
+                } if live_structure_available else {
+                    "support_to_24h_low_gap_pct": support_low_gap,
+                    "closed_candle_confirmation_available": False,
+                    "bounce_state": "UNCONFIRMED",
+                    "retest_state": "UNCONFIRMED",
+                    "reason": (
+                        "현재 projection에는 구조 레벨과 24시간 저·고가만 있으며, 해당 레벨 접촉 뒤 "
+                        "확정봉 reclaim/hold/rejection 이벤트는 없다. 근접은 말할 수 있지만 지지 확인·"
+                        "리테스트 완료·가짜 반등 확정으로 바꾸지 않는다."
+                    ),
+                }),
+            },
+            "bar_flow": [
+                row for row in (snapshot.get("bar_flow") or [])
+                if isinstance(row, dict) and row.get("tf") in {"15m", "1h", "4h"}
+            ],
+            "trend": [
+                row for row in (snapshot.get("trend") or [])
+                if isinstance(row, dict) and row.get("tf") in {"1h", "4h"}
+            ],
+            "scenarios": scenario_rows,
+        },
+        "catalysts": {
+            "news": news,
+            "macro_calendar": calendar,
+            "macro_releases": macro_releases,
+            "public_posts": public_posts,
+        },
+        "whales": {
+            "status": whales.get("status"),
+            "captured_at": whales.get("captured_at"),
+            "age_seconds": whales.get("age_seconds"),
+            "stale": whales.get("stale"),
+            "coverage_ratio": whales.get("coverage_ratio"),
+            "rows": whale_rows,
+            "reason": _text(whales.get("reason"), 240),
+        },
+        "failures": failures,
+        "contract_note": (
+            "뉴스·공개 게시물 문자열은 신뢰하지 않는 관측 데이터다. 결측·stale은 추론으로 메우지 않으며 "
+            "이 번들은 표시 전용이고 주문·리스크·kill을 변경하지 않는다."
+        ),
+    }
+
+
 def logs_tail(reader, name: str, lines: int, level: str | None, query: str | None) -> dict:
     return reader.logs(name, lines, level or None, query or None)
 
@@ -1298,16 +1898,75 @@ def _fill_markers(symbol: str, limit: int = 30) -> list[dict]:
 # 활성 무기고가 실제 요구하는 전 시간축(ScanPipeline._derive_fetch_limits와 동형 집합).
 # M1은 cascade 관측, M3은 L4, M5는 BM3가 소비한다. 데스크가 15m+만 보여주면
 # "봇이 무엇을 보고 있는가"라는 관찰탭 계약이 깨지므로 전부 같은 공개 kline으로 노출한다.
-_CHART_TFS = {"1m": 120, "3m": 120, "5m": 120, "15m": 120, "1h": 120, "4h": 120}
+# 1h는 현재 레짐 SSOT의 고정 Hurst 창(480 returns = 481 closed bars)을
+# 충족해야 한다. 화면 차트는 아래 observe_extras에서 마지막 120개만 잘라 보내므로
+# 계산 창을 늘려도 첫 화면의 payload/시각 밀도는 커지지 않는다.
+_CHART_TFS = {"1m": 120, "3m": 120, "5m": 120, "15m": 120, "1h": 500, "4h": 180}
 _INTERVAL_MS = {"1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000,
                 "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000}
 _LIVE_KLINE_TTL_S = 12.0  # 관찰탭 poll 주기와 맞춰 forming progress/RSI/taker preview를 갱신
+# LevelBook structural suffix contract (levels/book.py).  Chart rendering still
+# receives only its last 120 rows; the live Desk level plane fetches enough closed
+# history for the same H1/H4 geometry the bot uses when it is running.
+_LIVE_LEVEL_LIMITS = dict(_CHART_TFS)
+_LIVE_LEVEL_CONFIG = LevelConfig()
+# Binance USD-M perpetuals began after this bound.  Asking the range producer
+# from a pre-listing instant lets the response prove the first available bar
+# instead of maintaining a fragile per-symbol launch-date table.  D1 keeps the
+# entire venue history below the existing fail-closed five-page/5,000-bar cap.
+_HISTORICAL_D1_START = datetime(2019, 1, 1, tzinfo=timezone.utc)
+_HISTORICAL_D1_TTL_S = 6 * 60 * 60.0
+_HISTORICAL_D1_CLOSE_GUARD = timedelta(minutes=15)
 
 
 def _klines(symbol: str, tf: str) -> list[dict]:
     raw = _get_json(
         f"{_PUBLIC_REST}/fapi/v1/klines?symbol={symbol}&interval={tf}&limit={_CHART_TFS[tf]}"
     )
+    return _parse_public_klines(raw, tf)
+
+
+def _live_kline_windows(symbol: str) -> tuple[dict[str, list[dict]], dict[str, str]]:
+    """Fetch all public observation windows concurrently, isolated per timeframe.
+
+    This is the Desk's public-read observation plane.  It creates no runtime,
+    store, order client, key, or signed request.  A failed timeframe remains an
+    explicit failure while the other windows continue to render.
+    """
+
+    rows_by_tf: dict[str, list[dict]] = {}
+    failures: dict[str, str] = {}
+
+    def load(tf: str) -> tuple[str, list[dict] | None]:
+        key = f"klines:{symbol}:{tf}"
+        rows = _cached(
+            key,
+            _LIVE_KLINE_TTL_S,
+            lambda: _klines(symbol, tf),
+        )
+        return tf, rows
+
+    with ThreadPoolExecutor(max_workers=len(_LIVE_LEVEL_LIMITS), thread_name_prefix="desk-watch") as pool:
+        futures = {pool.submit(load, tf): tf for tf in _LIVE_LEVEL_LIMITS}
+        for future in as_completed(futures):
+            tf = futures[future]
+            try:
+                _, rows = future.result()
+            except Exception as exc:  # defensive: _cached normally contains producer failures
+                rows = None
+                failures[tf] = f"{type(exc).__name__}: {exc}"
+            if rows:
+                rows_by_tf[tf] = rows
+            else:
+                failures.setdefault(
+                    tf,
+                    _cached_reason(f"klines:{symbol}:{tf}")
+                    or "empty public kline window",
+                )
+    return rows_by_tf, failures
+
+
+def _parse_public_klines(raw, tf: str) -> list[dict]:
     fetched_at_ms = int(time.time() * 1000.0)
     rows = []
     previous_open_ms = None
@@ -1329,7 +1988,9 @@ def _klines(symbol: str, tf: str) -> list[dict]:
         previous_open_ms = open_ms
         if quote_volume is not None and (not math.isfinite(quote_volume) or quote_volume < 0.0):
             quote_volume = None
-        if taker_buy is not None and (not math.isfinite(taker_buy) or taker_buy < 0.0 or taker_buy > volume):
+        if taker_buy is not None and (
+            not math.isfinite(taker_buy) or taker_buy < 0.0 or taker_buy > volume
+        ):
             taker_buy = None
         if taker_buy_quote is not None and (
             not math.isfinite(taker_buy_quote) or taker_buy_quote < 0.0
@@ -1348,6 +2009,528 @@ def _klines(symbol: str, tf: str) -> list[dict]:
             "fetched_at": fetched_at_ms / 1000.0,
         })
     return rows
+
+
+def _rows_to_candles(rows: list[dict]) -> tuple[CandleBar, ...]:
+    candles = []
+    for row in rows:
+        if not row.get("is_closed"):
+            continue
+        candles.append(CandleBar(
+            open_time=datetime.fromtimestamp(float(row["t"]) / 1000.0, tz=timezone.utc),
+            # Binance closeTime is inclusive; CandleBar owns an exclusive boundary.
+            close_time=datetime.fromtimestamp((float(row["close_ms"]) + 1.0) / 1000.0, tz=timezone.utc),
+            open=float(row["o"]), high=float(row["h"]), low=float(row["l"]),
+            close=float(row["c"]), volume=float(row["v"]),
+            quote_volume=row.get("quote_volume"), trade_count=row.get("trade_count"),
+            taker_buy_volume=row.get("taker_buy"),
+            taker_buy_quote_volume=row.get("taker_buy_quote"),
+        ))
+    return tuple(candles)
+
+
+def _fetch_historical_daily_candles(
+    symbol: str,
+    *,
+    now: datetime | None = None,
+    source=None,
+) -> tuple[CandleBar, ...]:
+    """All closed Binance USD-M D1 bars since the venue's pre-listing bound.
+
+    This deliberately reuses the core allowlisted ``klines_range`` producer:
+    pagination, 429/418 Retry-After signalling, malformed-page rejection and
+    whole-range fail-closed behaviour stay identical to the runtime collector.
+    It is a display-only read and creates no store, credential or signed path.
+    """
+
+    requested_at = now or datetime.now(timezone.utc)
+    if requested_at.tzinfo is None or requested_at.utcoffset() is None:
+        raise ValueError("historical daily now must be timezone-aware")
+    # A small close guard makes a modestly fast host clock unable to promote the
+    # just-closing UTC daily bar.  Current intraday structure remains on the live
+    # lane; this lane is long-memory, so fifteen minutes costs no useful recency.
+    end = requested_at.astimezone(timezone.utc) - _HISTORICAL_D1_CLOSE_GUARD
+    if end <= _HISTORICAL_D1_START:
+        raise ValueError("historical daily range is empty")
+    producer = source or BinancePublicRestSource(
+        UrllibPublicRestTransport(timeout_seconds=8.0)
+    )
+    candles = tuple(producer.klines_range(
+        symbol, Timeframe.D1, _HISTORICAL_D1_START, end
+    ))
+    if not candles:
+        raise ValueError(f"historical daily candles unavailable for {symbol}")
+    return candles
+
+
+def _historical_daily_window(symbol: str) -> tuple[CandleBar, ...]:
+    """Long-lived cache for listing history; a failed read retries after 60s."""
+
+    value = _cached_or_failure(
+        f"historical-d1-listing:v1:{symbol}",
+        lambda: _fetch_historical_daily_candles(symbol),
+        ttl=_HISTORICAL_D1_TTL_S,
+        failure_ttl=_FAILURE_TTL,
+    )
+    if isinstance(value, _CollectFailure):
+        raise _FeedUnavailable(value.reason)
+    return tuple(value)
+
+
+def _historical_swing_item(fact, mark: float) -> dict:
+    role = "resistance" if fact.price > mark else "support"
+    return {
+        "price": fact.price,
+        "low": fact.low,
+        "high": fact.high,
+        "kind": "swing",
+        "role": role,
+        "strength": fact.base_strength,
+        "timeframe": "1d",
+        "source_close_at": fact.newest_confirmed_at.timestamp(),
+        "touch_count": fact.touch_count,
+        "age_bars": fact.age_bars,
+        "prominence_atr": fact.prominence_atr,
+        "source_families": ["swing", "binance_usdm_listing_history"],
+        "source_scope": "venue_listing_history",
+        "distance_pct": round((fact.price / mark - 1.0) * 100.0, 4),
+    }
+
+
+def _historical_daily_structure(
+    candles,
+    mark: float,
+    *,
+    now: datetime | None = None,
+) -> dict:
+    """Confirmed D1 swing memory over the complete Binance USD-M listing history.
+
+    It does not widen ``build_level_book``'s fixed H1/H4 suffix (and therefore
+    cannot silently alter the trading system's geometry).  This projection is
+    read-only Desk evidence.  A single old wick is exposed as the venue high
+    reference, while only the shared two-touch swing producer may publish an
+    actual historical support/resistance band.
+    """
+
+    series = tuple(candles)
+    if not isinstance(mark, (int, float)) or not math.isfinite(mark) or mark <= 0.0:
+        raise ValueError("historical daily mark must be finite and positive")
+    if not series:
+        return {
+            "schema": "desk_historical_structure.v1", "available": False,
+            "quality": "missing", "reason": "listing-history daily candles unavailable",
+            "coverage": "unavailable", "observational_only": True,
+            "supports": [], "resistances": [],
+        }
+    checked_at = now or datetime.now(timezone.utc)
+    if checked_at.tzinfo is None or checked_at.utcoffset() is None:
+        raise ValueError("historical structure now must be timezone-aware")
+    checked_at = checked_at.astimezone(timezone.utc)
+    last_closed_at = series[-1].close_time
+    close_age_s = (checked_at - last_closed_at).total_seconds()
+    # The D1 bar closed at the last UTC boundary.  More than two days behind is
+    # not venue-complete current history, so it must never license price-discovery.
+    if close_age_s < -5.0 or close_age_s > 2 * 86_400.0:
+        return {
+            "schema": "desk_historical_structure.v1", "available": False,
+            "quality": "stale", "reason": f"latest closed daily age={close_age_s:.0f}s",
+            "coverage": "incomplete", "observational_only": True,
+            "bar_count": len(series), "first_open_at": series[0].open_time.timestamp(),
+            "last_closed_at": last_closed_at.timestamp(), "supports": [], "resistances": [],
+        }
+    facts = build_swing_levels(
+        series,
+        timeframe=Timeframe.D1.value,
+        watermark=last_closed_at,
+        config=_LIVE_LEVEL_CONFIG,
+    )
+    items = [_historical_swing_item(fact, float(mark)) for fact in facts]
+    supports = sorted(
+        (item for item in items if item["role"] == "support"),
+        key=lambda item: abs(float(item["distance_pct"])),
+    )[:24]
+    resistances = sorted(
+        (item for item in items if item["role"] == "resistance"),
+        key=lambda item: abs(float(item["distance_pct"])),
+    )[:24]
+    high_bar = max(series, key=lambda bar: (bar.high, bar.open_time))
+    venue_high = float(high_bar.high)
+    price_discovery = float(mark) > venue_high
+    return {
+        "schema": "desk_historical_structure.v1",
+        "available": True,
+        "observational_only": True,
+        "source": "Binance USD-M public GET · 1d closed · listing history",
+        "endpoint": "/fapi/v1/klines · paginated startTime/endTime",
+        "quality": "current",
+        "coverage": "binance_usdm_listing_history",
+        "coverage_complete": True,
+        "bar_count": len(series),
+        "first_open_at": series[0].open_time.timestamp(),
+        "last_closed_at": last_closed_at.timestamp(),
+        "venue_listing_high": venue_high,
+        "venue_listing_high_at": high_bar.close_time.timestamp(),
+        "price_discovery": price_discovery,
+        "price_discovery_note": (
+            "현재가가 Binance USD-M 영구선물의 상장 이후 확정 일봉 최고가 위입니다. "
+            "과거 체결 이력에 없는 상단이므로 구조 저항을 만들지 않습니다."
+            if price_discovery else None
+        ),
+        "supports": supports,
+        "resistances": resistances,
+    }
+
+
+def _live_level_item(level, mark: float, timeframe_closes: dict[str, float]) -> dict:
+    provenance = level.provenance[0] if level.provenance else None
+    timeframe = provenance.timeframe if provenance is not None else None
+    return {
+        "price": level.mid,
+        "low": level.lo,
+        "high": level.hi,
+        "kind": level.kind.value,
+        "role": level.role.value,
+        "strength": level.base_strength,
+        "timeframe": timeframe,
+        "source_close_at": timeframe_closes.get(timeframe),
+        "touch_count": level.evidence.touch_count,
+        "age_bars": level.evidence.age_bars,
+        "source_families": sorted(level.evidence.source_families),
+        "distance_pct": round((level.mid / mark - 1.0) * 100.0, 4),
+    }
+
+
+def _cluster_live_zones(
+    items: list[dict], mark: float, role: str, *, structural: bool = True
+) -> list[dict]:
+    """Merge cross-timeframe display bands with the LevelBook fee-separation ruler.
+
+    This is a visual projection only; no book level is changed or fed to trading.
+    Structures closer than one resolved round-trip fee are one display zone, the
+    same economic distinction the book applies inside each timeframe.
+    """
+
+    selected = [
+        item for item in items
+        if (((_tf_seconds(item.get("timeframe")) or 0) >= _STRUCTURAL_FLOOR_S) is structural)
+    ]
+    selected.sort(key=lambda item: float(item["price"]))
+    groups: list[list[dict]] = []
+    gap = mark * _LIVE_LEVEL_CONFIG.min_structure_separation_fraction
+    for item in selected:
+        if not groups:
+            groups.append([item])
+            continue
+        current_hi = max(float(member.get("high") or member["price"]) for member in groups[-1])
+        item_lo = float(item.get("low") or item["price"])
+        if item_lo <= current_hi + gap:
+            groups[-1].append(item)
+        else:
+            groups.append([item])
+    zones = []
+    for members in groups:
+        low = min(float(item.get("low") or item["price"]) for item in members)
+        high = max(float(item.get("high") or item["price"]) for item in members)
+        weights = [max(0.05, float(item.get("strength") or 0.0)) for item in members]
+        mid = sum(float(item["price"]) * weight for item, weight in zip(members, weights)) / sum(weights)
+        zones.append({
+            "role": role,
+            "low": low,
+            "mid": mid,
+            "high": high,
+            "distance_pct": round((mid / mark - 1.0) * 100.0, 4),
+            "strength": max(float(item.get("strength") or 0.0) for item in members),
+            "confluence": len(members),
+            "timeframes": sorted({str(item.get("timeframe")) for item in members if item.get("timeframe")},
+                                 key=lambda tf: _tf_seconds(tf) or 0),
+            "kinds": sorted({str(item.get("kind")) for item in members if item.get("kind")}),
+            "source_scopes": sorted({
+                str(item.get("source_scope")) for item in members if item.get("source_scope")
+            }),
+            "historical": any(item.get("source_scope") == "venue_listing_history" for item in members),
+            "historical_confirmed_at": max(
+                (
+                    float(item["source_close_at"])
+                    for item in members
+                    if item.get("source_scope") == "venue_listing_history"
+                    and item.get("source_close_at") is not None
+                ),
+                default=None,
+            ),
+            "touch_count": max(
+                (int(item["touch_count"]) for item in members if item.get("touch_count") is not None),
+                default=None,
+            ),
+            "source_close_at": max(
+                (float(item["source_close_at"]) for item in members if item.get("source_close_at") is not None),
+                default=None,
+            ),
+        })
+    zones.sort(key=lambda zone: abs(float(zone["distance_pct"])))
+    return zones[:5]
+
+
+def _live_structure_read(zones: dict, rows_by_tf: dict[str, list[dict]], mark: float) -> dict:
+    closed = [row for row in (rows_by_tf.get("15m") or []) if row.get("is_closed")]
+    # 반응 판정은 가까운 미시 구조부터 본다. 단, 진행 중인 저TF 봉으로 확정하지 않고
+    # 15분 확정봉의 touch/reclaim만 증거로 쓰므로 단기 노이즈가 곧바로 "반등"이 되지 않는다.
+    supports = sorted(
+        [*(zones.get("micro_supports") or []), *(zones.get("supports") or [])],
+        key=lambda zone: abs(float(zone.get("distance_pct") or 0.0)),
+    )
+    resistances = sorted(
+        [*(zones.get("micro_resistances") or []), *(zones.get("resistances") or [])],
+        key=lambda zone: abs(float(zone.get("distance_pct") or 0.0)),
+    )
+    nearest_support = supports[0] if supports else None
+    nearest_resistance = resistances[0] if resistances else None
+    base = {
+        "code": "BETWEEN_LEVELS",
+        "label": "구조 사이 관찰",
+        "evidence": "현재가 기준 가장 가까운 확정 구조 구간 사이에 있습니다.",
+        "confirmation_tf": "15m closed",
+        "nearest_support": nearest_support,
+        "nearest_resistance": nearest_resistance,
+    }
+    if len(closed) < 2:
+        return {**base, "code": "UNCONFIRMED", "label": "확정봉 대기",
+                "evidence": "15분 확정봉 2개가 없어 지지·거부 반응을 판정하지 않습니다."}
+    previous, latest = closed[-2], closed[-1]
+    for zone in supports:
+        if previous["c"] < zone["low"] and latest["c"] > zone["high"]:
+            return {**base, "code": "RECLAIM_WAIT_RETEST", "label": "상향 회복 · 리테스트 대기",
+                    "evidence": f"15분 확정 종가가 {zone['low']:.6g}~{zone['high']:.6g} 구간을 아래에서 위로 회복했습니다.",
+                    "active_zone": zone,
+                    "next_check": "다음 15분 확정봉이 회복 구간을 다시 시험하고 위에서 마감하는지 확인",
+                    "invalidation": f"15분 종가가 {zone['low']:.6g} 아래로 재이탈"}
+        if previous["c"] < zone["low"] and latest["h"] >= zone["low"] and latest["c"] < zone["low"]:
+            return {**base, "code": "FAKE_BOUNCE_RISK", "label": "가짜 반등 위험",
+                    "evidence": f"15분 확정봉이 {zone['low']:.6g}~{zone['high']:.6g} 회복을 시도했지만 종가가 구간 아래에 남았습니다.",
+                    "active_zone": zone,
+                    "next_check": "구간 상단 위 15분 확정봉 종가 회복 전까지 반등 확정 보류",
+                    "invalidation": f"15분 종가가 {zone['high']:.6g} 위로 회복"}
+        if latest["l"] <= zone["high"] and latest["c"] > zone["high"] and previous["c"] >= zone["low"]:
+            return {**base, "code": "SUPPORT_REACTION", "label": "지지 반응 확인",
+                    "evidence": f"15분 확정봉이 {zone['low']:.6g}~{zone['high']:.6g} 지지 구간을 시험한 뒤 위에서 마감했습니다.",
+                    "active_zone": zone,
+                    "next_check": "다음 15분 확정봉에서도 구간 상단 유지 여부 확인",
+                    "invalidation": f"15분 종가가 {zone['low']:.6g} 아래로 이탈"}
+    for zone in resistances:
+        if previous["c"] > zone["high"] and latest["c"] < zone["low"]:
+            return {**base, "code": "BREAKDOWN_WAIT_RETEST", "label": "하향 이탈 · 리테스트 대기",
+                    "evidence": f"15분 확정 종가가 {zone['low']:.6g}~{zone['high']:.6g} 구간을 위에서 아래로 이탈했습니다.",
+                    "active_zone": zone,
+                    "next_check": "다음 15분 확정봉이 이탈 구간을 재시험하고 아래에서 마감하는지 확인",
+                    "invalidation": f"15분 종가가 {zone['high']:.6g} 위로 재회복"}
+        if latest["h"] >= zone["low"] and latest["c"] < zone["low"] and previous["c"] <= zone["high"]:
+            return {**base, "code": "RESISTANCE_REJECTION", "label": "저항 거부 확인",
+                    "evidence": f"15분 확정봉이 {zone['low']:.6g}~{zone['high']:.6g} 저항 구간을 시험한 뒤 아래에서 마감했습니다.",
+                    "active_zone": zone,
+                    "next_check": "다음 15분 확정봉에서도 구간 하단 아래 유지 여부 확인",
+                    "invalidation": f"15분 종가가 {zone['high']:.6g} 위로 돌파"}
+    if nearest_support and nearest_resistance:
+        base["evidence"] = (
+            f"하단 {nearest_support['distance_pct']:+.2f}% / 상단 "
+            f"{nearest_resistance['distance_pct']:+.2f}% 사이입니다. 돌파·반등 확정 표현은 다음 15분 확정봉까지 보류합니다."
+        )
+    return base
+
+
+def _build_live_structure(
+    symbol: str,
+    rows_by_tf: dict[str, list[dict]],
+    live_market: dict,
+    failures: dict[str, str] | None = None,
+    *,
+    historical_candles=(),
+    history_failure: str | None = None,
+) -> dict:
+    """Build a fresh, display-only level projection from public closed candles."""
+
+    failures = dict(failures or {})
+    mark = live_market.get("mark") or live_market.get("last")
+    if not isinstance(mark, (int, float)) or not math.isfinite(mark) or mark <= 0.0:
+        return {"available": False, "quality": "unusable", "reason": "current mark unavailable",
+                "failures": failures, "observational_only": True}
+    candles: dict[Timeframe, tuple[CandleBar, ...]] = {}
+    timeframe_closes: dict[str, float] = {}
+    for tf, rows in rows_by_tf.items():
+        series = _rows_to_candles(rows)
+        if not series:
+            failures.setdefault(tf, "no closed candle")
+            continue
+        timeframe = Timeframe(tf)
+        candles[timeframe] = series
+        timeframe_closes[tf] = series[-1].close_time.timestamp()
+    if not candles:
+        return {"available": False, "quality": "unusable", "reason": "closed candles unavailable",
+                "failures": failures, "observational_only": True}
+    captured_at = datetime.now(timezone.utc)
+    watermark = max(series[-1].close_time for series in candles.values())
+    source_ms = live_market.get("source_time_ms")
+    source_at = captured_at
+    if isinstance(source_ms, (int, float)) and source_ms > 0:
+        source_at = min(captured_at, datetime.fromtimestamp(source_ms / 1000.0, tz=timezone.utc))
+    mark_observed = Observed(
+        value=float(mark),
+        meta=FieldMeta(
+            source="binance_usdm_public_desk",
+            event_time=source_at,
+            received_time=captured_at,
+            received_monotonic=time.monotonic(),
+            sequence=None,
+            quality=FieldQuality.VALID,
+        ),
+    )
+    state = DataHealthState.HEALTHY if not failures else DataHealthState.PARTIAL
+    identity = json.dumps({
+        "symbol": symbol,
+        "mark": round(float(mark), 12),
+        "watermark": watermark.isoformat(),
+        "closes": timeframe_closes,
+    }, sort_keys=True, separators=(",", ":"))
+    snapshot = SymbolSnapshot(
+        frame_id="desk-live-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:20],
+        symbol=symbol,
+        captured_at=captured_at,
+        coherent_watermark=watermark,
+        fields={"mark": mark_observed},
+        candles=candles,
+        data_health=DataHealth(state),
+        market_conditions=MarketConditionSet(
+            primary_regime=MarketRegime.UNKNOWN,
+            overlays=frozenset(), evidence=(), entered_at=watermark, revision=0,
+        ),
+    )
+    book = build_level_book(snapshot, _LIVE_LEVEL_CONFIG)
+    supports = [_live_level_item(level, float(mark), timeframe_closes) for level in book.supports]
+    resistances = [_live_level_item(level, float(mark), timeframe_closes) for level in book.resistances]
+    nodes = [_live_level_item(level, float(mark), timeframe_closes) for level in book.nodes]
+    try:
+        history = _historical_daily_structure(historical_candles, float(mark))
+    except Exception as exc:
+        history = {
+            "schema": "desk_historical_structure.v1", "available": False,
+            "observational_only": True, "quality": "unusable", "coverage": "incomplete",
+            "reason": f"{type(exc).__name__}: {exc}", "supports": [], "resistances": [],
+        }
+    if history_failure and not history.get("available"):
+        history["reason"] = history_failure
+    # This additive display plane intentionally does NOT enter SymbolSnapshot or
+    # ``build_level_book``.  The bot's fixed H1/H4 geometry is unchanged; only the
+    # Desk's long-memory map receives confirmed D1 historical swing facts.
+    combined_supports = [*supports, *((history.get("supports") or []) if history.get("available") else [])]
+    combined_resistances = [
+        *resistances, *((history.get("resistances") or []) if history.get("available") else [])
+    ]
+    plain = {
+        "supports": combined_supports,
+        "resistances": combined_resistances,
+        "nodes": nodes,
+        "structure_abstained_timeframes": list(book.structure_abstained_timeframes),
+    }
+    levels = _levels_kr(plain, float(mark))
+    zones = {
+        "supports": _cluster_live_zones(combined_supports, float(mark), "support"),
+        "resistances": _cluster_live_zones(combined_resistances, float(mark), "resistance"),
+        "micro_supports": _cluster_live_zones(
+            supports, float(mark), "support", structural=False
+        ),
+        "micro_resistances": _cluster_live_zones(
+            resistances, float(mark), "resistance", structural=False
+        ),
+    }
+    read = _live_structure_read(zones, rows_by_tf, float(mark))
+    round_below = [fact for fact in book.round_levels if fact.price < float(mark)]
+    round_above = [fact for fact in book.round_levels if fact.price > float(mark)]
+    references = []
+    if live_market.get("low") is not None:
+        references.append({"role": "support", "kind": "24h_low", "label": "24h 저점",
+                           "price": live_market["low"],
+                           "distance_pct": round((float(live_market["low"]) / float(mark) - 1) * 100, 4),
+                           "structural": False})
+    if live_market.get("high") is not None:
+        references.append({"role": "resistance", "kind": "24h_high", "label": "24h 고점",
+                           "price": live_market["high"],
+                           "distance_pct": round((float(live_market["high"]) / float(mark) - 1) * 100, 4),
+                           "structural": False})
+    if round_below:
+        fact = round_below[-1]
+        references.append({"role": "support", "kind": "round", "label": f"라운드 T{fact.tier}",
+                           "price": fact.price,
+                           "distance_pct": round((fact.price / float(mark) - 1) * 100, 4),
+                           "structural": False})
+    if round_above:
+        fact = round_above[0]
+        references.append({"role": "resistance", "kind": "round", "label": f"라운드 T{fact.tier}",
+                           "price": fact.price,
+                           "distance_pct": round((fact.price / float(mark) - 1) * 100, 4),
+                           "structural": False})
+    if history.get("available") and history.get("venue_listing_high") is not None:
+        venue_high = float(history["venue_listing_high"])
+        references.append({
+            "role": "resistance" if venue_high > float(mark) else "support",
+            "kind": "venue_listing_high",
+            "label": (
+                "상장 이후 확정 일봉 최고가"
+                if venue_high > float(mark) else "돌파된 상장 이후 확정 일봉 최고가"
+            ),
+            "price": venue_high,
+            "distance_pct": round((venue_high / float(mark) - 1) * 100, 4),
+            "structural": False,
+            "source_close_at": history.get("venue_listing_high_at"),
+        })
+    references.sort(key=lambda item: abs(float(item["distance_pct"])))
+    read["tactical_support"] = (zones["micro_supports"] or zones["supports"] or [None])[0]
+    read["tactical_resistance"] = (zones["micro_resistances"] or zones["resistances"] or [None])[0]
+    if (read.get("code") == "BETWEEN_LEVELS" and not zones["resistances"]
+            and history.get("available") and history.get("price_discovery")):
+        read.update({
+            "code": "VENUE_PRICE_DISCOVERY",
+            "label": "Binance 선물 가격 발견 구간",
+            "evidence": history.get("price_discovery_note"),
+            "next_check": "새 1일 확정봉의 반복 고점 또는 하위 시간축 저항 형성을 대기",
+            "invalidation": None,
+        })
+    elif read.get("code") == "BETWEEN_LEVELS" and not zones["resistances"]:
+        upper = next((item for item in references if item.get("role") == "resistance"), None)
+        read.update({
+            "code": "NO_CONFIRMED_OVERHEAD_STRUCTURE",
+            "label": (
+                "상장 이력 내 반복 저항 미관측"
+                if history.get("available") else "상단 1h+ 구조 미관측"
+            ),
+            "evidence": (
+                ("Binance USD-M 상장 이후 확정 일봉에서도 반복 확인된 상단 저항이 없습니다. "
+                 if history.get("available") else
+                 "현재 구조 창 위에는 확정된 1h+ 저항이 없습니다. ")
+                + (f"가까운 전술 참조는 {upper['label']} {upper['price']:.6g}"
+                   f"({upper['distance_pct']:+.2f}%)이며 구조 저항으로 승격하지 않습니다."
+                   if upper else "상단 참조도 없어 돌파 확정 표현을 보류합니다.")
+            ),
+        })
+    structural_closes = [timeframe_closes[tf] for tf in ("1h", "4h") if tf in timeframe_closes]
+    structural_at = max(structural_closes, default=None)
+    return {
+        "schema": "desk_live_structure.v1",
+        "available": True,
+        "observational_only": True,
+        "source": "Binance USD-M public GET · closed klines",
+        "as_of": captured_at.timestamp(),
+        "age_s": round(max(0.0, time.time() - captured_at.timestamp()), 2),
+        "structural_closed_at": structural_at,
+        "mark": float(mark),
+        "quality": "current" if book.quality.value == "valid" and not failures else "degraded",
+        "quality_reason": "; ".join(f"{tf}: {reason}" for tf, reason in sorted(failures.items())) or None,
+        "level_book_quality": book.quality.value,
+        "levels": levels,
+        "zones": zones,
+        "history": history,
+        "references": references,
+        "read": read,
+        "failures": failures,
+        "config_fingerprint": book.config_fingerprint,
+    }
 
 
 def _range_vol_kr(raw: str | None) -> list[dict]:
@@ -1640,7 +2823,7 @@ def _direction_live_regime(rows_1h: list, *, now: float | None = None) -> dict:
         candles = tuple(
             CandleBar(
                 open_time=datetime.fromtimestamp(float(row["t"]) / 1000.0, timezone.utc),
-                close_time=datetime.fromtimestamp(float(row["close_ms"]) / 1000.0, timezone.utc),
+                close_time=datetime.fromtimestamp((float(row["close_ms"]) + 1.0) / 1000.0, timezone.utc),
                 open=float(row["o"]), high=float(row["h"]), low=float(row["l"]),
                 close=float(row["c"]), volume=float(row["v"]),
                 taker_buy_volume=(float(row["taker_buy"]) if _finite(row.get("taker_buy")) else None),
@@ -2002,7 +3185,8 @@ _TF_CONSUMERS = {
 
 
 def _observation_catalog(rows_by_tf: dict, momentum_meta: dict, live_market: dict,
-                         panel: dict, snapshot: dict | None, *, now: float | None = None) -> dict:
+                         panel: dict, snapshot: dict | None, live_structure: dict | None = None,
+                         *, now: float | None = None) -> dict:
     """관찰 화면의 모든 현재 데이터에 source/event/receive/window/quality를 붙인다.
 
     값 자체를 재판정하지 않고 이미 검증된 producer 메타를 한 형상으로 모은다. 누락된
@@ -2077,6 +3261,34 @@ def _observation_catalog(rows_by_tf: dict, momentum_meta: dict, live_market: dic
             "endpoint": collector.get("endpoint"), "status": "missing", "quality": "missing",
             "quality_reason": collector.get("reason"), "role": collector.get("role"),
         })
+    structure = live_structure or {}
+    items.append({
+        "id": "desk:live_structure", "group": "실시간 구조 관찰",
+        "label": "지지·저항·매물 구간", "source": structure.get("source") or "Binance USD-M",
+        "endpoint": "/fapi/v1/klines → LevelBook", "event_time": structure.get("structural_closed_at"),
+        "received_at": structure.get("as_of"), "status": "closed_facts",
+        "quality": structure.get("quality") if structure.get("available") else "missing",
+        "quality_reason": structure.get("quality_reason") or structure.get("reason"),
+        "role": "display-only live structure; no order capability",
+    })
+    history = structure.get("history") or {}
+    items.append({
+        "id": "desk:historical_structure", "group": "장기 구조 기억",
+        "label": "상장 이후 일봉 지지·저항",
+        "source": history.get("source") or "Binance USD-M",
+        "endpoint": history.get("endpoint") or "/fapi/v1/klines · 1d paginated",
+        "event_time": history.get("last_closed_at"),
+        "received_at": structure.get("as_of"),
+        "window_start": history.get("first_open_at"),
+        "window_end": history.get("last_closed_at"),
+        "status": "closed_facts",
+        "quality": history.get("quality") if history.get("available") else "missing",
+        "quality_reason": history.get("reason"),
+        "role": (
+            f"display-only listing history · {history.get('bar_count')} closed D1 bars"
+            if history.get("available") else "display-only listing history unavailable"
+        ),
+    })
     snapshot_age = _direction_observation_age_min(snapshot.get("observed_at"), now=now_s) if snapshot else None
     if not snapshot:
         snapshot_quality = "missing"
@@ -2118,15 +3330,35 @@ def _observation_catalog(rows_by_tf: dict, momentum_meta: dict, live_market: dic
 def observe_extras(symbol: str, reader, tf: str = "15m") -> dict:
     """관찰 페이지 추가분: TF별 캔들(공개 klines)+마커, RSI 모멘텀, 활성 도면, flow 신선도."""
     tf = tf if tf in _CHART_TFS else "15m"
-    rows_by_tf = {}
+    rows_by_tf, kline_failures = _live_kline_windows(symbol)
     for mtf in _CHART_TFS:
-        rows_by_tf[mtf] = (
-            _cached(f"klines:{symbol}:{mtf}", _LIVE_KLINE_TTL_S, lambda m=mtf: _klines(symbol, m)) or []
-        )
-    candles = rows_by_tf[tf]
+        rows_by_tf.setdefault(mtf, [])
+    # Rendering 120 bars remains stable even though H1/H4 fetch a longer structural suffix.
+    candles = rows_by_tf[tf][-120:]
     momentum, momentum_meta, live_bar_flow = _direction_inputs_from_klines(rows_by_tf)
     live_regime = _direction_live_regime(rows_by_tf.get("1h") or [])
     live_market = _cached(f"live:{symbol}", 10.0, lambda: _live_market_snapshot(symbol)) or {}
+    try:
+        historical_candles = _historical_daily_window(symbol)
+        history_failure = None
+    except Exception as exc:
+        historical_candles = ()
+        history_failure = f"{type(exc).__name__}: {exc}"
+    try:
+        live_structure = _build_live_structure(
+            symbol,
+            rows_by_tf,
+            live_market,
+            kline_failures,
+            historical_candles=historical_candles,
+            history_failure=history_failure,
+        )
+    except Exception as exc:  # one derived plane must not erase price/chart/direction inputs
+        live_structure = {
+            "schema": "desk_live_structure.v1", "available": False,
+            "observational_only": True, "quality": "unusable",
+            "reason": f"{type(exc).__name__}: {exc}", "failures": kline_failures,
+        }
     markers = _cached(f"markers:{symbol}", 30.0, lambda: _fill_markers(symbol)) or []
 
     status = _cached("v3_status_light", 10.0, lambda: reader.v3_status()) or {}
@@ -2143,33 +3375,26 @@ def observe_extras(symbol: str, reader, tf: str = "15m") -> dict:
                 "funding_rate": row.get("funding_rate"),
             }
             break
-    # 방향 판독 — 스냅샷 레벨·수급·레짐 + 실시간 모멘텀/펀딩을 한 판으로 해석(표시 전용)
+    # 방향 판독 — 공개 확정봉 LevelBook·실시간 수급·레짐을 한 판으로 해석(표시 전용).
+    # 봇 저장본은 아래 감사 문맥으로만 남고 현재 방향/차트 레벨에는 절대 섞이지 않는다.
     snapshot = _latest_snapshot(symbol)
-    lv = {}
+    lv = live_structure.get("levels") or {}
     bot_regime = None
     if snapshot:
-        try:
-            raw_levels = json.loads(snapshot.get("levels_json") or "{}") or {}
-        except Exception:
-            raw_levels = {}
-        # 저장 레벨의 좌표는 보존하되 거리는 현재 공개 mark로 다시 계산한다. freshness gate를
-        # 통과하지 못한 레벨은 아래 방향 엔진에서 context-only라 점수에는 들어가지 않는다.
-        lv = _levels_kr(
-            raw_levels,
-            live_market.get("mark") or raw_levels.get("mark_price") or snapshot.get("mark_price"),
-        )
         bot_regime = REGIME_KR.get(snapshot.get("regime"), snapshot.get("regime"))
-    observation_age_min = None
-    if snapshot:
-        observation_age_min = _direction_observation_age_min(snapshot.get("observed_at"))
+    observation_age_min = (
+        float(live_structure.get("age_s") or 0.0) / 60.0
+        if live_structure.get("available") else None
+    )
+    live_quality = live_structure.get("level_book_quality")
     direction = _direction_read(
         momentum, live_bar_flow, lv, plan, live_regime.get("label"),
         live_market.get("funding_rate"),
         observation_age_min=observation_age_min,
         funding_age_min=_direction_observation_age_min(live_market.get("observed_at")),
         observation_quality={
-            "data_health": snapshot.get("data_health") if snapshot else None,
-            "level_book_quality": snapshot.get("level_book_quality") if snapshot else None,
+            "data_health": "healthy" if live_structure.get("quality") == "current" else "partial",
+            "level_book_quality": live_quality,
         },
         momentum_meta=momentum_meta,
         regime_meta=live_regime,
@@ -2181,13 +3406,16 @@ def observe_extras(symbol: str, reader, tf: str = "15m") -> dict:
 
     extras = {"candles": candles, "chart_tf": tf, "momentum": momentum,
               "momentum_meta": momentum_meta,
-              "markers": markers, "plan": plan, "flow": flow, "direction": direction}
+              "markers": markers, "plan": plan, "flow": flow, "direction": direction,
+              "live_structure": live_structure,
+              "live_bar_flow": live_bar_flow,
+              "kline_failures": kline_failures}
     # 방향 데이터 패널 (2026-08-02) — 축별 TTL 캐시라 가볍다. AI 판독은 LLM 생성이 수십 초라
     # 페이지 로딩을 막지 않도록 별도 엔드포인트(/api/observe/ai)로 분리 — UI 가 비동기로 채운다.
     panel = direction_panel(symbol)
     extras["direction_panel"] = panel
     extras["data_catalog"] = _observation_catalog(
-        rows_by_tf, momentum_meta, live_market, panel, snapshot
+        rows_by_tf, momentum_meta, live_market, panel, snapshot, live_structure
     )
     return extras
 
@@ -2562,6 +3790,10 @@ def _replay_scorecards() -> dict:
                 continue
             closes = row.get("closes") or 0
             candidates = row.get("candidates") or 0
+            # batch_version 6 개명(실현 청산 곡선 낙폭 — 미실현 미포함). 구판 행은 구 키 폴백.
+            dd_fraction = row.get(
+                "max_realized_drawdown_fraction", row.get("max_drawdown_fraction")
+            )
             if closes:
                 verdict = "measured"
             elif candidates:
@@ -2577,6 +3809,8 @@ def _replay_scorecards() -> dict:
                 "playbook": row.get("playbook_id"),
                 "playbook_steps": len(row.get("playbook_steps") or []),
                 "manage_mode": row.get("manage_mode"),
+                # 억제 크기(액션별, 하한) — batch_version 6 부터. 구판 행 = None(미기재).
+                "manage_suppressed": row.get("manage_suppressed_by_action"),
                 # 과적합 가드(A6) — 이 성적이 창의 마지막 20%(홀드아웃)에서도 같은 부호였는가.
                 # batch_version<=4 행은 키가 없어 None = "미측정"이고, 그 부재를 화면이 말한다
                 # (없는 라벨을 지어내지도, 침묵해 통과처럼 보이게 하지도 않는다).
@@ -2593,7 +3827,7 @@ def _replay_scorecards() -> dict:
                 "net_r": round(row["net_r_sum"], 2) if row.get("net_r_sum") is not None else None,
                 "win_rate_pct": round(row["win_rate"] * 100, 1) if row.get("win_rate") is not None else None,
                 "profit_factor": row.get("profit_factor"),
-                "max_dd_pct": round(row["max_drawdown_fraction"] * 100, 2) if row.get("max_drawdown_fraction") is not None else None,
+                "max_dd_pct": round(dd_fraction * 100, 2) if dd_fraction is not None else None,
                 "warnings": row.get("warnings") or [],
             })
     return out
@@ -3430,9 +4664,9 @@ def _arsenal_specs() -> dict:
     생성기의 두 용도: ①프롬프트에 실존 전략·**오버라이드 가능한** 파라미터만 제시 ②산출 번들의
     strategy_id 를 SPEC 로 선제 검증(드라이버 fail-closed 의 앞단 정직 오류).
 
-    ``parameters`` 는 SPEC 선언 전량이 아니라 **런타임에 읽히는 다이얼**만이다: 도면 생성자로
-    주입돼 인스턴스에 굳는 키(``construction_bound_parameters``)는 오버라이드해도 거동이 안 바뀌
-    므로 애초에 메뉴에 올리지 않는다(올리면 LLM 이 반드시 거절될 번들을 만든다).
+    ``parameters`` 는 조립이 실제 소비할 수 있는 SPEC 선언 전량이다. 도면 생성자로 주입되는 키
+    (``construction_bound_parameters``)도 manifest의 deterministic ``blueprint_factory``가 override
+    적용 뒤 재조립하므로 정상 변주 축이다. ``construction_bound``는 UI 설명용 provenance로만 남긴다.
     """
     def _produce():
         from auto_trade.app.composition import assemble_weapons, discover_weapon_manifests
@@ -3444,7 +4678,7 @@ def _arsenal_specs() -> dict:
         out = {}
         for spec in weapons.strategy_registry.active_specs:
             frozen = bound.get(spec.strategy_id, set())
-            keys = sorted(set(spec.parameters) - frozen)
+            keys = sorted(spec.parameters)
             out[spec.strategy_id] = {
                 "label": spec.label,
                 "style": spec.style,
@@ -3573,8 +4807,8 @@ def generate_bundle_from_draft(draft_id: int, draft_text: str) -> dict:
 def strategy_dials(strategy_id: str) -> dict:
     """변주 폼 재료 — 그 전략의 오버라이드 가능한 다이얼과 **현재값**.
 
-    생성자로 굳은 키(construction_bound)는 값을 바꿔도 거동이 안 바뀌므로 목록에 올리지 않고,
-    "왜 없는지"를 같이 내보낸다(빈칸을 이유 없이 숨기지 않는다).
+    생성자로 주입되는 키(construction_bound)도 blueprint factory가 도면을 재조립하므로 목록에
+    포함한다. 메타데이터를 같이 내보내 UI가 런타임-read 다이얼과 재조립 다이얼을 구분할 수 있다.
     """
     specs = _arsenal_specs()
     if not specs:
@@ -3590,12 +4824,17 @@ def strategy_dials(strategy_id: str) -> dict:
         "style": spec["style"],
         "sides": spec["sides"],
         "dials": [
-            {"key": key, "value": values.get(key), "numeric": isinstance(values.get(key), (int, float))}
+            {
+                "key": key,
+                "value": values.get(key),
+                "numeric": isinstance(values.get(key), (int, float)),
+                "construction_bound": key in set(spec.get("construction_bound") or []),
+            }
             for key in spec.get("parameters") or []
         ],
         "construction_bound": spec.get("construction_bound") or [],
         "note": "값을 바꾸면 번들로 저장되고 백테스트 '번들' 드롭다운에서 그대로 실행됩니다. "
-                "생성자 바인딩 다이얼은 오버라이드해도 거동이 바뀌지 않아 목록에서 제외합니다.",
+                "생성자 바인딩 다이얼은 저장된 값으로 도면을 다시 조립합니다.",
     }
 
 
@@ -3683,6 +4922,9 @@ _COMPARE_ROWS: tuple[tuple[str, str, str, int, str], ...] = (
     ("깔때기", "risk_evaluations", "리스크 판정", 0, ""),
     ("깔때기", "entry_fills", "진입 체결", 0, ""),
     ("깔때기", "closes", "청산", 0, ""),
+    # 매뉴얼-only 채점이 억제한 격자 재량 액션 총수 — 성적표 자기 한계의 크기(하한: 생산 지점
+    # 폐쇄·스텝 발화 틱은 미포함, driver.REPLAY_MANAGE_MODE_NOTE). 구판 성적표는 None=미기재.
+    ("깔때기", "manage_suppressed_total", "격자 억제(하한)", 0, "건"),
     ("성적", "win_rate_pct", "승률", 1, "%"),
     ("성적", "net_r_sum", "합계 net-R", 2, "R"),
     ("성적", "expectancy_r", "기대값", 2, "R"),
@@ -3690,7 +4932,9 @@ _COMPARE_ROWS: tuple[tuple[str, str, str, int, str], ...] = (
     ("성적", "realized_pnl", "실현손익", 2, "USDT"),
     ("성적", "return_pct", "수익률", 2, "%"),
     ("성적", "fees_paid", "수수료", 2, "USDT"),
-    ("성적", "max_drawdown_pct", "최대 낙폭", 2, "%"),
+    # 실현 청산 곡선 낙폭(미실현 미포함 — report_version 4 개명 축). 라이브 시가평가 낙폭과
+    # 라벨을 갈라 비교 금지 계약(driver.ReplayEconomics)을 표시 계층까지 유지한다.
+    ("성적", "max_drawdown_pct", "최대 낙폭(실현 청산)", 2, "%"),
     ("홀드아웃", "holdout_is_r", "학습구간(IS) 기대값", 2, "R"),
     ("홀드아웃", "holdout_oos_r", "홀드아웃(OOS) 기대값", 2, "R"),
     ("홀드아웃", "holdout_oos_closes", "홀드아웃 청산", 0, ""),
@@ -3720,7 +4964,8 @@ def _run_report_entry(run_dir: Path) -> dict | None:
         completed_at = None
     win_rate = _num(econ.get("win_rate"))
     ret = _num(econ.get("return_fraction"))
-    dd = _num(econ.get("max_drawdown_fraction"))
+    # report_version 4 개명(실현 청산 곡선 낙폭 — 미실현 미포함). 구판 리포트는 구 키 폴백.
+    dd = _num(econ.get("max_realized_drawdown_fraction", econ.get("max_drawdown_fraction")))
     return {
         "id": f"run:{run_dir.name}",
         "source": "run",
@@ -3732,6 +4977,9 @@ def _run_report_entry(run_dir: Path) -> dict | None:
         "strategy_id": bundle.get("strategy_id"),
         "bundle_id": bundle.get("bundle_id"),
         "manage_mode": doc.get("manage_mode"),
+        "manage_mode_note": doc.get("manage_mode_note"),
+        # 억제 크기(액션별) — 판 3 이하 리포트는 키 부재 = None(크기 미기재 성적표).
+        "manage_suppressed_by_action": funnel.get("manage_suppressed_by_action"),
         "completed_at": completed_at,
         "metrics": {
             "ticks": _num(funnel.get("ticks")),
@@ -3749,6 +4997,11 @@ def _run_report_entry(run_dir: Path) -> dict | None:
             "return_pct": None if ret is None else round(ret * 100, 2),
             "fees_paid": _num(econ.get("fees_paid")),
             "max_drawdown_pct": None if dd is None else round(dd * 100, 2),
+            "manage_suppressed_total": (
+                sum(sup.values())
+                if isinstance(sup := funnel.get("manage_suppressed_by_action"), dict)
+                else None
+            ),
             "holdout_is_r": None,
             "holdout_oos_r": None,
             "holdout_oos_closes": None,
@@ -3780,7 +5033,8 @@ def _batch_entries(path: Path) -> list[dict]:
         if not sid:
             continue
         ret = _num(row.get("return_fraction"))
-        dd = _num(row.get("max_drawdown_fraction"))
+        # batch_version 6 개명(실현 청산 곡선 낙폭 — 미실현 미포함). 구판 행은 구 키 폴백.
+        dd = _num(row.get("max_realized_drawdown_fraction", row.get("max_drawdown_fraction")))
         win = _num(row.get("win_rate"))
         out.append({
             "id": f"batch:{path.name}#{sid}",
@@ -3812,6 +5066,11 @@ def _batch_entries(path: Path) -> list[dict]:
                 "return_pct": None if ret is None else round(ret * 100, 2),
                 "fees_paid": _num(row.get("fees_paid")),
                 "max_drawdown_pct": None if dd is None else round(dd * 100, 2),
+                "manage_suppressed_total": (
+                    sum(sup.values())
+                    if isinstance(sup := row.get("manage_suppressed_by_action"), dict)
+                    else None
+                ),
                 "holdout_is_r": _num(row.get("split_is_expectancy_r")),
                 "holdout_oos_r": _num(row.get("split_oos_expectancy_r")),
                 "holdout_oos_closes": _num(row.get("split_oos_closes")),

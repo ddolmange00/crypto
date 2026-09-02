@@ -27,6 +27,17 @@ class FieldValueKind(str, Enum):
     NUMBER = "number"
 
 
+class DerivedOrgan(str, Enum):
+    TREND = "trend"
+    BAR_FLOW = "bar_flow"
+    RANGE_VOL = "range_vol"
+
+
+class OrganCutoffPolicy(str, Enum):
+    INCLUDE_LATEST_CLOSED = "include_latest_closed"
+    PRIOR_PREFIX = "prior_prefix"
+
+
 @dataclass(frozen=True)
 class StrategyFieldRequirement:
     name: str
@@ -46,6 +57,122 @@ class StrategyFieldRequirement:
         if any(not math.isfinite(value) or value < 0 for value in ages):
             raise ValueError("field requirement freshness must be finite and non-negative")
         object.__setattr__(self, "allowed_sources", sources)
+
+
+@dataclass(frozen=True)
+class MacroRequirement:
+    """Session-aware declaration for a strategy that explicitly needs the N5 macro fact.
+
+    Coverage is evaluated only over ``required_fields``.  A strategy may therefore declare the
+    smallest relation vector its detector actually needs without making optional vendors a global
+    prerequisite.  ``accept_session_closed`` is strategy philosophy, not an environment mode: a
+    slow background relation may accept the last close, while an open-session lead/lag detector may
+    intentionally abstain outside the US session.
+    """
+
+    name: str
+    required_fields: frozenset[str]
+    minimum_coverage: float
+    accept_session_closed: bool
+    max_context_age_seconds: float
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "name", _required(self.name, "macro requirement name"))
+        required_fields = frozenset(
+            _required(value, "macro required field").upper()
+            for value in self.required_fields
+        )
+        if not required_fields:
+            raise ValueError("required_fields must be non-empty")
+        if (
+            isinstance(self.minimum_coverage, bool)
+            or not isinstance(self.minimum_coverage, (int, float))
+            or not math.isfinite(float(self.minimum_coverage))
+            or not 0.0 < float(self.minimum_coverage) <= 1.0
+        ):
+            raise ValueError("minimum_coverage must be finite in (0, 1]")
+        if not isinstance(self.accept_session_closed, bool):
+            raise ValueError("accept_session_closed must be a bool")
+        if (
+            isinstance(self.max_context_age_seconds, bool)
+            or not isinstance(self.max_context_age_seconds, (int, float))
+            or not math.isfinite(float(self.max_context_age_seconds))
+            or float(self.max_context_age_seconds) <= 0.0
+        ):
+            raise ValueError("max_context_age_seconds must be finite and positive")
+        object.__setattr__(self, "required_fields", required_fields)
+        object.__setattr__(self, "minimum_coverage", float(self.minimum_coverage))
+        object.__setattr__(
+            self, "max_context_age_seconds", float(self.max_context_age_seconds)
+        )
+
+
+@dataclass(frozen=True)
+class OrganRequirement:
+    """Declarative contract for a detector consuming one shared derived-fact block."""
+
+    organ: DerivedOrgan
+    timeframe: Timeframe
+    members: frozenset[str]
+    formula_version: str
+    cutoff_policy: OrganCutoffPolicy = OrganCutoffPolicy.INCLUDE_LATEST_CLOSED
+    ema_period_parameters: Tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.organ, DerivedOrgan):
+            raise ValueError("organ must be a DerivedOrgan")
+        if not isinstance(self.timeframe, Timeframe):
+            raise ValueError("organ timeframe must be a Timeframe")
+        if not isinstance(self.cutoff_policy, OrganCutoffPolicy):
+            raise ValueError("cutoff_policy must be an OrganCutoffPolicy")
+        members = frozenset(_required(value, "organ member") for value in self.members)
+        ema_parameters = tuple(
+            _required(value, "organ EMA period parameter")
+            for value in self.ema_period_parameters
+        )
+        if len(set(ema_parameters)) != len(ema_parameters):
+            raise ValueError("duplicate organ EMA period parameter")
+        if not members and not ema_parameters:
+            raise ValueError("organ members or EMA period parameters must be non-empty")
+        if ema_parameters and self.organ is not DerivedOrgan.TREND:
+            raise ValueError("EMA period parameters are valid only for the trend organ")
+        allowed = {
+            DerivedOrgan.TREND: {"slope_atr_per_bar"},
+            DerivedOrgan.BAR_FLOW: {
+                "delta_ratio",
+                "delta_z",
+                "cvd_slope",
+                "divergence",
+            },
+            DerivedOrgan.RANGE_VOL: {"gk_vol", "rs_vol", "gk_pct"},
+        }[self.organ]
+        unknown = {
+            member
+            for member in members
+            if member not in allowed
+            and not (
+                self.organ is DerivedOrgan.TREND
+                and member.startswith("ema:")
+                and member.split(":", 1)[1].isdigit()
+                and int(member.split(":", 1)[1]) >= 2
+            )
+        }
+        if unknown:
+            raise ValueError(f"unsupported {self.organ.value} organ members: {sorted(unknown)}")
+        object.__setattr__(self, "members", members)
+        object.__setattr__(self, "ema_period_parameters", ema_parameters)
+        object.__setattr__(
+            self, "formula_version", _required(self.formula_version, "organ formula version")
+        )
+
+    def resolved_members(self, parameters: Mapping[str, float]) -> frozenset[str]:
+        resolved = set(self.members)
+        for name in self.ema_period_parameters:
+            value = parameters[name]
+            if not float(value).is_integer() or int(value) < 2:
+                raise ValueError("organ EMA period parameter must be an integer of at least two")
+            resolved.add(f"ema:{int(value)}")
+        return frozenset(resolved)
 
 
 @dataclass(frozen=True)
@@ -128,6 +255,10 @@ class StrategySpec:
     field_requirements: Tuple[StrategyFieldRequirement, ...] = ()
     candle_requirements: Tuple[CandleRequirement, ...] = ()
     disabled_reason: str = ""
+    # Kept after the pre-existing defaults so an older positional construction cannot silently
+    # reinterpret its final ``disabled_reason`` argument as a macro declaration.
+    macro_requirements: Tuple[MacroRequirement, ...] = ()
+    organ_requirements: Tuple[OrganRequirement, ...] = ()
 
     def __post_init__(self) -> None:
         for name in ("strategy_id", "label", "family", "style", "blueprint_id"):
@@ -158,6 +289,28 @@ class StrategySpec:
             raise ValueError("candle_requirements must contain typed requirements")
         if len({item.timeframe for item in candle_requirements}) != len(candle_requirements):
             raise ValueError("duplicate candle requirement")
+        macro_requirements = tuple(self.macro_requirements)
+        if any(not isinstance(item, MacroRequirement) for item in macro_requirements):
+            raise ValueError("macro_requirements must contain typed requirements")
+        if len({item.name for item in macro_requirements}) != len(macro_requirements):
+            raise ValueError("duplicate macro requirement")
+        organ_requirements = tuple(self.organ_requirements)
+        if any(not isinstance(item, OrganRequirement) for item in organ_requirements):
+            raise ValueError("organ_requirements must contain typed requirements")
+        organ_keys = {
+            (item.organ, item.timeframe, item.cutoff_policy)
+            for item in organ_requirements
+        }
+        if len(organ_keys) != len(organ_requirements):
+            raise ValueError("duplicate organ requirement")
+        candle_timeframes = {item.timeframe for item in candle_requirements}
+        if any(item.timeframe not in candle_timeframes for item in organ_requirements):
+            raise ValueError("organ requirement must share a declared candle timeframe")
+        requires_macro_evidence = EvidenceGroup.CROSS_ASSET_MACRO in required_evidence
+        if bool(macro_requirements) != requires_macro_evidence:
+            raise ValueError(
+                "macro_requirements and CROSS_ASSET_MACRO required_evidence must be declared together"
+            )
         if not isinstance(self.disabled_reason, str):
             raise ValueError("disabled_reason must be a string")
         disabled_reason = self.disabled_reason.strip()
@@ -183,6 +336,15 @@ class StrategySpec:
                     raise ValueError("candle window parameter is not declared")
                 if float(value) <= 0 or not float(value).is_integer():
                     raise ValueError("candle window parameter must be a positive integer")
+        for requirement in organ_requirements:
+            for name in requirement.ema_period_parameters:
+                value = parameters.get(name)
+                if value is None:
+                    raise ValueError("organ EMA period parameter is not declared")
+                if float(value) < 2 or not float(value).is_integer():
+                    raise ValueError(
+                        "organ EMA period parameter must be an integer of at least two"
+                    )
         object.__setattr__(self, "detector_ids", detector_ids)
         object.__setattr__(self, "required_evidence", required_evidence)
         object.__setattr__(self, "parameters", MappingProxyType(parameters))
@@ -190,13 +352,19 @@ class StrategySpec:
         object.__setattr__(self, "allowed_regimes", allowed_regimes)
         object.__setattr__(self, "field_requirements", field_requirements)
         object.__setattr__(self, "candle_requirements", candle_requirements)
+        object.__setattr__(self, "macro_requirements", macro_requirements)
+        object.__setattr__(self, "organ_requirements", organ_requirements)
         object.__setattr__(self, "disabled_reason", disabled_reason)
 
 
 __all__ = [
     "CandleRequirement",
+    "DerivedOrgan",
     "FieldValueKind",
     "GapPolicy",
+    "MacroRequirement",
+    "OrganCutoffPolicy",
+    "OrganRequirement",
     "StrategyFieldRequirement",
     "StrategySpec",
     "StrategyState",

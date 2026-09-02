@@ -614,3 +614,57 @@ def test_protection_ack_identity_binds_parent_and_protective_order() -> None:
         )
     with pytest.raises(ValueError, match="payload digest mismatch"):
         replace(first, parent_client_order_id="tampered-parent-order")
+
+
+def test_multi_parent_protection_topology_is_deterministic_and_residual_bounded() -> None:
+    protection = import_module("auto_trade.execute.protection")
+
+    planned = protection.plan_protection_topology(
+        idempotency_key="mng-partial-1",
+        residual_quantity=0.75,
+        funded_parents=(("entry-b", 0.40), ("entry-a", 0.60)),
+    )
+    reordered = protection.plan_protection_topology(
+        idempotency_key="mng-partial-1",
+        residual_quantity=0.75,
+        funded_parents=(("entry-a", 0.60), ("entry-b", 0.40)),
+    )
+
+    assert planned == reordered
+    assert tuple(item.parent_client_order_id for item in planned) == (
+        "entry-a",
+        "entry-b",
+    )
+    assert tuple(item.protected_quantity for item in planned) == pytest.approx((0.60, 0.15))
+    assert all(item.protective_client_order_id.startswith("mng-protect:mng-partial-1:") for item in planned)
+
+    first_only = protection.plan_protection_topology(
+        idempotency_key="mng-partial-1",
+        residual_quantity=0.50,
+        funded_parents=(("entry-b", 0.40), ("entry-a", 0.60)),
+    )
+    assert len(first_only) == 1
+    assert first_only[0].parent_client_order_id == "entry-a"
+    assert first_only[0].protected_quantity == pytest.approx(0.50)
+
+
+@pytest.mark.parametrize(
+    ("parents", "residual", "message"),
+    [
+        ((("entry-a", 0.6), ("entry-a", 0.4)), 0.5, "unique"),
+        ((("entry-a", 0.0),), 0.5, "positive"),
+        ((("entry-a", float("nan")),), 0.5, "finite"),
+        ((("entry-a", 0.4),), 0.5, "capacity"),
+    ],
+)
+def test_multi_parent_protection_topology_rejects_ambiguous_or_insufficient_inputs(
+    parents, residual, message
+) -> None:
+    protection = import_module("auto_trade.execute.protection")
+
+    with pytest.raises(ValueError, match=message):
+        protection.plan_protection_topology(
+            idempotency_key="mng-partial-2",
+            residual_quantity=residual,
+            funded_parents=parents,
+        )

@@ -11,8 +11,11 @@ from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.models import AnchorKind, EvidenceGroup, Side
 from auto_trade.strategy.pattern_primitives import PatternGeometry
 from auto_trade.weapons.C1_topping_reversal_swing.detectors import (
+    DoubleBottomStructureDetector,
     DoubleTopStructureDetector,
+    FallingWedgeStructureDetector,
     HeadShouldersStructureDetector,
+    InverseHeadShouldersStructureDetector,
     RisingWedgeStructureDetector,
 )
 from auto_trade.weapons.C1_topping_reversal_swing.manifest import WEAPON
@@ -113,11 +116,24 @@ def _context(series, *, parameters=None):
     )
 
 
-def _opinion(detection):
+def _reflect(series, axis=210.0):
+    return tuple(
+        replace(
+            bar,
+            open=axis - bar.open,
+            high=axis - bar.low,
+            low=axis - bar.high,
+            close=axis - bar.close,
+        )
+        for bar in series
+    )
+
+
+def _opinion(detection, *, side=Side.SHORT):
     return combine_detections(
         WEAPON.spec,
         (detection,),
-        side=Side.SHORT,
+        side=side,
         symbol="BTCUSDT",
         frame_id="frame-1",
         evaluated_at=NOW,
@@ -157,6 +173,40 @@ def test_c1_subtype_detectors_emit_short_closed_pattern_geometry(
     forbidden = {"entry_price", "stop_loss", "take_profit", "qty", "leverage", "order_type"}
     assert forbidden.isdisjoint(detection.__dataclass_fields__)
     assert forbidden.isdisjoint(detection.facts)
+
+
+@pytest.mark.parametrize(
+    ("detector", "series", "pattern_type"),
+    (
+        (DoubleBottomStructureDetector(), _double_top(), "double_bottom"),
+        (
+            InverseHeadShouldersStructureDetector(),
+            _head_shoulders(),
+            "inverse_head_shoulders",
+        ),
+        (FallingWedgeStructureDetector(), _rising_wedge(), "falling_wedge"),
+    ),
+)
+def test_c1_long_detectors_are_price_reflections_without_future_bars(
+    detector, series, pattern_type
+) -> None:
+    reflected = _reflect(series)
+    detection = detector.evaluate(_context(reflected))
+
+    assert detection is not None
+    assert detection.side is Side.LONG
+    assert detection.observed_at == reflected[-1].close_time
+    assert detection.facts["pattern_type"] == pattern_type
+    neckline = next(
+        anchor for anchor in detection.micro_anchors
+        if anchor.kind is AnchorKind.PATTERN_NECKLINE
+    )
+    invalidation = next(
+        anchor for anchor in detection.micro_anchors
+        if anchor.kind.value == "pattern_invalidity"
+    )
+    assert neckline.role.value == "resistance"
+    assert invalidation.role.value == "support"
 
 
 def test_double_top_requires_strict_closed_break_and_prior_uptrend() -> None:
@@ -264,11 +314,62 @@ def test_c1_blueprint_rejects_when_source_breakdown_no_longer_confirms() -> None
     assert result.code == "pattern_breakdown_not_confirmed"
 
 
-def test_c1_manifest_is_short_only_with_exact_three_subtype_detectors() -> None:
-    assert WEAPON.spec.supported_sides == frozenset({Side.SHORT})
+def test_c1_long_blueprint_has_mirrored_stop_target_and_trigger_geometry() -> None:
+    series = _reflect(_double_top())
+    snapshot = _snapshot(regime=MarketRegime.TREND, m15=series)
+    detection = DoubleBottomStructureDetector().evaluate(_context(series))
+    assert detection is not None
+
+    result = materialize_scenario(
+        _opinion(detection, side=Side.LONG),
+        _book(),
+        snapshot,
+        BlueprintRegistry((WEAPON.blueprint,)),
+    )
+
+    assert result.action is MaterializationAction.MATERIALIZED
+    assert result.candidate is not None
+    candidate = result.candidate
+    assert candidate.side is Side.LONG
+    assert candidate.legs[0].trigger.event == "c1_bottoming_neckline_retest"
+    assert candidate.invalidation.boundary < candidate.legs[0].band.low
+    assert candidate.payoff.targets[0].band.low > candidate.legs[0].band.high
+
+
+def test_c1_long_apex_pattern_fails_closed_when_boundary_geometry_is_missing() -> None:
+    series = _reflect(_rising_wedge())
+    detection = FallingWedgeStructureDetector().evaluate(_context(series))
+    assert detection is not None
+    geometry = detection.micro_anchors[0].geometry_payload
+    assert isinstance(geometry, PatternGeometry)
+    malformed = replace(geometry, apex_index=None)
+    detection = replace(
+        detection,
+        micro_anchors=tuple(
+            replace(anchor, geometry_payload=malformed)
+            for anchor in detection.micro_anchors
+        ),
+    )
+
+    result = materialize_scenario(
+        _opinion(detection, side=Side.LONG),
+        _book(),
+        _snapshot(regime=MarketRegime.TREND, m15=series),
+        BlueprintRegistry((WEAPON.blueprint,)),
+    )
+
+    assert result.action is MaterializationAction.REJECT
+    assert result.code == "pattern_boundary_geometry_missing"
+
+
+def test_c1_manifest_is_direction_symmetric_with_exact_six_subtype_detectors() -> None:
+    assert WEAPON.spec.supported_sides == frozenset({Side.LONG, Side.SHORT})
     assert WEAPON.spec.required_evidence == frozenset({EvidenceGroup.STRUCTURE})
     assert WEAPON.spec.detector_ids == (
         "c1_double_top_structure",
         "c1_head_shoulders_structure",
         "c1_rising_wedge_structure",
+        "c1_double_bottom_structure",
+        "c1_inverse_head_shoulders_structure",
+        "c1_falling_wedge_structure",
     )

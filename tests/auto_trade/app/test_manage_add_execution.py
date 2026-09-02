@@ -886,6 +886,127 @@ def test_blended_rearm_arms_one_stop_per_parent_no_crash(tmp_path) -> None:
     assert all(leg.stop_price == pytest.approx(63000.0) for leg in new_stops)
 
 
+def test_partial_decision_records_and_executes_the_same_pit_parent_topology(tmp_path) -> None:
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    before = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    assert _run_add(assembled, pipeline, _add_intent(before)) is True
+
+    from auto_trade.manage.intent import BracketSupersede, ReduceDirective
+
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    plan = _hold_plan(position)
+    reduce_quantity = position.open_quantity * 0.25
+    residual = position.open_quantity - reduce_quantity
+    directive = ReduceDirective(
+        approval=replace(
+            _reduce_approval(position),
+            quantity=reduce_quantity,
+            close_position=False,
+            source_decision_id=plan.decision.decision_id,
+        ),
+        supersede=BracketSupersede(
+            reason="test residual topology",
+            residual_quantity=residual,
+            full_close=False,
+            scope=SupersedeScope.ALL_PROTECTIVE_LEGS,
+        ),
+    )
+    plan = replace(plan, directive=directive)
+
+    topology = pipeline._expected_residual_protection_topology(
+        plan,
+        position,
+        as_of=_ADD_NOW + timedelta(seconds=1),
+    )
+    assert topology is not None
+    assert len(topology) == 2
+    assert sum(item.protected_quantity for item in topology) == pytest.approx(residual)
+
+    armed = pipeline._arm_stop(
+        plan.decision.idempotency_key,
+        position,
+        63000.0,
+        residual,
+        _ADD_MARK,
+        _lease(assembled),
+        _ADD_NOW + timedelta(seconds=1),
+        enforce_loss_side=False,
+        source_decision_id=plan.decision.decision_id,
+        expected_protection_topology=topology,
+    )
+    assert armed == frozenset(item.protective_client_order_id for item in topology)
+
+
+def test_add_intervention_runner_cap_is_folded_into_journal_topology(tmp_path) -> None:
+    """Zeno 캡의 단일 소유 = 순수 lane (2렌즈 REFUTE 채택, 2026-09-02).
+
+    ADD 개입 뒤 pinned floor 를 넘는 partial 요청은 **plan 조립 지점**(service
+    ``_cap_partial_directive_to_runner_floor``)에서 수량·잔여가 함께 캡되고, 저널/expected
+    topology 는 그 캡된 plan 을 읽는다 — app 집행기가 수량을 처음 바꾸면 topology 가드가 캡
+    재시도마다 fail-closed 되고 semantic replay digest 가 DIVERGED 로 오염되는 결함의 잠금.
+    """
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    before = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    assert _run_add(assembled, pipeline, _add_intent(before)) is True
+
+    from types import SimpleNamespace
+
+    from auto_trade.manage.intent import BracketSupersede, ReduceDirective
+    from auto_trade.manage.service import (
+        REASON_ACCEPTED,
+        _cap_partial_directive_to_runner_floor,
+    )
+
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    allowed = position.open_quantity * 0.10
+    floor = position.open_quantity - allowed
+    position = replace(position, tp1_residual_floor=floor)
+    plan = _hold_plan(position)
+    requested = position.open_quantity * 0.25
+    directive = ReduceDirective(
+        approval=replace(
+            _reduce_approval(position),
+            quantity=requested,
+            close_position=False,
+            source_decision_id=plan.decision.decision_id,
+        ),
+        supersede=BracketSupersede(
+            reason="test capped residual topology",
+            residual_quantity=position.open_quantity - requested,
+            full_close=False,
+            scope=SupersedeScope.ALL_PROTECTIVE_LEGS,
+        ),
+    )
+
+    # 순수 lane 캡 — frame.position 계약면(partial_residual_floor·open_quantity)만 읽는다.
+    capped, reason = _cap_partial_directive_to_runner_floor(
+        directive,
+        SimpleNamespace(
+            position=SimpleNamespace(
+                partial_residual_floor=floor, open_quantity=position.open_quantity
+            )
+        ),
+    )
+    assert reason == REASON_ACCEPTED
+    assert capped is not None
+    assert capped.approval.quantity == pytest.approx(allowed)
+    assert capped.supersede.residual_quantity == pytest.approx(floor)
+
+    # 캡된 plan 에서 만든 기대 topology 가 실 잔여(= floor)를 정확히 덮는다.
+    plan = replace(plan, directive=capped)
+    topology = pipeline._expected_residual_protection_topology(
+        plan,
+        position,
+        as_of=_ADD_NOW + timedelta(seconds=1),
+    )
+    assert topology is not None
+    assert sum(item.protected_quantity for item in topology) == pytest.approx(
+        capped.supersede.residual_quantity
+    )
+
+
 def test_tighten_above_the_add_fill_arms_and_closes(tmp_path) -> None:
     # S1 (safety REFUTE — 평단↓ ADD): a profit-lock tighten to a stop ABOVE the ADD's own fill price
     # (the average-down LADDER scale-in the project intends) must ARM (not raise the stale fill-based
@@ -2249,3 +2370,24 @@ def test_the_tick_prunes_latches_of_positions_that_closed(tmp_path) -> None:
     assert (live_id, SECONDARY_LEG_PREFIX) in pipeline._add_frame_latch      # still open -> kept
     assert ("gone-position", SECONDARY_LEG_PREFIX) not in pipeline._add_frame_latch
     assert pipeline._latch_active_position_ids == frozenset({live_id})
+
+
+def test_topology_matches_is_quantity_tolerant_but_id_exact() -> None:
+    """topology 가드의 허용오차 계약 (2렌즈 REFUTE S2 봉합).
+
+    id·구성 변화 = 진짜 "결정 후 topology 변경" 위험이라 정확 비교, 수량은
+    PROTECTION_QUANTITY_TOLERANCE(1e-9) 안이면 동일 — 섀도우 체결 누적합의 1-ulp 잔차가
+    캡된 partial 재시도의 재무장을 영구 fail-closed 시키지 않게 한다.
+    """
+    from auto_trade.app.manage_execution import _topology_matches
+    from auto_trade.execute.protection import ProtectionExpectationV1
+
+    base = (ProtectionExpectationV1("p1", "c1", 1.0),)
+    within = (ProtectionExpectationV1("p1", "c1", 1.0 + 1e-12),)
+    beyond = (ProtectionExpectationV1("p1", "c1", 1.0 + 2e-9),)
+    other_parent = (ProtectionExpectationV1("p2", "c1", 1.0),)
+
+    assert _topology_matches(base, within)
+    assert not _topology_matches(base, beyond)
+    assert not _topology_matches(base, other_parent)
+    assert not _topology_matches(base, base + base)

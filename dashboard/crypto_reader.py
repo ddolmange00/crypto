@@ -2334,6 +2334,9 @@ def _read_v3_account(
 # (v3_decisions / v3_account 와 동일 계약: mode=ro · auto_trade import 없음 · 재판정 0).
 _V3_OBSERVATIONS_DB_FILENAME = "observations.sqlite3"
 _V3_CALIBRATION_DB_FILENAME = "calibration.sqlite3"
+_V3_HYPERLIQUID_DB_FILENAME = "hyperliquid_observations.sqlite3"
+_V3_MACRO_RELEASE_DB_FILENAME = "macro_releases.sqlite3"
+_V3_PUBLIC_FIGURE_DB_FILENAME = "public_figure_posts.sqlite3"
 # 관찰 서술 원장(모든 심볼 · 매 스캔 tick). 봇이 실제로 관찰·판정한 시장 상태(현재가·regime 2축·
 # 변동성·VPVR 매물대·데이터 건강)의 durable 요약 — 대시보드 관찰 카드의 1차 소스(봇 사고의 거울).
 _V3_OBS_SNAPSHOTS_DB_FILENAME = "observation_snapshots.sqlite3"
@@ -2359,6 +2362,322 @@ def _v3_observations_db_path() -> Path:
 
 def _v3_calibration_db_path() -> Path:
     return _v3_sibling_db_path(_V3_CALIBRATION_DB_FILENAME, "CRYPTO_V3_CALIBRATION_DB")
+
+
+def _v3_hyperliquid_db_path() -> Path:
+    return _v3_sibling_db_path(
+        _V3_HYPERLIQUID_DB_FILENAME, "CRYPTO_V3_HYPERLIQUID_DB"
+    )
+
+
+def _v3_macro_release_db_path() -> Path:
+    return _v3_sibling_db_path(
+        _V3_MACRO_RELEASE_DB_FILENAME, "CRYPTO_V3_MACRO_RELEASE_DB"
+    )
+
+
+def _v3_public_figure_db_path() -> Path:
+    return _v3_sibling_db_path(
+        _V3_PUBLIC_FIGURE_DB_FILENAME, "CRYPTO_V3_PUBLIC_FIGURE_DB"
+    )
+
+
+def _briefing_source_health(
+    connection: sqlite3.Connection,
+    *,
+    now: datetime,
+    stale_after_seconds: float,
+) -> list[dict[str, Any]]:
+    rows = connection.execute(
+        "SELECT source, status, last_attempt_at, last_success_at, row_count, "
+        "error_code, next_retry_at FROM briefing_source_health "
+        "WHERE last_attempt_at <= ? ORDER BY source",
+        (now.isoformat(),),
+    ).fetchall()
+    health: list[dict[str, Any]] = []
+    for source in rows:
+        item = dict(source)
+        attempt = _parse_ts(item.get("last_attempt_at"))
+        success = _parse_ts(item.get("last_success_at"))
+        item["attempt_age_seconds"] = (
+            round(max(0.0, (now - attempt.astimezone(timezone.utc)).total_seconds()), 3)
+            if attempt is not None
+            else None
+        )
+        item["age_seconds"] = (
+            round(max(0.0, (now - success.astimezone(timezone.utc)).total_seconds()), 3)
+            if success is not None
+            else None
+        )
+        item["age_s"] = item["age_seconds"]
+        item["stale"] = bool(
+            item["age_seconds"] is None
+            or item["age_seconds"] > stale_after_seconds
+        )
+        health.append(item)
+    return health
+
+
+def _read_briefing_section(
+    path: Path,
+    *,
+    section: str,
+    now: datetime,
+) -> dict[str, Any]:
+    """Read a macro/public observation DB at one PIT cutoff, fail-soft and read-only."""
+    is_macro = section == "macro"
+    schema = "macro_release_collection.v1" if is_macro else "public_figure_collection.v1"
+    result: dict[str, Any] = {
+        "schema": schema,
+        "status": "EMPTY",
+        "as_of": now.isoformat(),
+        "rows": [],
+        "source_health": [],
+        "stale": None,
+        "blank_reason": None,
+        "error": None,
+    }
+    if not path.exists():
+        result["blank_reason"] = (
+            "매크로 발표 관측 원장 미생성 — 수집기 첫 실행 대기."
+            if is_macro
+            else "검증된 인물·기관 관측 원장 미생성 — 수집기 첫 실행 대기."
+        )
+        return result
+    try:
+        connection = sqlite3.connect(
+            f"{path.resolve().as_uri()}?mode=ro",
+            uri=True,
+            timeout=_V3_CONNECT_TIMEOUT,
+        )
+        connection.row_factory = sqlite3.Row
+    except sqlite3.Error as exc:
+        result.update(
+            status="UNAVAILABLE",
+            error=f"{type(exc).__name__}",
+            blank_reason="브리핑 관측 원장 열기 실패.",
+        )
+        return result
+    cutoff = now.isoformat()
+    try:
+        if is_macro:
+            raw_rows = connection.execute(
+                """
+                SELECT payload_json FROM macro_release_snapshots AS outer_row
+                WHERE captured_at_utc <= ?
+                  AND captured_at_utc = (
+                    SELECT MAX(inner_row.captured_at_utc)
+                    FROM macro_release_snapshots AS inner_row
+                    WHERE inner_row.event_id = outer_row.event_id
+                      AND inner_row.captured_at_utc <= ?
+                  )
+                """,
+                (cutoff, cutoff),
+            ).fetchall()
+            stale_after = 90000.0
+        else:
+            raw_rows = connection.execute(
+                "SELECT payload_json FROM public_figure_posts "
+                "WHERE collected_at_utc <= ? "
+                "ORDER BY published_at_utc DESC, post_id ASC LIMIT 100",
+                (cutoff,),
+            ).fetchall()
+            stale_after = 1800.0
+        result["source_health"] = _briefing_source_health(
+            connection, now=now, stale_after_seconds=stale_after
+        )
+    except sqlite3.Error as exc:
+        result.update(
+            status="UNAVAILABLE",
+            error=f"{type(exc).__name__}",
+            blank_reason="브리핑 관측 스키마 읽기 실패.",
+        )
+        return result
+    finally:
+        connection.close()
+
+    expected_schema = "macro_release.v1" if is_macro else "public_figure_post.v1"
+    rows: list[dict[str, Any]] = []
+    invalid_rows = 0
+    for raw_row in raw_rows:
+        try:
+            payload = json.loads(str(raw_row["payload_json"]))
+        except (TypeError, json.JSONDecodeError):
+            invalid_rows += 1
+            continue
+        if not isinstance(payload, dict) or payload.get("schema") != expected_schema:
+            invalid_rows += 1
+            continue
+        if not is_macro:
+            assets = {
+                str(asset).upper() for asset in payload.get("mapped_assets") or []
+            }
+            if not assets.intersection({"BTC", "ETH", "SOL", "XRP", "BNB", "DOGE", "CRYPTO"}):
+                continue
+            if not str(payload.get("url") or "").startswith("https://"):
+                invalid_rows += 1
+                continue
+        rows.append(payload)
+    if is_macro:
+        rows.sort(
+            key=lambda row: str(
+                row.get("released_at_utc") or row.get("scheduled_at_utc") or ""
+            ),
+            reverse=True,
+        )
+    result["rows"] = rows[:100]
+    result["stale"] = bool(result["source_health"]) and all(
+        bool(row.get("stale")) or row.get("status") != "OK"
+        for row in result["source_health"]
+    )
+    if rows:
+        result["status"] = "DEGRADED" if invalid_rows else "OBSERVED"
+    elif invalid_rows:
+        result.update(
+            status="UNAVAILABLE",
+            error="INVALID_ROWS",
+            blank_reason="유효한 브리핑 관측 행이 없음.",
+        )
+    else:
+        result["blank_reason"] = "관측 원장은 있으나 현재 시점 이전 행이 없음."
+    return result
+
+
+def _read_briefing_observations(now: datetime | None = None) -> dict[str, Any]:
+    cutoff = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    macro = _read_briefing_section(
+        _v3_macro_release_db_path(), section="macro", now=cutoff
+    )
+    people = _read_briefing_section(
+        _v3_public_figure_db_path(), section="people", now=cutoff
+    )
+    return {
+        "schema": "briefing_observations.v1",
+        "as_of": cutoff.isoformat(),
+        "macro_releases": macro,
+        "public_figures": people,
+        "source_health": [
+            *macro.get("source_health", []),
+            *people.get("source_health", []),
+        ],
+        "observational_only": True,
+    }
+
+
+def _read_hyperliquid_cohort(now: datetime | None = None) -> dict[str, Any]:
+    """Read the latest public-wallet consensus without importing bot code.
+
+    This is an observation surface, never an account/position authority. Leaderboard
+    aliases are deliberately absent because they are not verified identities.
+    """
+    current = now or datetime.now(timezone.utc)
+    path = _v3_hyperliquid_db_path()
+    empty = {
+        "schema": "hyperliquid_wallet_consensus.v1",
+        "status": "EMPTY",
+        "source": "Hyperliquid public leaderboard + clearinghouseState",
+        "observational_only": True,
+        "identity_policy": "verified labels only; leaderboard aliases are not identities",
+        "captured_at": None,
+        "age_seconds": None,
+        "stale": None,
+        "attempted_wallets": 0,
+        "successful_wallets": 0,
+        "coverage_ratio": None,
+        "cohort_digest": None,
+        "cohort_counts": {},
+        "members": [],
+        "rows": [],
+        "reason": None,
+    }
+    if not path.exists():
+        empty["reason"] = "Hyperliquid 지갑 관측 원장 미생성 — 공개 수집기 첫 실행 대기."
+        return empty
+    try:
+        conn = sqlite3.connect(
+            f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=_V3_CONNECT_TIMEOUT
+        )
+        conn.row_factory = sqlite3.Row
+    except sqlite3.Error as exc:
+        empty["status"] = "UNAVAILABLE"
+        empty["reason"] = f"Hyperliquid 관측 원장 열기 실패: {type(exc).__name__}"
+        return empty
+    try:
+        run = conn.execute(
+            "SELECT capture_id, captured_at, cohort_digest, attempted_wallets, "
+            "successful_wallets, capture_span_seconds FROM hl_capture_runs "
+            "ORDER BY captured_at DESC LIMIT 1"
+        ).fetchone()
+        if run is None:
+            empty["reason"] = "Hyperliquid 관측 원장은 있으나 완료된 capture가 없음."
+            return empty
+        rows = conn.execute(
+            "SELECT asset, payload_json FROM hl_consensus WHERE capture_id = ? ORDER BY asset",
+            (run["capture_id"],),
+        ).fetchall()
+        member_rows = conn.execute(
+            "SELECT wallet_id, cohorts_json, metrics_json FROM hl_cohort_members "
+            "WHERE capture_id = ? ORDER BY wallet_id",
+            (run["capture_id"],),
+        ).fetchall()
+    except sqlite3.Error as exc:
+        empty["status"] = "UNAVAILABLE"
+        empty["reason"] = f"Hyperliquid 관측 스키마 읽기 실패: {type(exc).__name__}"
+        return empty
+    finally:
+        conn.close()
+    captured = datetime.fromtimestamp(float(run["captured_at"]), timezone.utc)
+    age = max(0.0, (current.astimezone(timezone.utc) - captured).total_seconds())
+    attempted = int(run["attempted_wallets"])
+    successful = int(run["successful_wallets"])
+    parsed_rows: list[dict[str, Any]] = []
+    for row in rows:
+        try:
+            payload = json.loads(row["payload_json"])
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if isinstance(payload, dict):
+            parsed_rows.append(payload)
+    members: list[dict[str, Any]] = []
+    cohort_counts: dict[str, int] = {}
+    for row in member_rows:
+        try:
+            cohorts = json.loads(row["cohorts_json"])
+            metrics = json.loads(row["metrics_json"])
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if not isinstance(cohorts, list) or not isinstance(metrics, dict):
+            continue
+        member = {**metrics, "address": row["wallet_id"], "cohorts": cohorts}
+        members.append(member)
+        for cohort in cohorts:
+            name = str(cohort)
+            cohort_counts[name] = cohort_counts.get(name, 0) + 1
+    return {
+        **empty,
+        "status": "OBSERVED" if parsed_rows else "NO_POSITIONS",
+        "captured_at": captured.isoformat(),
+        "age_seconds": round(age, 3),
+        "stale": age > 1800.0,
+        "attempted_wallets": attempted,
+        "successful_wallets": successful,
+        "coverage_ratio": round(successful / attempted, 4) if attempted else None,
+        "capture_span_seconds": float(run["capture_span_seconds"]),
+        "cohort_digest": run["cohort_digest"],
+        "cohort_counts": cohort_counts,
+        "members": members,
+        # HIP-3 ``xyz:*`` markets are equity proxies, not crypto.  Preserve them as an explicit
+        # secondary collection while keeping the default whale lens asset-pure.
+        "rows": [
+            row for row in parsed_rows
+            if not str(row.get("asset") or "").lower().startswith("xyz:")
+        ],
+        "equity_proxy_rows": [
+            row for row in parsed_rows
+            if str(row.get("asset") or "").lower().startswith("xyz:")
+        ],
+        "reason": None if parsed_rows else "선정 지갑의 공개 미결제 포지션이 없음.",
+    }
 
 
 def _v3_obs_snapshots_db_path() -> Path:
@@ -4692,8 +5011,13 @@ def _build_market_brief(data_dir: Path | None) -> dict[str, Any]:
     사유로 표기한다. 값이 있으면 각 필드 최신값 + 변화율(change_pct) + session_state + 필드별
     freshness 를 봇이 관측한 그대로 싣는다. 재판정 없음.
     """
+    briefing = _read_briefing_observations()
     base: dict[str, Any] = {
         "us_indices": None, "macro_events": [], "earnings_events": [],
+        "macro_releases": briefing["macro_releases"],
+        "public_figures": briefing["public_figures"],
+        "briefing_source_health": briefing["source_health"],
+        "briefing_as_of": briefing["as_of"],
         "social_events": [],
         # 봇의 매크로 캘린더 SSOT 직독(순수 계산 — 저장 불필요). 아래 조기 return 경로에서도
         # 채워진 채로 나가야 한다: 미장 관측 스토어가 없어도 일정은 계산 가능하기 때문이다.
@@ -4785,9 +5109,9 @@ def _build_market_brief(data_dir: Path | None) -> dict[str, Any]:
 
 
 def _build_desk_brief() -> dict[str, Any]:
-    """AI 데스크 해석(desk_brief) — Ollama 데스크 해석 store 직독, 없으면 정직한 미관측(숨김 아님).
+    """Crypto-first AI desk brief; read-only, lineage-aware, and honest when absent.
 
-    생산자 = ``scripts/llm/ollama_desk_brief.py`` (Ollama 가 봇 관측 미장 스냅샷을 서사로 해석).
+    생산자 = ``scripts/llm/ollama_desk_brief.py`` (Ollama 가 crypto-first evidence와 미장 맥락을 서사로 해석).
     봇 밖 LLM 해석이라 **매매 미사용**(표시 전용·재판정 0 — 대시보드=봇 거울, caveats 에 자기 라벨).
     store 부재/미생성이면 능동 "미관측 — 생산자 대기" 표기(죽은 V2 문구 아님).
     """
@@ -4795,11 +5119,17 @@ def _build_desk_brief() -> dict[str, Any]:
     if brief is not None:
         return brief
     return {
-        "market_thesis": None, "us_impact_on_crypto": None, "event_watch": None,
+        "schema": "crypto_desk_brief.v2",
+        "market_thesis": None, "crypto_state": None, "structure_read": None,
+        "tactical_plan": None, "catalyst_watch": None, "risk_watch": None,
+        "us_impact_on_crypto": None, "event_watch": None,
         "news_notes": [], "caveats": None, "model": None, "generated_at_utc": None,
+        "input_digest": None, "evidence_as_of": None, "evidence_ids": [],
+        "age_seconds": None, "evidence_age_seconds": None, "stale": None,
+        "last_error": None,
         "blank_reason": (
             "AI 데스크 해석 미생성 — 로컬 LLM 데스크 해석 생산자(ollama_desk_brief) 실행 대기. "
-            "미장 스냅샷은 위에 실데이터로 표시됩니다. (관측 해석 전용 · 봇 매매 미사용)"
+            "크립토·미장 관측은 위에 실데이터로 표시됩니다. (관측 해석 전용 · 봇 매매 미사용)"
         ),
         "error": None,
     }
@@ -4808,7 +5138,8 @@ def _build_desk_brief() -> dict[str, Any]:
 def _read_ollama_desk_brief() -> dict[str, Any] | None:
     """Ollama 데스크 해석 store(``ollama_desk_brief.sqlite3``) 직독 → desk_brief shape (ro·fail-soft).
 
-    단일 최신행(id=1). market_thesis 없으면 None(호출부가 미관측 폴백). 봇 매매 미사용(관측 해석).
+    호환용 최신행(id=1). market_thesis 없으면 None(호출부가 미관측 폴백). append-only 이력은
+    producer 소유이며 봇 매매에는 사용하지 않는다.
     """
     path = _v3_sibling_db_path("ollama_desk_brief.sqlite3", "CRYPTO_V3_OLLAMA_DESK_DB")
     if not path.exists():
@@ -4816,23 +5147,87 @@ def _read_ollama_desk_brief() -> dict[str, Any] | None:
     try:
         conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=_V3_CONNECT_TIMEOUT)
         conn.row_factory = sqlite3.Row
+        columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(desk_brief)")}
+        optional = [
+            name for name in ("brief_json", "input_digest", "input_as_of", "schema_version")
+            if name in columns
+        ]
         row = conn.execute(
-            "SELECT market_thesis, us_impact_on_crypto, event_watch, caveats, model, generated_at "
+            "SELECT market_thesis, us_impact_on_crypto, event_watch, caveats, model, generated_at"
+            + (", " + ", ".join(optional) if optional else "") + " "
             "FROM desk_brief WHERE id = 1"
         ).fetchone()
+        tables = {
+            str(item[0]) for item in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        attempt = None
+        if "desk_brief_attempts" in tables:
+            attempt = conn.execute(
+                "SELECT attempted_at, status, error_code, error_detail "
+                "FROM desk_brief_attempts ORDER BY seq DESC LIMIT 1"
+            ).fetchone()
         conn.close()
     except sqlite3.Error:
         return None
     if row is None or not (row["market_thesis"] or row["us_impact_on_crypto"]):
         return None
+    rich: dict[str, Any] = {}
+    if "brief_json" in columns and row["brief_json"]:
+        try:
+            parsed = json.loads(row["brief_json"])
+            if isinstance(parsed, dict):
+                rich = parsed
+        except (TypeError, json.JSONDecodeError):
+            rich = {}
+
+    def _age(value: Any) -> float | None:
+        try:
+            stamp = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                return None
+            return round(max(0.0, (datetime.now(timezone.utc) - stamp.astimezone(timezone.utc)).total_seconds()), 3)
+        except (TypeError, ValueError):
+            return None
+
+    generated_age = _age(row["generated_at"])
+    evidence_as_of = row["input_as_of"] if "input_as_of" in columns else None
+    evidence_age = _age(evidence_as_of)
+    stale = (
+        generated_age is None or generated_age > 3600.0
+        or (evidence_age is not None and evidence_age > 3600.0)
+    )
+    last_error = None
+    if attempt is not None and attempt["status"] == "ERROR":
+        last_error = {
+            "attempted_at": attempt["attempted_at"],
+            "code": attempt["error_code"],
+            "detail": attempt["error_detail"],
+        }
     return {
-        "market_thesis": row["market_thesis"],
-        "us_impact_on_crypto": row["us_impact_on_crypto"],
-        "event_watch": row["event_watch"],
-        "news_notes": [],  # 뉴스 피드 생산자 부재 — 빈 리스트(정직)
-        "caveats": row["caveats"],
+        "schema": rich.get("schema") or (
+            row["schema_version"] if "schema_version" in columns else "crypto_desk_brief.v1"
+        ),
+        "market_thesis": rich.get("market_thesis") or row["market_thesis"],
+        "crypto_state": rich.get("crypto_state"),
+        "structure_read": rich.get("structure_read"),
+        "tactical_plan": rich.get("tactical_plan"),
+        "catalyst_watch": rich.get("catalyst_watch") or row["event_watch"],
+        "risk_watch": rich.get("risk_watch"),
+        "us_impact_on_crypto": rich.get("us_impact_on_crypto") or row["us_impact_on_crypto"],
+        "event_watch": rich.get("catalyst_watch") or row["event_watch"],
+        "news_notes": [],
+        "caveats": rich.get("caveats") or row["caveats"],
+        "evidence_ids": list(rich.get("evidence_ids") or []),
         "model": row["model"],
         "generated_at_utc": row["generated_at"],
+        "input_digest": row["input_digest"] if "input_digest" in columns else None,
+        "evidence_as_of": evidence_as_of,
+        "age_seconds": generated_age,
+        "evidence_age_seconds": evidence_age,
+        "stale": stale,
+        "last_error": last_error,
         "blank_reason": None,
         "error": None,
     }
@@ -5272,6 +5667,14 @@ class CryptoReader:
         st = self.state()
         alerts = st.get("alerts")
         return alerts if isinstance(alerts, list) else []
+
+    def hyperliquid_cohort(self) -> dict[str, Any]:
+        """Public whale/proven-trader consensus; display-only and fail-soft."""
+        return _read_hyperliquid_cohort()
+
+    def briefing_observations(self) -> dict[str, Any]:
+        """Macro/public facts at one cutoff; display-only, PIT, and fail-soft."""
+        return _read_briefing_observations()
 
     def analysis(self) -> dict[str, Any]:
         # reviews 는 state() 가 analysis 서브트리에 이미 단일 주입(위 SSOT 주석) — 그대로 반환.

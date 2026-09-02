@@ -183,12 +183,21 @@ class ForceOrderCollector:
         )
         self._thread.start()
 
-    def stop(self, *, join_timeout: float = 3.0) -> None:
-        """Signal stop, actively close the socket (the watcher task), and briefly join."""
+    def request_stop(self) -> None:
+        """Signal the collector before the caller starts its bounded join sequence."""
+
         self._stop.set()
+
+    def stop(self, *, join_timeout: float = 3.0) -> None:
+        """Join inside the caller-owned deadline or retain the live thread and fail loudly."""
+
+        self.request_stop()
         thread = self._thread
         if thread is not None and thread.is_alive():
-            thread.join(timeout=join_timeout)
+            thread.join(timeout=max(0.0, float(join_timeout)))
+        if thread is not None and thread.is_alive():
+            raise TimeoutError("force-order collector did not stop before the shutdown deadline")
+        self._thread = None
 
     def _run(self) -> None:
         try:

@@ -265,6 +265,29 @@ def _prior_uptrend(
     )
 
 
+def _prior_downtrend(
+    fit: Sequence[CandleBar],
+    formation_start_index: int,
+    config: _Configuration,
+    atr: float,
+) -> bool:
+    end = max(1, formation_start_index)
+    start = end - config.prior_lookback
+    if start < 0:
+        return False
+    window = tuple(item.close for item in fit[start:end])
+    if len(window) < config.prior_lookback:
+        return False
+    falling_steps = sum(right < left for left, right in zip(window, window[1:]))
+    required_steps = math.ceil(
+        (len(window) - 1) * config.prior_directional_step_fraction
+    )
+    return (
+        window[0] - window[-1] >= config.prior_min_move_atr * atr
+        and falling_steps >= required_steps
+    )
+
+
 def _scalar_line(
     value: float,
     role: PatternLineRole,
@@ -308,6 +331,7 @@ def _anchors(
     tolerance: float,
     measured_value: Optional[float],
     ttl_seconds: int,
+    side: Side = Side.SHORT,
 ) -> tuple[MicroAnchor, ...]:
     expiry = geometry.break_bar_close_time + timedelta(seconds=ttl_seconds)
     common = {
@@ -325,7 +349,7 @@ def _anchors(
         MicroAnchor(
             anchor_id=f"{prefix}:neckline",
             kind=AnchorKind.PATTERN_NECKLINE,
-            role=LevelRole.SUPPORT,
+            role=LevelRole.SUPPORT if side is Side.SHORT else LevelRole.RESISTANCE,
             band=AnchorBand(
                 neckline_value - tolerance,
                 neckline_value,
@@ -336,7 +360,7 @@ def _anchors(
         MicroAnchor(
             anchor_id=f"{prefix}:invalidity",
             kind=PATTERN_INVALIDITY,
-            role=LevelRole.RESISTANCE,
+            role=LevelRole.RESISTANCE if side is Side.SHORT else LevelRole.SUPPORT,
             band=AnchorBand(invalidation_value, invalidation_value, invalidation_value),
             **common,
         ),
@@ -348,7 +372,7 @@ def _anchors(
             MicroAnchor(
                 anchor_id=f"{prefix}:measured_move",
                 kind=AnchorKind.MEASURED_MOVE,
-                role=LevelRole.SUPPORT,
+                role=LevelRole.SUPPORT if side is Side.SHORT else LevelRole.RESISTANCE,
                 band=AnchorBand(measured_value, measured_value, measured_value),
                 **common,
             )
@@ -362,11 +386,12 @@ def _emit(
     geometry: PatternGeometry,
     anchors: tuple[MicroAnchor, ...],
     config: _Configuration,
+    side: Side = Side.SHORT,
 ) -> SignalDetection:
     return detection(
         context,
         detector_id=detector_id,
-        side=Side.SHORT,
+        side=side,
         group=EvidenceGroup.STRUCTURE,
         # 확정 패턴의 고정 strength 다이얼 — 하드코드 0.78 승격(N9/N10). ``_Configuration`` 은
         # geometry.config_fingerprint 해시 입력이라 필드를 늘리면 패턴 식별자가 값과 무관하게
@@ -374,15 +399,27 @@ def _emit(
         strength=parameter(context, "pattern_strength", 0.78, lower=0.0, upper=1.0),
         reliability=config.reliability,
         facts={
-            "event": "closed_m15_topping_breakdown",
+            "event": (
+                "closed_m15_topping_breakdown"
+                if side is Side.SHORT
+                else "closed_m15_bottoming_breakout"
+            ),
             "pattern_type": geometry.pattern_type,
             "pattern_geometry_fingerprint": geometry.fingerprint,
             "config_fingerprint": geometry.config_fingerprint,
             "break_bar_close_time": geometry.break_bar_close_time.isoformat(),
         },
-        reason=f"closed M15 confirmed {geometry.pattern_type} support breakdown",
+        reason=(
+            f"closed M15 confirmed {geometry.pattern_type} support breakdown"
+            if side is Side.SHORT
+            else f"closed M15 confirmed {geometry.pattern_type} resistance breakout"
+        ),
         anchor_id=None,
-        invalidation_hint="closed M15 recovers the pattern invalidation boundary",
+        invalidation_hint=(
+            "closed M15 recovers the pattern invalidation boundary"
+            if side is Side.SHORT
+            else "closed M15 loses the pattern invalidation boundary"
+        ),
         micro_anchors=anchors,
         ttl_seconds=config.detection_ttl_seconds,
         expires_at=geometry.break_bar_close_time
@@ -658,9 +695,279 @@ class RisingWedgeStructureDetector:
         return _emit(context, self.detector_id, geometry, anchors, config)
 
 
+@dataclass(frozen=True)
+class DoubleBottomStructureDetector:
+    """Price-axis mirror of :class:`DoubleTopStructureDetector` for LONG reversals."""
+
+    produced_anchor_kinds: ClassVar[frozenset[str]] = (
+        DoubleTopStructureDetector.produced_anchor_kinds
+    )
+    detector_id: str = "c1_double_bottom_structure"
+    strategy_id: str = _STRATEGY
+    evidence_group: EvidenceGroup = EvidenceGroup.STRUCTURE
+
+    def evaluate(self, context: DetectionContext) -> SignalDetection | None:
+        common = _common(context)
+        if common is None:
+            return None
+        fit, trigger, atr, config, config_fingerprint = common
+        start = max(0, len(fit) - config.formation_lookback)
+        lows = right_confirmed_pivots(
+            fit, PatternPivotKind.LOW, config.pivot_width, start_index=start
+        )
+        if len(lows) < 2:
+            return None
+        first, second = lows[-2:]
+        if (
+            second.source_index - first.source_index < config.double_min_separation
+            or len(fit) - 1 - second.source_index > config.double_max_age
+        ):
+            return None
+        tolerance = max(
+            config.double_tolerance_atr * atr,
+            config.double_tolerance_fraction * second.price,
+        )
+        if abs(first.price - second.price) > tolerance:
+            return None
+        if not _prior_downtrend(fit, first.source_index, config, atr):
+            return None
+        neckline_index = max(
+            range(first.source_index, second.source_index + 1),
+            key=lambda index: fit[index].high,
+        )
+        neckline = fit[neckline_index].high
+        line_tolerance = config.neckline_tolerance_atr * atr
+        if trigger.close <= neckline + line_tolerance:
+            return None
+        invalidation = min(first.price, second.price)
+        height = neckline - invalidation
+        if height <= 0:
+            return None
+        pivots = (
+            first,
+            _pivot_at(fit, neckline_index, PatternPivotKind.HIGH, config.pivot_width),
+            second,
+        )
+        line = _scalar_line(
+            neckline, PatternLineRole.NECKLINE, fit, first.source_index, line_tolerance
+        )
+        geometry = PatternGeometry(
+            pattern_type="double_bottom",
+            timeframe=Timeframe.M15,
+            pivots=pivots,
+            neckline=line,
+            upper_line=None,
+            lower_line=None,
+            apex_index=None,
+            formation_start=fit[first.source_index].close_time,
+            formation_end=fit[-1].close_time,
+            break_bar_close_time=trigger.close_time,
+            atr_at_confirmation=atr,
+            config_fingerprint=config_fingerprint,
+        )
+        anchors = _anchors(
+            context,
+            geometry,
+            neckline_value=neckline,
+            invalidation_value=invalidation,
+            tolerance=line_tolerance,
+            measured_value=neckline + height,
+            ttl_seconds=config.anchor_ttl_seconds,
+            side=Side.LONG,
+        )
+        return _emit(context, self.detector_id, geometry, anchors, config, Side.LONG)
+
+
+@dataclass(frozen=True)
+class InverseHeadShouldersStructureDetector:
+    produced_anchor_kinds: ClassVar[frozenset[str]] = (
+        DoubleTopStructureDetector.produced_anchor_kinds
+    )
+    detector_id: str = "c1_inverse_head_shoulders_structure"
+    strategy_id: str = _STRATEGY
+    evidence_group: EvidenceGroup = EvidenceGroup.STRUCTURE
+
+    def evaluate(self, context: DetectionContext) -> SignalDetection | None:
+        common = _common(context)
+        if common is None:
+            return None
+        fit, trigger, atr, config, config_fingerprint = common
+        start = max(0, len(fit) - config.formation_lookback)
+        lows = right_confirmed_pivots(
+            fit, PatternPivotKind.LOW, config.pivot_width, start_index=start
+        )
+        if len(lows) < 3:
+            return None
+        left, head, right = lows[-3:]
+        if (
+            head.source_index - left.source_index < config.head_min_separation
+            or right.source_index - head.source_index < config.head_min_separation
+            or len(fit) - 1 - right.source_index > config.head_max_age
+        ):
+            return None
+        margin = config.head_margin_atr * atr
+        if not (head.price < left.price - margin and head.price < right.price - margin):
+            return None
+        shoulder_tolerance = max(
+            config.shoulder_tolerance_atr * atr,
+            config.shoulder_tolerance_fraction * head.price,
+        )
+        if abs(left.price - right.price) > shoulder_tolerance:
+            return None
+        if not _prior_downtrend(fit, left.source_index, config, atr):
+            return None
+        crest1_index = max(
+            range(left.source_index, head.source_index + 1),
+            key=lambda index: fit[index].high,
+        )
+        crest2_index = max(
+            range(head.source_index, right.source_index + 1),
+            key=lambda index: fit[index].high,
+        )
+        neckline = (fit[crest1_index].high + fit[crest2_index].high) / 2.0
+        line_tolerance = config.neckline_tolerance_atr * atr
+        if trigger.close <= neckline + line_tolerance:
+            return None
+        height = neckline - head.price
+        if height <= 0:
+            return None
+        pivots = (
+            left,
+            _pivot_at(fit, crest1_index, PatternPivotKind.HIGH, config.pivot_width),
+            head,
+            _pivot_at(fit, crest2_index, PatternPivotKind.HIGH, config.pivot_width),
+            right,
+        )
+        line = _scalar_line(
+            neckline, PatternLineRole.NECKLINE, fit, left.source_index, line_tolerance
+        )
+        geometry = PatternGeometry(
+            pattern_type="inverse_head_shoulders",
+            timeframe=Timeframe.M15,
+            pivots=pivots,
+            neckline=line,
+            upper_line=None,
+            lower_line=None,
+            apex_index=None,
+            formation_start=fit[left.source_index].close_time,
+            formation_end=fit[-1].close_time,
+            break_bar_close_time=trigger.close_time,
+            atr_at_confirmation=atr,
+            config_fingerprint=config_fingerprint,
+        )
+        anchors = _anchors(
+            context,
+            geometry,
+            neckline_value=neckline,
+            invalidation_value=right.price,
+            tolerance=line_tolerance,
+            measured_value=neckline + height,
+            ttl_seconds=config.anchor_ttl_seconds,
+            side=Side.LONG,
+        )
+        return _emit(context, self.detector_id, geometry, anchors, config, Side.LONG)
+
+
+@dataclass(frozen=True)
+class FallingWedgeStructureDetector:
+    produced_anchor_kinds: ClassVar[frozenset[str]] = (
+        RisingWedgeStructureDetector.produced_anchor_kinds
+    )
+    detector_id: str = "c1_falling_wedge_structure"
+    strategy_id: str = _STRATEGY
+    evidence_group: EvidenceGroup = EvidenceGroup.STRUCTURE
+
+    def evaluate(self, context: DetectionContext) -> SignalDetection | None:
+        common = _common(context)
+        if common is None:
+            return None
+        fit, trigger, atr, config, config_fingerprint = common
+        start = max(0, len(fit) - config.formation_lookback)
+        highs = right_confirmed_pivots(
+            fit, PatternPivotKind.HIGH, config.pivot_width, start_index=start
+        )[-4:]
+        lows = right_confirmed_pivots(
+            fit, PatternPivotKind.LOW, config.pivot_width, start_index=start
+        )[-4:]
+        if len(highs) < 3 or len(lows) < 3:
+            return None
+        line_tolerance = config.neckline_tolerance_atr * atr
+        upper = fit_pattern_line(
+            highs,
+            PatternLineRole.RESISTANCE,
+            fit_start=fit[start].close_time,
+            fit_end=fit[-1].close_time,
+            tolerance_price=line_tolerance,
+            confirmation_index=len(fit),
+        )
+        lower = fit_pattern_line(
+            lows,
+            PatternLineRole.SUPPORT,
+            fit_start=fit[start].close_time,
+            fit_end=fit[-1].close_time,
+            tolerance_price=line_tolerance,
+            confirmation_index=len(fit),
+        )
+        if upper is None or lower is None:
+            return None
+        threshold = config.wedge_slope_threshold_atr * atr
+        if not (
+            upper.slope_per_bar < -threshold
+            and lower.slope_per_bar < -threshold
+            and upper.slope_per_bar < lower.slope_per_bar
+        ):
+            return None
+        apex = pattern_apex_index(upper, lower)
+        if (
+            apex is None
+            or apex <= len(fit) - 1
+            or apex > len(fit) - 1 + config.apex_max_horizon_bars
+        ):
+            return None
+        resistance_at_break = upper.value_at(len(fit))
+        lower_at_break = lower.value_at(len(fit))
+        if trigger.close <= resistance_at_break + line_tolerance:
+            return None
+        if resistance_at_break <= lower_at_break:
+            return None
+        formation_start_index = min(highs[0].source_index, lows[0].source_index)
+        if not _prior_downtrend(fit, formation_start_index, config, atr):
+            return None
+        geometry = PatternGeometry(
+            pattern_type="falling_wedge",
+            timeframe=Timeframe.M15,
+            pivots=tuple(
+                sorted(highs + lows, key=lambda item: (item.source_index, item.kind.value))
+            ),
+            neckline=upper,
+            upper_line=upper,
+            lower_line=lower,
+            apex_index=apex,
+            formation_start=fit[formation_start_index].close_time,
+            formation_end=fit[-1].close_time,
+            break_bar_close_time=trigger.close_time,
+            atr_at_confirmation=atr,
+            config_fingerprint=config_fingerprint,
+        )
+        anchors = _anchors(
+            context,
+            geometry,
+            neckline_value=resistance_at_break,
+            invalidation_value=lower_at_break,
+            tolerance=line_tolerance,
+            measured_value=None,
+            ttl_seconds=config.anchor_ttl_seconds,
+            side=Side.LONG,
+        )
+        return _emit(context, self.detector_id, geometry, anchors, config, Side.LONG)
+
+
 __all__ = [
+    "DoubleBottomStructureDetector",
     "DoubleTopStructureDetector",
+    "FallingWedgeStructureDetector",
     "HeadShouldersStructureDetector",
+    "InverseHeadShouldersStructureDetector",
     "PATTERN_INVALIDITY",
     "RisingWedgeStructureDetector",
 ]

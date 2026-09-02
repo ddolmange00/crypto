@@ -159,6 +159,7 @@ def test_the_declared_manual_still_fires_while_the_lattice_is_suppressed(tmp_pat
     ].quantity == pytest.approx(open_before * 0.7, abs=0.001)
     (record,) = assembled.decision_journal.records()
     assert record.reason == "playbook_partial_exit"
+    assert record.suppressed_action is None  # declared action replaced the lattice's suppressed HOLD
 
 
 def test_a_live_assembly_cannot_carry_the_scoring_mode(tmp_path) -> None:
@@ -271,3 +272,4 @@ def test_the_playbook_producer_is_unchanged_by_the_mode(tmp_path) -> None:
 
     assert captured
     assert captured[0].decision.policy_version == PLAYBOOK_POLICY_VERSION
+    assert captured[0].suppressed_action is None

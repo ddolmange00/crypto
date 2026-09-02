@@ -597,6 +597,10 @@ def _overlay_partial(
     return replace(
         plan,
         decision=decision,
+        # The playbook has replaced the lattice's suppressed HOLD with a declared action.
+        # ``suppressed_action`` describes only the original action behind a FINAL HOLD; carrying
+        # it across this overlay would misattribute the durable row and violate ManageTickPlan.
+        suppressed_action=None,
         directive=directive,
         reason=REASON_PLAYBOOK_PARTIAL,
         journal_entries=(
@@ -660,6 +664,8 @@ def _overlay_move_stop(
     return replace(
         plan,
         decision=decision,
+        # A successful declared stop is the final action, not the earlier lattice suppression.
+        suppressed_action=None,
         directive=outcome.directive,
         reason=REASON_PLAYBOOK_MOVE_STOP,
         journal_entries=(

@@ -1021,3 +1021,24 @@ def test_runner_slack_wide_tier_still_yields_to_exhaustion_and_non_runner():
     assert _runner_slack_mult(  # not yet a proven runner
         _RUNNER, 0.49, _CONFIG, current_regime=MarketRegime.TREND, continuation_intact=True
     ) == 1.0
+
+
+def test_zeno_cap_gate_is_situation_wide_except_signal_decay() -> None:
+    """캡 적용 게이트의 조립-계층 잠금 (2렌즈 REFUTE 채택, 2026-09-02).
+
+    Zeno 캡의 단일 소유 = 순수 lane 조립 지점이며, 게이트는 격자 partial 전체에서
+    SIGNAL_DECAY 하나만 면제한다(절대-목표 래칫). 구 predicate 기반 3종 게이트로의 회귀
+    (= 나머지 partial 이 app 집행기에서 처음 캡돼 저널/replay digest 와 어긋나는 결함)를
+    소스로 잠근다. 선출-해제 집합(_PARTIAL_BUDGET_CAPPED_SITUATIONS)은 별개 관심사로 유지.
+    """
+    import inspect
+
+    from auto_trade.manage import priority as priority_module
+    from auto_trade.manage import service as service_module
+
+    source = inspect.getsource(service_module)
+    assert "and decision.situation is not Situation.SIGNAL_DECAY" in source
+    assert "is_partial_budget_capped_situation(" not in source
+    # 은퇴한 predicate 가 부활해 이원화되지 않게 — 집합 자체(해제 루프 소유)는 남는다.
+    assert not hasattr(priority_module, "is_partial_budget_capped_situation")
+    assert len(priority_module._PARTIAL_BUDGET_CAPPED_SITUATIONS) == 3

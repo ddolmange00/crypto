@@ -23,6 +23,7 @@ from auto_trade.observe.models import Timeframe, timeframe_seconds
 from auto_trade.observe.sources.base import TransportResponse
 from auto_trade.observe.sources.binance_rest import (
     BinancePublicRestSource,
+    DEPTH_PATH,
     FUNDING_RATE_HISTORY_PATH,
     FUNDING_RATE_INFO_PATH,
     GLOBAL_LSR_PATH,
@@ -166,6 +167,13 @@ class FakeScanTransport:
             GLOBAL_LSR_PATH: _ratio_body(1.6, "longShortRatio"),
             TAKER_RATIO_PATH: _ratio_body(1.05, "buySellRatio"),
             TOP_LSR_PATH: _ratio_body(1.48, "longShortRatio"),
+            DEPTH_PATH: json.dumps(
+                {
+                    "lastUpdateId": 42,
+                    "bids": [["63999.0", "2.0"], ["63995.0", "1.0"]],
+                    "asks": [["64001.0", "1.0"], ["64005.0", "1.0"]],
+                }
+            ),
         }
 
     def fetch(self, request: PublicRestRequest) -> TransportResponse:

@@ -1,7 +1,7 @@
 ---
 type: board
 status: active
-updated: 2026-07-26
+updated: 2026-08-21
 tags: [crypto, flow_v3, plan, checklist, rebuild, aggressive, selectivity]
 ---
 # 01_flow_V3 — V3 세부 실행 계획 (PLAN)
@@ -48,21 +48,106 @@ V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 
 - **단일 파이프라인:** I-1~I-5와 run_forever 조립, crash/fault smoke 완료.
 - **관리 심화:** 42a~42h·42i(a~h)·42j(a~d) 완결 — 슬라이스 42 전체(`1bb4e22`, 2209). 상세 커밋·테스트는 §2 표와 session result가 소유한다.
 - **학습 귀인:** M9-a/b/c 완결(durable 결정 저널·09 원장·attribution/replay — `87d3df6`, grok 최중검수 S0 lookahead=0).
-- **Phase 1 완료·cutover:** Phase 1(V3 이론적 완성) 게이트 7/7 통과(2026-07-20) → 같은 날 05:04 V3 단독 운영 cutover(대표님 지시, V2 봇 중단). 이후 대표님 지시로 V2 코드가 `5dbc104`로 전면 purge됨. 현재 `tests/auto_trade` **3515 passed**(2026-07-26 lead 실행).
+- **Phase 1 완료·cutover:** Phase 1(V3 이론적 완성) 게이트 7/7 통과(2026-07-20) → 같은 날 05:04 V3 단독 운영 cutover(대표님 지시, V2 봇 중단). 이후 대표님 지시로 V2 코드가 `5dbc104`로 전면 purge됨. 최신 저장된 전체 회귀 증거는 F축 완료 세션의 **5935 passed, 1 skipped**(2026-08-18)다.
 
 ### 4. 뭐부터 하나 (작업 순서)
+
+> **🔴 2026-08-18 대표님 방향 전환:** 5년 Replay 캠페인은 중단하고 완료 런·데이터셋·Replay Lab은
+> 재개 가능한 증거로 보존한다. 전면 감사 `DESIGN_FLESH_AND_SKIN.md`의 F축은 같은 날 완료했다.
+>
+> 1. [x] **F-1 D4+D3:** parameterless `fundingInfo`를 source 공용 singleflight/cache로 수렴하고
+>    replay static-default provenance를 복원한다. 소비 0인 top-LSR `limit=1`을 제거하고 이미 수집되는
+>    `index_price`를 append-only observation plane에 저장한다.
+> 2. [x] **F-2 N5:** keyless 공급자 결박 해체 + `MarketContext → MacroAlignmentFact →
+>    MacroRequirement → DetectionContext` Route-A, persisted macro/crypto rolling relation fact와
+>    passive detector, allocation seam까지 완료. 예측력 검증 전 active weapon 편입은 하지 않는다.
+> 3. [x] **F-3 D6+N4:** unbiased OBI census와 typed organ requirement/demand/fingerprint 계약을 배선하고,
+>    기존과 같은 의미의 weapon EMA 계산을 공통 trend organ으로 수렴했다. CVD/GK 신규 hard gate는
+>    active 의미변경이라 F축에서 넣지 않았다.
+> 4. [x] **F-4 N6:** C1/C2/A6를 같은 strategy ID 아래 LONG/SHORT 구조 대칭으로 확장하고
+>    side-parametric geometry·mirror/no-lookahead 계약을 잠갔다.
+> 5. [x] **F-5 D8+#8:** per-field freshness, ticks/collector quiescence, funding small-window PIT,
+>    blueprint rebuild, fingerprint 2-slot, typed suppressed action, runtime source digest, SRI를 봉합했다.
+> 6. [x] **F-6 desk QA:** 대표님 승인 후 읽기 전용 단발 Desk 서버를 실제 Chrome으로 열어 5면
+>    navigation·공개 데이터·TradingView 차트·A6 변주 다이얼을 확인했다. SRI/CORS 실 DOM과 CDN
+>    SHA-384가 일치했고 console warning/error 0, POST 405, 종료 후 bot/collector 0이다.
+>    증거=[세션 결과](../pipeline/results/session_20260818_f_axis_completion.md) ·
+>    [홈 screenshot](../pipeline/results/f6_desk_home_20260818.png) ·
+>    [관찰 screenshot](../pipeline/results/f6_desk_observe_20260818.png).
+> 7. [x] **F-7 Desk briefing data plane/UI 1차:** Atlas 데이터 계획의 crypto Task 10~12와
+>    Task 13의 격리 통합 검증을 적용했다. 전용 WAL/PIT macro·verified-public 원장, BLS 실제값·공식
+>    일정 대조, 원천별 cadence/Retry-After/health, `today/macro/people/whales/flow` 렌즈와 실제값 기반
+>    해석·반응 결측을 :9103 Desk에 배선했다. 기존 hazard 일정은 불일치가 있어도 덮지 않는다.
+>    201 targeted tests·compile·격리 Chrome smoke·S0=0으로 검증했다. 실제 source collector 기동은
+>    runtime 승인 게이트, cross-asset reaction/model producer와 decision bundle(Task 18~20)은 현행
+>    paper-shadow 안전/Phase 순서 밖이라 이 완료 범위에 포함하지 않는다.
+>    증거=[세션 결과](../pipeline/results/session_20260821_crypto_desk_data_update.md).
+> 8. [x] **F-8 Atlas Desk UI 전면 개편:** :8768 Atlas의 실제 Chrome DOM/computed style을 기준으로
+>    :9103 Desk의 허브·공통 shell·5개 operational page를 무라운드/무그림자 evidence surface,
+>    10.5rem rail, 고밀도 표·pane, 56rem 단일 반응형 계약으로 교체했다. 기존 API·loader·DOM ID와
+>    watch/trade/backtest 실동작은 보존하고 canonical hash/deep-link·Back/Forward·키보드 가드와
+>    사용자/원천 문자열의 innerHTML escaping을 함께 잠갔다. 격리 Edge에서 433/844/896/897/1360px
+>    overflow 0·라우팅/키보드/XSS를 검증했고 관련 204 tests가 통과했다. 실제 bot/collector는 기동하지
+>    않았으며 주문·서명·authority 경로 변경은 0이다.
+>    증거=[세션 결과](../pipeline/results/session_20260821_atlas_desk_ui_redesign.md).
+> 9. [x] **F-9 Crypto-first AI 브리핑 + 전 operational page UX 보강:** AI desk producer가 미장
+>    스칼라만 읽던 I/O 계약을 `crypto_briefing_evidence.v1`로 교체해 코어 6 breadth, BTC live/24h 위치,
+>    구조 지지·저항·volume node, bar flow/trend, pending scenario, news/macro/public post, verified-wallet
+>    관측을 함께 읽는다. 지지와 24h 저점의 실거리·저항/매물대 gap을 deterministic fact로 싣고,
+>    closed-candle reaction 부재는 `UNCONFIRMED`로 고정해 반등·retest·fake-bounce 확정을 지어내지 못하게
+>    했다. 출력은 엄격한 v2 schema/evidence ID/numeric grounding/no-imperative 검증 뒤 append-only
+>    success/attempt receipt에 남고 UI가 stored model·근거시각·생성시각·STALE·last error와 함께 표시한다.
+>    브리핑·관찰·자동매매·백테스트·자가발전에는 Atlas식 읽기 순서 bar와 page-specific split을 추가하되
+>    기존 DOM host/API/control은 보존했다. 관련 210 tests·py_compile·diff-check PASS, 격리 정적 Browser에서
+>    5면 route/surface/overflow를 확인했다. 실행 중 :9103은 HTML을 메모리에 보관하므로 최신 UI 발효는
+>    대표님이 앱을 다음에 재시작할 때이며, 이번 세션은 runtime/collector/POST를 기동하지 않았다.
+>    증거=[세션 결과](../pipeline/results/session_20260821_crypto_first_brief_and_operational_ux.md).
+> 10. [x] **F-10 Windows Desk 재시작/CP949 부팅 회귀:** close→immediate-reopen에서 old Desk가
+>    TCP 확인과 HTTP 서명 probe 사이에 포트를 놓으면 이미 free인 9103을 `NON-desk`로 오판하던 TOCTOU를
+>    포트 재확인으로 수렴시켰다. 서명 없는 listener는 여전히 거부하고 종료하지 않는다. 그 1차 오류의
+>    em dash를 frozen `cp949` stderr에 쓰며 `UnicodeEncodeError`가 원인을 덮던 2차 결함은 UTF-8 durable
+>    log + legacy-codepage-safe diagnostics로 봉합했다. 재현 tests 2건 포함 관련 212 tests PASS,
+>    PyInstaller EXE rebuild 및 built EXE self-test(`webview=true`, `qwen2.5:14b`, `ok=true`) PASS.
+>    증거=[세션 결과](../pipeline/results/session_20260821_windows_desktop_cp949_reopen_fix.md).
+> 11. [x] **F-11 관찰탭 실시간 구조 plane + Atlas watch composition:** 자동매매 OFF에서 bot scan과
+>    함께 멈춰 9.7일 전 snapshot level을 현재 공개 mark와 섞던 수명주기 결합을 제거했다. Desk가
+>    `1m/3m/5m/15m/1h/4h` 공개 확정봉을 병렬 수집해 기존 `LevelBook`으로 fresh structural/micro zone과
+>    provenance를 매 12초 계산하고, 저장된 봇 snapshot은 `historical_context_only` 감사 문맥으로 강등한다.
+>    앱 boot는 bot을 켜지 않고 BTC/15m public 관찰을 1회 예열하며 15초가 지나면 예열본을 폐기한다.
+>    15분 확정봉만으로 support reaction/reclaim→retest/fake-bounce risk/rejection/breakdown을 판정하며
+>    다음 확인·무효화 조건을 함께 낸다. Watch는 현재 구간 지도→핵심 방향 14축→실시간 차트·수급→
+>    구조 band→접힌 TV/AI/source/bot archive 순으로 재구성했다. 관련 197+29 tests, chart harness 44/44,
+>    safety invariant PASS; 실제 public-read API와 Chromium 1360/844/433 overflow 0을 확인하고 격리 서버를
+>    종료했다. 주문·서명·봇 runtime 기동은 0이다.
+>    증거=[Atlas Desk 세션 결과](../pipeline/results/session_20260821_atlas_desk_ui_redesign.md#watch-live-structure-follow-up---2026-08-21).
+> 12. [x] **F-12 상승장 장기 저항 기억:** Desk가 H1 500/H4 180봉을 받아도 `LevelBook`이 의도적으로
+>    H1 269/H4 155 suffix만 소비하므로 단순 fetch 증량은 구조 결과를 바꾸지 않는 원인을 실증했다.
+>    봇 geometry는 그대로 두고, 기존 allowlisted `BinancePublicRestSource.klines_range`를 재사용해
+>    USD-M 상장 이전 경계부터 1d 확정봉 전체를 fail-closed pagination한다. 6시간 single-flight cache,
+>    실패 60초 재시도, 일봉 close 15분 guard를 적용하고 기존 confirmed-swing producer로 2회 이상 확인된
+>    역사 지지·저항만 현재 zone에 합친다. venue-complete 이력의 확정 고점 위에서만
+>    `VENUE_PRICE_DISCOVERY`이며 임의 저항은 만들지 않는다. 같은 evidence는 crypto-first briefing에도
+>    배선했고 TradingView widget은 외부 검산 도구로만 명시했다. 실측 BTC=2,539 D1 bars,
+>    nearest historical resistance 76,007 부근(+1.10%, 3 touches), 203 desk/API tests + range 7 tests +
+>    chart 44/44 PASS, public-read only/order capability 0.
+>    증거=[Atlas Desk 세션 결과](../pipeline/results/session_20260821_atlas_desk_ui_redesign.md#watch-listing-history-resistance-follow-up---2026-08-21).
+>
+> **현행 큐(2026-08-18):** P2-D0/I10a 증거 결속·복구 → O6 단일 revision → M7 operational
+> proposal → D1 promotion baseline → 보존 Replay/WFA·holdout → promotion-grade paper-shadow 검증.
+> 자동 reverse와 `drawdown:` kill은 대표님 후속 판정으로 철거·은퇴했으므로 이 큐에서 복구하지 않는다.
 
 > **🔴 2026-08-01 대표님 방향 전환 (아래 구 큐를 override):** "전략은 일단 다 없애버리고 아예 그냥
 > 백테스팅 프로그램 개발하고 거기서 백테스트 돌리면서 전략 하나하나 수립하는거로 하자."
 > → **현행 실행 큐 = [`11_replay/plan.md`](11_replay/plan.md)** (R0 조사 → R1 Replay Lab 뼈대 →
 > R2 전략 재수립 루프 → R3 코덱스 findings 해소 + A-트랙 앱 네이티브화·최적화 병행).
-> 봇 정지 상태(2026-08-01, 포지션 0) · 재가동 roster = 백테스트 통과 전략만. 아래 구 P2 큐는
-> Replay Lab과 겹치는 항목(P2-D0 증거·재현성 등)을 R-슬라이스가 흡수하며, 잔여는 R3 재분류를 따른다.
+> **Replay 실행은 2026-08-18 대표님 지시로 중단·보존 상태다.** 봇 정지 상태(2026-08-01, 포지션 0) ·
+> 장기 데이터셋과 완료 런은 D1 이후 WFA/holdout 캠페인에서 재사용한다.
 
-#### (구 큐 — 2026-07-26, 상기 전환으로 동결)
+#### Phase 2-G0 promotion-grade evidence 큐 (2026-08-18 현행 재분류)
 
-1. **Phase 2 승격용 데이터 준비:** 아래 단일 큐 P2-D0→O6→M10→M6→KX→M7→D1을 구현·재생 검증한다.
-   flow producer·ADVERSE/REVERSAL 소비와 `manual:` kill flatten은 이미 실배선이라 다시 만들지 않는다.
+1. **Phase 2 승격용 데이터 준비:** 아래 단일 큐 P2-D0/I10a→O6→M7→D1을 구현·재생 검증한다.
+   M10 manage-core·M6 SAME-side secondary·KX daily_loss/counterfactual은 완료됐고, 자동 reverse와
+   `drawdown:` 신규 trip은 대표님 후속 판정으로 철거·은퇴했으므로 다시 만들지 않는다.
 2. **promotion-grade 데이터 누적:** D1 통과시각을 기준선으로 기록한다. 기존 누적분은 결정론적 manager
    진단용 provisional 데이터로 보존한다.
 3. **후속 알림 슬라이스:** core 준비 큐 뒤 V3 일일 다이제스트·풍부화 알림을 진행한다.
@@ -72,12 +157,13 @@ V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 
 
 > 상세 감사: [`session_20260726_0730_deferred_contract_shadow_readiness_audit.md`](../pipeline/results/session_20260726_0730_deferred_contract_shadow_readiness_audit.md).
 > **캠페인 게이트 SSOT(대표님 승인 07-26)**: 이 큐는 [`DESIGN_PROFIT_BREAKTHROUGH.md`](DESIGN_PROFIT_BREAKTHROUGH.md)
-> G0~G5의 G0에 해당한다. 승인 4건: G3 사이징 상시승인(점화=G1 실측)·drawdown/daily_loss 실처분
-> (KX 후 적용)·M7 외부 LLM 실호출·게이트 SSOT 편입. P2-D0-a(스캔 분모)는 `8c2a16d2`로 배포·수집 개시.
+> G0~G5의 G0에 해당한다. G3 사이징은 G1 실측 뒤 점화 승인, `daily_loss:` 처분은 적용 완료,
+> M7 외부 LLM 제품 결정은 승인됐다. 07-26 `drawdown:` 승인은 08-04 영구잠금 제거 지시로 supersede됐다.
+> P2-D0-a(스캔 분모)는 `8c2a16d2`로 배포·수집 개시.
 > 구조·생산자·journal·replay·검증기는 데이터 전에 완성한다. 데이터 뒤로 미루는 것은 임계 튜닝, 실제
-> `drawdown:` flatten 승격(🔒대표님 승인), LLM 신뢰 가중과 최종 성능 판정뿐이다.
+> LLM 신뢰 가중과 최종 성능 판정뿐이다. `drawdown:` flatten은 08-04 은퇴 계약으로 승격 대상이 아니다.
 
-1. [ ] **P2-D0 evidence capture:** scan 분모(candidate/abstain/defer/reject/error), decision-time feature·
+1. [~] **P2-D0 evidence capture + I10a recovery:** scan 분모(candidate/abstain/defer/reject/error), decision-time feature·
    missingness·threshold margin, 06 deny, actual fill, counterfactual, capture-completeness를 append-only 보존.
    **DC1+Capture/Join [~] (2026-08-09):** manage flow 원자료·표본/기준선·PIT availability, 전 producer의 exact
    versioned 3상태 배치, firing/elected/suppressed lattice, resolved config/input/code cohort를 기존 decision journal의
@@ -88,18 +174,17 @@ V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 
    counterfactual, disk-full·backup/restore recovery matrix가 남아 계속 열린다.
    소유=[09 plan](09_learn/plan.md#phase-2-선행-p2-d0--승격용-evidence-capture-계약-2026-07-26)+
    [10 plan](10_infra/plan.md#i10a-phase-2-evidence-durability--recovery-matrix-2026-07-26).
-2. [ ] **P2-O6 EVENT_WINDOW:** credential-free 일정 producer와 versioned `EventWindowFact`를
+2. [~] **P2-O6 EVENT_WINDOW:** credential-free 일정 producer와 versioned `EventWindowFact`는 구현됐다.
+   typed fact를
    snapshot→scenario→risk→manage→journal의 한 revision으로 연결. 소유=[01 plan](01_observe/plan.md#o6-현행-감사와-구현-계약-2026-07-26).
-3. [ ] **P2-M10 lifecycle/stress umbrella:** **08 manage-core는 완료**(pending lifecycle 영속화·journal·새
+3. [x] **P2-M10 manage-core:** pending lifecycle 영속화·journal·새
    handle 전 상태 restart·실 CAS·NaN/inf·statement crash). 2026-08-06에는 watcher closed-bar 생산과
-   entry claim/accept/fill terminal TOCTOU·restart도 추가 잠금했다. **umbrella 잔여는 10 I10a:**
-   `CaptureCompletenessManifest`, cross-WAL join/conflict, disk-full/journal failure, out-of-order publication,
-   backup manifest 전 장애 증명. [08-06 증거](../pipeline/results/session_20260806_0558_watcher_entry_terminal_fsm.md).
-   소유=[08 plan](08_manage/plan.md#phase-2-이월-계약-실행-슬라이스-2026-07-26)+[10 plan](10_infra/plan.md#i10a-phase-2-evidence-durability--recovery-matrix-2026-07-26).
-4. [ ] **P2-M6 secondary/reverse:** SAME/OPPOSITE/CORRELATED producer, secondary add geometry,
-   terminal-proof `ReverseProposal`; 청산 종단 후 fresh 03→06→07만 허용. 소유=[08 plan](08_manage/plan.md#phase-2-이월-계약-실행-슬라이스-2026-07-26).
-5. [ ] **P2-KX drawdown counterfactual:** 실행가능 가격·비용을 반영한 would-flatten outcome join.
-   실제 `drawdown:`/`daily_loss:` 처분 변경은 별도 🔒대표님 승인. 소유=[08 plan](08_manage/plan.md#phase-2-이월-계약-실행-슬라이스-2026-07-26).
+   entry claim/accept/fill terminal TOCTOU·restart도 추가 잠금했다. evidence-plane 장애 증명은 item 1 I10a가 소유한다.
+   [08-06 증거](../pipeline/results/session_20260806_0558_watcher_entry_terminal_fsm.md).
+4. [-] **P2-M6:** SAME/OPPOSITE/CORRELATED 분류와 SAME-side secondary ADD는 완료. 자동 reverse는
+   2026-07-29 대표님 판정으로 전면 철거했으며, 손절 뒤 새 03→06→07 판단만 허용한다.
+5. [x] **P2-KX:** 실행가능 book·fee·impact·slippage·net-R would-flatten outcome join과 `daily_loss:`
+   처분은 완료. `drawdown:` 신규 trip은 2026-08-04 은퇴했으며 재활성하지 않는다.
 6. [ ] **P2-M7 LLM proposal:** durable outbox/trace, strict parser, deterministic fallback, 기존 manage
    lane 재주입; 노출증가는 06→07, risk-reduce는 기존 protective lane. 소유=[08 plan](08_manage/plan.md#phase-2-이월-계약-실행-슬라이스-2026-07-26)·[06 plan](06_risk/plan.md#m7-llm-proposal-consumer-계약-2026-07-26).
 7. [ ] **P2-D1 data-ready E2E:** scan→manage→risk→effect→journal→outcome→restart semantic replay,
@@ -262,7 +347,8 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
 > **현 위치**: Stage 0~3 완료. **Phase 1(V3 이론적 완성) 게이트 7/7 통과(2026-07-20)** → 같은 날
 > 05:04 V3 단독 운영 cutover(대표님 지시). 현재 = **Phase 2 paper-shadow 검증·수익 게이트 데이터
 > 누적**. 최신 완료 증거 = 슬라이스 42 전체 완결(`1bb4e22`, 2209)·M9 학습 귀인(`87d3df6`)·슬라이스 43
-> TP/SL 판단구역과 ADD retry 원자성 봉합·현재 스위트 `3515 passed`다. 전체 제품 단계는 루트
+> TP/SL 판단구역과 ADD retry 원자성 봉합 뒤 F축까지 완료했다. 최신 저장된 전체 회귀는
+> `5935 passed, 1 skipped`(2026-08-18)다. 전체 제품 단계는 루트
 > [`PHASE.md`](../PHASE.md)가 소유한다.
 > *(원래 층 빌드순서 Phase 0-6 = 코어 구축 순서, 완료분은 §3 체크리스트에 보존.)*
 
@@ -359,12 +445,12 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
 > | 39 | I-4b run_forever 프로세스화 + **codex/grok S0 봉합 통합**(kill TOCTOU·timestamp·partial 검열·boot fresh — 4채널 S0=0) | ✅ 07-19 | (직전) | 1341 |
 > | 40 | I-5 스모크+X10 10종 (**🏁 Stage 3 완주** — 한 바퀴 회계 닫힘·crash 복원·src 결함 0) | ✅ 07-19 | (직전) | 1353 |
 > | 41 | 08 manage/exit tick + TP bracket (exit_execution 신설 — 닫힘 사이클 완성·SL-only 손실편향 봉합·calibration 자동 유입. 2렌즈 S0=0·보완 5건) | ✅ 07-19 | (직전) | 1360 |
-> | 42 | **08 manage 판정 전체** — 42a~42h ✅, 42i 설계 ✅, 42i-a~c ✅(R/MFE 원장·position_version·TP1 멱등·time budget·conviction 4그룹·실 LevelBook, `3379de9`, 1740), **42i-d ✅**(soft fact 5종+REGIME_TRANSITION 라이브 점화·3채널 봉합 8건, `13b4798`, 1781 — [결과](../pipeline/results/session_20260719_slice42id_soft_facts.md)), **42i-e ✅**(THESIS_DISQUALIFIER P1 registry·평가5/unevaluable26 정직 이관·만료 시나리오 join 갭 봉합·grok S1 3건 봉합, `a30e00f`, 1809 — [결과](../pipeline/results/session_20260719_slice42ie_disqualifiers.md)), **42i-f ✅**(ADD 전제 조립 — P5 생산자 2종·이중 ADD 잠금(가용상태 SSOT+rung-stable digest)·원-R 분모 확정·≤P2 생산 억제, `c55d8bd`, 1847 — [결과](../pipeline/results/session_20260719_slice42if_add_assembly.md)), **42i-g ✅**(ADD 실행 닫힌 경로 + ENTRY/ADD 다중-parent 보호 완결 — 증강 레인·keystone e2e·크래시 회귀 3종·grok probe S1 2건 봉합, `a172f09`, 1859 — [결과](../pipeline/results/session_20260719_slice42ig_add_execution.md)), **42i-h ✅(detector/seam)**(kill_exit allowlist·REVERSAL 3-합류·ADVERSE flow 2-합류, `8564cf9`, 1905 — [결과](../pipeline/results/session_20260719_slice42ih_killexit_flow.md); **07-26 현행=flow 실배선·manual flatten 활성, drawdown counterfactual/승격 잔여**). **batch-3 ✅**(grok 델타 MAJOR 2건+blended reduce 사이징 결함, `60e91e5`, 1909), **42j-a+b ✅**(MF6 231쌍 전수 property-lock(feasible 169)·carve-out 2쌍(TP1∩BE graft·LADDER 우선)·CANCEL_RESTING companion 레인(#22 SCALE_IN_INVALIDATED·rung CAS 은퇴)·grok S1 봉합, `4598041`, 2182 — [결과](../pipeline/results/session_20260720_slice42jab_conflict_matrix.md)). **42j-c/d ✅**(F3-stale pure-layer 억제(경계 byte-동일 probe)·add-후-EXH 원-R 불변 lock·§4.4 P0/P1 예외 정밀화·kill 셀 2(DEBT∩KILL=KILL 승 carve-out·DEGRADED∩KILL=유예 유지), `1bb4e22`, 2209 — **🏁 슬라이스 42 전체(a~j) 완결**) | [x] 07-20 | 1bb4e22 | 2209 |
+> | 42 | **08 manage 판정 전체** — 42a~42h ✅, 42i 설계 ✅, 42i-a~c ✅(R/MFE 원장·position_version·TP1 멱등·time budget·conviction 4그룹·실 LevelBook, `3379de9`, 1740), **42i-d ✅**(soft fact 5종+REGIME_TRANSITION 라이브 점화·3채널 봉합 8건, `13b4798`, 1781 — [결과](../pipeline/results/session_20260719_slice42id_soft_facts.md)), **42i-e ✅**(THESIS_DISQUALIFIER P1 registry·평가5/unevaluable26 정직 이관·만료 시나리오 join 갭 봉합·grok S1 3건 봉합, `a30e00f`, 1809 — [결과](../pipeline/results/session_20260719_slice42ie_disqualifiers.md)), **42i-f ✅**(ADD 전제 조립 — P5 생산자 2종·이중 ADD 잠금(가용상태 SSOT+rung-stable digest)·원-R 분모 확정·≤P2 생산 억제, `c55d8bd`, 1847 — [결과](../pipeline/results/session_20260719_slice42if_add_assembly.md)), **42i-g ✅**(ADD 실행 닫힌 경로 + ENTRY/ADD 다중-parent 보호 완결 — 증강 레인·keystone e2e·크래시 회귀 3종·grok probe S1 2건 봉합, `a172f09`, 1859 — [결과](../pipeline/results/session_20260719_slice42ig_add_execution.md)), **42i-h ✅(detector/seam)**(kill_exit allowlist·REVERSAL 3-합류·ADVERSE flow 2-합류, `8564cf9`, 1905 — [결과](../pipeline/results/session_20260719_slice42ih_killexit_flow.md); **현행=flow 실배선·manual/daily_loss flatten 활성, drawdown 신규 trip 은퇴**). **batch-3 ✅**(grok 델타 MAJOR 2건+blended reduce 사이징 결함, `60e91e5`, 1909), **42j-a+b ✅**(MF6 231쌍 전수 property-lock(feasible 169)·carve-out 2쌍(TP1∩BE graft·LADDER 우선)·CANCEL_RESTING companion 레인(#22 SCALE_IN_INVALIDATED·rung CAS 은퇴)·grok S1 봉합, `4598041`, 2182 — [결과](../pipeline/results/session_20260720_slice42jab_conflict_matrix.md)). **42j-c/d ✅**(F3-stale pure-layer 억제(경계 byte-동일 probe)·add-후-EXH 원-R 불변 lock·§4.4 P0/P1 예외 정밀화·kill 셀 2(DEBT∩KILL=KILL 승 carve-out·DEGRADED∩KILL=유예 유지), `1bb4e22`, 2209 — **🏁 슬라이스 42 전체(a~j) 완결**) | [x] 07-20 | 1bb4e22 | 2209 |
 >
 > | 43 | **TP/SL 구조좌표 판단구역** — 좌표 도달=P4 판단 개시, 기존 signal/structure/add가 HOLD·부분익절·2차진입 선출, hard SL/P0/P1 불변. 구조 목표 runtime fee/durable precommit·ADD retry/crash-resume·expired READY 원자 release까지 봉합 | ✅ 07-26 | `44a0c7e5` | **3515** · [결과](../pipeline/results/session_20260726_tp_sl_judgment_zone_and_cost_floor.md) |
 > | 44 | **X7 maker 프로덕션 배선 A~E + coverage conflict 운영 종결** — aggTrades typed tape·durable cursor·04→05→06→07 선언/승인/accept·delta maker fill·generation STOP·partial reservation·terminal/taker fallback. E-7 REFUTE 봉합 뒤 explicit RECOVER/ABANDON request·raw aggregate proof 재검증·fenced economic convergence·durable audit·pending cancel/supersede CLI까지 완결 | ✅ 08-05 | `bf19b080` + 후속 | 전체 pytest EXIT=0 · [E 결과](../pipeline/results/session_20260805_maker_campaign_slice_e.md) · [운영 종결](../pipeline/results/session_20260805_passive_conflict_resolution.md) |
 >
-> **다음 대기열:** Phase 2 승격용 데이터 준비(P2-D0→O6→M10→M6→KX→M7→D1) → promotion-grade 데이터 누적 → Stage 4 수익 게이트.
+> **현행 대기열:** Phase 2 승격용 데이터 준비(P2-D0/I10a→O6→M7→D1) → Replay WFA/holdout → promotion-grade 데이터 누적 → Stage 4 수익 게이트.
 > 세부 계약과 이관 원장은 [`08_manage/plan.md`](08_manage/plan.md) §4가 소유한다.
 - **방향**: 기초(안전·계약) 먼저 → 전략 → 잔여. 슬라이스마다 TDD(RED→GREEN) + 4채널 검수(writer ≠ reviewer).
 - **목표**: 슬라이스 TDD GREEN + S0=0 + `pytest tests/auto_trade` PASS.
@@ -394,9 +480,9 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
 - **방향**: nested walk-forward + untouched holdout + AcceptanceSpec + (전략×상황) net-R/payoff.
 - **목표**: 페이퍼에서 수익 게이트 통과 (배관검증 ≠ 수익검증, §최종목표 "다 됐다").
 
-### Stage 5 — cutover (대표님 명시 승인 후)
-- **방향**: V2 freeze → state migrate/drain → V3 paper-섀도우(mainnet 데이터) entrypoint 전환.
-- **목표**: 이중 submit 0 · 어떤 결과도 mainnet/live 승격 근거 아님.
+### Stage 5 — cutover (2026-07-20 완료 이력)
+- **완료**: V2 freeze·중단 → V3 paper-shadow(mainnet 공개 데이터) entrypoint 전환 → V2 코드 purge.
+- **불변**: 이중 submit 0 · 어떤 결과도 mainnet/live 주문 승격 근거가 아님.
 
 ### 의존
 
@@ -447,23 +533,21 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
   transaction-level shared portfolio/cluster/margin reservation caps·same-intent duplicate deny·
   single-bracket planned-stop MM+buffer·hard-cap approval core
 
-- [~] 08 exact 21 situations·one-action lattice·SL no-retreat·bounded LLM proposal core; 06/07 routing 잔여
+- [~] 08 exact 21 situations·one-action lattice·SL no-retreat·bounded LLM proposal core; M7 operational routing 잔여
 - [~] 09 point-in-time event/correction ledger·frozen AcceptanceSpec·trial/holdout core; 통계 엔진 잔여
 
-### Phase 2 - 효과·내구성·복구
+### Phase 2 - 효과·내구성·복구 (아래 초기 스냅샷은 이력; 현행 큐는 §4)
 
 - [x] 07 proof-bound payload, one-use CAS, durable outbox, UNKNOWN/late/partial fill,
 protection projection과 concrete paper-shadow adapter 완료(X9/X10 포함; 외부 testnet adapter 없음)
-- [~] 10 typed mode/core6/endpoints, health/recovery, atomic effect store, monotonic fencing;
-process flock/startup/market adapter 미완료
-- [~] 00 readiness-aware lifecycle controller·non-overlapping cadence·bounded TaskSupervisor·
-typed 05→06→07 prepare service; full composition/watchdog 미완료
-- [~] reservation+approval+effect outbox+shared group/portfolio/cluster/margin caps+execution/protection projection transaction;
-position/accounting projection 잔여
-- [~] aggregate owner lease·fencing token·stable-inode process flock·crash rollback;
-boot adapter·migration 잔여
+- [~] 10 typed mode/core6/endpoints, health/recovery, atomic effect store, monotonic fencing·process
+flock/startup/market adapter는 완료. I10a content binding·disk-full·backup/restore fault matrix가 잔여
+- [x] 00 readiness-aware lifecycle controller·non-overlapping cadence·bounded TaskSupervisor·typed
+05→06→07 prepare service·full composition/watchdog 완료
+- [x] reservation+approval+effect outbox+shared group/portfolio/cluster/margin caps+execution/protection projection·position/accounting projection 완료
+- [x] aggregate owner lease·fencing token·stable-inode process flock·crash rollback·boot adapter/migration 완료
 
-### Phase 3 - 전략·시나리오 완성
+### Phase 3 - 전략·시나리오 완성 (초기 하베스트 이력; 현행 roster는 18 ACTIVE)
 
 - [x] 파일럿 3전략의 6개 closed-bar detector와 long/short mirror, exact strategy-owned registry
 - [x] 파일럿 StrategyOpinion anchor를 3개 전용 Blueprint가 정확히 소비하고 nearest fallback을 거부
@@ -487,13 +571,13 @@ boot adapter·migration 잔여
 - [x] BM1 momentum burst 원자 이관: closed H1/M15 slow-momentum confirmation, trigger-excluded
 
   median RVOL, controlled impulse anchors, bounded S6 retrace와 exact new-M15 watcher evaluator
-- [ ] 나머지 25개 전략 disposition/detector 하베스트와 33개 전체 parity
-- [ ] production scan composition에서 01→03→04 단일 호출경로 배선
+- [x] 구 33전략 disposition을 정리하고 현행 18 ACTIVE roster의 detector/manifest parity 완료
+- [x] production scan composition에서 01→03→04 단일 호출경로 배선
 
-- [ ] 확정 strategy roster와 각 전략의 exact one blueprint 전체 구현
-- [ ] trend/range/transition/shock/drought/cascade/dislocation/contagion/event 상태별 long·short coverage matrix 충족
-- [ ] 모든 blueprint의 구조 SL, multi-target payoff, add constraints, expiry/invalidation 테스트
-- [ ] 비용·market impact·queue/fill 분포의 state/size-conditioned calibration adapter
+- [x] 확정 18 ACTIVE strategy roster와 각 전략의 exact blueprint 구현
+- [x] 현행 strategy의 상태·long/short 지원 범위와 unsupported-side fail-closed 계약 구현
+- [x] blueprint 구조 SL, target/add, expiry/invalidation 테스트
+- [~] 비용·market impact·queue/fill 분포의 state/size-conditioned calibration은 D1 이후 성능 검증에서 재판정
 
 ### Phase 4 - 단일 파이프라인 조립
 
@@ -507,10 +591,10 @@ boot adapter·migration 잔여
 
 - [ ] nested purged walk-forward + untouched holdout + fixed AcceptanceSpec
 - [ ] regime×side×liquidity×event cell별 n_eff·net-R LCB·PF LCB·tail/capacity/cost stress
-- [ ] shadow fill realism과 Binance virtual lifecycle 검증
-- [ ] V2 scan freeze·state migrate/drain·open-state reconcile·owner transfer·이중 submit 0
-- [ ] 대표님 명시 승인 후 V3 paper-섀도우(mainnet 데이터) entrypoint 전환
-- [ ] 어떤 결과도 mainnet/live/real/prod 주문 승격 근거가 되지 않음
+- [~] shadow fill realism과 paper-shadow lifecycle 검증(D1/Replay campaign 잔여; Binance virtual/testnet은 은퇴)
+- [x] V2 scan freeze·state drain·owner transfer·이중 submit 0
+- [x] 대표님 지시 후 V3 paper-shadow(mainnet 공개 데이터) entrypoint 전환(2026-07-20)
+- [x] 어떤 결과도 mainnet/live/real/prod 주문 승격 근거가 되지 않음
 
 ---
 
@@ -536,7 +620,7 @@ boot adapter·migration 잔여
 | O3     | durable transactional store/outbox/ownership fencing                         | 07/10       | **CLOSED — I3b/I3c/I4/I5** |
 | O4     | concrete public-data/shadow adapters (binance_virtual=구조확정 4 삭제)       | 01/07/10    | **CLOSED — I1/I2/X6/X7/I5** |
 | O5     | 08 LLMManagementProposal의 schema/clamp/risk routing                          | 08          | OPEN                |
-| O6     | V2 open-state migration과 V3 composition root                                 | 00/10       | OPEN                |
+| O6-legacy | V2 open-state migration과 V3 composition root                              | 00/10       | **CLOSED — cutover/purge 완료** |
 | **R1** | WeaponManifest·weapons 콜로케이션·trigger 계약·L2 lifecycle·production scan composition까지 슬라이스 6~9·25·32에서 구현·배선. | 05/04/03/00 | **CLOSED** |
 | **R2** | kill 생산자 → **✅ 완전 종결 2026-07-17**(Stage2 슬라이스3+11): KillPolicy/Producer(5사유)+durable 섀도우 계좌 원장(회계 손계산 검증·crash 원자성)+PortfolioRiskSnapshot reducer(KillFacts 실조립·kill 필드 AuthorityStore 기원·debt=open 기준) — 2렌즈 S0=0. 잔여=app tick 배선(Stage 3, run_kill_producers 단일 진입점) | 06/07/10 | **CLOSED(배선=Stage3)** |
 | **R3** | 보호주문 구성 불가 → **substrate+prepare 레인 완결 2026-07-17**(Stage2 슬라이스4·5): X5b 빌더/생산자(debt exact 0)+X5c 보호레인(kill 불차단)+X5b-b 관리 prepare 레인(reservation-free·cap 불소비·브래킷/재arm 충돌 해소·단일경로 가드·구스키마 migration) — 슬라이스별 2렌즈+2R 검수 S0=0. **잔여=배선**: 데드맨·protection_lost·adapter 계약·⚠️X4b debt 합산에서 보호 projection 제외(07 plan §X5b) | 07 | **PARTIAL→배선만** |
@@ -544,7 +628,7 @@ boot adapter·migration 잔여
 | R5     | 생산자·계약 미강제 패턴 → **부분 해소 07-17~18**: units/heat 이원화=R4′ 해소(슬라이스10)·PIT=E5c 배선(13)·fee=원장 회계(11). 잔여=holdout영속·geometry fail-hard·RR바닥(층 plan §검수반영) | 03~09 | **PARTIAL** |
 | **R6** | 미래 필드 lookahead → **✅ 봉합 2026-07-17** (Stage2 슬라이스1 — skew 공유 경계·HEALTHY 불변식·2렌즈 2라운드 검수) | 01          | **CLOSED** |
 | **R7** | kill claim TOCTOU → **✅ 봉합 2026-07-17**(Stage2 슬라이스2): claim BEGIN IMMEDIATE 내 4축 durable CAS + 레거시 context-gate 삭제 + 단일 DB 소유(split-brain 차단). 2렌즈(grok+codex) REFUTE S0=0 | 07 | **CLOSED** |
-| R8     | 상태전이·동시성·복구 묶음 → **2026-08-06 추가 봉합**: intent후 closed-bar invalidation 생산, claim/passive-accept/taker-fill terminal CAS, cancel-pending partial sticky, restart parity 완료. 잔여=06/07→EntryEvent production feedback adapter·동시 watcher identity·tick예외 전달·음수 ES(X9/Stage3 배선과 동시) | 05/07/09 | **PARTIAL** |
+| R8     | 상태전이·동시성·복구 묶음 → intent후 closed-bar invalidation, claim/passive-accept/taker-fill terminal CAS, cancel-pending partial sticky, restart parity, 동시 watcher identity·tick 예외 전달 완료. 잔여 복구 증명은 I10a가 소유 | 05/07/09/10 | **PARTIAL — I10a** |
 
 > **R6~R8 = codex 4번째 채널(모델-독립) 재검수 발견** — Grok·Claude가 공유한 맹점. 상세·lead 검증 = [`pipeline/results/session_20260716_codex_4th_channel_review.md`](../pipeline/results/session_20260716_codex_4th_channel_review.md). **R6(lookahead)은 quant/Grok이 candle만 확인하고 field 우회를 놓친 것** — 4채널 프로토콜의 순가치 실증.
 
@@ -553,23 +637,23 @@ boot adapter·migration 잔여
 
 ---
 
-## 6. 현재 스냅샷 (2026-07-26 갱신 — 상세 = §2 슬라이스 진행 현황 표)
+## 6. 현재 스냅샷 (2026-08-18)
 
 
 | 항목       | 상태                                                             |
 | -------- | -------------------------------------------------------------- |
 | 문서 00~10 | 각 층 Goal/research/plan 존재                                      |
 | 생산 코드    | `src/auto_trade` 11 package + 단일 app composition + durable shadow effect/position 원장 + learning 플레인(결정 저널·09 원장·attribution) |
-| 자동 검증    | 슬라이스 43 최종 경계감사·S1 봉합 후 현재 `tests/auto_trade` **3515 passed**(EXIT=0, 2026-07-26 lead 실행) |
-| 현재 운영 코드 | **V3 단독 가동** — `run_forever` runtime + 대시보드(V3 직독). V2 봇 중단(코드·데이터 보존, 정리=Phase 5). 운영 cutover 07-20 05:04(대표님 지시) |
+| 자동 검증    | F축 완료 저장 증거 `5935 passed, 1 skipped`(EXIT=0, 2026-08-18); 이후 변경은 표적+최종 전체 회귀로 재검증 |
+| 현재 운영 코드 | V3 paper-shadow runtime 단일 진입점 + Desk :9103. 현재 bot/collector는 OFF; V2 코드·구 Dashboard는 삭제 완료 |
 
 
-### 다음 1칸 (2026-07-26)
+### 다음 1칸 (2026-08-18)
 
 **Phase 1(V3 이론적 완성) 완료 → V3 단독 cutover 완료.** 슬라이스 42 전체(a~j)·M9-a/b/c 학습
 귀인 닫힘, 게이트 7/7 통과. 현재는 **Phase 2 = 승격용 데이터 준비 → 데이터 누적 → 수익 게이트**로 간다.
-현행 잔여는 §Phase 2 큐의 P2-D0/O6/M10/M6/KX/M7/D1이다. flow 이력 producer와
-ADVERSE/REVERSAL 소비, `manual:` kill flatten은 07-26 실코드 대조로 이미 배선됐음을 확인했다.
+현행 잔여는 §Phase 2 큐의 P2-D0/I10a→O6→M7→D1이다. M10·M6 SAME-side secondary·KX와 F축은
+완료됐고, 자동 reverse와 `drawdown:` 신규 trip은 의도적으로 복구하지 않는다.
 과거 완료 큐를 이 절에 재기재하지 않는다.
 *(Stage 0 ✅·Stage 1 승인 ✅·Stage 2 ✅·Stage 3 I-1~I-5 ✅·Phase 1 게이트 ✅·cutover ✅.)*
 

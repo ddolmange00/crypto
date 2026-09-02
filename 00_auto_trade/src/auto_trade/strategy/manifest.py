@@ -39,10 +39,12 @@ class WeaponManifest:
     #: entry_trigger_wait_seconds=int(SPEC.parameters[...]))``). 그래서 백테스트 조립이
     #: spec 을 갈아끼워도(``dataclasses.replace``) 도면 인스턴스는 옛 값을 그대로 들고 있어
     #: **오버라이드가 조용히 무시된다** — 오버라이드된 digest 아래 오버라이드 안 된 거동.
-    #: 그 구멍을 침묵이 아니라 거절로 만들기 위해, 각 무기가 자기 생성자-바인딩 키를 여기에
-    #: 선언하고 조립(``app/composition._apply_parameter_overrides``)이 그 키의 오버라이드를
-    #: fail-closed 로 막는다. 선언 누락은 아래 invariant 2 + 무기고 전수 AST 인구조사가 잡는다.
+    #: 각 무기가 자기 생성자-바인딩 키를 여기에 선언하면 조립이 ``blueprint_factory``로 새
+    #: spec에 맞는 도면을 다시 만든다. 선언/factory 누락은 invariant 2와 무기고 AST census가 잡는다.
     construction_bound_parameters: frozenset[str] = frozenset()
+    #: Deterministic spec -> blueprint constructor for parameters copied into a blueprint
+    #: instance. Runtime-read-only weapons do not need one.
+    blueprint_factory: Callable[[StrategySpec], ScenarioBlueprint] | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "detectors", tuple(self.detectors))
@@ -61,6 +63,19 @@ class WeaponManifest:
             "invalidation_evaluators",
             MappingProxyType(dict(self.invalidation_evaluators)),
         )
+
+    def rebuild_blueprint(self, spec: StrategySpec) -> ScenarioBlueprint:
+        """Build the blueprint belonging to ``spec`` or preserve the immutable default."""
+        if not isinstance(spec, StrategySpec):
+            raise TypeError("blueprint rebuild spec must be StrategySpec")
+        if self.blueprint_factory is None:
+            if self.construction_bound_parameters:
+                raise ValueError("construction-bound manifest has no blueprint factory")
+            return self.blueprint
+        blueprint = self.blueprint_factory(spec)
+        if not isinstance(blueprint, ScenarioBlueprint):
+            raise TypeError("blueprint factory must return ScenarioBlueprint")
+        return blueprint
 
 
 @dataclass(frozen=True)
@@ -151,6 +166,18 @@ def _collect_weapon_violations(manifest: WeaponManifest) -> Tuple[WeaponViolatio
                         f"{undeclared!r}",
                     )
                 )
+        if bound and not callable(manifest.blueprint_factory):
+            violations.append(
+                _violation(
+                    manifest,
+                    2,
+                    "construction-bound parameters require a blueprint factory",
+                )
+            )
+        elif manifest.blueprint_factory is not None and not callable(
+            manifest.blueprint_factory
+        ):
+            violations.append(_violation(manifest, 2, "blueprint factory must be callable"))
 
     detector_ids = []
     detector_anchors = set()

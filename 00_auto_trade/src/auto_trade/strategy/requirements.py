@@ -10,7 +10,14 @@ from auto_trade.observe.models import candle_cadence_errors
 from auto_trade.observe.indicators import wilder_adx_lookback, wilder_lookback
 from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.pattern_primitives import supertrend_lookback
-from auto_trade.strategy.spec import CandleRequirement, FieldValueKind, GapPolicy, StrategySpec
+from auto_trade.strategy.spec import (
+    CandleRequirement,
+    DerivedOrgan,
+    FieldValueKind,
+    GapPolicy,
+    OrganRequirement,
+    StrategySpec,
+)
 
 
 def effective_candle_bars(spec: StrategySpec, requirement: CandleRequirement) -> int:
@@ -44,6 +51,28 @@ def _age_reason(prefix: str, name: str, age: float, maximum: float) -> str | Non
     if age > maximum:
         return f"{prefix}_stale:{name}"
     return None
+
+
+def _organ_fact(context: DetectionContext, requirement: OrganRequirement):
+    snapshot = context.snapshot
+    mapping = {
+        DerivedOrgan.TREND: snapshot.trend_facts,
+        DerivedOrgan.BAR_FLOW: snapshot.bar_flow_facts,
+        DerivedOrgan.RANGE_VOL: snapshot.range_vol_facts,
+    }[requirement.organ]
+    return mapping.get(requirement.timeframe)
+
+
+def _organ_member(fact, member: str, *, cutoff_policy):
+    if member.startswith("ema:"):
+        try:
+            return fact.ema(
+                int(member.split(":", 1)[1]),
+                cutoff_policy=cutoff_policy.value,
+            )
+        except ValueError:
+            return None
+    return getattr(fact, member)
 
 
 def requirement_disqualifiers(context: DetectionContext) -> Tuple[str, ...]:
@@ -111,6 +140,65 @@ def requirement_disqualifiers(context: DetectionContext) -> Tuple[str, ...]:
         for error in cadence_errors:
             if error != "gapped" or requirement.gap_policy is GapPolicy.REJECT:
                 reasons.append(f"required_candles_{error}:{label}")
+
+    for requirement in spec.organ_requirements:
+        label = f"{requirement.organ.value}:{requirement.timeframe.value}"
+        fact = _organ_fact(context, requirement)
+        if fact is None:
+            reasons.append(f"required_organ_missing:{label}")
+            continue
+        if fact.formula_version != requirement.formula_version:
+            reasons.append(f"required_organ_version:{label}")
+            continue
+        if (
+            requirement.organ is not DerivedOrgan.TREND
+            and fact.cutoff_policy != requirement.cutoff_policy.value
+        ):
+            reasons.append(f"required_organ_cutoff:{label}")
+            continue
+        for member in sorted(requirement.resolved_members(spec.parameters)):
+            if _organ_member(
+                fact, member, cutoff_policy=requirement.cutoff_policy
+            ) is None:
+                reasons.append(f"required_organ_member_missing:{label}:{member}")
+
+    for requirement in spec.macro_requirements:
+        fact = context.macro_alignment
+        if fact is None:
+            reasons.append(f"macro_context_missing:{requirement.name}")
+            continue
+        if not fact.usable or fact.resolved_at is None:
+            reasons.append(f"macro_context_unusable:{requirement.name}")
+            continue
+        reason = _age_reason(
+            "macro_context",
+            requirement.name,
+            (context.evaluated_at - fact.resolved_at).total_seconds(),
+            requirement.max_context_age_seconds,
+        )
+        if reason:
+            reasons.append(reason)
+            continue
+        coverage = fact.coverage_for(
+            requirement.required_fields,
+            accept_session_closed=requirement.accept_session_closed,
+        )
+        if coverage >= requirement.minimum_coverage:
+            continue
+        # Say "session closed" only when accepting held closes would ACTUALLY satisfy the declared
+        # coverage.  If another required field is DEAD/missing and coverage would still fail, the
+        # root cause is a feed gap, not the normal US-session closure.
+        coverage_with_closed = fact.coverage_for(
+            requirement.required_fields,
+            accept_session_closed=True,
+        )
+        if (
+            not requirement.accept_session_closed
+            and coverage_with_closed >= requirement.minimum_coverage
+        ):
+            reasons.append(f"macro_session_closed:{requirement.name}")
+        else:
+            reasons.append(f"macro_feed_unavailable:{requirement.name}")
 
     return tuple(sorted(set(reasons)))
 

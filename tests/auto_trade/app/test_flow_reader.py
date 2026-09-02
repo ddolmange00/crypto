@@ -64,6 +64,8 @@ class _FakeStore:
 
     def __init__(self, *, oi_price=(), taker=(), funding=()) -> None:
         self._oi_price = list(oi_price)
+        self._oi = [(epoch, oi) for epoch, oi, _ in self._oi_price if oi is not None]
+        self._mark = [(epoch, mark) for epoch, _, mark in self._oi_price if mark is not None]
         self._taker = list(taker)
         self._funding = list(funding)
         self.snapshot_reads = 0
@@ -71,9 +73,11 @@ class _FakeStore:
     def read_window_snapshot(self, symbol, *, oi_since, taker_since, funding_since, as_of):
         self.snapshot_reads += 1
         return FlowObservationWindow(
-            oi_price=tuple(self._oi_price),
+            oi=tuple(self._oi),
+            mark=tuple(self._mark),
             taker=tuple(self._taker),
             funding=tuple(self._funding),
+            funding_current_event_time=(self._funding[-1][0] if self._funding else None),
         )
 
     def oi_price_samples(self, symbol, since, as_of):
@@ -209,6 +213,7 @@ def test_thin_real_history_yields_none_reads_and_detectors_abstain(tmp_path) -> 
         "BTCUSDT",
         as_of - timedelta(minutes=1),
         open_interest=1000.0,
+        open_interest_event_time=as_of - timedelta(minutes=1),
         mark_price=100.0,
         taker_ratio=0.9,
         taker_event_time=as_of - timedelta(minutes=6),
@@ -219,6 +224,7 @@ def test_thin_real_history_yields_none_reads_and_detectors_abstain(tmp_path) -> 
         "BTCUSDT",
         as_of,
         open_interest=980.0,
+        open_interest_event_time=as_of,
         mark_price=99.0,
         taker_ratio=0.8,
         taker_event_time=as_of - timedelta(minutes=1),
@@ -256,6 +262,65 @@ def test_thin_real_history_yields_none_reads_and_detectors_abstain(tmp_path) -> 
         )
         == ()
     )
+
+
+def test_stale_valid_oi_keeps_source_time_and_fails_current_anchor_closed(tmp_path) -> None:
+    store = SqliteFlowObservationStore(tmp_path / "obs.sqlite3")
+    source_event_time = NOW - timedelta(minutes=5)
+    # The row is learned now, but its producer-VALID OI value is five minutes old. The
+    # reader must age it from source_event_time, never from the current scan watermark.
+    store.record(
+        "BTCUSDT",
+        NOW,
+        open_interest=1000.0,
+        open_interest_event_time=source_event_time,
+        mark_price=100.0,
+        available_at=NOW,
+    )
+
+    reads = FlowObservationReader(store).read("BTCUSDT", NOW)
+    evidence = {item.metric_id: item for item in reads.evidence}
+    assert reads.oi_delta_z is None
+    assert evidence["oi_delta_z"].missing_reason == "stale_current"
+    assert evidence["oi_delta_z"].sample_n == 1
+
+
+def test_reader_rejects_future_anchor_even_if_a_fake_store_bypasses_sql_guards() -> None:
+    store = _FakeStore(
+        oi_price=[((NOW + timedelta(seconds=2)).timestamp(), 1000.0, 100.0)]
+    )
+    reads = FlowObservationReader(store).read("BTCUSDT", NOW)
+    evidence = {item.metric_id: item for item in reads.evidence}
+    assert reads.oi_delta_z is None and reads.price_change_frac is None
+    assert evidence["oi_delta_z"].missing_reason == "missing_current"
+
+
+def test_future_oi_inside_skew_cannot_rescue_a_stale_causal_anchor() -> None:
+    as_of_epoch = NOW.timestamp()
+    oi_values = (100.0, 101.0, 103.0, 106.0, 110.0, 115.0)
+    oi_price = [
+        (as_of_epoch - 600.0 + index * 60.0, value, None)
+        for index, value in enumerate(oi_values)
+    ]
+    # The transport/store skew tolerance may admit this row into the snapshot, but it did not
+    # exist at the decision instant. It must not make the five-minute-old causal anchor current.
+    oi_price.append((as_of_epoch + 0.5, 116.0, None))
+    reader = FlowObservationReader(
+        _FakeStore(oi_price=oi_price),
+        FlowObservationConfig(
+            oi_return_lookback_sec=60.0,
+            oi_z_window_sec=600.0,
+            oi_min_samples=4,
+            price_return_lookback_sec=60.0,
+            lookback_tolerance_sec=400.0,
+            oi_current_max_age_sec=180.0,
+        ),
+    )
+
+    reads = reader.read("BTCUSDT", NOW)
+    evidence = {item.metric_id: item for item in reads.evidence}
+    assert reads.oi_delta_z is None
+    assert evidence["oi_delta_z"].missing_reason == "stale_current"
 
 
 def test_reader_rejects_naive_as_of(tmp_path) -> None:

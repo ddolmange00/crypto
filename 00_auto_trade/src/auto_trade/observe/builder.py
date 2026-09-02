@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import datetime, timedelta
-from typing import FrozenSet, Mapping, Optional, Tuple
+from typing import FrozenSet, Mapping, Optional, Sequence, Tuple
 
 from auto_trade.observe.health import (
     FUTURE_SKEW_TOLERANCE_SECONDS,
@@ -15,6 +15,7 @@ from auto_trade.observe.health import (
     assess_fields,
 )
 from auto_trade.observe.indicators import (
+    DEFAULT_EMA_STACK_PERIODS,
     build_bar_flow_facts,
     build_range_vol_facts,
     build_trend_facts,
@@ -24,6 +25,7 @@ from auto_trade.observe.models import (
     FundingSettlementFact,
     FundingScheduleFact,
     MarketConditionSet,
+    OrderBookImbalanceFact,
     SymbolSnapshot,
     Timeframe,
 )
@@ -66,6 +68,8 @@ def build_symbol_snapshot(
     klines_received_times: Optional[Mapping[Timeframe, datetime]] = None,
     funding_settlements: Tuple[FundingSettlementFact, ...] = (),
     funding_schedule: Optional[FundingScheduleFact] = None,
+    orderbook_imbalance: Optional[OrderBookImbalanceFact] = None,
+    trend_ema_periods: Optional[Mapping[Timeframe, Sequence[int]]] = None,
 ) -> SymbolSnapshot:
     if captured_at.tzinfo is None or captured_at.utcoffset() is None:
         raise ValueError("captured_at must be timezone-aware")
@@ -216,6 +220,28 @@ def build_symbol_snapshot(
             "available_at": funding_schedule.available_at.isoformat(),
             "source": funding_schedule.source,
         }
+    if orderbook_imbalance is not None:
+        identity["orderbook_imbalance"] = {
+            "usable": orderbook_imbalance.usable,
+            "reason": orderbook_imbalance.reason,
+            "formula_version": orderbook_imbalance.formula_version,
+            "window_bps": orderbook_imbalance.window_bps,
+            "bid_notional": orderbook_imbalance.bid_notional,
+            "ask_notional": orderbook_imbalance.ask_notional,
+            "imbalance": orderbook_imbalance.imbalance,
+            "spread_bps": orderbook_imbalance.spread_bps,
+            "bid_levels": orderbook_imbalance.bid_levels,
+            "ask_levels": orderbook_imbalance.ask_levels,
+            "last_update_id": orderbook_imbalance.last_update_id,
+            "received_at": (
+                None
+                if orderbook_imbalance.received_at is None
+                else orderbook_imbalance.received_at.isoformat()
+            ),
+            "requested_limit": orderbook_imbalance.requested_limit,
+            "bid_band_covered": orderbook_imbalance.bid_band_covered,
+            "ask_band_covered": orderbook_imbalance.ask_band_covered,
+        }
     encoded = json.dumps(
         identity, sort_keys=True, separators=(",", ":"), allow_nan=False, default=str
     )
@@ -232,7 +258,14 @@ def build_symbol_snapshot(
         # Derived from the truncated closed window (not the raw fetch), so the stack/slope a
         # consumer reads is computed over exactly the bars the snapshot exposes.
         trend_facts={
-            timeframe: build_trend_facts(series)
+            timeframe: build_trend_facts(
+                series,
+                ema_periods=(
+                    trend_ema_periods[timeframe]
+                    if trend_ema_periods is not None and timeframe in trend_ema_periods
+                    else DEFAULT_EMA_STACK_PERIODS
+                ),
+            )
             for timeframe, series in closed_candles.items()
         },
         # Same window, same anti-lookahead guarantee as the trend block above: the per-bar taker
@@ -250,6 +283,7 @@ def build_symbol_snapshot(
         },
         funding_settlements=funding_settlements,
         funding_schedule=funding_schedule,
+        orderbook_imbalance=orderbook_imbalance,
     )
 
 

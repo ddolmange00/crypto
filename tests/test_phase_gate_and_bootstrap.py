@@ -1,3 +1,6 @@
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 from scripts.research.session_bootstrap import (
@@ -63,3 +66,43 @@ def test_session_bootstrap_uses_root_phase_ssot():
     assert "01_flow_V3/CHECKLIST.md" in bootstrap["required_first_reads"]
     assert bootstrap["phase"]["active_phase"]
     assert bootstrap["phase"]["immediate_next_task"]
+
+
+def test_session_bootstrap_emits_utf8_when_windows_inherited_cp949():
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "cp949"
+
+    result = subprocess.run(
+        [sys.executable, "scripts/research/session_bootstrap.py"],
+        cwd=PHASE_PATH.parent,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=30,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
+    rendered = result.stdout.decode("utf-8")
+    assert "Session Bootstrap" in rendered
+    assert "Phase 2" in rendered
+
+
+def test_session_bootstrap_json_emits_utf8_when_windows_inherited_cp949():
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "cp949"
+
+    result = subprocess.run(
+        [sys.executable, "scripts/research/session_bootstrap.py", "--json"],
+        cwd=PHASE_PATH.parent,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=30,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
+    rendered = result.stdout.decode("utf-8")
+    assert '"active_phase"' in rendered
+    assert "—" in rendered

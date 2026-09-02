@@ -7,7 +7,7 @@ import pytest
 
 from auto_trade.entry.lifecycle import LegRuntime, LegState, reduce_leg
 from auto_trade.entry.watcher import WatchAction, watch_leg
-from auto_trade.observe.indicators import ema_series, wilder_atr
+from auto_trade.observe.indicators import build_trend_facts, ema_series, wilder_atr
 from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, OBSERVE_ONLY_OVERLAYS, Timeframe
 from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
 from auto_trade.strategy.confluence import combine_detections
@@ -348,6 +348,7 @@ def _watch_snapshot(snapshot, *, at, candles, mark: float):
             )
         },
         candles={Timeframe.M15: candles},
+        trend_facts={Timeframe.M15: build_trend_facts(candles)},
     )
 
 

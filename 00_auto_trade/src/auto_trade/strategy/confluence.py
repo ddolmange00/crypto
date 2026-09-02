@@ -57,9 +57,28 @@ def _opinion_id(
         )
     evidence = "|".join(evidence_parts)
     exclusions = "|".join(sorted(disqualifiers))
+    organ_contract = _canonical_json(
+        tuple(
+            {
+                "organ": requirement.organ.value,
+                "timeframe": requirement.timeframe.value,
+                "members": sorted(requirement.resolved_members(spec.parameters)),
+                "formula_version": requirement.formula_version,
+                "cutoff_policy": requirement.cutoff_policy.value,
+            }
+            for requirement in sorted(
+                spec.organ_requirements,
+                key=lambda item: (
+                    item.organ.value,
+                    item.timeframe.value,
+                    item.cutoff_policy.value,
+                ),
+            )
+        )
+    )
     payload = (
         f"{spec.strategy_id}|{spec.blueprint_id}|{frame_id}|{side.value}|"
-        f"{disposition.value}|{evidence}|{exclusions}"
+        f"{disposition.value}|{evidence}|{exclusions}|{organ_contract}"
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 

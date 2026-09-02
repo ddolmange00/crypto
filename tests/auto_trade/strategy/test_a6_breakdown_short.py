@@ -19,6 +19,7 @@ import pytest
 from auto_trade.levels.models import LevelRole
 from auto_trade.scenario.models import LegRole
 from auto_trade.observe.health import DataHealth, DataHealthState
+from auto_trade.observe.indicators import build_trend_facts
 from auto_trade.observe.models import (
     MarketConditionSet,
     MarketOverlay,
@@ -43,7 +44,10 @@ from auto_trade.strategy.pattern_primitives import (
 from auto_trade.strategy.primitives import ema, ema_lookback
 from auto_trade.strategy.requirements import requirement_disqualifiers
 from auto_trade.weapons.A6_breakdown_short_swing.blueprint import BreakdownShortSwingBlueprint
-from auto_trade.weapons.A6_breakdown_short_swing.detectors import BreakdownShortStructureDetector
+from auto_trade.weapons.A6_breakdown_short_swing.detectors import (
+    BreakdownShortStructureDetector,
+    BreakoutLongStructureDetector,
+)
 from auto_trade.weapons.A6_breakdown_short_swing.manifest import SPEC, WEAPON
 from tests.auto_trade.strategy.warmup_support import prepend_flat_history
 from tests.auto_trade.strategy.test_pilot_detectors import NOW, _bars, _book, _level
@@ -258,6 +262,10 @@ def _snapshot(
         coherent_watermark=NOW,
         fields=fields,
         candles=candles,
+        trend_facts={
+            timeframe: build_trend_facts(series)
+            for timeframe, series in candles.items()
+        },
         data_health=DataHealth(DataHealthState.HEALTHY),
         market_conditions=MarketConditionSet(regime, overlays, ("fixture",), NOW, 1),
     )
@@ -272,12 +280,44 @@ def _context(snapshot):
     return DetectionContext(snapshot, _book(), SPEC, NOW)
 
 
+def _reflect_snapshot(snapshot, axis=200.0):
+    candles = {
+        timeframe: tuple(
+            replace(
+                bar,
+                open=axis - bar.open,
+                high=axis - bar.low,
+                low=axis - bar.high,
+                close=axis - bar.close,
+            )
+            for bar in series
+        )
+        for timeframe, series in snapshot.candles.items()
+    }
+    fields = dict(snapshot.fields)
+    fields["mark"] = replace(fields["mark"], value=axis - float(fields["mark"].value))
+    return replace(
+        snapshot,
+        candles=candles,
+        fields=fields,
+        trend_facts={
+            timeframe: build_trend_facts(series)
+            for timeframe, series in candles.items()
+        },
+    )
+
+
 def _detect(**kwargs):
     return BreakdownShortStructureDetector().evaluate(_context(_snapshot(**kwargs)))
 
 
 def _evaluate_with(detector, snapshot):
-    return StrategyEvaluator({"a6_breakdown_short_structure": detector}).evaluate(
+    return StrategyEvaluator(
+        {
+            "a6_breakdown_short_structure": detector,
+            "a6_breakout_long_structure": BreakoutLongStructureDetector(),
+        }
+    ).evaluate(
         DetectionContext(snapshot, _book(), SPEC, NOW),
         situation_hint="breakdown_short",
     )
@@ -502,21 +542,23 @@ def test_missing_funding_field_abstains_without_running_detector() -> None:
     )
 
 
-def test_short_only_roster_abstains_the_long_side() -> None:
-    opinions = _evaluate_with(BreakdownShortStructureDetector(), _snapshot())
-    by_side = {item.side: item for item in opinions}
+def test_directional_roster_emits_each_side_from_its_mirrored_structure() -> None:
+    short = BreakdownShortStructureDetector().evaluate(_context(_snapshot()))
+    long_snapshot = _reflect_snapshot(_snapshot(funding=_MAX_FUNDING * 20.0))
+    long = BreakoutLongStructureDetector().evaluate(_context(long_snapshot))
 
-    assert by_side[Side.SHORT].disposition is OpinionDisposition.CANDIDATE
-    assert by_side[Side.LONG].disposition is OpinionDisposition.ABSTAIN
-    assert "unsupported_side" in by_side[Side.LONG].disqualifiers
+    assert short is not None and short.side is Side.SHORT
+    assert long is not None and long.side is Side.LONG
+    # Funding is raw evidence for LONG, not an unvalidated sign-reflected hard gate.
+    assert long.facts["funding_rate"] == pytest.approx(_MAX_FUNDING * 20.0)
 
 
 # ── Blueprint geometry (04 owns SL/TP) ───────────────────────────────────────
-def _materialize(detection, snapshot, book=None):
+def _materialize(detection, snapshot, book=None, *, side=Side.SHORT):
     opinion = combine_detections(
         SPEC,
         (detection,),
-        side=Side.SHORT,
+        side=side,
         symbol="BTCUSDT",
         frame_id="frame-1",
         evaluated_at=NOW,
@@ -553,6 +595,22 @@ def test_short_blueprint_places_stop_above_entry_and_a_support_target_below() ->
     assert candidate.payoff.targets[0].band.high < candidate.legs[0].band.low
     assert candidate.legs[0].trigger.timeframe == Timeframe.M15.value
     assert candidate.legs[0].trigger.max_wait_seconds == 4500  # swing patience
+
+
+def test_long_blueprint_places_stop_below_entry_and_resistance_target_above() -> None:
+    snapshot = _reflect_snapshot(_snapshot(funding=_MAX_FUNDING * 20.0))
+    detection = BreakoutLongStructureDetector().evaluate(_context(snapshot))
+    assert detection is not None
+
+    result = _materialize(detection, snapshot, side=Side.LONG)
+
+    assert result.action is MaterializationAction.MATERIALIZED
+    assert result.candidate is not None
+    candidate = result.candidate
+    assert candidate.side is Side.LONG
+    assert candidate.legs[0].trigger.event == "a6_breakout_retest_limit"
+    assert candidate.invalidation.boundary < candidate.legs[0].band.low
+    assert candidate.payoff.targets[0].band.low > candidate.legs[0].band.high
 
 
 def test_deep_breakdown_materializes_after_stop_reanchor() -> None:
@@ -623,7 +681,7 @@ def test_blueprint_defers_outside_its_regimes() -> None:
 
 
 # ── Arsenal wiring ───────────────────────────────────────────────────────────
-def test_a6_is_a_discovered_active_short_only_weapon() -> None:
+def test_a6_is_a_discovered_active_direction_symmetric_weapon() -> None:
     registry = assembly().strategy_registry
     active = {spec.strategy_id for spec in registry.active_specs}
     assert "A6_breakdown_short_swing" in active
@@ -631,14 +689,18 @@ def test_a6_is_a_discovered_active_short_only_weapon() -> None:
 
     spec = registry.require("A6_breakdown_short_swing")
     assert spec.style == "swing"
-    assert spec.detector_ids == ("a6_breakdown_short_structure",)
-    assert spec.supported_sides == frozenset({Side.SHORT})
+    assert spec.detector_ids == (
+        "a6_breakdown_short_structure",
+        "a6_breakout_long_structure",
+    )
+    assert spec.supported_sides == frozenset({Side.LONG, Side.SHORT})
     assert spec.allowed_regimes == frozenset(
         {MarketRegime.TREND, MarketRegime.TRANSITION}
     )
     assert [item.name for item in spec.field_requirements] == ["funding_rate"]
     assert WEAPON.strategy_id == "A6_breakdown_short_swing"
     assert "a6_breakdown_short_structure" in all_detectors()
+    assert "a6_breakout_long_structure" in all_detectors()
     assert all_blueprints().require("A6_BREAKDOWN_SHORT_SWING_V1") is not None
 
 

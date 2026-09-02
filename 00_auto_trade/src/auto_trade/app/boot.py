@@ -218,6 +218,32 @@ class AppBoot:
             logger.warning("boot orphan REDUCE sweep failed", exc_info=True)
 
         account = self._effect_store.read_shadow_account()
+        # Config-shrink gate (CR-4 2차 검수 MAJOR-1): every open shadow position MUST be in
+        # ``config.symbols``. A restart with a shrunken symbol set would otherwise boot "fine" and
+        # then fail EVERY portfolio reduction — ``risk/portfolio_reducer._position_risks`` cannot
+        # resolve the dropped symbol's correlation cluster (the cluster map is derived from
+        # ``config.symbols``), so each kill tick raises until the supervisor gives that worker up,
+        # a durable ``reducer:unavailable`` kill latches with no self-heal (its release needs a
+        # successful reducer read), and the orphaned position sits unmanaged indefinitely (the
+        # manage tick holds on its absent snapshot) while in-config lanes keep running half-alive.
+        # Judged trade-off (REFUTE reviewed): refusing boot outright also stops the in-config
+        # lanes until the operator fixes the config — accepted, because ``symbols`` has no runtime
+        # injection path (a shrink is a deliberate source edit), the message names the exact
+        # recovery, and the alternative is an indefinitely half-broken process whose latched kill
+        # masks the misconfiguration (§3-O⑤ — a gap is solved loudly, not hidden).
+        orphaned = sorted(
+            {position.symbol.upper() for position in account.open_positions}
+            - {symbol.upper() for symbol in self._config.symbols}
+        )
+        if orphaned:
+            raise RuntimeError(
+                "boot reconcile: open shadow positions reference symbols missing from "
+                f"config.symbols: {', '.join(orphaned)} (configured: "
+                f"{', '.join(self._config.symbols)}). A shrunken config cannot manage or even "
+                "mark these positions — the portfolio reducer would fail every kill tick and "
+                "leave them permanently unmanaged. Restore the missing symbols to the config "
+                "(or flatten the positions under the previous config) and restart."
+            )
         if not account.open_positions:
             # Clean durable state (no open positions): unchanged from the pre-I5 path (byte-identical
             # on a clean DB). On a genuine first boot clear the UNINITIALIZED kill so entries can arm

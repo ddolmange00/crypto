@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import sys
 from pathlib import Path
 
 import pytest
@@ -90,6 +92,7 @@ def test_existing_report_reuse_does_not_parse_platform_path_separators(
                 # 재사용은 **같은 판**일 때만 허용된다(아래 전용 테스트) — 이 픽스처는 경로 파싱을
                 # 재므로 현재 판을 명시해 그 게이트를 통과시킨다.
                 "report_version": driver_module.REPORT_VERSION,
+                "runtime_source_digest": driver_module.runtime_source_content_digest(),
                 "manage_mode": driver_module.REPLAY_MANAGE_MODE.value,
                 "dataset": {"digest": "d" * 64},
                 "bundle": {"effect": "strategy_filter"},
@@ -151,10 +154,14 @@ def test_the_baseline_manual_reaches_the_manage_lane_of_every_scored_run(
     document = json.loads(output.read_text(encoding="utf-8"))
     row = document["rows"][0]
     assert "error" not in row
-    assert document["batch_version"] == 5
+    assert document["batch_version"] == 6
     # A4-b: 이 배치가 요구한 관리 권한 = 매뉴얼-only, 그리고 행은 **런 자신이 말한 값**을 싣는다.
     assert document["manage_mode"] == "playbook_only"
     assert row["manage_mode"] == "playbook_only"
+    # 판 6 (CR-4 MAJOR-2/3): 억제 크기 + 실현-전용 낙폭 키가 행에 실린다(리포트 값 그대로).
+    assert isinstance(row["manage_suppressed_by_action"], dict)
+    assert "max_realized_drawdown_fraction" in row
+    assert "max_drawdown_fraction" not in row
     assert _manage_mode(captured) is ManageMode.PLAYBOOK_ONLY
     assert document["baseline_playbook"] == {
         "playbook_id": "hold_to_scenario_v1",
@@ -271,11 +278,42 @@ def test_an_old_schema_report_is_not_reused_as_a_new_row(tmp_path) -> None:
     payload = {"run_id": run_dir.name, "report_version": 1, "economics": {}, "funnel": {}}
     (run_dir / "report.json").write_text(json.dumps(payload), encoding="utf-8")
 
-    assert batch._existing_report(runs, run_dir.name) is None
+    current_digest = driver_module.runtime_source_content_digest()
+    assert batch._existing_report(
+        runs, run_dir.name, expected_runtime_source_digest=current_digest
+    ) is None
 
     payload["report_version"] = driver_module.REPORT_VERSION
     (run_dir / "report.json").write_text(json.dumps(payload), encoding="utf-8")
-    assert batch._existing_report(runs, run_dir.name) is not None
+    assert batch._existing_report(
+        runs, run_dir.name, expected_runtime_source_digest=current_digest
+    ) is None
+
+    payload["runtime_source_digest"] = "old-dirty-tree"
+    (run_dir / "report.json").write_text(json.dumps(payload), encoding="utf-8")
+    assert batch._existing_report(
+        runs, run_dir.name, expected_runtime_source_digest=current_digest
+    ) is None
+
+    payload["runtime_source_digest"] = current_digest
+    (run_dir / "report.json").write_text(json.dumps(payload), encoding="utf-8")
+    assert batch._existing_report(
+        runs, run_dir.name, expected_runtime_source_digest=current_digest
+    ) is not None
+
+
+def test_batch_cli_does_not_hide_capture_failures(monkeypatch) -> None:
+    """fundingInfo 가 transport 에서 서빙되므로 CLI 로거 suppression 은 남지 않는다."""
+    capture_logger = logging.getLogger("auto_trade.observe.capture")
+    previous_level = capture_logger.level
+    capture_logger.setLevel(logging.WARNING)
+    monkeypatch.setattr(sys, "argv", ["auto_trade.replay.batch", "--dataset", "unused"])
+    monkeypatch.setattr(batch, "run_batch", lambda *_args, **_kwargs: None)
+    try:
+        batch.main()
+        assert capture_logger.level == logging.WARNING
+    finally:
+        capture_logger.setLevel(previous_level)
 
 
 def test_the_history_ledger_keeps_both_scoring_modes_of_one_code_and_window(tmp_path) -> None:

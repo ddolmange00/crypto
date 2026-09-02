@@ -166,6 +166,10 @@ def _v3_bundle(**tick_kwargs):
         ),
         favorable_r=None,
         max_favorable_r=None,
+        suppressed_action=(
+            None if plan.suppressed_action is None else plan.suppressed_action.value
+        ),
+        suppressed_action_verified=True,
     )
     context = build_decision_context_snapshot(
         record=record,
@@ -336,6 +340,7 @@ def test_semantic_replay_v3_reproduces_a_manual_only_suppression() -> None:
     assert record.situation == Situation.REGIME_TRANSITION.value
     assert record.action == ManageAction.HOLD.value       # 격자 partial 이 억제된 틱
     assert record.reason == "manual_only_suppressed:partial_exit"
+    assert record.suppressed_action == ManageAction.PARTIAL_EXIT.value
 
     result = replay_manage_decision(record, context)
     assert result.status is SemanticReplayStatus.PARITY

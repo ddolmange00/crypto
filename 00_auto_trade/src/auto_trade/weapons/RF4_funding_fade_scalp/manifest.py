@@ -15,15 +15,17 @@ Freshness dials (cadence facts, not profit constants):
 """
 
 from auto_trade.observe.indicators import wilder_lookback
-from auto_trade.observe.models import MarketRegime, Timeframe
+from auto_trade.observe.models import TREND_FACT_VERSION, MarketRegime, Timeframe
 from auto_trade.observe.source_fields import SOURCE_NAME
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
 from auto_trade.strategy.primitives import ema_lookback
 from auto_trade.strategy.spec import (
     CandleRequirement,
+    DerivedOrgan,
     FieldValueKind,
     GapPolicy,
+    OrganRequirement,
     StrategyFieldRequirement,
     StrategySpec,
     StrategyState,
@@ -81,6 +83,15 @@ SPEC = StrategySpec(
             GapPolicy.REJECT,
             indicator_period_parameters=("rf4_adx_period",),
             lookback_parameter="rf4_lookback_1h",
+        ),
+    ),
+    organ_requirements=(
+        OrganRequirement(
+            DerivedOrgan.TREND,
+            Timeframe.H1,
+            frozenset(),
+            TREND_FACT_VERSION,
+            ema_period_parameters=("rf4_ema_fast_period", "rf4_ema_slow_period"),
         ),
     ),
     parameters={
