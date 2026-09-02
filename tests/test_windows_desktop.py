@@ -377,6 +377,7 @@ def test_failed_ensure_restores_previous_desktop_owner(monkeypatch, tmp_path):
     monkeypatch.setattr(crypto_desk, "_DESK_LIFECYCLE_LOCK", tmp_path / "lifecycle.lock")
     monkeypatch.setattr(crypto_desk, "_port_in_use", lambda _port: True)
     monkeypatch.setattr(crypto_desk, "_desk_owns_port", lambda _port: False)
+    monkeypatch.setattr(crypto_desk, "_FOREIGN_PORT_GRACE_SECONDS", 0.0)
     crypto_desk._claim_owner("old-window")
 
     import pytest
@@ -385,6 +386,58 @@ def test_failed_ensure_restores_previous_desktop_owner(monkeypatch, tmp_path):
         crypto_desk._ensure("new-window")
 
     assert (tmp_path / "owner").read_text(encoding="ascii").strip() == "old-window"
+
+
+def test_ensure_waits_for_a_booting_desk_to_become_signed(monkeypatch, tmp_path):
+    """부팅-창 오판 봉합(2026-09-03): 소켓만 바인드된 우리 데스크는 grace 안에 서명된다."""
+    from scripts.ops import crypto_desk
+
+    clock = {"now": 0.0}
+    probes = iter([False, False, True])
+    spawned = []
+    scheduled = []
+    monkeypatch.setattr(crypto_desk, "_DESK_BOOT_LOG", tmp_path / "boot.log")
+    monkeypatch.setattr(crypto_desk, "_DESK_OWNER_FILE", tmp_path / "owner")
+    monkeypatch.setattr(crypto_desk, "_DESK_LIFECYCLE_LOCK", tmp_path / "lifecycle.lock")
+    monkeypatch.setattr(crypto_desk, "_port_in_use", lambda _port: True)
+    monkeypatch.setattr(crypto_desk, "_desk_owns_port", lambda _port: next(probes))
+    monkeypatch.setattr(crypto_desk, "_spawn_logged_detached", lambda cmd: spawned.append(list(cmd)) or object())
+    monkeypatch.setattr(crypto_desk, "_schedule_observe_mode_bot", lambda token=None: scheduled.append(token))
+    monkeypatch.setattr(crypto_desk.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(crypto_desk.time, "sleep", lambda seconds: clock.__setitem__("now", clock["now"] + seconds))
+
+    assert crypto_desk._ensure("new-window") == 0
+    assert spawned == []  # 이미 떠 있는(부팅 중이던) 데스크를 제시 — 이중 기동 없음
+    assert scheduled == ["new-window"]
+    assert "became signed during the boot grace window" in (tmp_path / "boot.log").read_text(encoding="utf-8")
+
+
+def test_ensure_still_refuses_a_listener_that_never_signs(monkeypatch, tmp_path):
+    """grace 는 스푸핑 방어를 무르지 않는다 — 끝까지 무서명이면 종전과 같은 거부."""
+    from scripts.ops import crypto_desk
+
+    import pytest
+
+    clock = {"now": 0.0}
+    probe_calls = []
+
+    def never_signs(_port):
+        probe_calls.append(clock["now"])
+        return False
+
+    monkeypatch.setattr(crypto_desk, "_DESK_BOOT_LOG", tmp_path / "boot.log")
+    monkeypatch.setattr(crypto_desk, "_DESK_OWNER_FILE", tmp_path / "owner")
+    monkeypatch.setattr(crypto_desk, "_DESK_LIFECYCLE_LOCK", tmp_path / "lifecycle.lock")
+    monkeypatch.setattr(crypto_desk, "_port_in_use", lambda _port: True)
+    monkeypatch.setattr(crypto_desk, "_desk_owns_port", never_signs)
+    monkeypatch.setattr(crypto_desk.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(crypto_desk.time, "sleep", lambda seconds: clock.__setitem__("now", clock["now"] + seconds))
+
+    with pytest.raises(SystemExit, match="NON-desk process"):
+        crypto_desk._ensure("new-window")
+
+    assert len(probe_calls) > 1  # 한 발이 아니라 grace 창 동안 재시도했다
+    assert clock["now"] <= crypto_desk._FOREIGN_PORT_GRACE_SECONDS + 1.0  # 유한 종료
 
 
 def test_ensure_rechecks_port_after_signature_probe_race(monkeypatch, tmp_path):

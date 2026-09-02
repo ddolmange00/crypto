@@ -57,6 +57,12 @@ DESK_PORT = int(os.environ.get("CRYPTO_DESK_PORT") or 9103)
 # (2026-08-17 U-i) 구 대시보드(:9102)는 삭제됐다 — 데스크는 그 포트에 어떤 의존도 없다.
 _CTL_TIMEOUT_SECONDS = 120.0  # ctl bot restart는 graceful 유예+SIGKILL escalate까지 품는다
 _OBSERVE_AUTOSTART_TIMEOUT_SECONDS = 30.0
+# 부팅-창 판정 예산 (2026-09-03 실사고: 머신 부하에서 spawn→signed 가 17s+ 를 먹자
+# ①10s readiness 가 우리 데스크를 '미기동'으로, ②한 발짜리 서명 probe 가 부팅 중인
+# 우리 데스크를 'NON-desk'로 오판·거부했다). 셸의 ensure 하드 타임아웃 75s 안에
+# 최악 복합 경로(grace 소진→해제→fresh spawn→readiness)가 20+50=70s 로 들어온다.
+_FOREIGN_PORT_GRACE_SECONDS = 20.0
+_DESK_READY_TIMEOUT_SECONDS = 50.0
 _NOTIFY_POLL_SECONDS = 10.0
 _IS_WINDOWS = sys.platform == "win32"
 _DESK_BOOT_LOG = PROJECT_ROOT / "logs" / "crypto_desk_boot.log"
@@ -1844,27 +1850,43 @@ def _ensure(owner_token: str | None = None) -> int:
         port_in_use = _port_in_use(DESK_PORT)
         if port_in_use:
             if not _desk_owns_port(DESK_PORT):
-                # close -> immediate reopen race: the old signed Desk may finish teardown
-                # between the TCP connect and HTTP signature probe. Re-check the socket after
-                # that bounded probe; only a listener that is still present and unsigned is
-                # treated as foreign. Never present or terminate an unsigned listener.
-                port_in_use = _port_in_use(DESK_PORT)
-                if port_in_use:
-                    raise SystemExit(
-                        f"port {DESK_PORT} is occupied by a NON-desk process — refusing to present it "
-                        "as the trading desk (change CRYPTO_DESK_PORT or free the port)"
-                    )
-                _append_boot_log(
-                    f"desk port {DESK_PORT} released during ownership probe; starting a fresh server"
-                )
+                # Unsigned listener != foreign listener. Two benign shapes land here:
+                #   * close -> immediate reopen race — the old signed Desk finishes teardown
+                #     between the TCP connect and the HTTP signature probe (socket frees);
+                #   * a Desk MID-BOOT — the socket is bound before its HTTP thread answers,
+                #     so the signature probe times out (2026-09-03 실사고: 부하 하 콜드부트가
+                #     spawn→signed 17s+ 를 먹자 한 발짜리 probe 가 우리 데스크를 foreign 으로
+                #     오판·거부했고, 첫 ensure 가 띄운 데스크는 orphan 으로 남았다).
+                # A genuinely foreign listener stays unsigned forever, so a bounded grace only
+                # postpones the same refusal; a booting desk becomes signed inside it. Never
+                # present or terminate an unsigned listener.
+                deadline = time.monotonic() + _FOREIGN_PORT_GRACE_SECONDS
+                while True:
+                    port_in_use = _port_in_use(DESK_PORT)
+                    if not port_in_use:
+                        _append_boot_log(
+                            f"desk port {DESK_PORT} released during ownership probe; starting a fresh server"
+                        )
+                        break
+                    if _desk_owns_port(DESK_PORT):
+                        _append_boot_log(
+                            f"desk port {DESK_PORT} became signed during the boot grace window; presenting it"
+                        )
+                        break
+                    if time.monotonic() >= deadline:
+                        raise SystemExit(
+                            f"port {DESK_PORT} is occupied by a NON-desk process — refusing to present it "
+                            "as the trading desk (change CRYPTO_DESK_PORT or free the port)"
+                        )
+                    time.sleep(0.5)
         if not port_in_use:
             _append_boot_log(f"starting desk server on {DESK_HOST}:{DESK_PORT}")
             _spawn_logged_detached(
                 [_python_bin(windowed=True), "-X", "utf8", str(Path(__file__).resolve())]
             )
-            if not _wait_for_desk_ready(10.0):
+            if not _wait_for_desk_ready(_DESK_READY_TIMEOUT_SECONDS):
                 raise SystemExit(
-                    f"desk did not come up within 10s — see {_DESK_BOOT_LOG}"
+                    f"desk did not come up within {_DESK_READY_TIMEOUT_SECONDS:.0f}s — see {_DESK_BOOT_LOG}"
                 )
     except BaseException:
         _restore_owner_after_failed_ensure(owner_token, previous_owner)
