@@ -3625,6 +3625,28 @@ def _process_probe(runtime_db: Path) -> dict[str, Any]:
             "self_pid": self_pid,
             "counts": {"bot": None, "claude": None},
         }
+    if getattr(ctl, "_IS_WINDOWS", False):
+        try:
+            import psutil  # noqa: F401 — 존재 확인만 (ctl._ps_lines 가 쓰는 유일한 Windows 열거 수단)
+        except Exception:
+            # Windows 에서 psutil 이 없으면 ctl._ps_lines() 는 빈 목록을 돌려준다 — 그걸 그대로
+            # 쓰면 "봇 0개"가 되어 가동 중인 봇이 '정지'로 위장된다(2026-09-03 실사고: 시스템
+            # 파이썬으로 뜬 데스크가 봇 가동 중에 bot_alive=False 를 방송 — 조용한 폴백 §3-O②).
+            # 열거 불가는 불가로 보고하고, psutil 없이도 참인 flock 점유 신호를 함께 싣는다
+            # (runtime.lock 은 봇 프로세스가 살아있는 동안만 점유 — crypto_ctl.lock_is_held).
+            lock_held: bool | None = None
+            try:
+                lock_held = bool(ctl.lock_is_held())
+            except Exception:
+                lock_held = None
+            return {
+                "available": False,
+                "reason": "프로세스 열거 불가 — Windows + psutil 미설치 (개수 0 위장 금지)",
+                "ctl_source": str(_CTL_PATH),
+                "self_pid": self_pid,
+                "counts": {"bot": None, "claude": None},
+                "lock_held": lock_held,
+            }
     try:
         bots = [_ctl_match_view(ctl, m) for m in ctl.find_processes("bot")]
         lock = ctl.lock_pid()

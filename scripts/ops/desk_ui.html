@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>CryptoTrader</title>
 <style>
 /* CryptoTrader desk UI — P0~P3 (2026-08-01)
@@ -444,6 +444,16 @@ button:active { transform: none; }
   padding: .2rem .45rem; border: 1px solid var(--sep); border-radius: 2px;
   color: var(--good); letter-spacing: .04em;
 }
+/* 현재 KST + 데이터 신선도 (2026-09-03 대표님: "멈춰있는건지 실시간인지 모르겠다 — 현재 KST
+   보여준다던가"). 초침이 도는 것 자체가 라이브니스 신호이고, 갱신 나이가 데이터 신선도다. */
+.atlas-clock {
+  flex: none; align-self: stretch; display: flex; align-items: center; gap: .5rem;
+  margin-left: .8rem; padding-left: .8rem; border-left: 1px solid var(--sep);
+  color: var(--secondary); font: 600 .68rem/1 var(--mono); letter-spacing: .03em; white-space: nowrap;
+}
+.atlas-clock .fresh { color: var(--tertiary); font-weight: 500; }
+.atlas-clock .fresh.stale { color: var(--warn); }
+.atlas-clock .fresh.dead { color: var(--rise); }
 
 /* The former cinematic launcher is now the Atlas crypto desk index. */
 #boot .glow, #hub .glow { display: none; }
@@ -737,6 +747,35 @@ textarea { border-radius: 2px; background: var(--surface-3); font-size: .76rem; 
   #hub .hub-main { width: calc(100% - 1.5rem); padding-top: 2.3rem; }
 }
 
+/* 폰 뷰포트 (2026-09-03 대표님: "모바일로 보는데 화면이 엄청 짤리네 — 관찰탭도 많이 짤려").
+   짤림의 뿌리 = .content { overflow: clip } 안의 넓은 표(포지션 11열·전략 10열 등)가 잘려나감.
+   표는 자기 스크롤을 갖게 하고(내용 손실 0), 밀집 그리드는 재배열한다. 데스크탑 조성 불변. */
+@media (max-width: 36rem) {
+  /* 표 = 블록 + 가로 스크롤. 셀은 줄바꿈 금지(스크롤로 전부 도달), 단 colspan 부가행
+     (포지션 계획문·합성 표기)은 서술문이라 줄바꿈 유지. */
+  table { display: block; overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; }
+  th, td { white-space: nowrap; }
+  td[colspan] { white-space: normal; min-width: 16rem; }
+  .content { width: calc(100% - .8rem); margin: 0 .4rem 1.6rem; }
+  .toolbar { padding: .9rem .55rem .5rem; }
+  .toolbar h1 { font-size: 1.22rem; }
+  .card, .card.t1 { padding: .6rem .55rem; }
+  .watch-glance { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .watch-zone-list, .watch-pulse-grid { grid-template-columns: 1fr; }
+  .watch-zone-list .zone:nth-child(odd), .watch-pulse-grid .pulse:nth-child(odd) { border-right: 0; }
+  .watch-zone-split { grid-template-columns: minmax(0, 1fr); }
+  .watch-zone-split > * + * { border-left: 0; border-top: 1px solid var(--sep); }
+  /* topbar: 워드마크 부제·컨텍스트 칩을 줄이고 KST 시계(라이브니스 신호)는 항상 남긴다.
+     상태부가 내용 폭을 고집하면 시계가 화면 밖으로 밀리므로(390px 실측) 상태부만 축소·말줄임. */
+  .atlas-wordmark span, .atlas-context { display: none; }
+  .atlas-top-status { flex: 1 1 0; gap: .45rem; font-size: .62rem; }
+  .atlas-top-status > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .atlas-top-status .atlas-mode { flex: none; }
+  .atlas-clock { flex: none; margin-left: .4rem; padding-left: .4rem; font-size: .62rem; }
+  /* 홈 인디케이터·노치 안전영역 */
+  .content { margin-bottom: max(1.6rem, env(safe-area-inset-bottom)); }
+}
+
 </style>
 </head>
 <body>
@@ -760,6 +799,7 @@ textarea { border-radius: 2px; background: var(--surface-3); font-size: .76rem; 
       <button type="button" class="atlas-wordmark" onclick="go('hub')">atlas <span>crypto desk</span></button>
       <span class="atlas-context">DESK</span>
       <div class="atlas-top-status"><span class="atlas-mode">PAPER-SHADOW</span><span>PUBLIC READ · ORDER CAPABILITY 0</span></div>
+      <span class="atlas-clock" data-kst-clock></span>
     </header>
     <div class="hub-main">
       <div class="status" id="hub-status"><span style="color:var(--tertiary)">상태 확인 중…</span></div>
@@ -781,6 +821,7 @@ textarea { border-radius: 2px; background: var(--surface-3); font-size: .76rem; 
     <button type="button" class="atlas-wordmark" onclick="go('hub')">atlas <span>crypto desk</span></button>
     <span class="atlas-context">DESK</span>
     <div class="atlas-top-status" id="top-status"><span class="atlas-mode">PAPER-SHADOW</span><span>상태 확인 중…</span></div>
+    <span class="atlas-clock" data-kst-clock></span>
   </header>
   <aside class="rail" aria-label="주 메뉴">
     <div class="brand">workspace<b>Crypto Desk</b></div>
@@ -970,10 +1011,18 @@ function fmtTtl(m) {
   if (m > 100000) return '무기한';
   return Math.round(m) + '분';
 }
+function pad2(n) { return String(n).padStart(2, '0'); }
 function fmtUtcShort(iso) {
+  // 표시 = KST (2026-09-03 대표님: "시간도 한국시간 기준으로"). 함수명은 호출부 보존용.
+  // 무TZ 문자열은 원장 규약상 UTC 다(리더가 observed_at UTC 를 'YYYY-MM-DD HH:MM' 로 자름).
   if (!iso) return '';
   const s = String(iso);
-  return s.slice(0, 16).replace('T', ' ') + ' UTC';
+  const hasTz = /Z$|[+-]\d{2}:?\d{2}$/.test(s);
+  const t = Date.parse(hasTz ? s : s.replace(' ', 'T') + 'Z');
+  if (!isFinite(t)) return s.slice(0, 16).replace('T', ' ') + ' UTC';
+  const d = new Date(t + 9 * 3600 * 1000);
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())} ` +
+    `${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())} KST`;
 }
 function minsSinceUtc(iso) {
   if (!iso) return null;
@@ -1334,10 +1383,33 @@ function statusChips(s) {
   return bot + ' ' + kill + ' ' + pos;
 }
 async function refresh() {
-  try { renderStatus(await (await fetch('/api/status')).json()); }
+  try { renderStatus(await (await fetch('/api/status')).json()); lastFetchOkAt = Date.now(); }
   catch (e) { renderStatus(null); }
 }
 setInterval(refresh, 7000);
+
+/* 현재 KST + 데이터 신선도 — 초침이 도는 것 = 화면 라이브니스, 나이 = 데이터 신선도.
+   임계 근거: /api/status 폴링 7초 → ≤20초(≈2주기+여유)=실시간 · ≤60초=지연 · 초과=두절. */
+let lastFetchOkAt = null;
+function tickKstClock() {
+  const now = new Date(Date.now() + 9 * 3600 * 1000);
+  const hh = `${pad2(now.getUTCHours())}:${pad2(now.getUTCMinutes())}:${pad2(now.getUTCSeconds())}`;
+  const age = lastFetchOkAt == null ? null : Math.round((Date.now() - lastFetchOkAt) / 1000);
+  // 폰 폭(≤36rem)은 topbar 에 칩·워드마크와 공존할 자리가 없어 압축 표기(390px 실측).
+  const compact = typeof window.matchMedia === 'function'
+    && window.matchMedia('(max-width: 36rem)').matches;
+  let fresh = `<span class="fresh dead">${compact ? '·무갱신' : '갱신 없음'}</span>`;
+  if (age != null) {
+    const cls = age <= 20 ? '' : (age <= 60 ? ' stale' : ' dead');
+    const word = age <= 20 ? '실시간' : (age <= 60 ? '갱신 지연' : '갱신 두절');
+    fresh = compact
+      ? `<span class="fresh${cls}">·${age}초</span>`
+      : `<span class="fresh${cls}">${word} · ${age}초 전</span>`;
+  }
+  document.querySelectorAll('[data-kst-clock]').forEach(el => { el.innerHTML = `KST ${hh} ${fresh}`; });
+}
+setInterval(tickKstClock, 1000);
+tickKstClock();
 
 async function ctl(target, action, msg) {
   if (!confirm(msg)) return;
@@ -1788,8 +1860,10 @@ async function loadTrade() {
       // 조건부였을 땐 계획 없는 포지션의 합성값이 원장 원문처럼 보였다(codex T2 S2).
       const provenance = `${p.mark_source ? ' · 마크: ' + p.mark_source : ''}${p.unrealized_basis ? ' · 미실현=표시합성' : ''}`;
       const brief0 = (p.plan_brief || p.add_plan_note || provenance)
-        ? `<tr><td colspan="10" style="color:var(--tertiary);font-size:11px;padding-top:0">${esc(p.plan_brief || '')}${p.add_plan_note ? ' · ' + esc(p.add_plan_note) : ''}${esc(provenance)}</td></tr>` : '';
+        ? `<tr><td colspan="11" style="color:var(--tertiary);font-size:11px;padding-top:0">${esc(p.plan_brief || '')}${p.add_plan_note ? ' · ' + esc(p.add_plan_note) : ''}${esc(provenance)}</td></tr>` : '';
+      const lev = p.leverage != null ? num(p.leverage, 1) + 'x' : '—';
       return `<tr><td><b>${esc(p.symbol || '')}</b></td><td>${esc(dir)}</td>` +
+        `<td>${lev}</td>` +
         `<td>${num(p.entry_price, 4)}</td><td>${num(p.mark_price, 4)}</td>` +
         `<td>${p.unrealized_pnl_usdt != null ? fmtQuote(p.unrealized_pnl_usdt) : '—'}</td><td>${p.roe_pct != null ? pct(p.roe_pct) : '—'}</td>` +
         `<td>${num(p.stop_loss, 4)}</td><td>${num(p.take_profit_1, 4)}</td>` +
@@ -1798,7 +1872,7 @@ async function loadTrade() {
 
     const gate = j.gate || {};
     const gateRows = (gate.recent || []).map(g =>
-      `<tr><td style="color:var(--tertiary)">${esc(g.ts)}</td><td>${g.deny ? '<span class="f">거절</span>' : '<span class="r">승인</span>'}</td>` +
+      `<tr><td style="color:var(--tertiary)">${esc(fmtUtcShort(g.ts))}</td><td>${g.deny ? '<span class="f">거절</span>' : '<span class="r">승인</span>'}</td>` +
       `<td>${esc(g.strategy || '')}</td><td>${esc(g.regime || '')}</td><td style="color:var(--secondary)">${esc(g.reasons || '')}</td></tr>`).join('');
     const topReasons = (gate.top_reasons || []).map(t =>
       `<div class="kv"><span class="k">${esc(t.label)}</span><span class="v">${num(t.count, 0)}건</span></div>`).join('');
@@ -1819,7 +1893,7 @@ async function loadTrade() {
         ? '봇이 정지 상태입니다. 시작은 상단 버튼을 쓰세요.'
         : '대기 중 — 시나리오 탭에서 봇이 노리는 자리를 보세요.');
     const posPanel = positions.length
-      ? `<table><tr><th>심볼</th><th>방향</th><th>진입</th><th>마크</th><th>미실현</th><th>ROE</th><th>손절</th><th>익절1</th><th>보유</th><th>스타일</th></tr>${posRows}</table>`
+      ? `<table><tr><th>심볼</th><th>방향</th><th>배율</th><th>진입</th><th>마크</th><th>미실현</th><th>ROE</th><th>손절</th><th>익절1</th><th>보유</th><th>스타일</th></tr>${posRows}</table>`
       : emptyState('열린 포지션 없음', posEmptyMsg, '<button class="btn mini" type="button" data-set-tab="scn">시나리오 보기</button>');
 
     const scnPanel = `

@@ -1819,3 +1819,45 @@ def test_chart_render_harness_covers_lib_failure_and_no_data():
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "FAIL" not in proc.stdout, proc.stdout
+
+
+def test_positions_surface_shows_entry_leverage_and_kst_liveness():
+    """2026-09-03 대표님 모바일 요청 잠금: ①포지션 배율(진입 레버리지) 표시 — 리더가 생산하던
+    leverage 를 /api/trade 정규화가 떨어뜨려 화면 미도달(§3-O① 소비자 배선 단절) ②상단 현재
+    KST 시계+데이터 신선도(멈춘 화면인지 실시간인지) ③시간 표기 KST ④폰 뷰포트 표 짤림 방지."""
+    ui = Path("scripts/ops/desk_ui.html").read_text(encoding="utf-8")
+    server = Path("scripts/ops/crypto_desk.py").read_text(encoding="utf-8")
+    # ① 서버 projection 이 leverage 를 나르고, UI 가 배율 열로 보여준다
+    assert '"leverage": row.get("leverage")' in server
+    assert "<th>배율</th>" in ui and "p.leverage" in ui
+    # ② 상단 KST 시계 + 신선도 틱커 (초침 = 라이브니스 신호)
+    assert ui.count("data-kst-clock") >= 3  # hub·shell 마크업 + JS 갱신 셀렉터
+    assert "tickKstClock" in ui and "갱신 두절" in ui
+    # ③ 공용 시간 포맷터는 KST 를 표기한다 (무TZ = 원장 규약상 UTC 로 해석)
+    assert "' KST'" in ui.replace('`', "'") or "KST`" in ui
+    # ④ 폰 표 = 자기 스크롤(overflow clip 짤림 방지), colspan 서술행은 줄바꿈 유지
+    phone = ui.split("@media (max-width: 36rem)")[-1].split("</style>")[0]
+    assert "overflow-x: auto" in phone and "td[colspan]" in phone
+
+
+def test_extract_bot_alive_falls_back_to_lock_probe_when_enumeration_unavailable():
+    """psutil 없는 데스크(시스템 파이썬)가 '봇 0개'를 위장하던 실사고(2026-09-03) 잠금:
+    프로세스 구획이 unavailable 이어도 flock 점유 신호로 생존을 정직하게 판정한다."""
+    import importlib.util as _ilu
+    spec = _ilu.spec_from_file_location("crypto_desk_extract_test", Path("scripts/ops/crypto_desk.py"))
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    def admin(lock_held, signals=None):
+        return {
+            "kill": {"available": True, "kill_entries": 0},
+            "open_positions": 2,
+            "processes": {"available": False, "counts": {"bot": None}, "lock_held": lock_held},
+            "liveness": {"signals": signals or []},
+        }
+
+    assert mod._extract(admin(True))[2] is True        # flock 점유 = 가동
+    assert mod._extract(admin(False))[2] is False      # 해제 = 정지 (clean stop 이 해제)
+    # lock 신호까지 없으면 종전 2순위(흔적 나이)로 — False 위장 금지
+    assert mod._extract(admin(None, [{"age_min": 1.0}]))[2] is True
+    assert mod._extract(admin(None))[2] is None

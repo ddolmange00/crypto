@@ -2587,3 +2587,23 @@ def test_daily_review_method_zero_entry_and_integration(tmp_path, monkeypatch):
     assert "premature_stop" in codes and "regime_not_allowed" in codes
 
 
+
+
+def test_process_probe_reports_enumeration_unavailable_without_psutil(monkeypatch):
+    """Windows + psutil 부재 = ctl._ps_lines() 가 빈 목록 → '봇 0개' 위장(조용한 폴백)이던
+    실사고(2026-09-03: 가동 중 봇이 데스크에 '정지'로 방송) 잠금: 열거 불가는 available=False
+    + 사유로 보고하고, psutil 없이도 참인 flock 점유 신호(lock_held)를 함께 싣는다."""
+    import sys
+    from dashboard import crypto_reader as cr
+
+    ctl = cr._load_ctl()
+    assert ctl is not None
+    monkeypatch.setattr(ctl, "_IS_WINDOWS", True, raising=False)
+    monkeypatch.setattr(ctl, "lock_is_held", lambda: True)
+    monkeypatch.setitem(sys.modules, "psutil", None)  # import psutil → ImportError
+
+    out = cr._process_probe(cr._v3_runtime_db_path())
+    assert out["available"] is False
+    assert "psutil" in str(out.get("reason"))
+    assert out["counts"] == {"bot": None, "claude": None}  # 0 위장 금지 — 미확인은 None
+    assert out["lock_held"] is True

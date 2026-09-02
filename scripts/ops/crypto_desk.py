@@ -1118,6 +1118,17 @@ def _extract(admin: dict) -> tuple[bool | None, int | None, bool | None]:
     except Exception:
         bot_alive = None
     if bot_alive is None:
+        # 1.5순위 — flock 점유(프로세스 열거 불가 기기의 정직 신호, crypto_reader._process_probe
+        # 가 available=False 와 함께 싣는다). runtime.lock 은 봇이 살아있는 동안만 점유되고
+        # clean stop 이 해제하므로 True=가동·False=정지 그대로다(2026-09-03 봇 가동 중 '정지'
+        # 오표시 실사고 봉합 — Windows 시스템 파이썬 데스크에 psutil 이 없다).
+        try:
+            lock_held = (admin.get("processes") or {}).get("lock_held")
+            if isinstance(lock_held, bool):
+                bot_alive = lock_held
+        except Exception:
+            bot_alive = None
+    if bot_alive is None:
         try:
             signals = (admin.get("liveness") or {}).get("signals") or []
             ages = [
@@ -1437,6 +1448,10 @@ class DeskHandler(BaseHTTPRequestHandler):
                     "roe_pct": row.get("roe_pct"),
                     "stop_loss": row.get("stop_loss"),
                     "take_profit_1": row.get("take_profit_1"),
+                    # 진입 주문 사실의 격리 레버리지(execution_order_facts.leverage) — 리더가
+                    # 생산하는데 이 정규화가 떨어뜨려 화면에 도달하지 못했다(2026-09-03 대표님
+                    # "배율이 몇배율로 진입했는지 나오면 좋겠다" — 소비자 배선 단절 §3-O①).
+                    "leverage": row.get("leverage"),
                     "trade_style": row.get("trade_style"),
                     "hold_min": row.get("hold_min"),
                     "plan_brief": row.get("plan_brief"),
