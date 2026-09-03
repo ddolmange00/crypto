@@ -747,8 +747,56 @@ textarea { border-radius: 2px; background: var(--surface-3); font-size: .76rem; 
   #hub .hub-main { width: calc(100% - 1.5rem); padding-top: 2.3rem; }
 }
 
+/* ── 데이터 전달 위젯 (2026-09-03) — 진행 R · 비용 축 · 깔때기 · 06 판정 census ──
+   공통 규약: 값이 없으면 API 가 실은 *_reason 을 그 자리에 적는다(빈칸·'—' 로 숨기지 않는다).
+   그래서 "사유" 자체가 1급 표시 요소이고 아래 .why 가 그 슬롯이다. */
+.why { color: var(--tertiary); font: .61rem/1.4 var(--sans); font-style: normal; }
+td .why, .kv .why { display: inline-block; max-width: 24ch; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.sub { color: var(--tertiary); font: .61rem/1.3 var(--mono); }
+
+/* 비용 축 · 요약 4셀 — 카드 안의 미니 계기판(스트립과 같은 문법, 그리드만 다름).
+   auto-fit: 넓은 카드에선 4열, 좁은 우측 레일(≈24rem)에선 2열로 스스로 접힌다. */
+.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 1px; background: var(--sep); }
+.metrics .m { min-width: 0; padding: .5rem .55rem; background: var(--surface); }
+.metrics .m .k { color: var(--tertiary); font: .62rem/1.3 var(--mono); }
+.metrics .m .v { margin-top: .16rem; color: var(--label); font: 620 .82rem/1.35 var(--mono);
+  font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.metrics .m .n { margin-top: .16rem; color: var(--tertiary); font-size: .6rem; line-height: 1.4; }
+@media (max-width: 36rem) { .metrics { grid-template-columns: minmax(0, 1fr); } }
+
+/* 깔때기 — 단계(행) × 창(오늘·전기간) 2열. 단 사이 비율은 통과율이 아니다(단위가 다르다). */
+.funnel { display: grid; grid-template-columns: minmax(0, 1fr) 4.6rem 4.6rem; }
+.funnel > div { min-width: 0; padding: .28rem .4rem; border-bottom: 1px solid var(--sep); }
+.funnel > div:nth-last-child(-n+3) { border-bottom: 0; }
+.funnel .hd { color: var(--tertiary); font: 550 .61rem/1.35 var(--mono); letter-spacing: .015em; text-align: right; }
+.funnel .hd:first-child { text-align: left; }
+.funnel .st { color: var(--label); font-size: .68rem; line-height: 1.4; }
+.funnel .st.sub2 { padding-left: .7rem; color: var(--secondary); }
+.funnel .st i { display: block; color: var(--tertiary); font: .59rem/1.4 var(--sans); font-style: normal; }
+.funnel .n { color: var(--label); font: 620 .72rem/1.4 var(--mono); text-align: right;
+  font-variant-numeric: tabular-nums; }
+.funnel .n.dim { color: var(--tertiary); font-weight: 500; }
+.fnote { margin-top: .4rem; color: var(--tertiary); font: .59rem/1.5 var(--mono); }
+
+/* 넓은 표는 **자기 가로 스크롤**을 갖는다 — 열이 늘어도 옆 컬럼을 침범하지 않는다.
+   (2026-09-03 포지션 11→16열·전략 10→14열 확장에서 실제로 우측 관제 열을 덮었다.)
+   셀은 줄바꿈 금지로 스크롤 폭을 만들고, colspan 부가행(계획문)만 서술문이라 줄바꿈 유지. */
+.xscroll { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.xscroll th, .xscroll td { white-space: nowrap; }
+.xscroll td[colspan] { white-space: normal; }
+/* 합성 칸(두 값이 한 칸에 사는 MFE/MAE·보호선 거리)은 줄바꿈을 허용해 가로를 아낀다 —
+   가로 스크롤 거리를 줄이는 쪽이 스크롤 없이 읽히는 열을 늘린다. */
+.xscroll td.stack { white-space: normal; min-width: 4.6rem; }
+
+/* 사유 딥링크 — 경보 옆에서 그 사유가 사는 화면으로 바로 간다(해시 라우트) */
+a.chip { color: var(--primary); text-decoration: none; }
+a.chip:hover { border-color: var(--primary); background: var(--primary-soft); }
+/* 접기 카드 — 열림 상태는 폴링 재렌더를 넘어 보존된다(restoreFolds) */
+details.fold > summary .fx { margin-left: .4rem; color: var(--tertiary); font: .61rem/1.4 var(--mono); }
+
 /* 폰 뷰포트 (2026-09-03 대표님: "모바일로 보는데 화면이 엄청 짤리네 — 관찰탭도 많이 짤려").
-   짤림의 뿌리 = .content { overflow: clip } 안의 넓은 표(포지션 11열·전략 10열 등)가 잘려나감.
+   짤림의 뿌리 = .content { overflow: clip } 안의 넓은 표(포지션 16열·전략 14열 등)가 잘려나감.
    표는 자기 스크롤을 갖게 하고(내용 손실 0), 밀집 그리드는 재배열한다. 데스크탑 조성 불변. */
 @media (max-width: 36rem) {
   /* 표 = 블록 + 가로 스크롤. 셀은 줄바꿈 금지(스크롤로 전부 도달), 단 colspan 부가행
@@ -841,7 +889,7 @@ textarea { border-radius: 2px; background: var(--surface-3); font-size: .76rem; 
     <section class="screen on" id="pg-brief">
       <div class="toolbar">
         <button class="btn mini" type="button" onclick="go('hub')">←</button>
-        <div class="page-heading"><h1>브리핑</h1><p class="lede">코어 6의 밤과 하루를 한 문장과 스트립으로. AI는 관측을 옮길 뿐 방향을 만들지 않습니다.</p></div>
+        <div class="page-heading"><h1>브리핑</h1><p class="lede">지금 내 자리와 오늘의 크립토를 한 화면에서. 좌측은 시장, 우측은 봇 관제입니다.</p></div>
         <div class="meta" id="brief-meta"></div>
       </div>
       <div class="content page-surface surface-brief">
@@ -971,6 +1019,7 @@ const H = { 'Content-Type': 'application/json', 'X-Crypto-Desk': '1' };
 const $ = (id) => document.getElementById(id);
 let toastT = null, lastStatus = null, curPage = 'hub', pagePoll = null;
 let showTv = true, scenarioFilter = 'live', tradeTab = 'pos', perfPeriod = 'all', lastPerfSeries = null;
+let riskWindow = 'today';   // 06 판정 census 창: today(KST) | all(전기간 원장 누계)
 let tradeView = 'ops';   // 자동매매 3뷰: ops(운영) | strat(보유 전략) | perf(성과 — 구 성과 페이지 통합)
 let curSym = 'BTCUSDT', curTf = '15m', tvLoaded = null, tvKey = '', lastWatch = null, watchTimer = null;
 const SYMS = ['BTCUSDT','ETHUSDT','SOLUSDT','XRPUSDT','BNBUSDT','DOGEUSDT'];
@@ -1049,6 +1098,157 @@ function emptyState(title, body, ctaHtml) {
   return `<div class="empty"><h3>${title}</h3><div>${body}</div>${ctaHtml ? `<div class="hint">${ctaHtml}</div>` : ''}</div>`;
 }
 
+/* ── 값이 없을 때의 표시 계약 (2026-09-03) ────────────────────────────────────
+   API 는 못 만든 칸마다 ``*_reason`` 을 함께 싣는다. 화면은 그 사유를 **그대로 보여준다** —
+   '—'·빈칸으로 접으면 "왜 없는지"가 사라지고 조용한 폴백이 된다(§3-O②⑤). */
+function whyText(reason, fallback) {
+  return `<span class="why" title="${esc(reason || fallback || '사유 미기재')}">${esc(reason || fallback || '사유 미기재')}</span>`;
+}
+function isNum(x) { return x !== null && x !== undefined && isFinite(Number(x)); }
+/* |R| 이 이 값을 넘으면 per_unit_risk(R 분모)가 극소인 '먼지' 포지션 신호다 — 계산 오류가
+   아니라 데이터 해석이므로 값을 숨기지 않고 배지로 읽는 법을 같이 준다. */
+const R_DUST_LIMIT = 20;
+function dustBadge(r, perUnitRisk) {
+  if (!isNum(r) || Math.abs(Number(r)) <= R_DUST_LIMIT) return '';
+  const d = isNum(perUnitRisk) ? ` (단위위험 ${Number(perUnitRisk).toPrecision(3)})` : '';
+  return ` <span class="chip warn" title="R 분모(per_unit_risk)가 극소라 R 배수가 부풀려 보입니다${d} — 먼지 포지션으로 읽으십시오">먼지 의심</span>`;
+}
+/* R 값 한 칸 — 없으면 사유, 있으면 R 표기(+먼지 배지). */
+function rCell(v, reason, fallback, perUnitRisk) {
+  if (!isNum(v)) return whyText(reason, fallback);
+  return fmtR(v) + dustBadge(v, perUnitRisk);
+}
+/* 보호선까지 남은 거리 한 칸 — %(가격)와 R(위험단위)을 같이. 양수 = 아직 앞에 남았다. */
+function distCell(pctValue, rValue, reason) {
+  if (!isNum(pctValue) && !isNum(rValue)) return whyText(reason, '거리 미산출');
+  const p = isNum(pctValue)
+    ? `<span class="${Number(pctValue) < 0 ? 'f' : ''}">${Number(pctValue) > 0 ? '+' : ''}${Number(pctValue).toFixed(2)}%</span>`
+    : '<span class="sub">%미산출</span>';
+  const r = isNum(rValue) ? fmtR(rValue) : whyText(reason, 'R 환산 불가');
+  return `${p} <span class="sub">${r}</span>`;
+}
+/* <details> 열림 상태를 폴링 재렌더 너머로 보존한다(로스터 openIds 패턴의 일반화).
+   접기 요소에 data-fold="<안정 id>" 를 주면 이 헬퍼가 상태를 옮긴다. */
+const foldState = new Map();
+function restoreFolds(root) {
+  (root || document).querySelectorAll('details[data-fold]').forEach(d => {
+    const key = d.getAttribute('data-fold');
+    if (foldState.has(key)) d.open = foldState.get(key);
+    if (!d.dataset.foldBound) {
+      d.dataset.foldBound = '1';
+      d.addEventListener('toggle', () => foldState.set(key, d.open));
+    }
+  });
+}
+
+/* ── 비용 축 (수수료·펀딩) ────────────────────────────────────────────────────
+   손실의 얼마가 비용이었나. 출처 = shadow_account_state durable 누계(/api/overview·/api/briefing
+   의 costs 블록, 같은 producer). 비율의 분모는 fee_share_basis 가 스스로 말한다. */
+function costsMetrics(costs) {
+  const c = costs || {};
+  const m = (k, v, note) =>
+    `<div class="m"><div class="k">${k}</div><div class="v">${v}</div>${note ? `<div class="n">${note}</div>` : ''}</div>`;
+  const settle = isNum(c.funding_settlements_n)
+    ? `정산 ${num(c.funding_settlements_n, 0)}회${isNum(c.funding_settlements_total) ? ' · 합 ' + num(c.funding_settlements_total, 2) : ''}`
+    : esc(c.funding_settlements_reason || '');
+  return `<div class="metrics">` +
+    m('누적 수수료', isNum(c.fees_paid) ? num(c.fees_paid, 2) : whyText(c.fees_reason, '수수료 누계 미확인'),
+      isNum(c.realized_pnl_gross) ? `수수료 前 실현 ${num(c.realized_pnl_gross, 2)}` : '') +
+    m('펀딩 손익', isNum(c.funding_pnl) ? fmtQuote(c.funding_pnl) : whyText(c.funding_reason, '펀딩 누계 미확인'), settle) +
+    m('수수료 / 실현손실',
+      isNum(c.fee_share_of_realized_loss) ? `${Number(c.fee_share_of_realized_loss).toFixed(1)}%`
+        : whyText(c.fee_share_reason, '비율 정의 불가'),
+      esc(c.fee_share_basis || '')) +
+    m('비용 차감 net', isNum(c.net_after_costs) ? fmtQuote(c.net_after_costs) : whyText(c.reason, '순손익 미산출'),
+      esc(c.net_after_costs_basis || '')) +
+    `</div>`;
+}
+function costsCard(costs, tier) {
+  const c = costs || {};
+  const dead = !c || (c.fees_paid == null && c.funding_pnl == null && c.net_after_costs == null && c.reason);
+  return `<div class="card ${tier || 't2'}"><h3>비용 축 <span class="note">수수료·펀딩 durable 누계 — 손실의 얼마가 비용이었나</span></h3>` +
+    (dead ? `<div class="line" style="color:var(--secondary)">${esc(c.reason || '비용 누계를 읽지 못했습니다(사유 미기재).')}</div>`
+          : costsMetrics(c)) + `</div>`;
+}
+
+/* ── 관측 → 진입 깔때기 ───────────────────────────────────────────────────────
+   스캔 셀 → 후보 → 시나리오 → leg 상태 → 06 승인·거절 → 체결·청산 을 오늘(KST)/전기간
+   두 창으로 나란히 놓는다. **단 사이를 나눈 값을 통과율로 읽지 않는다** — 스캔만 셀 단위이고
+   나머지는 행 단위라 분모가 다르다(그 사실 = unit_note, 카드 하단에 그대로 싣는다). */
+function funnelCard(fn, opts) {
+  opts = opts || {};
+  const head = '오늘 → 전기간 깔때기 <span class="note">관측 → 후보 → 도면 → 06 → 체결</span>';
+  if (!fn || fn.available === false) {
+    return `<div class="card ${opts.tier || 't2'}"><h3>${head}</h3>` +
+      `<div class="line" style="color:var(--secondary)">${esc((fn && fn.reason) || '깔때기 집계를 만들지 못했습니다(사유 미기재).')}</div></div>`;
+  }
+  const T = fn.today || {}, A = fn.all_time || {};
+  const cells = [`<div class="hd">단계</div><div class="hd">오늘</div><div class="hd">전기간</div>`];
+  const n0 = (v) => (v == null ? '—' : num(v, 0));
+  const row = (label, note, tv, av, sub) =>
+    cells.push(`<div class="st${sub ? ' sub2' : ''}">${label}${note ? `<i>${note}</i>` : ''}</div>` +
+      `<div class="n${sub ? ' dim' : ''}">${tv}</div><div class="n${sub ? ' dim' : ''}">${av}</div>`);
+  const gone = (label, stage) =>
+    cells.push(`<div class="st">${label}<i>${esc((stage && stage.reason) || '단 집계 없음')}</i></div>` +
+      `<div class="n dim">—</div><div class="n dim">—</div>`);
+  // 최상위 탈락 사유 1줄 — 오늘이 비면 전기간으로 되돌아가고 그 사실을 말한다.
+  const top = (todayList, allList, prefix) => {
+    const t = (todayList || [])[0], a = (allList || [])[0];
+    if (t) return `${prefix} ${esc(t.label || t.reason || t.code)} ${num(t.count, 0)}`;
+    if (a) return `${prefix} ${esc(a.label || a.reason || a.code)} ${num(a.count, 0)} (전기간)`;
+    return '';
+  };
+  // 한쪽 창만 실패해도 그 사유를 그 단에 적는다 — 다른 창이 살아 있다고 침묵하지 않는다.
+  const stageNote = (key, base) => {
+    const parts = base ? [base] : [];
+    const t = T[key] || {}, a = A[key] || {};
+    if (t.reason) parts.push(`오늘: ${esc(t.reason)}`);
+    if (a.reason && a.reason !== t.reason) parts.push(`전기간: ${esc(a.reason)}`);
+    return parts.join(' · ');
+  };
+  // 01→03 스캔
+  if (T.scan && T.scan.available === false && A.scan && A.scan.available === false) gone('스캔 셀', T.scan);
+  else {
+    row('스캔 셀', stageNote('scan', esc((T.scan || {}).unit || '셀(심볼×전략×방향)')),
+      n0((T.scan || {}).cells), n0((A.scan || {}).cells));
+    row('후보', top((T.scan || {}).abstain_top, (A.scan || {}).abstain_top, '최다 관망'),
+      n0((T.scan || {}).candidate), n0((A.scan || {}).candidate), true);
+    row('관망 · 보류 · 기각', top((T.scan || {}).reject_top, (A.scan || {}).reject_top, '최다 기각'),
+      `${n0((T.scan || {}).abstain)}·${n0((T.scan || {}).defer)}·${n0((T.scan || {}).reject)}`,
+      `${n0((A.scan || {}).abstain)}·${n0((A.scan || {}).defer)}·${n0((A.scan || {}).reject)}`, true);
+  }
+  // 04→05 시나리오 · leg 상태
+  if (T.scenario && T.scenario.available === false && A.scenario && A.scenario.available === false) gone('시나리오', T.scenario);
+  else {
+    row('시나리오(도면)', stageNote('scenario', `leg ${n0((T.scenario || {}).legs)}건 / 전기간 ${n0((A.scenario || {}).legs)}건`),
+      n0((T.scenario || {}).scenarios), n0((A.scenario || {}).scenarios));
+    const LEG_KR = { waiting: '대기', approaching: '접근', armed: '무장', intent_emitted: '의도 발행', invalidated: '무효화' };
+    const ts = (T.scenario || {}).by_state || {}, as = (A.scenario || {}).by_state || {};
+    Object.keys(LEG_KR).forEach(k => row(`leg ${LEG_KR[k]}`, '', n0(ts[k]), n0(as[k]), true));
+  }
+  // 06 리스크 판정
+  if (T.risk && T.risk.available === false && A.risk && A.risk.available === false) gone('06 판정', T.risk);
+  else {
+    row('06 진입 승인', stageNote('risk', ''), n0((T.risk || {}).entry_allowed), n0((A.risk || {}).entry_allowed));
+    row('06 진입 거절', top(opts.denyTop, opts.denyTopAll, '최다 사유'),
+      n0((T.risk || {}).entry_deny), n0((A.risk || {}).entry_deny));
+    row('06 추매 승인 · 거절', '', `${n0((T.risk || {}).add_allowed)}·${n0((T.risk || {}).add_deny)}`,
+      `${n0((A.risk || {}).add_allowed)}·${n0((A.risk || {}).add_deny)}`, true);
+  }
+  // 07 체결
+  if (T.fills && T.fills.available === false && A.fills && A.fills.available === false) gone('체결', T.fills);
+  else {
+    row('체결 · 진입', stageNote('fills', ''), n0((T.fills || {}).entries), n0((A.fills || {}).entries));
+    row('체결 · 추가', '', n0((T.fills || {}).adds), n0((A.fills || {}).adds), true);
+    row('청산 · 보호', '', n0((T.fills || {}).exits), n0((A.fills || {}).exits), true);
+  }
+  const span = [fn.kst_day ? `오늘 ${esc(fn.kst_day)} KST` : '', fn.as_of ? `집계 ${esc(fmtUtcShort(fn.as_of))}` : '']
+    .filter(Boolean).join(' · ');
+  return `<div class="card ${opts.tier || 't2'}"><h3>${head}</h3>` +
+    `<div class="funnel">${cells.join('')}</div>` +
+    `<div class="fnote">${esc(fn.unit_note || '')}${span ? '<br>' + span : ''}</div></div>`;
+}
+
 /* ── routing: 허브 시작 + 페이지 셸 ── */
 const LOADERS = { brief: loadBrief, trade: loadTrade, watch: loadWatch, btest: loadBtest, grow: loadGrow };   // perf는 trade의 세부 뷰
 function routeHashFor(name) {
@@ -1068,6 +1268,7 @@ function go(name, fromHash = false) {
     if (location.hash !== targetHash) { location.hash = targetHash; return; }
   }
   curPage = name;
+  clearPageTimers();   // 이전 페이지의 폴링을 회수한다 — 페이지 타이머의 단일 소유 지점
   const hub = $('hub');
   const shell = $('shell');
   document.querySelectorAll('#shell .screen').forEach(s => s.classList.remove('on'));
@@ -1218,9 +1419,17 @@ async function loadRoster() {
         <div class="kv"><span class="k" style="flex:none;width:88px">타깃</span><span style="text-align:left;flex:1">${esc(b.target || '')}</span></div>
         <div class="kv"><span class="k" style="flex:none;width:88px">핵심 파라미터</span><span style="text-align:left;flex:1;color:var(--secondary)">${esc(b.params || '')}</span></div>`
         : '<div class="line" style="color:var(--secondary)">해설 준비 중 — 실코드 논지에서 추출 작업이 돌고 있습니다.</div>';
-      return `<tr class="strat-detail" data-for="${esc(x.id)}" style="display:none"><td colspan="10" style="background:var(--surface-2);padding:12px 16px">
+      // 분포 지표 = "크게 먹고 작게 잃나"의 재료. 못 만든 칸은 0 이 아니라 사유를 그대로 낸다.
+      const dist = [
+        `평균 승 ${isNum(x.avg_win_r) ? fmtR(x.avg_win_r) : whyText(x.avg_win_r_reason, '이긴 청산 표본 0건')}`,
+        `평균 패 ${isNum(x.avg_loss_r) ? fmtR(x.avg_loss_r) : whyText(x.avg_loss_r_reason, '진 청산 표본 0건')}`,
+        `손익비 ${isNum(x.payoff) ? Number(x.payoff).toFixed(2) : whyText(x.payoff_reason || x.perf_reason, '손익비 정의 불가')}`,
+        `기대값 ${isNum(x.expectancy_r) ? fmtR(x.expectancy_r) : whyText(x.perf_reason, '표본 0건')}`,
+      ].join(' · ') + (x.expectancy_note ? ` <span class="why">${esc(x.expectancy_note)}</span>` : '');
+      return `<tr class="strat-detail" data-for="${esc(x.id)}" style="display:none"><td colspan="14" style="background:var(--surface-2);padding:12px 16px">
         ${body}
-        <div class="kv"><span class="k" style="flex:none;width:88px">실체결 성적</span><span style="text-align:left;flex:1">${x.n ? `${x.n}건 · 승률 ${x.win_pct}% · 합계 ${x.net_r > 0 ? '+' : ''}${x.net_r}R${x.low_sample ? ' (표본 부족 — 단정 금지)' : ''}` : '표본 없음'}</span></div>
+        <div class="kv"><span class="k" style="flex:none;width:88px">실체결 성적</span><span style="text-align:left;flex:1">${x.n ? `${x.n}건 · 승률 ${x.win_pct}% · 합계 ${x.net_r > 0 ? '+' : ''}${x.net_r}R${x.low_sample ? ' (표본 부족 — 단정 금지)' : ''}` : whyText(x.perf_reason, '표본 없음')}</span></div>
+        <div class="kv"><span class="k" style="flex:none;width:88px">분포</span><span style="text-align:left;flex:1">${dist}</span></div>
         <div class="kv"><span class="k" style="flex:none;width:88px">백테스트</span><span style="text-align:left;flex:1">${btCells(x.backtests)}</span></div>
         <div class="kv"><span class="k" style="flex:none;width:88px">변천사</span><span style="text-align:left;flex:1">${histCells(x.history)}</span></div>
       </td></tr>`;
@@ -1231,14 +1440,23 @@ async function loadRoster() {
       <td>${esc(x.family)}</td><td>${esc(x.style)}</td><td style="white-space:nowrap">${esc(x.sides)}</td>
       <td style="color:var(--secondary)">${esc(x.regimes)}</td>
       <td>${x.n ? x.n + '건' + (x.low_sample ? '<span style="color:var(--tertiary)"> ·표본부족</span>' : '') : '<span style="color:var(--tertiary)">—</span>'}</td>
-      <td>${x.win_pct != null ? x.win_pct + '%' : '—'}</td><td>${x.net_r != null ? fmtR(x.net_r) : '—'}</td>
+      <td>${x.win_pct != null ? x.win_pct + '%' : '—'}</td>
+      <td>${x.n ? `<span class="r">${num(x.wins, 0)}</span><span class="sub">·</span><span class="f">${num(x.losses, 0)}</span>` : '<span class="sub">—</span>'}</td>
+      <td>${x.net_r != null ? fmtR(x.net_r) : '—'}</td>
+      <td>${isNum(x.avg_net_r) ? fmtR(x.avg_net_r) : whyText(x.perf_reason, '표본 0건')}</td>
+      <td>${isNum(x.payoff) ? Number(x.payoff).toFixed(2)
+              : (x.payoff_reason ? whyText(x.payoff_reason)
+                 : `<span class="why" title="${esc(x.perf_reason || '표본 0건')}">동일 사유</span>`)}</td>
+      <td${x.expectancy_note ? ` title="${esc(x.expectancy_note)}"` : ''}>${isNum(x.expectancy_r) ? fmtR(x.expectancy_r)
+              : `<span class="why" title="${esc(x.perf_reason || '표본 0건')}">동일 사유</span>`}</td>
       <td>${x.queued ? x.queued + '건' : '—'}</td>
       <td>${x.active ? '<span class="chip good">가동</span>' : `<span class="chip dim" title="${esc(x.disabled_reason || '')}">비활성</span>`}</td></tr>` + briefRow(x)).join('');
     // 자동 새로고침(페이지 폴링) 재렌더에도 열어둔 해설 유지(2026-08-01 대표님 실지적)
     const openIds = new Set([...$('roster-body').querySelectorAll('tr.strat-detail')]
       .filter(d => d.style.display !== 'none').map(d => d.getAttribute('data-for')));
     $('roster-body').innerHTML = `<div class="card"><h3>보유 전략 ${esc(j.count)}종 <span class="note">${esc(j.note || '')} · 행을 누르면 전략 해설</span></h3>
-      <table><tr><th>전략</th><th>계열</th><th>스타일</th><th>방향</th><th>허용 레짐</th><th>표본</th><th>승률</th><th>합계 net-R</th><th>대기 도면</th><th>상태</th></tr>${tr}</table></div>`;
+      <div class="xscroll"><table><tr><th>전략</th><th>계열</th><th>스타일</th><th>방향</th><th>허용 레짐</th><th>표본</th><th>승률</th><th>승·패</th><th>합계 net-R</th><th>평균 net-R</th><th>손익비</th><th>기대값</th><th>대기 도면</th><th>상태</th></tr>${tr}</table></div>
+      ${j.perf_note ? `<div class="fnote">${esc(j.perf_note)}</div>` : ''}</div>`;
     openIds.forEach(id => {
       const d = $('roster-body').querySelector(`tr.strat-detail[data-for="${id}"]`);
       if (d) d.style.display = 'table-row';
@@ -1259,6 +1477,12 @@ document.addEventListener('keydown', (e) => {
   if (map[e.key]) go(map[e.key]);
 });
 
+/* 페이지 전용 타이머의 단일 소유 헬퍼 — 페이지를 떠나면 그 페이지 폴링은 여기서 끊는다.
+   (관찰 12초·백테 진행 폴링이 화면을 떠난 뒤에도 계속 돌아 서버 fetch 를 유발하던 누수 봉합) */
+function clearPageTimers() {
+  if (watchTimer) { clearInterval(watchTimer); watchTimer = null; }
+  if (btPollTimer) { clearInterval(btPollTimer); btPollTimer = null; }
+}
 function setupPagePoll() {
   clearInterval(pagePoll);
   pagePoll = setInterval(() => {
@@ -1394,7 +1618,10 @@ async function refresh() {
   try { renderStatus(await (await fetch('/api/status')).json()); lastFetchOkAt = Date.now(); }
   catch (e) { renderStatus(null); }
 }
-setInterval(refresh, 7000);
+/* 백그라운드 탭에서는 폴링을 돌리지 않는다 — 관찰 12초 주기는 서버 kline 캐시 TTL(12초)과 같아
+   매 요청이 외부 fetch 를 유발한다. 보이지 않는 화면을 위해 거래소를 때리지 않는다. */
+const whenVisible = (fn) => () => { if (!document.hidden) fn(); };
+setInterval(whenVisible(refresh), 7000);
 
 /* 현재 KST + 데이터 신선도 — 초침이 도는 것 = 화면 라이브니스, 나이 = 데이터 신선도.
    임계 근거: /api/status 폴링 7초 → ≤20초(≈2주기+여유)=실시간 · ≤60초=지연 · 초과=두절. */
@@ -1416,8 +1643,15 @@ function tickKstClock() {
   }
   document.querySelectorAll('[data-kst-clock]').forEach(el => { el.innerHTML = `KST ${hh} ${fresh}`; });
 }
-setInterval(tickKstClock, 1000);
+setInterval(whenVisible(tickKstClock), 1000);
 tickKstClock();
+// 다시 보이면 그 자리에서 1회 갱신한다 — 멈춰 있던 시각·상태를 그대로 두지 않는다.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  tickKstClock();
+  refresh();
+  if (curPage === 'watch') loadWatch(true);
+});
 
 async function ctl(target, action, msg) {
   if (!confirm(msg)) return;
@@ -1586,27 +1820,71 @@ async function refreshLlm(btn) {
 
 async function loadBrief() {
   let brief = null, markets = null, llmState = null, cohort = null;
+  // 포지션·자산 축은 브리핑 원장이 아니라 매매·성과 표면이 소유한다 — 여기서는 **같은
+  // producer 를 인용만** 한다(수치 재계산 0, 이원화 0). 이 둘은 비치명이라 실패해도 브리핑은
+  // 뜨고 해당 칸에 사유가 남는다(조용한 빈칸 금지).
+  let tradeNow = null, perfNow = null, tradeFail = null, perfFail = null;
   try {
-    const [rb, rm, rl, rh] = await Promise.all([
+    const [rb, rm, rl, rh, rt, rp] = await Promise.all([
       fetch('/api/briefing'), fetch('/api/markets'), fetch('/api/llm/status'),
-      fetch('/api/hyperliquid/cohort')
+      fetch('/api/hyperliquid/cohort'),
+      fetch('/api/trade').catch(() => null), fetch('/api/perf_series').catch(() => null)
     ]);
     brief = await rb.json(); markets = await rm.json(); llmState = await rl.json();
     cohort = await rh.json();
+    try { tradeNow = rt ? await rt.json() : null; } catch (_) { tradeNow = null; }
+    try { perfNow = rp ? await rp.json() : null; } catch (_) { perfNow = null; }
   } catch (e) { dataFail('brief-left', '브리핑', 'loadBrief'); return; }
   if (!brief || !brief.available) { dataFail('brief-left', '브리핑', 'loadBrief'); return; }
+  if (!tradeNow || tradeNow.available === false) {
+    tradeFail = (tradeNow && tradeNow.reason) || '매매 표면(/api/trade)을 읽지 못했습니다.';
+    tradeNow = null;
+  }
+  if (!perfNow || perfNow.available === false) {
+    perfFail = (perfNow && perfNow.reason) || '성과 시계열(/api/perf_series)을 읽지 못했습니다.';
+    perfNow = null;
+  }
 
   const btc = ((markets || {}).crypto || []).find(c => c.symbol === 'BTC');
+  const kpi = (perfNow && perfNow.kpi) || {};
+  const tperf = (tradeNow && tradeNow.performance) || {};
+  const openPos = (tradeNow && tradeNow.open_positions) || [];
+  const tradeRisk = (tradeNow && tradeNow.risk) || {};
+  // 열린 포지션 진행 R 합산 — 값이 없는 건은 **합계에 0 으로 섞지 않고** 몇 건이 빠졌는지 말한다.
+  let rSum = 0, rHave = 0, rDust = 0;
+  openPos.forEach(p => {
+    if (!isNum(p.current_r)) return;
+    rSum += Number(p.current_r); rHave += 1;
+    if (Math.abs(Number(p.current_r)) > R_DUST_LIMIT) rDust += 1;
+  });
+  // 먼지 포지션(R 분모 극소)이 섞이면 합계 R 이 그 한 건에 지배당한다 — 합계를 지우지 말고
+  // 몇 건이 섞였는지 붙여 읽는 법을 준다(§3-O⑤ 숨김 금지).
+  const posCell = tradeFail ? whyText(tradeFail)
+    : (openPos.length
+        ? `${openPos.length}개 <span class="sub">${rHave ? fmtR(rSum) + (rHave < openPos.length ? ` (${rHave}/${openPos.length}건 합산)` : '') : '진행 R 미확인'}</span>` +
+          (rDust ? ` <span class="chip warn" title="R 분모(per_unit_risk)가 극소인 먼지 포지션 ${rDust}건이 합계를 지배합니다">먼지 ${rDust}건 포함</span>` : '')
+        : '0개');
+  const equityPct = (isNum(kpi.final_equity) && isNum(kpi.seed) && Number(kpi.seed) > 0)
+    ? 100 * (Number(kpi.final_equity) / Number(kpi.seed) - 1) : null;
+  const equityCell = isNum(kpi.final_equity)
+    ? `${equityPct != null ? pct(equityPct) : '<span class="sub">시드 미확인</span>'} <span style="font-size:.72rem;color:var(--secondary)">${num(kpi.final_equity)}</span>`
+    : whyText(perfFail, '시가평가 자산(실현+미실현)을 만들지 못했습니다');
+  const mAgeMin = minsSinceUtc(markets && markets.as_of);
+  const freshCell = mAgeMin == null ? whyText(null, '시세 갱신 시각 미확인')
+    : `<span class="${mAgeMin > 15 ? 'f' : ''}">${mAgeMin}분 전</span>`;
+  // 스트립 6슬롯 — 히어로는 '내 자산' 하나뿐(경합하는 큰 수치를 두지 않는다).
   $('brief-strip').innerHTML =
-    cell('오늘 (KST)', brief.kst_day || '—') +
-    cell('BTC 24h', btc ? `${num(btc.last, 0)} <span style="font-size:14px">${pct(btc.change_pct)}</span>` : '미확인', true) +
-    cell('오늘 net-R', brief.today_net_r != null ? fmtR(brief.today_net_r) : '<span style="color:var(--tertiary)">청산 없음</span>', true) +
-    cell('오늘 청산', (brief.today_exit_count ?? 0) + '건') +
-    `<div class="cell"><span class="k">상태</span><span class="v sm">${statusChips(lastStatus)}</span></div>`;
+    cell('내 자산 (시가평가)', equityCell, true) +
+    cell('오늘 실현', tradeFail ? whyText(tradeFail) : fmtQuoteWithPct(tperf.today_realized, tperf.seed)) +
+    cell('열린 포지션 · 진행 R', posCell) +
+    cell('BTC 24h', btc ? `${num(btc.last, 0)} <span style="font-size:.8rem">${pct(btc.change_pct)}</span>` : '미확인') +
+    `<div class="cell"><span class="k">KILL · 봇</span><span class="v sm">${statusChips(lastStatus)}</span></div>` +
+    cell('데이터 나이', freshCell);
   $('brief-lenses').innerHTML = renderBriefLenses();
   lastMarkets = markets;   // 캘린더 월 네비(calNav)가 재렌더에 쓴다
   const mAsOf = markets && markets.as_of ? fmtUtcShort(markets.as_of) : '';
-  $('brief-meta').textContent = mAsOf ? '시세 ' + mAsOf : '';
+  $('brief-meta').textContent = [brief.kst_day ? brief.kst_day + ' KST' : '', mAsOf ? '시세 ' + mAsOf : '']
+    .filter(Boolean).join(' · ');
 
   const m = markets || {};
   const secFail = m.section_failures || {};  // 섹션별 실패 사유(서버 _cached 사유 보존, T2)
@@ -1685,25 +1963,68 @@ async function loadBrief() {
         (ai.caveats ? `<div class="line" style="color:var(--tertiary);font-size:12px">주의: ${esc(ai.caveats)}</div>` : '')
       : `<div class="line" style="color:var(--secondary)">${esc(ai.blank_reason || '미생성')}</div>`) + `</div>` : '';
 
-  // 봇 오늘(우측 요약) — 구 '오늘 결론' 축약
+  // 봇 오늘(우측) — 경보 + **그 사유로 바로 가는 딥링크**(경보만 띄우고 길을 안 주지 않는다).
   const why = [];
-  if (lastStatus && lastStatus.kill_active) why.push(`KILL 활성(${lastStatus.kill_reason || '사유 미확인'}) — 신규 진입 차단`);
-  if (lastStatus && lastStatus.bot_alive === false) why.push('봇 프로세스 정지');
-  if ((brief.today_exit_count ?? 0) === 0) why.push('오늘 채점 청산 0건');
-  const conclusion = `<div class="card t2"><h3>봇 오늘</h3>
-    ${why.length ? why.map(t => `<div class="line">${esc(t)}</div>`).join('') : '<div class="line" style="color:var(--secondary)">특이 경보 없음.</div>'}
+  if (lastStatus && lastStatus.kill_active) {
+    why.push({ t: `KILL 활성(${lastStatus.kill_reason || '사유 미확인'}) — 신규 진입 차단`,
+               go: '#trade:ops', label: 'KILL 상태 보기' });
+  }
+  if (lastStatus && lastStatus.bot_alive === false) {
+    why.push({ t: '봇 프로세스 정지 — 관측·관리 레인이 돌지 않습니다', go: '#trade:ops', label: '운영 탭' });
+  }
+  const todayZeroBrief = ((brief.funnel || {}).today || {});
+  const zeroFills = ((todayZeroBrief.fills || {}).entries === 0);
+  if (zeroFills) {
+    const topDeny = (tradeRisk.deny_top || [])[0] || (tradeRisk.deny_top_all_time || [])[0];
+    const topAbstain = ((todayZeroBrief.scan || {}).abstain_top || [])[0];
+    const cause = topDeny ? `06 거절 1위 ${topDeny.labeled ? topDeny.label : topDeny.code} ${topDeny.count}건`
+      : (topAbstain ? `스캔 관망 1위 ${topAbstain.label || topAbstain.reason} ${topAbstain.count}건` : '사유 집계 없음');
+    why.push({ t: `오늘 진입 체결 0건 — ${cause}`, go: '#trade:ops', label: '06 판정 census' });
+  }
+  if ((brief.today_exit_count ?? 0) === 0) why.push({ t: '오늘 채점 청산 0건', go: '#trade:perf', label: '성과' });
+  const conclusion = `<div class="card t2"><h3>봇 오늘 <span class="note">경보와 그 사유로 가는 길</span></h3>
+    ${why.length ? why.map(w => `<div class="line">${esc(w.t)} <a class="chip" href="${esc(w.go)}">${esc(w.label)} →</a></div>`).join('')
+                 : '<div class="line" style="color:var(--secondary)">특이 경보 없음.</div>'}
     <div class="btnrow" style="margin-top:8px">
       <button class="btn mini" onclick="go('trade')">자동매매</button>
       <button class="btn mini" onclick="go('perf')">성과</button>
       <button class="btn mini" onclick="go('grow')">자가발전</button>
     </div></div>`;
 
-  // 수치 카드가 맨 위(대표님 2026-08-01) — 서사(데스크 브리핑)는 수치 해석이므로 그 아래
-  const todayLeft = `
-    <div class="card"><h3>미국 시장 <span class="note">${usNote}</span></h3><div class="line" style="margin-bottom:8px">수집 capability ${capLine}</div><div class="cellgrid">${idx || '<div class="line" style="color:var(--secondary)">미장 시세를 불러오지 못했습니다.' + (secFail.us_indices ? ' — ' + esc(secFail.us_indices) : '') + '</div>'}</div></div>
-    <div class="card"><h3>크립토 시장 ${g ? `<span class="note">BTC 도미 ${g.btc_dominance}% · 시총 24h ${pct(g.total_mcap_change_24h)}</span>` : ''}</h3>
-      ${cr ? `<table><tr><th>심볼</th><th>가격</th><th>24h</th><th>대금</th></tr>${cr}</table>` : '<div class="line" style="color:var(--secondary)">시세를 불러오지 못했습니다.' + (secFail.crypto ? ' — ' + esc(secFail.crypto) : '') + '</div>'}</div>`
-    + cohortCard + deskCard + aiCard;
+  // ── 좌열 = crypto-first (대표님 2026-09-03 재배치) ──────────────────────────
+  // ①지금 내 자리 ②BTC 도면 ③크립토 시장 ④오늘의 촉매 ⑤미국 시장(압축) ⑥AI 해석 ⑦공개 지갑
+  const dirKr = (d) => (String(d || '').toUpperCase() === 'LONG' ? '<span class="r">롱</span>'
+    : (String(d || '').toUpperCase() === 'SHORT' ? '<span class="f">숏</span>' : esc(d || '방향 미상')));
+  const seatRows = openPos.map(p =>
+    `<div class="line"><b>${esc(p.symbol || '')}</b> ${dirKr(p.direction)}` +
+    `${isNum(p.leverage) ? ` <span class="sub">${num(p.leverage, 1)}x</span>` : ''}` +
+    ` <span class="sub">·</span> 현재 ${rCell(p.current_r, p.current_r_reason, '진행 R 미확인', p.per_unit_risk)}` +
+    ` <span class="sub">·</span> 손절까지 ${isNum(p.sl_distance_r) ? fmtR(p.sl_distance_r) : whyText(p.sl_distance_reason, '손절 거리 미산출')}` +
+    ` <span class="sub">·</span> 익절1까지 ${isNum(p.tp1_distance_r) ? fmtR(p.tp1_distance_r) : whyText(p.tp1_distance_reason, '익절1 거리 미산출')}` +
+    ` <span class="sub">·</span> MFE ${isNum(p.mfe_r) ? fmtR(p.mfe_r) : whyText(p.mfe_r_reason, '최고 도달 R 미확인')}` +
+    ` <span class="sub">·</span> 보유 ${esc(fmtHeld(p.hold_min))}</div>`).join('');
+  const seatCard = `<div class="card t1"><h3>지금 내 자리 <span class="note">열린 포지션 ${openPos.length}건 · paper-shadow</span></h3>` +
+    (seatRows || `<div class="line" style="color:var(--secondary)">${tradeFail ? esc(tradeFail) : '열린 포지션이 없습니다 — 봇은 도면이 트리거되기를 기다리는 중입니다.'}</div>`) +
+    (seatRows ? `<div class="fnote">거리는 양수면 아직 그만큼 더 가야 닿습니다(음수 = 이미 지나침) · R 분모 = per_unit_risk</div>` : '') +
+    `</div>`;
+  const btcCard = `<div class="card t1 lead"><h3>BTC 도면 <span class="note">공개 확정봉 구조 인용${mAsOf ? ' · ' + mAsOf : ''}</span></h3>` +
+    ((dv.btc && dv.btc.length) ? dv.btc.map(t => `<div class="line">${esc(t)}</div>`).join('')
+      : '<div class="line" style="color:var(--secondary)">BTC 도면 서사를 조립할 구조 데이터가 아직 없습니다.</div>') + `</div>`;
+  const cryptoCard = `<div class="card"><h3>크립토 시장 ${g ? `<span class="note">BTC 도미 ${g.btc_dominance}% · 시총 24h ${pct(g.total_mcap_change_24h)}</span>` : ''}</h3>
+      ${cr ? `<table><tr><th>심볼</th><th>가격</th><th>24h</th><th>대금</th></tr>${cr}</table>` : '<div class="line" style="color:var(--secondary)">시세를 불러오지 못했습니다.' + (secFail.crypto ? ' — ' + esc(secFail.crypto) : '') + '</div>'}
+      ${(dv.crypto && dv.crypto.length) ? dv.crypto.map(t => `<div class="line" style="color:var(--secondary)">${esc(t)}</div>`).join('') : ''}</div>`;
+  // ④ 오늘의 촉매 — D-0/D-1 만 승격한다(먼 일정은 우측 달력 접기로 내려간다).
+  const soonEvents = (m.calendar || []).filter(e => e.d_days != null && e.d_days >= 0 && e.d_days <= 1)
+    .sort((a, b) => Date.parse(a.at_utc) - Date.parse(b.at_utc));
+  const catalystCard = `<div class="card t2"><h3>오늘의 촉매 <span class="note">D-0 · D-1 만</span></h3>` +
+    (soonEvents.length
+      ? soonEvents.map(e => `<div class="line"><span class="chip ${Math.floor(e.d_days) <= 0 ? 'bad' : 'warn'}">D-${Math.floor(e.d_days)}</span> ${esc(e.label || '')} <span class="sub">${esc(fmtUtcShort(e.at_utc))}</span></div>`).join('')
+      : '<div class="line" style="color:var(--secondary)">오늘·내일 예정된 등록 일정이 없습니다 — 전체 일정은 우측 경제지표 달력에 있습니다.</div>') + `</div>`;
+  const usCard = `<div class="card t3"><h3>미국 시장 <span class="note">${usNote}</span></h3>
+    <div class="cellgrid">${idx || '<div class="line" style="color:var(--secondary)">미장 시세를 불러오지 못했습니다.' + (secFail.us_indices ? ' — ' + esc(secFail.us_indices) : '') + '</div>'}</div>
+    ${(dv.market && dv.market.length) ? dv.market.map(t => `<div class="line" style="color:var(--secondary)">${esc(t)}</div>`).join('') : ''}
+    <div class="fnote">수집 capability ${capLine}</div></div>`;
+  const todayLeft = seatCard + btcCard + cryptoCard + catalystCard + usCard + aiCard + cohortCard;
 
   // sections: merge empty "오늘 성적/진입" into lighter view; keep missed/patterns/by_symbol
   const cards = (brief.sections || []).map(sec => {
@@ -1714,10 +2035,16 @@ async function loadBrief() {
   }).join('');
   const news = ((m.news) || []).slice(0, 5).map(n0 =>
     `<div class="line">${n0.link ? safeLink(n0.link, n0.title) : esc(n0.title)} <span style="color:var(--tertiary);font-size:11px">· ${esc(n0.source || '')}${n0.published ? ' · ' + esc(n0.published) : ''}</span></div>`).join('');
-  // 우측 = 캘린더 + 봇 기록(성과·놓친것·패턴은 여기 — 좌측 메인은 시장 서사 전용)
-  const todayRight = `<div id="cal-wrap">${renderMacroCalendar(m.calendar || [], m.calendar_guide || {})}</div>` +
-    conclusion + cards + recentCard +
-    `<div class="card t2"><h3>최근 뉴스</h3>${news || '<div class="line" style="color:var(--secondary)">뉴스 없음</div>'}</div>`;
+  // ── 우열 = 봇 관제 ──────────────────────────────────────────────────────────
+  // ①오늘 깔때기 ②봇 오늘(경보+딥링크) ③성적·놓친것·패턴 ④최근 7일 ⑤비용 축 ⑥뉴스 ⑦달력(접기)
+  // 달력은 월 그리드라 세로를 크게 먹는데 매일 보는 축이 아니다 → 접기로 강등(내용 손실 0).
+  const calFold = `<details class="fold card t3" data-fold="brief-cal"><summary>경제지표 달력 <span class="fx">월 그리드 · 지표 해설</span></summary>` +
+    `<div id="cal-wrap">${renderMacroCalendar(m.calendar || [], m.calendar_guide || {})}</div></details>`;
+  const todayRight =
+    funnelCard(brief.funnel, { tier: 't2', denyTop: tradeRisk.deny_top, denyTopAll: tradeRisk.deny_top_all_time }) +
+    conclusion + cards + recentCard + costsCard(brief.costs, 't2') +
+    `<div class="card t2"><h3>최근 뉴스</h3>${news || '<div class="line" style="color:var(--secondary)">뉴스 없음</div>'}</div>` +
+    calFold;
   const releaseSection = m.macro_releases || {};
   const releaseRows = (releaseSection.rows || []).slice(0, 12);
   const obsValue = (value, unit) => {
@@ -1807,29 +2134,42 @@ async function loadBrief() {
       `<div class="line" style="color:var(--secondary)">수집기 상태 영수증이 아직 없습니다.</div>`) + `</div>`;
   const flowLeft = `<div class="card"><h3>크로스마켓 흐름</h3><div class="cellgrid">${idx || '<div class="line">미장 시세 없음</div>'}</div></div>` +
     `<div class="card"><h3>크립토 24시간</h3>${cr ? `<table><tr><th>심볼</th><th>가격</th><th>24h</th><th>대금</th></tr>${cr}</table>` : '<div class="line">시세 없음</div>'}</div>` + deskCard;
+  // 렌즈 전환은 **이미 받은 이 응답으로** 그린다 — 재fetch 없이 조성만 갈아끼운다.
+  // 대입은 전부 setIfChanged: 15초 폴링이 같은 내용을 다시 파싱·레이아웃하지 않게 한다.
   if (briefLens === 'macro') {
-    $('brief-left').innerHTML = releaseCards || `<div class="card t1"><div class="line">${esc(releaseSection.blank_reason || '발표 수치 관측 대기')}</div></div>`;
-    $('brief-right').innerHTML = `<div id="cal-wrap">${renderMacroCalendar(m.calendar || [], m.calendar_guide || {})}</div>${sourceHealthCard}${guideRows}`;
+    setIfChanged('brief-left', releaseCards || `<div class="card t1"><div class="line">${esc(releaseSection.blank_reason || '발표 수치 관측 대기')}</div></div>`);
+    setIfChanged('brief-right', `<div id="cal-wrap">${renderMacroCalendar(m.calendar || [], m.calendar_guide || {})}</div>${sourceHealthCard}${guideRows}`);
   } else if (briefLens === 'people') {
-    $('brief-left').innerHTML = peopleCards || peopleEmpty;
-    $('brief-right').innerHTML = sourceHealthCard + `<div class="card t2"><h3>표시 원칙</h3><div class="line">검증된 계정만 · HTTPS 원문 링크 필수 · 크립토 자산 매핑 · 감성점수로 주문하지 않음</div></div>`;
+    setIfChanged('brief-left', peopleCards || peopleEmpty);
+    setIfChanged('brief-right', sourceHealthCard + `<div class="card t2"><h3>표시 원칙</h3><div class="line">검증된 계정만 · HTTPS 원문 링크 필수 · 크립토 자산 매핑 · 감성점수로 주문하지 않음</div></div>`);
   } else if (briefLens === 'whales') {
-    $('brief-left').innerHTML = cohortCard;
-    $('brief-right').innerHTML = `<div class="card t2"><h3>모집단 읽는 법</h3><div class="line">잔고·성과·활동성으로 코호트를 나누고, 닉네임은 실명으로 간주하지 않습니다.</div><div class="line">롱/숏 순명목 변화는 관측 근거이며 복사매매 신호가 아닙니다.</div></div>`;
+    setIfChanged('brief-left', cohortCard);
+    setIfChanged('brief-right', `<div class="card t2"><h3>모집단 읽는 법</h3><div class="line">잔고·성과·활동성으로 코호트를 나누고, 닉네임은 실명으로 간주하지 않습니다.</div><div class="line">롱/숏 순명목 변화는 관측 근거이며 복사매매 신호가 아닙니다.</div></div>`);
   } else if (briefLens === 'flow') {
-    $('brief-left').innerHTML = flowLeft;
-    $('brief-right').innerHTML = `<div class="card t2"><h3>확인 순서</h3><div class="line">달러·미국 지수 → BTC 도미넌스 → 코어 6 등락 → 고래 순명목 변화 → 봇 도면</div></div>`;
+    setIfChanged('brief-left', flowLeft);
+    setIfChanged('brief-right', `<div class="card t2"><h3>확인 순서</h3><div class="line">달러·미국 지수 → BTC 도미넌스 → 코어 6 등락 → 고래 순명목 변화 → 봇 도면</div></div>`);
   } else {
-    $('brief-left').innerHTML = todayLeft;
-    $('brief-right').innerHTML = todayRight;
+    setIfChanged('brief-left', todayLeft);
+    setIfChanged('brief-right', todayRight);
   }
+  restoreFolds($('pg-brief'));
 }
 
 /* ══ 자동매매 ══ */
 async function loadTrade() {
   try {
-    const r = await fetch('/api/trade'); const j = await r.json();
+    // 비용 축(수수료·펀딩)은 /api/trade 가 아니라 계정 원장 표면(/api/overview)이 소유한다 —
+    // 같은 producer(_costs_block)라 이원화가 아니다. 실패는 비치명(카드가 사유를 말한다).
+    const [r, ro] = await Promise.all([fetch('/api/trade'), fetch('/api/overview').catch(() => null)]);
+    const j = await r.json();
     if (!j.available) { dataFail('trade-left', '자동매매', 'loadTrade'); return; }
+    let tradeCosts = { reason: '계정 원장(/api/overview) 조회 실패 — 비용 누계를 읽지 못했습니다.' };
+    if (ro) {
+      try {
+        const ov = await ro.json();
+        tradeCosts = ov.costs || { reason: ov.reason || '계정 원장에 비용 블록이 없습니다.' };
+      } catch (_) { /* 위 기본 사유 유지 */ }
+    }
     const kill = j.kill || {};
     // 래치 사유별 해제 경로(실코드 SSOT = infra/kill.py): manual:만 '매매 ON' 버튼으로 풀린다.
     // 재무 축(drawdown/daily_loss)·빈도 축은 자체 규칙(회복·새 KST 날·창 배수)으로만 — 버튼이
@@ -1868,15 +2208,26 @@ async function loadTrade() {
       const hold = p.hold_min != null ? Math.round(p.hold_min) + '분' : '—';
       // 합성 PnL 출처(마크·미실현 basis)는 계획 문구 유무와 무관하게 항상 표기한다 —
       // 조건부였을 땐 계획 없는 포지션의 합성값이 원장 원문처럼 보였다(codex T2 S2).
-      const provenance = `${p.mark_source ? ' · 마크: ' + p.mark_source : ''}${p.unrealized_basis ? ' · 미실현=표시합성' : ''}`;
+      const provenance = `${p.mark_source ? ' · 마크: ' + p.mark_source : ''}${p.unrealized_basis ? ' · 미실현=표시합성' : ''}` +
+        `${p.current_r_at ? ' · 진행 R 기준 ' + fmtUtcShort(p.current_r_at) : ''}${p.mae_r_basis ? ' · MAE 기준: ' + p.mae_r_basis : ''}`;
       const brief0 = (p.plan_brief || p.add_plan_note || provenance)
-        ? `<tr><td colspan="11" style="color:var(--tertiary);font-size:11px;padding-top:0">${esc(p.plan_brief || '')}${p.add_plan_note ? ' · ' + esc(p.add_plan_note) : ''}${esc(provenance)}</td></tr>` : '';
+        ? `<tr><td colspan="16" style="color:var(--tertiary);font-size:11px;padding-top:0">${esc(p.plan_brief || '')}${p.add_plan_note ? ' · ' + esc(p.add_plan_note) : ''}${esc(provenance)}</td></tr>` : '';
       const lev = p.leverage != null ? num(p.leverage, 1) + 'x' : '—';
+      // MFE/MAE 는 한 칸에 최고/최악을 같이 — 둘 중 하나만 없어도 그쪽 사유만 그 자리에 남는다.
+      const excursion = `${rCell(p.mfe_r, p.mfe_r_reason, '최고 도달 R 미확인', p.per_unit_risk)}` +
+        ` <span class="sub">/</span> ${rCell(p.mae_r, p.mae_r_reason, '최악 역행 R 미확인', p.per_unit_risk)}` +
+        (isNum(p.conformance_trough) ? ` <span class="sub" title="도면 정합도 최저점 [-1,1] — MAE 와 별개 축">정합 ${Number(p.conformance_trough).toFixed(2)}</span>` : '');
       return `<tr><td><b>${esc(p.symbol || '')}</b></td><td>${esc(dir)}</td>` +
         `<td>${lev}</td>` +
         `<td>${num(p.entry_price, 4)}</td><td>${num(p.mark_price, 4)}</td>` +
         `<td>${p.unrealized_pnl_usdt != null ? fmtQuote(p.unrealized_pnl_usdt) : '—'}</td><td>${p.roe_pct != null ? pct(p.roe_pct) : '—'}</td>` +
-        `<td>${num(p.stop_loss, 4)}</td><td>${num(p.take_profit_1, 4)}</td>` +
+        `<td>${rCell(p.current_r, p.current_r_reason, '진행 R 미확인', p.per_unit_risk)}</td>` +
+        `<td class="stack">${excursion}</td>` +
+        `<td>${num(p.stop_loss, 4)}</td>` +
+        `<td class="stack">${distCell(p.sl_distance_pct, p.sl_distance_r, p.sl_distance_reason)}</td>` +
+        `<td>${num(p.take_profit_1, 4)}</td>` +
+        `<td class="stack">${distCell(p.tp1_distance_pct, p.tp1_distance_r, p.tp1_distance_reason)}</td>` +
+        `<td>${p.manage_decision_count != null ? num(p.manage_decision_count, 0) + '회' : '<span class="sub">기록 없음</span>'}</td>` +
         `<td style="color:var(--secondary)">${esc(hold)}</td><td style="color:var(--secondary)">${esc(p.trade_style || '')}</td></tr>` + brief0;
     }).join('');
 
@@ -1903,7 +2254,9 @@ async function loadTrade() {
         ? '봇이 정지 상태입니다. 시작은 상단 버튼을 쓰세요.'
         : '대기 중 — 시나리오 탭에서 봇이 노리는 자리를 보세요.');
     const posPanel = positions.length
-      ? `<table><tr><th>심볼</th><th>방향</th><th>배율</th><th>진입</th><th>마크</th><th>미실현</th><th>ROE</th><th>손절</th><th>익절1</th><th>보유</th><th>스타일</th></tr>${posRows}</table>`
+      ? `<div class="xscroll"><table><tr><th>심볼</th><th>방향</th><th>배율</th><th>진입</th><th>마크</th><th>미실현</th><th>ROE</th>` +
+        `<th>현재 R</th><th>MFE / MAE</th><th>손절</th><th>SL까지</th><th>익절1</th><th>TP1까지</th><th>판정</th><th>보유</th><th>스타일</th></tr>${posRows}</table></div>` +
+        `<div class="fnote">거리 부호 = 양수면 아직 그 방향으로 남았다 · R 환산 분모 = per_unit_risk(봇이 favorable_r 에 쓰는 그 분모) · 판정 = 이 포지션에 내려진 관리 판정 수</div>`
       : emptyState('열린 포지션 없음', posEmptyMsg, '<button class="btn mini" type="button" data-set-tab="scn">시나리오 보기</button>');
 
     const scnPanel = `
@@ -1921,13 +2274,13 @@ async function loadTrade() {
                  : '<div class="line" style="color:var(--secondary)">판정 기록 없음</div>'}
       ${topReasons ? `<div style="margin-top:10px"><div style="font-size:11px;color:var(--warn);margin-bottom:4px">${esc(gate.top_reasons_scope || '원장 누적(전체 기간)')}</div>${topReasons}</div>` : ''}`;
 
-    $('trade-left').innerHTML = `
+    setIfChanged('trade-left', `
       <div class="tabs" id="trade-tabs">
         <button type="button" data-t="pos" class="${tradeTab === 'pos' ? 'on' : ''}">포지션 ${positions.length}</button>
         <button type="button" data-t="scn" class="${tradeTab === 'scn' ? 'on' : ''}">시나리오 ${liveSq.length}/${allSq.length}</button>
         <button type="button" data-t="gate" class="${tradeTab === 'gate' ? 'on' : ''}">게이트</button>
       </div>
-      <div class="card" id="trade-tab-body"></div>`;
+      <div class="card" id="trade-tab-body"></div>`);
     window._tradePanels = { pos: posPanel, scn: scnPanel, gate: gatePanel };
     renderTradeTabs();
     const tabs = $('trade-tabs');
@@ -1966,29 +2319,56 @@ async function loadTrade() {
         ${held}
       </div>`;
     }).join('');
-    // 06 리스크 판정(사이징 인과) — 2026-08-04 미표시 이월 해소(risk_decisions.sqlite3 거울)
+    // 06 리스크 판정(사이징 인과) — 오늘(KST) 슬라이스만 두면 오늘 0건인 날 06 이 통째로
+    // 사라진다. 두 창(오늘·전기간)을 토글로 나란히 두고, 라벨 없는 사유는 원문 code 를 그대로 낸다.
     const rk = j.risk || {};
-    const rkToday = rk.today || {};
-    const rkKv = [['진입 승인', rkToday.entry_allowed], ['진입 거절', rkToday.entry_deny],
-                  ['추매 승인', rkToday.add_allowed], ['추매 거절', rkToday.add_deny]]
+    const rkWin = riskWindow === 'all' ? (rk.all_time || {}) : (rk.today || {});
+    const rkDenyList = riskWindow === 'all' ? (rk.deny_top_all_time || []) : (rk.deny_top || []);
+    const rkKv = [['진입 승인', rkWin.entry_allowed], ['진입 거절', rkWin.entry_deny],
+                  ['추매 승인', rkWin.add_allowed], ['추매 거절', rkWin.add_deny]]
       .filter(([, v]) => v != null)
       .map(([k, v]) => `<div class="kv"><span class="k">${k}</span><span class="v">${num(v, 0)}건</span></div>`).join('');
-    const rkDeny = (rk.deny_top || []).map(t =>
-      `<div class="kv"><span class="k">${esc(t.label)}</span><span class="v">${num(t.count, 0)}</span></div>`).join('');
+    // 라벨이 없는(사전 미등록) 사유는 숨기지 않는다 — 원문 code 만 mono 로 낸다.
+    const rkDeny = rkDenyList.map(t =>
+      `<div class="kv"><span class="k">${t.labeled ? esc(t.label) + ' <span class="sub">' + esc(t.code) + '</span>'
+        : '<span class="sub">' + esc(t.code) + '</span> <span class="why">라벨 미등록 — 원문 코드</span>'}</span>` +
+      `<span class="v">${num(t.count, 0)}건</span></div>`).join('');
+    // 승인 행의 사이징 인과 — 얼마로 들어갔고(수량·명목·배율) 무엇이 그 크기를 묶었나(bindings).
+    const rkSizing = (r) => {
+      const bits = [];
+      if (r.sizing_outcome) bits.push(esc(r.sizing_outcome_kr || r.sizing_outcome));
+      if (isNum(r.notional)) bits.push('명목 ' + num(r.notional, 0));
+      if (isNum(r.quantity)) bits.push('수량 ' + num(r.quantity, 6));
+      if (isNum(r.risk_cash)) bits.push('리스크 ' + num(r.risk_cash, 2));
+      if (isNum(r.leverage)) bits.push(num(r.leverage, 1) + 'x');
+      const bind = (r.bindings_kr && r.bindings_kr.length) ? r.bindings_kr : (r.bindings || []);
+      if (bind.length) bits.push('묶은 예산: ' + bind.map(esc).join(' · '));
+      return bits.length ? bits.join(' · ') : '<span class="sub">사이징 기록 없음</span>';
+    };
     const rkRows = (rk.recent || []).map(r =>
       `<tr><td style="color:var(--tertiary)">${esc(r.ts)}</td><td>${esc(r.lane)}</td>` +
       `<td>${r.deny ? '<span class="f">거절</span>' : '<span class="r">승인</span>'}</td>` +
-      `<td>${esc(r.symbol)}</td><td style="color:var(--secondary)">${esc(r.reasons || r.size || '')}</td></tr>`).join('');
+      `<td>${esc(r.symbol)}</td><td style="color:var(--secondary)">${esc(r.reasons || '')}</td>` +
+      `<td style="color:var(--secondary)">${rkSizing(r)}</td></tr>`).join('');
+    const rkSpan = [rk.first_decision_at ? '최초 ' + esc(fmtUtcShort(rk.first_decision_at)) : '',
+                    rk.last_decision_at ? '최근 ' + esc(fmtUtcShort(rk.last_decision_at)) : ''].filter(Boolean).join(' · ');
     const rkPanel = rk.available
-      ? `${rkKv ? `<div style="margin-bottom:8px">${rkKv}</div>` : '<div class="line" style="color:var(--secondary)">오늘(KST) 판정 없음</div>'}
-         ${rkDeny ? `<div style="font-size:11px;color:var(--tertiary);margin:2px 0 4px">오늘 거절 사유</div>${rkDeny}` : ''}
-         ${rkRows ? `<table class="zb" style="margin-top:6px"><tr><th>시각</th><th>레인</th><th>판정</th><th>심볼</th><th>사유·사이징</th></tr>${rkRows}</table>` : ''}`
+      ? `<div class="tabs" id="risk-window">
+           <button type="button" class="${riskWindow === 'today' ? 'on' : ''}" data-rw="today">오늘(KST)</button>
+           <button type="button" class="${riskWindow === 'all' ? 'on' : ''}" data-rw="all">전기간</button>
+         </div>
+         ${rkKv || `<div class="line" style="color:var(--secondary)">${riskWindow === 'all' ? '원장에 06 판정이 없습니다.' : '오늘(KST) 판정 없음 — 전기간 창으로 원장 누계를 보십시오.'}</div>`}
+         ${rkDeny ? `<div style="font-size:11px;color:var(--tertiary);margin:6px 0 2px">${riskWindow === 'all' ? '전기간' : '오늘'} 거절 사유</div>${rkDeny}` : ''}
+         ${rkRows ? `<div class="xscroll" style="margin-top:6px"><table class="zb"><tr><th>시각</th><th>레인</th><th>판정</th><th>심볼</th><th>사유</th><th>사이징 결과</th></tr>${rkRows}</table></div>` : ''}
+         ${rkSpan ? `<div class="fnote">${rkSpan}</div>` : ''}`
       : `<div class="line" style="color:var(--secondary)">${esc(rk.reason || '기록 없음')}</div>`;
-    $('trade-right').innerHTML = `
+    setIfChanged('trade-right', `
+      ${costsCard(tradeCosts, 't2')}
+      ${funnelCard(j.funnel, { tier: 't2', denyTop: rk.deny_top, denyTopAll: rk.deny_top_all_time })}
       <div class="card"><h3>재발 감사 <span class="note">${esc(rec.verdict || '')}</span></h3>
         ${checks || `<div class="line">${esc(rec.verdict || '미확인')}</div>`}
         ${rec.note ? `<div class="line" style="color:var(--tertiary);font-size:11.5px">${esc(rec.note)}</div>` : ''}</div>
-      <div class="card t2"><h3>리스크 판정 <span class="note">06 사이징 인과 — 오늘 ${esc(rk.kst_day || '')} KST</span></h3>${rkPanel}</div>
+      <div class="card t2"><h3>리스크 판정 <span class="note">06 사이징 인과 — 기준일 ${esc(rk.kst_day || '')} KST</span></h3>${rkPanel}</div>
       <div class="card t2"><h3>관리 판정 저널 <span class="note">최근 10</span></h3>
         ${decRows ? `<table><tr><th>시각</th><th>심볼</th><th>상황</th><th>액션</th><th>처리</th></tr>${decRows}</table>`
                   : '<div class="line" style="color:var(--secondary)">기록 없음</div>'}</div>
@@ -2001,7 +2381,15 @@ async function loadTrade() {
           <button class="btn mini" type="button" onclick="loadLogs('WARNING')">경고+</button>
           <button class="btn mini" type="button" onclick="loadLogs('ERROR')">오류만</button>
         </div>
-        <pre class="log" id="log-view">불러오는 중…</pre></div>`;
+        <pre class="log" id="log-view">불러오는 중…</pre></div>`);
+    const rwBar = $('risk-window');
+    if (rwBar) {
+      rwBar.onclick = (e) => {
+        const b = e.target.closest('button[data-rw]');
+        if (b) { riskWindow = b.getAttribute('data-rw'); loadTrade(); }
+      };
+    }
+    restoreFolds($('view-ops'));
     loadLogs('');
     loadGraduation();
   } catch (e) { dataFail('trade-left', '자동매매', 'loadTrade'); }
@@ -2107,20 +2495,27 @@ async function loadPerf() {
       `<div class="line">${esc(g.symbol || '')} — <b>${esc(g.regret_label || '')}</b> · 실현 ${fmtR(g.realized_net_r)}` +
       `${g.markout_final_r != null ? ' · 청산 후 ' + fmtR(g.markout_final_r) : ''}` +
       ` <span style="color:var(--tertiary)">${esc(String(g.closed_at || '').slice(11, 16))}</span></div>`).join('');
-    $('perf-left').innerHTML = `
+    setIfChanged('perf-left', `
       <div class="card"><h3>최근 청산 <span class="note">실 ${s.real_closed ?? '—'} · 먼지 ${s.dust_closed ?? '—'} · 열림 ${j.open_count ?? '—'} · 복기=봇 판정</span></h3>
         ${fills ? `<table><tr><th>심볼</th><th>방향</th><th>net-R</th><th>복기</th><th>사유</th><th>시각</th></tr>${fills}</table>`
-                : emptyState('청산 기록 없음', '표본이 쌓이면 여기에 복기와 함께 표시됩니다.', '')}</div>`;
-    $('perf-right').innerHTML =
+                : emptyState('청산 기록 없음', '표본이 쌓이면 여기에 복기와 함께 표시됩니다.', '')}</div>`);
+    const costs = j.costs || {};
+    setIfChanged('perf-right',
       (regrets ? `<div class="card"><h3>오늘 아쉬운 청산</h3>${regrets}</div>`
-               : `<div class="card t3"><h3>오늘 아쉬운 청산</h3><div class="line" style="color:var(--secondary)">오늘 아쉬움 판정 없음</div></div>`);
-    // strip filled also by charts KPI — base here
+               : `<div class="card t3"><h3>오늘 아쉬운 청산</h3><div class="line" style="color:var(--secondary)">오늘 아쉬움 판정 없음</div></div>`)
+      + costsCard(costs, 't2'));
+    // strip filled also by charts KPI — base here. 비용 축 4셀은 운영 탭 카드와 **같은 값**
+    // (같은 _costs_block producer)이며, 근거 문장(basis)은 우측 비용 축 카드가 들고 있다.
     window._perfBaseStrip =
       cell('누적 수익률', a.return_pct != null ? pct(a.return_pct) : '미확인', true) +
       cell('잔고', a.balance != null ? num(a.balance) : '미확인') +
       cell('누적 실현', fmtQuoteWithPct(a.total_realized_net, a.seed)) +
       cell('오늘 실현', fmtQuoteWithPct(a.today_realized, a.seed)) +
-      cell('승률 · 평균 R', `${s.win_rate_real != null ? Number(s.win_rate_real).toFixed(1) + '%' : '—'}${s.avg_r_real != null ? ' · ' + Number(s.avg_r_real).toFixed(2) + 'R' : ''}`);
+      cell('승률 · 평균 R', `${s.win_rate_real != null ? Number(s.win_rate_real).toFixed(1) + '%' : '—'}${s.avg_r_real != null ? ' · ' + Number(s.avg_r_real).toFixed(2) + 'R' : ''}`) +
+      `<div class="cell"><span class="k">누적 수수료</span><span class="v${isNum(costs.fees_paid) ? '' : ' sm'}">${isNum(costs.fees_paid) ? num(costs.fees_paid, 2) : whyText(costs.fees_reason || costs.reason, '수수료 누계 미확인')}</span></div>` +
+      `<div class="cell"><span class="k">펀딩</span><span class="v${isNum(costs.funding_pnl) ? '' : ' sm'}">${isNum(costs.funding_pnl) ? fmtQuote(costs.funding_pnl) : whyText(costs.funding_reason || costs.reason, '펀딩 누계 미확인')}</span></div>` +
+      `<div class="cell"><span class="k">수수료/실현손실</span><span class="v${isNum(costs.fee_share_of_realized_loss) ? '' : ' sm'}">${isNum(costs.fee_share_of_realized_loss) ? Number(costs.fee_share_of_realized_loss).toFixed(1) + '%' : whyText(costs.fee_share_reason || costs.reason, '비율 정의 불가')}</span></div>` +
+      `<div class="cell"><span class="k">비용 차감 net</span><span class="v${isNum(costs.net_after_costs) ? '' : ' sm'}">${isNum(costs.net_after_costs) ? fmtQuote(costs.net_after_costs) : whyText(costs.reason, '순손익 미산출')}</span></div>`;
     paintPerfStrip();
   } catch (e) { dataFail('perf-left', '성과', 'loadPerf'); }
 }
@@ -2133,7 +2528,8 @@ document.getElementById('perf-period').addEventListener('click', (e) => {
   if (!b) return;
   perfPeriod = b.getAttribute('data-p');
   document.querySelectorAll('#perf-period button').forEach(x => x.classList.toggle('on', x === b));
-  if (lastPerfSeries) renderPerfCharts(lastPerfSeries);
+  // 기간이 바뀌면 창을 새 데이터에 맞춰야 한다 — 호스트를 다시 만들어 fitContent 를 태운다.
+  if (lastPerfSeries) renderPerfCharts(lastPerfSeries, true);
 });
 
 /* ══════════════════════════════════════════════════════════════════════════════
@@ -2322,7 +2718,7 @@ function renderWatchLwc(lib, host, candles, markers, lv, plan, tfMs, showMicro) 
       priceScaleId: '', priceFormat: { type: 'volume' }, priceLineVisible: false, lastValueVisible: false,
     });
     vol.priceScale().applyOptions({ scaleMargins: { top: 0.88, bottom: 0 } });
-    lwcWatch = { host, chart, candle, vol, lines: [], markers: null, band: null };
+    lwcWatch = { host, chart, candle, vol, lines: new Map(), markers: null, band: null };
   }
 
   const levels = watchChartLevels(lv, bars[bars.length - 1].close, showMicro);
@@ -2334,16 +2730,18 @@ function renderWatchLwc(lib, host, candles, markers, lv, plan, tfMs, showMicro) 
   lwcWatch.candle.setData(bars);
   lwcWatch.vol.setData(vols);
 
-  for (const pl of lwcWatch.lines) lwcWatch.candle.removePriceLine(pl);
-  lwcWatch.lines = [];
-  const addLine = (o) => lwcWatch.lines.push(lwcWatch.candle.createPriceLine(o));
+  // 가격선은 확정봉 기반이라 12초 폴링 사이에 거의 변하지 않는다 — 전량 파괴·재생성(최대 ~80개)
+  // 대신 키(역할·가격·라벨)로 diff 해 사라진 것만 지우고 새로 생긴 것만 만든다.
+  const specs = [];
+  const addLine = (key, o) => specs.push({ key, o });
   for (const x of levels) {
     if (x.price < range.lo || x.price > range.hi) continue;
     if (x.structural && x.high > x.low) {
-      for (const edge of [x.low, x.high]) addLine({ price: edge, color: lvColor(x.role, 0.24), lineWidth: 1,
-        lineStyle: lib.LineStyle.SparseDotted, axisLabelVisible: false, title: '' });
+      for (const edge of [x.low, x.high]) addLine(`edge:${x.role}:${edge}`,
+        { price: edge, color: lvColor(x.role, 0.24), lineWidth: 1,
+          lineStyle: lib.LineStyle.SparseDotted, axisLabelVisible: false, title: '' });
     }
-    addLine(x.structural
+    addLine(`lv:${x.role}:${x.structural ? 's' : 'm'}:${x.price}:${x.label || ''}`, x.structural
       ? { price: x.price, color: lvColor(x.role, 0.82), lineWidth: 2, lineStyle: lib.LineStyle.Dashed,
           axisLabelVisible: true, title: x.label }
       : { price: x.price, color: lvColor(x.role, 0.22), lineWidth: 1, lineStyle: lib.LineStyle.SparseDotted,
@@ -2352,14 +2750,25 @@ function renderWatchLwc(lib, host, candles, markers, lv, plan, tfMs, showMicro) 
   if (plan) {
     // 트리거 전 도면이지 활성 손절/익절이 아니다 — 얇은 점선 + '대기' 라벨(캔버스판과 동일 계약).
     if (plan.stop != null && plan.stop >= range.lo && plan.stop <= range.hi) {
-      addLine({ price: plan.stop, color: 'rgba(255,69,58,0.7)', lineWidth: 1, lineStyle: lib.LineStyle.Dashed,
-                axisLabelVisible: true, title: '대기손절' });
+      addLine(`plan:stop:${plan.stop}`,
+        { price: plan.stop, color: 'rgba(255,69,58,0.7)', lineWidth: 1, lineStyle: lib.LineStyle.Dashed,
+          axisLabelVisible: true, title: '대기손절' });
     }
     if (plan.tp1 != null && plan.tp1 >= range.lo && plan.tp1 <= range.hi) {
-      addLine({ price: plan.tp1, color: 'rgba(48,209,88,0.7)', lineWidth: 1, lineStyle: lib.LineStyle.Dashed,
-                axisLabelVisible: true, title: '대기익절' });
+      addLine(`plan:tp1:${plan.tp1}`,
+        { price: plan.tp1, color: 'rgba(48,209,88,0.7)', lineWidth: 1, lineStyle: lib.LineStyle.Dashed,
+          axisLabelVisible: true, title: '대기익절' });
     }
   }
+  const kept = new Map();
+  for (const s of specs) {
+    if (kept.has(s.key)) continue;   // 같은 좌표·역할이 겹치면 선 하나로 족하다
+    const prev = lwcWatch.lines.get(s.key);
+    if (prev) { lwcWatch.lines.delete(s.key); kept.set(s.key, prev); }
+    else kept.set(s.key, lwcWatch.candle.createPriceLine(s.o));
+  }
+  for (const stale of lwcWatch.lines.values()) lwcWatch.candle.removePriceLine(stale);
+  lwcWatch.lines = kept;
 
   // 진입밴드 음영: lightweight-charts 에 박스 도형 API 가 없다 → 공식 권장 경로인 series primitive.
   if (!lwcWatch.band) {
@@ -2459,7 +2868,8 @@ function paintSeriesChart(id, seriesList, opts = {}) {
 function renderSeriesLwc(lib, id, host, seriesList, opts) {
   const digits = opts.digits != null ? opts.digits : 1;
   let st = lwcSeriesCharts.get(id);
-  if (!st || st.host !== host) {
+  const fresh = !st || st.host !== host;
+  if (fresh) {
     lwcSeriesDispose(id);
     host.innerHTML = '';
     const chart = lib.createChart(host, {
@@ -2518,7 +2928,7 @@ function renderSeriesLwc(lib, id, host, seriesList, opts) {
     }
     st.series.push({ api, name: s.name || '' });
   }
-  st.chart.timeScale().fitContent();
+  if (fresh) st.chart.timeScale().fitContent();   // 이후 폴링에서는 대표님 줌/팬을 보존(관찰 차트와 동일 계약)
 }
 function lwcSeriesTip(id, param) {
   const tip = $(id + '-tip'), st = lwcSeriesCharts.get(id);
@@ -2560,11 +2970,21 @@ function sliceSeries(arr, period, dateKey) {
   const n = period === '7' ? Math.min(arr.length, 200) : Math.min(arr.length, 400);
   return arr.slice(-n);
 }
+/* 캔버스 폴백의 백킹 스토어 배율 — 렌더 좌표계는 기존 ×2 공간을 그대로 두고 백킹 스토어만 실제
+   화면 배율에 맞춘다. dpr=2 면 변환이 항등이라 지금 화면과 동일하고, 1(외부 모니터)에서는 글자가
+   찌그러지지 않으며 3(고밀도)에서는 선명해진다. */
+function fitCanvasDpr(canvas, ctx) {
+  const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+  canvas.width = Math.round(canvas.clientWidth * dpr);
+  canvas.height = Math.round(canvas.clientHeight * dpr);
+  ctx.setTransform(dpr / 2, 0, 0, dpr / 2, 0, 0);
+  return { W: canvas.clientWidth * 2, Hh: canvas.clientHeight * 2 };
+}
 function drawSeries(canvas, seriesList, opts = {}) {
   if (!canvas) return;
   const tip = $(canvas.id + '-tip');
   const ctx = canvas.getContext('2d');
-  const W = canvas.width = canvas.clientWidth * 2, Hh = canvas.height = canvas.clientHeight * 2;
+  const { W, Hh } = fitCanvasDpr(canvas, ctx);
   const padL = 52, padR = 12, padT = 12, padB = 28;
   const all = seriesList.flatMap(s => s.data).filter(v => v != null && isFinite(v));
   if (!all.length) {
@@ -2647,17 +3067,24 @@ function drawSeries(canvas, seriesList, opts = {}) {
   };
   canvas.onmouseleave = () => { if (tip) tip.classList.remove('on'); };
 }
-function renderPerfCharts(s) {
+let perfChartsHost = null;   // 카드 4장을 심어 둔 #perf-charts — 같은 호스트면 다시 만들지 않는다
+function renderPerfCharts(s, rebuild) {
   const daily = sliceSeries(s.daily || [], perfPeriod, 'date');
   const mtm = sliceSeries(s.mtm_curve || [], perfPeriod, 'ts');
   const growth = sliceSeries(s.growth_curve || [], perfPeriod, 'date');
   const uw = sliceSeries(s.underwater || [], perfPeriod, 'date');
   const bench = s.growth_benchmark || [];
-  $('perf-charts').innerHTML = `<div class="cols half">
+  // 15초 폴링마다 호스트를 갈아끼우면 차트 4개가 매번 파괴·재생성되고 대표님 줌이 리셋된다.
+  // 카드가 이미 살아 있으면 데이터만 다시 싣는다(기간 전환 등 재구성이 필요할 때만 rebuild).
+  const host = $('perf-charts');
+  if (rebuild || perfChartsHost !== host || !host.querySelector('#ch-daily-lwc')) {
+    host.innerHTML = `<div class="cols half">
     <div class="col">${chartCard('ch-daily', '일별 실현손익 (USDT)', '막대 · 빨강 이익 · 파랑 손실')}
       ${chartCard('ch-growth', '성장 vs BTC (%)', '실선 내 성장 · 점선 BTC')}</div>
     <div class="col">${chartCard('ch-mtm', '시가평가 자산 (%)', '실현+미실현 · 회색=실현만')}
       ${chartCard('ch-uw', '언더워터 (고점 대비 %)', '')}</div></div>`;
+    perfChartsHost = host;
+  }
   requestAnimationFrame(() => requestAnimationFrame(() => {
     paintSeriesChart('ch-daily', [
       { data: daily.map(d => d.pnl), bars: true, name: '일 PnL' },
@@ -2680,6 +3107,7 @@ function renderPerfCharts(s) {
 }
 function perfChartsFail(reason) {
   // 실패를 빈 화면으로 위장하지 않는다(T2 검수) — 사유를 그 자리에 표기.
+  perfChartsHost = null;   // 카드가 사라졌다 = 다음 성공 렌더는 호스트부터 다시 만든다
   $('perf-charts').innerHTML =
     `<div class="empty">성과 시계열을 불러오지 못했습니다${reason ? ' — ' + esc(String(reason)) : ''}</div>`;
 }
@@ -2723,22 +3151,35 @@ function warmWatchAtBoot() {
   return watchWarmPromise;
 }
 function loadWatch(keepSkeleton) {
-  symTabs();
-  if (!keepSkeleton || !$('bot-chart')) buildWatchSkeleton();
-  const warmed = curSym === 'BTCUSDT' && curTf === '15m' && watchWarmPromise
-    && Date.now() - watchWarmStartedAt <= 15000;
-  if (!warmed) watchWarmPromise = null;
-  const fetchCurrent = () => fetch(`/api/observe?symbol=${curSym}&tf=${curTf}`).then(r => r.json());
-  const request = warmed
-    ? warmed.then(j => { watchWarmPromise = null; return j || fetchCurrent(); })
-    : fetchCurrent();
-  request.then(j => {
-    lastWatch = j; fillWatch(j, false);
-    if ($('tv-card') && $('tv-card').open) mountTv(j.tradingview);
-  }).catch(() => dataFail('watch-main', '관찰', 'loadWatch'));
+  // 렌더 실패가 아래 폴링 세팅(watchTimer)과 호출부 go() 의 setupPagePoll 까지 죽이지 않도록 격리한다.
+  try {
+    symTabs();
+    if (!keepSkeleton || !$('bot-chart')) buildWatchSkeleton();
+    // 예열 재사용 조건과 Promise 를 한 식에 섞지 않는다 — 섞으면 warmed 가 boolean 이 되어
+    // 아래 warmed.then 이 동기 TypeError 로 터진다(2026-09-03 실결함).
+    const warmFresh = curSym === 'BTCUSDT' && curTf === '15m'
+      && Date.now() - watchWarmStartedAt <= 15000;
+    const warmed = warmFresh ? watchWarmPromise : null;
+    if (!warmed) watchWarmPromise = null;
+    const fetchCurrent = () => fetch(`/api/observe?symbol=${curSym}&tf=${curTf}`).then(r => r.json());
+    const request = warmed
+      ? warmed.then(j => { watchWarmPromise = null; return j || fetchCurrent(); })
+      : fetchCurrent();
+    request.then(j => {
+      lastWatch = j; fillWatch(j, false);
+      if ($('tv-card') && $('tv-card').open) mountTv(j.tradingview);
+    }).catch((err) => {
+      // 렌더 예외를 네트워크 실패처럼 조용히 덮지 않는다 — 콘솔에 사유를 남기고 표기한다.
+      console.error('관찰 화면 조립 실패', err);
+      dataFail('watch-main', '관찰', 'loadWatch');
+    });
+  } catch (err) {
+    console.error('관찰 화면 초기화 실패', err);
+    dataFail('watch-main', '관찰', 'loadWatch');
+  }
   if (!watchTimer) {
     watchTimer = setInterval(() => {
-      if (curPage !== 'watch') return;
+      if (curPage !== 'watch' || document.hidden) return;
       fetch(`/api/observe?symbol=${curSym}&tf=${curTf}`).then(r => r.json()).then(j => {
         lastWatch = j; watchStaleSince = null; fillWatch(j, true); setWatchStale(null);
       }).catch(() => {
@@ -2877,7 +3318,19 @@ function toggleTv() {
 }
 function flashSet(id, html) {
   const el = $(id); if (!el) return;
-  if (el.innerHTML !== html) { el.innerHTML = html; el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash'); }
+  if (el.innerHTML === html) return;
+  el.innerHTML = html;
+  // 애니메이션 재시작에 void el.offsetWidth(강제 동기 레이아웃)를 쓰지 않는다 — 폴링마다 레이아웃을
+  // flush 시킨다. 진행 중 애니메이션을 취소하고 다음 프레임에 클래스를 다시 걸어 같은 효과를 낸다.
+  el.classList.remove('flash');
+  if (typeof el.getAnimations === 'function') el.getAnimations().forEach(a => a.cancel());
+  requestAnimationFrame(() => requestAnimationFrame(() => { el.classList.add('flash'); }));
+}
+/* 애니메이션 없는 diff 대입 — 내용이 같으면 파싱·스타일·레이아웃을 아예 만들지 않는다.
+   관찰 서브트리는 12초마다 통째로 다시 조립되므로 대입 지점 전부가 이 게이트를 통과한다. */
+function setIfChanged(id, html) {
+  const el = $(id); if (!el) return;
+  if (el.innerHTML !== html) el.innerHTML = html;
 }
 function fillWatch(j, silent) {
   const live = j.live || {};
@@ -2911,7 +3364,7 @@ function fillWatch(j, silent) {
     cell('펀딩(8h)', fundingOk ? pct(live.funding_rate * 100, 4) : '미확인') +
     cell('OI', oiOk ? num(live.open_interest, 0) : '미확인') +
     `<div class="cell"><span class="k">실시간 구조</span><span class="v sm">${liveEye}</span></div>`;
-  if (silent) flashSet('watch-strip', stripHtml); else $('watch-strip').innerHTML = stripHtml;
+  if (silent) flashSet('watch-strip', stripHtml); else setIfChanged('watch-strip', stripHtml);
   // 심볼 설명 전문 — 심볼(스트립) 바로 아래(대표님 2026-08-01: "뭐하는 코인인지 설명 누락 복구")
   $('watch-desc').textContent = j.description || '';
   $('watch-meta').textContent = '';
@@ -2933,7 +3386,7 @@ function fillWatch(j, silent) {
     const cal = d.calibration || {};
     const balance = Number(d.evidence_balance || 0);
     const balanceLabel = `${balance > 0 ? '+' : ''}${balance.toFixed(2)}`;
-    $('side-direction').innerHTML = `<div class="card t1" style="height:100%"><h3>근거 기반 방향 해석 <span class="note">${esc(d.target_horizon || '')} · 읽기 전용</span></h3>
+    setIfChanged('side-direction', `<div class="card t1" style="height:100%"><h3>근거 기반 방향 해석 <span class="note">${esc(d.target_horizon || '')} · 읽기 전용</span></h3>
       <div style="display:flex;align-items:baseline;gap:12px;padding:4px 0 8px">${vChip}
         <span style="font-size:12px;color:var(--tertiary)">근거 균형 ${balanceLabel} · 독립 기여 ${d.decisive_group_count || 0}그룹</span></div>
       ${rl || '<div class="line" style="color:var(--secondary)">현재 공개 관측 근거가 아직 없습니다.</div>'}
@@ -2946,8 +3399,8 @@ function fillWatch(j, silent) {
         ${detailRows('무효화', d.invalidation)}
         ${d.plan_context ? `<div style="font-size:11px;color:var(--tertiary);margin-top:6px"><b>봇 의견(점수 제외)</b> · ${esc(d.plan_context)}</div>` : ''}
         ${d.note ? `<div style="font-size:11px;color:var(--tertiary);margin-top:6px">${esc(d.note)}</div>` : ''}
-      </details></div>`;
-  } else if ($('side-direction')) $('side-direction').innerHTML = '';
+      </details></div>`);
+  } else setIfChanged('side-direction', '');
 
   // Current-price structure map. Structural bands, micro bands, and arithmetic/session
   // references stay visibly distinct so a round number never masquerades as traded structure.
@@ -2968,7 +3421,7 @@ function fillWatch(j, silent) {
     const historyMeta = historyStructure.available
       ? `상장 이후 일봉 ${Number(historyStructure.bar_count || 0).toLocaleString()}개 · ${new Date(Number(historyStructure.first_open_at) * 1000).toLocaleDateString('ko-KR')}~${new Date(Number(historyStructure.last_closed_at) * 1000).toLocaleDateString('ko-KR')}${historyStructure.price_discovery ? ' · Binance 선물 가격 발견' : ''}`
       : `상장 이력 미확인${historyStructure.reason ? ' · ' + esc(historyStructure.reason) : ''}`;
-    $('side-levelmap').innerHTML = `<div class="watch-zone-map"><div class="watch-zone-head"><h3>현재 구간 지도</h3>
+    setIfChanged('side-levelmap', `<div class="watch-zone-map"><div class="watch-zone-head"><h3>현재 구간 지도</h3>
         <span class="state">${esc(structureRead.label || '판독 보류')}</span></div>
       <div class="watch-zone-verdict">${esc(structureRead.evidence || liveStructure.reason || '확정 구조를 계산하지 못했습니다.')}</div>
       ${structureRead.next_check ? `<div class="watch-zone-checks"><b>다음</b> ${esc(structureRead.next_check)}${structureRead.invalidation ? `<br><b>무효</b> ${esc(structureRead.invalidation)}` : ''}</div>` : ''}
@@ -2976,7 +3429,7 @@ function fillWatch(j, silent) {
         <span class="mark">${planReferencePrice != null ? num(planReferencePrice, 2) : '현재가 —'}</span>
         <span class="edge hi">상단 ${res ? '+' + Math.abs(Number(res.distance_pct)).toFixed(2) + '%' : '미관측'}</span></div>
       <div class="watch-zone-list">${zoneCell(sup, 'support', '가까운 하단')}${zoneCell(res, 'resistance', '가까운 상단')}</div>
-      <div class="watch-live-meta">${esc(liveStructure.source || '공개 원천 미확인')} · ${sourceAge == null ? '수신시각 미확인' : sourceAge + '초 전'} · 표시 전용 / 주문 capability 0<br>${historyMeta}<br>봇 저장본: ${botEye}</div></div>`;
+      <div class="watch-live-meta">${esc(liveStructure.source || '공개 원천 미확인')} · ${sourceAge == null ? '수신시각 미확인' : sourceAge + '초 전'} · 표시 전용 / 주문 capability 0<br>${historyMeta}<br>봇 저장본: ${botEye}</div></div>`);
   }
 
   // 방향 데이터 패널 — 풀폭 축 타일 그리드(2026-08-04 가독성 개편). 한 타일 = 한 축의 전부:
@@ -3068,8 +3521,8 @@ function fillWatch(j, silent) {
     // 전 축 실패여도 서버는 failures[] 로 사유를 준다 — 패널을 지워 실패를 숨기지 않는다(T2 검수).
     const fails = (dp && dp.failures && dp.failures.length)
       ? `<div style="font-size:11px;color:var(--warn);margin-top:8px">수집 실패 축: ${esc(dp.failures.join(', '))}</div>` : '';
-    $('side-dirpanel').innerHTML = `<div class="card t2"><h3>방향 데이터</h3>
-      <div class="empty">방향 축을 수집하지 못했습니다${dp && dp.reason ? ' — ' + esc(dp.reason) : ''}</div>${fails}</div>`;
+    setIfChanged('side-dirpanel', `<div class="card t2"><h3>방향 데이터</h3>
+      <div class="empty">방향 축을 수집하지 못했습니다${dp && dp.reason ? ' — ' + esc(dp.reason) : ''}</div>${fails}</div>`);
   }
 
   // 원천별 사실 검증표 — 값보다 source/event/received/window/quality를 먼저 보여준다.
@@ -3109,10 +3562,10 @@ function fillWatch(j, silent) {
         <table class="zb"><tr><th>항목·용도</th><th>원천</th><th>창·시계</th><th>품질</th></tr>${rows}</table></details>`;
     };
     const c = catalog.counts || {};
-    $('side-datahealth').innerHTML = `<div class="card t2"><h3>관측 데이터 검증표
+    setIfChanged('side-datahealth', `<div class="card t2"><h3>관측 데이터 검증표
       <span class="note">원천·사건시각·수신시각·봉 상태를 분리</span>
       <span class="grow" style="font-size:11px;color:var(--tertiary)">현재 ${c.current || 0} · 진행 ${c.provisional || 0} · 시각제한 ${c.received_only || 0} · 문제 ${(c.stale || 0) + (c.unusable || 0) + (c.missing || 0)}</span></h3>
-      ${groups.map(block).join('')}<div style="font-size:10.5px;color:var(--tertiary);margin-top:7px">${esc(catalog.note || '')}</div></div>`;
+      ${groups.map(block).join('')}<div style="font-size:10.5px;color:var(--tertiary);margin-top:7px">${esc(catalog.note || '')}</div></div>`);
   }
   loadWatchAi();
 
@@ -3127,10 +3580,10 @@ function fillWatch(j, silent) {
     ? ` · 구조 ${Math.max(0, Math.round(Date.now() / 1000 - Number(liveStructure.as_of)))}초 전`
     : ` · 구조 미확인${liveStructure.reason ? ' (' + liveStructure.reason + ')' : ''}`;
   $('chart-note').textContent = `${TF_KR[curTf]} · 공개봉 실시간 · 마커 창안 ${inWin}/${markers.length}${structureClock}`;
-  $('chart-legend').innerHTML =
+  setIfChanged('chart-legend',
     `<span style="color:rgba(255,69,58,.85)">┄ 저항</span> · <span style="color:rgba(10,132,255,.9)">┄ 지지</span> · ` +
     `<span style="color:rgba(235,235,245,.45)">┄ 매물대</span>` +
-    `${j.plan ? ' · <span style="color:#FF453A">┄ 대기손절</span> · <span style="color:#30D158">┄ 대기익절</span> (트리거 전 도면)' : ''}`;
+    `${j.plan ? ' · <span style="color:#FF453A">┄ 대기손절</span> · <span style="color:#30D158">┄ 대기익절</span> (트리거 전 도면)' : ''}`);
   requestAnimationFrame(() => requestAnimationFrame(() =>
     paintWatchChart(j.candles || [], markers, lv, j.plan, TF_MS[curTf], curTf === '15m')));
 
@@ -3162,15 +3615,17 @@ function fillWatch(j, silent) {
   const refBands = (liveStructure.references || []).map(x => `<div class="zone-band ${x.role}"><div class="top">
       <span class="chip dim">참조</span><b>${num(x.price, 2)}</b><span class="dist">${Number(x.distance_pct).toFixed(2)}%</span></div>
       <div class="meta">${esc(x.label || x.kind || '참조 좌표')} · 구조 레벨 아님</div></div>`).join('');
-  $('lv-structural').innerHTML = (structuralBands.map(zoneBand).join('') || `<div class="line" style="color:var(--secondary)">${historyStructure.price_discovery ? 'Binance USD-M 상장 이후 확정 일봉 고점 위 가격 발견 구간 — 과거에 거래되지 않은 상단이라 저항을 만들지 않습니다.' : '확인한 실시간 창과 상장 이력에서 반복 구조 구간 미관측 — 확정 근거가 없다는 뜻입니다.'}</div>`) +
-    ((lv.abstained || []).length ? `<div style="font-size:11px;color:var(--tertiary);margin-top:6px">구조 판정 보류 TF: ${esc(lv.abstained.join(', '))} — 윈도가 좁아 그 지평은 판정 자체를 안 했습니다(레벨 없음 ≠ 판정 보류).</div>` : '');
-  $('lv-structural').innerHTML += `<details style="margin-top:7px"><summary style="cursor:pointer;color:var(--tertiary);font-size:11px">원시 구조 앵커 ${allRows.filter(x => x.structural).length}개</summary>${mkTable(allRows.filter(x => x.structural))}</details>`;
-  $('lv-micro').innerHTML = microBands.slice(0, 6).map(zoneBand).join('') + refBands
-    + `<details style="margin-top:7px"><summary style="cursor:pointer;color:var(--tertiary);font-size:11px">원시 단기 앵커 ${allRows.filter(x => !x.structural).length}개</summary>${mkTable(allRows.filter(x => !x.structural))}</details>`;
+  // 조립은 문자열에서 끝내고 DOM 대입은 1회 — innerHTML += 는 서브트리를 통째로 다시 파싱한다.
+  setIfChanged('lv-structural',
+    (structuralBands.map(zoneBand).join('') || `<div class="line" style="color:var(--secondary)">${historyStructure.price_discovery ? 'Binance USD-M 상장 이후 확정 일봉 고점 위 가격 발견 구간 — 과거에 거래되지 않은 상단이라 저항을 만들지 않습니다.' : '확인한 실시간 창과 상장 이력에서 반복 구조 구간 미관측 — 확정 근거가 없다는 뜻입니다.'}</div>`) +
+    ((lv.abstained || []).length ? `<div style="font-size:11px;color:var(--tertiary);margin-top:6px">구조 판정 보류 TF: ${esc(lv.abstained.join(', '))} — 윈도가 좁아 그 지평은 판정 자체를 안 했습니다(레벨 없음 ≠ 판정 보류).</div>` : '') +
+    `<details style="margin-top:7px"><summary style="cursor:pointer;color:var(--tertiary);font-size:11px">원시 구조 앵커 ${allRows.filter(x => x.structural).length}개</summary>${mkTable(allRows.filter(x => x.structural))}</details>`);
+  setIfChanged('lv-micro', microBands.slice(0, 6).map(zoneBand).join('') + refBands
+    + `<details style="margin-top:7px"><summary style="cursor:pointer;color:var(--tertiary);font-size:11px">원시 단기 앵커 ${allRows.filter(x => !x.structural).length}개</summary>${mkTable(allRows.filter(x => !x.structural))}</details>`);
 
   const mom = j.momentum || {};
   const momMeta = j.momentum_meta || {};
-  $('side-momentum').innerHTML = Object.keys(TF_KR).map(tf => {
+  setIfChanged('side-momentum', Object.keys(TF_KR).map(tf => {
     const v = mom[tf];
     const m = momMeta[tf] || {};
     const w = v == null ? 0 : Math.max(2, Math.min(100, v));
@@ -3186,15 +3641,15 @@ function fillWatch(j, silent) {
           <span style="position:absolute;left:0;top:0;bottom:0;width:${w}%;background:${col}"></span></span>
         <span style="color:${col}">${v == null ? '—' : v}${tag}</span></span></div>
         <div style="font-size:10.5px;color:var(--tertiary);text-align:right;margin-top:-4px">${clock || '관측 시각 미확인'}</div>`;
-  }).join('') + `<div style="font-size:10.5px;color:var(--tertiary);margin-top:7px">RSI는 단독 롱·숏 표가 아닙니다. 평균회귀 반전, 재진입 확인, 과열 추격 차단처럼 전략별 동반조건과 함께 해석합니다.</div>`;
+  }).join('') + `<div style="font-size:10.5px;color:var(--tertiary);margin-top:7px">RSI는 단독 롱·숏 표가 아닙니다. 평균회귀 반전, 재진입 확인, 과열 추격 차단처럼 전략별 동반조건과 함께 해석합니다.</div>`);
 
   const liveFlows = j.live_bar_flow || [];
   const liveFlowCard = (f) => `<div class="pulse"><div class="k">${esc(f.tf)} 체결/가격 · ${esc(f.state === 'forming' ? `진행 ${Number(f.progress_pct || 0).toFixed(0)}%` : '확정')}</div>
     <div class="v">${f.delta_ratio == null ? '체결 —' : `체결 ${pct(Number(f.delta_ratio) * 100, 1)}`} · ${f.price_return == null ? '가격 —' : `가격 ${pct(Number(f.price_return) * 100, 2)}`}</div></div>`;
-  $('side-livepulse').innerHTML = `<div class="watch-pulse"><h3>지금 시장 펄스 <span class="note">공개봉 · ${esc(j.direction?.regime || '레짐 미확인')}</span></h3>
+  setIfChanged('side-livepulse', `<div class="watch-pulse"><h3>지금 시장 펄스 <span class="note">공개봉 · ${esc(j.direction?.regime || '레짐 미확인')}</span></h3>
     <div class="watch-pulse-grid">${liveFlows.map(liveFlowCard).join('') || '<div class="pulse"><div class="k">수급</div><div class="v">미확인</div></div>'}
       <div class="pulse"><div class="k">구조 반응</div><div class="v">${esc(structureRead.label || '미확인')}</div></div>
-      <div class="pulse"><div class="k">데이터 품질</div><div class="v">${esc(liveStructure.quality || '미확인')}</div></div></div></div>`;
+      <div class="pulse"><div class="k">데이터 품질</div><div class="v">${esc(liveStructure.quality || '미확인')}</div></div></div></div>`);
 
   const flowRows = liveFlows.map(f =>
     `<tr><td>${esc(f.tf)}</td><td>${esc(f.state === 'forming' ? `진행 ${Number(f.progress_pct || 0).toFixed(0)}%` : '확정')}</td>` +
@@ -3202,16 +3657,16 @@ function fillWatch(j, silent) {
     `<td>${f.price_return != null ? pct(f.price_return * 100, 2) : '—'}</td>` +
     `<td>${f.last_closed?.delta_ratio != null ? pct(f.last_closed.delta_ratio * 100, 1) : '—'}</td>` +
     `<td>${f.age_s != null ? Number(f.age_s).toFixed(0) + '초' : '—'}</td></tr>`).join('');
-  $('side-flow').innerHTML = flowRows
+  setIfChanged('side-flow', flowRows
     ? `<table class="zb"><tr><th>TF</th><th>상태</th><th>체결 델타</th><th>가격 반응</th><th>직전 확정 델타</th><th>수신</th></tr>${flowRows}</table>
        <div style="font-size:10.5px;color:var(--tertiary);margin-top:6px">진행봉은 preview이며 방향 점수에 확정 근거처럼 합산하지 않습니다.</div>`
-    : '<div class="line" style="color:var(--secondary)">현재 공개봉 수급을 확인하지 못했습니다.</div>';
+    : '<div class="line" style="color:var(--secondary)">현재 공개봉 수급을 확인하지 못했습니다.</div>');
   const archivedFlowRows = (o.bar_flow || []).map(f =>
     `<tr><td>${esc(f.tf)}</td><td>${f.delta_ratio != null ? pct(f.delta_ratio * 100, 1) : '—'}</td>` +
     `<td>${f.delta_z != null ? Number(f.delta_z).toFixed(2) : '—'}</td><td>${f.cvd_slope != null ? Number(f.cvd_slope).toFixed(3) : '—'}</td>` +
     `<td>${f.divergence != null ? Number(f.divergence).toFixed(3) : '—'}</td></tr>`).join('');
-  $('side-archive-flow').innerHTML = archivedFlowRows ? `<div class="card t3"><h3>저장 수급 감사본 <span class="note">${esc(o.age_min ?? '?')}분 전 · 현재 판단 미사용</span></h3>
-    <table class="zb"><tr><th>TF</th><th>순매수</th><th>z</th><th>CVD 기울기</th><th>괴리</th></tr>${archivedFlowRows}</table></div>` : '';
+  setIfChanged('side-archive-flow', archivedFlowRows ? `<div class="card t3"><h3>저장 수급 감사본 <span class="note">${esc(o.age_min ?? '?')}분 전 · 현재 판단 미사용</span></h3>
+    <table class="zb"><tr><th>TF</th><th>순매수</th><th>z</th><th>CVD 기울기</th><th>괴리</th></tr>${archivedFlowRows}</table></div>` : '');
 
   const volRows = (o.range_vol || []).map(x => `<tr><td>${esc(x.tf)}</td>
     <td>${x.gk_vol == null ? '—' : Number(x.gk_vol).toFixed(5)}</td>
@@ -3224,11 +3679,11 @@ function fillWatch(j, silent) {
       <td>${x.slope_atr_per_bar == null ? '—' : Number(x.slope_atr_per_bar).toFixed(4)}</td>
       <td>${x.slope_lookback ?? '—'}/${x.window_bars ?? '—'}</td></tr>`;
   }).join('');
-  $('side-facts').innerHTML = (volRows || trendRows) ? `<div class="card t3"><h3>저장 파생 팩트
+  setIfChanged('side-facts', (volRows || trendRows) ? `<div class="card t3"><h3>저장 파생 팩트
       <span class="note">봇 coherent 확정봉 계산 · 스냅샷 ${o.age_min != null ? esc(o.age_min) + '분 전' : '시각 미확인'}</span></h3>
     ${volRows ? `<div style="font-size:11px;color:var(--secondary);margin:4px 0">범위 변동성</div><table class="zb"><tr><th>TF</th><th>GK</th><th>RS</th><th>GK 백분위</th><th>표본/기준/창</th></tr>${volRows}</table>` : ''}
     ${trendRows ? `<div style="font-size:11px;color:var(--secondary);margin:9px 0 4px">추세 팩트</div><table class="zb"><tr><th>TF</th><th>EMA</th><th>기울기(ATR/봉)</th><th>기울기창/전체창</th></tr>${trendRows}</table>` : ''}
-    <div style="font-size:10.5px;color:var(--tertiary);margin-top:6px">현재 전략 판정이 아니라 저장된 관측 사실입니다. null은 0이 아니라 해당 계산의 기권입니다.</div></div>` : '';
+    <div style="font-size:10.5px;color:var(--tertiary);margin-top:6px">현재 전략 판정이 아니라 저장된 관측 사실입니다. null은 0이 아니라 해당 계산의 기권입니다.</div></div>` : '');
 
   const planDist = (j.plan && planReferencePrice != null && j.plan.entry_low != null)
     ? ((j.plan.entry_low + (j.plan.entry_high ?? j.plan.entry_low)) / 2 / planReferencePrice - 1) * 100 : null;
@@ -3236,28 +3691,28 @@ function fillWatch(j, silent) {
     `<div class="kv"><span class="k">추가 진입 (${esc(x.role || x.leg_id)})</span>` +
     `<span class="v">${num(x.entry_low, 4)} ~ ${num(x.entry_high, 4)} · ${fmtTtl(x.ttl_min)}</span></div>`
   ).join('');
-  $('side-plan').innerHTML = j.plan ? `<div class="card"><h3>노리는 자리 <span class="note">대기 도면 — 트리거 전(포지션 아님)${lastStatus && lastStatus.bot_alive === false ? ' · 봇 정지 중 잔존 가능' : ''}</span></h3>
+  setIfChanged('side-plan', j.plan ? `<div class="card"><h3>노리는 자리 <span class="note">대기 도면 — 트리거 전(포지션 아님)${lastStatus && lastStatus.bot_alive === false ? ' · 봇 정지 중 잔존 가능' : ''}</span></h3>
     <div class="line"><b>${esc(j.plan.strategy || '')}</b> · ${esc(j.plan.side)}
       ${planDist != null ? ` <span class="chip dim">진입까지 ${planDist > 0 ? '+' : ''}${planDist.toFixed(2)}%</span>` : ''}</div>
     <div class="kv"><span class="k">진입</span><span class="v">${num(j.plan.entry_low, 4)} ~ ${num(j.plan.entry_high, 4)}</span></div>
     ${pendingLegRows}
     <div class="kv"><span class="k">손절 (도면)</span><span class="v" style="color:var(--rise)">${num(j.plan.stop, 4)}</span></div>
     <div class="kv"><span class="k">익절1 (도면)</span><span class="v" style="color:var(--good)">${num(j.plan.tp1, 4)}${j.plan.tp1_zone ? ` <span style="color:var(--tertiary);font-size:11px">존 ${num(j.plan.tp1_zone.low, 0)}~${num(j.plan.tp1_zone.high, 0)}</span>` : ''}</span></div>
-    ${j.plan.ttl_min != null ? `<div class="kv"><span class="k">TTL</span><span class="v">${fmtTtl(j.plan.ttl_min)}</span></div>` : ''}</div>` : '';
+    ${j.plan.ttl_min != null ? `<div class="kv"><span class="k">TTL</span><span class="v">${fmtTtl(j.plan.ttl_min)}</span></div>` : ''}</div>` : '');
 
   const liveSourceAge = (live.sources || []).map(x => x.received_age_s).filter(x => x != null && isFinite(x));
-  $('side-deriv').innerHTML = `<div class="card t3"><h3>현재 파생 <span class="note">공개 GET · ${liveSourceAge.length ? Math.max(...liveSourceAge).toFixed(0) + '초 전' : '수신시각 미확인'}</span></h3>
+  setIfChanged('side-deriv', `<div class="card t3"><h3>현재 파생 <span class="note">공개 GET · ${liveSourceAge.length ? Math.max(...liveSourceAge).toFixed(0) + '초 전' : '수신시각 미확인'}</span></h3>
     <div class="kv"><span class="k">OI</span><span class="v">${oiOk ? num(live.open_interest, 0) : '—'}</span></div>
     <div class="kv"><span class="k">펀딩</span><span class="v">${fundingOk ? pct(live.funding_rate * 100, 4) : '—'}</span></div>
-    <div class="kv"><span class="k">마크/지수 괴리</span><span class="v">${live.mark != null && live.index ? pct((Number(live.mark) / Number(live.index) - 1) * 100, 3) : '—'}</span></div></div>`;
+    <div class="kv"><span class="k">마크/지수 괴리</span><span class="v">${live.mark != null && live.index ? pct((Number(live.mark) / Number(live.index) - 1) * 100, 3) : '—'}</span></div></div>`);
 
-  $('side-evidence').innerHTML = (o.evidence || []).map(t => `<div class="line">${esc(t)}</div>`).join('')
-    || '<div class="line" style="color:var(--secondary)">기록 없음</div>';
+  setIfChanged('side-evidence', (o.evidence || []).map(t => `<div class="line">${esc(t)}</div>`).join('')
+    || '<div class="line" style="color:var(--secondary)">기록 없음</div>');
 }
 function drawCandles(canvas, candles, markers, lv, plan, tfMs, showMicro) {
   if (!canvas || !candles.length) return;
   const ctx = canvas.getContext('2d');
-  const W = canvas.width = canvas.clientWidth * 2, Hh = canvas.height = canvas.clientHeight * 2;
+  const { W, Hh } = fitCanvasDpr(canvas, ctx);
   const PADR = 150, volH = Math.round(Hh * 0.12), priceH = Hh - volH - 8;
   // 레벨 선별·역할 재분류·세로 창은 lightweight-charts 경로와 같은 판정을 쓴다(이원화 방지).
   const kept = watchChartLevels(lv || {}, candles[candles.length - 1].c, showMicro);

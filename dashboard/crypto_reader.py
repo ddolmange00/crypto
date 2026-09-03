@@ -531,6 +531,41 @@ def _row_get(row: sqlite3.Row | None, key: str, default: Any = None) -> Any:
         return default
 
 
+def _json_list(raw: Any) -> list[Any]:
+    """JSON 배열 컬럼 → 파이썬 list(손상/NULL → 빈 리스트). 표시 레이어 fail-soft."""
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    return parsed if isinstance(parsed, list) else []
+
+
+def _per_unit_risk(
+    initial_risk_cash: Any, initial_quantity: Any, columns_present: bool = True,
+) -> tuple[float | None, str | None]:
+    """진입 1단위당 위험(= R 한 칸의 가격 폭) — 봇의 favorable_R 분모와 **같은 식**.
+
+    SSOT = ``auto_trade.app.manage_execution._favorable_r`` (manage_execution.py:315-318):
+    ``stop_distance = initial_risk_cash / initial_quantity``, 둘 다 ENTRY order fact 의 불변값
+    (effect_store.py:6292-6307). 분모를 못 만들면 **0 을 지어내지 않고** ``(None, 사유)`` 로 낸다 —
+    호출부는 R 환산 칸을 비우고 그 사유를 그대로 표시한다(빈칸에 사유 없는 침묵 금지).
+    """
+    if not columns_present:
+        return None, "구 스키마 — execution_order_facts 에 initial_risk_cash/order_quantity 없음"
+    if initial_risk_cash is None or initial_quantity is None:
+        return None, "진입 주문 사실에 위험분모(initial_risk_cash/order_quantity) 미기록"
+    try:
+        risk = float(initial_risk_cash)
+        qty = float(initial_quantity)
+    except (TypeError, ValueError):
+        return None, "위험분모가 숫자가 아님(원장 값 손상)"
+    if not (math.isfinite(risk) and math.isfinite(qty)) or risk <= 0 or qty <= 0:
+        return None, "위험분모 비양수 — 봇도 이 포지션의 R 을 산출하지 않습니다"
+    return risk / qty, None
+
+
 def _mtm_symbol_of(position_id: str) -> str:
     """``scenario-<id>:leg1:<SYMBOL>:<side>`` → ``<SYMBOL>``(형식 불일치 → 빈 문자열)."""
     parts = str(position_id or "").split(":")
@@ -1703,14 +1738,31 @@ def _review_core_from_records(recs: list[dict[str, Any]]) -> dict[str, Any]:
     - 종결(terminal) 결정 = 마지막 elected 결정의 situation/reason/route/action(봇이 최종적으로
       택한 관리 판정 — 보호주문 수동청산이면 "맥락"이지 "원인"이 아님을 상위에서 라벨링).
     - MFE(최대 유리이동) = 레코드들의 ``max_favorable_r`` 중 유한 최대(EntryR 단위).
+    - MAE(최대 불리이동) = 레코드들의 ``favorable_r`` 중 유한 **최소**(같은 EntryR 단위). 봇은 MFE 와
+      달리 불리 극단을 durable 필드로 적재하지 않으므로(``peak_favorable_price`` 의 짝이 없다) 이
+      값은 **저널에 남은 tick 표본의 최소**다 — 진짜 tick-간 최저가 아니라 표집된 하한이다
+      (``mae_r_basis`` 로 소비자에게 그 사실을 그대로 전달한다). ``shadow_account_positions.
+      conformance_trough`` 는 outlook conformance([-1,1] 서사 정합도, ``manage/outlook.py``)이지
+      R 배수가 아니라서 MAE 로 쓰지 않는다.
+    - 현재 R = **마지막** 레코드의 ``favorable_r``(그 tick 시각과 함께) — 열린 포지션 카드의 '지금'.
     - 억눌린 대안 = ``suppressed_situations`` distinct(dwell-불변 · 첫등장 순서).
     """
     terminal = recs[-1] if recs else {}
     mfe: float | None = None
+    mae: float | None = None
+    fav_n = 0
+    fav_last: float | None = None
+    fav_last_at: Any = None
     for rec in recs:
         v = rec.get("max_favorable_r")
         if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
             mfe = float(v) if mfe is None else max(mfe, float(v))
+        f = rec.get("favorable_r")
+        if isinstance(f, (int, float)) and not isinstance(f, bool) and math.isfinite(f):
+            fav_n += 1
+            mae = float(f) if mae is None else min(mae, float(f))
+            fav_last = float(f)
+            fav_last_at = rec.get("observed_at")
     suppressed_unique: list[str] = []
     seen: set[str] = set()
     for rec in recs:
@@ -1725,6 +1777,11 @@ def _review_core_from_records(recs: list[dict[str, Any]]) -> dict[str, Any]:
         "terminal_route": terminal.get("route"),
         "terminal_action": terminal.get("action"),
         "mfe_r": mfe,
+        # 열린 포지션 카드용(청산 복기는 mfe_r 만 쓴다 — 기존 소비자 계약 불변, 추가만).
+        "favorable_r_last": fav_last,
+        "favorable_r_last_at": fav_last_at,
+        "favorable_r_min": mae,
+        "favorable_r_n": fav_n,
         "suppressed_unique": suppressed_unique,
     }
 
@@ -1933,18 +1990,34 @@ def _read_v3_account(
 
         # per-position meta = the ENTRY order's leverage/style/strategy (position-level facts).
         meta: dict[str, dict[str, Any]] = {}
+        # 42i-a R 분모(per-unit risk)도 같은 ENTRY order fact 에서 온다 — 봇이 favorable_r 을
+        # 계산할 때 쓰는 그 값(effect_store.py:6292-6307 → app/manage_execution._favorable_r:315-318,
+        # ``stop_distance = initial_risk_cash / initial_quantity``). 구 스키마에 컬럼이 없을 수
+        # 있어 존재 확인 후에만 SELECT 한다(없으면 R 환산은 사유와 함께 미산출).
+        fact_cols = _table_columns(conn, "execution_order_facts")
+        has_risk_denom = "initial_risk_cash" in fact_cols and "order_quantity" in fact_cols
+        denom_select = (
+            ", f.initial_risk_cash, f.order_quantity" if has_risk_denom else ""
+        )
         for r in conn.execute(
             "SELECT f.scenario_id, f.leg_id, f.symbol, f.position_side, "
-            "f.leverage, f.style, f.strategy_id "
+            f"f.leverage, f.style, f.strategy_id{denom_select} "  # noqa: S608 - 리터럴만 분기
             "FROM execution_order_facts f "
             "JOIN effect_outbox o ON o.client_order_id = f.client_order_id "
             "WHERE o.action = ?",
             (_OA_ENTRY,),
         ):
+            risk_cash = _row_get(r, "initial_risk_cash")
+            qty0 = _row_get(r, "order_quantity")
+            per_unit_risk, denom_reason = _per_unit_risk(risk_cash, qty0, has_risk_denom)
             meta[_pos_id(r["scenario_id"], r["leg_id"], r["symbol"], r["position_side"])] = {
                 "leverage": r["leverage"],
                 "trade_style": r["style"],
                 "signal_engine": r["strategy_id"],
+                "initial_risk_cash": risk_cash,
+                "initial_quantity": qty0,
+                "per_unit_risk": per_unit_risk,
+                "per_unit_risk_reason": denom_reason,
             }
 
         # active CONTRACT_PRICE protective legs → live stop / take-profit per open position
@@ -2010,6 +2083,17 @@ def _read_v3_account(
                 "leverage": m.get("leverage"),
                 "trade_style": m.get("trade_style"),
                 "signal_engine": m.get("signal_engine"),
+                # R 환산 재료(SL/TP 거리를 R 로 읽기 위한 분모 — 봇의 favorable_r 분모와 동일식).
+                "initial_risk_cash": m.get("initial_risk_cash"),
+                "initial_quantity": m.get("initial_quantity"),
+                "per_unit_risk": m.get("per_unit_risk"),
+                "per_unit_risk_reason": m.get(
+                    "per_unit_risk_reason",
+                    "이 포지션의 ENTRY order fact 를 찾지 못함(원장 조인 실패)",
+                ),
+                # outlook 서사 정합도의 최저점([-1,1] · manage/outlook.py) — **R 배수가 아니다**.
+                # MAE 와 혼동하지 않도록 이름 그대로 싣는다(구 스키마면 None).
+                "conformance_trough": _row_get(r, "conformance_trough"),
                 "hold_min": _minutes_since(e.get("observed_at"), now),
                 # 마크가는 durable effect store 에 없다 — 아래에서 V3 관측 원장(flow_observations)의
                 # 실측 마크로 채운다(있을 때만; 없으면 None = 미확인 그대로).
@@ -2081,6 +2165,28 @@ def _read_v3_account(
             (_OA_ENTRY, _OA_ADD),
         ).fetchall()
 
+        # 펀딩 정산 원장(``shadow_funding_settlements``) — 봇이 grid 별 정산액을 불변 provenance 로
+        # 남긴다(effect_store.py:9379-9384). 계정 state 의 누적 ``funding_pnl`` 과 짝이며, 비용 축의
+        # "몇 번 정산돼 얼마"를 화면이 말할 수 있게 한다. 테이블은 스키마 세대차로 없을 수 있으므로
+        # **자체 fail-soft** — 여기서 예외를 흘리면 계정 패널 전체가 죽는다(사유만 남기고 계속).
+        funding_settlements: dict[str, Any] = {}
+        try:
+            fr = conn.execute(
+                "SELECT COUNT(*) AS n, COALESCE(SUM(funding_amount), 0.0) AS total, "
+                "MAX(settlement_at) AS last_at FROM shadow_funding_settlements"
+            ).fetchone()
+            funding_settlements = {
+                "count": int(fr["n"] or 0),
+                "total": float(fr["total"] or 0.0),
+                "last_at": fr["last_at"],
+                "reason": None,
+            }
+        except sqlite3.Error as exc:
+            funding_settlements = {
+                "count": None, "total": None, "last_at": None,
+                "reason": f"shadow_funding_settlements 읽기 실패: {exc}",
+            }
+
         # 시가평가 자산곡선 — 같은 열린 커넥션에서 체결 원장을 재생한다(추가 연결 없음).
         # 실패해도 계정 패널 전체를 죽이지 않도록 자체 fail-soft(available=False + 사유)로 돌아온다.
         mtm = _build_mtm_equity(
@@ -2107,6 +2213,42 @@ def _read_v3_account(
     verdicts_by_pid, verdicts_ok, verdicts_reason = _read_exit_verdicts_by_position(
         _learning_db, exit_pids,
     )
+
+    # ── 열린 포지션의 진행 R(현재·MFE·MAE) — 같은 저널을 열린 pid 로 한 번 더 읽는다.
+    # 봇은 이 셋 중 MFE 만 durable 필드(``peak_favorable_price``)로 갖고, 현재 R·MAE 는 관리 tick
+    # 저널에만 남는다. 그래서 화면의 "지금 몇 R"은 마지막 관리 tick 기준이며(그 시각을 함께 싣는다),
+    # MAE 는 저널 표본의 최소다 — 두 사실 모두 라벨로 전달한다(추정으로 메우지 않는다).
+    open_pids = {str(p.get("position_id")) for p in opens if p.get("position_id")}
+    open_reviews, open_reviews_ok, open_reviews_reason = _read_position_reviews(
+        _learning_db, open_pids,
+    )
+    for p in opens:
+        core = open_reviews.get(str(p.get("position_id") or "")) or {}
+        missing = (
+            open_reviews_reason if not open_reviews_ok
+            else "이 포지션의 관리 판정 기록 없음(진입 직후 — 다음 관리 tick 에 채워집니다)"
+        )
+        has_denominator = p.get("per_unit_risk") is not None
+        denom_note = None if has_denominator else p.get("per_unit_risk_reason")
+        p["current_r"] = core.get("favorable_r_last")
+        p["current_r_at"] = core.get("favorable_r_last_at")
+        p["current_r_reason"] = None if p["current_r"] is not None else (
+            denom_note or (missing if not core else "마지막 관리 tick 이 favorable_r 을 남기지 않음")
+        )
+        p["mfe_r"] = core.get("mfe_r")
+        p["mfe_r_reason"] = None if p["mfe_r"] is not None else (
+            denom_note or (missing if not core else "관리 tick 이 max_favorable_r 을 남기지 않음")
+        )
+        p["mae_r"] = core.get("favorable_r_min")
+        p["mae_r_reason"] = None if p["mae_r"] is not None else (
+            denom_note or (missing if not core else "관리 tick 이 favorable_r 을 남기지 않음")
+        )
+        p["mae_r_basis"] = (
+            "관리 저널 tick 표본의 favorable_r 최소 "
+            f"(표본 {core.get('favorable_r_n') or 0}틱) — 봇은 불리 극단을 durable 로 적재하지 "
+            "않으므로 tick 사이의 진짜 최저는 아닙니다."
+        )
+        p["manage_decision_count"] = core.get("decision_count") or 0
     for e in exits:
         pid = str(e.get("position_id") or "")
         core = reviews_by_pid.get(pid) or {}
@@ -2257,6 +2399,12 @@ def _read_v3_account(
             "balance": state_row["cash_balance"],
             "realized_pnl_gross": state_row["realized_pnl"],
             "fees_paid": state_row["fees_paid"],
+            # 펀딩 손익 — 계정 state 에 실존하는 컬럼인데 리더가 한 번도 읽지 않아 화면에 도달하지
+            # 못했다(2026-09-03 §3-O① 소비자 단절). 봇 equity 정의의 3항 중 하나다
+            # (risk/portfolio_reducer.py:209 — equity = cash + funding + unrealized).
+            # 구 스키마 DB 에는 컬럼이 없을 수 있어 _row_get 으로 fail-soft(None = 미확인).
+            "funding_pnl": _row_get(state_row, "funding_pnl"),
+            "funding_settlements": funding_settlements,
             "total_realized_net": total_realized_net,
             "today_realized": round(today_realized, 6),
             "utc_day": state_row["utc_day"],
@@ -5948,6 +6096,10 @@ class CryptoReader:
         out: dict[str, Any] = {
             "available": False, "reason": None, "kst_day": None,
             "today": {}, "deny_reasons_top": [], "recent": [],
+            # 전 기간 census — '오늘' 슬라이스만 보면 하루 0건인 날 06 이 통째로 안 보인다
+            # (2026-09-03: 오늘 판정 0건인데 원장에는 121건이 쌓여 있었다). 두 창을 나란히 낸다.
+            "all_time": {}, "deny_reasons_top_all_time": [], "first_decision_at": None,
+            "last_decision_at": None,
             "source": "risk_decisions.sqlite3",
         }
         db = _v3_risk_decisions_db_path()
@@ -5971,9 +6123,20 @@ class CryptoReader:
                     "ORDER BY COUNT(*) DESC LIMIT 12",
                     (day_start.timestamp(),),
                 ).fetchall()
+                all_rows = con.execute(
+                    "SELECT lane, verdict, COUNT(*) FROM risk_decisions GROUP BY lane, verdict"
+                ).fetchall()
+                all_reason_rows = con.execute(
+                    "SELECT reasons_json, COUNT(*) FROM risk_decisions "
+                    "WHERE verdict = 'deny' GROUP BY reasons_json "
+                    "ORDER BY COUNT(*) DESC LIMIT 40"
+                ).fetchall()
+                span_row = con.execute(
+                    "SELECT MIN(evaluated_at), MAX(evaluated_at) FROM risk_decisions"
+                ).fetchone()
                 recent = con.execute(
                     "SELECT lane, verdict, symbol, strategy_id, evaluated_at, reasons_json, "
-                    "sizing_outcome, quantity, notional, risk_cash, leverage "
+                    "sizing_outcome, quantity, notional, risk_cash, leverage, bindings_json "
                     "FROM risk_decisions ORDER BY seq DESC LIMIT ?",
                     (int(recent_limit),),
                 ).fetchall()
@@ -5983,22 +6146,41 @@ class CryptoReader:
             out["reason"] = f"risk_decisions 읽기 실패: {exc}"
             return out
 
-        today: dict[str, int] = {}
-        for lane, verdict, n in today_rows:
-            today[f"{lane}_{verdict}"] = int(n)
+        def _lane_counts(rows) -> dict[str, int]:
+            return {f"{lane}_{verdict}": int(n) for lane, verdict, n in rows}
+
         # deny 사유는 reasons_json(정렬된 JSON 배열)을 코드 단위로 풀어 합산한다.
-        reason_counts: dict[str, int] = {}
-        for rj, n in reason_rows:
+        def _reason_counts(rows) -> dict[str, int]:
+            counts: dict[str, int] = {}
+            for rj, n in rows:
+                try:
+                    codes = json.loads(rj) if rj else []
+                except (TypeError, ValueError):
+                    codes = []
+                for code in codes:
+                    counts[str(code)] = counts.get(str(code), 0) + int(n)
+            return counts
+
+        def _iso(ts) -> str | None:
             try:
-                codes = json.loads(rj) if rj else []
-            except (TypeError, ValueError):
-                codes = []
-            for code in codes:
-                reason_counts[str(code)] = reason_counts.get(str(code), 0) + int(n)
+                return datetime.fromtimestamp(float(ts), timezone.utc).isoformat()
+            except (TypeError, ValueError, OSError, OverflowError):
+                return None
+
+        today = _lane_counts(today_rows)
+        all_time = _lane_counts(all_rows)
+        reason_counts = _reason_counts(reason_rows)
+        all_reason_counts = _reason_counts(all_reason_rows)
         out.update({
             "available": True,
             "today": today,
             "deny_reasons_top": sorted(reason_counts.items(), key=lambda kv: -kv[1])[:5],
+            "all_time": all_time,
+            "deny_reasons_top_all_time": sorted(
+                all_reason_counts.items(), key=lambda kv: -kv[1],
+            )[:5],
+            "first_decision_at": _iso(span_row[0]) if span_row else None,
+            "last_decision_at": _iso(span_row[1]) if span_row else None,
             "recent": [
                 {
                     "lane": lane, "verdict": verdict, "symbol": symbol, "strategy": strategy,
@@ -6007,8 +6189,12 @@ class CryptoReader:
                     "sizing_outcome": sizing_outcome,
                     "quantity": qty, "notional": notional,
                     "risk_cash": risk_cash, "leverage": leverage,
+                    # 어떤 예산이 사이즈를 묶었는지(승인 행의 인과) — 리더가 컬럼을 읽고도
+                    # 투영하지 않아 화면에 도달하지 못하던 축.
+                    "bindings": _json_list(bindings_json),
                 }
-                for lane, verdict, symbol, strategy, ts, rj, sizing_outcome, qty, notional, risk_cash, leverage in recent
+                for lane, verdict, symbol, strategy, ts, rj, sizing_outcome, qty, notional,
+                risk_cash, leverage, bindings_json in recent
             ],
         })
         return out

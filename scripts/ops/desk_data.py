@@ -160,7 +160,9 @@ GATE_REASON_KR = {
     "daily_loss_limit": "일일 손실 한도",
     "symbol_not_allowed": "비허용 심볼",
     "symbol_position_exists": "동일 심볼 포지션 보유",
-    "liquidation_buffer_unavailable": "증거금·청산버퍼 부족",
+    "liquidation_buffer_unavailable": "청산버퍼 부족(레버리지 해 없음)",
+    "margin_capacity_exhausted": "증거금 예산 소진",
+    "size_below_economic_floor": "먼지 사이즈(의도 리스크 미달) — 다음 틱 재시도",
     "risk_capacity_exhausted": "리스크 예산 소진",
     "correlation_cluster_unknown": "상관 클러스터 미등록",
     "protection_debt": "보호주문 미배치",
@@ -180,6 +182,30 @@ GATE_REASON_KR = {
     "edge_style_mismatch": "기대값 스타일 불일치",
     "edge_capacity_unavailable": "기대값·용량 정보 없음",
     "risk_style_unconfigured": "스타일 리스크 미설정",
+}
+# 06 사이징 결과(`risk_decisions.sizing_outcome`) — GATE_REASON_KR 에 **없는 코드만** 여기 둔다
+# (겹치는 5종은 그쪽이 SSOT · 사전 이원화 금지). 값 집합 SSOT = risk/sizing.py 의 `_traced(...)`
+# 리터럴 + risk/engine.py:344 · risk/management.py:376-377 의 주입 사유(2026-09-03 전수 확인).
+# 사전에 없는 코드는 **원문 그대로** 표시한다 — 라벨 미등록이 숨김 사유가 되지 않는다.
+_SIZING_OUTCOME_KR = {
+    "resolved": "사이즈 산출됨",
+    "position_leverage_exceeds_safe": "필요 레버리지가 안전 상한 초과",
+    "hazard_shrunk_to_dust": "위험 축소로 먼지 사이즈",
+    "below_venue_minimum": "거래소 최소 주문 미만",
+    "no_addable_quantity": "추가 진입 여력 없음",
+}
+# min-combine 후보 캡 이름(`risk_decisions.bindings`) — SSOT = risk/sizing.py:343-359·385-387.
+_SIZING_BINDING_KR = {
+    "trade_risk": "트레이드 리스크",
+    "group_budget": "그룹 예산",
+    "execution_capacity": "집행 용량(호가)",
+    "portfolio_heat": "포트폴리오 heat",
+    "cluster_heat": "클러스터 heat",
+    "symbol_notional": "심볼 명목가 한도",
+    "venue_bracket": "거래소 브래킷 한도",
+    "margin_capacity": "증거금 여력",
+    "edge_capacity": "기대값 용량",
+    "proof_cushion": "증명 쿠션(불타기 여유)",
 }
 EXIT_REASON_KR = {
     "reduce": "부분 청산",
@@ -205,6 +231,17 @@ DECISION_VERDICT_KR = {
     # 관리 저널 reason 실값 (grok T2: 'hold' 미번역으로 영문 잔존)
     "hold": "홀드(관망)",
 }
+
+
+def _reason_kr(code):
+    """06 사유·사이징 결과 코드 → 한글(두 사전을 순서대로 조회, 겹침 0).
+
+    미등록 코드는 **원문 그대로** 돌려준다 — 사전에 없다는 이유로 화면에서 사라지면 원장에 새로
+    나타난 사유를 아무도 못 본다(§3-O⑤ 숨김 금지). ``None`` 은 그대로 ``None``: 사이징 결과에서는
+    "사이징 단계 도달 前 거절"이라는 뜻이 있는 값이다(learn/risk_decisions.py:194-195 계약)."""
+    if code is None:
+        return None
+    return GATE_REASON_KR.get(code) or _SIZING_OUTCOME_KR.get(code) or code
 
 
 def gate_reasons_kr(raw) -> str:
@@ -1193,9 +1230,20 @@ def trade_extras(reader) -> dict:
         "reason": risk_raw.get("reason"),
         "kst_day": risk_raw.get("kst_day"),
         "today": risk_raw.get("today") or {},
+        # 전 기간 census — 오늘 판정 0건인 날 06 이 통째로 사라지지 않게 두 창을 나란히 낸다.
+        "all_time": risk_raw.get("all_time") or {},
+        "first_decision_at": risk_raw.get("first_decision_at"),
+        "last_decision_at": risk_raw.get("last_decision_at"),
         "deny_top": [
-            {"label": GATE_REASON_KR.get(code, code), "count": n}
+            # 라벨 미등록 사유는 **원문 코드 그대로** 보인다(사전에 없다고 숨기지 않는다).
+            {"code": code, "label": _reason_kr(code), "count": n,
+             "labeled": _reason_kr(code) != code}
             for code, n in (risk_raw.get("deny_reasons_top") or [])
+        ],
+        "deny_top_all_time": [
+            {"code": code, "label": _reason_kr(code), "count": n,
+             "labeled": _reason_kr(code) != code}
+            for code, n in (risk_raw.get("deny_reasons_top_all_time") or [])
         ],
         "recent": [
             {
@@ -1208,6 +1256,19 @@ def trade_extras(reader) -> dict:
                 "reasons": " · ".join(GATE_REASON_KR.get(x, x) for x in (r.get("reasons") or [])[:3]),
                 "size": (f"{r['quantity']:g} · 리스크 {r['risk_cash']:.0f}"
                           if r.get("quantity") is not None and r.get("risk_cash") is not None else ""),
+                # 승인 행의 사이징 인과 — 리더가 생산하는데 이 투영이 떨어뜨려 "승인됐다"만 보이고
+                # **얼마로·왜 그만큼인지**가 화면에 없었다(2026-09-03 §3-O①).
+                "sizing_outcome": r.get("sizing_outcome"),
+                "sizing_outcome_kr": _reason_kr(r.get("sizing_outcome")),
+                "quantity": r.get("quantity"),
+                "notional": r.get("notional"),
+                "risk_cash": r.get("risk_cash"),
+                "leverage": r.get("leverage"),
+                # 어떤 예산이 사이즈를 묶었나(min-combine 의 binding 축).
+                "bindings": list(r.get("bindings") or []),
+                "bindings_kr": [
+                    _SIZING_BINDING_KR.get(b, b) for b in (r.get("bindings") or [])
+                ],
             }
             for r in (risk_raw.get("recent") or [])
         ],
@@ -1310,6 +1371,270 @@ def trade_extras(reader) -> dict:
         "decisions": decisions,
         "calibration_note": calibration.get("reason"),
         "today": (liveness.get("today") or {}),
+    }
+
+
+# ── 관측 → 진입 깔때기 (2026-09-03) ──────────────────────────────────────────────
+# "왜 진입이 이것뿐인가"는 단 하나의 카운트로 답할 수 없다 — 스캔에서 걸러진 것, 시나리오까지 갔다가
+# 트리거를 못 만난 것, 06 이 거절한 것, 실제로 체결된 것이 각각 다른 원장에 산다. 네 원장을 같은
+# 창(KST 오늘 / 전 기간)으로 잘라 한 페이로드에 싣는다.
+#
+# 단위 주의: 스캔 원장은 run(스팬) 압축 append-only 라 **셀(심볼×전략×방향)** 이 단위이고
+# (crypto_reader._daily_funnel_from_store 와 동일 술어), 나머지 셋은 **행** 단위다. 서로 나눈 비율을
+# "통과율"이라 부르지 않는다 — 분모가 다른 수를 나누면 거짓말이 된다.
+_FUNNEL_TOP = 5
+#: scenario_legs.runtime_json.state 의 05 진입 lifecycle 상태(entry/lifecycle.py 어휘).
+#: 원장에 이 밖의 상태가 나타나면 그 원문 키를 그대로 추가한다(숨기지 않는다).
+_FUNNEL_LEG_STATES = ("waiting", "approaching", "armed", "intent_emitted", "invalidated")
+
+
+def _funnel_conn(path: Path):
+    """read-only 커넥션 — 봇이 쓰는 중인 WAL DB 를 건드리지 않는다(mode=ro)."""
+    return sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
+
+
+def _funnel_scan(path: Path, since_epoch: float | None, now_epoch: float) -> dict:
+    """01→03 스캔 처분(scan_dispositions.sqlite3) — 셀별 최신 상태."""
+    from dashboard.crypto_reader import _FUNNEL_REASON_LABEL
+
+    out = {"available": False, "reason": None, "unit": "셀(심볼×전략×방향)",
+           "cells": 0, "candidate": 0, "abstain": 0, "defer": 0, "reject": 0,
+           "abstain_top": [], "reject_top": [], "universe": []}
+    if not Path(path).exists():
+        out["reason"] = f"스캔 원장 없음: {Path(path).name}"
+        return out
+    where, params = "", ()
+    if since_epoch is not None:
+        where = "WHERE last_event_time >= ? AND first_event_time <= ? "
+        params = (since_epoch, now_epoch)
+    try:
+        con = _funnel_conn(path)
+        try:
+            rows = con.execute(
+                "SELECT symbol, strategy_id, side, disposition, reason, MAX(seq) "
+                f"FROM scan_dispositions {where}"  # noqa: S608 - 리터럴 술어 + 자리표시자
+                "GROUP BY symbol, strategy_id, side",
+                params,
+            ).fetchall()
+        finally:
+            con.close()
+    except (sqlite3.Error, OSError) as exc:
+        out["reason"] = f"스캔 원장 읽기 실패: {exc}"
+        return out
+    universe: set[str] = set()
+    per_disposition: dict[str, int] = {}
+    abstain: dict[str, int] = {}
+    rejects: dict[str, int] = {}
+    for symbol, _strategy, _side, disposition, reason, _seq in rows:
+        universe.add(str(symbol or "").upper())
+        code = str(reason or "")
+        key = str(disposition or "")
+        per_disposition[key] = per_disposition.get(key, 0) + 1
+        if key == "abstain":
+            abstain[code] = abstain.get(code, 0) + 1
+        elif key in ("defer", "reject", "error"):
+            rejects[key + ":" + code if key != "reject" else code] = (
+                rejects.get(key + ":" + code if key != "reject" else code, 0) + 1
+            )
+
+    def _cards(counts: dict[str, int]) -> list[dict]:
+        return [
+            {"reason": c, "label": _FUNNEL_REASON_LABEL.get(c, c), "count": n}
+            for c, n in sorted(counts.items(), key=lambda kv: -kv[1])[:_FUNNEL_TOP]
+        ]
+
+    out.update({
+        "available": True,
+        "reason": None if rows else "이 창과 겹치는 스캔 run 없음",
+        "cells": len(rows),
+        "candidate": per_disposition.get("candidate", 0),
+        "abstain": per_disposition.get("abstain", 0),
+        "defer": per_disposition.get("defer", 0),
+        "reject": per_disposition.get("reject", 0),
+        "by_disposition": per_disposition,
+        "abstain_top": _cards(abstain),
+        "reject_top": _cards(rejects),
+        "universe": sorted(universe),
+    })
+    return out
+
+
+def _funnel_scenarios(path: Path, since_iso: str | None) -> dict:
+    """04→05 시나리오 leg 상태(runtime.sqlite3 scenarios ⋈ scenario_legs)."""
+    out = {"available": False, "reason": None, "unit": "leg(행)", "legs": 0,
+           "scenarios": 0, "by_state": {s: 0 for s in _FUNNEL_LEG_STATES}}
+    if not Path(path).exists():
+        out["reason"] = f"시나리오 원장 없음: {Path(path).name}"
+        return out
+    where, params = "", ()
+    if since_iso is not None:
+        where = "WHERE s.created_at >= ? "
+        params = (since_iso,)
+    try:
+        con = _funnel_conn(path)
+        try:
+            rows = con.execute(
+                "SELECT s.scenario_id, l.runtime_json FROM scenarios s "
+                f"JOIN scenario_legs l ON l.scenario_id = s.scenario_id {where}",  # noqa: S608
+                params,
+            ).fetchall()
+        finally:
+            con.close()
+    except (sqlite3.Error, OSError) as exc:
+        out["reason"] = f"시나리오 원장 읽기 실패: {exc}"
+        return out
+    by_state = {s: 0 for s in _FUNNEL_LEG_STATES}
+    scenarios: set[str] = set()
+    unparsable = 0
+    for scenario_id, runtime_json in rows:
+        scenarios.add(str(scenario_id))
+        try:
+            state = str((json.loads(runtime_json or "{}") or {}).get("state") or "")
+        except (TypeError, ValueError):
+            unparsable += 1
+            continue
+        if not state:
+            unparsable += 1
+            continue
+        # 사전에 없는 상태도 원문 키로 그대로 센다(원장 어휘가 늘면 화면이 먼저 안다).
+        by_state[state] = by_state.get(state, 0) + 1
+    out.update({
+        "available": True,
+        "reason": (
+            None if rows else "이 창에 생성된 시나리오 없음"
+        ),
+        "legs": len(rows),
+        "scenarios": len(scenarios),
+        "by_state": by_state,
+        "unparsable_legs": unparsable,
+    })
+    return out
+
+
+def _funnel_risk(path: Path, since_epoch: float | None) -> dict:
+    """06 리스크 판정(risk_decisions.sqlite3) — 레인×판정 카운트."""
+    out = {"available": False, "reason": None, "unit": "판정(행)",
+           "entry_allowed": 0, "entry_deny": 0, "add_allowed": 0, "add_deny": 0}
+    if not Path(path).exists():
+        out["reason"] = f"06 판정 원장 없음: {Path(path).name}"
+        return out
+    where, params = "", ()
+    if since_epoch is not None:
+        where = "WHERE evaluated_at >= ? "
+        params = (since_epoch,)
+    try:
+        con = _funnel_conn(path)
+        try:
+            rows = con.execute(
+                "SELECT lane, verdict, COUNT(*) FROM risk_decisions "  # noqa: S608
+                f"{where}GROUP BY lane, verdict",
+                params,
+            ).fetchall()
+        finally:
+            con.close()
+    except (sqlite3.Error, OSError) as exc:
+        out["reason"] = f"06 판정 원장 읽기 실패: {exc}"
+        return out
+    counts = {f"{lane}_{verdict}": int(n) for lane, verdict, n in rows}
+    out.update({
+        "available": True,
+        "reason": None if rows else "이 창에 06 판정 없음",
+        "entry_allowed": counts.get("entry_allowed", 0),
+        "entry_deny": counts.get("entry_deny", 0),
+        "add_allowed": counts.get("add_allowed", 0),
+        "add_deny": counts.get("add_deny", 0),
+        "by_lane_verdict": counts,
+    })
+    return out
+
+
+def _funnel_fills(path: Path, since_iso: str | None) -> dict:
+    """07 체결(runtime.sqlite3 shadow_account_fills) — 진입/추가/청산 건수."""
+    out = {"available": False, "reason": None, "unit": "체결(행)",
+           "entries": 0, "adds": 0, "exits": 0}
+    if not Path(path).exists():
+        out["reason"] = f"체결 원장 없음: {Path(path).name}"
+        return out
+    where, params = "", ()
+    if since_iso is not None:
+        where = "WHERE observed_at >= ? "
+        params = (since_iso,)
+    try:
+        con = _funnel_conn(path)
+        try:
+            rows = con.execute(
+                "SELECT action, COUNT(*) FROM shadow_account_fills "  # noqa: S608
+                f"{where}GROUP BY action",
+                params,
+            ).fetchall()
+        finally:
+            con.close()
+    except (sqlite3.Error, OSError) as exc:
+        out["reason"] = f"체결 원장 읽기 실패: {exc}"
+        return out
+    counts = {str(a): int(n) for a, n in rows}
+    out.update({
+        "available": True,
+        "reason": None if rows else "이 창에 체결 없음",
+        "entries": counts.get("entry", 0),
+        "adds": counts.get("add", 0),
+        "exits": counts.get("reduce", 0) + counts.get("protect", 0),
+        "by_action": counts,
+    })
+    return out
+
+
+def funnel_summary(now: datetime | None = None) -> dict:
+    """관측 → 후보 → 시나리오 → 06 → 체결 깔때기 — KST 오늘 + 전 기간 두 창.
+
+    경로는 리더의 path 해석기(env override 포함)를 그대로 쓴다 — 데스크가 DB 위치를 따로 알지
+    않는다(이원화 금지). 각 단은 독립 fail-soft: 한 원장이 없거나 깨져도 나머지 단은 나오고,
+    빈 단은 **왜 비었는지**를 들고 나온다(숨김 금지 §3-O⑤).
+    """
+    from dashboard.crypto_reader import (
+        _v3_risk_decisions_db_path,
+        _v3_runtime_db_path,
+        _v3_scan_dispositions_db_path,
+    )
+
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
+    kst = timezone(timedelta(hours=9))
+    day_start = now.astimezone(kst).replace(hour=0, minute=0, second=0, microsecond=0)
+    since_epoch = day_start.timestamp()
+    # 원장의 텍스트 타임스탬프는 전부 UTC(+00:00) 이라 UTC ISO 문자열 비교가 안전하다
+    # (실측 2026-09-03: shadow_account_fills·scenarios 의 offset distinct = '+00:00' 하나).
+    since_iso = day_start.astimezone(timezone.utc).isoformat()
+    scan_db = _v3_scan_dispositions_db_path()
+    risk_db = _v3_risk_decisions_db_path()
+    runtime_db = _v3_runtime_db_path()
+
+    def _slice(epoch, iso) -> dict:
+        return {
+            "scan": _funnel_scan(scan_db, epoch, now.timestamp()),
+            "scenario": _funnel_scenarios(runtime_db, iso),
+            "risk": _funnel_risk(risk_db, epoch),
+            "fills": _funnel_fills(runtime_db, iso),
+        }
+
+    today = _slice(since_epoch, since_iso)
+    all_time = _slice(None, None)
+    stages_ok = [
+        stage.get("available")
+        for window in (today, all_time) for stage in window.values()
+    ]
+    return {
+        "available": any(stages_ok),
+        "reason": None if any(stages_ok) else "네 원장 모두 읽지 못했습니다(각 단 사유 참조).",
+        "as_of": now.isoformat(),
+        "kst_day": day_start.date().isoformat(),
+        "unit_note": (
+            "스캔 단만 셀(심볼×전략×방향) 단위이고 시나리오·06·체결은 행 단위다 — "
+            "단 사이를 나눈 비율은 통과율이 아니다(분모가 다르다)."
+        ),
+        "today": today,
+        "all_time": all_time,
     }
 
 
@@ -3499,21 +3824,76 @@ def _dials(*names) -> list[str]:
 
 
 def _engine_perf(account: dict) -> dict[str, dict]:
-    """전략(signal_engine)별 실체결 성적 집계 — 먼지 제외. insights·roster 공용(이원화 금지)."""
+    """전략(signal_engine)별 실체결 성적 집계 — 먼지 제외. insights·roster 공용(이원화 금지).
+
+    합계(n/wins/net_r) 위에 **분포 지표**를 얹는다(2026-09-03): 합계 net-R 만으로는 "크게 먹고 작게
+    잃는가"를 볼 수 없다 — 그 판단에 필요한 최소 집합이 평균 승/패 R 과 그 비(payoff)다.
+
+    * ``avg_net_r``   = Σnet_r / n
+    * ``avg_win_r``   = 이긴 청산(net_r > 0)의 평균 · ``avg_loss_r`` = 나머지(net_r ≤ 0)의 평균(음수)
+    * ``payoff``      = avg_win_r / |avg_loss_r| — 패가 0건이거나 평균 손실이 0 이면 None + 사유
+    * ``expectancy_r``= 승률·평균승·평균패로 재조립한 기대값. **항등식상 ``avg_net_r`` 과 같은 값**
+      이며(같은 표본의 분해일 뿐) 별개 정보가 아니다 — 그 사실을 ``expectancy_note`` 로 명시한다.
+
+    표본이 없어 만들 수 없는 칸은 0 이 아니라 None + ``*_reason``(0 은 "졌다"로 읽힌다).
+    """
     per: dict[str, dict] = {}
     for x in (account.get("exits") or []):
         if x.get("is_dust"):
             continue
         eng = x.get("signal_engine") or "미기록"
         nr = x.get("net_r")
-        if not isinstance(nr, (int, float)):
+        if not isinstance(nr, (int, float)) or isinstance(nr, bool):
             continue
-        slot = per.setdefault(eng, {"n": 0, "wins": 0, "net_r": 0.0})
+        slot = per.setdefault(
+            eng, {"n": 0, "wins": 0, "net_r": 0.0, "win_r_sum": 0.0, "loss_r_sum": 0.0},
+        )
         slot["n"] += 1
         slot["net_r"] += nr
         if nr > 0:
             slot["wins"] += 1
+            slot["win_r_sum"] += nr
+        else:
+            slot["loss_r_sum"] += nr
+    for slot in per.values():
+        n = slot["n"]
+        wins = slot["wins"]
+        losses = n - wins
+        slot["losses"] = losses
+        slot["avg_net_r"] = round(slot["net_r"] / n, 4) if n else None
+        slot["avg_win_r"] = round(slot["win_r_sum"] / wins, 4) if wins else None
+        slot["avg_win_r_reason"] = None if wins else "이긴 청산 표본 0건"
+        slot["avg_loss_r"] = round(slot["loss_r_sum"] / losses, 4) if losses else None
+        slot["avg_loss_r_reason"] = None if losses else "진(또는 본전) 청산 표본 0건"
+        payoff = payoff_reason = None
+        if not wins:
+            payoff_reason = "이긴 청산 표본 0건 — 손익비 정의 불가"
+        elif not losses:
+            payoff_reason = "진 청산 표본 0건 — 손익비 정의 불가(분모 없음)"
+        elif not slot["avg_loss_r"]:
+            payoff_reason = "평균 손실 R 이 0 — 손익비 정의 불가"
+        else:
+            payoff = round(slot["avg_win_r"] / abs(slot["avg_loss_r"]), 4)
+        slot["payoff"] = payoff
+        slot["payoff_reason"] = payoff_reason
+        if n:
+            p = wins / n
+            slot["expectancy_r"] = round(
+                p * (slot["avg_win_r"] or 0.0) + (1 - p) * (slot["avg_loss_r"] or 0.0), 4,
+            )
+            slot["expectancy_note"] = "승률×평균승 + 패율×평균패 — 같은 표본의 분해라 평균 net-R 과 동일값"
+        else:
+            slot["expectancy_r"] = None
+            slot["expectancy_note"] = "표본 0건"
     return per
+
+
+#: 표본이 0 인 전략 행의 분포 지표 — 값은 None, 사유는 하나(0 으로 위장하지 않는다).
+_ENGINE_PERF_EMPTY = {
+    "avg_net_r": None, "avg_win_r": None, "avg_loss_r": None,
+    "payoff": None, "expectancy_r": None,
+    "perf_reason": "실체결 청산 표본 0건(먼지 제외) — 성적 지표를 만들 데이터가 없습니다",
+}
 
 
 def insights_payload(reader) -> dict:
@@ -3913,6 +4293,18 @@ def strategy_roster(reader) -> dict:
             "win_pct": round(p["wins"] / p["n"] * 100, 1) if p and p["n"] else None,
             "net_r": round(p["net_r"], 2) if p else None,
             "low_sample": (p["n"] < 20) if p else True,
+            # 분포 지표(먹을때크게 판정 재료) — 표본 0 이면 값 None + 사유 1줄.
+            **({
+                "wins": p["wins"], "losses": p["losses"],
+                "avg_net_r": p["avg_net_r"],
+                "avg_win_r": p["avg_win_r"], "avg_win_r_reason": p["avg_win_r_reason"],
+                "avg_loss_r": p["avg_loss_r"], "avg_loss_r_reason": p["avg_loss_r_reason"],
+                "payoff": p["payoff"], "payoff_reason": p["payoff_reason"],
+                "expectancy_r": p["expectancy_r"], "expectancy_note": p["expectancy_note"],
+                "perf_reason": None,
+            } if p else dict(_ENGINE_PERF_EMPTY, wins=0, losses=0,
+                             avg_win_r_reason=None, avg_loss_r_reason=None,
+                             payoff_reason=None, expectancy_note=None)),
             "queued": queue_count.get(spec.strategy_id, 0),
             "brief": briefs.get(spec.strategy_id),
             "backtests": scorecards.get(spec.strategy_id) or [],
@@ -3921,7 +4313,11 @@ def strategy_roster(reader) -> dict:
     # 성적순(표본 있는 것 먼저 net-R 내림차순), 무표본은 이름순 뒤
     rows.sort(key=lambda r: (r["net_r"] is None, -(r["net_r"] or 0), r["id"]))
     return {"available": True, "count": len(rows), "rows": rows,
-            "note": "무기 매니페스트 SSOT 인용 · 성적 = 실체결 net-R 합계(먼지 제외) · 대기 = 시나리오 큐(활성+대기)"}
+            "note": "무기 매니페스트 SSOT 인용 · 성적 = 실체결 net-R 합계(먼지 제외) · 대기 = 시나리오 큐(활성+대기)",
+            "perf_note": (
+                "평균승/평균패 R 과 손익비(payoff)는 같은 표본의 분해다 — 표본이 적으면 "
+                "(low_sample) 단정하지 말 것. 기대값(expectancy_r)은 평균 net-R 과 동일값이다."
+            )}
 
 
 # ── 성과 차트 시리즈 (구 대시보드 4종의 경량 추출) ────────────────────────────

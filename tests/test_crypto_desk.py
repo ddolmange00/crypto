@@ -16,6 +16,7 @@ import tempfile
 import threading
 import urllib.error
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -1881,6 +1882,455 @@ def test_percent_first_performance_surfaces_are_wired():
     assert ui.count("fmtQuoteWithPct(") >= 5  # 정의 1 + 소비 4(누적·오늘·미실현·운영탭)
 
 
+# ══ 데이터 전달 재배선 (2026-09-03) — 리더는 부유한데 API 투영이 잘라내던 축들 ═══════════
+#   감사 실측: 시드 10,000 · 실현 −121.01 인데 수수료 53.41(손실의 44%)이 화면에 한 글자도 없었고,
+#   열린 포지션 카드에 "지금 몇 R"·"손절까지 몇 R"이 없었으며, 06 판정은 KST 오늘 슬라이스만 있어
+#   오늘 0건인 날 통째로 사라졌다. 아래 테스트는 **임시 sqlite 원장을 실제 producer 에 통과시켜**
+#   그 키들이 실제로 산출되는지(그리고 못 만들 때 사유가 실리는지)를 잠근다.
+
+
+def _seed_v3_stores(tmp_path, monkeypatch, *, realized=-100.0, fees=40.0, funding=-0.5,
+                    with_tp=False, risk_denominator=True, mark=104.0):
+    """V3 durable store 4종 + 관측 마크를 임시 파일로 세운다(스키마 = 실 원장 pragma 대조).
+
+    컬럼은 2026-09-03 실 DB ``pragma table_info`` 로 확인한 것만 쓴다(추정 0). 리더가 SELECT 하는
+    컬럼의 부분집합이면 충분하다 — 나머지는 리더가 fail-soft 로 비운다.
+    """
+    import sqlite3 as _sqlite3
+
+    kst = timezone(timedelta(hours=9))
+    now = datetime.now(timezone.utc)
+    day_start = now.astimezone(kst).replace(hour=0, minute=0, second=0, microsecond=0)
+    today_iso = (day_start + timedelta(minutes=30)).astimezone(timezone.utc).isoformat()
+    old_iso = (day_start - timedelta(days=3)).astimezone(timezone.utc).isoformat()
+    pid = "sc-1:leg1:BTCUSDT:long"
+
+    runtime = tmp_path / "runtime.sqlite3"
+    con = _sqlite3.connect(str(runtime))
+    con.executescript(
+        """
+        CREATE TABLE shadow_account_state (singleton_id INTEGER PRIMARY KEY, seed_equity REAL,
+          cash_balance REAL, realized_pnl REAL, fees_paid REAL, funding_pnl REAL, utc_day TEXT,
+          last_equity REAL);
+        CREATE TABLE shadow_account_positions (position_id TEXT PRIMARY KEY, symbol TEXT,
+          side TEXT, quantity REAL, average_entry_price REAL, position_version INTEGER,
+          peak_favorable_price REAL, conformance_trough REAL);
+        CREATE TABLE shadow_account_fills (event_id TEXT PRIMARY KEY, client_order_id TEXT,
+          position_id TEXT, action TEXT, side TEXT, quantity REAL, price REAL, realized_pnl REAL,
+          net_pnl REAL, net_r REAL, fee_quote REAL, observed_at TEXT, initial_risk_cash REAL);
+        CREATE TABLE execution_order_facts (client_order_id TEXT PRIMARY KEY, scenario_id TEXT,
+          leg_id TEXT, symbol TEXT, position_side TEXT, leverage INTEGER, style TEXT,
+          strategy_id TEXT, order_kind TEXT, stop_price REAL, take_profit_price REAL,
+          working_type TEXT, order_quantity REAL, initial_risk_cash REAL);
+        CREATE TABLE effect_outbox (client_order_id TEXT PRIMARY KEY, action TEXT);
+        CREATE TABLE execution_projections (client_order_id TEXT PRIMARY KEY, status TEXT);
+        CREATE TABLE scenarios (scenario_id TEXT PRIMARY KEY, candidate_json TEXT,
+          created_at TEXT, expires_at TEXT, status TEXT);
+        CREATE TABLE scenario_legs (scenario_id TEXT, leg_id TEXT, runtime_json TEXT,
+          revision INTEGER);
+        CREATE TABLE shadow_funding_settlements (position_id TEXT, settlement_grid INTEGER,
+          funding_amount REAL, settlement_at TEXT);
+        """
+    )
+    con.execute(
+        "INSERT INTO shadow_account_state VALUES (1, 10000.0, 9800.0, ?, ?, ?, '2026-09-03', 9790)",
+        (realized, fees, funding),
+    )
+    con.execute(
+        "INSERT INTO shadow_account_positions VALUES (?, 'BTCUSDT', 'long', 0.5, 100.0, 1, "
+        "108.0, -0.25)",
+        (pid,),
+    )
+    # ENTRY order fact = R 분모(initial_risk_cash / order_quantity)의 SSOT.
+    con.execute(
+        "INSERT INTO execution_order_facts VALUES ('co-entry','sc-1','leg1','BTCUSDT','long',5,"
+        "'scalp','A5','market',NULL,NULL,'CONTRACT_PRICE',?,?)",
+        (0.5, 5.0) if risk_denominator else (0.5, 0.0),
+    )
+    con.execute(
+        "INSERT INTO execution_order_facts VALUES ('co-prot','sc-1','leg1','BTCUSDT','long',5,"
+        "'scalp','A5','stop_market',90.0,NULL,'CONTRACT_PRICE',0.5,5.0)"
+    )
+    if with_tp:
+        con.execute(
+            "INSERT INTO execution_order_facts VALUES ('co-tp','sc-1','leg1','BTCUSDT','long',5,"
+            "'scalp','A5','take_profit_market',NULL,120.0,'CONTRACT_PRICE',0.5,5.0)"
+        )
+        con.execute("INSERT INTO effect_outbox VALUES ('co-tp','protect')")
+        con.execute("INSERT INTO execution_projections VALUES ('co-tp','new')")
+    con.executemany(
+        "INSERT INTO effect_outbox VALUES (?,?)",
+        [("co-entry", "entry"), ("co-prot", "protect")],
+    )
+    con.executemany(
+        "INSERT INTO execution_projections VALUES (?,?)",
+        [("co-entry", "filled"), ("co-prot", "new")],
+    )
+    con.execute(
+        "INSERT INTO shadow_account_fills VALUES ('ev1','co-entry',?,'entry','long',0.5,100.0,"
+        "0.0,NULL,NULL,0.2,?,5.0)",
+        (pid, today_iso),
+    )
+    con.execute(
+        "INSERT INTO shadow_funding_settlements VALUES (?, 1, ?, ?)", (pid, funding, today_iso)
+    )
+    con.execute("INSERT INTO scenarios VALUES ('sc-1','{}',?,NULL,'active')", (today_iso,))
+    con.execute(
+        "INSERT INTO scenario_legs VALUES ('sc-1','leg1',?,0)", (json.dumps({"state": "waiting"}),)
+    )
+    con.execute("INSERT INTO scenarios VALUES ('sc-old','{}',?,NULL,'active')", (old_iso,))
+    con.execute(
+        "INSERT INTO scenario_legs VALUES ('sc-old','leg1',?,0)",
+        (json.dumps({"state": "invalidated"}),),
+    )
+    con.commit()
+    con.close()
+
+    learning = tmp_path / "learning.sqlite3"
+    con = _sqlite3.connect(str(learning))
+    con.execute(
+        "CREATE TABLE manage_decisions (seq INTEGER PRIMARY KEY, decision_id TEXT, "
+        "position_id TEXT, record_json TEXT)"
+    )
+    # favorable_r 시계열: −0.4 → 0.6 → 0.25 (MFE 0.8 · 현재 0.25 · MAE −0.4).
+    # 분모가 없는 시나리오에서는 봇도 두 값을 None 으로 적재한다(manage_execution._favorable_r:341-347
+    # — 위험분모 부재/비양수면 보수적 abstain) → 픽스처가 그 사실을 그대로 재현한다.
+    series = (
+        ((-0.4, 0.1), (0.6, 0.8), (0.25, 0.8)) if risk_denominator
+        else ((None, None), (None, None), (None, None))
+    )
+    for i, (fav, mfe) in enumerate(series, start=1):
+        con.execute(
+            "INSERT INTO manage_decisions VALUES (?,?,?,?)",
+            (i, "d%d" % i, pid, json.dumps({
+                "position_id": pid, "observed_at": today_iso, "favorable_r": fav,
+                "max_favorable_r": mfe, "situation": "trend_alive", "action": "hold",
+                "reason": "ok", "route": "r",
+            })),
+        )
+    con.commit()
+    con.close()
+
+    risk_db = tmp_path / "risk_decisions.sqlite3"
+    con = _sqlite3.connect(str(risk_db))
+    con.execute(
+        "CREATE TABLE risk_decisions (seq INTEGER PRIMARY KEY, lane TEXT, verdict TEXT, "
+        "symbol TEXT, strategy_id TEXT, evaluated_at REAL, reasons_json TEXT, "
+        "sizing_outcome TEXT, quantity REAL, notional REAL, risk_cash REAL, leverage REAL, "
+        "bindings_json TEXT)"
+    )
+    con.executemany(
+        "INSERT INTO risk_decisions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        [
+            (1, "entry", "allowed", "BTCUSDT", "A5",
+             (day_start + timedelta(minutes=5)).timestamp(), "[]", "resolved",
+             0.5, 5000.0, 25.0, 10.0, '["margin_capacity"]'),
+            (2, "entry", "deny", "ETHUSDT", "A6",
+             (day_start + timedelta(minutes=6)).timestamp(), '["brand_new_reason_code"]',
+             None, None, None, None, None, None),
+            # 오늘 창 밖(이틀 전) — all_time 에만 잡혀야 한다.
+            (3, "add", "deny", "BTCUSDT", "A5",
+             (day_start - timedelta(days=2)).timestamp(), '["kill_entries"]',
+             None, None, None, None, None, None),
+        ],
+    )
+    con.commit()
+    con.close()
+
+    scan_db = tmp_path / "scan_dispositions.sqlite3"
+    con = _sqlite3.connect(str(scan_db))
+    con.execute(
+        "CREATE TABLE scan_dispositions (seq INTEGER PRIMARY KEY, symbol TEXT, strategy_id TEXT, "
+        "side TEXT, disposition TEXT, reason TEXT, first_event_time REAL, last_event_time REAL)"
+    )
+    con.executemany(
+        "INSERT INTO scan_dispositions VALUES (?,?,?,?,?,?,?,?)",
+        [
+            (1, "BTCUSDT", "A5", "long", "candidate", "scenario_materialized",
+             (day_start + timedelta(minutes=1)).timestamp(),
+             (day_start + timedelta(minutes=2)).timestamp()),
+            (2, "ETHUSDT", "A6", "short", "abstain", "missing_required_evidence",
+             (day_start + timedelta(minutes=1)).timestamp(),
+             (day_start + timedelta(minutes=2)).timestamp()),
+            # 나흘 전 run — all_time 에만.
+            (3, "SOLUSDT", "A6", "long", "reject", "unsupported_side",
+             (day_start - timedelta(days=4)).timestamp(),
+             (day_start - timedelta(days=4)).timestamp()),
+        ],
+    )
+    con.commit()
+    con.close()
+
+    obs = tmp_path / "observations.sqlite3"
+    con = _sqlite3.connect(str(obs))
+    con.execute(
+        "CREATE TABLE flow_observations (symbol TEXT, observed_at REAL, mark_price REAL)"
+    )
+    con.execute(
+        "INSERT INTO flow_observations VALUES ('BTCUSDT', ?, ?)", (now.timestamp(), mark)
+    )
+    con.commit()
+    con.close()
+
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(runtime))
+    monkeypatch.setenv("CRYPTO_V3_LEARNING_DB", str(learning))
+    monkeypatch.setenv("CRYPTO_V3_RISK_DECISIONS_DB", str(risk_db))
+    monkeypatch.setenv("CRYPTO_V3_SCAN_DISPOSITIONS_DB", str(scan_db))
+    monkeypatch.setenv("CRYPTO_V3_OBSERVATIONS_DB", str(obs))
+    return pid
+
+
+def _fixture_reader(tmp_path):
+    from dashboard.crypto_reader import CryptoReader
+
+    return CryptoReader(tmp_path / "absent_export.json")
+
+
+def test_open_position_row_carries_progress_r_and_protective_distances(tmp_path, monkeypatch):
+    """진행 R 3종 + SL 거리(%·R) 가 실제 원장에서 산출돼 /api/trade 행에 실린다.
+
+    분모 = ENTRY order fact 의 initial_risk_cash/order_quantity = 5.0/0.5 = 10.0 (봇 favorable_r
+    분모와 동일식). mark 104 · SL 90 → 거리 14 = 13.4615% = 1.4R.
+    """
+    _seed_v3_stores(tmp_path, monkeypatch, with_tp=True)
+    account = _fixture_reader(tmp_path).v3_account(20)
+    assert account["available"] is True
+    row = account["open_positions"][0]
+
+    assert row["per_unit_risk"] == 10.0 and row["per_unit_risk_reason"] is None
+    assert row["current_r"] == 0.25          # 마지막 관리 tick 의 favorable_r
+    assert row["mfe_r"] == 0.8               # 레코드들의 max_favorable_r 최대
+    assert row["mae_r"] == -0.4              # favorable_r 표본 최소(=MAE)
+    assert row["conformance_trough"] == -0.25   # outlook 정합도 — MAE 와 다른 축
+    assert row["manage_decision_count"] == 3
+    assert row["mark_price"] == 104.0
+
+    geometry = desk._position_r_geometry(row)
+    assert geometry["sl_distance_pct"] == 13.4615
+    assert geometry["sl_distance_r"] == 1.4
+    assert geometry["sl_distance_reason"] is None
+    assert geometry["tp1_distance_pct"] == 15.3846   # (120−104)/104
+    assert geometry["tp1_distance_r"] == 1.6         # 16 / 10
+    assert geometry["tp1_distance_reason"] is None
+
+
+def test_short_position_distances_flip_sign_convention(tmp_path, monkeypatch):
+    """숏은 SL 이 위·TP 가 아래다 — 부호 규약(양수=아직 남음)이 방향으로 뒤집힌다."""
+    _seed_v3_stores(tmp_path, monkeypatch)
+    row = {
+        "direction": "SHORT", "mark_price": 100.0, "stop_loss": 110.0,
+        "take_profit_1": 80.0, "per_unit_risk": 10.0, "per_unit_risk_reason": None,
+    }
+    geometry = desk._position_r_geometry(row)
+    assert geometry["sl_distance_pct"] == 10.0 and geometry["sl_distance_r"] == 1.0
+    assert geometry["tp1_distance_pct"] == 20.0 and geometry["tp1_distance_r"] == 2.0
+
+
+def test_absent_protection_and_denominator_are_named_not_zeroed(tmp_path, monkeypatch):
+    """빈칸은 0 이 아니라 **사유**로 나온다(§3-O⑤ — 0 은 '손절이 코앞'으로 읽힌다)."""
+    _seed_v3_stores(tmp_path, monkeypatch, with_tp=False, risk_denominator=False)
+    row = _fixture_reader(tmp_path).v3_account(20)["open_positions"][0]
+
+    # ① R 분모가 없으면(진입 사실의 initial_risk_cash ≤ 0) R 축 전부 None + 사유
+    assert row["per_unit_risk"] is None and row["per_unit_risk_reason"]
+    assert row["current_r"] is None and row["current_r_reason"]
+    assert row["mfe_r"] is None and row["mfe_r_reason"]
+
+    geometry = desk._position_r_geometry(row)
+    # ② SL 은 있으니 % 는 나오고 R 만 사유와 함께 빈다
+    assert geometry["sl_distance_pct"] is not None
+    assert geometry["sl_distance_r"] is None
+    assert "분모" in geometry["sl_distance_reason"] or geometry["sl_distance_reason"]
+    # ③ TP 보호주문 자체가 없으면 두 칸 다 None + 그 사실을 말하는 사유
+    assert geometry["tp1_distance_pct"] is None and geometry["tp1_distance_r"] is None
+    assert "익절가 없음" in geometry["tp1_distance_reason"]
+
+    # ④ 마크가 없으면 거리 자체가 정의되지 않는다 — 0 을 지어내지 않는다
+    no_mark = desk._position_r_geometry(dict(row, mark_price=None))
+    assert no_mark["sl_distance_pct"] is None and "mark" in no_mark["sl_distance_reason"]
+
+
+def test_costs_axis_surfaces_fees_and_funding(tmp_path, monkeypatch):
+    """수수료·펀딩 축 — 리더가 생산하던 fees_paid + 아무도 안 읽던 funding_pnl 이 API 에 도달한다."""
+    _seed_v3_stores(tmp_path, monkeypatch, realized=-100.0, fees=40.0, funding=-0.5)
+    account = _fixture_reader(tmp_path).v3_account(20)["account"]
+
+    assert account["funding_pnl"] == -0.5                       # 리더 신규 배선
+    assert account["funding_settlements"]["count"] == 1
+    assert account["funding_settlements"]["total"] == -0.5
+
+    costs = desk._costs_block(account)
+    assert costs["fees_paid"] == 40.0
+    assert costs["funding_pnl"] == -0.5
+    assert costs["funding_settlements_n"] == 1
+    assert costs["fee_share_of_realized_loss"] == 40.0          # 40 / |−100| × 100
+    assert costs["fee_share_reason"] is None
+    assert costs["net_after_costs"] == -140.5                   # −100 − 40 + (−0.5)
+    assert costs["fee_share_basis"]                             # 분모 정의를 항상 동봉
+
+
+def test_cost_share_is_undefined_on_a_profit_and_says_so(tmp_path, monkeypatch):
+    """실현이 이익이면 '손실 대비 수수료 비중'은 정의되지 않는다 — 0%로 위장하지 않는다."""
+    _seed_v3_stores(tmp_path, monkeypatch, realized=+30.0, fees=5.0)
+    costs = desk._costs_block(_fixture_reader(tmp_path).v3_account(20)["account"])
+    assert costs["fee_share_of_realized_loss"] is None
+    assert "손실이 아님" in costs["fee_share_reason"]
+    assert costs["fees_paid"] == 5.0                            # 수수료 자체는 그대로 보인다
+
+
+def test_costs_name_the_blank_when_the_account_is_unreadable():
+    """계정 원장이 없으면 비용 칸은 사유를 들고 나온다(조용한 빈 dict 금지)."""
+    costs = desk._costs_block(None)
+    assert costs["fees_paid"] is None and costs["fees_reason"]
+    assert costs["funding_pnl"] is None and costs["funding_reason"]
+    assert costs["fee_share_of_realized_loss"] is None and costs["fee_share_reason"]
+
+
+def test_risk_census_carries_all_time_and_sizing_causality(tmp_path, monkeypatch):
+    """06 판정: 오늘 슬라이스 + **전 기간** 두 창 · 승인 행의 사이징 인과가 투영을 통과한다."""
+    _seed_v3_stores(tmp_path, monkeypatch)
+    reader = _fixture_reader(tmp_path)
+    summary = reader.risk_decisions_summary(5)
+
+    assert summary["today"] == {"entry_allowed": 1, "entry_deny": 1}
+    assert summary["all_time"] == {"entry_allowed": 1, "entry_deny": 1, "add_deny": 1}
+    assert summary["first_decision_at"] and summary["last_decision_at"]
+    allowed = next(r for r in summary["recent"] if r["verdict"] == "allowed")
+    assert allowed["bindings"] == ["margin_capacity"]
+
+    desk_data = _desk_data()
+    projected = desk_data.trade_extras(reader)["risk"]
+    assert projected["all_time"] == {"entry_allowed": 1, "entry_deny": 1, "add_deny": 1}
+    row = next(r for r in projected["recent"] if not r["deny"])
+    assert row["sizing_outcome"] == "resolved"
+    assert row["sizing_outcome_kr"] == "사이즈 산출됨"
+    assert row["notional"] == 5000.0 and row["leverage"] == 10.0
+    assert row["bindings"] == ["margin_capacity"]
+    assert row["bindings_kr"] == ["증거금 여력"]
+
+
+def test_unlabeled_deny_reason_shows_the_raw_code(tmp_path, monkeypatch):
+    """사전에 없는 새 사유가 원장에 나타나도 **원문 그대로** 보인다(라벨 없다고 숨기지 않는다)."""
+    _seed_v3_stores(tmp_path, monkeypatch)
+    desk_data = _desk_data()
+    projected = desk_data.trade_extras(_fixture_reader(tmp_path))["risk"]
+    fresh = next(t for t in projected["deny_top"] if t["code"] == "brand_new_reason_code")
+    assert fresh["label"] == "brand_new_reason_code" and fresh["labeled"] is False
+    known = next(
+        t for t in projected["deny_top_all_time"] if t["code"] == "kill_entries"
+    )
+    assert known["label"] == "KILL 스위치 활성" and known["labeled"] is True
+
+
+def test_funnel_counts_every_stage_in_both_windows(tmp_path, monkeypatch):
+    """관측→후보→시나리오→06→체결 5단이 오늘·전기간 두 창으로 나온다(창 밖 행은 all_time 에만)."""
+    _seed_v3_stores(tmp_path, monkeypatch)
+    desk_data = _desk_data()
+    funnel = desk_data.funnel_summary()
+
+    assert funnel["available"] is True and funnel["kst_day"]
+    today, all_time = funnel["today"], funnel["all_time"]
+
+    assert today["scan"]["candidate"] == 1 and today["scan"]["abstain"] == 1
+    assert today["scan"]["reject"] == 0            # 나흘 전 reject 는 오늘 창 밖
+    assert all_time["scan"]["reject"] == 1         # 전 기간에는 잡힌다
+    assert today["scan"]["abstain_top"][0]["reason"] == "missing_required_evidence"
+
+    assert today["scenario"]["by_state"]["waiting"] == 1
+    assert today["scenario"]["by_state"]["invalidated"] == 0
+    assert all_time["scenario"]["by_state"]["invalidated"] == 1
+    for state in ("waiting", "approaching", "armed", "intent_emitted", "invalidated"):
+        assert state in today["scenario"]["by_state"]   # 5종 키는 0이라도 항상 존재
+
+    assert today["risk"]["entry_allowed"] == 1 and today["risk"]["entry_deny"] == 1
+    assert today["risk"]["add_deny"] == 0 and all_time["risk"]["add_deny"] == 1
+
+    assert today["fills"]["entries"] == 1 and today["fills"]["exits"] == 0
+    assert funnel["unit_note"]                      # 단위가 섞였다는 사실을 항상 동봉
+
+
+def test_funnel_names_a_missing_ledger_instead_of_hiding_the_stage(tmp_path, monkeypatch):
+    """한 원장이 없으면 그 단만 사유와 함께 비고 나머지 단은 그대로 나온다(전면 소실 금지)."""
+    _seed_v3_stores(tmp_path, monkeypatch)
+    monkeypatch.setenv("CRYPTO_V3_SCAN_DISPOSITIONS_DB", str(tmp_path / "absent_scan.sqlite3"))
+    desk_data = _desk_data()
+    funnel = desk_data.funnel_summary()
+
+    assert funnel["available"] is True                       # 나머지 단이 살아 있다
+    assert funnel["today"]["scan"]["available"] is False
+    assert "absent_scan.sqlite3" in funnel["today"]["scan"]["reason"]
+    assert funnel["today"]["risk"]["available"] is True       # 다른 단은 무사
+
+
+def test_engine_perf_adds_distribution_metrics():
+    """전략 성적표: 합계 net-R 위에 평균승/평균패/손익비/기대값 — '크게 먹고 작게 잃나'의 재료."""
+    desk_data = _desk_data()
+    account = {"exits": [
+        {"signal_engine": "A5", "net_r": 2.0, "is_dust": False},
+        {"signal_engine": "A5", "net_r": 1.0, "is_dust": False},
+        {"signal_engine": "A5", "net_r": -1.0, "is_dust": False},
+        {"signal_engine": "A5", "net_r": -0.5, "is_dust": False},
+        {"signal_engine": "A5", "net_r": -3.0, "is_dust": True},     # 먼지 제외
+    ]}
+    perf = desk_data._engine_perf(account)["A5"]
+
+    assert perf["n"] == 4 and perf["wins"] == 2 and perf["losses"] == 2
+    assert perf["avg_net_r"] == 0.375                 # 1.5 / 4
+    assert perf["avg_win_r"] == 1.5                   # (2.0 + 1.0) / 2
+    assert perf["avg_loss_r"] == -0.75                # (−1.0 − 0.5) / 2
+    assert perf["payoff"] == 2.0                      # 1.5 / 0.75
+    assert perf["expectancy_r"] == perf["avg_net_r"]  # 같은 표본의 분해(항등)
+    assert perf["expectancy_note"]
+
+
+def test_engine_perf_names_an_undefined_payoff():
+    """전패/전승이면 손익비는 정의되지 않는다 — None + 사유(0 이나 inf 를 지어내지 않는다)."""
+    desk_data = _desk_data()
+    all_wins = desk_data._engine_perf(
+        {"exits": [{"signal_engine": "A6", "net_r": 1.0, "is_dust": False}]}
+    )["A6"]
+    assert all_wins["payoff"] is None and "0건" in all_wins["payoff_reason"]
+    assert all_wins["avg_loss_r"] is None and all_wins["avg_loss_r_reason"]
+
+    all_losses = desk_data._engine_perf(
+        {"exits": [{"signal_engine": "A6", "net_r": -1.0, "is_dust": False}]}
+    )["A6"]
+    assert all_losses["payoff"] is None and all_losses["payoff_reason"]
+    assert all_losses["avg_win_r"] is None and all_losses["avg_win_r_reason"]
+
+
+def test_desk_serves_the_new_axes_on_its_endpoints(desk_server):
+    """엔드포인트 계약 — 새 키가 실제 응답에 존재한다(생산자만 만들고 끝내지 않는다 §3-O①).
+
+    라이브 원장을 읽으므로 값은 단정하지 않는다(봇 가동 중이면 매초 바뀐다) — **키의 존재와
+    빈칸의 사유 동봉**만 잠근다.
+    """
+    with urllib.request.urlopen(desk_server + "/api/overview", timeout=60) as resp:
+        overview = json.loads(resp.read())
+    if overview.get("available"):
+        assert "costs" in overview
+        costs = overview["costs"]
+        assert set(costs) >= {
+            "fees_paid", "funding_pnl", "funding_settlements_n",
+            "fee_share_of_realized_loss", "fee_share_basis",
+        }
+        assert costs["fees_paid"] is not None or costs["fees_reason"]
+
+    with urllib.request.urlopen(desk_server + "/api/trade", timeout=60) as resp:
+        trade = json.loads(resp.read())
+    if trade.get("available"):
+        assert "funnel" in trade and "today" in trade["funnel"]
+        assert set(trade["risk"]) >= {"all_time", "deny_top_all_time"}
+        for row in trade["open_positions"]:
+            assert set(row) >= {
+                "current_r", "mfe_r", "mae_r", "sl_distance_pct", "sl_distance_r",
+                "tp1_distance_pct", "tp1_distance_r", "per_unit_risk",
+            }
+            # 빈칸이면 반드시 사유가 붙는다
+            assert row["current_r"] is not None or row["current_r_reason"]
+            assert row["sl_distance_r"] is not None or row["sl_distance_reason"]
+
+
 def test_desk_batch_axis_version_tracks_replay_ssot():
     """desk_data._CURRENT_BATCH_VERSION 은 replay 그래프를 데스크 런타임에 끌어오지 않으려는
     상수 복제 — 드리프트는 이 테스트가 잠근다(SSOT = auto_trade.replay.batch.BATCH_VERSION)."""
@@ -1890,3 +2340,98 @@ def test_desk_batch_axis_version_tracks_replay_ssot():
 
     import desk_data
     assert desk_data._CURRENT_BATCH_VERSION == BATCH_VERSION
+
+
+# ══ 데이터 전달 위젯의 소비자 배선 (2026-09-03) ═══════════════════════════════════
+#   §3-O①: 생산자(API 키)만 만들고 끝내면 화면은 여전히 침묵한다. 아래 두 테스트는 **UI 가
+#   그 키를 실제로 읽고, 못 읽은 칸에 사유를 적는지**를 정적으로 잠근다. 새 위젯의 DOM id·
+#   토글·접기 식별자도 여기서 고정한다(재배치가 조용히 위젯을 지우지 못하게).
+
+
+def test_position_and_risk_widgets_consume_every_new_trade_key():
+    """포지션 표(진행 R·MFE/MAE·보호선 거리·판정 수) + 06 판정 census(오늘/전기간·사이징 인과)."""
+    ui = _ui_source()
+    # ① 포지션 표 = 16열, 부가행 colspan 도 같이 넓어졌다
+    for th in ("<th>현재 R</th>", "<th>MFE / MAE</th>", "<th>SL까지</th>",
+               "<th>TP1까지</th>", "<th>판정</th>", "<th>배율</th>"):
+        assert th in ui, f"포지션 열 누락: {th}"
+    assert 'colspan="16"' in ui and 'colspan="11"' not in ui
+    for key in ("p.current_r", "p.current_r_reason", "p.mfe_r", "p.mfe_r_reason",
+                "p.mae_r", "p.mae_r_reason", "p.mae_r_basis", "p.conformance_trough",
+                "p.per_unit_risk", "p.sl_distance_pct", "p.sl_distance_r", "p.sl_distance_reason",
+                "p.tp1_distance_pct", "p.tp1_distance_r", "p.tp1_distance_reason",
+                "p.manage_decision_count", "p.current_r_at"):
+        assert key in ui, f"포지션 카드가 생산된 키를 읽지 않습니다: {key}"
+    # ② 빈칸은 사유로 채운다 — '—' 로 접지 않는다
+    for fn in ("function whyText(", "function rCell(", "function distCell("):
+        assert fn in ui
+    # ③ 먼지 의심 배지 = per_unit_risk 극소 신호(오류가 아니라 데이터 해석)
+    assert "const R_DUST_LIMIT = 20;" in ui and "function dustBadge(" in ui and "먼지 의심" in ui
+    # ④ 06 판정 census = 오늘/전기간 토글 + 라벨 없는 사유의 원문 코드 + 사이징 인과
+    assert 'id="risk-window"' in ui and 'data-rw="today"' in ui and 'data-rw="all"' in ui
+    assert "let riskWindow = 'today'" in ui
+    for key in ("rk.all_time", "rk.deny_top_all_time", "rk.first_decision_at", "rk.last_decision_at",
+                "t.labeled", "r.sizing_outcome_kr", "r.bindings_kr", "r.notional", "r.leverage"):
+        assert key in ui, f"리스크 판정 패널이 생산된 키를 읽지 않습니다: {key}"
+    assert "<th>사이징 결과</th>" in ui
+
+
+def test_costs_funnel_and_roster_widgets_are_wired_into_their_surfaces():
+    """비용 축 4셀 · 깔때기 카드 · 전략 분포 지표가 실제 화면 host 에 배선됐다."""
+    ui = _ui_source()
+    # ① 비용 축 — 위젯 정의 + 자동매매/성과/브리핑 3면 소비
+    assert "function costsMetrics(" in ui and "function costsCard(" in ui
+    for key in ("c.fees_paid", "c.funding_pnl", "c.funding_settlements_n",
+                "c.fee_share_of_realized_loss", "c.fee_share_basis",
+                "c.net_after_costs", "c.net_after_costs_basis", "c.realized_pnl_gross"):
+        assert key in ui, f"비용 축이 생산된 키를 읽지 않습니다: {key}"
+    assert ui.count("costsCard(") >= 4          # 정의 1 + 자동매매·성과·브리핑 3
+    assert "costsCard(brief.costs" in ui and "costsCard(tradeCosts" in ui
+    assert "누적 수수료" in ui and "비용 차감 net" in ui
+    # ② 깔때기 — 단계별 잔존 수 + 단위 주의문(단 사이 비율을 통과율로 읽지 않게)
+    assert "function funnelCard(" in ui and 'class="funnel"' in ui
+    assert "fn.unit_note" in ui
+    assert "funnelCard(j.funnel" in ui and "funnelCard(brief.funnel" in ui
+    for key in (".cells", ".candidate", ".abstain_top", ".reject_top", ".by_state",
+                ".entry_allowed", ".entry_deny", ".add_allowed", ".add_deny",
+                ".entries", ".adds", ".exits"):
+        assert key in ui, f"깔때기 카드가 생산된 단계 키를 읽지 않습니다: {key}"
+    assert "intent_emitted" in ui and "approaching" in ui   # leg 상태 5종
+    # ③ 전략 성적표 분포 지표
+    for th in ("<th>승·패</th>", "<th>평균 net-R</th>", "<th>손익비</th>"):
+        assert th in ui, f"전략 표 열 누락: {th}"
+    assert 'colspan="14"' in ui and 'colspan="10"' not in ui
+    for key in ("x.wins", "x.losses", "x.avg_net_r", "x.avg_win_r", "x.avg_loss_r",
+                "x.payoff", "x.payoff_reason", "x.expectancy_r", "x.expectancy_note",
+                "x.perf_reason", "j.perf_note"):
+        assert key in ui, f"전략 성적표가 생산된 키를 읽지 않습니다: {key}"
+
+
+def test_briefing_is_crypto_first_and_survives_polling_rerender():
+    """브리핑 재배치: 6슬롯 스트립(히어로 1개) · 좌열 crypto-first · 우열 봇 관제 ·
+    폴링 재렌더가 접힘 상태를 지우지 않고 같은 응답으로 렌즈를 그린다."""
+    ui = _ui_source()
+    # ① 스트립 6슬롯 — 히어로는 '내 자산' 하나뿐
+    for label in ("내 자산 (시가평가)", "오늘 실현", "열린 포지션 · 진행 R", "BTC 24h",
+                  "KILL · 봇", "데이터 나이"):
+        assert label in ui, f"브리핑 스트립 슬롯 누락: {label}"
+    brief_fn = ui[ui.index("async function loadBrief()"):ui.index("/* ══ 자동매매 ══ */")]
+    assert brief_fn.count(", true)") == 1, "브리핑 스트립 히어로는 1개만"
+    # ② 좌열 = 지금 내 자리 → BTC 도면 → 크립토 → 촉매 → 미국(t3) → AI → 고래
+    assert "const todayLeft = seatCard + btcCard + cryptoCard + catalystCard + usCard + aiCard + cohortCard;" in ui
+    assert "지금 내 자리" in ui and "오늘의 촉매" in ui
+    for key in ("p.sl_distance_r", "p.tp1_distance_r", "p.mfe_r", "p.hold_min"):
+        assert key in brief_fn, f"'지금 내 자리'가 생산된 키를 읽지 않습니다: {key}"
+    # ③ 우열 = 깔때기 → 봇 오늘(딥링크) → 성적 → 최근7일 → 비용 → 뉴스 → 달력(접기)
+    assert "'#trade:ops'" in brief_fn and "'#trade:perf'" in brief_fn
+    assert 'data-fold="brief-cal"' in ui and "function restoreFolds(" in ui
+    assert "restoreFolds($('pg-brief'))" in ui and "restoreFolds($('view-ops'))" in ui
+    # ④ 폴링 재렌더는 diff 대입만 — 같은 내용이면 파싱·레이아웃을 만들지 않는다
+    for host in ("'brief-left'", "'brief-right'", "'trade-left'", "'trade-right'",
+                 "'perf-left'", "'perf-right'"):
+        assert f"setIfChanged({host}," in ui, f"폴링 host 가 diff 대입을 쓰지 않습니다: {host}"
+    assert "$('brief-right').innerHTML =" not in ui and "$('trade-right').innerHTML =" not in ui
+    # ⑤ 렌즈 전환은 이미 받은 응답으로 그린다(렌즈마다 재fetch 하지 않는다)
+    assert brief_fn.count("await Promise.all(") == 1
+    # ⑥ 개발 메모 톤 서브카피 폐기(제품 톤)
+    assert "AI는 관측을 옮길 뿐" not in ui

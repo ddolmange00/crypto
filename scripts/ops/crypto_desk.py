@@ -574,6 +574,125 @@ def _fetch_v3_admin(timeout: float = 5.0) -> dict | None:
     return _cached("v3_admin", lambda: _reader().v3_admin())
 
 
+def _num(value) -> float | None:
+    """표시 산술용 유한 실수 캐스팅 — bool/None/NaN/문자열은 전부 None(0 위조 금지)."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    return out if out == out and out not in (float("inf"), float("-inf")) else None
+
+
+def _position_r_geometry(row: dict) -> dict:
+    """열린 포지션의 SL/TP 까지 남은 거리 — %(가격) 와 R(위험단위) 둘 다.
+
+    순수 산술이다(SQL 0 · 재판정 0). 부호 규약: **양수 = 아직 그 방향으로 남았다**.
+      * LONG  ``sl_distance = mark − sl``   /  ``tp1_distance = tp1 − mark``
+      * SHORT ``sl_distance = sl − mark``   /  ``tp1_distance = mark − tp1``
+    R 환산 분모 = ``per_unit_risk``(= initial_risk_cash / initial_quantity), 봇이 favorable_r 을
+    계산할 때 쓰는 그 분모 그대로다(manage_execution.py:315-318) — 그래서 이 R 값은 카드에 같이
+    뜨는 current_r/mfe_r/mae_r 과 **같은 자**로 읽힌다.
+
+    값을 못 만들면 0 을 지어내지 않고 ``*_reason`` 에 왜 못 만들었는지를 남긴다.
+    """
+    direction = str(row.get("direction") or row.get("side") or "").upper()
+    sign = 1.0 if direction == "LONG" else (-1.0 if direction == "SHORT" else None)
+    mark = _num(row.get("mark_price"))
+    per_unit_risk = _num(row.get("per_unit_risk"))
+    risk_reason = row.get("per_unit_risk_reason") or "R 환산 분모(per_unit_risk) 미확인"
+    out: dict = {}
+    for key, price, label in (
+        ("sl", _num(row.get("stop_loss")), "손절가"),
+        ("tp1", _num(row.get("take_profit_1")), "1차 익절가"),
+    ):
+        pct = r_mult = None
+        reason = None
+        if sign is None:
+            reason = "포지션 방향 미상 — 거리 부호를 정할 수 없음"
+        elif mark is None or mark <= 0:
+            reason = "현재가(mark) 미확인 — 관측 마크가 아직 붙지 않음"
+        elif price is None:
+            reason = f"활성 보호주문에 {label} 없음(미배치 또는 이미 소진)"
+        else:
+            distance = (mark - price) * sign if key == "sl" else (price - mark) * sign
+            pct = round(distance / mark * 100.0, 4)
+            if per_unit_risk is None or per_unit_risk <= 0:
+                reason = risk_reason
+            else:
+                r_mult = round(distance / per_unit_risk, 4)
+        out[f"{key}_distance_pct"] = pct
+        out[f"{key}_distance_r"] = r_mult
+        out[f"{key}_distance_reason"] = reason
+    return out
+
+
+def _costs_block(account: dict | None) -> dict:
+    """비용 축(수수료·펀딩) — 손실의 얼마가 비용이었는지.
+
+    출처는 전부 ``shadow_account_state`` 의 durable 누계다(effect_store.py:9510-9518 —
+    ``cash += realized_pnl − fee_quote`` 로 수수료는 실현손익과 **별도 컬럼**에 쌓이고, 펀딩은
+    :6604 등에서 ``funding_pnl`` 에 쌓인다). 화면에 수수료가 한 글자도 없던 결함의 소비자면이다.
+
+    ``fee_share_of_realized_loss`` 의 분모는 **수수료 前 실현손익(realized_pnl_gross)의 절댓값**이며
+    ``fee_share_basis`` 로 그 정의를 같이 싣는다(분모를 오해하면 숫자가 거짓말이 된다). 실현손익이
+    손실이 아니면 비율은 정의되지 않으므로 None + 사유.
+    """
+    account = account or {}
+    fees = _num(account.get("fees_paid"))
+    gross = _num(account.get("realized_pnl_gross"))
+    funding = _num(account.get("funding_pnl"))
+    settlements = account.get("funding_settlements") or {}
+    share = None
+    share_reason = None
+    if fees is None:
+        share_reason = "수수료 누계 미확인(shadow_account_state.fees_paid 없음)"
+    elif gross is None:
+        share_reason = "실현손익 누계 미확인(shadow_account_state.realized_pnl 없음)"
+    elif gross >= 0:
+        share_reason = "실현손익이 손실이 아님 — 손실 대비 수수료 비중은 정의되지 않습니다"
+    else:
+        share = round(fees / abs(gross) * 100.0, 2)
+    return {
+        "fees_paid": fees,
+        "fees_reason": None if fees is not None else "shadow_account_state.fees_paid 미확인",
+        "funding_pnl": funding,
+        "funding_reason": (
+            None if funding is not None
+            else "shadow_account_state.funding_pnl 미확인(구 스키마 또는 계정 state 부재)"
+        ),
+        "funding_settlements_n": settlements.get("count"),
+        "funding_settlements_total": settlements.get("total"),
+        "funding_settlements_last_at": settlements.get("last_at"),
+        "funding_settlements_reason": settlements.get("reason"),
+        "realized_pnl_gross": gross,
+        "net_after_costs": (
+            None if (gross is None or fees is None)
+            else round(gross - fees + (funding or 0.0), 6)
+        ),
+        "net_after_costs_basis": (
+            "실현손익(수수료 前) − 수수료 + 펀딩 — 펀딩이 미확인이면 0 으로 두고 계산"
+            if funding is None else "실현손익(수수료 前) − 수수료 + 펀딩"
+        ),
+        "fee_share_of_realized_loss": share,
+        "fee_share_reason": share_reason,
+        "fee_share_basis": "수수료 ÷ |수수료 前 실현손익| × 100 (%)",
+    }
+
+
+def _funnel() -> dict:
+    """관측→진입 깔때기 집계(desk_data 소유) — 실패는 사유와 함께(빈 dict 로 삼키지 않는다)."""
+    import desk_data
+
+    payload = _cached("funnel", desk_data.funnel_summary)
+    if payload is None:
+        return {"available": False, "reason": (
+            _cache_reason("funnel") or "깔때기 집계 실패(사유 미기록)"
+        )}
+    return payload
+
+
 def _overview() -> dict:
     """성과 페이지 데이터 — v3_account 경량 정규화(실키 대조: crypto_reader.py:2232-2262)."""
     raw = _cached("v3_account", lambda: _reader().v3_account(15))
@@ -627,6 +746,9 @@ def _overview() -> dict:
             "total_realized_net": account.get("total_realized_net"),
             "today_realized": account.get("today_realized"),
         },
+        # 비용 축 — 리더가 생산하는데 이 정규화가 통째로 떨어뜨려 화면에 수수료가 한 글자도
+        # 없었다(2026-09-03 감사, §3-O① 소비자 배선 단절).
+        "costs": _costs_block(account),
         "summary": {
             "real_closed": summary.get("real_closed"),
             "dust_closed": summary.get("dust_closed"),
@@ -770,6 +892,20 @@ def _briefing() -> dict:
     except Exception:
         desk_view = None
 
+    # 비용 축 + 깔때기 — 브리핑도 성과 페이지와 **같은 producer** 를 인용한다(이원화 금지).
+    # 실패는 사유를 실은 채로 넘어간다(조용한 빈칸 금지).
+    account_raw = _cached("v3_account", lambda: _reader().v3_account(15))
+    costs = (
+        _costs_block((account_raw or {}).get("account"))
+        if isinstance(account_raw, dict) and account_raw.get("available")
+        else {"reason": (
+            (account_raw or {}).get("reason")
+            or _cache_reason("v3_account")
+            or "계정 원장을 읽지 못했습니다(사유 미기록)"
+        )}
+    )
+    funnel = _funnel()
+
     return {
         "available": True,
         "kst_day": raw.get("kst_day"),
@@ -777,6 +913,8 @@ def _briefing() -> dict:
         "recent_days": recent,
         "today_net_r": today.get("net_r_sum"),
         "today_exit_count": today.get("count"),
+        "costs": costs,
+        "funnel": funnel,
         "ai": ai,
         "llm": _llm_status(probe=False),
         "desk_view": desk_view,
@@ -1441,6 +1579,23 @@ class DeskHandler(BaseHTTPRequestHandler):
                 positions.append({
                     "symbol": row.get("symbol"),
                     "direction": row.get("direction") or row.get("side"),
+                    # 진행 R 3종 + SL/TP 까지의 거리 — 리더가 생산하는데 이 화이트리스트가
+                    # 떨어뜨려 카드가 "지금 몇 R 인지"를 말하지 못했다(2026-09-03 감사 §3-O①).
+                    # None 이면 반드시 *_reason 이 왜 없는지 말한다(빈칸 침묵 금지).
+                    "current_r": row.get("current_r"),
+                    "current_r_at": row.get("current_r_at"),
+                    "current_r_reason": row.get("current_r_reason"),
+                    "mfe_r": row.get("mfe_r"),
+                    "mfe_r_reason": row.get("mfe_r_reason"),
+                    "mae_r": row.get("mae_r"),
+                    "mae_r_reason": row.get("mae_r_reason"),
+                    "mae_r_basis": row.get("mae_r_basis"),
+                    # outlook 정합도 최저점([-1,1]) — MAE 가 아니라 별개 축(이름 그대로 전달).
+                    "conformance_trough": row.get("conformance_trough"),
+                    "per_unit_risk": row.get("per_unit_risk"),
+                    "per_unit_risk_reason": row.get("per_unit_risk_reason"),
+                    "manage_decision_count": row.get("manage_decision_count"),
+                    **_position_r_geometry(row),
                     "entry_price": row.get("entry_price"),
                     "mark_price": row.get("mark_price"),
                     "mark_source": row.get("mark_source"),
@@ -1477,6 +1632,9 @@ class DeskHandler(BaseHTTPRequestHandler):
                 },
                 "recurrence": admin.get("recurrence"),
                 "open_positions": positions,
+                # 관측 → 후보 → 시나리오 → 06 → 체결 단계별 잔존 수(오늘·전기간). 어느 단으로
+                # 갈수록 무엇이 얼마나 깎이는지가 이 페이지의 분모다.
+                "funnel": _funnel(),
                 **extras,
             })
             return

@@ -33,6 +33,8 @@ function makeCtx() {
   const target = {
     ops,
     setLineDash: (...a) => ops.push(['setLineDash', ...a]),
+    // 백킹 스토어 배율(devicePixelRatio) 보정이 만지는 표면 — 좌표계는 ×2 공간 그대로다.
+    setTransform: (...a) => ops.push(['setTransform', ...a]),
     beginPath: () => ops.push(['beginPath']),
     moveTo: (...a) => ops.push(['moveTo', ...a]),
     lineTo: (...a) => ops.push(['lineTo', ...a]),
