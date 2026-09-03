@@ -214,3 +214,30 @@ hang 으로 발각). 커서 `None` = 스캔 종료로 계약을 바꾸고 루프
    읽기 불가(loud). 백필 전 사본+`PRAGMA integrity_check` 권장.
 4. 라이브 manage 경로의 컨텍스트 사전 읽기 실패는 여전히 `except Exception` 으로 WARNING 강등된다 —
    `DecisionJournalCorruption` 만 별도 승격하는 것은 review_priority 변경이라 별건 이월.
+
+### 4-g. [부록] 라이브 백필 실행 — 대표님 승인 후 (2026-09-03 13:52~14:00 KST)
+
+지시: "봇 정지하고 백필 돌린 다음 재기동해". 절차·실측 전량:
+
+| 단계 | 결과 |
+|---|---|
+| 정지 전 | 봇 07:05:39 가동 · 하트비트 12초 · kill 0 · **열린 포지션 1** · 원장 **342.4MB**(4시간 전 238MB → 시간당 ~40MB 실증) |
+| `bot stop` | graceful 종료. 포지션은 durable store 잔존(재기동 boot reconcile 복귀 예정) |
+| 백업 | `data/backups/learning_pre_compaction_20260903_135617.sqlite3` 342.4MB · `integrity_check ok` · 912행 (git-ignored) |
+| 백필 | **912행 전량 재인코딩**, 5배치(200×4+112), 총 ~71초. plain 잔여 0 |
+| VACUUM | 2.1초 · **342.5MB → 28.3MB (12.1x)** |
+| 검증 | `integrity_check ok` · 무작위 표본 **12건 전부 백업과 의미 동일**(`read_context` 비교) · blob 1382행 |
+| `bot start` | PID 기동 · boot `reconciling→running` · 하트비트 정상 · kill 0 · 열린 포지션 1 복귀 |
+| 재기동 후 | 새 결정도 `blob-zlib-v1` 로 저장(913행) — **쓰기 경로 라이브 검증** · 압축/blob 오류 **0건** |
+
+**부수 확인**: 새 로그 시각 축이 실물로 발효됐다(`2026-09-03T04:57:24.045Z INFO auto_trade.app: ...`)
+— 결함 B 계측 커밋(`cce1b284`)도 이 재기동으로 함께 발효됐다.
+
+**재기동 직후 저널 DIVERGENCE 1건(BNBUSDT)** — 압축과 **무관**으로 판정한다: ①로그 전체 112건 중
+대부분이 시각 축 신설 **이전**(구 포맷 줄)에 이미 발생한 상시 현상 ②축이 다르다(record payload
+digest vs 이번에 바꾼 context **저장 표현**) ③compaction/blob 오류 0건 ④해당 record 는 05:00:14
+seq 913 으로 정상 기록됐고 7초 뒤 같은 decision_id 에 다른 payload 가 온 동일-프레임 재틱 패턴.
+핸들러는 fail-soft 설계다. (인과 부재를 증명한 것은 아니므로 재발 감시 대상으로 남긴다.)
+
+**남은 것**: 백업 342MB 는 다음 정기 점검까지 보존한다(blast radius 32배 — blob 1행 손상 시 그
+봉을 공유한 컨텍스트가 함께 읽기 불가). 원장이 다시 커지면 같은 커맨드로 회수하면 된다.
