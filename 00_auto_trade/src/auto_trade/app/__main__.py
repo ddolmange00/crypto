@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from auto_trade.app.bootstrap import build_runtime, open_authority_store
+from auto_trade.infra.process_lock import try_probe_lock_held
 from auto_trade.infra.config import (
     RUNTIME_TUNING_FILENAME,
     RuntimeConfig,
@@ -76,13 +77,15 @@ def _parse_args(argv: Optional[Sequence[str]]) -> argparse.Namespace:
         default="run",
         choices=(
             "run", "scan-once", "kill-manual", "kill-clear",
+            "compact-decision-contexts",
             "passive-conflict-status", "passive-conflict-recover",
             "passive-conflict-abandon", "passive-resolution-status",
             "passive-resolution-cancel",
         ),
         help=(
             "run: long-lived paper-shadow runtime; scan-once: one scan tick then stop; "
-            "kill-manual: operator manual full-exit trip (needs --reason); kill-clear: release it"
+            "kill-manual: operator manual full-exit trip (needs --reason); kill-clear: release it; "
+            "compact-decision-contexts: losslessly re-encode already-stored DC1 contexts (maintenance)"
         ),
     )
     parser.add_argument(
@@ -94,6 +97,25 @@ def _parse_args(argv: Optional[Sequence[str]]) -> argparse.Namespace:
         "--reason",
         default=None,
         help="manual kill note (required for kill-manual); recorded durably as 'manual:<reason>'",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help=(
+            "compact-decision-contexts only: run even while the runtime holds its process lock "
+            "(that lock guards the protective journal write — a contended manage tick loses its "
+            "decision row)."
+        ),
+    )
+    parser.add_argument(
+        "--compact-batch",
+        type=int,
+        default=200,
+        help=(
+            "compact-decision-contexts only: rows re-encoded per transaction. This store shares "
+            "its write lock with the protective path, so keep batches small while the bot runs "
+            "(or stop the bot first)."
+        ),
     )
     parser.add_argument(
         "--metric",
@@ -449,6 +471,60 @@ def _configure_logging() -> None:
     )
 
 
+def _compact_decision_contexts(data_dir: str, batch: int, force: bool) -> None:
+    """이미 쌓인 DC1 컨텍스트를 무손실 재인코딩한다 (운영 유지보수 · 삭제 0).
+
+    새 저장 인코딩은 **새 행에만** 적용되므로 잔량은 이 커맨드가 회수한다. 이 store 의 쓰기
+    락은 보호 경로(manage tick 의 저널 쓰기 — ``BEGIN IMMEDIATE`` 1.0s 타임아웃, 실패는
+    fail-soft 로 삼켜져 **결정 행이 조용히 누락**된다)와 같다. 그래서 경고문이 아니라
+    **가드로 막는다**: 런타임 프로세스 락이 잡혀 있으면 거부한다(§3-B — 위험은 경고가 아니라
+    사전 제거). ``--force`` 는 그 위험을 의도적으로 감수할 때만. 배치 사이에 짧게 쉬어 보호
+    틱이 락을 잡을 틈을 준다.
+    """
+
+    from auto_trade.infra.decision_journal import SqliteDecisionJournal
+
+    base = Path(data_dir)
+    path = base / "learning.sqlite3"
+    if not path.exists():
+        logger.warning("no learning store at %s — nothing to compact", path)
+        return
+    if try_probe_lock_held(base / "runtime.lock") and not force:
+        logger.error(
+            "the runtime holds %s — compaction shares its write lock with the protective "
+            "journal write, and a contended tick loses its decision row. Stop the bot "
+            "('./ctl bot stop') or pass --force to accept that risk.",
+            base / "runtime.lock",
+        )
+        return
+    journal = SqliteDecisionJournal(path)
+    before = path.stat().st_size
+    total = 0
+    cursor: Optional[int] = 0
+    while True:
+        rewritten, remaining, cursor = journal.compact_stored_contexts(
+            limit=batch, after_rowid=cursor
+        )
+        total += rewritten
+        logger.info(
+            "compacted %d context(s), %d legacy row(s) remaining (scanned through rowid %s)",
+            rewritten, remaining, cursor,
+        )
+        # 커서 None = 스캔 끝. ``remaining`` 은 0 이 아닐 수 있다(압축할 값이 없는 영구 plain 행)
+        # — 그 조건으로 멈추면 볼 게 없는데도 도는 무한 루프가 된다.
+        if cursor is None or remaining == 0:
+            break
+        # 보호 경로에 락을 양보한다 — 연속 실행은 자기 완화책을 무력화한다(safety REFUTE A1).
+        time.sleep(0.5)
+    logger.warning(
+        "decision context compaction done: %d row(s) re-encoded, file %.1f MB -> %.1f MB "
+        "(VACUUM the store while the bot is stopped to release the freed pages)",
+        total,
+        before / 1e6,
+        path.stat().st_size / 1e6,
+    )
+
+
 def main(argv: Optional[Sequence[str]] = None) -> None:
     _configure_logging()
     args = _parse_args(argv)
@@ -457,6 +533,9 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         return
     if args.command == "kill-clear":
         _kill_clear(args.data_dir, args.metric)
+        return
+    if args.command == "compact-decision-contexts":
+        _compact_decision_contexts(args.data_dir, args.compact_batch, args.force)
         return
     if args.command == "passive-conflict-status":
         _passive_conflict_status(args.data_dir, args.client_order_id)

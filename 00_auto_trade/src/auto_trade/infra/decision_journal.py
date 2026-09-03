@@ -25,13 +25,18 @@ raises :class:`DecisionJournalConflict` (mirrors the event ledger / scenario int
 
 from __future__ import annotations
 
+import hashlib
+import json
+import logging
 import sqlite3
 import time
+import zlib
 from datetime import datetime, timezone
 from dataclasses import replace
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Callable, Mapping, MutableMapping, Optional, Tuple
 
+from auto_trade.infra.process_lock import try_probe_lock_held
 from auto_trade.infra.capture_receipts import (
     CapturePlane,
     CaptureReceipt,
@@ -65,6 +70,143 @@ _CONNECT_TIMEOUT_SECONDS = 1.0
 # roughly every 5s inside a ~30s scan window (~6 rows per frame), so this covers ~10 frames of
 # re-ticks. A bound (rather than an unbounded walk) keeps the per-tick read O(1) in journal size.
 _PRIOR_SCAN_LIMIT = 64
+
+
+logger = logging.getLogger(__name__)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 저장층 컨텍스트 codec — **이 코드는 반드시 ``manage/`` 밖에 있어야 한다.**
+# ``manage.evaluations.manage_semantic_code_digest()`` 는 ``manage/*.py`` 전체를 원시 바이트로
+# 해시하고, ``learn/semantic_replay.py`` 는 그 digest 가 다르면 저장된 결정의 재생을 통째로
+# 거부한다(``semantic_code_digest_mismatch``). 실측(2026-09-03): 이 codec 을
+# ``manage/journal.py`` 에 뒀을 때 digest 가 00d43f19→82bb7cb1 로 바뀌어 **기존 618행 전량이
+# 재생 불가**가 됐다(quant REFUTE F1 채택). 저장 표현은 판정 의미가 아니므로 그 폐포 밖이
+# 옳은 자리이고, 여기 두면 이후 저장포맷 변경이 재생 코퍼스를 다시 전멸시키지 않는다.
+# ─────────────────────────────────────────────────────────────────────────────
+#: 저장층 압축에서 blob 으로 뽑아낼 최소 크기. 이보다 작은 값은 skeleton 에 그대로 둔다 —
+#: 작은 값까지 참조로 바꾸면 blob 행만 늘고 절약이 없다(실측: 41개 항목 중 큰 4개가 페이로드의 95%).
+_CONTEXT_BLOB_MIN_BYTES = 4096
+#: skeleton 안에서 "이 자리는 내용주소 참조"임을 나타내는 태그. ``manage/evaluations.py`` 의 replay
+#: 인코더 태그($dataclass/$mapping/$tuple/...)와 겹치지 않는 **저장 전용** 이름이라, 혹시라도
+#: 복원되지 않은 채 replay 디코더에 닿으면 조용히 통과하지 않고 "unsupported" 로 터진다(fail-loud).
+_CONTEXT_BLOB_TAG = "$blob"
+
+#: replay 페이로드 문자열을 싣는 컨텍스트 필드 — 큰 반복 값은 전부 이 안에 있다.
+_REPLAY_PAYLOAD_FIELDS = (
+    "semantic_replay_input_json",
+    "semantic_replay_overlay_input_json",
+)
+
+
+def _compact_mapping_text(text: str, blobs: MutableMapping[str, str]) -> str:
+    """``{"$mapping": [[k, v], ...]}`` 의 큰 값을 내용주소 참조로 바꾼 문자열."""
+
+    document = json.loads(text)
+    mapping = document.get("$mapping") if isinstance(document, dict) else None
+    if not isinstance(mapping, list):
+        return text
+    rewritten = []
+    staged: dict[str, str] = {}
+    for pair in mapping:
+        if not (isinstance(pair, list) and len(pair) == 2):
+            # 모르는 모양은 손대지 않는다. 이미 만든 blob 은 **등록하지 않는다** —
+            # skeleton 이 참조하지 않는 고아 행이 남는다(safety REFUTE A10/S3 채택).
+            return text
+        key, value = pair
+        blob = json.dumps(
+            value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+        )
+        if len(blob.encode("utf-8")) >= _CONTEXT_BLOB_MIN_BYTES:
+            digest = hashlib.sha256(blob.encode("utf-8")).hexdigest()
+            staged[digest] = blob
+            rewritten.append([key, {_CONTEXT_BLOB_TAG: digest}])
+        else:
+            rewritten.append([key, value])
+    blobs.update(staged)
+    return json.dumps(
+        {"$mapping": rewritten},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    )
+
+
+def _expand_mapping_text(text: str, resolve: Callable[[str], str]) -> str:
+    """:func:`_compact_mapping_text` 의 역 — 원문 그대로 복원."""
+
+    document = json.loads(text)
+    mapping = document.get("$mapping") if isinstance(document, dict) else None
+    if not isinstance(mapping, list):
+        return text
+    restored = []
+    for pair in mapping:
+        # 역함수는 정함수와 **같은 가드**를 가져야 한다 — 한쪽만 관대하면 왕복 검증이
+        # ``(원문, {})`` 폴백 대신 예외로 터진다(safety REFUTE A3 채택).
+        if not (isinstance(pair, list) and len(pair) == 2):
+            return text
+        key, value = pair
+        if isinstance(value, dict) and set(value) == {_CONTEXT_BLOB_TAG}:
+            restored.append([key, json.loads(resolve(str(value[_CONTEXT_BLOB_TAG])))])
+        else:
+            restored.append([key, value])
+    return json.dumps(
+        {"$mapping": restored},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    )
+
+
+def compact_serialized_context(encoded: str) -> Tuple[str, Mapping[str, str]]:
+    """저장용 skeleton + ``{digest: blob}`` 로 쪼갠다 (저장층 전용 · 의미 무변경).
+
+    왜: 결정마다 그 틱의 시장 원본이 통째로 다시 저장된다 — 실측(2026-09-03) 612행 220.3MB 중
+    ``htf_candles`` 112.7MB 가 **고유본 19개**(32.2x 중복)다. 1h/4h 봉은 시간당 한 번 바뀌는데
+    5초 틱마다 181KB 를 새로 쓴 결과다. 여기서 같은 내용은 한 번만 남긴다.
+
+    **복원이 바이트 동일하지 않으면 압축을 포기한다**: 왕복 검증에 실패하면 원문과 빈 매핑을
+    돌려주므로(호출자는 그대로 저장) 인코딩 드리프트가 원장을 조용히 오염시킬 수 없다.
+    digest·재생·귀인 계약은 이 함수 위에서 전혀 바뀌지 않는다(저장 바이트만 바뀐다).
+    """
+
+    try:
+        payload = json.loads(encoded)
+        blobs: MutableMapping[str, str] = {}
+        for field in _REPLAY_PAYLOAD_FIELDS:
+            text = payload.get(field)
+            if isinstance(text, str) and text:
+                payload[field] = _compact_mapping_text(text, blobs)
+        if not blobs:
+            return encoded, {}
+        skeleton = json.dumps(
+            payload, sort_keys=True, separators=(",", ":"), allow_nan=False
+        )
+        if expand_serialized_context(skeleton, blobs.__getitem__) != encoded:
+            return encoded, {}
+        return skeleton, dict(blobs)
+    except Exception:  # noqa: BLE001
+        # 압축은 **선택적 최적화**다 — 어떤 이유로든 실패하면 원문을 그대로 저장한다.
+        # 예외를 위로 던지면 저널 쓰기가 실패하고 그 결정은 원장에서 사라진다
+        # (``record_bundle`` 실패는 manage tick 에서 fail-soft 로 삼켜진다).
+        logger.warning(
+            "decision context compaction failed — storing the plain payload", exc_info=True
+        )
+        return encoded, {}
+
+
+def expand_serialized_context(skeleton: str, resolve: Callable[[str], str]) -> str:
+    """저장 skeleton 을 ``serialize_decision_context`` 원문 그대로 되돌린다."""
+
+    payload = json.loads(skeleton)
+    for field in _REPLAY_PAYLOAD_FIELDS:
+        text = payload.get(field)
+        if isinstance(text, str) and text:
+            payload[field] = _expand_mapping_text(text, resolve)
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
 
 
 class DecisionJournalConflict(RuntimeError):
@@ -103,6 +245,9 @@ class SqliteDecisionJournal:
         self._path = str(path)
         self._connect_timeout = float(connect_timeout)
         self._read_only = bool(read_only)
+        #: 압축 컬럼 보유 여부(첫 읽기에 1회 probe). 마이그레이션 전 백업본을 read_only 로
+        #: 열 수 있으므로 컬럼 존재를 가정하지 않는다.
+        self._compaction_columns: Optional[bool] = None
         if self._read_only:
             if not Path(self._path).is_file():
                 raise FileNotFoundError(self._path)
@@ -210,7 +355,25 @@ class SqliteDecisionJournal:
                     available_at TEXT NOT NULL,
                     context_digest TEXT NOT NULL,
                     context_json TEXT NOT NULL,
+                    -- 저장 인코딩(NULL/'plain' = 원문 그대로 · 'blob-zlib-v1' = 아래 두 컬럼).
+                    -- 새 store 가 마이그레이션 경로에만 의존하지 않도록 여기서도 선언한다
+                    -- (safety REFUTE A6 채택 — 한 슬라이스의 두 반쪽이 다른 메커니즘이면
+                    -- 스키마 구성 경로가 갈라지는 순간 'no such column' 이 된다).
+                    context_encoding TEXT,
+                    context_skeleton BLOB,
                     FOREIGN KEY (decision_id) REFERENCES manage_decisions(decision_id)
+                );
+                -- 저장층 내용주소화(2026-09-03): 결정마다 그 틱의 시장 원본이 통째로 다시
+                -- 저장됐다 — 실측 612행 220.3MB 중 ``htf_candles`` 112.7MB 가 고유본 19개
+                -- (32.2x 중복). 같은 내용은 여기에 한 번만 두고 컨텍스트는 digest 로 가리킨다.
+                -- payload = zlib 압축된 UTF-8 JSON. 원장은 append-only 라(decision_contexts 에
+                -- DELETE 경로 0 — grep 실확인) 참조 유실이 설계상 없으므로 GC 가 필요 없다.
+                -- 유일한 잔여 창: 백필이 blob INSERT 와 행 UPDATE 사이에서 크래시하면 참조
+                -- 없는 blob 이 남는다(무해 — 재시도가 같은 digest 를 재사용한다). 쓰기 경로는
+                -- 같은 ``BEGIN IMMEDIATE`` 안이라 원자적이다(safety REFUTE A10 채택).
+                CREATE TABLE IF NOT EXISTS decision_context_blobs (
+                    blob_digest TEXT PRIMARY KEY,
+                    payload BLOB NOT NULL
                 );
                 -- M10: the per-position reads (``records_for_position`` replay and the per-tick
                 -- ``latest_record_for_position`` lifecycle restore) are O(rows) table scans without
@@ -282,6 +445,182 @@ class SqliteDecisionJournal:
             connection.execute(
                 "ALTER TABLE manage_decisions ADD COLUMN available_at TEXT"
             )
+        # 저장 인코딩 표식 + 압축 skeleton. 구 행은 ``context_encoding`` 이 NULL 이고
+        # ``context_json`` 에 원문이 그대로 있으므로 그대로 읽힌다(무손상 · 재작성 0).
+        context_columns = {
+            row["name"]
+            for row in connection.execute(
+                "PRAGMA table_info(decision_contexts)"
+            ).fetchall()
+        }
+        if "context_encoding" not in context_columns:
+            connection.execute(
+                "ALTER TABLE decision_contexts ADD COLUMN context_encoding TEXT"
+            )
+        if "context_skeleton" not in context_columns:
+            connection.execute(
+                "ALTER TABLE decision_contexts ADD COLUMN context_skeleton BLOB"
+            )
+
+    #: 저장 인코딩 표식. NULL/``plain`` = ``context_json`` 에 원문 그대로(구 행). ``blob-zlib-v1``
+    #: = ``context_skeleton`` 에 zlib 압축 skeleton, 큰 값은 ``decision_context_blobs`` 참조.
+    _CONTEXT_ENCODING_V1 = "blob-zlib-v1"
+
+    def _has_compaction_columns(self, connection: sqlite3.Connection) -> bool:
+        """이 store 가 압축 컬럼을 가졌는가.
+
+        ``read_only=True`` 는 ``_initialize()`` 를 건너뛰므로(스키마를 만들지 않는 계약)
+        **마이그레이션 전 백업본**을 읽기 전용으로 열면 새 컬럼이 없다 — 그 상태에서 컬럼을
+        무조건 SELECT 하면 감사(``replay/decision_audit.py``) 전체가 ``no such column`` 으로
+        죽는다(safety REFUTE A7 채택). 구 store 는 정의상 전부 plain 이라 컬럼이 없어도
+        원문을 그대로 읽으면 된다.
+        """
+
+        if self._compaction_columns is None:
+            columns = {
+                row["name"]
+                for row in connection.execute(
+                    "PRAGMA table_info(decision_contexts)"
+                ).fetchall()
+            }
+            self._compaction_columns = {"context_encoding", "context_skeleton"} <= columns
+        return self._compaction_columns
+
+    def _store_context_bytes(
+        self, connection: sqlite3.Connection, encoded: str
+    ) -> "tuple[str, str, bytes | None]":
+        """컨텍스트 원문을 저장 표현으로 바꾸고 blob 을 적재한다.
+
+        ``compact_serialized_context`` 가 왕복 바이트 동일을 스스로 검증하고, 실패하면 원문과
+        빈 매핑을 돌려준다 — 그 경우 여기서도 구 방식(plain)으로 저장하므로 인코딩 드리프트가
+        원장을 오염시키는 경로가 없다.
+        """
+
+        skeleton, blobs = compact_serialized_context(encoded)
+        if not blobs:
+            return "plain", encoded, None
+        for digest, blob in blobs.items():
+            connection.execute(
+                "INSERT OR IGNORE INTO decision_context_blobs (blob_digest, payload) "
+                "VALUES (?, ?)",
+                (digest, zlib.compress(blob.encode("utf-8"), 6)),
+            )
+        return (
+            self._CONTEXT_ENCODING_V1,
+            "",
+            zlib.compress(skeleton.encode("utf-8"), 6),
+        )
+
+    def _load_context_text(
+        self, connection: sqlite3.Connection, row: sqlite3.Row
+    ) -> str:
+        """저장 표현을 ``serialize_decision_context`` 원문으로 되돌린다."""
+
+        encoding = row["context_encoding"] if "context_encoding" in row.keys() else None
+        if encoding in (None, "plain"):
+            return row["context_json"]
+        if encoding != self._CONTEXT_ENCODING_V1:
+            # 모르는 인코딩을 'plain' 으로 강등하면 ``context_json`` 이 '' 인 행에서 빈 값이
+            # 통과한다 — 조용한 폴백 금지(§3-O② · safety REFUTE A8 채택).
+            raise DecisionJournalCorruption(
+                f"unknown decision context encoding: {encoding!r}"
+            )
+        try:
+            skeleton = zlib.decompress(row["context_skeleton"]).decode("utf-8")
+        except Exception as exc:  # noqa: BLE001 — 손상은 손상으로 보이게 한다
+            raise DecisionJournalCorruption(
+                "decision context skeleton is unreadable"
+            ) from exc
+
+        def resolve(digest: str) -> str:
+            found = connection.execute(
+                "SELECT payload FROM decision_context_blobs WHERE blob_digest = ?",
+                (digest,),
+            ).fetchone()
+            if found is None:
+                # 원장은 append-only 라 이 경로는 물리적 손상뿐이다 — 조용히 빈 값을 넣지 않는다.
+                raise DecisionJournalCorruption(
+                    f"decision context blob missing: {digest}"
+                )
+            try:
+                text = zlib.decompress(found["payload"]).decode("utf-8")
+            except Exception as exc:  # noqa: BLE001
+                raise DecisionJournalCorruption(
+                    f"decision context blob is unreadable: {digest}"
+                ) from exc
+            # 내용주소는 스스로를 검증한다 — 이름이 곧 내용의 해시이므로 대조가 무료다
+            # (quant REFUTE F2 채택: 읽기 경로에 바이트 대조가 하나도 없었다).
+            if hashlib.sha256(text.encode("utf-8")).hexdigest() != digest:
+                raise DecisionJournalCorruption(
+                    f"decision context blob digest mismatch: {digest}"
+                )
+            return text
+
+        return expand_serialized_context(skeleton, resolve)
+
+    def compact_stored_contexts(
+        self, *, limit: int = 200, after_rowid: int = 0
+    ) -> "tuple[int, int, Optional[int]]":
+        """구 ``plain`` 행을 **무손실로** 내용주소 표현으로 재인코딩한다 (삭제 0).
+
+        새 인코딩은 새 행에만 적용되므로 이미 쌓인 행(실측 618행 222.5MB)은 그대로 남는다.
+        이 메서드가 그 잔량을 회수한다 — 각 행을 원문으로 읽어 압축 표현으로 다시 쓰고,
+        **원문 복원이 바이트 동일할 때만** 교체한다(아니면 그 행은 건너뛴다).
+        ``context_digest`` 는 원문 위에서 계산된 값이라 손대지 않는다.
+
+        커밋 단위는 **문장 단위**다(``isolation_level=None`` autocommit — 명시 ``BEGIN`` 없음).
+        이 store 의 쓰기 락은 보호 경로가 쓰는 락과 같으므로(2026-07-25 실측
+        ``database is locked``) 한 트랜잭션으로 전량을 잡지 않는 편이 오히려 안전하다.
+
+        **rowid 로 페이징한다**: 압축 대상이 없는 행(4KB 이상 값이 없어 영구히 ``plain``)이
+        앞쪽에 몰리면 고정 ``LIMIT`` 재조회는 같은 행만 다시 보고 ``rewritten==0`` 으로
+        멈춘다 — 뒤쪽 압축 가능한 행이 영원히 남는다(safety REFUTE A5 채택).
+        **행 단위로 예외를 격리한다**: 파싱 불가한 구 행 하나가 전체 백필을 영구히 막지
+        못한다(A4 채택 — 이 파일이 인덱스 생성에서 이미 같은 클래스를 방어한다).
+
+        반환 = ``(재인코딩된 행 수, 남은 plain 행 수, 다음 커서)``. **커서가 ``None`` 이면
+        스캔이 끝난 것**이다 — 남은 행 수는 0 이 아닐 수 있다(영구 plain 행). 이 구분이 없으면
+        호출자가 "볼 게 없는데 남아 있다"에서 영원히 도는 무한 루프가 된다(자가유발 결함,
+        2026-09-03 테스트 hang 으로 실측). 멱등이다.
+        """
+
+        if limit <= 0:
+            raise ValueError("limit must be positive")
+        rewritten = 0
+        last_rowid: Optional[int] = None
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT rowid AS row_id, decision_id, context_json FROM decision_contexts "
+                "WHERE (context_encoding IS NULL OR context_encoding = 'plain') "
+                "AND rowid > ? ORDER BY rowid LIMIT ?",
+                (after_rowid, limit),
+            ).fetchall()
+            for row in rows:
+                last_rowid = row["row_id"]
+                try:
+                    encoding, plain_text, skeleton_bytes = self._store_context_bytes(
+                        connection, row["context_json"]
+                    )
+                    if encoding != self._CONTEXT_ENCODING_V1:
+                        continue  # 압축 대상 없음/왕복 검증 실패 — 원문을 그대로 둔다
+                    connection.execute(
+                        "UPDATE decision_contexts SET context_json = ?, context_encoding = ?, "
+                        "context_skeleton = ? WHERE decision_id = ?",
+                        (plain_text, encoding, skeleton_bytes, row["decision_id"]),
+                    )
+                except Exception:  # noqa: BLE001 — 한 행이 백필 전체를 막지 못한다
+                    logger.warning(
+                        "skipping decision context during compaction: %s",
+                        row["decision_id"],
+                        exc_info=True,
+                    )
+                    continue
+                rewritten += 1
+            remaining = connection.execute(
+                "SELECT COUNT(*) FROM decision_contexts "
+                "WHERE context_encoding IS NULL OR context_encoding = 'plain'"
+            ).fetchone()[0]
+        return rewritten, remaining, last_rowid
 
     def record(
         self,
@@ -372,8 +711,8 @@ class SqliteDecisionJournal:
                         f"new={record.available_at.isoformat()})"
                     )
                 existing_context = connection.execute(
-                    "SELECT context_digest, available_at, context_json FROM decision_contexts "
-                    "WHERE decision_id = ?",
+                    "SELECT context_digest, available_at, context_json, context_encoding, "
+                    "context_skeleton FROM decision_contexts WHERE decision_id = ?",
                     (record.decision_id,),
                 ).fetchone()
                 if context is None and existing_context is not None:
@@ -388,7 +727,7 @@ class SqliteDecisionJournal:
                     same_context = existing_context["context_digest"] == context_digest
                     if not same_context:
                         stored_context = deserialize_decision_context(
-                            existing_context["context_json"]
+                            self._load_context_text(connection, existing_context)
                         )
                         # A later observation of the exact same frozen context cannot move its
                         # earliest availability backwards.  Normalize only the proposed clock to
@@ -447,18 +786,26 @@ class SqliteDecisionJournal:
                 ),
             )
             if context is not None:
+                # 저장 바이트만 바뀐다 — ``context_digest`` 는 원문(serialize_decision_context)
+                # 위에서 계산된 값 그대로이고, 읽기 경로가 원문을 복원해 재검증한다.
+                encoding, plain_text, skeleton_bytes = self._store_context_bytes(
+                    connection, context_encoded
+                )
                 connection.execute(
                     """
                     INSERT INTO decision_contexts (
-                        decision_id, schema_version, available_at, context_digest, context_json
-                    ) VALUES (?, ?, ?, ?, ?)
+                        decision_id, schema_version, available_at, context_digest,
+                        context_json, context_encoding, context_skeleton
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         record.decision_id,
                         context.schema_version,
                         context.available_at.isoformat(),
                         context_digest,
-                        context_encoded,
+                        plain_text,
+                        encoding,
+                        skeleton_bytes,
                     ),
                 )
             if capture_expectation is not None:
@@ -540,6 +887,11 @@ class SqliteDecisionJournal:
         with self._connect() as connection:
             row = connection.execute(
                 "SELECT c.schema_version, c.available_at, c.context_digest, c.context_json, "
+                + (
+                    "c.context_encoding, c.context_skeleton, "
+                    if self._has_compaction_columns(connection)
+                    else ""
+                ) +
                 "m.decision_id AS parent_decision_id, m.observed_at AS parent_observed_at, "
                 "m.available_at AS parent_available_at "
                 "FROM decision_contexts c LEFT JOIN manage_decisions m "
@@ -547,11 +899,21 @@ class SqliteDecisionJournal:
                 + time_clause,
                 tuple(params),
             ).fetchone()
+            # 같은 커넥션 안에서 blob 을 해소한다 — 행과 그 blob 은 한 스냅샷에서 읽어야 하고
+            # (append-only 라 실질 무해하지만 두 번 여는 이유가 없다), 풀은 스레드당 1개다.
+            context_text = (
+                None if row is None else self._load_context_text(connection, row)
+            )
         if row is None:
             return None
         if row["parent_decision_id"] is None or parent is None:
             raise DecisionJournalCorruption("decision context parent is missing")
-        context = deserialize_decision_context(row["context_json"])
+        # 저장된 ``context_digest`` 는 **원문 텍스트**의 sha256 이다(``decision_context_digest``).
+        # 객체를 재직렬화한 digest 만 대조하면 "복원 텍스트는 다른데 객체는 같은" 차이가
+        # 통과한다 — 압축/복원 경로가 생긴 지금 그게 유일한 사각이었다(quant REFUTE F2 채택).
+        if hashlib.sha256(context_text.encode("utf-8")).hexdigest() != row["context_digest"]:
+            raise DecisionJournalCorruption("decision context bytes differ from their digest")
+        context = deserialize_decision_context(context_text)
         if context.schema_version != row["schema_version"]:
             raise DecisionJournalCorruption("decision context schema_version mismatch")
         if context.available_at.isoformat() != row["available_at"]:
