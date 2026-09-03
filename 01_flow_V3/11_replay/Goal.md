@@ -42,8 +42,13 @@ OWNER_INTENT-05 "전략부터 최종 손익까지 보이는 전용 백테스터"
 ### 1-B. 백테스팅 프로그램 (Replay Lab) 개발 — 캠페인의 본체
 - **실행 단위 = StrategyBundle [확정]**: 전략(진입 신호) + 시나리오(진입·SL·TP 도면) + **관리 매뉴얼**
   (그 전략 전용의 미리 정해진 포지션관리 규칙) 3요소가 한 묶음. 백테스터는 묶음 단위로 인지·실행.
-- **동적 관리 폐기 [확정]**: 조기청산·조기익절 등 시나리오 밖 동적 개입 없음 — 관리는 매뉴얼(사전 선언)이
-  전부. 라이브 08_manage의 동적 격자는 이 방향이 백테스트로 검증된 뒤 매뉴얼 실행기로 대체된다.
+- ~~**동적 관리 폐기 [확정]**: 조기청산·조기익절 등 시나리오 밖 동적 개입 없음 — 관리는 매뉴얼(사전 선언)이
+  전부. 라이브 08_manage의 동적 격자는 이 방향이 백테스트로 검증된 뒤 매뉴얼 실행기로 대체된다.~~
+  **[개정 — 대표님 (b) 2026-09-03: "지금 돌고 있는 봇 그대로를 백테스트로 검증"]** 리플레이 기본 채점
+  권한 = **LATTICE(라이브 08 격자 전권, 라이브 거울)** — `driver.DEFAULT_REPLAY_MANAGE_MODE`,
+  report_version 5 · batch_version 7. 매뉴얼-only 채점(구 본 항)은 폐기가 아니라 **선택 모드로 강등**
+  (`manage_mode=PLAYBOOK_ONLY` — 관리 방향 연구용). run_id 가 mode 를 물므로 두 채점의 store 는
+  섞이지 않고, 판 4/6 이하(전부 매뉴얼-only)와 새 격자 성적표는 같은 잣대로 비교하지 않는다.
 - 설계 기반 = 코덱스 [REPLAY_LAB_DESIGN.md](../REPLAY_LAB_DESIGN.md)(production-parity virtual runtime ·
   PIT 불변식 · DatasetManifest · funnel/economics/attribution 종단 산출) — 실행층이 실코드 대조로 채택/기각하되
   **묶음(번들) 실행 모델로 재구성**.

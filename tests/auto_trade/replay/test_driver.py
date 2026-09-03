@@ -1032,11 +1032,12 @@ def test_the_book_model_is_part_of_the_run_identity(tmp_path) -> None:
     assert wider.fidelity.book_model["spread_bps"] == 5.0
 
 
-def test_every_replay_run_is_scored_manual_only_and_says_so(tmp_path, monkeypatch) -> None:
-    """A4-b: 채점 관리 권한은 매뉴얼-only 로 고정이고, 그 사실이 08 레인과 성적표 양쪽에 있다.
-
-    라벨만 있고 레인이 격자로 돌면 성적표가 거짓말한다(A4-a 실패 클래스) — 그래서 조립된
-    파이프라인이 실제로 들고 있는 모드를 함께 본다.
+def test_replay_manage_mode_is_a_run_parameter_and_the_report_says_the_truth(
+    tmp_path, monkeypatch
+) -> None:
+    """판 5 (대표님 (b) 2026-09-03): 관리 권한은 런 파라미터 — 기본 LATTICE(라이브 거울),
+    PLAYBOOK_ONLY 는 선택. 라벨만 있고 레인이 다른 모드로 돌면 성적표가 거짓말한다(A4-a
+    실패 클래스) — 조립된 파이프라인이 실제로 들고 있는 모드를 함께 본다.
     """
     captured = {}
     real_build = driver_module.build_runtime
@@ -1050,25 +1051,43 @@ def test_every_replay_run_is_scored_manual_only_and_says_so(tmp_path, monkeypatc
     monkeypatch.setattr(driver_module, "build_runtime", _spy)
     report = run_replay(build_dataset(tmp_path), runs_root=tmp_path / "runs", max_ticks=1)
 
-    assert captured["kwargs"]["manage_mode"] is ManageMode.PLAYBOOK_ONLY
-    assert captured["runtime"].ticks._manage_pipeline._manage_mode is (
-        ManageMode.PLAYBOOK_ONLY
-    )
+    # 기본값 = LATTICE — 라이브 런타임과 동일 관리 권한으로 채점된다.
+    assert driver_module.DEFAULT_REPLAY_MANAGE_MODE is ManageMode.LATTICE
+    assert captured["kwargs"]["manage_mode"] is ManageMode.LATTICE
+    assert captured["runtime"].ticks._manage_pipeline._manage_mode is ManageMode.LATTICE
     document = json.loads(report.to_json())
-    assert document["manage_mode"] == "playbook_only"
-    assert document["report_version"] == driver_module.REPORT_VERSION == 4
+    assert document["manage_mode"] == "lattice"
+    assert document["report_version"] == driver_module.REPORT_VERSION == 5
     assert document["runtime_source_digest"] == report.runtime_source_digest
     assert report.runtime_source_digest == driver_module.runtime_source_content_digest()
-    # 판 4 (CR-4 MAJOR-2/3): 모드 라벨만이 아니라 자기 한계 선언 + 억제 크기가 함께 실린다.
-    assert document["manage_mode_note"] == driver_module.REPLAY_MANAGE_MODE_NOTE
+    assert document["manage_mode_note"] == driver_module.LATTICE_MANAGE_MODE_NOTE
     assert isinstance(document["funnel"]["manage_suppressed_by_action"], dict)
     # 낙폭은 실현-전용 이름으로만 실린다(무한정 구명은 제거 — 낙관 편향 오독 차단).
     assert "max_realized_drawdown_fraction" in document["economics"]
     assert "max_drawdown_fraction" not in document["economics"]
 
+    # 선택 모드 = PLAYBOOK_ONLY (구 §1-B 채점 보존) — 레인·성적표·note 가 함께 갈린다.
+    manual = run_replay(
+        build_dataset(tmp_path / "manual"),
+        runs_root=tmp_path / "runs-manual",
+        max_ticks=1,
+        manage_mode=ManageMode.PLAYBOOK_ONLY,
+    )
+    assert captured["kwargs"]["manage_mode"] is ManageMode.PLAYBOOK_ONLY
+    assert captured["runtime"].ticks._manage_pipeline._manage_mode is (
+        ManageMode.PLAYBOOK_ONLY
+    )
+    manual_document = json.loads(manual.to_json())
+    assert manual_document["manage_mode"] == "playbook_only"
+    assert (
+        manual_document["manage_mode_note"]
+        == driver_module.PLAYBOOK_ONLY_MANAGE_MODE_NOTE
+    )
 
-def test_the_manage_mode_is_part_of_the_run_identity(monkeypatch) -> None:
-    """격자로 채점된 옛 런 store 가 매뉴얼-only 행에 재사용되지 않는다(배치 재사용 경로의 구멍)."""
+
+def test_the_manage_mode_is_part_of_the_run_identity() -> None:
+    """모드가 다르면 다른 런이다 — 옛 매뉴얼-only store 가 격자 행에(또는 그 역으로) 재사용되지
+    않는다(배치 재사용 경로의 구멍, 판 5에서 모드는 명시 파라미터)."""
     arguments = dict(
         manifest_digest="manifest",
         config_digest="config",
@@ -1080,9 +1099,13 @@ def test_the_manage_mode_is_part_of_the_run_identity(monkeypatch) -> None:
         mark_price_interval="1m",
         runtime_source_digest="runtime-v1",
     )
-    manual_only = replay_driver._run_id(**arguments)
-    monkeypatch.setattr(replay_driver, "REPLAY_MANAGE_MODE", ManageMode.LATTICE)
-    assert replay_driver._run_id(**arguments) != manual_only
+    manual_only = replay_driver._run_id(
+        **arguments, manage_mode=ManageMode.PLAYBOOK_ONLY
+    )
+    lattice = replay_driver._run_id(**arguments, manage_mode=ManageMode.LATTICE)
+    assert lattice != manual_only
+    # 기본값 생략 = LATTICE 와 동일 identity (기본이 라이브 거울임을 id 계층에서도 잠근다).
+    assert replay_driver._run_id(**arguments) == lattice
 
 
 def test_indicator_warmup_contract_is_part_of_run_identity(monkeypatch) -> None:
@@ -1653,3 +1676,27 @@ def test_economics_drawdown_carries_the_realized_only_name() -> None:
     assert "max_realized_drawdown_fraction" in names
     assert "max_drawdown_quote" not in names
     assert "max_drawdown_fraction" not in names
+
+
+def test_lattice_byte_identity_holds_on_a_window_that_opens_a_position(tmp_path) -> None:
+    """판 5 결정론의 비공허 잠금 (quant REFUTE 2026-09-03 채택): 기존 byte-identity 테스트는
+    후보 0 미니 데이터셋 위라 격자 코드가 한 줄도 돌지 않았다. 여기서는 포지션이 실제로 열려
+    격자 관리 평가가 매 틱 살아있는 창에서 같은 계약을 다시 잠근다. 함께, LATTICE 런의 억제
+    카운트가 "측정된 0"이 아니라 **구조적 공집합**이라는 판 5 주장을 저널 집계 산출로 잠근다."""
+    dataset_root = build_scripted_dataset(tmp_path)
+    kwargs = dict(
+        bundle=_bundle(),
+        step_interval=_SCRIPT_STEP,
+        warmup_ticks=_SCRIPT_WARMUP_TICKS,
+        max_ticks=_SCRIPT_TICKS + 20,
+    )
+
+    first = run_replay(dataset_root, runs_root=tmp_path / "runs-a", **kwargs)
+    second = run_replay(dataset_root, runs_root=tmp_path / "runs-b", **kwargs)
+
+    assert first.funnel.entry_fills == 1  # 비공허: 격자 관리가 살아있는 포지션 위에서 돌았다
+    assert first.manage_mode == "lattice"
+    assert first.to_json() == second.to_json()
+    # 격자 런의 억제 게이트는 아예 돌지 않는다 — funnel 카운트는 저널의
+    # manual_only_suppressed: 접두 집계이므로, 공집합 = 그런 저널 행이 0이라는 실측이다.
+    assert first.funnel.manage_suppressed_by_action == {}

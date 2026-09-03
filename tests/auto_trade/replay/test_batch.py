@@ -93,7 +93,7 @@ def test_existing_report_reuse_does_not_parse_platform_path_separators(
                 # 재므로 현재 판을 명시해 그 게이트를 통과시킨다.
                 "report_version": driver_module.REPORT_VERSION,
                 "runtime_source_digest": driver_module.runtime_source_content_digest(),
-                "manage_mode": driver_module.REPLAY_MANAGE_MODE.value,
+                "manage_mode": driver_module.DEFAULT_REPLAY_MANAGE_MODE.value,
                 "dataset": {"digest": "d" * 64},
                 "bundle": {"effect": "strategy_filter"},
                 "fidelity": {},
@@ -154,15 +154,16 @@ def test_the_baseline_manual_reaches_the_manage_lane_of_every_scored_run(
     document = json.loads(output.read_text(encoding="utf-8"))
     row = document["rows"][0]
     assert "error" not in row
-    assert document["batch_version"] == 6
-    # A4-b: 이 배치가 요구한 관리 권한 = 매뉴얼-only, 그리고 행은 **런 자신이 말한 값**을 싣는다.
-    assert document["manage_mode"] == "playbook_only"
-    assert row["manage_mode"] == "playbook_only"
+    assert document["batch_version"] == 7
+    # 판 7 (대표님 (b) 2026-09-03): 배치 기본 채점 권한 = LATTICE(라이브 거울),
+    # 그리고 행은 **런 자신이 말한 값**을 싣는다.
+    assert document["manage_mode"] == "lattice"
+    assert row["manage_mode"] == "lattice"
     # 판 6 (CR-4 MAJOR-2/3): 억제 크기 + 실현-전용 낙폭 키가 행에 실린다(리포트 값 그대로).
     assert isinstance(row["manage_suppressed_by_action"], dict)
     assert "max_realized_drawdown_fraction" in row
     assert "max_drawdown_fraction" not in row
-    assert _manage_mode(captured) is ManageMode.PLAYBOOK_ONLY
+    assert _manage_mode(captured) is ManageMode.LATTICE
     assert document["baseline_playbook"] == {
         "playbook_id": "hold_to_scenario_v1",
         "digest": batch.BASELINE_SCORING_PLAYBOOK.digest,
@@ -295,7 +296,16 @@ def test_an_old_schema_report_is_not_reused_as_a_new_row(tmp_path) -> None:
         runs, run_dir.name, expected_runtime_source_digest=current_digest
     ) is None
 
+    # 3차 방어(2026-09-03 safety REFUTE 채택): 같은 판·같은 소스라도 채점 모드가 다르면
+    # 다른 채점 계약 — run_id 소금이 유일 방어가 되지 않게 명시 거부한다.
     payload["runtime_source_digest"] = current_digest
+    payload["manage_mode"] = "playbook_only"
+    (run_dir / "report.json").write_text(json.dumps(payload), encoding="utf-8")
+    assert batch._existing_report(
+        runs, run_dir.name, expected_runtime_source_digest=current_digest
+    ) is None
+
+    payload["manage_mode"] = batch.DEFAULT_REPLAY_MANAGE_MODE.value
     (run_dir / "report.json").write_text(json.dumps(payload), encoding="utf-8")
     assert batch._existing_report(
         runs, run_dir.name, expected_runtime_source_digest=current_digest

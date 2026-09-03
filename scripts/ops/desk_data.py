@@ -3781,6 +3781,7 @@ def _replay_scorecards() -> dict:
             doc = json.loads(path.read_text(encoding="utf-8"))
         except Exception:
             continue
+        batch_version = doc.get("batch_version")
         window = doc.get("window") or {}
         step = doc.get("step_interval")
         label = f"{doc.get('symbol') or '?'} {window.get('start') or ''}~{window.get('end') or ''}" + (f" · {step}틱" if step else "")
@@ -3809,6 +3810,9 @@ def _replay_scorecards() -> dict:
                 "playbook": row.get("playbook_id"),
                 "playbook_steps": len(row.get("playbook_steps") or []),
                 "manage_mode": row.get("manage_mode"),
+                # 채점 축 판별자 — 판 7부터 기본 채점이 격자(라이브 거울)라, 구판(<=6 = 전부
+                # 매뉴얼-only)과는 관리 축이 달라 랭킹·비교에서 같은 잣대로 섞지 않는다.
+                "batch_version": batch_version,
                 # 억제 크기(액션별, 하한) — batch_version 6 부터. 구판 행 = None(미기재).
                 "manage_suppressed": row.get("manage_suppressed_by_action"),
                 # 과적합 가드(A6) — 이 성적이 창의 마지막 20%(홀드아웃)에서도 같은 부호였는가.
@@ -3830,6 +3834,11 @@ def _replay_scorecards() -> dict:
                 "max_dd_pct": round(dd_fraction * 100, 2) if dd_fraction is not None else None,
                 "warnings": row.get("warnings") or [],
             })
+    # 채점 축 내림차순(현행 격자 판 먼저 — safety/quant REFUTE 2026-09-03 채택): 배치 문서는
+    # 재현성 계약상 벽시계를 싣지 않으므로 "최신" 대신 축 판을 정렬 키로 쓴다. 소비자 둘
+    # (전략 카드 last_backtest = backtests[0] · LLM 컨텍스트 best = entries[0])이 이 순서를 믿는다.
+    for entries in out.values():
+        entries.sort(key=lambda e: -(e.get("batch_version") or 0))
     return out
 
 
@@ -4922,10 +4931,14 @@ _COMPARE_ROWS: tuple[tuple[str, str, str, int, str], ...] = (
     ("깔때기", "scan_candidates", "후보", 0, ""),
     ("깔때기", "scenarios_materialized", "시나리오", 0, ""),
     ("깔때기", "risk_evaluations", "리스크 판정", 0, ""),
-    ("깔때기", "entry_fills", "진입 체결", 0, ""),
+    # entry_fills = 개시 체결(ENTRY+ADD — 격자 채점 판 5부터 ADD 실행이 가능해져 "진입"과 괴리).
+    ("깔때기", "entry_fills", "개시 체결(진입+ADD)", 0, ""),
     ("깔때기", "closes", "청산", 0, ""),
-    # 매뉴얼-only 채점이 억제한 격자 재량 액션 총수 — 성적표 자기 한계의 크기(하한: 생산 지점
-    # 폐쇄·스텝 발화 틱은 미포함, driver.REPLAY_MANAGE_MODE_NOTE). 구판 성적표는 None=미기재.
+    # 억제된 격자 재량 액션 총수 — 의미는 그 런의 manage_mode 가 소유한다(판 5 개정): 매뉴얼-only
+    # 런에서는 성적표 자기 한계의 크기(하한 — 생산 지점 폐쇄·스텝 발화 틱 미포함,
+    # driver.PLAYBOOK_ONLY_MANAGE_MODE_NOTE), 격자(LATTICE) 런에서는 구조적으로 0(억제 게이트
+    # 미작동 — driver.LATTICE_MANAGE_MODE_NOTE). 행의 manage_mode_note 가 마우스오버로 그 의미를
+    # 싣는다. 구판 성적표는 None=미기재.
     ("깔때기", "manage_suppressed_total", "격자 억제(하한)", 0, "건"),
     ("성적", "win_rate_pct", "승률", 1, "%"),
     ("성적", "net_r_sum", "합계 net-R", 2, "R"),
@@ -5563,6 +5576,10 @@ _CONTEXT_MAX_TOKEN_BUDGET = 64_000
 _CONTEXT_DECISION_LIMIT = 20
 _CONTEXT_ROSTER_LIMIT = 24
 _CONTEXT_REPLAY_LIMIT = 12
+# 현행 배치 채점 축 판 — SSOT = auto_trade/replay/batch.BATCH_VERSION (7 = 격자/라이브 거울,
+# 대표님 (b) 2026-09-03). 런타임 import 로 무거운 replay 그래프를 데스크에 끌어오지 않기 위해
+# 상수 복제하되, 동기화는 테스트가 잠근다(test_crypto_desk — 드리프트 시 red).
+_CURRENT_BATCH_VERSION = 7
 _CONTEXT_TTL = 15.0
 #: 예산 초과 시 꼬리를 먼저 잃는 순서 — 가장 늦게 잘리는 것이 "지금 상태"(계정·포지션)다.
 _CONTEXT_TRUNCATION_ORDER: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -5972,10 +5989,19 @@ def _context_replay(moment: datetime) -> dict:
             "profit_factor": best.get("profit_factor"),
             "max_dd_pct": best.get("max_dd_pct"),
             "manage_mode": best.get("manage_mode"),
+            "batch_version": best.get("batch_version"),
             "holdout": best.get("holdout"),
             "holdout_label": best.get("holdout_kr"),
         })
-    rows.sort(key=lambda row: (row["net_r"] is None, -(row["net_r"] or 0.0), str(row["id"])))
+    # 채점 축 분리 정렬(REFUTE 채택): 현행 축(격자, batch_version 7) 행이 먼저, 구축(<=6 =
+    # 전부 매뉴얼-only) 행은 stale 표기와 함께 뒤로 — 관리 축이 다른 성적을 한 랭킹에 세우지
+    # 않는다(Goal.md §1-B 개정 계약). 같은 그룹 안에서만 net-R 로 정렬한다.
+    for row in rows:
+        row["stale_axis"] = (row.get("batch_version") or 0) < _CURRENT_BATCH_VERSION
+    rows.sort(key=lambda row: (
+        row["stale_axis"], row["net_r"] is None, -(row["net_r"] or 0.0), str(row["id"]),
+    ))
+    stale_rows = sum(1 for row in rows if row["stale_axis"])
     return {
         "as_of": _replay_batches_as_of() or moment.isoformat(),
         "source": "data/replay/batches/*.json (_replay_scorecards)",
@@ -5983,6 +6009,11 @@ def _context_replay(moment: datetime) -> dict:
         "reason": None if cards else "배치 성적표 파일이 없습니다(백테스트 미실행).",
         "datasets": sorted(datasets),
         "verdict_counts": verdicts,
+        "stale_axis_rows": stale_rows,
+        "axis_note": (
+            "batch_version<%d 행은 매뉴얼-only 채점(구 축) — 격자(현행) 성적과 비교 금지, 재실행 대상"
+            % _CURRENT_BATCH_VERSION
+        ) if stale_rows else None,
         "strategies": rows[:_CONTEXT_REPLAY_LIMIT],
     }
 

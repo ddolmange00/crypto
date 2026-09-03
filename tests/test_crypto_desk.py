@@ -1879,3 +1879,14 @@ def test_percent_first_performance_surfaces_are_wired():
     assert "fmtQuoteWithPct(a.total_realized_net, a.seed)" in ui
     assert "fmtQuoteWithPct(perf.today_realized, perf.seed)" in ui
     assert ui.count("fmtQuoteWithPct(") >= 5  # 정의 1 + 소비 4(누적·오늘·미실현·운영탭)
+
+
+def test_desk_batch_axis_version_tracks_replay_ssot():
+    """desk_data._CURRENT_BATCH_VERSION 은 replay 그래프를 데스크 런타임에 끌어오지 않으려는
+    상수 복제 — 드리프트는 이 테스트가 잠근다(SSOT = auto_trade.replay.batch.BATCH_VERSION)."""
+    import sys
+    sys.path.insert(0, str(Path("00_auto_trade/src").resolve()))
+    from auto_trade.replay.batch import BATCH_VERSION
+
+    import desk_data
+    assert desk_data._CURRENT_BATCH_VERSION == BATCH_VERSION

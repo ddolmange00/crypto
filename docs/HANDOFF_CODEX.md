@@ -70,10 +70,13 @@
 - **manage 계층** = review_priority: manual-only 모드(ManageMode)는 리플레이 전용
   seam — 라이브 조립이 non-LATTICE를 받으면 raise(transport+clock 지문). 건드리면
   2렌즈 REFUTE 필수.
-- 성적표 소비 시: batch_version 6 / report_version 4 / quant v2 기준(2026-09-02 CR-4 —
-  4/6 = 억제 크기 `manage_suppressed_by_action` + 낙폭 개명 `max_realized_drawdown_*`;
-  그 이전 판 3 = 소스 digest). 구판 행은 manage_mode 부재 = "격자 혼합 채점"이니 비교
-  금지(데스크가 라벨로 구분함).
+- 성적표 소비 시: batch_version 7 / report_version 5 / quant v2 기준(2026-09-03 대표님 (b) —
+  5/7 = 관리 권한이 런 파라미터화, **기본 LATTICE = 라이브 거울**·note 모드 의존;
+  4/6 = 매뉴얼-only 채점 + 억제 크기 `manage_suppressed_by_action` + 낙폭 개명
+  `max_realized_drawdown_*`; report 판 3 = 소스 digest). **축 구분: report_version ≤4 /
+  batch_version ≤6 = 전부 매뉴얼-only 채점 · report_version 5 / batch_version 7 = 모드
+  명시(기본 격자)** — 두 축은 관리 권한이 달라 비교 금지, 구판(manage_mode 부재)은
+  "격자 혼합 채점"이라 역시 비교 금지.
 - cProfile 시간값은 이 워크로드에서 ~5배 왜곡(호출 과다 코드 과대) — 성능 수치는
   perf_counter로. run_replay 기본 스텝 = **15m**(캠페인 표준은 5m — 혼동 실사고 있었음).
 - `pytest -q`는 pyproject addopts와 겹쳐 `-qq`가 되어 요약이 사라짐 —

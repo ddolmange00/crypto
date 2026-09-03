@@ -65,6 +65,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--handle", required=True, help="run_id·진행 상태를 쓸 JSON 경로")
     p.add_argument("--bundle", default=None, help="번들 파일명(bundles/ 안)")
     p.add_argument("--strategy", default=None, help="전략 id (번들 없이 기준 매뉴얼로 실행)")
+    # 기본값 리터럴 금지(safety REFUTE S3): 미지정(None)이면 아래에서 드라이버 SSOT
+    # (DEFAULT_REPLAY_MANAGE_MODE)로 해석한다 — 드라이버 기본이 바뀌어도 런처가 조용히
+    # 다른 축이 되는 이원화 차단. (driver 는 이 시점에 아직 임포트 전이라 직접 참조 불가.)
+    p.add_argument("--manage-mode", default=None, choices=("lattice", "playbook_only"),
+                   help="08 관리 권한 — 미지정=드라이버 기본(현행 lattice, 라이브 거울) / playbook_only(구 §1-B 매뉴얼 채점)")
     p.add_argument("--step", default="5m",
                    help="틱 간격. 기본 5m — 15m 은 짧은 레그 대기 전략을 관측 0 으로 "
                         "전멸시킨다(2026-08-02 실측, crypto_desk 판정값)")
@@ -88,6 +93,7 @@ def main(argv: list[str] | None = None) -> int:
     # ── 1. run_id 와 총 틱 수를 실행 **전에** 확정 ──────────────────────────
     try:
         from auto_trade.replay import driver
+        from auto_trade.manage.models import ManageMode
         from auto_trade.replay.bundle import load_bundle_file
         from auto_trade.replay.loader import load_dataset
 
@@ -117,6 +123,10 @@ def main(argv: list[str] | None = None) -> int:
         cfg = driver.RuntimeConfig(
             mode=driver.RuntimeMode.SHADOW, symbols=(manifest.symbol,)
         )
+        manage_mode = (
+            ManageMode(a.manage_mode) if a.manage_mode
+            else driver.DEFAULT_REPLAY_MANAGE_MODE
+        )
 
         run_id = driver._run_id(
             manifest_digest=manifest.digest,
@@ -128,6 +138,7 @@ def main(argv: list[str] | None = None) -> int:
             book_model=driver.DEFAULT_BOOK_MODEL,
             mark_price_interval="1m",
             runtime_source_digest=driver.runtime_source_content_digest(),
+            manage_mode=manage_mode,
         )
     except Exception as exc:
         return fail("prepare", exc)
@@ -146,6 +157,7 @@ def main(argv: list[str] | None = None) -> int:
         report = driver.run_replay(
             dataset_dir, config=cfg, bundle=bundle,
             runs_root=runs_root, step_interval=a.step,
+            manage_mode=manage_mode,
         )
     except Exception as exc:
         return fail("replay", exc)

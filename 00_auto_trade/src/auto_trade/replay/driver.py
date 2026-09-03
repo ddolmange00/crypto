@@ -118,9 +118,12 @@ _TICK_BUDGET_SECONDS = 86_400.0
 #: 성적표 스키마 판 — 2 = ``manage_mode``(이 런의 08 관리 권한), 3 = 실제 런타임 소스
 #: 바이트의 digest, 4 = 매뉴얼-only 억제 크기(``funnel.manage_suppressed_by_action`` +
 #: ``manage_mode_note``) + 실현-전용 낙폭 개명(``max_realized_drawdown_*`` — 구
-#: ``max_drawdown_*`` 는 미실현 미포함인데 무한정 이름이었다). 판 2 이하는 dirty tree 를
-#: 식별할 수 없고, 판 3 이하는 억제 크기를 말하지 않으므로 새 런과 재사용하지 않는다.
-REPORT_VERSION = 4
+#: ``max_drawdown_*`` 는 미실현 미포함인데 무한정 이름이었다). 판 5 = 관리 권한이 런
+#: 파라미터가 됐다(대표님 (b) 2026-09-03 — 기본 LATTICE = 라이브 거울, ``manage_mode``/
+#: ``manage_mode_note`` 는 이 런이 실제로 쓴 권한을 싣는다). 판 2 이하는 dirty tree 를
+#: 식별할 수 없고, 판 3 이하는 억제 크기를 말하지 않으며, 판 4 이하는 전부 매뉴얼-only
+#: 채점이므로 새(격자) 런과 같은 잣대로 비교하지 않는다.
+REPORT_VERSION = 5
 #: 집행 fidelity 등급 (lead 판정 2026-08-01, 11_replay/plan.md "게이트 진행" ⑤):
 #: "진입 집행 = 모델 체결 + fidelity 등급 명시(MODELED)로 우회 — R1-7 리포트에 등급 필수 인용".
 #: 어휘 SSOT 는 모델이 소유한다(등급 문자열이 두 곳에서 갈라지면 리포트가 거짓말한다).
@@ -135,13 +138,14 @@ BUNDLE_EFFECT_NONE = "none"
 BUNDLE_EFFECT_STRATEGY_FILTER = "strategy_filter"
 BUNDLE_EFFECT_PARAMETERS = "parameters"
 BUNDLE_EFFECT_PLAYBOOK = "playbook"
-#: 채점 관리 권한 — **모든 리플레이 런은 매뉴얼-only 다** (11_replay A4-b · Goal.md §1-B [확정]
-#: "동적 관리 폐기 — 관리는 매뉴얼(사전 선언)이 전부"). 격자의 재량 액션(트레일 tighten·비선언
-#: partial·ADD)은 집행되지 않고 사유와 함께 09 원장에 기록된다. 이것이 상수인 이유: 성적표는
-#: "전략+시나리오+매뉴얼" 묶음의 성적이어야 하고, 모드 선택지를 열어 두면 어떤 성적표가 격자를
-#: 함께 채점했는지가 다시 불분명해진다(A4-a 실측: 30일 런 하나에 tighten 21·partial 3 발화).
-#: 라이브는 이 값을 절대 받지 않는다 — ``build_runtime`` 이 라이브 조립에서 거부한다.
-REPLAY_MANAGE_MODE = ManageMode.PLAYBOOK_ONLY
+#: 리플레이 기본 관리 권한 = LATTICE (대표님 (b) 확정 2026-09-03: "지금 돌고 있는 봇 그대로를
+#: 백테스트로 검증" — 라이브 런타임의 유일 값과 동일 축). 구 §1-B "관리는 매뉴얼이 전부" 시절의
+#: 고정 상수(PLAYBOOK_ONLY, A4-b)는 이 개정으로 **선택 가능한 런 파라미터**로 강등됐다 —
+#: 매뉴얼-only 채점 연구는 ``run_replay(manage_mode=ManageMode.PLAYBOOK_ONLY)`` 로 그대로
+#: 가능하다. 격자 재량의 크기는 실측된 사실이다(A4-a: 30일 런 하나에 tighten 21·partial 3 발화)
+#: — 그래서 두 모드의 성적표는 같은 잣대로 비교하지 않고, run_id 가 mode 를 물고 있어 store 도
+#: 절대 섞이지 않는다. 라이브 조립은 ``build_runtime`` 가드로 여전히 LATTICE 만 받는다.
+DEFAULT_REPLAY_MANAGE_MODE = ManageMode.LATTICE
 #: 성적표가 실어 나르는 매뉴얼-only 채점 모드의 자기 한계 선언 (CR-4 2차 검수 MAJOR-2).
 #: 이 성적표가 shadow 승인의 근거 문서이므로, "격자를 껐다"는 사실만이 아니라 **껐을 때 무엇이
 #: 얼마나 억제됐는가**(``funnel.manage_suppressed_by_action``)와 그 카운트의 정직한 범위를
@@ -153,7 +157,7 @@ REPLAY_MANAGE_MODE = ManageMode.PLAYBOOK_ONLY
 #:   PARTIAL/EXIT 로 선출된 뒤 억제 — 격자였다면 TIGHTEN 이었을 조합).
 #: * 매뉴얼 스텝이 발화한 틱은 저널 사유가 ``playbook_*`` 로 대체돼(overlay 계약) 그 틱의
 #:   억제는 카운트에 없다 — 스텝을 선언한 번들의 카운트는 하한이다.
-REPLAY_MANAGE_MODE_NOTE = (
+PLAYBOOK_ONLY_MANAGE_MODE_NOTE = (
     "playbook_only: 08 lattice discretionary actions (trail tighten / undeclared partial / "
     "early-exit demotions / ADD) were NOT executed. funnel.manage_suppressed_by_action counts "
     "ONLY elected-then-suppressed actions (journal reason manual_only_suppressed:<action>); it is "
@@ -162,6 +166,27 @@ REPLAY_MANAGE_MODE_NOTE = (
     "production-point closure can change which action label gets counted, and a tick whose "
     "playbook step fired journals the step reason instead of the suppression."
 )
+LATTICE_MANAGE_MODE_NOTE = (
+    "lattice: the full 08 management lattice ran with the live runtime's authority "
+    "(trail tighten / partials / ADD / early-exit demotions all executed). "
+    "funnel.manage_suppressed_by_action is structurally empty in this mode (the manual-only "
+    "suppression gates never fire). KNOWN parity gap vs live (quant REFUTE 2026-09-03): the "
+    "credentialed macro context axis is dark in replay — bootstrap only assembles the macro "
+    "collector when no transport is injected, so MACRO_FAVORABLE_HOLD / add-macro-bias / "
+    "macro hold-floor extensions never fire here (the event-window axis IS live). Do NOT "
+    "compare this scorecard against playbook_only rows — the management axis differs."
+)
+
+
+def manage_mode_note_for(mode: ManageMode) -> str:
+    """성적표 note 는 실제로 돈 관리 권한이 소유한다 — 판 5에서 mode 별로 갈렸다."""
+    return (
+        PLAYBOOK_ONLY_MANAGE_MODE_NOTE
+        if mode is ManageMode.PLAYBOOK_ONLY
+        else LATTICE_MANAGE_MODE_NOTE
+    )
+
+
 #: 거래소 규칙(수량 격자) 등급 — 데이터셋 스냅샷을 서빙한 런.
 EXCHANGE_INFO_SNAPSHOT_GRADE = "SNAPSHOT_AT_DOWNLOAD"
 #: 스냅샷 없는 (구) 데이터셋 — 조립이 실측 폴백 표 + 최소치 상향 편향으로 내려간 런.
@@ -286,7 +311,8 @@ class ReplayFunnel:
     #: 매뉴얼-only 채점이 **선출 뒤 억제**한 격자 재량 액션의 크기 — ``{액션: 건수}``
     #: (09 저널의 ``manual_only_suppressed:<action>`` 행 집계). 이 필드가 0필드였을 때
     #: 성적표는 "격자를 껐다"고만 말하고 얼마나 껐는지 침묵했다(CR-4 MAJOR-2). 범위의 정직한
-    #: 한계는 :data:`REPLAY_MANAGE_MODE_NOTE` 가 소유한다(생산 지점에서 닫힌 대안은 미포함).
+    #: 한계는 :data:`PLAYBOOK_ONLY_MANAGE_MODE_NOTE` 가 소유한다(생산 지점에서 닫힌 대안은
+    #: 미포함). LATTICE 런에서는 억제 게이트가 아예 돌지 않아 구조적으로 빈 카운트다.
     manage_suppressed_by_action: Mapping[str, int] = field(default_factory=dict)
 
     def as_document(self) -> Dict[str, object]:
@@ -383,12 +409,13 @@ class ReplayReport:
     #: 이 런의 무기에 **실제로 얹힌** 파라미터 값. digest 만으로는 무엇을 바꿨는지 알 수 없으므로
     #: (같은 성적표를 나중에 다시 읽을 때 대조할 대상이 없다) 적용값 전량을 그대로 싣는다.
     bundle_parameter_overrides: Mapping[str, float] = field(default_factory=dict)
-    #: 이 런의 08 관리 권한 (:data:`REPLAY_MANAGE_MODE`). 성적표만 보고 "격자가 함께 채점됐는가"를
+    #: 이 런의 08 관리 권한 (런 파라미터 — 기본 :data:`DEFAULT_REPLAY_MANAGE_MODE`).
+    #: 성적표만 보고 "격자가 함께 채점됐는가"를
     #: 답할 수 있어야 한다 — 라벨 없는 성적표는 A4-a 의 실패(격자+매뉴얼 혼합 채점)를 반복한다.
-    manage_mode: str = REPLAY_MANAGE_MODE.value
+    manage_mode: str = DEFAULT_REPLAY_MANAGE_MODE.value
     #: 모드의 자기 한계 선언 — 무엇이 집행되지 않았고 억제 카운트가 무엇을/무엇만 세는지
-    #: (:data:`REPLAY_MANAGE_MODE_NOTE`). 성적표만 읽는 소비자가 카운트를 전수로 오독하지 않게 한다.
-    manage_mode_note: str = REPLAY_MANAGE_MODE_NOTE
+    #: (:func:`manage_mode_note_for`). 성적표만 읽는 소비자가 카운트를 전수로 오독하지 않게 한다.
+    manage_mode_note: str = LATTICE_MANAGE_MODE_NOTE
     report_version: int = REPORT_VERSION
 
     def as_document(self) -> Dict[str, object]:
@@ -436,6 +463,7 @@ def run_replay(
     book_model: Optional[ModeledBook] = DEFAULT_BOOK_MODEL,
     warmup_ticks: int = 0,
     max_ticks: Optional[int] = None,
+    manage_mode: ManageMode = DEFAULT_REPLAY_MANAGE_MODE,
 ) -> ReplayReport:
     """데이터셋 창을 종단 재생하고 :class:`ReplayReport` 를 돌려준다.
 
@@ -452,10 +480,13 @@ def run_replay(
       그렇게 하지 않으면 런의 앞부분은 "요구 창 미달"이 확정된 스캔을 반복할 뿐이다.
     * ``max_ticks`` — warmup 이후 앞 N 개만 도는 스모크용 절단.
 
-    **관리 권한은 고정이다** (:data:`REPLAY_MANAGE_MODE` = 매뉴얼-only): 이 런의 포지션은 시나리오가
-    선언한 좌표(보호 SL·도면 TP·무효화)와 번들 매뉴얼의 선언 스텝만이 지배하고, 08 격자의 재량
-    액션은 집행되지 않고 09 원장에 ``manual_only_suppressed:<action>`` 사유로 기록된다. 성적표의
-    ``manage_mode`` 가 그 사실을 싣는다.
+    **관리 권한은 런 파라미터다** (``manage_mode`` — 기본 :data:`DEFAULT_REPLAY_MANAGE_MODE` =
+    LATTICE, 대표님 (b) 2026-09-03): 기본 런은 라이브 런타임과 동일한 08 격자 전권으로 채점된다
+    ("지금 돌고 있는 봇 그대로"). ``ManageMode.PLAYBOOK_ONLY`` 를 주면 구 §1-B 채점 — 시나리오
+    선언 좌표(보호 SL·도면 TP·무효화)와 번들 매뉴얼의 선언 스텝만이 지배하고, 격자 재량 액션은
+    집행되지 않고 09 원장에 ``manual_only_suppressed:<action>`` 사유로 기록된다. 성적표의
+    ``manage_mode``/``manage_mode_note`` 가 실제 권한을 싣고, run_id 가 mode 를 물므로 두 모드의
+    store 는 섞이지 않는다.
 
     ``bundle`` = 실행 단위(전략+시나리오+관리매뉴얼). 주면 그 전략 **하나만** 조립하고, 선언한
     ``parameter_overrides`` 를 그 무기의 SPEC 파라미터에 얹고, 매뉴얼을 08 레인에 주입한다
@@ -464,6 +495,8 @@ def run_replay(
     리포트의 ``window_start``/``window_end`` 가 실제로 돈 구간을 말한다.
     """
     _refuse_invalid_parameter_overrides(bundle)
+    if not isinstance(manage_mode, ManageMode):
+        raise ReplayMisconfigured("manage_mode must be a ManageMode")
     # 데이터셋 로드가 길어져도 run identity 는 호출 시점의 dirty source tree 를 가리킨다.
     runtime_source_digest = runtime_source_content_digest()
     loaded = load_dataset(dataset_dir)
@@ -509,6 +542,7 @@ def run_replay(
         book_model=book_model,
         mark_price_interval=mark_price_interval,
         runtime_source_digest=runtime_source_digest,
+        manage_mode=manage_mode,
     )
     base_path = Path(runs_root) / run_id
     if base_path.exists() and any(base_path.iterdir()):
@@ -555,7 +589,7 @@ def run_replay(
         playbook=None if bundle is None else bundle.playbook,
         # 채점 권한 (A4-b): 이 런의 포지션은 시나리오 선언 좌표 + 선언 매뉴얼만이 지배한다.
         # 격자의 재량 액션은 집행되지 않고 09 원장에 사유와 함께 남는다(무엇을 억제했는지 셀 수 있다).
-        manage_mode=REPLAY_MANAGE_MODE,
+        manage_mode=manage_mode,
         quarter_cooloff_seconds=0.0,
         # authority 연결 재사용 (3라운드 perf, 2026-08-17 실측 5년 15m 600틱): kill 틱이 매 틱
         # authority 를 5.04회 연결·13.24문 실행하느라 13.26ms/틱(드라이브의 ~12~21%)을 썼고,
@@ -591,6 +625,7 @@ def run_replay(
             window_start=start,
             window_end=_instant(boundaries[-1]),
             ticks=len(boundaries),
+            manage_mode=manage_mode,
         )
         # 성적표를 런 store 옆에 남긴다: 리포트가 호출자의 메모리에만 있으면 그 런의 결과는
         # 프로세스가 끝나는 순간 사라진다(다음 슬라이스의 소비자 = 데스크 백테스트 화면).
@@ -766,6 +801,7 @@ def _build_report(
     window_start: datetime,
     window_end: datetime,
     ticks: int,
+    manage_mode: ManageMode = DEFAULT_REPLAY_MANAGE_MODE,
 ) -> ReplayReport:
     fills = runtime.effect_store.read_shadow_fills(
         as_of=window_end + timedelta(days=1)
@@ -781,6 +817,8 @@ def _build_report(
         step_interval=step_interval,
         config_digest=config.digest,
         runtime_source_digest=runtime_source_digest,
+        manage_mode=manage_mode.value,
+        manage_mode_note=manage_mode_note_for(manage_mode),
         funnel=_funnel(runtime, fills=fills, ticks=ticks, account=account),
         economics=_economics(fills=fills, account=account),
         fidelity=_fidelity(loaded, transport),
@@ -1026,6 +1064,7 @@ def _run_id(
     book_model: Optional[ModeledBook],
     mark_price_interval: str,
     runtime_source_digest: str,
+    manage_mode: ManageMode = DEFAULT_REPLAY_MANAGE_MODE,
 ) -> str:
     payload = json.dumps(
         {
@@ -1048,7 +1087,7 @@ def _run_id(
             # 관리 권한은 성적을 직접 바꾼다 (A4-b). id 에 넣지 않으면 격자로 채점된 옛 런 store 가
             # 같은 run_id 를 갖고, 배치의 "기존 리포트 재사용" 경로가 **매뉴얼-only 행에 격자 성적을
             # 조용히 되먹인다** — 재현성 축의 구멍이자 §3-O 조용한 폴백.
-            "manage_mode": REPLAY_MANAGE_MODE.value,
+            "manage_mode": manage_mode.value,
             # 실제 package source 바이트를 먹으므로 같은 commit 의 dirty tree 도 다른 런이다.
             "runtime_source_digest": runtime_source_digest,
         },
@@ -1074,7 +1113,10 @@ __all__ = [
     "DEFAULT_STEP_INTERVAL",
     "EXCHANGE_INFO_FALLBACK_GRADE",
     "EXCHANGE_INFO_SNAPSHOT_GRADE",
-    "REPLAY_MANAGE_MODE",
+    "DEFAULT_REPLAY_MANAGE_MODE",
+    "LATTICE_MANAGE_MODE_NOTE",
+    "PLAYBOOK_ONLY_MANAGE_MODE_NOTE",
+    "manage_mode_note_for",
     "REPORT_FILENAME",
     "EXECUTION_FIDELITY_GRADE",
     "REQUIRED_SERIES",

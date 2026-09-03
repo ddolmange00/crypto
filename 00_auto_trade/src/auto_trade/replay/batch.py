@@ -11,8 +11,9 @@
 읽어 온다(같은 입력 = 같은 결과 — R1-8 실측 계약). 산출 = ``data/replay/batches/<dataset_id>.json``
 (전략별 핵심 지표 + 각 run_id/디렉터리 포인터 — desk 전략 카드의 '백테스트' 슬롯이 소비).
 
-채점 권한: 모든 행은 **매뉴얼-only** 로 채점된다(``driver.REPLAY_MANAGE_MODE`` — 08 격자의 재량
-액션은 집행되지 않고 기록된다). 행·헤더의 ``manage_mode`` 가 그것을 싣는다.
+채점 권한: 모든 행은 **드라이버 기본 관리 권한**(``driver.DEFAULT_REPLAY_MANAGE_MODE`` — 대표님
+(b) 2026-09-03 개정으로 LATTICE = 라이브 거울)으로 채점된다. 행·헤더의 ``manage_mode`` 가 실제
+권한을 싣는다 — batch_version<=6(매뉴얼-only 채점)과는 관리 축이 달라 같은 잣대로 비교하지 않는다.
 
 과적합 가드: 5년 단일 창 성적으로 로스터를 고르면 홀드아웃이 0 이므로, 각 행은 성적표의
 **선언된 IS/OOS 분할**(``replay/report.py`` 의 :data:`~auto_trade.replay.report.OOS_HOLDOUT_FRACTION`)
@@ -45,7 +46,7 @@ from auto_trade.manage.playbook import ManagementPlaybook
 from auto_trade.replay.bundle import StrategyBundle
 from auto_trade.replay.driver import (
     DEFAULT_RUNS_ROOT,
-    REPLAY_MANAGE_MODE,
+    DEFAULT_REPLAY_MANAGE_MODE,
     REPORT_VERSION,
     ReplayStoreExists,
     runtime_source_content_digest,
@@ -69,7 +70,9 @@ DEFAULT_HISTORY_ROOT = "data/replay/strategy_history"
 #: 읽힌 단일 창 성적이다. 6 = 억제 크기(``manage_suppressed_by_action``) + 실현-전용 낙폭 개명
 #: (``max_realized_drawdown_fraction`` — 구 ``max_drawdown_fraction`` 은 미실현 미포함 한계를
 #: 이름이 숨겼다. report_version 4 와 같은 축).
-BATCH_VERSION = 6
+# 7 = 관리 권한 개정(대표님 (b) 2026-09-03): 기본 채점 = LATTICE(라이브 거울). 판 6 이하는
+# 전부 매뉴얼-only 채점이라 관리 축이 다르다 — 재사용·비교 금지(자동 재실행 대상).
+BATCH_VERSION = 7
 
 #: 배치 성적표의 **기준 관리 매뉴얼** — 번들이 매뉴얼을 주지 않은 전략은 이것으로 채점된다.
 #:
@@ -81,8 +84,10 @@ BATCH_VERSION = 6
 #: * ``01_flow_V3/11_replay/Goal.md`` §0 [확정] "포지션관리는 그냥 정해진 시나리오 안에서
 #:   돌아가게 … 너무 동적인거 조기청산 조기익절 이딴거 다 가져다 버리고 그냥 미리 정해진
 #:   시나리오 안에서 매매"(Goal.md:19-21).
-#: * 같은 문서 §1-B [확정] "동적 관리 폐기: 조기청산·조기익절 등 시나리오 밖 동적 개입 없음 —
-#:   관리는 매뉴얼(사전 선언)이 전부"(Goal.md:45-46).
+#: * 같은 문서 §1-B 원문 "동적 관리 폐기: 조기청산·조기익절 등 시나리오 밖 동적 개입 없음 —
+#:   관리는 매뉴얼(사전 선언)이 전부"(Goal.md:45-46 — **2026-09-03 대표님 (b) 로 개정됨**: 현행
+#:   기본 채점 = 격자/라이브 거울, 매뉴얼-only 는 선택 모드. 이 baseline 매뉴얼 자체는 그
+#:   선택 모드와 "격자 런의 유휴 틱 오버레이" 양쪽에서 여전히 유효한 자산이다).
 #: * 선행 측정 설계도 같은 축이다 — ``01_flow_V3/SYSTEM_AUDIT.md`` §15 "관리층을 의도적으로
 #:   전부 제거한 상태에서 진입 좌표의 품질만 잰다 · 손절 = 무기가 그린 invalidation.boundary
 #:   그대로 · 조기청산 **없음**"(SYSTEM_AUDIT.md:1913-1920). 한 축만 다르다: §15 는 익절을
@@ -97,14 +102,14 @@ BATCH_VERSION = 6
 #: 스텝을 가진 매뉴얼은 그것을 **선언한 번들**이 들고 오고(``playbooks=``), 그 성적표는 아래
 #: playbook 필드로 baseline 런과 구분된다.
 #:
-#: 채점 권한(A4-b 이후): 실행기는 여전히 유휴 틱에 **얹히지만**(``overlay_playbook`` 계약 불변),
-#: 리플레이 조립이 :data:`~auto_trade.replay.driver.REPLAY_MANAGE_MODE` = 매뉴얼-only 라서 **격자의
-#: 재량 액션(트레일 tighten·비선언 partial·ADD)이 집행되지 않는다** — 억제된 액션은 09 원장에
-#: ``manual_only_suppressed:<action>`` 사유로 남는다. 따라서 baseline 성적표는 "시나리오 선언 좌표
-#: (SL=무효화·TP=도면) + 안전 불변식"만으로 채점된 성적이다. A4-a 까지의 성적표(batch_version<=3)는
-#: 격자가 함께 채점된 혼합 성적이므로 새 행과 같은 잣대로 비교하지 않는다.
-#: 남은 한계: 라이브 08 격자 자체의 **철거**는 이 채점 결과를 보고 판정할 별도 작업이다
-#: (Goal.md §1-B "라이브 08_manage의 동적 격자는 이 방향이 백테스트로 검증된 뒤 매뉴얼 실행기로 대체된다").
+#: 채점 권한(대표님 (b) 2026-09-03, batch_version 7): 리플레이 조립 기본이
+#: :data:`~auto_trade.replay.driver.DEFAULT_REPLAY_MANAGE_MODE` = **LATTICE(라이브 거울)** 라서
+#: 격자 재량 액션(트레일 tighten·비선언 partial·ADD)이 라이브와 동일하게 집행·채점된다.
+#: 실행기는 여전히 유휴 틱에 얹힌다(``overlay_playbook`` 계약 불변). 매뉴얼-only 채점(구 §1-B,
+#: batch_version 4~6)이 필요하면 드라이버에 ``manage_mode=PLAYBOOK_ONLY`` 를 직접 준다 —
+#: 그 성적표와 격자 성적표는 관리 축이 달라 같은 잣대로 비교하지 않는다.
+#: (구 §1-B 는 "격자를 매뉴얼 실행기로 대체" 방향을 예고했으나 2026-09-03 개정으로 그 문장도
+#: 취소선 — 격자는 채점의 기본 축이 됐고, 철거/대체 판정 자체가 의제에서 내려갔다.)
 BASELINE_SCORING_PLAYBOOK = ManagementPlaybook.hold_to_scenario()
 
 
@@ -257,6 +262,17 @@ def _existing_report(
             run_id,
             observed_digest,
             expected_runtime_source_digest,
+        )
+        return None
+    # 3차 방어(safety REFUTE 2026-09-03 채택): 같은 판 안에서도 채점 모드가 다르면 다른 채점
+    # 계약이다 — run_id 소금이 유일 방어가 되지 않게 모드 동등도 명시 대조한다.
+    observed_mode = document.get("manage_mode")
+    if observed_mode != DEFAULT_REPLAY_MANAGE_MODE.value:
+        logger.warning(
+            "existing report %s was scored with manage_mode %r (batch scores %s) — not reused",
+            run_id,
+            observed_mode,
+            DEFAULT_REPLAY_MANAGE_MODE.value,
         )
         return None
     return document
@@ -449,7 +465,7 @@ def run_batch(
         "baseline_playbook": _playbook_document(BASELINE_SCORING_PLAYBOOK),
         # 이 배치가 요구한 관리 권한(드라이버 상수). 행마다 리포트가 말한 값이 따로 있으므로,
         # 둘이 다르면 그 행은 옛 리포트를 재사용한 행이다 — 헤더는 "무엇으로 채점하려 했는가"다.
-        "manage_mode": REPLAY_MANAGE_MODE.value,
+        "manage_mode": DEFAULT_REPLAY_MANAGE_MODE.value,
         # 이 배치가 쓴 홀드아웃 좌표(성적표 기본값 그대로 — 배치는 분할을 재정의하지 않는다).
         # 행의 ``split_boundary_at`` 이 그 좌표로 실제 계산된 경계 시각이다.
         "holdout_split": {

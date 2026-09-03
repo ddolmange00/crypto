@@ -3509,23 +3509,26 @@ function btRenderReport(rep) {
   // 이 성적이 어떤 관리 권한으로 나왔는가. 키가 없는 옛 리포트(판 1)는 격자와 함께 채점된 것이므로
   // '매뉴얼 전용'으로 읽히면 안 된다 — 부재를 명시한다.
   const mode = rep.manage_mode === 'playbook_only' ? '매뉴얼 전용(격자 재량 억제)'
-    : (rep.manage_mode || '채점모드 미기재(구 성적표)');
+    : (rep.manage_mode === 'lattice' ? '격자(라이브 거울)'
+      : (rep.manage_mode || '채점모드 미기재(구 성적표)'));
   // 억제 크기(report_version 4, CR-4 MAJOR-2): "격자를 껐다"만이 아니라 얼마나 껐는지를 화면이
   // 말한다. 키 부재 = 크기 미기재 구 성적표(0으로 위장하지 않는다). 범위 한계는 note(마우스 오버).
   const sup = (rep.funnel || {}).manage_suppressed_by_action;
   const supLine = (rep.manage_mode !== 'playbook_only' && !sup) ? '' : (() => {
+    // 격자(lattice) 런의 빈 dict 는 "측정된 0"이 아니라 "억제 게이트 자체가 미가동"이다
+    // (판 5 계약 — quant REFUTE 2026-09-03). 0건으로 표기하면 매뉴얼-only 행과 한 축으로 오독된다.
     const body = !sup ? '크기 미기재(구 성적표)'
       : (Object.keys(sup).length
         ? Object.entries(sup).map(([k, v]) => `${esc(k)} ${v}건`).join(' · ') + ' <span style="color:var(--tertiary)">(하한 — 근거는 마우스 오버)</span>'
-        : '0건');
+        : (rep.manage_mode === 'lattice' ? '해당 없음(격자 실행 — 억제 게이트 미가동)' : '0건'));
     return `<div class="kv"><span class="k">격자 억제</span><span class="v" style="font-size:12px" title="${(rep.manage_mode_note || '').replace(/"/g, '&quot;')}">${body}</span></div>`;
   })();
   const winRate = (e.wins + e.losses) > 0 ? (e.wins / (e.wins + e.losses) * 100).toFixed(1) + '%' : '—';
   return `<div class="card t1"><h3>백테스트 결과 <span class="note">run ${rep.run_id || ''} · 데이터 digest ${(ds.digest || '').slice(0, 12)} · 체결 등급 ${fi.execution || ''} · 관리 ${mode}</span></h3>
     <div class="strip" style="padding:4px 0 10px">
       ${cell('창', `${String(ds.window_start || '').slice(5, 16)} ~ ${String(ds.window_end || '').slice(5, 16)}`)}
-      ${cell('체결(청산)', (e.closes ?? '—') + '건', true)}
-      ${cell('승률', winRate, true)}
+      ${cell('청산 체결(부분 포함)', (e.closes ?? '—') + '건', true)}
+      ${cell('승률(포지션)', winRate, true)}
       ${cell('실현손익', fmtQuote(e.realized_pnl))}
       ${cell('수익률', e.return_fraction != null ? pct(e.return_fraction * 100) : '—')}
       ${cell('수수료', num(e.fees_paid))}
