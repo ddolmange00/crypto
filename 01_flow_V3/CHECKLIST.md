@@ -16,7 +16,7 @@ tags: [crypto, flow_v3, owner, command, verification]
 | 항목 | 판정 |
 |---|---|
 | V3 전체 | **🚀 V3 단독 정착(운영 cutover 2026-07-20 05:04) — V2 봇 중단 후 V2 코드 `5dbc104`로 전면 purge(대표님 지시)** |
-| 현재 작업 | (09-03) **실가동 관제·라이브 결함 수술.** 봇이 paper-shadow 로 실가동 중이라 순서는 라이브가 드러낸 결함이 정한다 — 현재 초점 = **결함 B**(entry/exit/manage/kill 네 레인이 공유하는 단일 reducer 스레드 병목). Phase 2-G0 promotion-grade 큐(P2-D0/I10a→O6→M7→D1)는 08-18 이후 진척 0 인 **열린 이월**이다. |
+| 현재 작업 | (09-03 저녁) **+30%/일 캠페인 1차 수술 = 디스크 완료·재기동 대기.** 사이징·관리 격자·진입 레인·신호 공급·데스크 5전선을 실코드로 수술했고(코어 28파일 + 데스크 4파일, PLAN §4 #13), 전부 **재기동 전 무효**. 다음 = 대표님 재기동 승인 → 첫 24h 실측 → 공격 티어 다이얼·`max_daily_loss_fraction` 판정(🔒) → 결함 B 수술. Phase 2-G0 큐는 열린 이월 유지. |
 | 최신 완료 증거 | (09-03) 리플레이 기본 채점 권한 = **LATTICE(라이브 거울)** 개정 `7260e210`(report 5/batch 7 · replay 53 + desk 64 passed) · 봇-앱 수명 분리 `29a4f031` · 모바일 데스크 보강 `72d7a781` · 결함 A(호스트 시계) 종결 · CR-2 관제 배선. 증거 = `pipeline/results/session_20260903_replay_lattice_and_cursor_sync.md`, `pipeline/results/session_20260903_cr2_control_wiring.md`. (08-21) Atlas Desk UI + crypto-first AI + Windows CP949 + **관찰 live structure/watch 재구성** 완료. 관찰 slice = 197 desk/API tests + 29 Windows/UTF-8 tests + chart 44/44 + safety PASS, public-read API 실측과 Chromium 1360/844/433 overflow 0, 격리 서버 종료·bot/order capability 0(2026-08-21). 데이터 plane = `pipeline/results/session_20260821_crypto_desk_data_update.md`, UI/watch = `pipeline/results/session_20260821_atlas_desk_ui_redesign.md`, AI/UX = `pipeline/results/session_20260821_crypto_first_brief_and_operational_ux.md`, Windows = `pipeline/results/session_20260821_windows_desktop_cp949_reopen_fix.md`. |
 | 아직 완료 아님 | Phase 2 승격용 evidence-capture·이월 계약 구현과 수익 게이트, purge 후 stale 참조·문서 정리(Phase 5 잔여) |
 
@@ -27,6 +27,7 @@ tags: [crypto, flow_v3, owner, command, verification]
 
 | 대표님 지시·의도 | 상태 | 확인 결과 | 상세·증거 |
 |---|---:|---|---|
+| (09-03) "하루 시드 대비 +30% — UI/브리핑/차트·매매 파이프라인·전략-시나리오·포지션관리 부족한 부분 싹 매꿔라" | 🟡 | 1차 수술 디스크 완료(PLAN §4 #13): 사이징 레그당 발자국·먼지 하한·06 승인 시점 호가 사이징 / trail 0.2R·TARGET_ZONE 부분청산·ADD 윈도/근접 핀 / band_drift 은퇴·심볼 점유 해제 / 확정봉 신선도·워터마크 흡수 / 데스크 위젯·브리핑·렌더. 2렌즈 REFUTE S0 0. **재기동 전 무효·효과 미측정** — 🔒 재기동·공격 티어·일일손실 킬 수치는 대표님 판정 | [세션 결과](../pipeline/results/session_20260903_thirty_percent_campaign.md) · [PLAN #13](PLAN.md#4-뭐부터-하나-작업-순서) |
 | (08-18) Replay 캠페인 중단, F축부터 진행 | ✅ | 캠페인 산출물 보존. F-1~F-6 코드·replay·정적/실브라우저 UI 계약과 적대검수 완료. 실제 Chrome 5면·차트·SRI 확인 후 단발 서버 종료 | [F축 큐](PLAN.md#4-뭐부터-하나-작업-순서) · [최종 증거](../pipeline/results/session_20260818_f_axis_completion.md) |
 | V3를 00~10 단일 구조로 처음부터 재구축 | ✅ | Phase 1 게이트 7/7·V3 단독 cutover 완료. M6 secondary는 완료, auto-reverse는 철거. 현 이월은 D0/I10a·O6 revision·M7·D1 | [게이트 감사](../pipeline/results/session_20260720_phase1_gate_audit.md) · [현행 G0 큐](PLAN.md#phase-2-g0-promotion-grade-evidence-큐-2026-08-18-현행-재분류) |
 | (07-19) 미커밋 작업 정리·커밋 + 워크트리 정리 | ✅ | V2 4일치 56파일 회귀 6건 근본수정 후 주제별 4커밋(`aca22a2`·`6fee37b`·`1ab1d03`·`10e9915`) + grok S1 봉합(`ccbb83f`) · 워크트리 3개 백업 후 제거·고아 테스트 삭제 | [42i-d 세션 결과 선행 작업 절](../pipeline/results/session_20260719_slice42id_soft_facts.md) |

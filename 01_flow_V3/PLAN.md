@@ -1,7 +1,7 @@
 ---
 type: board
 status: active
-updated: 2026-08-21
+updated: 2026-09-03
 tags: [crypto, flow_v3, plan, checklist, rebuild, aggressive, selectivity]
 ---
 # 01_flow_V3 — V3 세부 실행 계획 (PLAN)
@@ -131,6 +131,24 @@ V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 
 >    nearest historical resistance 76,007 부근(+1.10%, 3 touches), 203 desk/API tests + range 7 tests +
 >    chart 44/44 PASS, public-read only/order capability 0.
 >    증거=[Atlas Desk 세션 결과](../pipeline/results/session_20260821_atlas_desk_ui_redesign.md#watch-listing-history-resistance-follow-up---2026-08-21).
+>
+> 13. [~] **C-1 "+30%/일" 캠페인 1차 수술 (2026-09-03, 대표님 지시 "매매 파이프라인·전략-시나리오·포지션관리 부족한 부분 싹 매꿔라"):**
+>    실측 병목 4렌즈 감사(성과 법의학·데스크·관리·사이징) 뒤 코어 28파일+데스크 4파일 수술. 사이징 =
+>    레그당 증거금 발자국 `risk.per_leg_margin_fraction`(레버리지 솔버가 총 예산의 50~100%를 삼켜 1포지션
+>    봇이 되던 병) · 먼지 하한 `risk.min_size_fraction_of_intent` · 06 사이징 좌표 = 밴드 far-edge ∨ 승인
+>    시점 adverse top-of-book · `margin_capacity_exhausted` 정직 라벨. 관리 = `manage.trail_proof_r`(0.2R
+>    trail 전용) · TARGET_ZONE_REACHED P3 부분청산(정책 v4) · ADD 확인봉 윈도 `manage.add_confirm_window_bars`
+>    · secondary `pullback_room_ok`+근접 핀 · INVALIDATION_ZONE_APPROACHED 리스크-증가 차단 · 사유 5분리.
+>    진입 = band_drift N회 후 은퇴 `entry.band_drift_max_holds` + 심볼 점유 해제 + 체결 시점 호가 원장.
+>    신호 = 확정봉 age 기준 admission bound(stale 셀 13% 중 ≥49.5% 해제 증명) · 워터마크 같은날 역행 흡수.
+>    데스크 = 포지션 R/MFE/MAE/SL·TP 거리·비용 축·deny 전기간 census·깔때기·전략 payoff 위젯 + 브리핑
+>    crypto-first 재배치 + 렌더(관찰탭 TypeError·차트 재생성·17곳 diff 가드·hidden 폴링). 검수 =
+>    safety-auditor + quant-reviewer 2렌즈 REFUTE(S0 0, accepted S2 반영) + 로컬 deepseek 14b(구체 findings 0).
+>    **[~] 이유 = 재기동 전 라이브 무효 + 효과 미측정.** 기각·되돌림: INVALIDATION_ZONE 부분청산 승격(근거로
+>    기각), 블렌디드 스톱 R-재투영(해석적 no-op 증명 후 코드 전량 복원). 미착수 = 공격 티어 다이얼·
+>    `max_daily_loss_fraction`(대표님 판정) · maker/passive 실행·depth 분할 · 셀 졸업 coarse 재정의 ·
+>    watch 레인 reducer 시계 순서 결함 · per-tier venue bracket. 증거 =
+>    [세션 결과](../pipeline/results/session_20260903_thirty_percent_campaign.md).
 >
 > **현행 큐(2026-08-18):** P2-D0/I10a 증거 결속·복구 → O6 단일 revision → M7 operational
 > proposal → D1 promotion baseline → 보존 Replay/WFA·holdout → promotion-grade paper-shadow 검증.

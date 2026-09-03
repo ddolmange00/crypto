@@ -17,7 +17,7 @@ tags: [crypto, phase, roadmap, ssot]
 | Field | Value |
 |---|---|
 | Active Phase | **Phase 2-G0 — promotion-grade evidence closure.** F축은 2026-08-18 완료했고, 중단한 5년 Replay 캠페인의 런·데이터셋·Replay Lab은 보존한다. **2026-09-03 현재 실행선은 실가동 관제·라이브 결함 수술로 옮겨가 있다**(봇 paper-shadow 실가동 중) — 아래 promotion-grade 큐는 그대로 열린 이월이다. |
-| Immediate next task | **결함 B 수술(라이브 실측 발원):** entry/exit/manage/kill 네 레인이 단일 reducer 스레드(`_reducer_executor(max_workers=1)`)를 공유해 느린 잡 하나가 네 레인을 동시에 timeout 시킨다. 계측이 원인 잡을 실명으로 지목함(`manage on reducer pool run 2.09~3.17s`·`entry 2.70s`, 임계 2.0s). 그 뒤 **P2-D0/I10a**(multi-parent 보호 기대 topology·capture root/content digest·counterfactual·disk-full/backup recovery) → O6 → M7 → D1 |
+| Immediate next task | **(09-03 저녁) +30%/일 캠페인 1차 수술분의 승인 재기동·실측:** 사이징(레그당 증거금 발자국·먼지 하한·06 승인 시점 호가 사이징)·관리 격자(trail 0.2R·TARGET_ZONE 부분청산·ADD 윈도/근접 핀)·신호 공급(확정봉 신선도·워터마크 흡수)·데스크(위젯·브리핑·렌더)가 디스크에 있고 **재기동 전 무효**. 재기동 승인 뒤 첫 24h 실측(drift 중앙·deny census·manage 실행률·E[R])로 효과를 판정하고, 그 다음 **공격 티어 다이얼·`max_daily_loss_fraction`**(대표님 판정) → **결함 B 수술**(reducer 직렬 병목 — 계측 완료, 원인 잡 90% 미귀속) → P2-D0/I10a → O6 → M7 → D1. 증거 = `pipeline/results/session_20260903_thirty_percent_campaign.md` |
 | V3 target runtime | `paper-shadow @ mainnet public data` (주문·서명 코드 0) |
 | V2 cutover state | 운영 cutover 완료(07-20 05:04) — V2 봇 중단 · V2 코드는 `5dbc104`로 전면 purge(대표님 지시 선집행) |
 | Mainnet/live trading | 영구 차단 — 공개 시장데이터 읽기만 허용 |

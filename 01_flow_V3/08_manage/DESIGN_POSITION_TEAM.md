@@ -1613,6 +1613,16 @@ conviction_permits_alternate = conviction.n_groups > 0 and conviction.is_alive()
 `INVALIDATION_ZONE_APPROACHED` 가 P4 `HOLD` 로 들어오고 실제 축소·홀드·추가는 전 신호 맥락이 고른다
 (`manage/zone_facts.py:18-67`; 문헌 근거 = Gârleanu & Pedersen JF 2013 aim-portfolio 부분조정,
 `08_manage/research.md:189-193`). **owner 의 "어디 닿으면 딱 하는게 아니라"는 이미 절반 구현됐다.**
+
+> ⚠️ **2026-09-03 정정 (M1-2 — 이 문단의 전제가 라이브에서 반증됨).** "실제 축소·홀드·추가는 전 신호
+> 맥락이 고른다"는 전제가 성립하지 않았다: manage 저널 3,582행에서 실제 액션은 13건(0.36%)이고
+> `TARGET_ZONE_REACHED` 의 다른 맥락 소비자는 아무것도 고르지 않았다. P4 `HOLD` 는 격자 구조상 어떤
+> 액션도 만들 수 없으므로 "판단 개시"에는 **판단할 액션 후보가 최소 2개** 필요하다. 그래서
+> `TARGET_ZONE_REACHED` 는 `(base=PARTIAL_EXIT, conviction_action=TIGHTEN_STOP)` 로 승격됐다 —
+> 좌표가 판단을 열고 **degree/outlook 이 가지를 고른다**는 이 절의 원칙은 그대로이고(오히려 이제야
+> 실제로 집행된다), 바뀐 것은 고를 대상이 생겼다는 점이다. `INVALIDATION_ZONE_APPROACHED` 는 P4
+> `HOLD` 유지(기각 근거 = `priority._POLICY` 의 M1-3 판정 주석). 위 "격자 순서·정책표·라우팅 변경 0"
+> 행은 **S10 슬라이스 자체의 스코프 선언**이지 정책표의 영구 동결이 아니다.
 남은 절반 = 그 판단을 하는 주체가 "이 tick 의 불리언"이 아니라 "지속된 그림"이 되는 것 — 이 절이 그것이다.
 
 **기각한 대안 2개:**
