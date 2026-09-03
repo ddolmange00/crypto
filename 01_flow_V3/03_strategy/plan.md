@@ -547,3 +547,88 @@ subset 및 boot fail-closed는 `00_auto_trade/src/auto_trade/scenario/blueprint.
   CVD/GK 신규 hard gate는 기존 의미의 수렴이 아니므로 별도 검증 전 active 판단에 넣지 않는다.
 - [x] **N6 LONG 대칭:** C1/C2/A6의 구조 클래스를 같은 manifest ID 아래 공통 side-parametric
   blueprint/geometry 계약으로 대칭화했다. A6 funding은 SHORT legacy gate/LONG advisory-only로 보존한다.
+
+## 무기별 트리거 술어 전수 (2026-09-04 — 리테스트 이중요구 클래스 판정)
+
+19 무기 중 evaluators 를 선언한 19개 전수. 분류 축 = **밴드가 무엇인가**(방금 닫힌 봉인가,
+멀리 있는 구조 레벨인가) × **되돌림을 기다리는 것이 논지인가**. 되돌파 술어
+(`new_closed_reclaim_evaluator`, `entry/trigger.py:123-191`)는 LONG 확정에
+`candle.low <= band.high` 를 요구하므로 **가격이 이미 떠난 밴드**에 걸리면 굶는다.
+
+| 무기 | 트리거 술어 | 밴드 = | 논지 | 판정 |
+|---|---|---|---|---|
+| A_pullback_swing | closed reclaim | 되돌림 지지 레벨 | pullback | 정상 — 되돌림이 곧 논지 |
+| A5_htf_day_pullback | closed reclaim | 직전 돌파 **봉** | pullback continuation | 정상 — 봉 밴드는 후속 봉과 겹친다 |
+| A6_breakdown_short_swing | closed reclaim | 임펄스 **봉**(EMA20 이탈) | breakdown/breakout | 정상 — 봉 밴드. 라이브 진입 16건 실적(blueprint.py:178-184 기록) |
+| BM1_momentum_burst_scalp | closed reclaim | 얕은 되돌림 존 | momentum retrace | 정상 — 되돌림이 곧 논지 |
+| BM2_vol_contraction_scalp | mark inside band | squeeze 돌파 레그 | breakout | 정상 — 되돌파 요구 없음 |
+| BM3_day5m_transition_day | mark inside band | supertrend flip 레그 | continuation | 정상 |
+| **B_breakout_day** | closed reclaim | **돌파된 구조 레벨** | **breakout** | **결함 — 리테스트 이중요구. 2026-09-03 램프 5건 발화 0. 봉합 = 05_entry/plan.md §E-ACC** |
+| C1_topping_reversal_swing | closed reclaim | neckline 레벨 | neckline **retest** 반전 | 정상 — 리테스트가 곧 논지(트리거명이 그렇게 선언) |
+| C2_bear_continuation_swing | closed reclaim | neckline 레벨 | neckline **retest** 지속 | 정상 — 위와 동일 |
+| L1_fvg_reclaim_day | mark inside band | FVG 밴드 | imbalance reclaim | 정상 |
+| L2_naked_poc_magnet_scalp | mark inside band | 반전 body | mean reversion | 정상 |
+| L3_trendline_bounce_day | closed reclaim(경계 포함) | 투영 추세선 밴드 | trendline **retest** | 정상 — 리테스트가 곧 논지 |
+| L4_scalp3m_mr_scalp | mark inside + closed reclaim(leg2) | 반전 body / 외곽 포켓 | mean reversion | 정상 |
+| RF1/RF3/RF4/RF6 | mark inside band | 밴드 fade 존 | mean reversion | 정상 |
+| R_gex_reversal_scalp | closed reclaim | 반전 **봉** body | pin fade | 정상 — 봉 밴드 |
+| S_sweep_reversal_swing | closed reclaim | 스윕된 range edge **레벨** | sweep reclaim | **관찰(S2)** — detector 가 이미 `reclaim.close > level.hi` 를 요구하므로 B 와 같은 이중요구 형상이다. 다만 스윕 직후 가격이 레벨 바로 위라 후속 봉이 밴드를 다시 물 확률이 높고, 논지(에지 반전)상 되돌림 대기가 모순이 아니다. 실측 발화 표본 확보 후 재판정. |
+
+- **클래스 정의(§3-K):** "돌파/이탈/모멘텀 논지인데, detector 가 이미 확정봉 리테스트를
+  관측했음에도 05 가 **같은 리테스트를 다시** 요구하는 무기." 전 인스턴스 = `B_breakout_day`
+  1건(확정), `S_sweep_reversal_swing` 1건(관찰 — 논지상 정합이라 이번 슬라이스 제외).
+- **A6 가설 정정(§3-N):** 착수 시 A6 를 같은 클래스로 의심했으나 실코드 대조 결과 A6 의 진입
+  밴드는 **직전 임펄스 봉의 레인지**(blueprint.py:126 `PriceBand(leg.band.low, ...)`)이지 멀리
+  있는 구조 레벨이 아니다. 후속 봉은 직전 봉 레인지와 통상 겹치므로 술어가 굶지 않고, 실제로
+  라이브 진입 실적이 있다. **A6 는 이 클래스가 아니다.**
+
+## 스캔 기권 계측 정직화 (2026-09-04 — I-1/I-2/I-3)
+
+24h 실측(`data/auto_trade_runtime/scan_dispositions.sqlite3`, 11,877행 / 349,638 cell-observation)
+위에서 판정한 3건. **분모 자체는 옳았고, 분모를 읽는 라벨이 거짓이었다.**
+
+- [x] **I-1① 기권 사유의 particulars 기록.** 3대 사유(`missing_required_evidence` /
+  `no_usable_detection` / `regime_not_allowed`) 행의 `first_detail_json` 이 100% NULL —
+  "무기고가 섰다"만 남고 "무엇을 기다렸나"가 없어 지나간 프레임 없이는 튜닝 불가였다.
+  `app/scan.py::_abstention_detail` 이 **이미 판정된 값만 재기록**한다: 관측 regime + 허용
+  regime 집합(= `strategy/requirements.py` 가 한 그 비교), 부족한 evidence group 집합(=
+  `strategy/confluence.py` 가 계산한 `spec.required_evidence - group_scores`). 자기 사유가
+  발화한 셀에만 해당 키가 실린다.
+- [x] **I-1② 대표 사유 = 알파벳이 아니라 인과.** `learn/scan_disposition.py::classify_reasons`
+  의 tiebreak 이 사전순이라 `missing_required_evidence`("m") 가 `regime_not_allowed`("r") 를
+  이겼다 — **91,574 / 349,638 (26%)** 의 regime 차단 셀이 "근거 없음"으로 오라벨됐고,
+  `regime_not_allowed` 는 11,877행 중 대표 사유로 **단 한 번도** 나타나지 않았다.
+  `_CONSEQUENCE_REASONS`(두 evidence 코드 = 결과이지 원인 아님)를 뒤로 보내는 인과 랭크로 교체.
+  **5-way disposition 축은 불변**(랭크는 승리한 class **안에서만** 동작). 저장 의미가 바뀌므로
+  `CLASSIFIER_CODE_DIGEST` = `scan-disposition-v2`(구 v1 run 은 연장되지 않고 닫힌다).
+- [x] **I-1③ 시간대 분석.** dedup 행 구조·저장 비용은 그대로 두고
+  `SqliteScanDispositionStore.reason_hours()` 를 **읽기 전용**으로 추가했다(신규 테이블·writer
+  0). run 연장이 `max_observation_gap_seconds` 로 묶여 있어 run 내부 관측은 capture 축에서
+  1틱 오차 내 균일하므로, `baseline_arrival_rate` 가 이미 쓰는 window-intersection 가중을 버킷
+  경계에서 한 번 더 자르면 정확하다. `bucket_origin` + `bucket_seconds` 로 KST 시(時) 격자를
+  호출자가 지정한다(모듈이 timezone 을 추측하지 않는다).
+- [x] **I-2(부분) 관측 안 한 것을 관측했다고 말하지 않는다.** 요구조건 실패 시 evaluator 는
+  탐지기 로스터 전체를 건너뛰는데, `confluence` 는 그럼에도 `missing_required_evidence` +
+  `no_usable_detection` 을 붙여 **하지 않은 측정을 진술**했다(I-1② 오라벨의 원료). 이제
+  `combine_detections(evidence_gathered=False)` 로 그 두 코드를 붙이지 않는다 — 요구조건 코드가
+  전체 사유 집합이 되고 대표 사유가 진짜 원인이 된다. 판정(ABSTAIN)은 불변.
+- [ ] **I-2(본체) 요구조건 실패의 탐지기 단위 국소화 — 미착수(선언 부재로 차단).** 실패한
+  요구조건이 **어느 탐지기의 입력**인지는 코드 어디에도 선언돼 있지 않다: `Detector` 프로토콜은
+  `detector_id / strategy_id / evidence_group / produced_anchor_kinds` 만 요구하고
+  (`strategy/detector.py:68-75`), `WeaponManifest` 도 detector↔requirement 축을 들지 않는다
+  (`strategy/manifest.py:28-47`). 따라서 "15m 요구조건 실패 시 15m 을 안 읽는 탐지기는 계속
+  실행" 은 **추정 없이는 불가**이며 현행 전체 skip 이 fail-closed 로 유지된다. 착수 조건 =
+  `StrategySpec`/`WeaponManifest` 에 detector 입력 의존 선언을 additive 로 도입하고 19개
+  `weapons/*/manifest.py` 가 각자 선언(SSOT = 무기 자신; evaluator 에 중앙 매핑표를 두면
+  §7-8③ 이원화). 미선언 탐지기는 종전 전체 skip 유지.
+- [x] **I-3 시계 스큐로 만들어진 가짜 결함.** `required_field_receive_time_invalid` 24셀은
+  전부 **한 순간**(2026-09-02T21:58:29Z, seq 5317-5332, 두 심볼 연속 = 한 스캔 틱)에서 나왔다.
+  원인 = 수신 age 의 양끝이 서로 다른 `ExchangeClock` 오프셋으로 찍힌 벽시계 순간이다:
+  transport 는 GET 반환 시점 오프셋으로 `received_time` 을, `observe/capture.py` 는 모든 fetch
+  **뒤에** capture 시계를 찍는데, 그 사이 `app/ticks.py::clock_tick` 이 오프셋을 **낮추면**
+  capture 순간이 이미 찍힌 수신 순간보다 뒤로 밀린다 → 음수 age. 봉합 =
+  `strategy/requirements.frame_receive_reference` — 수신 age 를 **프레임 자신의 최신 수신 순간**
+  기준으로 재는다(정상 프레임은 byte-identical, 스큐 시 기준이 앞으로 이동 = 보수적 방향).
+  근본 치료는 monotonic duration(`FieldMeta.received_monotonic` 은 이미 있고
+  `observe/quality.py` 가 cache_age 를 그렇게 잰다)이지만 `SymbolSnapshot` 이 프레임의
+  `monotonic_now` 를 들고 있지 않아 `observe/models.py` 필드 추가가 선행돼야 한다 — **이월**.

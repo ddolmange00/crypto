@@ -229,3 +229,49 @@ rg -n "os\.getenv|submit_order|broker|quantity|notional|leverage|risk_cash" \
 8. watcher: `not_before` skip 분기 추가(필드는 기구현 — models.py:51 확인됨). expiry 의미론(inclusive)은 불변 — TTL 사이징으로 해소.
 9. **(3차 판정) B/S patience/TTL = 4500s** — 설계 의도 = "후속 M15 종가 4개 보장"인데 3600s는 inclusive expiry에서 4번째 종가(+3600)가 만료와 겹쳐 3개만 유효(off-by-one). 4500s로 4개 종가 보장(옵션2 — expiry 의미론 불변). 다이얼 성격 동일.
 10. **구현·독립검수 완료 (2026-07-17, Stage2 슬라이스9)**: 공용 빌더의 timing 하드코딩을 제거하고 B/S=`M15·4500s·source watermark not_before`, L3=`M15·900s·next-close not_before·detection TTL 1800s`, L1=`mark-window` evaluator로 조립했다. watcher는 expiry 우선순위를 보존한 채 `captured_at < not_before`만 skip하고 L3 evaluator만 `close_time >= not_before`를 사용한다(기존 B/S/BM1/L4의 strict source-bar exclusion 불변). 독립 REFUTE에서 발견한 **detector TTL split-authority**는 B/S 최솟값 4500s·L3 최솟값 1800s의 fail-closed parameter 계약으로 근본 봉합했다. B/S/L3/L1은 `ACTIVE`, L2만 canonical NakedPocFact watcher input 전까지 `DISABLED`다. 검증 범위는 양방향 B/S 네 번째 후속 M15 종가(+3600) 도달·정확한 +4500 expiry, L3 pre-boundary skip·exact-not_before 포함·정확한 +1800 expiry, L1 양방향 mark-window→intent 정적 production assembly다. **실제 `ScanPipeline` consumer 배선은 이 슬라이스의 완료 주장에 포함하지 않으며 `PLAN.md` Phase 3 잔여 항목으로 유지한다.**
+
+## E-ACC 수용(acceptance) 진입 경로 — 리테스트 이중요구 봉합 (2026-09-04)
+
+> 실측 근거: 2026-09-03 20:00~01:00 KST 램프(BTC +4.1%). 시나리오 5건(BTC·DOGE·SOL·XRP·ETH,
+> 전부 `B_breakout_day` LONG, 방향 5/5 정답)이 **전부 `breakout_retest` 대기로 사망**했다.
+> 생성 시 mark 는 밴드 위 +0.27%~+3.24%, 이후 최저가가 밴드에 닿은 사례 0/5.
+> 잔존 증거(runtime.sqlite3 `scenarios`/`scenario_legs`, read-only): B 시나리오 4건 중
+> 레그 3건 `expired`·1건 `waiting`, 발화 0.
+
+- **근본원인(코드 사실):** `entry/trigger.py:163-165` 의 되돌파 술어는 LONG 확정에
+  `candle.low <= band.high` 를 요구한다. `weapons/B_breakout_day/detectors.py:90-96` 의
+  `_setup` 은 **이미** 확정봉 리테스트(`retest.low <= level.hi*(1+tol)` ∧
+  `retest.close > level.hi`)를 요구하므로, 05 의 요구는 **같은 리테스트의 이중 요구**다.
+  수직 상승에서는 두 번째가 `max_wait_seconds=4500` 안에 성립하지 않는다.
+- **조치:** `B_breakout_day` blueprint 가 프레임마다 경로를 고른다.
+  - `breakout_acceptance` / `mark_inside_accepted_break_zone` — 마지막 **확정봉** 종가가
+    돌파 레벨 너머이고 진입→무효화 거리가 `1.50 x ATR(M15,14)` 이내일 때. 밴드 =
+    `[level.hi, close + 0.25 x ATR]`(숏 대칭), 무효화·목표 기하는 불변.
+  - `breakout_retest` — 그 외 전부(종전과 byte-identical).
+- **추격 방지(구조적·binary):** 수용 종가가 레벨에서 `1.50 x ATR` 넘게 달아났으면 경로
+  미성립 — 점수 임계가 아니라 "스톱이 구조가 아니라 변동성이 된" 기하 결격. 상수 출처 =
+  `weapons/A6_breakdown_short_swing` 의 `a6_atr_sl_mult=1.50`(레거시 `tier_thresholds.yaml`
+  `btc.{scalp,swing}.neutral.atr_sl_mult`). 시간축 추격 방지 = 수용 레그의 대기창 900s(1봉).
+- **레그가 아니라 밴드로 OR 를 표현한 이유(검토 후 기각 기록):** `risk/engine.py:169-183` 은
+  같은 심볼에 포지션이 있으면 LEG1 을, 부모(동측 포지션·동일 group 예약)가 없으면 LEG2 를
+  거부한다 → **대안 관계의 두 레그는 둘 다 primary 가 될 수 없다.** `leg.on_fail` 은 저장만
+  되고 형제 취소를 집행하지 않는다(`infra/scenario_store.py:460`). 수용 밴드의 근단을 돌파
+  레벨에 두면 "되돌아오면 리테스트 진입, 그대로 버티면 수용 진입"이 **한 레그**로 표현되고
+  이중 진입이 구조적으로 불가능하다.
+- **밴드를 옮긴 이유:** 밴드를 레벨에 둔 채 술어만 완화하면 05 는 발화하지만 07 이
+  영구 보류한다 — `entry/execution_policy.entry_region_verdict` 의 beyond-band 영역은
+  `[band.low, max(band.high, stop + max_fill_risk_drift x risk_per_unit)]` 인데, 이 무기의
+  얇은 SWING 밴드에서는 천장이 `band.high` 로 무너진다(라이브 BTC 밴드
+  [79522.3, 79539.9] vs 스톱 79513.5 = 리스크 단위 0.022%). 수용 종가에 앵커하면 리스크
+  단위도 ~0.3%(≈1 ATR)로 구조적 크기를 되찾는다.
+- **데이터 계약:** M15 요구 봉수 23 → `max(23, wilder_lookback(14)+1) = 141`
+  (A6/L1/L3/L4/BM1 과 동일 규약). 창이 모자라면 `warmed_wilder_atr` 이 None 이 되어 수용
+  경로가 **조용히** 영구 미성립이 되므로 다이얼이 아니라 요구 봉수가 계약을 진다.
+- **룩어헤드 0:** 수용 좌표는 `close_time <= coherent_watermark` 봉에서만 나온다. 모델
+  경계(`observe/models.validate_closed_candles`)가 이미 미마감 봉을 실은 스냅샷 생성을
+  거부하고, blueprint 가 `entry/trigger.py` 와 같은 규약으로 한 번 더 집행한다.
+- **잔여/미검증:** `1.50`(reach)·`0.25`(band buffer)·`900s`(patience) 는 **표본 축적 전
+  선언 prior** 다 — 실효 발화율·체결 슬리피지는 라이브 표본으로 재산출 대상. 리테스트 경로
+  자체의 0.02% 스톱(노이즈 이하) 문제는 **이 슬라이스가 고치지 않았다**(사이징·기하 소관).
+- **검증:** `tests/auto_trade/weapons/test_b_breakout_acceptance.py`(7건) +
+  `tests/auto_trade/{weapons,entry,strategy,scenario}` 전량 green.

@@ -180,3 +180,34 @@ $ PYTHONPATH=00_auto_trade/src python -m pytest tests/auto_trade -p no:cacheprov
 5. 셀 졸업 n_eff≥100 이 현 속도로 셀당 ≈7개월 — coarse 셀 재정의 + 빈도 회복 병행 필요(미착수).
 6. maker/passive 실행(전 무기 AGGRESSIVE_REQUIRED, 진입 슬리피지 평균 10.5bps vs 모델 1bps)·depth-aware
    분할 — 07/05 슬라이스 미착수.
+
+## 5. 2차 슬라이스 (09-04 00:5x KST~) — 대표님 지적 "밤(미장)에 활발한데 왜 낮에만 매매하나" 법의학
+
+재기동 후 뉴욕 세션(00:07~00:38 KST) 스캔 42회 전부 `cand=1 abstain=227` 을 "한밤이라 조용" 이라 오독한 것을
+대표님이 교정 → 세션 공급 법의학(opus, read-only, 24h 8,813 스냅샷·6심볼).
+
+| 사실 | 실측 |
+|---|---|
+| regime | `transition` **8,813/8,813(100%)** — Hurst 밴드 [0.4241,0.5759](i.i.d. 귀무 ±1.645σ)가 실측 1h Hurst 0.472~0.544 를 전부 덮어 항상 중립, 합의 규칙 "불일치→transition" 이 ADX 판정(65.2%)을 전량 폐기 |
+| 사망 무기 | TREND 전용 A_pullback·BM1·C2 + RANGE 전용 L4·RF1 = 5종 24h `regime_not_allowed`(=로그의 60 = 5×6×2) |
+| +4.1% 램프(20~01 KST) | 진입 1건(균일 기대 5.99). 시나리오 5건 전부 B_breakout_day LONG(방향 5/5 정답), 전부 `breakout_retest` 대기 미발화 — 트리거가 "15m 봉 저가가 밴드 상단 되돌림" 하나뿐 |
+| `missing_required_evidence` | 데이터 부재 아님 = 탐지기 미발화(no_usable_detection 과 항상 동반). 15m stale 952건은 17무기×56 균등 = 프레임 사건이 evaluator all-or-nothing 으로 무기고 전체에 증폭 |
+| 세션 인지 | 코드에 없음(`observe/us_session.py` 소비자 0). 낮/밤 편중은 세션 무지가 아니라 위 두 결함의 그림자. n=22 라 낮/밤 차이 자체는 통계 미확립 |
+| 관측 공백 | 01:27~06:47 KST(뉴욕 오후) 봇 정지 — 새 코드로 맞는 첫 온전한 미국 세션 = 09-04 밤 |
+
+착수 = 코더 3(regime 합의·Hurst 실측 밴드 + 백필 측정 / 돌파 무기 종가-수용 진입 경로 + 리테스트 전용 클래스 전수 /
+기권 계측 정직화·요구조건 실패 증폭 봉합·시계 스큐). OpenCode 무료 모델(nemotron-3-ultra·big-pickle) 검수 병행 —
+nemotron 1차: S1 2건은 의도된 기본값 변경(rejected), S2 1건 accepted(`sizing_reference_unusable` 주석 정정).
+
+### 5-a. OpenCode 무료 모델 검수 결과(모델-독립 채널, 대표님 지시)
+| 런 | 결과 |
+|---|---|
+| nemotron-3-ultra-free × risk/entry diff (2회) | S1 2건 = "기본값 byte-identical" 불변식을 검수 프롬프트에 과하게 적은 탓 — 먼지 하한 0.25·band_drift 3 은 의도된 기본 거동 변경(rejected) · **accepted**: `sizing_reference_unusable` 주석 오류(정정) · `band_drift_max_holds` 가 bool True 를 1 로 통과(정정) · rejected: READY 이탈 후 복귀 streak 우회(outbox 터미널), crossing_price 불일치(Optional·의도), drift 1.8R 현금 상한 변경 주장(수량 재유도로 불변 — quant 증명), RESTING 이 streak 리셋(maker 체결 대기는 정당 점유) · **latent 기록**: 게이트(mid)·진입 레인(crossing_price) 영역 판정 비대칭으로 같은 심볼 READY intent 2건 가능 — 06 예약 dedup 이 backstop(safety S2-3 과 동일 축) |
+| big-pickle × manage diff | S1 2건 = 같은 불변식 오해(rejected) · **accepted**: 쿠션 캡 주석 "두 bound 의 min" → 실코드는 governing bar 1개 선택(기능 동치, 문구 정정) · could_not_break: 스톱 후퇴·킬 우회·NaN/0폭 밴드·윈도 off-by-one·시그니처 호출부 전수 |
+
+### 5-b. 2차 슬라이스 수술 결과 (09-04 새벽, 코더 3 — 보고 전 중단됐으나 편집·표적 테스트는 완료, lead 가 diff 직접 검수)
+- **regime 합의 교정**(`observe/conditions.py`): 축 판정을 trend/range(결정적)·neutral(밴드 안)·abstain(계산불가) 4상태로 분리, **중립·기권 축은 반대표가 아니라 기권** — 결정적 축 1개면 그 라벨, 둘 결정적·불일치면 transition, 둘 다 계산불가면 UNKNOWN. Hurst 롤링 분위수 밴드는 **측정 후 의도적 미채택**(실측 24h 9,335행 Hurst 0.469~0.544, 심볼 분산 0.008~0.013 = 추정 오차 0.046 의 1/3.5~1/6 → 어떤 밴드도 신호/노이즈 분리 불가; 분위수 밴드의 ADX 일치율이 창 길이에 따라 43.9%↔59.3% 로 뒤집힘 = 피팅 아티팩트). 진짜 결함은 "침묵 축을 반대표로 셈" 하나. evidence 라인에 `adx_axis=`/`hurst_axis=` 추가(감사 가능).
+- **B_breakout_day 수용(acceptance) 진입**(`weapons/B_breakout_day/*`): 마지막 확정 15m 봉 종가가 레벨 너머이고 진입→무효화 거리 ≤ 1.5 ATR(기존 A6 `atr_sl_mult` 재사용 — 구조적 결격, 점수 아님)이면 밴드 = [레벨, 종가+0.25 ATR], 트리거 = mark-inside(대기 900s = 15m 1봉, 다음 봉이 닫히면 새 종가로 재-materialize). 아니면 종전 리테스트 경로(byte-identical). 두 레그 대안은 06 `symbol_position_exists`/LEG2 규칙과 충돌해 기각 — 근단이 레벨인 단일 밴드로 "먼저 닿는 쪽" 표현. 리테스트는 탐지 단계에서 이미 요구돼 05 에서 이중 계수였음을 실코드로 확정.
+- **기권 계측 정직화**(`learn/scan_disposition.py` v2·`app/scan.py`·`strategy/confluence.py`·`evaluator.py`): 대표 사유 = 알파벳 → 인과 순위(consequence 코드 `missing_required_evidence`/`no_usable_detection` 은 항상 후순위; 24h 349,638 셀관측 중 26% 가 regime 차단인데 전부 "no evidence" 로 오라벨돼 있었음), 요구조건 실패 시 `evidence_gathered=False` 로 정직 기록(탐지기 미실행을 "증거 없음" 으로 꾸미지 않음), `reason_hours()` 시간대 뷰(기존 행의 pro-rata 읽기 — 새 테이블·writer 0). evaluator all-or-nothing 은 탐지기 입력 의존 선언이 없어 fail-closed 유지(보고).
+- REFUTE 반영: `sizing_reference_unusable` 주석 · `band_drift_max_holds` bool 거부(+테스트) · 쿠션 캡 주석.
+- **전체 회귀: 6,122 passed, 1 skipped (494.95s)**. 재기동 전 무효 — 승인 대기.
