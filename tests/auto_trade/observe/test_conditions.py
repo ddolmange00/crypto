@@ -90,15 +90,37 @@ def _funding(value, quality=FieldQuality.VALID):
 # Regime cell fixtures. 520 bars because the Hurst axis reads a PINNED 480-return suffix
 # (conditions._HURST_RETURN_WINDOW) and abstains below it — the band is derived from the null sigma
 # measured at exactly that length, so judging a shorter window against it would be silently wrong.
-# Re-validated 2026-08-10 under the Anis-Lloyd-corrected estimator and the derived band:
-#   uptrend      adx=100.0  hurst=0.913 -> both trend
-#   sine         adx=15.5   hurst=0.097 -> both range
-#   drift+sine   adx=23.4   hurst=0.380 -> middle vs range = disagree -> TRANSITION
-#   n=10         both axes uncomputable -> UNKNOWN
+# Re-validated 2026-08-10 under the Anis-Lloyd-corrected estimator and the derived band, then again
+# 2026-09-04 under the "a neutral axis defers" consensus (conditions._classify_regime):
+#   uptrend      adx=100.00 hurst=0.913 -> both decisive trend      -> TREND
+#   sine         adx=15.75  hurst=0.097 -> both decisive range      -> RANGE
+#   drift+sine   adx=23.92  hurst=0.380 -> ADX neutral, Hurst range -> RANGE (was TRANSITION)
+#   noisy drift  adx=62.96  hurst=0.505 -> ADX trend, Hurst neutral -> TREND  (was TRANSITION)
+#   chop drift   adx=20.88  hurst=0.482 -> both neutral             -> TRANSITION
+#   n=10         both axes uncomputable                             -> UNKNOWN
 _TREND = [100.0 + i * 0.7 for i in range(520)]
 _RANGE = [100.0 + 4.0 * math.sin(i / 2.0) for i in range(520)]
 _TRANSITION = [100.0 + 0.05 * i + 2.0 * math.sin(i / 3.0) for i in range(520)]
 _TINY = [100.0 + i for i in range(10)]
+
+
+def _drifting_walk(seed, drift=0.0025, sigma=0.010, bars=520):
+    """Geometric random walk with drift — the shape live H1 crypto actually has.
+
+    Its Hurst sits inside the null band (it IS a random walk) while its ADX can be very high,
+    so it is the fixture that reproduces the 2026-09-03 live pathology directly.
+    """
+    rng = random.Random(seed)
+    closes = [100.0]
+    for _ in range(bars):
+        closes.append(max(1.0, closes[-1] * math.exp(drift + rng.gauss(0, sigma))))
+    return closes[1:]
+
+
+#: adx=62.96 (decisive trend) with hurst=0.505 (dead centre of the null band).
+_TREND_NEUTRAL_HURST = _drifting_walk(4)
+#: adx=20.88 (inside the ADX middle band) with hurst=0.482 (inside the Hurst null band).
+_BOTH_NEUTRAL = _drifting_walk(7)
 
 
 @pytest.mark.parametrize(
@@ -106,7 +128,9 @@ _TINY = [100.0 + i for i in range(10)]
     [
         (_TREND, MarketRegime.TREND),
         (_RANGE, MarketRegime.RANGE),
-        (_TRANSITION, MarketRegime.TRANSITION),
+        (_TRANSITION, MarketRegime.RANGE),
+        (_TREND_NEUTRAL_HURST, MarketRegime.TREND),
+        (_BOTH_NEUTRAL, MarketRegime.TRANSITION),
         (_TINY, MarketRegime.UNKNOWN),
     ],
 )
@@ -115,6 +139,81 @@ def test_regime_two_axis_consensus_matrix(closes, expected):
         candles_1h=_candles_from_closes(closes), funding=None, captured_at=CAPTURED_AT
     )
     assert result.primary_regime is expected
+
+
+def test_neutral_axis_defers_to_the_decisive_one_instead_of_forcing_transition():
+    """실사고 재발 방지(2026-09-03, 24h·8,939 스냅샷): regime=transition 100%.
+
+    Hurst 는 라이브 1h 크립토에서 귀무 밴드를 **한 번도** 벗어나지 못했고(밴드 밖 0/8,939), 구
+    합의규칙은 그 '중립'을 '불일치'로 세어 ADX 가 판정한 64.8% 를 전량 폐기했다. 중립은 반대의견이
+    아니라 **의견 없음**이므로 결정적인 축이 판정을 가져간다.
+    """
+    result = classify_market_conditions(
+        candles_1h=_candles_from_closes(_TREND_NEUTRAL_HURST),
+        funding=None,
+        captured_at=CAPTURED_AT,
+    )
+    line = next(e for e in result.evidence if e.startswith("regime="))
+    assert "adx_axis=trend" in line and "hurst_axis=neutral" in line, line
+    assert result.primary_regime is MarketRegime.TREND
+
+    # 거울상: ADX 가 중립이고 Hurst 만 결정적이면 Hurst 가 판정한다.
+    mirrored = classify_market_conditions(
+        candles_1h=_candles_from_closes(_TRANSITION),
+        funding=None,
+        captured_at=CAPTURED_AT,
+    )
+    mirror_line = next(e for e in mirrored.evidence if e.startswith("regime="))
+    assert "adx_axis=neutral" in mirror_line and "hurst_axis=range" in mirror_line, mirror_line
+    assert mirrored.primary_regime is MarketRegime.RANGE
+
+
+def test_transition_requires_two_decisive_axes_that_disagree():
+    """TRANSITION 은 '진짜 충돌' 자리다 — 두 축이 **둘 다 결정적이고** 서로 반대일 때만."""
+    result = classify_market_conditions(
+        candles_1h=_candles_from_closes(_TREND),
+        funding=None,
+        captured_at=CAPTURED_AT,
+        # ADX=100(trend) 는 그대로 두고 Hurst=0.913 을 range 쪽으로 강제해 결정적 충돌을 만든다.
+        dials={
+            "conditions.regime_hurst_range": 0.95,
+            "conditions.regime_hurst_trend": 0.96,
+        },
+    )
+    line = next(e for e in result.evidence if e.startswith("regime="))
+    assert "adx_axis=trend" in line and "hurst_axis=range" in line, line
+    assert result.primary_regime is MarketRegime.TRANSITION
+
+
+def test_both_axes_neutral_is_transition_not_a_manufactured_label():
+    """두 축 모두 밴드 안 = 아무도 판정하지 않았다 → TRANSITION(라벨을 지어내지 않는다)."""
+    result = classify_market_conditions(
+        candles_1h=_candles_from_closes(_BOTH_NEUTRAL),
+        funding=None,
+        captured_at=CAPTURED_AT,
+    )
+    line = next(e for e in result.evidence if e.startswith("regime="))
+    assert "adx_axis=neutral" in line and "hurst_axis=neutral" in line, line
+    assert result.primary_regime is MarketRegime.TRANSITION
+
+
+def test_abstaining_hurst_lets_a_decisive_adx_label_both_directions():
+    """기권(계산 불능·None)도 중립과 같은 취급 — 남은 축이 판정한다. 양방향 모두 못박는다."""
+    ranged = classify_market_conditions(
+        candles_1h=_candles_from_closes(_RANGE[:200]),
+        funding=None,
+        captured_at=CAPTURED_AT,
+    )
+    range_line = next(e for e in ranged.evidence if e.startswith("regime="))
+    assert "hurst=none" in range_line and "hurst_axis=abstain" in range_line, range_line
+    assert ranged.primary_regime is MarketRegime.RANGE
+
+    trending = classify_market_conditions(
+        candles_1h=_candles_from_closes([100.0 + i * 0.5 for i in range(200)]),
+        funding=None,
+        captured_at=CAPTURED_AT,
+    )
+    assert trending.primary_regime is MarketRegime.TREND
 
 
 def test_hurst_reads_increments_not_price_levels():
@@ -147,13 +246,24 @@ def test_hurst_reads_increments_not_price_levels():
 
 
 def test_regime_unknown_only_on_inability_not_disagreement():
-    # Disagreement (adx middle, hurst trend) must be TRANSITION, never UNKNOWN — an
-    # over-eager UNKNOWN would silence every downstream weapon.
+    # Decisive disagreement must be TRANSITION, never UNKNOWN — an over-eager UNKNOWN would
+    # silence every downstream weapon. UNKNOWN is reserved for "neither axis is computable".
     result = classify_market_conditions(
-        candles_1h=_candles_from_closes(_TRANSITION), funding=None, captured_at=CAPTURED_AT
+        candles_1h=_candles_from_closes(_TREND),
+        funding=None,
+        captured_at=CAPTURED_AT,
+        dials={
+            "conditions.regime_hurst_range": 0.95,
+            "conditions.regime_hurst_trend": 0.96,
+        },
     )
     assert result.primary_regime is MarketRegime.TRANSITION
     assert result.primary_regime is not MarketRegime.UNKNOWN
+    # 두 축이 모두 밴드 안(중립)일 때도 UNKNOWN 이 아니라 TRANSITION 이다.
+    neutral = classify_market_conditions(
+        candles_1h=_candles_from_closes(_BOTH_NEUTRAL), funding=None, captured_at=CAPTURED_AT
+    )
+    assert neutral.primary_regime is MarketRegime.TRANSITION
 
 
 def test_regime_single_axis_when_hurst_needs_more_bars_than_adx():

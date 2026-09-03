@@ -131,7 +131,23 @@ def combine_detections(
     evaluated_at: datetime,
     situation_hint: str,
     external_disqualifiers: Iterable[str] = (),
+    evidence_gathered: bool = True,
 ) -> StrategyOpinion:
+    """Group this side's detections into one opinion, or say exactly why it abstains.
+
+    ``evidence_gathered=False`` means the caller SKIPPED the detector roster for this frame
+    (``strategy/evaluator.py`` does that when a declared observation requirement failed), so no
+    evidence verdict may be pronounced: ``missing_required_evidence`` and ``no_usable_detection``
+    are findings about detections that were looked for and not found, and appending them to a cell
+    whose detectors never ran states a measurement the bot never made. The live denominator shows
+    what that costs — 91,574 of 349,638 cell-observations over 24h carried ``regime_not_allowed``
+    and were nevertheless filed under ``missing_required_evidence`` (2026-09-03 read of
+    ``scan_dispositions.sqlite3``), because the fabricated code sorts first. The requirement codes
+    the caller passes in stay the whole reason set, so nothing is lost and the primary reason is the
+    real cause. Fail-loud rather than fail-open: a skipped roster with no external disqualifier
+    would leave the opinion disqualifier-free and therefore a CANDIDATE with zero detections, so it
+    is refused here instead of reaching :class:`StrategyOpinion`'s own guard.
+    """
     if evaluated_at.tzinfo is None or evaluated_at.utcoffset() is None:
         raise ValueError("evaluated_at must be timezone-aware")
     ordered = tuple(sorted(detections, key=lambda item: item.detector_id))
@@ -154,6 +170,10 @@ def combine_detections(
     scores = _group_scores(usable)
     missing = spec.required_evidence - frozenset(scores)
     disqualifiers = list(external_disqualifiers)
+    if not evidence_gathered and not disqualifiers:
+        raise ValueError(
+            "a skipped detector roster must carry the disqualifier that skipped it"
+        )
     if side_conflict:
         disqualifiers.append("side_conflict")
     if stale:
@@ -164,9 +184,9 @@ def combine_detections(
         for anchor in detection.micro_anchors
     ):
         disqualifiers.append("stale_micro_anchor")
-    if missing:
+    if evidence_gathered and missing:
         disqualifiers.append("missing_required_evidence")
-    if not usable:
+    if evidence_gathered and not usable:
         disqualifiers.append("no_usable_detection")
 
     disposition = (

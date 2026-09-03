@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from datetime import datetime
 from typing import Tuple
 
 from auto_trade.observe.quality import FieldQuality
@@ -45,6 +46,45 @@ def effective_candle_bars(spec: StrategySpec, requirement: CandleRequirement) ->
     return required
 
 
+def frame_receive_reference(context: DetectionContext) -> datetime:
+    """The instant a field's RECEIVE age is measured against — one reference per frame.
+
+    Why not ``evaluated_at`` alone (2026-09-02 라이브 사고, scan_dispositions seq 5317-5332): both
+    ends of that subtraction are wall-clock instants produced by ``ExchangeClock.now()``, which adds
+    the offset measured AT READ TIME. ``observe/capture.py`` stamps each field's ``received_time``
+    inside the transport as its GET returns, then reads the single capture clock only after every
+    fetch; ``app/ticks.py::clock_tick`` re-measures the offset on its own worker. So a refresh that
+    LOWERS the offset between a field's receipt and the capture clock moves the capture instant
+    backwards relative to receipts already stamped under the older, larger offset — and the field
+    reports a NEGATIVE age it never had. One such step produced all 16 cells of that live event,
+    across two symbols of one tick, on funding_rate / taker_buy_sell_ratio / crowd_top_divergence.
+
+    The repair is the comparison basis, not the bound (same reasoning as
+    ``observe/sources/exchange_clock.py``'s own thesis and as the candle admission bound above):
+    measure the receive age against the frame's OWN newest receipt whenever that receipt leads the
+    capture clock, so both ends of the subtraction come from the same stamping stream. Consequences,
+    stated rather than hidden:
+
+    * healthy frames are byte-identical — every receipt precedes the capture clock, so the reference
+      IS ``evaluated_at``;
+    * under a backward offset step the reference moves FORWARD, i.e. every other field's measured
+      age grows. The error direction is conservative (a field can only look staler, never fresher),
+      which is the correct direction for a fail-closed gate;
+    * negative receive ages become unreachable by construction. The ``< 0`` branch in
+      :func:`_age_reason` is kept as a fail-loud guard, not as an expected outcome.
+
+    The genuine cure is a duration on the monotonic clock (``FieldMeta.received_monotonic`` already
+    exists and ``observe/quality.py::assess_quality`` already grades ``cache_age`` that way), but
+    ``SymbolSnapshot`` does not carry the frame's ``monotonic_now``, so a monotonic receive age needs
+    an ``observe/models.py`` field this module cannot add on its own.
+    """
+    latest = max(
+        (observed.meta.received_time for observed in context.snapshot.fields.values()),
+        default=context.evaluated_at,
+    )
+    return max(context.evaluated_at, latest)
+
+
 def _age_reason(prefix: str, name: str, age: float, maximum: float) -> str | None:
     if not math.isfinite(age) or age < 0:
         return f"{prefix}_time_invalid:{name}"
@@ -79,6 +119,7 @@ def requirement_disqualifiers(context: DetectionContext) -> Tuple[str, ...]:
     spec = context.strategy
     snapshot = context.snapshot
     reasons = []
+    receive_reference = frame_receive_reference(context)
 
     if snapshot.market_conditions.primary_regime not in spec.allowed_regimes:
         reasons.append("regime_not_allowed")
@@ -115,7 +156,7 @@ def requirement_disqualifiers(context: DetectionContext) -> Tuple[str, ...]:
         reason = _age_reason(
             "required_field_receive",
             requirement.name,
-            (context.evaluated_at - observed.meta.received_time).total_seconds(),
+            (receive_reference - observed.meta.received_time).total_seconds(),
             requirement.max_receive_age_seconds,
         )
         if reason:
@@ -220,4 +261,4 @@ def requirement_disqualifiers(context: DetectionContext) -> Tuple[str, ...]:
     return tuple(sorted(set(reasons)))
 
 
-__all__ = ["requirement_disqualifiers"]
+__all__ = ["frame_receive_reference", "requirement_disqualifiers"]

@@ -1,11 +1,12 @@
 """Manifest for the active B_breakout_day weapon."""
 
+from auto_trade.observe.indicators import wilder_lookback
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
 from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
 
-from .blueprint import BreakoutDayBlueprint
+from .blueprint import _ATR_PERIOD, BreakoutDayBlueprint
 from .detectors import BreakoutAcceptanceDetector, BreakoutFlowQualityDetector
 from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
@@ -23,7 +24,17 @@ SPEC = StrategySpec(
     state=StrategyState.ACTIVE,
     allowed_regimes=frozenset({MarketRegime.TREND, MarketRegime.TRANSITION}),
     candle_requirements=(
-        CandleRequirement(Timeframe.M15, 23, 900.0, GapPolicy.REJECT),
+        # 23 = detector 의 3봉 패턴 + 20봉 볼륨 baseline. blueprint 의 수용 존은 그 위에
+        # warmed ATR(14) 을 요구하고, warm-up 창은 ``wilder_lookback(14)+1 = 141`` 이다
+        # (A6 가 같은 이유로 같은 식을 쓴다 — manifest.py:77-86). 창이 모자라면
+        # ``warmed_wilder_atr`` 가 None 을 돌려 수용 경로가 조용히 영구 미성립이 되므로,
+        # 다이얼이 아니라 요구 봉수가 이 계약을 진다.
+        CandleRequirement(
+            Timeframe.M15,
+            max(23, wilder_lookback(_ATR_PERIOD) + 1),
+            900.0,
+            GapPolicy.REJECT,
+        ),
     ),
     parameters={
         "minimum_acceptance_quality": 0.65,

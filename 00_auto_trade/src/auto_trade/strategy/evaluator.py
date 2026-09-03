@@ -43,6 +43,13 @@ class StrategyEvaluator:
         if spec.state is not StrategyState.ACTIVE:
             return ()
         requirement_failures = requirement_disqualifiers(context)
+        # A declared observation requirement failed -> the whole roster is skipped (fail-closed: a
+        # detector's input dependency is not declared anywhere, so this module cannot know WHICH
+        # detectors the failed requirement actually feeds, and running them on unvalidated inputs
+        # would be a guess). The cell therefore gathered NO evidence, which
+        # ``combine_detections(evidence_gathered=False)`` records honestly instead of inventing
+        # "missing evidence" / "no usable detection" verdicts about detectors that never ran.
+        evidence_gathered = not requirement_failures
         detections = []
         detector_failures = []
         for detector_id in (() if requirement_failures else spec.detector_ids):
@@ -80,6 +87,7 @@ class StrategyEvaluator:
                     evaluated_at=context.evaluated_at,
                     situation_hint=situation_hint,
                     external_disqualifiers=tuple(side_failures),
+                    evidence_gathered=evidence_gathered,
                 )
             )
         return tuple(opinions)

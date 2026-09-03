@@ -1492,6 +1492,41 @@ class ScanPipeline:
             logger.debug("second-entry read failed (fail-soft)", exc_info=True)
             return False
 
+    @staticmethod
+    def _abstention_detail(
+        snapshot: SymbolSnapshot,
+        spec,
+        opinion,
+        reasons: Tuple[str, ...],
+    ) -> Mapping[str, str]:
+        """The particulars behind a bare abstention code — values this frame ALREADY produced.
+
+        The reason codes name a class ("regime not allowed", "required evidence missing") but not the
+        instance, and a 24h live read of ``scan_dispositions.sqlite3`` (2026-09-03) found
+        ``first_detail_json`` NULL on 100% of the rows carrying the three dominant abstention codes:
+        the plane recorded THAT the arsenal stood down and nothing about what it was waiting for, so
+        no threshold could be tuned from it without re-deriving the frame that is already gone.
+
+        Nothing is computed that the decision lane did not already decide. The regime pair is the
+        exact comparison ``strategy/requirements.py`` made (snapshot regime vs the spec's declared
+        set) and the missing-group set is the exact expression ``strategy/confluence.py`` evaluated
+        (``spec.required_evidence - opinion.group_scores``); both are re-read from the same objects,
+        never re-judged. A key is emitted ONLY when its own reason code fired, so a cell's detail
+        stays as small as the cell's own finding (the store caps each value at 240 chars).
+        """
+        detail: dict = {}
+        if "regime_not_allowed" in reasons:
+            detail["observed_regime"] = snapshot.market_conditions.primary_regime.value
+            detail["allowed_regimes"] = ",".join(
+                sorted(regime.value for regime in spec.allowed_regimes)
+            )
+        if "missing_required_evidence" in reasons:
+            scored = {group for group in opinion.group_scores}
+            detail["missing_evidence_groups"] = ",".join(
+                sorted(group.value for group in spec.required_evidence - scored)
+            )
+        return detail
+
     def _disposition_record(
         self,
         snapshot: SymbolSnapshot,
@@ -1538,6 +1573,7 @@ class ScanPipeline:
                 # are the reason set, and the axis is derived from them.
                 disposition, reason = classify_reasons(opinion.disqualifiers or (opinion.reason,))
                 reasons = tuple(opinion.disqualifiers) or (opinion.reason,)
+                detail.update(self._abstention_detail(snapshot, spec, opinion, reasons))
             else:
                 disposition = disposition_for_materialization(result.action)
                 reason = result.code

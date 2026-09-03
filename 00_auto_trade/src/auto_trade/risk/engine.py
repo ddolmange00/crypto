@@ -323,8 +323,11 @@ def evaluate_entry_intent(
     sizing_entry = band_sizing_edge
     if sizing_reference is not None:
         if not math.isfinite(sizing_reference) or sizing_reference <= 0:
-            # 병든 호가로 사이징하느니 거부한다(조용한 폴백 = 거짓 정상 금지). 비소비 경로라
-            # 다음 틱에 신선한 book 으로 재시도된다.
+            # 병든 호가로 사이징하느니 거부한다(조용한 폴백 = 거짓 정상 금지). 주의: 06 의 deny 는
+            # entry 레인에서 RISK_DENIED 로 소비돼 레그가 은퇴한다(``app/entry_execution``) — 이 분기가
+            # "재시도" 가 되는 것은 호출자가 그렇게 다룰 때만이다. 현 호출자(entry 레인)는 퇴화 호가를
+            # 사전 검사해 None 을 넘기므로 여기는 도달 불가이며, 새 호출자가 raw 호가를 넘기려면 이
+            # 사유를 BUDGET_HELD 류 비소비 보류로 매핑해야 한다(safety/quant REFUTE S3-1, nemotron S2).
             return _deny("sizing_reference_unusable")
         sizing_entry = (
             max(band_sizing_edge, sizing_reference)

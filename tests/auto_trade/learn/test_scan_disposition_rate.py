@@ -430,3 +430,90 @@ def test_include_peers_false_skips_the_peer_scan_and_zeroes_peer_fields(tmp_path
     assert own_only.peer_observation_count == 0.0
     assert own_only.peer_symbol_count == 0
     assert own_only.peer_rate_per_observation is None
+
+
+# ── time-of-day readability: a compressed run must not hide WHEN it was observed ────────────────────
+
+
+def test_a_compressed_run_is_split_across_the_hours_it_actually_spanned(tmp_path) -> None:
+    """One row covering ten hours must still answer "what happened at 03:00 KST?".
+
+    Live 2026-09-03: a single ``scan_dispositions`` row carried ``observation_count = 810`` — ten
+    hours of one cell's identical abstention folded into one row — so any consumer counting ROWS saw
+    one observation where the denominator holds 810, and no consumer could bucket them by hour at
+    all. The frames are not lost: run extension is bounded by ``max_observation_gap_seconds``, so the
+    observations inside a run are uniform on the CAPTURE axis to within one tick, and the same
+    window-intersection weighting :meth:`baseline_arrival_rate` already uses splits them exactly.
+    """
+    # A wide adjacency tolerance keeps this fixture at 6 rows instead of 360; the live plane runs
+    # the 45s default, where a 3h run is 360 observations of the same fact.
+    store = SqliteScanDispositionStore(
+        tmp_path / "hours.sqlite3", max_observation_gap_seconds=3600.0
+    )
+    # one cell, six observations 36 minutes apart -> one run spanning exactly three hours
+    for index in range(6):
+        moment = BASE + timedelta(minutes=36 * index)
+        _write(
+            store,
+            _abstain(
+                reason="regime_not_allowed",
+                reasons=("regime_not_allowed",),
+                frame_id=f"hour-frame-{index}",
+                event_time=moment,
+                observed_at=moment,
+                available_at=moment,
+            ),
+        )
+    (run,) = store.runs()
+    assert run.observation_count == 6
+
+    buckets = store.reason_hours(
+        window_start=BASE - timedelta(hours=1),
+        window_end=BASE + timedelta(hours=4),
+        bucket_origin=BASE,
+    )
+
+    by_hour = {bucket.bucket_start: bucket for bucket in buckets}
+    assert set(by_hour) == {BASE, BASE + timedelta(hours=1), BASE + timedelta(hours=2)}
+    assert all(bucket.reason == "regime_not_allowed" for bucket in buckets)
+    assert all(bucket.disposition is ScanDisposition.ABSTAIN for bucket in buckets)
+    # the span is 3h00m long and uniform, so each whole hour holds a third of the six observations
+    assert sum(bucket.observation_count for bucket in buckets) == pytest.approx(6.0)
+    assert by_hour[BASE].observation_count == pytest.approx(2.0)
+    assert by_hour[BASE + timedelta(hours=2)].observation_count == pytest.approx(2.0)
+
+
+def test_reason_hours_clips_to_the_window_and_keeps_reasons_apart(tmp_path) -> None:
+    store = _store(tmp_path)
+    _write(store, _abstain())
+    _write(
+        store,
+        _candidate(
+            frame_id="frame-2",
+            strategy_id="s2",
+            event_time=BASE + timedelta(minutes=90),
+            observed_at=BASE + timedelta(minutes=90),
+            available_at=BASE + timedelta(minutes=90),
+        ),
+    )
+
+    buckets = store.reason_hours(
+        window_start=BASE,
+        window_end=BASE + timedelta(hours=1),
+        bucket_origin=BASE,
+    )
+
+    assert [(bucket.bucket_start, bucket.reason, bucket.observation_count) for bucket in buckets] == [
+        (BASE, "no_usable_detection", 1.0)
+    ]
+
+
+def test_reason_hours_refuses_a_non_positive_bucket(tmp_path) -> None:
+    store = _store(tmp_path)
+    with pytest.raises(ValueError, match="bucket_seconds"):
+        store.reason_hours(
+            window_start=BASE,
+            window_end=BASE + timedelta(hours=1),
+            bucket_origin=BASE,
+            bucket_seconds=0.0,
+        )

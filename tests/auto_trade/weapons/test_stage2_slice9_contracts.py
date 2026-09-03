@@ -42,14 +42,16 @@ from tests.auto_trade.weapon_fixtures import (
 
 
 def _breakout_source():
-    closes = [106.0] * 21 + [110.0, 112.0, 112.5]
+    # 21 -> 138 (2026-09-04): B_breakout_day 의 M15 요구 봉수가 warmed ATR(14) warm-up 창
+    # (wilder_lookback(14)+1 = 141)으로 올라갔다 — 배경만 연장하고 판정 3봉은 그대로.
+    closes = [106.0] * 138 + [110.0, 112.0, 112.5]
     return _snapshot(
         regime=MarketRegime.TRANSITION,
         m15=_bars(
             closes,
             minutes=15,
-            volumes=[100.0] * 21 + [100.0, 220.0, 120.0],
-            lows=[105.5] * 21 + [109.5, 109.8, 110.4],
+            volumes=[100.0] * 138 + [100.0, 220.0, 120.0],
+            lows=[105.5] * 138 + [109.5, 109.8, 110.4],
         ),
     )
 
@@ -69,14 +71,15 @@ def _sweep_source():
 
 
 def _breakout_short_source():
-    closes = [104.0] * 21 + [100.0, 98.0, 97.5]
+    # 21 -> 138: 위 ``_breakout_source`` 와 같은 이유(M15 요구 봉수 141).
+    closes = [104.0] * 138 + [100.0, 98.0, 97.5]
     return _snapshot(
         regime=MarketRegime.TRANSITION,
         m15=_bars(
             closes,
             minutes=15,
-            volumes=[100.0] * 21 + [100.0, 220.0, 120.0],
-            highs=[104.5] * 21 + [100.5, 100.2, 99.2],
+            volumes=[100.0] * 138 + [100.0, 220.0, 120.0],
+            highs=[104.5] * 138 + [100.5, 100.2, 99.2],
         ),
     )
 

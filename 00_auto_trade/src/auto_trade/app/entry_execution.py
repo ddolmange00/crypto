@@ -430,7 +430,13 @@ class EntryExecutionPipeline:
             raise ValueError("depth_limit must be positive")
         # 1 이 하한이다: 0 은 "밴드 밖이면 즉시 포기"라 보류 계약 자체를 없애고, 음수/비정수는
         # 조용히 무한 보류로 되돌아간다 — 둘 다 fail-closed 로 거부한다(다이얼 무발동 금지).
-        if not isinstance(band_drift_max_holds, int) or band_drift_max_holds < 1:
+        if (
+            isinstance(band_drift_max_holds, bool)
+            or not isinstance(band_drift_max_holds, int)
+            or band_drift_max_holds < 1
+        ):
+            # ``True`` is an ``int`` subclass equal to 1 — a JSON/YAML boolean dial would silently
+            # become "one hold then retire" (nemotron REFUTE S2); reject it like the other dials do.
             raise ValueError("band_drift_max_holds must be an int >= 1")
         for name, value in (
             ("lease_ttl", lease_ttl),

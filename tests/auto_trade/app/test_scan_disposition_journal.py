@@ -499,3 +499,56 @@ def test_a_slow_store_does_not_cost_a_symbol_its_turn(tmp_path) -> None:
     assert report.deadline_skipped == ()  # both symbols scanned despite the failing store
     assert report.symbols_scanned == 2
     assert store.calls == 2  # one batch per scanned frame, written after the gather
+
+
+# ── evidence detail: the three dominant abstention reasons must name their own particulars ─────────
+
+
+def test_a_regime_blocked_cell_names_the_observed_and_allowed_regimes(tmp_path) -> None:
+    """``regime_not_allowed`` alone cannot be acted on — WHICH regimes is the whole finding.
+
+    24h live read (2026-09-03): ``first_detail_json`` was NULL on 100% of the rows whose reason was
+    ``regime_not_allowed`` / ``missing_required_evidence`` / ``no_usable_detection``, so the plane
+    recorded that the arsenal abstained without recording anything about what it wanted.
+    """
+    from auto_trade.observe.models import MarketRegime
+
+    assembly = fake_materializing_assembly()
+    spec = assembly.strategy_registry.active_specs[0]
+    blocked = replace(spec, allowed_regimes=frozenset({MarketRegime.UNKNOWN}))
+    assembly = replace(
+        assembly,
+        strategy_registry=replace(assembly.strategy_registry, specs=(blocked,)),
+    )
+    store = _store(tmp_path)
+    asyncio.run(_pipeline(store, assembly).run_scan(_tick()))
+
+    cell = _by_cell(store.runs())[("fake_strat", Side.LONG)]
+    assert cell.reason == "regime_not_allowed"
+    assert cell.first_detail["observed_regime"] == cell.regime
+    assert cell.first_detail["allowed_regimes"] == MarketRegime.UNKNOWN.value
+    assert cell.regime != MarketRegime.UNKNOWN.value
+
+
+def test_a_missing_evidence_cell_names_the_evidence_groups_it_lacked(tmp_path) -> None:
+    """The fixture weapon trades LONG only, so its SHORT cell runs the roster and finds nothing."""
+    store = _store(tmp_path)
+    asyncio.run(_pipeline(store, fake_materializing_assembly()).run_scan(_tick()))
+
+    cell = _by_cell(store.runs())[("fake_strat", Side.SHORT)]
+    assert "missing_required_evidence" in cell.reasons
+    assert cell.first_detail["missing_evidence_groups"]
+    spec = fake_materializing_assembly().strategy_registry.active_specs[0]
+    assert cell.first_detail["missing_evidence_groups"] == ",".join(
+        sorted(group.value for group in spec.required_evidence)
+    )
+
+
+def test_a_fired_cell_carries_no_abstention_detail(tmp_path) -> None:
+    """Detail describes why a cell did NOT produce a scenario; a candidate has nothing to explain."""
+    store = _store(tmp_path)
+    asyncio.run(_pipeline(store, fake_materializing_assembly()).run_scan(_tick()))
+
+    cell = _by_cell(store.runs())[("fake_strat", Side.LONG)]
+    assert cell.disposition is ScanDisposition.CANDIDATE
+    assert dict(cell.first_detail) == {}

@@ -532,7 +532,11 @@ def test_pilot_specs_declare_exact_regime_and_closed_candle_requirements() -> No
         ),
         "B_breakout_day": (
             frozenset({MarketRegime.TREND, MarketRegime.TRANSITION}),
-            {Timeframe.M15: 23},
+            # 23 -> 141 (2026-09-04 수용 진입 경로): detector 의 23봉 위에 blueprint 의 수용
+            # 존이 warmed ATR(14) 을 요구하고, 그 warm-up 창이 wilder_lookback(14)+1 = 141 이다.
+            # A6/L3/L4/BM1 이 같은 이유로 같은 수를 선언한다 — 창이 모자라면 warmed_wilder_atr
+            # 이 None 이 되어 수용 경로가 조용히 영구 미성립이 된다.
+            {Timeframe.M15: 141},
         ),
         "S_sweep_reversal_swing": (
             frozenset({MarketRegime.RANGE, MarketRegime.TRANSITION}),
@@ -770,3 +774,113 @@ def test_snapshot_rejects_a_bar_newer_than_its_own_window_receive_clock() -> Non
             candles={Timeframe.M15: (_m15_bar(NOW),)},
             klines_received_times={Timeframe.M15: NOW - timedelta(seconds=1)},
         )
+
+
+def test_receive_age_is_measured_against_the_frames_own_receipt_stream() -> None:
+    """A mid-frame exchange-clock step must not turn a fresh field into a fake fault.
+
+    Live evidence (2026-09-02T21:58:29Z, scan_dispositions seq 5317-5332): 16 cells across two
+    consecutive symbols of ONE scan tick reported ``required_field_receive_time_invalid`` on
+    funding_rate / taker_buy_sell_ratio / crowd_top_divergence. Both ends of the receive-age
+    subtraction are wall-clock instants stamped through ``ExchangeClock.now()``, which ADDS the
+    offset measured at read time; ``observe/capture.py`` reads the capture clock only AFTER every
+    field GET, so a ``clock_tick`` refresh that lowers the offset in between moves the capture
+    instant BACKWARDS relative to receipts already stamped under the older, larger offset. The
+    field was fresh; the timeline moved under it.
+    """
+    base = _valid_snapshot()
+    mark = base.fields["mark"]
+    # Receipt stamped 0.4s "after" the capture clock — exactly the offset-step artifact.
+    snapshot = replace(
+        base,
+        fields={
+            "mark": replace(
+                mark,
+                meta=replace(
+                    mark.meta,
+                    source="test",
+                    event_time=NOW - timedelta(seconds=1),
+                    received_time=NOW + timedelta(milliseconds=400),
+                ),
+            )
+        },
+    )
+
+    reasons = requirement_disqualifiers(
+        DetectionContext(snapshot, _book(), _spec(), NOW)
+    )
+
+    assert not any(reason.startswith("required_field_receive") for reason in reasons)
+
+
+def test_a_genuinely_lagging_receipt_still_trips_the_receive_bound() -> None:
+    """The bound is untouched: the reference advances with the frame's newest receipt, so a field
+    that really was received long before the rest of the frame still ages past it."""
+    base = _valid_snapshot()
+    mark = base.fields["mark"]
+    snapshot = replace(
+        base,
+        fields={
+            "mark": replace(
+                mark,
+                meta=replace(
+                    mark.meta,
+                    source="test",
+                    event_time=NOW - timedelta(seconds=1),
+                    received_time=NOW - timedelta(seconds=30),
+                ),
+            )
+        },
+    )
+
+    reasons = requirement_disqualifiers(
+        DetectionContext(snapshot, _book(), _spec(), NOW)
+    )
+
+    assert "required_field_receive_stale:mark" in reasons
+
+
+def test_a_skipped_arsenal_does_not_claim_evidence_it_never_gathered() -> None:
+    """A requirement failure skips every detector, so the cell may not report evidence verdicts.
+
+    ``missing_required_evidence`` and ``no_usable_detection`` are statements about detections that
+    were LOOKED FOR and not found. When ``strategy/evaluator.py`` skips the roster (a requirement
+    failed), nothing was looked for, so appending them states a measurement the bot never made —
+    and it is the amplification the live denominator shows: 91,574 of 349,638 cell-observations
+    (26%) carried ``regime_not_allowed`` yet were filed under the alphabetically-first
+    ``missing_required_evidence`` (2026-09-03 24h read of scan_dispositions.sqlite3).
+    """
+    for snapshot in (
+        replace(_valid_snapshot(), candles={}),
+        _valid_snapshot(regime=MarketRegime.RANGE),
+    ):
+        detector = ProbeDetector()
+        opinions = StrategyEvaluator({"probe": detector}).evaluate(
+            DetectionContext(snapshot, _book(), _spec(), NOW),
+            situation_hint="requirements",
+        )
+        assert detector.calls == 0
+        for opinion in opinions:
+            assert opinion.disposition is OpinionDisposition.ABSTAIN
+            assert "missing_required_evidence" not in opinion.disqualifiers
+            assert "no_usable_detection" not in opinion.disqualifiers
+        long_opinion = next(item for item in opinions if item.side is Side.LONG)
+        assert long_opinion.disqualifiers == tuple(
+            requirement_disqualifiers(
+                DetectionContext(snapshot, _book(), _spec(), NOW)
+            )
+        )
+
+
+def test_an_evaluated_roster_that_found_nothing_still_reports_no_usable_detection() -> None:
+    """The evidence verdicts stay for the cells that actually ran — only the unlooked ones lose them."""
+    detector = ProbeDetector()
+    opinions = StrategyEvaluator({"probe": detector}).evaluate(
+        DetectionContext(_valid_snapshot(), _book(), _spec(), NOW),
+        situation_hint="requirements",
+    )
+
+    assert detector.calls == 1
+    long_opinion = next(item for item in opinions if item.side is Side.LONG)
+    assert "no_usable_detection" in long_opinion.disqualifiers
+    assert "missing_required_evidence" in long_opinion.disqualifiers

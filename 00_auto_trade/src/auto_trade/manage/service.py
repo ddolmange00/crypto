@@ -1798,9 +1798,12 @@ def run_manage_tick(
     # ``favorable_r`` the facts were judged on. ``None`` = the bound does not apply (an unproven
     # position — the LADDER lane's normal state); ``0.0`` = the cushion affords no unit, so the
     # assemblers abstain rather than emit an intent 06 could only deny.
-    # S2 + B6 F-1: bounded against BOTH proof bars this position carries — the risk-INCREASE bar
-    # (``min_proven_r``) and the lower bar the runner TRAIL actually arms on (``trail_proof_r``, split
-    # out by M1-1) — taking the MIN of the two bounds, each normalized by this position's charter. The
+    # S2 + B6 F-1: bounded against the proof bar that GOVERNS this position — the risk-INCREASE bar
+    # (``min_proven_r``) once the position is proven on it, otherwise the lower bar the runner TRAIL
+    # actually arms on (``trail_proof_r``, split out by M1-1). The cap selects ONE governing bar and
+    # solves ONE bound (``adds.proof_preserving_add_quantity_cap``); on a position proven on both bars
+    # the pyramid bar's bound is always the tighter, so the selection is equivalent to the min of the
+    # two — it is a selection, not a literal ``min(...)`` (big-pickle REFUTE S2 wording fix). The
     # trail bar is what makes the cap bite on ``peak ∈ [0.2R, 0.5R)``: there the stop is already
     # trailing while the single-bar cap was OFF, so an ADD could dilute the peak back below the bar and
     # freeze the runner SL at its original wide stop (the exact S1 the cap exists to prevent).

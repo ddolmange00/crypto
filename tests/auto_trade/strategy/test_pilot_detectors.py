@@ -253,9 +253,12 @@ def test_pullback_long_wick_does_not_relabel_a_distant_level_as_the_entry_anchor
 
 
 def test_breakout_requires_both_close_acceptance_retest_and_volume_expansion() -> None:
-    closes = [106.0] * 21 + [110.0, 112.0, 112.5]
-    volumes = [100.0] * 21 + [100.0, 220.0, 120.0]
-    lows = [105.5] * 21 + [109.5, 109.8, 110.4]
+    # 21 -> 138 (2026-09-04): B_breakout_day 의 M15 요구 봉수가 warmed ATR(14) warm-up
+    # 창(wilder_lookback(14)+1 = 141)으로 올라갔다. 배경 구간만 늘리고 마지막 3봉 패턴은
+    # 그대로 두어 판정 대상은 바뀌지 않는다.
+    closes = [106.0] * 138 + [110.0, 112.0, 112.5]
+    volumes = [100.0] * 138 + [100.0, 220.0, 120.0]
+    lows = [105.5] * 138 + [109.5, 109.8, 110.4]
     m15 = _bars(closes, minutes=15, volumes=volumes, lows=lows)
 
     opinion = _candidate(
@@ -418,10 +421,11 @@ def test_bad_ema_configuration_abstains_instead_of_aborting_strategy_evaluation(
             "B_breakout_day",
             MarketRegime.TRANSITION,
             _bars(
-                [104.0] * 21 + [100.0, 98.0, 97.5],
+                # 21 -> 138: M15 요구 봉수 141 (warmed ATR warm-up) — 배경만 연장.
+                [104.0] * 138 + [100.0, 98.0, 97.5],
                 minutes=15,
-                volumes=[100.0] * 21 + [100.0, 220.0, 120.0],
-                highs=[104.5] * 21 + [100.5, 100.2, 99.2],
+                volumes=[100.0] * 138 + [100.0, 220.0, 120.0],
+                highs=[104.5] * 138 + [100.5, 100.2, 99.2],
             ),
             None,
             "support-100",

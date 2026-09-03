@@ -385,11 +385,14 @@ def test_a_book_of_only_vpvr_levels_materializes_no_swing_weapon_scenario() -> N
             MarketRegime.TRANSITION,
             "breakout_retest",
             _bars(
-                [100.0] * 20 + [100.5, 102.0, 101.5],
+                # 20 -> 138 (2026-09-04): B 의 M15 요구 봉수가 warmed ATR(14) warm-up 창
+                # (wilder_lookback(14)+1 = 141)으로 올라갔다 — spec 을 통과하는 이 arm 만
+                # 배경을 연장하고 판정 3봉·좌표는 그대로 둔다.
+                [100.0] * 138 + [100.5, 102.0, 101.5],
                 minutes=15,
-                lows=[99.5] * 20 + [100.0, 101.0, 100.8],
-                highs=[100.5] * 20 + [101.0, 102.5, 102.0],
-                volumes=[100.0] * 20 + [100.0, 400.0, 150.0],
+                lows=[99.5] * 138 + [100.0, 101.0, 100.8],
+                highs=[100.5] * 138 + [101.0, 102.5, 102.0],
+                volumes=[100.0] * 138 + [100.0, 400.0, 150.0],
             ),
             None,
             ("b-edge", LevelRole.SUPPORT, 100.2, 100.6, 101.0),

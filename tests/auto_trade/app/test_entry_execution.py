@@ -2380,3 +2380,11 @@ def test_the_fill_row_records_the_executing_top_of_book_for_drift_decomposition(
     # 두 성분 분해가 가능해진다: 시장 변위(best_ask - benchmark) + 실행분(price - best_ask).
     assert best_ask - benchmark == pytest.approx(0.1)
     assert price - best_ask == pytest.approx(0.01001, abs=1e-6)  # 지연 1bp, 단일 레벨
+
+
+@pytest.mark.parametrize("bad", (True, 0, -1, 2.5, "3"))
+def test_band_drift_max_holds_rejects_booleans_and_non_positive_ints(tmp_path, bad) -> None:
+    # ``True`` is an ``int`` subclass equal to 1 — a boolean dial would silently become "one hold then
+    # retire" (nemotron REFUTE). Reject it like every other dial does, along with 0/negative/non-int.
+    with pytest.raises(ValueError, match="band_drift_max_holds"):
+        _build(tmp_path, band_drift_max_holds=bad)

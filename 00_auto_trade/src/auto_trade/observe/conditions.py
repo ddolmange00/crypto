@@ -26,13 +26,22 @@ calibration candidate):
     false-positive rate. See ``_HURST_NULL_SIGMA`` for why the literature 0.45/0.55 is not usable
     here. Both axes read a PINNED suffix, so neither moves when the fetched window changes.
 
-    both axes agree -> TREND / RANGE ; disagree or middle -> TRANSITION ;
-    neither axis computable (too few bars / non-finite) -> UNKNOWN.
+    Each axis returns one of four verdicts: ``trend`` / ``range`` (DECISIVE), ``neutral``
+    (inside its band = measured, no opinion) or ``abstain`` (uncomputable). The consensus
+    counts DECISIVE verdicts only:
 
-    UNKNOWN is reserved for genuine *inability to compute* (legacy :148-160). Axis
-    disagreement or a middle reading is TRANSITION, never UNKNOWN — over-emitting
-    UNKNOWN would silence every downstream weapon (trade-0 regression), so the split
-    is locked by the test matrix.
+        exactly one decisive axis        -> that label
+        two decisive axes that agree     -> that label
+        two decisive axes that disagree  -> TRANSITION
+        no decisive axis (all neutral / abstaining, but at least one computable)
+                                         -> TRANSITION
+        neither axis computable          -> UNKNOWN
+
+    A neutral axis DEFERS — it is not counted as a dissenting vote (correction 2026-09-04, see
+    ``_HURST_NULL_SIGMA``'s live-measurement note). UNKNOWN stays reserved for genuine *inability
+    to compute* (legacy :148-160): disagreement and neutrality are TRANSITION, never UNKNOWN, since
+    over-emitting UNKNOWN would silence every downstream weapon (trade-0 regression). The whole
+    split is locked by the test matrix.
 
 Overlay condition specs (implemented — 3 of 8; the other 5 are contract skeletons with
 coverage telemetry only, see ``_UNIMPLEMENTED_OVERLAYS``). An overlay false-positive
@@ -151,8 +160,34 @@ _ADX_RANGE = 20.0    # regime_classifier.py:62 _ADX_RANGE — ADX < 20 range/cho
 # Cost of the wider band, measured on the same draws so the trade is visible rather than assumed:
 # detection of genuine dynamics falls from ~82% (literature band) to ~62-66% (AR(1) phi=-0.4 and
 # fractional d=+/-0.15). We buy that with the project's standing preference — a leak costs more than
-# a missed opportunity for direction/quality gates (PRINCIPLES §7-3) — and with the fact that regime
-# is a two-axis CONSENSUS, so a Hurst false positive alone cannot produce a RANGE/TREND label.
+# a missed opportunity for direction/quality gates (PRINCIPLES §7-3).
+#   ⚠️ The second half of this justification was RETIRED 2026-09-04. It used to read "and regime is a
+#   two-axis CONSENSUS, so a Hurst false positive alone cannot produce a RANGE/TREND label" — under
+#   the corrected consensus below a lone decisive axis DOES carry the label, so a Hurst false
+#   positive can produce one whenever ADX is neutral. The band's own 10% two-sided rate is now the
+#   only thing standing behind that axis; do not widen it on the old consensus argument.
+#
+# ── 2026-09-04 live re-measurement: the band is CORRECT and the axis is nearly always SILENT ──
+# 24h of production snapshots (data/auto_trade_runtime/observation_snapshots.sqlite3, 9,335 rows,
+# 6 symbols — the store is live, so a later read returns a few more) put the live H1 Hurst at
+# 0.4690..0.5440: **0 of 9,335 readings landed outside this band**. That is not a broken threshold,
+# it is the honest answer to the question the band asks — at H1 over a 20-day window, live crypto is
+# statistically indistinguishable from a random walk. Per-symbol dispersion is 0.0076..0.0132 sd,
+# i.e. 3.5-6x SMALLER than the estimator's own error bar (0.04615), so no threshold placed around
+# 0.5 can separate signal from measurement noise here. The window is the only real lever and it is
+# out of reach (268 bars -> sigma 0.063; 480 -> 0.046; sigma 0.010 would need ~10,000 H1 bars =
+# 14 months, far past the 500-bar / weight-2 fetch tier).
+#
+# A per-symbol ROLLING-QUANTILE band (the symbol's own recent Hurst percentiles) was measured as the
+# alternative and is deliberately NOT shipped: it manufactures decisiveness out of noise. Counting,
+# on the same rows, how often a decisive empirical-band Hurst AGREES with a decisive ADX —
+#     p25/p75 win=240  : n=1,783  agree 43.9% +/- 1.2pp
+#     p25/p75 win=960  : n=2,869  agree 59.3% +/- 0.9pp
+#     p10/p90 win=240  : n=700    agree 43.3% +/- 1.9pp
+# — the sign of the relationship FLIPS with the window length, which is what a fitted artifact looks
+# like, not a signal. Since the consensus below lets a decisive axis veto the other, wiring this
+# would destroy ADX labels at a rate set by an arbitrary window choice. The real defect was the
+# consensus rule counting a silent axis as a dissenting vote; that is what got fixed.
 _HURST_NULL_SIGMA = 0.04615
 _HURST_BAND_Z = 1.645
 _HURST_TREND = 0.5 + _HURST_BAND_Z * _HURST_NULL_SIGMA  # 0.5759
@@ -366,11 +401,45 @@ def _vol_shock_timeline(
     return timeline
 
 
+#: Axis verdicts that carry an opinion. ``neutral`` (inside the band) and ``abstain``
+#: (uncomputable) carry none, so the consensus below never counts them as dissent.
+_DECISIVE_AXIS_STATES = frozenset({"trend", "range"})
+
+
+def _axis_state(
+    value: Optional[float], range_below: float, trend_above: float
+) -> str:
+    """One axis' verdict: ``trend`` / ``range`` (decisive), ``neutral`` (measured, inside the
+    band = no opinion) or ``abstain`` (not computable).
+
+    Splitting ``neutral`` out of ``transition`` is the whole 2026-09-04 correction: the old code
+    labelled an in-band reading ``transition`` and then compared it to the other axis as if it
+    were a vote, so one permanently in-band axis forced TRANSITION on every frame."""
+    if value is None:
+        return "abstain"
+    if value > trend_above:
+        return "trend"
+    if value < range_below:
+        return "range"
+    return "neutral"
+
+
+class _RegimeRead(NamedTuple):
+    """Regime plus the per-axis provenance behind it (index 0 stays the regime, so the
+    hysteresis timeline's ``[0]`` reads are unchanged)."""
+
+    regime: MarketRegime
+    adx: Optional[float]
+    hurst: Optional[float]
+    adx_axis: str
+    hurst_axis: str
+
+
 def _classify_regime(
     candles: Sequence[CandleBar],
     dials: _Dials,
-) -> Tuple[MarketRegime, Optional[float], Optional[float]]:
-    """2-axis ADX+Hurst consensus at the last bar. Returns ``(regime, adx, hurst)``."""
+) -> _RegimeRead:
+    """2-axis ADX+Hurst consensus at the last bar (see the module docstring's verdict table)."""
     # WARMED ADX (2026-08-10): the raw organ smooths recursively over EVERY bar handed in, so this
     # axis used to be a function of the fetch depth. That was harmless only while the depth never
     # moved — and it was about to move, because the Hurst axis needed a longer window. Pinning ADX
@@ -394,34 +463,23 @@ def _classify_regime(
             [candle.close for candle in candles[-(_HURST_RETURN_WINDOW + 1):]],
             max_lag_cap=_HURST_MAX_LAG_CAP,
         )
-    if adx_value is None and hurst_value is None:
-        return MarketRegime.UNKNOWN, None, None
-    adx_state = (
-        None
-        if adx_value is None
-        else "trend"
-        if adx_value > dials.adx_trend
-        else "range"
-        if adx_value < dials.adx_range
-        else "transition"
-    )
-    hurst_state = (
-        None
-        if hurst_value is None
-        else "trend"
-        if hurst_value > dials.hurst_trend
-        else "range"
-        if hurst_value < dials.hurst_range
-        else "transition"
-    )
-    states = [state for state in (adx_state, hurst_state) if state is not None]
-    if len(states) == 1:
-        label = states[0]
-    elif states and len(set(states)) == 1:
-        label = states[0]
+    adx_state = _axis_state(adx_value, dials.adx_range, dials.adx_trend)
+    hurst_state = _axis_state(hurst_value, dials.hurst_range, dials.hurst_trend)
+    if adx_state == "abstain" and hurst_state == "abstain":
+        return _RegimeRead(MarketRegime.UNKNOWN, None, None, adx_state, hurst_state)
+    # Count OPINIONS, not axes: a neutral/abstaining axis defers to the decisive one instead of
+    # being read as dissent. TRANSITION is left for a genuine conflict (two decisive, opposed) or
+    # for "nobody had an opinion" — never manufactured by an axis that simply had nothing to say.
+    decisive = [
+        state for state in (adx_state, hurst_state) if state in _DECISIVE_AXIS_STATES
+    ]
+    if decisive and len(set(decisive)) == 1:
+        label = decisive[0]
     else:
         label = "transition"
-    return _REGIME_BY_LABEL[label], adx_value, hurst_value
+    return _RegimeRead(
+        _REGIME_BY_LABEL[label], adx_value, hurst_value, adx_state, hurst_state
+    )
 
 
 def _funding_value(funding: Optional[Observed[object]]) -> Tuple[bool, float]:
@@ -560,7 +618,12 @@ def classify_market_conditions(
 
     resolved = _resolve_dials(dials)
 
-    regime, adx_value, hurst_value = _classify_regime(candles, resolved)
+    regime_read = _classify_regime(candles, resolved)
+    regime, adx_value, hurst_value = (
+        regime_read.regime,
+        regime_read.adx,
+        regime_read.hurst,
+    )
     vol_timeline = _vol_shock_timeline(
         candles, resolved.vol_shock_enter, resolved.vol_shock_exit
     )
@@ -644,8 +707,14 @@ def classify_market_conditions(
 
     adx_text = f"{adx_value:.2f}" if adx_value is not None else "none"
     hurst_text = f"{hurst_value:.3f}" if hurst_value is not None else "none"
+    # The per-axis verdicts are carried verbatim so a silent axis is AUDITABLE rather than
+    # invisible: the 2026-09-03 "regime=transition 100%" incident was undiagnosable from this line
+    # because a neutral Hurst and a genuine two-axis conflict printed identically. ``adx=``/
+    # ``hurst=`` keep their exact spelling — dashboard/crypto_reader.py:2868-2869 matches them with
+    # ``\badx=([\d.]+|none)\b`` word boundaries, which the ``*_axis=`` tokens cannot collide with.
     evidence.append(
-        f"regime={regime.value} adx={adx_text} hurst={hurst_text} bars={len(candles)}"
+        f"regime={regime.value} adx={adx_text} adx_axis={regime_read.adx_axis} "
+        f"hurst={hurst_text} hurst_axis={regime_read.hurst_axis} bars={len(candles)}"
     )
     evidence.extend(_UNIMPLEMENTED_COVERAGE)
 

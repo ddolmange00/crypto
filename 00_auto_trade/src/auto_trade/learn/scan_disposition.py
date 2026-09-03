@@ -144,7 +144,13 @@ DEFAULT_MAX_OBSERVATION_GAP_SECONDS = 45.0
 # prefix tables). Bump ONLY when a change alters what a stored disposition means — a cosmetic edit
 # must not invalidate the accumulated denominator (the same reason ``learn/calibration.py`` declares
 # a semantic ``_CODE_DIGEST`` instead of hashing its own file bytes).
-CLASSIFIER_CODE_DIGEST = "scan-disposition-v1"
+# v2 (2026-09-04): the primary-reason tiebreak moved from the alphabet to causal rank
+# (``_CONSEQUENCE_REASONS``), so the same reason set can now yield a different stored ``reason``.
+# That is a change in what a stored row MEANS, which is exactly what this digest exists to mark: a
+# consumer comparing v1 and v2 rows on ``reason`` must weight them separately, and the run identity
+# (``_same_fact``) carries the digest so v1 runs are closed rather than silently extended under the
+# new contract. The five-way disposition axis itself is unchanged between v1 and v2.
+CLASSIFIER_CODE_DIGEST = "scan-disposition-v2"
 
 # Bound on the free-text detail carried for an isolated weapon failure. The typed reason code is the
 # dedup key; the exception message is diagnostic only, so it is capped to keep rows small (a
@@ -228,6 +234,31 @@ _REASON_CLASSES: Tuple[Tuple[ScanDisposition, Tuple[str, ...]], ...] = (
     (ScanDisposition.DEFER, DATA_UNUSABLE_REASON_PREFIXES),
 )
 
+# Codes that are CONSEQUENCES of another code in the same set rather than causes of their own.
+# ``strategy/confluence.py`` appends both whenever a side ends with no usable detection, so a cell
+# whose detectors found nothing — or whose roster was skipped entirely — reports them by
+# construction. Ranking them last stops them from taking the label away from the reason the cell was
+# actually in that state. 2026-09-03 live evidence for why this matters: over 24h, 91,574 of 349,638
+# cell-observations (26%) carried ``regime_not_allowed`` alongside ``missing_required_evidence``, and
+# because the tiebreak was the alphabet ("m" < "r") every one of them was filed as "no evidence" —
+# ``regime_not_allowed`` did not appear as the primary reason of a single row in the whole plane.
+#
+# This is a TIEBREAK INSIDE the winning class, never a re-classification: the five-way axis is still
+# chosen by ``_REASON_CLASSES`` alone, so no cell changes disposition because of this table.
+_CONSEQUENCE_REASONS: Tuple[str, ...] = (
+    "missing_required_evidence",
+    "no_usable_detection",
+)
+
+
+def _primary_reason_rank(code: str) -> Tuple[int, str]:
+    """Sort key selecting the most CAUSAL code of a class: consequences last, then alphabetical."""
+    try:
+        consequence_rank = _CONSEQUENCE_REASONS.index(code)
+    except ValueError:
+        return (0, code)
+    return (1 + consequence_rank, code)
+
 _MATERIALIZATION_DISPOSITIONS: Mapping[MaterializationAction, ScanDisposition] = MappingProxyType(
     {
         MaterializationAction.MATERIALIZED: ScanDisposition.CANDIDATE,
@@ -251,6 +282,11 @@ def classify_reasons(reasons: Iterable[str]) -> Tuple[ScanDisposition, str]:
     Unknown codes (every weapon-specific disqualifier) fall to ``ABSTAIN``: the weapon was evaluated
     and declined. That default loses nothing — the caller stores the FULL reason list beside the
     axis, so a consumer can re-classify any code this table does not yet name.
+
+    Within the winning class the primary reason is the most CAUSAL code (:func:`_primary_reason_rank`
+    — the two generic evidence consequences rank last), and the alphabet only breaks the remaining
+    tie, so the choice stays deterministic and independent of input order (it is part of the run
+    dedup key).
     """
     codes = sorted({str(reason).strip() for reason in reasons if str(reason).strip()})
     if not codes:
@@ -258,8 +294,8 @@ def classify_reasons(reasons: Iterable[str]) -> Tuple[ScanDisposition, str]:
     for disposition, prefixes in _REASON_CLASSES:
         matched = [code for code in codes if code.startswith(prefixes)]
         if matched:
-            return disposition, matched[0]
-    return ScanDisposition.ABSTAIN, codes[0]
+            return disposition, min(matched, key=_primary_reason_rank)
+    return ScanDisposition.ABSTAIN, min(codes, key=_primary_reason_rank)
 
 
 def _normalize(value: object) -> object:
@@ -677,6 +713,41 @@ class BaselineArrivalRate:
         if self.peer_observation_count < 1.0:
             return None
         return self.peer_candidate_count / self.peer_observation_count
+
+
+@dataclass(frozen=True)
+class ScanReasonBucket:
+    """How many cell-observations of one ``(disposition, reason)`` fell inside one time bucket.
+
+    ``observation_count`` is EFFECTIVE (window- and bucket-pro-rated), so it is fractional wherever a
+    compressed run straddles a bucket edge — the same weighting, and the same stated uniformity
+    assumption, as :class:`BaselineArrivalRate`. ``run_count`` is an ANY-INTERSECT cardinality: a run
+    grazing the bucket counts once, so it measures how many distinct runs touched the bucket, never
+    how many observations they contributed.
+    """
+
+    bucket_start: datetime
+    bucket_end: datetime
+    disposition: ScanDisposition
+    reason: str
+    observation_count: float
+    run_count: int
+
+    def __post_init__(self) -> None:
+        _aware(self.bucket_start, "bucket_start")
+        _aware(self.bucket_end, "bucket_end")
+        if self.bucket_end <= self.bucket_start:
+            raise ValueError("bucket_end must be after bucket_start")
+        object.__setattr__(self, "reason", _text(self.reason, "reason"))
+        if not isinstance(self.disposition, ScanDisposition):
+            raise ValueError("disposition must be a ScanDisposition")
+        if (
+            not math.isfinite(self.observation_count)
+            or self.observation_count < 0
+        ):
+            raise ValueError("observation_count must be a finite non-negative number")
+        if isinstance(self.run_count, bool) or not isinstance(self.run_count, int) or self.run_count < 1:
+            raise ValueError("run_count must be a positive int")
 
 
 @dataclass(frozen=True)
@@ -1264,6 +1335,111 @@ class SqliteScanDispositionStore:
             peer_symbol_count=0 if peer is None else int(peer["symbols"]),
         )
 
+    def reason_hours(
+        self,
+        *,
+        window_start: datetime,
+        window_end: datetime,
+        bucket_origin: datetime,
+        bucket_seconds: float = 3600.0,
+        symbol: Optional[str] = None,
+    ) -> Tuple[ScanReasonBucket, ...]:
+        """Cell-observations per ``(time bucket, disposition, reason)`` — the time-of-day view.
+
+        Run compression stores a stable cell as ONE row spanning hours (live 2026-09-03: one row
+        carried ``observation_count = 810``), so a consumer counting rows sees one observation where
+        the denominator holds hundreds, and cannot ask "which hours did this abstention actually
+        cover?" at all. The frames are still there: run extension is bounded by
+        ``max_observation_gap_seconds``, which makes a run's observations uniform on the CAPTURE axis
+        to within one tick, so splitting a run across buckets is exact to that tick — the same
+        window-intersection weighting :meth:`baseline_arrival_rate` already applies, now also cut at
+        bucket edges. **No new writer and no new table**: this is a pure read of the rows the plane
+        already holds, so the time axis costs nothing on disk and cannot drift from the denominator.
+
+        ``bucket_origin`` + ``bucket_seconds`` define the grid, which is how a caller asks for LOCAL
+        hours without this module guessing a timezone: pass any KST hour boundary as the origin and
+        the buckets land on KST hours. Returned instants stay UTC (this plane's one convention).
+
+        Contract, inherited verbatim from :meth:`baseline_arrival_rate` and restated rather than
+        assumed: the axis is CAPTURE time (``observed_at``), not knowledge time — a backfill-aware
+        (PIT ``available_at``) read is deliberately NOT this API; the uniform split UNDERCOUNTS
+        discrete frames at bucket edges (2.5 vs 3 on a 30s grid); and a run still growing shows only
+        the span it has reached. Offline forensics and denominator audits only — nothing on a
+        decision path reads this.
+        """
+        start = _epoch(window_start, "window_start")
+        end = _epoch(window_end, "window_end")
+        if end <= start:
+            raise ValueError("window_end must be after window_start")
+        origin = _epoch(bucket_origin, "bucket_origin")
+        width = float(bucket_seconds)
+        if not math.isfinite(width) or width <= 0:
+            raise ValueError("bucket_seconds must be a finite positive duration")
+        parameters: List[object] = [start, end]
+        symbol_clause = ""
+        if symbol is not None:
+            symbol_clause = " AND symbol = ?"
+            parameters.append(_text(symbol, "symbol").upper())
+        connection = self._connect()
+        try:
+            rows = connection.execute(
+                f"""
+                SELECT disposition, reason, first_observed_at, last_observed_at, observation_count
+                FROM scan_dispositions
+                WHERE last_observed_at >= ? AND first_observed_at <= ?{symbol_clause}
+                """,
+                tuple(parameters),
+            ).fetchall()
+        finally:
+            connection.close()
+
+        weights: dict = {}
+        runs: dict = {}
+        for row in rows:
+            span_start = float(row["first_observed_at"])
+            span_end = float(row["last_observed_at"])
+            count = int(row["observation_count"])
+            key_head = (ScanDisposition(row["disposition"]), row["reason"])
+            covered_start = max(span_start, start)
+            covered_end = min(span_end, end)
+            if count <= 1 or span_end <= span_start:
+                # A genuine single observation (or a run whose span collapsed): it belongs whole to
+                # the bucket holding its own instant — splitting a point would invent a spread.
+                if not start <= span_start <= end:
+                    continue
+                index = math.floor((span_start - origin) / width)
+                key = (index, *key_head)
+                weights[key] = weights.get(key, 0.0) + float(count)
+                runs[key] = runs.get(key, 0) + 1
+                continue
+            density = count / (span_end - span_start)
+            first_index = math.floor((covered_start - origin) / width)
+            last_index = math.floor((covered_end - origin) / width)
+            for index in range(first_index, last_index + 1):
+                bucket_start = origin + index * width
+                overlap = min(covered_end, bucket_start + width) - max(
+                    covered_start, bucket_start
+                )
+                if overlap <= 0:
+                    continue
+                key = (index, *key_head)
+                weights[key] = weights.get(key, 0.0) + overlap * density
+                runs[key] = runs.get(key, 0) + 1
+
+        return tuple(
+            ScanReasonBucket(
+                bucket_start=_instant(origin + index * width),
+                bucket_end=_instant(origin + (index + 1) * width),
+                disposition=disposition,
+                reason=reason,
+                observation_count=weight,
+                run_count=runs[(index, disposition, reason)],
+            )
+            for (index, disposition, reason), weight in sorted(
+                weights.items(), key=lambda item: (item[0][0], item[0][1].value, item[0][2])
+            )
+        )
+
     def observation_count(self) -> int:
         """Total cell-observations covered by the plane (runs weighted by their frame count).
 
@@ -1364,6 +1540,7 @@ __all__ = [
     "ScanDispositionRecord",
     "ScanDispositionRun",
     "ScanDispositionWriteResult",
+    "ScanReasonBucket",
     "SqliteScanDispositionStore",
     "WEAPON_ERROR_REASON_PREFIX",
     "arsenal_digest",

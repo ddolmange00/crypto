@@ -490,3 +490,35 @@ def test_write_result_cannot_account_for_more_than_expected() -> None:
 def test_gap_tolerance_must_be_positive(tmp_path) -> None:
     with pytest.raises(ValueError):
         _store(tmp_path, max_observation_gap_seconds=0.0)
+
+
+def test_primary_reason_ranks_the_cause_above_the_evidence_verdicts() -> None:
+    """An abstaining cell must be labelled by its CAUSE, not by the alphabet (2026-09-03 라이브).
+
+    ``missing_required_evidence`` sorts before both ``no_usable_detection`` and
+    ``regime_not_allowed``, so the alphabetical tiebreak filed 91,574 of 349,638 cell-observations
+    (26% of the 24h denominator) under "no evidence" when the recorded cause was "this weapon does
+    not trade this regime" — and ``regime_not_allowed`` never appeared as a primary reason at all in
+    11,877 rows. Both evidence codes are CONSEQUENCES (a weapon whose roster was skipped, or whose
+    detectors found nothing, reports them by construction), so they rank last.
+    """
+    assert classify_reasons(
+        ["missing_required_evidence", "no_usable_detection", "regime_not_allowed"]
+    ) == (ScanDisposition.ABSTAIN, "regime_not_allowed")
+    assert classify_reasons(["missing_required_evidence", "no_usable_detection"]) == (
+        ScanDisposition.ABSTAIN,
+        "missing_required_evidence",
+    )
+    # A weapon-specific verdict is a real finding and still outranks the two generic consequences.
+    assert classify_reasons(
+        ["missing_required_evidence", "no_usable_detection", "fvg_anchor_width_below_noise"]
+    ) == (ScanDisposition.ABSTAIN, "fvg_anchor_width_below_noise")
+
+
+def test_primary_reason_ranking_applies_inside_the_deferred_class_too() -> None:
+    """Ranking is a tiebreak WITHIN the winning class — it never moves a cell between classes."""
+    disposition, reason = classify_reasons(
+        ["missing_required_evidence", "required_candles_stale:15m", "regime_not_allowed"]
+    )
+    assert disposition is ScanDisposition.DEFER
+    assert reason == "required_candles_stale:15m"
