@@ -1,7 +1,7 @@
 ---
 type: board
 status: active
-updated: 2026-08-18
+updated: 2026-09-03
 tags: [crypto, phase, roadmap, ssot]
 ---
 
@@ -16,8 +16,8 @@ tags: [crypto, phase, roadmap, ssot]
 
 | Field | Value |
 |---|---|
-| Active Phase | **Phase 2-G0 — promotion-grade evidence closure 진행 중. F축은 2026-08-18 완료했고, 중단한 5년 Replay 캠페인의 런·데이터셋·Replay Lab은 보존한다.** |
-| Immediate next task | **P2-D0/I10a:** multi-parent 보호 기대 topology·capture root/content digest·counterfactual·disk-full/backup recovery를 닫은 뒤 O6→M7→D1 순으로 진행 |
+| Active Phase | **Phase 2-G0 — promotion-grade evidence closure.** F축은 2026-08-18 완료했고, 중단한 5년 Replay 캠페인의 런·데이터셋·Replay Lab은 보존한다. **2026-09-03 현재 실행선은 실가동 관제·라이브 결함 수술로 옮겨가 있다**(봇 paper-shadow 실가동 중) — 아래 promotion-grade 큐는 그대로 열린 이월이다. |
+| Immediate next task | **결함 B 수술(라이브 실측 발원):** entry/exit/manage/kill 네 레인이 단일 reducer 스레드(`_reducer_executor(max_workers=1)`)를 공유해 느린 잡 하나가 네 레인을 동시에 timeout 시킨다. 계측이 원인 잡을 실명으로 지목함(`manage on reducer pool run 2.09~3.17s`·`entry 2.70s`, 임계 2.0s). 그 뒤 **P2-D0/I10a**(multi-parent 보호 기대 topology·capture root/content digest·counterfactual·disk-full/backup recovery) → O6 → M7 → D1 |
 | V3 target runtime | `paper-shadow @ mainnet public data` (주문·서명 코드 0) |
 | V2 cutover state | 운영 cutover 완료(07-20 05:04) — V2 봇 중단 · V2 코드는 `5dbc104`로 전면 purge(대표님 지시 선집행) |
 | Mainnet/live trading | 영구 차단 — 공개 시장데이터 읽기만 허용 |
@@ -29,6 +29,14 @@ purge됐다. 최신 증거 = 슬라이스 42 전체(a~j)·M9-a/b/c 학습 귀인
 슬라이스 43 TP/SL 판단구역·구조 목표 비용 하한·ADD retry 원자성 봉합이다. 최신 저장된 전체 회귀 증거는
 F축 완료 세션의 **`5935 passed, 1 skipped`**(2026-08-18)이며, 이후 변경은 각 슬라이스의 표적 검증과
 최종 전체 회귀로 다시 증명한다.
+
+**2026-09-03 실행선 실측.** 봇이 paper-shadow 로 실가동 중이고(하트비트 정상·kill_entries=0·열린 포지션 2),
+이 국면의 작업은 문서 큐가 아니라 라이브가 드러낸 결함이 순서를 정한다(§3-O⑥ — 정적 검수가 못 잡는
+환경·시간 개입 계열). 9월 진행분: CR-4 배선 전 MAJOR 3건(`session_20260902_cr4_prewiring_majors.md`) ·
+CR-2 관제 배선과 실가동 재개·결함 A(호스트 시계) 종결(`session_20260903_cr2_control_wiring.md`) ·
+봇-앱 수명 분리와 모바일 데스크 보강(`29a4f031`·`72d7a781`) · **리플레이 기본 채점 권한을 LATTICE(라이브
+거울)로 개정**(`7260e210` — 대표님 (b) "지금 돌고 있는 봇 그대로를 백테스트로 검증", report 5/batch 7).
+관제 큐(CR-*) SSOT 는 `~/orca/control/tasks/crypto.jsonl` 이며 이 파일은 그 큐를 복제하지 않는다.
 잔여 계약의 횡단 순서는 `01_flow_V3/PLAN.md`, 세부 소유는 `01_observe`·`06_risk`·`08_manage`·
 `09_learn`·`10_infra`의 `plan.md`다. 2026-07-26 감사로 기존 이월 문구 중 **flow 이력 생산자와
 ADVERSE/REVERSAL 소비 배선은 이미 완료**, `manual:` kill_exit도 이미 실제 활성임을 재확인했다.

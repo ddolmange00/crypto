@@ -1,7 +1,7 @@
 ---
 type: checklist
 status: active
-updated: 2026-08-21
+updated: 2026-09-03
 tags: [crypto, flow_v3, owner, command, verification]
 ---
 
@@ -16,8 +16,8 @@ tags: [crypto, flow_v3, owner, command, verification]
 | 항목 | 판정 |
 |---|---|
 | V3 전체 | **🚀 V3 단독 정착(운영 cutover 2026-07-20 05:04) — V2 봇 중단 후 V2 코드 `5dbc104`로 전면 purge(대표님 지시)** |
-| 현재 작업 | (08-18) **Phase 2-G0 promotion-grade evidence closure.** P2-D0/I10a→O6→M7→D1 순으로 진행한다. |
-| 최신 완료 증거 | Atlas Desk UI + crypto-first AI + Windows CP949 + **관찰 live structure/watch 재구성** 완료. 관찰 slice = 197 desk/API tests + 29 Windows/UTF-8 tests + chart 44/44 + safety PASS, public-read API 실측과 Chromium 1360/844/433 overflow 0, 격리 서버 종료·bot/order capability 0(2026-08-21). 데이터 plane = `pipeline/results/session_20260821_crypto_desk_data_update.md`, UI/watch = `pipeline/results/session_20260821_atlas_desk_ui_redesign.md`, AI/UX = `pipeline/results/session_20260821_crypto_first_brief_and_operational_ux.md`, Windows = `pipeline/results/session_20260821_windows_desktop_cp949_reopen_fix.md`. |
+| 현재 작업 | (09-03) **실가동 관제·라이브 결함 수술.** 봇이 paper-shadow 로 실가동 중이라 순서는 라이브가 드러낸 결함이 정한다 — 현재 초점 = **결함 B**(entry/exit/manage/kill 네 레인이 공유하는 단일 reducer 스레드 병목). Phase 2-G0 promotion-grade 큐(P2-D0/I10a→O6→M7→D1)는 08-18 이후 진척 0 인 **열린 이월**이다. |
+| 최신 완료 증거 | (09-03) 리플레이 기본 채점 권한 = **LATTICE(라이브 거울)** 개정 `7260e210`(report 5/batch 7 · replay 53 + desk 64 passed) · 봇-앱 수명 분리 `29a4f031` · 모바일 데스크 보강 `72d7a781` · 결함 A(호스트 시계) 종결 · CR-2 관제 배선. 증거 = `pipeline/results/session_20260903_replay_lattice_and_cursor_sync.md`, `pipeline/results/session_20260903_cr2_control_wiring.md`. (08-21) Atlas Desk UI + crypto-first AI + Windows CP949 + **관찰 live structure/watch 재구성** 완료. 관찰 slice = 197 desk/API tests + 29 Windows/UTF-8 tests + chart 44/44 + safety PASS, public-read API 실측과 Chromium 1360/844/433 overflow 0, 격리 서버 종료·bot/order capability 0(2026-08-21). 데이터 plane = `pipeline/results/session_20260821_crypto_desk_data_update.md`, UI/watch = `pipeline/results/session_20260821_atlas_desk_ui_redesign.md`, AI/UX = `pipeline/results/session_20260821_crypto_first_brief_and_operational_ux.md`, Windows = `pipeline/results/session_20260821_windows_desktop_cp949_reopen_fix.md`. |
 | 아직 완료 아님 | Phase 2 승격용 evidence-capture·이월 계약 구현과 수익 게이트, purge 후 stale 참조·문서 정리(Phase 5 잔여) |
 
 **표시 기준:** ✅ 완료 · 🟡 일부 완료/진행 · ⬜ 선행 작업 대기 · 🔒 대표님 승인 전 금지.
@@ -120,6 +120,8 @@ tags: [crypto, flow_v3, owner, command, verification]
 | 32 | "HANDOFF 파일 읽고 배선 전 필수부터 작업 진행하자" (2026-09-02 — CR-4 2차 적대검수 MAJOR 3건) | ✅ | ①config 심볼 축소×열린 포지션 재기동을 부팅 reconcile loud-fail 게이트로 원천 차단(boot.py — 종전엔 매 kill 틱 reducer ValueError→durable kill 영구 고착+포지션 무기한 무관리) ②성적표에 매뉴얼-only 억제 크기 `manage_suppressed_by_action`+`manage_mode_note` 배선(report_version 4, bounded 저널 집계, batch 행→데스크 카드·비교표까지 소비자 전수) ③낙폭 `max_realized_drawdown_*` 개명+비교금지 계약(batch_version 6, 데스크 라벨 "최대 낙폭(실현 청산)" 분리). 2렌즈 REFUTE S0=0, 스위트 5,930+desk 60 PASS(선재 in-flight red 1파일 별건 제외). 트리 freeze 커밋은 🔒 대표님 판정 대기 | [증거](../pipeline/results/session_20260902_cr4_prewiring_majors.md) |
 | 33 | "CR-2부터 진행" — shadow 기동 커맨드 실측 → control jobs.json 등록 (2026-09-03) | 🔒 | 커맨드 실측 완료(`bot start --dry-run` → `.venv-win python -m auto_trade.app run --data-dir data/auto_trade_runtime`, .env 40키 소싱·텔레그램 활성·psutil 7.2.2 중복기동 가드 확인) + `control/registry/jobs.json` **staged_jobs** 로 `crypto-shadow-keepalive` 등록(*/10 idempotent start). 오케스트레이터 상주 실측(PID 12676)이라 jobs 배열 직등록 = 무승인 자동 기동이 되어 발화 불가 staged 로 배선 — doctor PASS + 승격 뮤테이션 probe PASS. 관제 원장 CR-2 done·CR-6(활성화=🔒 대표님 승인) 신설. 기동 전 모델-독립 가산 = indie-review(deepseek-r1:14b·16k ctx) boot.py findings 0. **+큐 #2 stash@{0} 전수 판정**: "F-1 완성 필요" 전제가 낡은 것으로 실측 확정 — freeze `b67759fe`가 진화형으로 전부 흡수(F-1 5파일 176 passed), 유일 미흡수 = fundingInfo 행 fail-closed 회귀 테스트 1건 이식(97 passed) · basis_fraction 컬럼/producer 삭제는 사유 명시 기각 · patch 보존 후 stash drop(0건) | [증거](../pipeline/results/session_20260903_cr2_control_wiring.md) |
 | 34 | "봇 돌아가는거랑 앱 끄는거랑 분리시켜놔줘 — 앱을 꺼도 자동매매 켜져있으면 자동매매는 돌아가야지" + 모바일 데스크 보강(배율·KST·실시간 표시·짤림) (2026-09-03) | ✅ | ①봇-앱 수명 완전 분리(`29a4f031` — teardown 의 봇 정지 가지 제거, 정지 경로 = 자동매매 OFF 토글 즉시 정지·kill·ctl 뿐. 구 08-04/08-10 계약의 봇-절반 대체, 문구 전 인스턴스 갱신) ②모바일 4요청(`72d7a781` — 포지션 배율 배선[/api/trade 가 리더 leverage 를 떨어뜨리던 §3-O① 봉합, 라이브 2x 실측]·KST 포맷터+상단 KST 초시계·신선도·≤36rem 표 자기 스크롤, headless 오버플로 0) ③부수 결함 2건 근본수정: 데스크 런처 부팅-창 오판(`116c3667` — readiness 10s→50s+서명 grace)·psutil 부재 bot_alive 거짓 정지(`72d7a781`). 봇 재기동+자동매매 ON 원상복구(포지션 2건 reconcile 통과·하트비트 정상·데스크 bot_alive=true 실측). 테스트 desk/launcher/reader 총 271 passed | [증거](../pipeline/results/session_20260903_cr2_control_wiring.md) |
+
+| 35 | (b) "지금 돌고 있는 봇 그대로를 백테스트로 검증" — 리플레이 채점 권한 개정 (2026-09-03) | ✅ | 리플레이 기본 채점 권한을 고정 상수 매뉴얼-only 에서 **LATTICE(라이브 거울)** 로 개정하고 매뉴얼-only 는 `manage_mode=PLAYBOOK_ONLY` 선택 모드로 강등(`7260e210` — report_version 5/batch_version 7, run_id 가 mode 를 물어 store 미혼합). 배치 재사용 3차 방어(mode 불일치 거부)·런처 `--manage-mode`·데스크 채점 축 분리(`batch_version` 정렬 키·격자 런의 빈 억제 dict 를 "해당 없음"으로 정직화)까지 소비자 전수 배선. 구 Goal §1-B "동적 관리 폐기"는 취소선 처리 — 격자 철거/대체 판정 자체가 의제에서 내려갔다. **비교 금지 계약**: report≤4/batch≤6 = 전부 매뉴얼-only 축 | [증거](../pipeline/results/session_20260903_replay_lattice_and_cursor_sync.md) · 커밋 `7260e210` |
 
 ## 갱신 규칙
 
