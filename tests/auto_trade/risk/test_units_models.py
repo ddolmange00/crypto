@@ -229,3 +229,26 @@ def test_reservation_and_approval_are_bound_to_identity_versions():
         "feasibility_digest",
         "arming_state",
     } <= names
+
+
+def test_per_leg_margin_fraction_must_fit_inside_the_total_margin_budget():
+    assert RiskLimits().per_leg_margin_fraction is None
+    assert RiskLimits().effective_per_leg_margin_fraction == pytest.approx(0.5)
+    assert RiskLimits(per_leg_margin_fraction=0.1).effective_per_leg_margin_fraction == (
+        pytest.approx(0.1)
+    )
+    for bad in (0.0, -0.1, 0.6, float("nan"), float("inf"), True):
+        with pytest.raises(ValueError, match="per_leg_margin_fraction"):
+            RiskLimits(per_leg_margin_fraction=bad)
+    # The bound follows the total budget, not a fixed 0.5.
+    assert RiskLimits(
+        max_total_margin_fraction=1.0, per_leg_margin_fraction=0.8
+    ).per_leg_margin_fraction == pytest.approx(0.8)
+
+
+def test_min_size_fraction_of_intent_defaults_on_and_allows_off_only_directly():
+    assert RiskLimits().min_size_fraction_of_intent == pytest.approx(0.25)
+    assert RiskLimits(min_size_fraction_of_intent=0.0).min_size_fraction_of_intent == 0.0
+    for bad in (-0.1, 1.5, float("nan"), float("inf"), True):
+        with pytest.raises(ValueError, match="min_size_fraction_of_intent"):
+            RiskLimits(min_size_fraction_of_intent=bad)

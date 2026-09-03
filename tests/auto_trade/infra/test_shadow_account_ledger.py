@@ -666,14 +666,19 @@ def test_risk_increasing_fills_record_their_drift_and_close_side_rows_stay_null(
     store.prepare(entry_order, decision.reservation)
     lease = _lease(path)
     _claim_entry(store, entry_order, decision, lease)
-    assert entry_order.reference_price == pytest.approx(100.0)
+    # The approval's OWN sizing coordinate (since 2026-09-03 E-1/E-4 this is the adverse band edge /
+    # approval-time top-of-book, not the band reference — so derive, never hard-code, the ruler).
+    assert entry_order.reference_price == pytest.approx(decision.approval.approved_entry_price)
     assert entry_order.stop_price == pytest.approx(95.0)
+    unit_risk = abs(entry_order.reference_price - entry_order.stop_price)
+    fill_price = entry_order.reference_price + 1.0
+    expected_drift = abs(fill_price - entry_order.stop_price) / unit_risk
 
-    # A fill 1.0 above the approved reference: |101 - 95| / 5.0 = 1.20 of the budgeted per-unit risk.
+    # A fill 1.0 above the approved sizing coordinate drifts by (unit_risk + 1) / unit_risk.
     entry_projection = store.record_execution(
-        _fill(entry_order, event_id="drift-entry-fill", price=101.0), lease
+        _fill(entry_order, event_id="drift-entry-fill", price=fill_price), lease
     )
-    assert _fill_risk_drifts(path) == {OrderAction.ENTRY.value: pytest.approx(1.2)}
+    assert _fill_risk_drifts(path) == {OrderAction.ENTRY.value: pytest.approx(expected_drift)}
 
     protective = _protective_close(entry_order, entry_projection, stop_price=95.0)
     store.prepare_management(protective)
@@ -686,7 +691,7 @@ def test_risk_increasing_fills_record_their_drift_and_close_side_rows_stay_null(
         lease,
     )
     drifts = _fill_risk_drifts(path)
-    assert drifts[OrderAction.ENTRY.value] == pytest.approx(1.2)
+    assert drifts[OrderAction.ENTRY.value] == pytest.approx(expected_drift)
     assert drifts[OrderAction.PROTECT.value] is None
 
 

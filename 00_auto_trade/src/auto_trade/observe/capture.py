@@ -51,7 +51,12 @@ import math
 from auto_trade.observe.indicators import warmed_wilder_atr
 from auto_trade.observe.sources.binance_ws import ForceOrderRead
 from auto_trade.observe.health import FieldRequirement
-from auto_trade.observe.models import CandleBar, SymbolSnapshot, Timeframe
+from auto_trade.observe.models import (
+    CandleBar,
+    SymbolSnapshot,
+    Timeframe,
+    candle_admission_bound,
+)
 from auto_trade.observe.orderbook_imbalance import (
     OBI_DEPTH_LIMIT,
     REASON_FETCH_FAILED as OBI_REASON_FETCH_FAILED,
@@ -329,8 +334,7 @@ def build_symbol_frame(
     watermark = coherent_watermark(fields, requirements, captured_at)
     # Same bound the builder applies to H1 (min of the watermark and the H1 receive clock) so the
     # H1 handed to the O5 classifier stays byte-identical to the H1 the snapshot stores.
-    h1_received = klines_received.get(Timeframe.H1)
-    h1_bound = watermark if h1_received is None else min(watermark, h1_received)
+    h1_bound = candle_admission_bound(watermark, klines_received.get(Timeframe.H1))
     truncated_h1: Tuple[CandleBar, ...] = tuple(
         candle
         for candle in candles.get(Timeframe.H1, ())
@@ -348,15 +352,13 @@ def build_symbol_frame(
         except Exception:  # noqa: BLE001 — an observation reader never aborts capture
             logger.warning("force-order read failed symbol=%s", symbol, exc_info=True)
             force_order_read = None
-        m1_received = klines_received.get(Timeframe.M1)
-        m1_bound = watermark if m1_received is None else min(watermark, m1_received)
+        m1_bound = candle_admission_bound(watermark, klines_received.get(Timeframe.M1))
         truncated_m1 = tuple(
             candle
             for candle in candles.get(Timeframe.M1, ())
             if candle.close_time <= m1_bound
         )
-        m15_received = klines_received.get(Timeframe.M15)
-        m15_bound = watermark if m15_received is None else min(watermark, m15_received)
+        m15_bound = candle_admission_bound(watermark, klines_received.get(Timeframe.M15))
         truncated_m15 = tuple(
             candle
             for candle in candles.get(Timeframe.M15, ())

@@ -276,17 +276,37 @@ def test_the_add_cushion_defaults_to_the_book_proof_bar() -> None:
 
 def test_the_trail_proof_gate_follows_the_positions_own_stop_width() -> None:
     # F1 consumer: payoff.noise_floored_stop_outcome (the earned-progress gate).
-    peak = 0.4  # between the wide charter's 0.3 and the book's 0.5
+    #
+    # M1-1 (2026-09-03): the BOOK value this consumer hands the normalizer is now its OWN
+    # ``trail_proof_r`` (0.2), not the shared ``min_proven_r`` (0.5). Two consequences are locked
+    # here, and the second is the honest limit of the split:
+    #   * the kappa normalizer still DEMANDS MORE from a policy-floor (tight) stop — 0.2 x 1.6 = 0.32.
+    #   * it can no longer demand LESS than the book value, because ``effective_proof_r`` clamps into
+    #     ``[min(0.25, book), ...]`` = ``[0.2, ...]`` once the book drops below 0.25. A structural
+    #     (wide) charter therefore lands ON the book bar rather than under it — the clamp band exists
+    #     precisely so the normalizer never crosses the caller's own number in the direction it does
+    #     not point, and here that direction is "lower". Conservative, and deliberate.
+    peak = 0.25  # above the book bar (0.2) and the wide charter's clamped bar, below the tight 0.32
 
     def _outcome(charter):
         frame = _frame(_position(charter=charter, current_stop=90.0))
         return noise_floored_stop_outcome(frame, (), _PAYOFF, 95.0, peak)
 
-    assert _outcome(None).reason == STOP_ABSTAIN_BELOW_PROOF
-    assert _outcome(_tight()).reason == STOP_ABSTAIN_BELOW_PROOF  # 0.4 < 0.8: MORE proof demanded
-    accepted = _outcome(_wide())
-    assert accepted.reason == STOP_CANDIDATE_ACCEPTED  # 0.4 >= 0.3: the wide stop arms earlier
+    assert _outcome(_tight()).reason == STOP_ABSTAIN_BELOW_PROOF  # 0.25 < 0.32: MORE proof demanded
+    assert effective_proof_r(_tight(), _PAYOFF.trail_proof_r) == pytest.approx(0.32)
+    accepted = _outcome(None)
+    assert accepted.reason == STOP_CANDIDATE_ACCEPTED  # 0.25 >= 0.2: the book bar arms
     assert accepted.stop == pytest.approx(95.0)
+    assert _outcome(_wide()).reason == STOP_CANDIDATE_ACCEPTED
+    assert effective_proof_r(_wide(), _PAYOFF.trail_proof_r) == pytest.approx(
+        _PAYOFF.trail_proof_r
+    )
+    # A peak under the book bar still abstains for every charter — the gate moved, it did not vanish.
+    frame = _frame(_position(charter=None, current_stop=90.0))
+    below = noise_floored_stop_outcome(
+        frame, (), _PAYOFF, 95.0, _PAYOFF.trail_proof_r - 0.01
+    )
+    assert below.reason == STOP_ABSTAIN_BELOW_PROOF
 
 
 def test_the_runner_slack_tier_uses_the_positions_proof_bar() -> None:

@@ -121,3 +121,24 @@ def test_future_book_as_of_is_lookahead_fail_closed() -> None:
             taker_fee_rate=0.0,
             latency_adverse_move_bps=0.0,
         )
+
+
+def test_the_fill_carries_the_executing_books_top_of_book() -> None:
+    """E-6 (2026-09-03 관측 갭): 원장의 ``slippage_bps`` 는 밴드 reference 기준이라
+    "시장이 선언 좌표에서 얼마나 벗어났나"이지 실행 슬리피지가 아니다. 체결 시점 top-of-book
+    을 같이 남겨야 두 성분(시장 변위 vs 호가 walk+지연)이 사후에 분리된다."""
+    result = simulate_aggressive_fill(
+        side=Side.LONG,
+        requested_quantity=2.0,
+        reference_price=100.0,
+        book=book(),
+        accepted_at=ACCEPTED,
+        taker_fee_rate=0.0004,
+        latency_adverse_move_bps=0.0,
+    )
+
+    assert result.book_best_bid == pytest.approx(99.9)
+    assert result.book_best_ask == pytest.approx(100.1)
+    # 분해 항등식: 지연 0 이면 (체결가 - best ask) 가 순수 호가 walk 성분이다.
+    walk = result.average_fill_price - result.book_best_ask
+    assert walk == pytest.approx(0.05)  # 1.0@100.1 + 1.0@100.2 -> 100.15

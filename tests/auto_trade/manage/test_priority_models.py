@@ -598,3 +598,116 @@ def test_both_manage_resolves_receive_the_same_spent_budget_signal():
             passed.append(ast.unparse(seam[0].value) if seam else None)
     assert len(passed) == 2, f"포지션 fact 로 도는 resolve 가 2개가 아니다: {passed}"
     assert passed == ["position.partial_budget_exhausted"] * 2, passed
+
+
+# ── M1-2 / M1-3 (2026-09-03): 판단-존 좌표가 실제 액션을 갖는다 ─────────────────────────────────
+#
+# 라이브 실측(manage 저널 3,582행 / 실액션 13건 = 0.36%): ``invalidation_zone_approached`` 332건
+# 발화에 액션 0, ``TP1_REACHED``·``BREAKEVEN_EARNED`` 발화 0, exit_reviews 승 2건이 전부
+# ``missed_runner``. MF7 설계는 "좌표 도달 = 판단 개시, 실제 축소·홀드는 전 신호 맥락이 고른다"였는데
+# **그 맥락이 아무것도 고르지 않았다** — P4 HOLD 는 격자에서 구조적으로 아무 액션도 만들 수 없다.
+#
+# 수술: 두 좌표를 P3 로 올리되 "닿으면 딱"으로 되돌리지 않는다 — 판단(degree/outlook)이 **어느 쪽을
+# 할지**를 고른다. 이것이 ``conviction_action`` seam 의 원래 용도이며 REGIME_TRANSITION /
+# EVENT_WINDOW_APPROACHING 이 이미 쓰는 관용구다.
+
+
+def _resolve_zone(situation, *, permits: bool, extra=(), **options):
+    return resolve_manage_action(
+        "position-zone",
+        "frame-zone",
+        3,
+        (_fact(situation), *(_fact(item) for item in extra)),
+        degree_permits_alternate=permits,
+        **options,
+    )
+
+
+def test_target_zone_banks_the_declared_target_when_the_picture_stops_supporting_it():
+    """M1-2: 선언된 목표대에 닿았는데 그림이 더는 받쳐주지 않으면 **부분 청산**(TP 사다리 1단)."""
+    decision = _resolve_zone(Situation.TARGET_ZONE_REACHED, permits=False)
+
+    assert decision.priority is Priority.P3_PROFIT_PROTECT
+    assert decision.action is ManageAction.PARTIAL_EXIT
+    assert decision.required_downstream_route is DownstreamRoute.RISK_REDUCE
+
+
+def test_target_zone_trails_the_runner_instead_of_banking_when_the_picture_holds():
+    """같은 좌표, 다른 판단: 그림이 살아 있으면 뱅크가 아니라 **러너 트레일**로 완화된다.
+
+    이것이 "어디 닿으면 딱"이 아니라는 것의 기계적 의미다 — 좌표는 판단을 열고, 판단이 액션을 고른다.
+    승 2건이 전부 missed_runner 였던 라이브 결함도 이 가지가 받는다(뱅크 대신 SL 래칫).
+    """
+    decision = _resolve_zone(Situation.TARGET_ZONE_REACHED, permits=True)
+
+    assert decision.action is ManageAction.TIGHTEN_STOP
+    assert decision.priority is Priority.P3_PROFIT_PROTECT
+
+
+def test_target_zone_outranks_the_p4_runner_trail():
+    """P3 승격의 실질: 목표대 도달이 P4 TREND_ALIVE 트레일보다 먼저 선출된다(그 전엔 동률 HOLD)."""
+    decision = _resolve_zone(
+        Situation.TARGET_ZONE_REACHED, permits=False, extra=(Situation.TREND_ALIVE,)
+    )
+
+    assert decision.situation is Situation.TARGET_ZONE_REACHED
+    assert Situation.TREND_ALIVE in decision.suppressed_situations
+
+
+def test_the_invalidation_judgment_zone_is_deliberately_still_an_observation():
+    """M1-3 판정 잠금: 무효화 판단대 접근은 **승격하지 않는다**(발화 332건·액션 0 은 설계다).
+
+    라이브 손실 8건 중 7건이 이미 ``premature_stop`` 이고, 2026-07-23/24/25 세 슬라이스가 바로 그
+    경계에서의 wick 청산을 막으려고 존재한다(실측: −0.445R 손절 후 +0.63R 회복 4건). 판단대는 하드
+    무효화보다 **한 노이즈 버퍼 더 안쪽**이라, 여기서 축소하면 그 클래스가 더 이르게 재발한다.
+    게다가 선언된 사다리 rung 과 같은 좌표라 같은 tick 에 팔고 사는 모순이 된다(§3-J).
+    이 결정을 되돌리려면 발화 카운트가 아니라 **그 트레이드오프의 실측**이 근거여야 한다.
+    """
+    entry = _POLICY[Situation.INVALIDATION_ZONE_APPROACHED]
+    assert entry.priority is Priority.P4_HOLD
+    assert entry.action is ManageAction.HOLD
+    assert entry.conviction_action is None
+    decision = _resolve_zone(Situation.INVALIDATION_ZONE_APPROACHED, permits=False)
+    assert decision.required_downstream_route is DownstreamRoute.NONE
+
+
+def test_a_hard_invalidation_still_beats_the_judgment_zone():
+    """승격이 안전 불변식을 건드리지 않는다 — P1 구조 무효화는 여전히 전량 청산."""
+    decision = _resolve_zone(
+        Situation.TARGET_ZONE_REACHED,
+        permits=True,
+        extra=(Situation.STRUCTURAL_INVALIDATION,),
+    )
+
+    assert decision.situation is Situation.STRUCTURAL_INVALIDATION
+    assert decision.action is ManageAction.FULL_EXIT
+
+
+@pytest.mark.parametrize("situation", [Situation.TARGET_ZONE_REACHED])
+def test_a_spent_zone_partial_releases_the_election_to_the_protective_trail(situation):
+    """ZENO 잠금: 목표대 도달은 **래칭**(가격이 존 안에 머무는 동안 매 tick 참)이라 선출을 놓지
+    않으면 러너 SL 이 영구 동결된다(c527 클래스). 캡이 소진되면 선출을 P4 트레일에 양보해야 한다."""
+    decision = _resolve_zone(
+        situation,
+        permits=False,
+        extra=(Situation.TREND_ALIVE,),
+        partial_budget_exhausted=True,
+    )
+
+    assert decision.situation is Situation.TREND_ALIVE
+    assert decision.action is ManageAction.TIGHTEN_STOP
+    # 해제된 사실은 사라지지 않는다 — 귀인·ADD 차단 소비자가 무엇이 발화했는지 그대로 본다.
+    assert situation in decision.suppressed_situations
+
+
+def test_the_legacy_price_touch_stays_a_p4_observation():
+    """경계(§3-J): ``TP1_REACHED`` 는 승격 대상이 **아니다**.
+
+    두 존 사실은 무기가 ``ExitPolicy``(thesis_kind·style·runner_fraction)를 선언한 시나리오에서만
+    나오므로 판단층 입력이 존재한다. ``TP1_REACHED`` 는 ``exit_policy=None`` 레거시 경로 전용이라
+    (materializer 가 exit_policy 있으면 take_profit_1 을 억제) 완화를 판정할 그림 자체가 없다 —
+    S3 가 P4 로 강등한 근거(설계 §3.3 #1 "판단 0인 순수 좌표 터치")가 그 경로에선 그대로 유효하다.
+    """
+    assert _POLICY[Situation.TP1_REACHED].priority is Priority.P4_HOLD
+    assert _POLICY[Situation.TP1_REACHED].action is ManageAction.HOLD
+    assert _POLICY[Situation.TP1_REACHED].conviction_action is None

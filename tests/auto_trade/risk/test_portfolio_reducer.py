@@ -1009,3 +1009,56 @@ def test_portfolio_snapshot_port_declares_current_watermark_contract() -> None:
     assert "durable" in contract
     assert "single consumer" in contract
     assert "monotonically nondecreasing watermark" in contract
+
+
+def _last_reduced_at(path) -> str:
+    with sqlite3.connect(path) as connection:
+        return connection.execute(
+            "SELECT last_reduced_at FROM shadow_account_state WHERE singleton_id = 1"
+        ).fetchone()[0]
+
+
+def test_same_risk_day_backward_watermark_is_absorbed_not_failed_closed(tmp_path, caplog) -> None:
+    """A lane/clock ordering artifact must not fail the whole tick closed.
+
+    Live 2026-09-03 (15 occurrences): the watch lane's opportunity gate is a FIFTH reducer consumer
+    that reads its clock outside ``RuntimeTicks._reducer_guard``/``_monotonic_now``, so its
+    watermark can land behind a checkpoint another lane just committed. The reduction itself is
+    perfectly valid at that watermark, but raising made ``ArbiterOpportunityGate.admit`` defer
+    EVERY pending intent in the batch.
+    """
+    path, _, order, _, _ = _filled_entry(tmp_path)
+    marks = MutableMarkReader(order.symbol, order.reference_price)
+    authority = SpyAuthorityStore(
+        AuthorityVersionSnapshot(False, 5, 9, "brackets-v1", "health-v2", "")
+    )
+    adapter = _adapter(path, marks, authority, SpyClaimCounter(0))
+    forward_at = NOW + timedelta(minutes=1)
+    adapter.current(forward_at)
+    checkpoint = _last_reduced_at(path)
+
+    with caplog.at_level("WARNING"):
+        snapshot = adapter.current(forward_at - timedelta(seconds=2))
+
+    assert snapshot.as_of == forward_at - timedelta(seconds=2)
+    # The durable checkpoint is held forward, so the next lane still sees a monotone watermark.
+    assert _last_reduced_at(path) == checkpoint
+    assert "moved backward 2.000s" in caplog.text
+
+
+def test_backward_watermark_across_the_risk_day_still_fails_closed(tmp_path) -> None:
+    """The one regression that is NOT cosmetic: it would re-seed ``daily_start_equity``."""
+    path, _, order, _, _ = _filled_entry(tmp_path)
+    marks = MutableMarkReader(order.symbol, order.reference_price)
+    authority = SpyAuthorityStore(
+        AuthorityVersionSnapshot(False, 5, 9, "brackets-v1", "health-v2", "")
+    )
+    adapter = _adapter(path, marks, authority, SpyClaimCounter(0))
+    after_midnight = datetime(2026, 7, 16, 15, 0, tzinfo=timezone.utc)  # 00:00 KST 07-17
+    adapter.current(after_midnight)
+    checkpoint = _last_reduced_at(path)
+
+    with pytest.raises(ValueError, match="backward across the risk day"):
+        adapter.current(after_midnight - timedelta(minutes=2))
+
+    assert _last_reduced_at(path) == checkpoint

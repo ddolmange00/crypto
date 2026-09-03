@@ -170,6 +170,20 @@ def test_a_proven_runner_mid_pullback_carries_a_finite_cushion_bound() -> None:
     assert plan.add_intent.max_add_quantity == pytest.approx(3.0, rel=1e-6)
 
 
+def test_the_trail_bar_bounds_the_add_where_the_pyramid_bar_is_still_unproven() -> None:
+    """B6 F-1 배선 잠금(§3-O 소비자까지): M1-1 이 트레일 무장 바를 0.5R -> 0.2R 로 분리한 뒤,
+    peak ∈ [0.2, 0.5) 구간은 **트레일은 무장됐는데 캡은 꺼진** 상태였다(구 판정 = None = 무제한).
+    그 구간의 ADD 는 peak 를 트레일 바 아래로 희석해 러너 SL 을 원 광폭 스톱에 얼려버린다.
+    서비스가 트레일 바를 실제로 넘기는지 여기서 확인한다(peak 0.35 → 0.75Q, 착지 0.2R)."""
+    plan = _tick(_position(), mark_price=98.4, favorable_r=0.35, max_favorable_r=0.35)
+
+    assert plan.add_intent is not None
+    cap = plan.add_intent.max_add_quantity
+    assert cap == pytest.approx(0.75, rel=1e-6)
+    # 체결이 mark 에서 나도 peak_R_post 는 트레일 바 위에 남는다 = 트레일이 계속 무장된다.
+    assert 0.35 * 1.0 / (1.0 + cap) >= _CONFIG.trail_proof_r
+
+
 def test_a_pullback_elect_does_not_suppress_the_2nd_entry() -> None:
     """라이브에서 매 tick 관측된 조합 재현 — P4 elect 와 P5 ADD 가 공존해야 한다.
 
@@ -186,6 +200,15 @@ def test_a_pullback_elect_does_not_suppress_the_2nd_entry() -> None:
 
 
 def test_invalidation_judgment_zone_can_hold_and_still_assemble_confirmed_second_entry() -> None:
+    """M2-3 scope lock: the invalidation zone blocks the DISCRETIONARY adds, never the PLANNED rung.
+
+    ``INVALIDATION_ZONE_APPROACHED`` joined ``service._PYRAMID_BLOCK_SITUATIONS`` (so pyramid and
+    secondary abstain here — see ``test_secondary_fires_end_to_end.py::
+    test_the_invalidation_judgment_zone_blocks_the_discretionary_scale_in``), and this test is the
+    other half of that contract: a declared ladder BUYS exactly this pullback, its rung is a
+    pre-approved split of one scenario's risk rather than a new unit, and blocking it would make the
+    tick both sell and buy the same coordinate — the contradiction ``priority.py`` refuses.
+    """
     plan = _tick(
         _position(invalidation_judgment_price=98.5),
         mark_price=98.4,

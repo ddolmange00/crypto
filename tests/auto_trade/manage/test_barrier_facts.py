@@ -564,3 +564,55 @@ def test_s6_structure_reads_expose_the_positional_band_behind_the_position():
         _long_frame(110.0), _book(), (_bar(low=108.0, high=111.0, close=110.5),), config=CFG
     )
     assert empty.retest_level_band is None
+
+
+# ============ M2-2 — the PULLBACK lane's room (structure BEHIND, not runway ahead) ============
+
+
+def test_pullback_room_is_the_structure_behind_not_the_runway_ahead():
+    """The SECONDARY (pullback scale-in) family must not be gated on the CONTINUATION runway.
+
+    The two reads answer opposite questions — a breakout add needs room in FRONT, a pullback add
+    needs a floor BEHIND — and this test pins that they can DISAGREE, which is the whole reason the
+    field exists (531 live ``secondary_add_no_barrier_room`` refusals judged by the wrong yardstick).
+    """
+    bar = (_bar(low=108.0, high=111.0, close=110.5),)
+    # A support behind and NO barrier ahead: both reads True (they agree here).
+    both = pyramid_structure_reads(
+        _long_frame(110.0), _book(supports=(_hvn_support(100.0, 102.0, 104.0),)), bar, config=CFG
+    )
+    assert both.pullback_room_ok is True
+    assert both.barrier_room_ok is True
+    # Clear runway ahead but NOTHING behind: the continuation read still says "room", the pullback
+    # read says "no floor". This is the pair the SECONDARY lane used to read the wrong half of.
+    airless = pyramid_structure_reads(_long_frame(110.0), _book(), bar, config=CFG)
+    assert airless.barrier_room_ok is True
+    assert airless.pullback_room_ok is False
+    # Structure behind but a barrier RIGHT ahead: the mirror disagreement.
+    boxed = pyramid_structure_reads(
+        _long_frame(110.0),
+        _book(
+            supports=(_hvn_support(100.0, 102.0, 104.0),),
+            resistances=(_hvn_resistance(110.2, 110.4, 110.6),),
+        ),
+        bar,
+        config=CFG,
+    )
+    assert boxed.barrier_room_ok is False
+    assert boxed.pullback_room_ok is True
+    # SHORT mirror: "behind" is the nearest structural RESISTANCE above the mark.
+    short_reads = pyramid_structure_reads(
+        _short_frame(90.0),
+        _book(resistances=(_hvn_resistance(96.0, 98.0, 100.0),)),
+        (_bar(low=89.0, high=91.0, close=89.5),),
+        config=CFG,
+    )
+    assert short_reads.pullback_room_ok is True
+    # Fail-closed: an UNUSABLE book grants neither read.
+    unusable = pyramid_structure_reads(
+        _long_frame(110.0),
+        _book(supports=(_hvn_support(100.0, 102.0, 104.0),), quality=LevelBookQuality.UNUSABLE),
+        bar,
+        config=CFG,
+    )
+    assert unusable.pullback_room_ok is False

@@ -698,3 +698,75 @@ def test_timeframe_label_cannot_hide_wrong_candle_duration() -> None:
     misaligned = replace(snapshot, candles={Timeframe.M3: native_duration_wrong_bucket})
     reasons = requirement_disqualifiers(DetectionContext(misaligned, _book(), spec, NOW))
     assert "required_candles_misaligned:3m" in reasons
+
+
+def _m15_bar(close_at):
+    return CandleBar(
+        open_time=close_at - timedelta(minutes=15),
+        close_time=close_at,
+        open=100.0,
+        high=101.0,
+        low=99.0,
+        close=100.0,
+        volume=100.0,
+    )
+
+
+def test_candle_freshness_is_judged_at_the_window_receive_instant() -> None:
+    """A tick landing just after a bar boundary is not a stale feed.
+
+    Live regression (2026-09-03, scan_dispositions.sqlite3): every one of the 1,312
+    ``required_candles_stale`` cells landed 0.03-24.0s after a bar boundary. ``observe/capture.py``
+    fetches the kline windows FIRST and reads the single capture clock LAST, so the bar closing at
+    the boundary is legitimately not admissible yet, while the age was measured against
+    ``captured_at`` -- charging the frame's own assembly latency to the market data and making a
+    bound declared as exactly one cadence (900.0s for 15m in every manifest) unsatisfiable.
+    """
+    spec = _spec()
+    captured_at = NOW + timedelta(seconds=3)
+    snapshot = replace(
+        _valid_snapshot(),
+        captured_at=captured_at,
+        coherent_watermark=NOW + timedelta(seconds=2),
+        # The window was received 1s BEFORE the boundary, so its newest closed bar is the previous
+        # one -- correct point-in-time content, not a fault.
+        candles={Timeframe.M15: (_m15_bar(NOW - timedelta(minutes=15)),)},
+        klines_received_times={Timeframe.M15: NOW - timedelta(seconds=1)},
+    )
+
+    reasons = requirement_disqualifiers(
+        DetectionContext(snapshot, _book(), spec, captured_at)
+    )
+
+    assert "required_candles_stale:15m" not in reasons
+    assert "required_candles_time_invalid:15m" not in reasons
+
+
+def test_a_window_received_after_the_boundary_without_the_closed_bar_is_still_stale() -> None:
+    """The bound is unchanged: a feed that keeps answering but stops advancing still trips."""
+    spec = _spec()
+    captured_at = NOW + timedelta(seconds=5)
+    snapshot = replace(
+        _valid_snapshot(),
+        captured_at=captured_at,
+        coherent_watermark=NOW + timedelta(seconds=4),
+        candles={Timeframe.M15: (_m15_bar(NOW - timedelta(minutes=15)),)},
+        # Received 2s AFTER the boundary and the bar that closed at the boundary is still missing.
+        klines_received_times={Timeframe.M15: NOW + timedelta(seconds=2)},
+    )
+
+    reasons = requirement_disqualifiers(
+        DetectionContext(snapshot, _book(), spec, captured_at)
+    )
+
+    assert "required_candles_stale:15m" in reasons
+
+
+def test_snapshot_rejects_a_bar_newer_than_its_own_window_receive_clock() -> None:
+    """The freshness reference and the admission bound are one contract, enforced at construction."""
+    with pytest.raises(ValueError, match="closed candle extends beyond coherent watermark"):
+        replace(
+            _valid_snapshot(),
+            candles={Timeframe.M15: (_m15_bar(NOW),)},
+            klines_received_times={Timeframe.M15: NOW - timedelta(seconds=1)},
+        )

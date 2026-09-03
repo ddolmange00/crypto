@@ -18,7 +18,7 @@ from auto_trade.risk.models import (
 )
 from auto_trade.scenario.edge import EdgeEstimate
 from auto_trade.scenario.feasibility import ExecutionFeasibility, FeasibilityQuality
-from auto_trade.scenario.models import LegRole
+from auto_trade.scenario.models import LegRole, PriceBand
 from auto_trade.strategy.models import Side
 from tests.auto_trade.entry.test_models_idempotency import _cell_key, _evidence, _scenario
 
@@ -163,6 +163,23 @@ def _bracket(**overrides):
     return VenueBracket(**values)
 
 
+def _assert_cap_binds(approval, *, notional=None, risk_cash=None) -> None:
+    """A cap-bound leg lands within ONE venue lot BELOW its cap — and never above it.
+
+    E-1 prices the leg at the adverse band edge (101 here, not the 100 reference), so the quantity
+    that exactly exhausts a cap is no longer a whole multiple of the ``_bracket()`` 0.001 lot grid
+    and ``quantize_quantity`` truncates the last step. The cap is still the binding constraint;
+    only the final lot is unreachable, which is the direction that can never over-risk.
+    """
+    lot = 0.001  # _bracket() step_size
+    if notional is not None:
+        floor = notional - lot * approval.approved_entry_price
+        assert floor <= approval.notional <= notional + 1e-9
+    if risk_cash is not None:
+        unit = abs(approval.approved_entry_price - approval.stop_price)
+        assert risk_cash - lot * unit <= approval.risk_cash <= risk_cash + 1e-9
+
+
 def _thin_invalidation_intent(stop_price: float):
     """An entry whose THESIS invalidation sits a hair away (the live L1_fvg_reclaim_day geometry)."""
     base = _intent()
@@ -288,9 +305,13 @@ def test_policy_floor_widens_a_hair_thin_thesis_invalidation():
         NOW,
     )
     assert decision.allowed
-    # Floor applied: stop is 1.00% below the 100.0 entry, not the 0.05% invalidation.
+    # Floor applied: stop is 1.00% below the 100.0 reference, not the 0.05% invalidation.
     assert decision.approval.stop_price == pytest.approx(99.0)
-    assert decision.approval.notional == pytest.approx(9000.0)
+    # E-1: the leg is sized on the band edge farthest from that stop (101, not the 100 reference),
+    # so the budgeted unit risk is 2.0 rather than 1.0 and the notional halves. That is the point —
+    # this fixture's band is 2% wide against a 1% stop, so a fill at the band top really does risk
+    # 2x what the reference-priced size assumed.
+    assert decision.approval.notional == pytest.approx(4545.0)
 
 
 def test_fee_floor_admits_the_default_notional_policy():
@@ -313,9 +334,11 @@ def test_positive_after_cost_lcb_produces_digest_bound_approval_without_grade():
     assert approval.risk_cash == pytest.approx(90.0)
     # Sizing direction inverted (2026-07-21) but the stop is the WIDER of the policy floor
     # (risk_fraction/target_notional_fraction = 1.00%) and this fixture's thesis invalidation
-    # (95.0 = 5.00%), so the invalidation still governs here and the geometry is unchanged.
-    assert approval.notional == pytest.approx(1800.0)
-    assert approval.quantity == pytest.approx(18.0)
+    # (95.0 = 5.00%), so the invalidation still governs the STOP here.
+    # E-1 (2026-09-03): the QUANTITY is priced at the adverse band edge (101, not the 100
+    # reference), so the budgeted unit risk is 6.0 and 90 / 6 = 15 units at 101 = 1,515.
+    assert approval.notional == pytest.approx(1515.0)
+    assert approval.quantity == pytest.approx(15.0)
     assert approval.stop_price == pytest.approx(95.0)
     assert decision.reservation.allocation_frac == pytest.approx(0.9)
     assert decision.reservation.group_risk_cap_cash == pytest.approx(100.0)
@@ -480,7 +503,7 @@ def test_capacity_and_existing_heat_shrink_via_min_combine():
         NOW,
     )
     assert capacity_limited.allowed
-    assert capacity_limited.approval.notional == pytest.approx(1000.0)
+    _assert_cap_binds(capacity_limited.approval, notional=1000.0)
     assert "execution_capacity" in capacity_limited.approval.constraint_bindings
 
     reservation = RiskReservation(
@@ -508,7 +531,7 @@ def test_capacity_and_existing_heat_shrink_via_min_combine():
         _bracket(), RiskLimits(), NOW
     )
     assert heat_limited.allowed
-    assert heat_limited.approval.risk_cash == pytest.approx(50.0)
+    _assert_cap_binds(heat_limited.approval, risk_cash=50.0)
     assert "portfolio_heat" in heat_limited.approval.constraint_bindings
 
 
@@ -545,18 +568,20 @@ def test_distinct_leg_intent_consumes_shared_ladder_budget():
         second_intent,
         payload_digest=expected_entry_intent_payload_digest(second_intent),
     )
+    # The leftover group budget is a crumb (10 of 90 intended) — this test locks the CAP mechanics,
+    # so the economic floor is switched off here; the floor itself is tested below.
     second = evaluate_entry_intent(
         second_intent,
         _edge(),
         _feasibility(),
         _portfolio(reservations=(first.reservation,)),
         _bracket(),
-        RiskLimits(),
+        RiskLimits(min_size_fraction_of_intent=0.0),
         NOW,
     )
 
     assert second.allowed
-    assert second.approval.risk_cash == pytest.approx(10.0)
+    _assert_cap_binds(second.approval, risk_cash=10.0)
     assert "group_budget" in second.approval.constraint_bindings
 
 
@@ -588,7 +613,10 @@ def test_stale_portfolio_or_protection_debt_denies_new_risk(portfolio, reason):
 
 
 def test_margin_and_liquidation_cap_apply_after_edge_target():
-    limits = RiskLimits(max_total_margin_fraction=0.01, max_leverage=3)
+    # A $100 margin budget at 3x shrinks the leg to a crumb — cap mechanics under test, floor off.
+    limits = RiskLimits(
+        max_total_margin_fraction=0.01, max_leverage=3, min_size_fraction_of_intent=0.0
+    )
     decision = evaluate_entry_intent(
         _intent(), _edge(), _feasibility(), _portfolio(), _bracket(), limits, NOW
     )
@@ -620,8 +648,8 @@ def test_venue_maintenance_amount_is_used_in_isolated_stop_buffer_model():
     )
 
     assert without_amount.allowed and with_amount.allowed
-    assert without_amount.approval.notional == pytest.approx(600.0)
-    assert with_amount.approval.notional == pytest.approx(1000.0)
+    _assert_cap_binds(without_amount.approval, notional=600.0)
+    _assert_cap_binds(with_amount.approval, notional=1000.0)
     assert without_amount.approval.leverage == 6
     assert with_amount.approval.leverage == 10
 
@@ -658,7 +686,7 @@ def test_cluster_heat_min_combines_existing_position_and_new_risk() -> None:
     )
 
     assert decision.allowed
-    assert decision.approval.risk_cash == pytest.approx(50.0)
+    _assert_cap_binds(decision.approval, risk_cash=50.0)
     assert "cluster_heat" in decision.approval.constraint_bindings
 
 
@@ -702,7 +730,7 @@ def test_symbol_notional_cap_subtracts_open_and_reserved_same_symbol_exposure():
     )
 
     assert decision.allowed
-    assert decision.approval.notional == pytest.approx(500.0)
+    _assert_cap_binds(decision.approval, notional=500.0)
     assert "symbol_notional" in decision.approval.constraint_bindings
 
 
@@ -729,7 +757,7 @@ def test_venue_bracket_cap_subtracts_existing_same_symbol_exposure():
     )
 
     assert decision.allowed
-    assert decision.approval.notional == pytest.approx(1_000.0)
+    _assert_cap_binds(decision.approval, notional=1_000.0)
     assert "venue_bracket" in decision.approval.constraint_bindings
 
 
@@ -1051,24 +1079,15 @@ def test_passive_plan_binds_reservation_expiry_to_the_resting_budget():
 
 
 def test_passive_limit_over_fill_risk_drift_cap_is_denied_before_claim():
-    """A known resting price cannot bypass the same risk multiple used at fill time."""
-    from auto_trade.entry.execution_policy import EntryExecutionPlan, EntryExecutionRoute
-    from auto_trade.scenario.models import PriceBand
+    """A known resting price cannot bypass the same risk multiple used at fill time.
 
-    base = _intent()
-    wide_target = replace(
-        base.payoff.targets[0],
-        band=PriceBand(129.0, 131.0, 130.0),
-    )
-    intent = replace(
-        base,
-        entry_band=PriceBand(99.0, 110.0, 100.0),
-        payoff=replace(base.payoff, targets=(wide_target,)),
-    )
-    intent = replace(
-        intent,
-        payload_digest=expected_entry_intent_payload_digest(intent),
-    )
+    E-1 moved the budget denominator to the adverse band edge, so the resting price this gate must
+    still refuse is one OUTSIDE the declared band: the fixture band tops at 101 against a 95 stop
+    (a 6.0 budgeted unit risk), and a 109 limit carries 14.0 — 2.33x the 1.8x cap.
+    """
+    from auto_trade.entry.execution_policy import EntryExecutionPlan, EntryExecutionRoute
+
+    intent = _intent()
     plan = EntryExecutionPlan(
         EntryExecutionRoute.PASSIVE_THEN_TAKER,
         109.0,
@@ -1089,3 +1108,445 @@ def test_passive_limit_over_fill_risk_drift_cap_is_denied_before_claim():
 
     assert not decision.allowed
     assert decision.reasons == ("passive_limit_risk_drift_exceeded",)
+
+
+# ===================== per-position margin footprint (2026-09-03 live post-mortem) ==============
+
+
+def _open_position(symbol: str, cluster: str, *, quantity: float, leverage: int) -> PositionRisk:
+    # price 100, stop 99 -> risk_cash = quantity, initial_margin = quantity * 100 / leverage.
+    return PositionRisk(
+        f"position-{symbol}", symbol, Side.LONG, quantity, 100.0, 100.0, 99.0, leverage, cluster
+    )
+
+
+def _wide_heat_limits(**overrides):
+    values = dict(
+        max_portfolio_heat_fraction=0.5,
+        max_cluster_heat_fraction=0.5,
+        max_trade_risk_fraction=0.02,
+    )
+    values.update(overrides)
+    return RiskLimits(**values)
+
+
+def test_per_leg_margin_dial_unset_is_byte_identical_to_the_whole_budget_basis():
+    clusters = {"BTCUSDT": "btc-beta", "ETHUSDT": "eth-beta", "SOLUSDT": "sol-beta"}
+    # Two open positions already hold $2,000 of the $5,000 (0.5 x 10,000) margin budget.
+    existing = (
+        _open_position("ETHUSDT", "eth-beta", quantity=100.0, leverage=10),
+        _open_position("SOLUSDT", "sol-beta", quantity=100.0, leverage=10),
+    )
+    portfolio = _portfolio(positions=existing, correlation_clusters=clusters)
+    unset = evaluate_entry_intent(
+        _intent(), _edge(), _feasibility(), portfolio, _bracket(), _wide_heat_limits(), NOW
+    )
+    explicit = evaluate_entry_intent(
+        _intent(),
+        _edge(),
+        _feasibility(),
+        portfolio,
+        _bracket(),
+        _wide_heat_limits(per_leg_margin_fraction=0.5),
+        NOW,
+    )
+    assert unset.allowed and explicit.allowed
+    assert unset.approval.notional == pytest.approx(explicit.approval.notional)
+    assert unset.approval.leverage == explicit.approval.leverage
+    assert unset.approval.initial_margin == pytest.approx(explicit.approval.initial_margin)
+    # The whole-budget basis picks the LOWEST leverage that fits the leg into the remaining $3,000:
+    # the fixture's 1,800 notional goes out at 1x and swallows 1,800 of it (the live
+    # one-position-bot failure in miniature).
+    assert unset.approval.leverage == 1
+    assert unset.approval.initial_margin == pytest.approx(unset.approval.notional)
+
+
+def test_per_leg_margin_footprint_keeps_the_same_notional_on_a_smaller_margin():
+    clusters = {"BTCUSDT": "btc-beta", "ETHUSDT": "eth-beta", "SOLUSDT": "sol-beta"}
+    existing = (
+        _open_position("ETHUSDT", "eth-beta", quantity=100.0, leverage=10),
+        _open_position("SOLUSDT", "sol-beta", quantity=100.0, leverage=10),
+    )
+    portfolio = _portfolio(positions=existing, correlation_clusters=clusters)
+    whole = evaluate_entry_intent(
+        _intent(), _edge(), _feasibility(), portfolio, _bracket(), _wide_heat_limits(), NOW
+    )
+    footprint = evaluate_entry_intent(
+        _intent(),
+        _edge(),
+        _feasibility(),
+        portfolio,
+        _bracket(),
+        _wide_heat_limits(per_leg_margin_fraction=0.1),
+        NOW,
+    )
+    assert whole.allowed and footprint.allowed
+    # SAME notional and SAME risk: the dial only changes which leverage carries the leg.
+    assert footprint.approval.notional == pytest.approx(whole.approval.notional)
+    assert footprint.approval.risk_cash == pytest.approx(whole.approval.risk_cash)
+    # 1,515 notional (E-1 adverse-edge sizing) against a $1,000 footprint -> the lowest leverage
+    # that fits is 2 (757.5 margin).
+    assert footprint.approval.leverage == 2
+    assert footprint.approval.initial_margin == pytest.approx(757.5)
+    assert footprint.approval.initial_margin <= 1_000.0 + 1e-9
+    assert footprint.approval.initial_margin < whole.approval.initial_margin
+    tight = evaluate_entry_intent(
+        _intent(),
+        _edge(),
+        _feasibility(),
+        portfolio,
+        _bracket(),
+        _wide_heat_limits(per_leg_margin_fraction=0.05),
+        NOW,
+    )
+    assert tight.allowed
+    assert tight.approval.notional == pytest.approx(whole.approval.notional)
+    assert tight.approval.leverage == 4
+    assert tight.approval.initial_margin == pytest.approx(378.75)  # 1,515 / 4 (E-1 sizing)
+    assert tight.approval.leverage <= _wide_heat_limits().max_leverage
+
+
+def test_per_leg_margin_footprint_gives_a_follow_on_leg_its_own_footprint():
+    # A follow-on ADD on BTCUSDT gets its OWN footprint (a position grows in footprint-sized units):
+    # with $1,000 already carried by the parent at a 0.1 footprint the add is still admitted, its own
+    # margin stays inside one footprint, and the remaining total-margin budget still bounds it.
+    parent = _open_position("BTCUSDT", "btc-beta", quantity=100.0, leverage=10)
+    portfolio = _portfolio(positions=(parent,))
+    add = evaluate_entry_intent(
+        _add_intent(),
+        _edge(),
+        _feasibility(),
+        portfolio,
+        _bracket(),
+        _wide_heat_limits(per_leg_margin_fraction=0.1),
+        NOW,
+    )
+    assert add.allowed
+    assert add.approval.initial_margin <= 1_000.0 + 1e-9
+    assert parent.initial_margin + add.approval.initial_margin <= 5_000.0 + 1e-9
+
+
+def test_exhausted_margin_budget_records_the_margin_candidate_as_the_empty_cap():
+    from auto_trade.risk.sizing import SizingTrace
+
+    hog = _open_position("ETHUSDT", "eth-beta", quantity=500.0, leverage=10)
+    trace = SizingTrace()
+    decision = evaluate_entry_intent(
+        _intent(),
+        _edge(),
+        _feasibility(),
+        _portfolio(
+            positions=(hog,),
+            correlation_clusters={"BTCUSDT": "btc-beta", "ETHUSDT": "eth-beta"},
+        ),
+        _bracket(),
+        _wide_heat_limits(),
+        NOW,
+        sizing_trace=trace,
+    )
+    assert not decision.allowed
+    # The margin budget itself was the empty cap — recorded as 0, never "absent" (that would read as
+    # "died on a pre-margin budget" under the trace's documented semantic).
+    assert trace.candidates["margin_capacity"] == pytest.approx(0.0)
+    assert trace.outcome == "margin_capacity_exhausted"
+
+
+def test_exhausted_margin_budget_is_named_not_blamed_on_the_liquidation_buffer():
+    # One position already carries the WHOLE $5,000 margin budget (50,000 notional at 10x). The
+    # old code let the leverage solver return 0 for a zero basis and reported it as
+    # ``liquidation_buffer_unavailable`` (52 live denies while the buffer still admitted 41x).
+    hog = _open_position("ETHUSDT", "eth-beta", quantity=500.0, leverage=10)
+    decision = evaluate_entry_intent(
+        _intent(),
+        _edge(),
+        _feasibility(),
+        _portfolio(
+            positions=(hog,),
+            correlation_clusters={"BTCUSDT": "btc-beta", "ETHUSDT": "eth-beta"},
+        ),
+        _bracket(),
+        _wide_heat_limits(),
+        NOW,
+    )
+    assert not decision.allowed
+    assert decision.reasons == ("margin_capacity_exhausted",)
+    assert "liquidation_buffer_unavailable" not in decision.reasons
+
+
+def test_economic_size_floor_denies_a_dust_leg_and_names_the_budget_that_shrank_it():
+    # A $100 margin budget at 3x (max 300 notional against an 1,800 intent) is 17% of the intended
+    # risk: dust. With the floor on (default 0.25) the leg is refused and the intent retries later.
+    limits = RiskLimits(max_total_margin_fraction=0.01, max_leverage=3)
+    decision = evaluate_entry_intent(
+        _intent(), _edge(), _feasibility(), _portfolio(), _bracket(), limits, NOW
+    )
+    assert not decision.allowed
+    assert decision.reasons == ("size_below_economic_floor",)
+    # Just above the floor the SAME leg is admitted (floor is a fraction of intent, not a cash value).
+    admitted = evaluate_entry_intent(
+        _intent(),
+        _edge(),
+        _feasibility(),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(max_total_margin_fraction=0.01, max_leverage=3, min_size_fraction_of_intent=0.15),
+        NOW,
+    )
+    assert admitted.allowed
+    assert admitted.approval.risk_cash < 0.25 * 90.0
+    assert admitted.approval.risk_cash >= 0.15 * 90.0
+
+
+def test_economic_size_floor_is_a_no_op_for_a_full_size_leg():
+    default = evaluate_entry_intent(
+        _intent(), _edge(), _feasibility(), _portfolio(), _bracket(), RiskLimits(), NOW
+    )
+    off = evaluate_entry_intent(
+        _intent(),
+        _edge(),
+        _feasibility(),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(min_size_fraction_of_intent=0.0),
+        NOW,
+    )
+    assert default.allowed and off.allowed
+    assert default.approval.notional == pytest.approx(off.approval.notional)
+    assert default.approval.risk_cash == pytest.approx(off.approval.risk_cash)
+
+
+# ── E-1: worst-fill (adverse) sizing coordinate ───────────────────────────────────────────
+
+
+def _short_intent(band: PriceBand, *, boundary: float):
+    """A SHORT entry whose band/invalidation are placed explicitly (stop ABOVE the band)."""
+    scenario = _scenario()
+    leg = replace(scenario.legs[0], band=band)
+    short = replace(
+        scenario,
+        side=Side.SHORT,
+        legs=(leg,),
+        invalidation=replace(scenario.invalidation, boundary=boundary),
+        payoff=replace(
+            scenario.payoff,
+            targets=(replace(scenario.payoff.targets[0], band=PriceBand(89.0, 91.0, 90.0)),),
+        ),
+    )
+    return build_entry_intent(
+        short,
+        leg,
+        _evidence(),
+        decision_id="decision-1",
+        cell_key=_cell_key(side=Side.SHORT),
+    )
+
+
+def test_long_entry_is_sized_on_the_band_edge_farthest_from_the_stop():
+    """E-1 (2026-09-03 live post-mortem): 06 must budget the WORST fill inside its own band.
+
+    Sizing on the band's mid reference budgeted a fill only the luckiest tick delivers: the live
+    ETH short approved at reference 2383.295, filled at 2374.4325 against a fixed 2407.128 stop and
+    carried 137.52 USDT of risk on a 100.24 budget (fill_risk_drift 1.372) WITHOUT leaving its band.
+    The ADD lane has always sized on the loss-side band extreme (risk/management._worst_fill_price
+    F2); this is the entry lane's missing half."""
+    decision = evaluate_entry_intent(
+        _intent(), _edge(), _feasibility(), _portfolio(), _bracket(), RiskLimits(), NOW
+    )
+    assert decision.allowed
+    band = _intent().entry_band
+    approval = decision.approval
+    # LONG: the stop sits below, so the farthest (max-risk) fill is the band TOP.
+    assert approval.approved_entry_price == pytest.approx(band.high)
+    # The invariant this buys: a fill anywhere in the band risks <= the approved budget.
+    for fill in (band.low, band.reference, band.high):
+        assert approval.quantity * abs(fill - approval.stop_price) <= approval.risk_cash + 1e-9
+
+
+def test_short_entry_is_sized_on_the_band_edge_farthest_from_the_stop():
+    """Side-symmetric: a SHORT's stop sits ABOVE, so its max-risk fill is the band BOTTOM."""
+    intent = _short_intent(PriceBand(99.0, 101.0, 100.0), boundary=105.0)
+    decision = evaluate_entry_intent(
+        intent,
+        _edge(side=Side.SHORT),
+        _feasibility(),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+    assert decision.allowed
+    approval = decision.approval
+    assert approval.approved_entry_price == pytest.approx(99.0)
+    for fill in (99.0, 100.0, 101.0):
+        assert approval.quantity * abs(fill - approval.stop_price) <= approval.risk_cash + 1e-9
+
+
+def test_degenerate_band_sizing_is_byte_identical_to_the_reference_lane():
+    """low == high == reference: the adverse coordinate IS the reference, so nothing moves."""
+    base = _intent()
+    reference = base.entry_band.reference
+    pinned = replace(base, entry_band=PriceBand(reference, reference, reference))
+    pinned = replace(pinned, payload_digest=expected_entry_intent_payload_digest(pinned))
+    decision = evaluate_entry_intent(
+        pinned, _edge(), _feasibility(), _portfolio(), _bracket(), RiskLimits(), NOW
+    )
+    assert decision.allowed
+    approval = decision.approval
+    assert approval.approved_entry_price == pytest.approx(reference)
+    # The pre-E-1 geometry verbatim (reference 100, invalidation 95, 0.9% risk of 10k equity).
+    assert approval.stop_price == pytest.approx(95.0)
+    assert approval.risk_cash == pytest.approx(90.0)
+    assert approval.quantity == pytest.approx(18.0)
+    assert approval.notional == pytest.approx(1800.0)
+
+
+def test_worst_fill_sizing_does_not_move_the_protective_stop():
+    """The stop is thesis/policy geometry — E-1 shrinks quantity, it never re-prices protection."""
+    decision = evaluate_entry_intent(
+        _intent(), _edge(), _feasibility(), _portfolio(), _bracket(), RiskLimits(), NOW
+    )
+    assert decision.allowed
+    assert decision.approval.stop_price == pytest.approx(95.0)  # the thesis invalidation, unmoved
+
+
+# ── E-4: 승인 시점 adverse top-of-book 사이징 좌표 ────────────────────────────────────
+
+
+def test_sizing_reference_none_is_byte_identical_to_the_band_edge_lane():
+    """E-4 는 opt-in 이다 — 인자를 주지 않으면 E-1 밴드 far-edge 좌표 그대로다."""
+    bare = evaluate_entry_intent(
+        _intent(), _edge(), _feasibility(), _portfolio(), _bracket(), RiskLimits(), NOW
+    )
+    explicit_none = evaluate_entry_intent(
+        _intent(),
+        _edge(),
+        _feasibility(),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+        sizing_reference=None,
+    )
+    assert explicit_none == bare
+
+
+def test_long_sizes_on_the_best_ask_when_it_is_worse_than_the_band_edge():
+    """라이브 부검(2026-09-03): 드리프트의 지배 성분은 밴드 안 위치가 아니라 승인->체결
+    사이의 시장 변위였다(시나리오가 남아 있던 3건은 셋 다 자기 밴드 **밖**에서 체결). 시장가
+    테이커의 기대 체결가는 승인 시점의 adverse top-of-book 이므로 그것으로 사이징하면 남는
+    drift 는 호가 walk + 지연(수 bps)뿐이다."""
+    band_edge = _intent().entry_band.high  # 101.0 — E-1 좌표
+    decision = evaluate_entry_intent(
+        _intent(),
+        _edge(),
+        _feasibility(),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+        sizing_reference=103.0,  # best ask 가 밴드 위로 달아난 상태
+    )
+    assert decision.allowed
+    approval = decision.approval
+    assert approval.approved_entry_price == pytest.approx(103.0)
+    # 스톱은 논지/정책 기하 소유 — 움직이지 않는다.
+    assert approval.stop_price == pytest.approx(95.0)
+    # 예산 단위리스크가 |103-95| = 8 로 넓어져 수량/명목가는 줄어든다.
+    assert approval.quantity == pytest.approx(90.0 / 8.0)
+    assert approval.notional == pytest.approx(90.0 / 8.0 * 103.0)
+    edge_only = evaluate_entry_intent(
+        _intent(), _edge(), _feasibility(), _portfolio(), _bracket(), RiskLimits(), NOW
+    )
+    assert approval.notional < edge_only.approval.notional
+    assert edge_only.approval.approved_entry_price == pytest.approx(band_edge)
+
+
+def test_long_keeps_the_band_edge_when_the_best_ask_is_inside_it():
+    """단조 fail-closed: top-of-book 이 밴드 안쪽이어도 E-1 좌표보다 완화되지 않는다.
+
+    호가는 승인 다음 순간 밴드 끝까지 되돌아갈 수 있고, 그 체결도 여전히 허용 영역 안이다 —
+    그러니 두 좌표 중 **손실측으로 더 먼 쪽**이 예산이어야 불변식이 유지된다."""
+    decision = evaluate_entry_intent(
+        _intent(),
+        _edge(),
+        _feasibility(),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+        sizing_reference=99.5,  # 밴드 [99,101] 안쪽 = E-1 좌표보다 관대
+    )
+    assert decision.allowed
+    assert decision.approval.approved_entry_price == pytest.approx(101.0)
+
+
+def test_short_sizes_on_the_best_bid_when_it_is_worse_than_the_band_edge():
+    """SHORT 대칭: 스톱이 위에 있으므로 adverse 는 아래 = best bid."""
+    intent = _short_intent(PriceBand(99.0, 101.0, 100.0), boundary=105.0)
+    decision = evaluate_entry_intent(
+        intent,
+        _edge(side=Side.SHORT),
+        _feasibility(),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+        sizing_reference=97.0,  # best bid 가 밴드 아래로 달아난 상태
+    )
+    assert decision.allowed
+    approval = decision.approval
+    assert approval.approved_entry_price == pytest.approx(97.0)
+    assert approval.quantity == pytest.approx(90.0 / abs(97.0 - approval.stop_price))
+
+
+def test_short_keeps_the_band_edge_when_the_best_bid_is_inside_it():
+    """SHORT 단조 fail-closed 대칭."""
+    intent = _short_intent(PriceBand(99.0, 101.0, 100.0), boundary=105.0)
+    decision = evaluate_entry_intent(
+        intent,
+        _edge(side=Side.SHORT),
+        _feasibility(),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+        sizing_reference=100.5,
+    )
+    assert decision.allowed
+    assert decision.approval.approved_entry_price == pytest.approx(99.0)
+
+
+@pytest.mark.parametrize("bad", (0.0, -1.0, float("nan"), float("inf")))
+def test_an_unusable_sizing_reference_fails_closed(bad):
+    """호가가 병든 상태로 사이징하느니 거부한다(조용한 폴백 금지 — 다음 틱 재시도)."""
+    decision = evaluate_entry_intent(
+        _intent(),
+        _edge(),
+        _feasibility(),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+        sizing_reference=bad,
+    )
+    assert not decision.allowed
+    assert "sizing_reference_unusable" in decision.reasons
+
+
+def test_the_fee_floor_gate_still_reads_the_reference_geometry():
+    """E-4 좌표는 수수료 바닥 게이트로 전파되지 않는다 — 전파하면 실현 비용배수가 가장
+    큰 근단을 무시하고 게이트가 조용히 완화된다. 20x 명목가 정책의 0.05% 스톱은 top-of-book
+    이 어디에 있든 거부돼야 한다."""
+    entry = _intent().entry_band.reference
+    decision = evaluate_entry_intent(
+        _thin_invalidation_intent(entry * 0.9995),
+        _edge(),
+        _feasibility(),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(target_notional_fraction=20.0),
+        NOW,
+        sizing_reference=103.0,
+    )
+    assert not decision.allowed
+    assert "entry_cost_over_fee_floor" in decision.reasons

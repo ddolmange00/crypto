@@ -76,6 +76,7 @@ TRAIL_RUNNER_SLACK_KEY = "manage.trail_runner_slack"
 TRAIL_RUNNER_SLACK_STRONG_KEY = "manage.trail_runner_slack_strong"
 MIN_BARS_BEFORE_BREAKEVEN_KEY = "manage.min_bars_before_breakeven"
 TP1_SCALEOUT_BASE_KEY = "manage.tp1_scaleout_base"
+TRAIL_PROOF_R_KEY = "manage.trail_proof_r"
 
 # ── Stop-candidate outcome vocabulary (F8, SL-1) ──────────────────────────────
 # A stop candidate that comes back ``None`` used to collapse FOUR distinct states into one
@@ -83,9 +84,10 @@ TP1_SCALEOUT_BASE_KEY = "manage.tp1_scaleout_base"
 # most frequent manage outcome in production). Every producer below therefore reports WHY it
 # abstained, using exactly these codes (mirrors ``manage.stops.StopUpdateOutcome``):
 #
-#   * ``below_proof``     — the advance was not EARNED yet: the peak is MEASURED but below
-#     ``min_proven_r``, the position has not survived ``min_bars_before_breakeven`` bars, or the
-#     mark has not crossed the net-BE line. Nothing is wrong; the position is simply too young.
+#   * ``below_proof``     — the advance was not EARNED yet: the peak is MEASURED but below the
+#     stage's own proof bar (the TRAIL floor ``trail_proof_r``; for the break-even producer the
+#     bar gate ``min_bars_before_breakeven``), or the mark has not crossed the net-BE line.
+#     Nothing is wrong; the position is simply too young.
 #   * ``peak_unavailable`` — the earned-progress gate could not be EVALUATED at all: the peak R is
 #     missing / non-finite (e.g. no risk denominator — ``initial_risk_cash`` absent on the position
 #     row). Split from ``below_proof`` deliberately: "too young" is normal and self-resolving,
@@ -253,6 +255,24 @@ class PayoffConfig:
     # legacy row / an un-migrated weapon / an uncomputable birth ATR uses, and the number the charter
     # normalizes FROM. It stays the single declared source of the constant.
     min_proven_r: float = 0.5
+    # M1-1 (2026-09-03 라이브 실측 수술): the TRAIL's OWN earned-progress bar, split out of
+    # ``min_proven_r``. MEASURED DEFECT: of 3,582 live manage decisions the single largest tighten
+    # abstain was ``no_stop_candidate:below_proof`` (491), i.e. the runner stop could not advance at
+    # all because the position had not yet shown 0.5R of peak — while the SAME 0.5R constant is what
+    # authorizes a PYRAMID (``adds.pyramid_proof_r``) and a signal SCALE-OUT
+    # (``signal_exit.min_scale_favorable_r``). Those two INCREASE risk or REALIZE it; this one only
+    # ratchets a protective stop in the no-retreat direction. Holding a risk-REDUCING move to the
+    # same evidence bar as a risk-INCREASING one is the defect: the cost of trailing too early is
+    # bounded by the noise floor (the stop can never sit inside ``noise_floor_distance``, so an
+    # early ratchet cannot become a coin-flip exit), whereas the cost of NOT trailing is the frozen
+    # SL that produced 7 of 8 live losses as stop-outs at the ORIGINAL wide stop.
+    #
+    # 0.2R is the floor of the band the charter normalizer already treats as coherent
+    # (``charter._PROOF_R_MIN`` = 0.25 for the DEFAULT family; the clamp band widens to include a
+    # dialled book value, so 0.2 stays this consumer's own number rather than crossing the default
+    # family's guard). It is a paper-tunable prior (09 IC forward-reweight), NOT a measured optimum.
+    # ``pyramid_proof_r`` / ``min_scale_favorable_r`` deliberately STAY at 0.5.
+    trail_proof_r: float = 0.2
     tp1_scaleout_base: float = 0.5
     tp1_scaleout_min: float = 0.3
     tp1_scaleout_max: float = 0.7
@@ -276,6 +296,7 @@ class PayoffConfig:
             "trail_runner_slack_strong",
             "min_stop_atr_mult",
             "min_proven_r",
+            "trail_proof_r",
             "min_stop_fee_mult",
             "round_trip_fee_fraction",
         ):
@@ -296,6 +317,12 @@ class PayoffConfig:
         # The strong tier must never be TIGHTER than the mid tier — the trend dial only ever widens.
         if self.trail_runner_slack_strong < self.trail_runner_slack:
             raise ValueError("trail_runner_slack_strong must be >= trail_runner_slack")
+        # M1-1 ordering invariant: the protective trail may arm EARLIER than the shared proof bar,
+        # never LATER. A ``trail_proof_r`` above ``min_proven_r`` would let a pyramid ADD fire on a
+        # position whose own runner stop is still frozen — the exact inversion ``adds`` documents as
+        # the S1 it must not create (a risk INCREASE authorized while risk REDUCTION is still barred).
+        if self.trail_proof_r > self.min_proven_r:
+            raise ValueError("trail_proof_r must not exceed min_proven_r")
         for name in ("tp1_scaleout_base", "tp1_scaleout_min", "tp1_scaleout_max"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
@@ -340,14 +367,16 @@ class PayoffConfig:
             from ONE ``app.fees`` source (fee, fee+latency cost, the 06 ``max_entry_cost_r`` inverse).
             They are NOT operator dials — moving them independently of the fee SSOT is exactly the
             dual-pricing bug the co-injection exists to prevent. ``None`` keeps the dataclass default.
-          * the tuning mapping supplies the five registered manage dials: the trail's ATR noise
-            buffer, its two runner slack tiers, the bars-before-breakeven gate, and the TP1 scale-out
-            base fraction. Every unset dial keeps its default.
+          * the tuning mapping supplies the six registered manage dials: the trail's ATR noise
+            buffer, its two runner slack tiers, its own earned-progress bar, the bars-before-breakeven
+            gate, and the TP1 scale-out base fraction. Every unset dial keeps its default.
 
         ``atr_period`` / ``swing_pivot_k`` / the conviction buffer span / ``min_proven_r`` stay fixed:
         the first two are indicator-organ periods shared with observe, and ``min_proven_r`` is the
         proof SSOT (``lifecycle._DEFAULT_PROOF_R``) that ``adds`` and ``signal_exit`` also read — a
-        dial there would fork one constant into three (§7-6).
+        dial there would fork one constant into three (§7-6). ``trail_proof_r`` IS dialled precisely
+        because it is NOT that shared constant: it is the trail lane's own risk-REDUCING bar (M1-1),
+        and the ``__post_init__`` ordering invariant keeps it at or below the shared one.
 
         The __post_init__ invariants still bind (slack tiers ordered and >= 1.0, TP1
         ``min <= base <= max``, cost >= fee), so an out-of-family dial fails at boot loudly.
@@ -373,6 +402,7 @@ class PayoffConfig:
             tp1_scaleout_base=float(
                 d.get(TP1_SCALEOUT_BASE_KEY, base.tp1_scaleout_base)
             ),
+            trail_proof_r=float(d.get(TRAIL_PROOF_R_KEY, base.trail_proof_r)),
             min_stop_fee_mult=(
                 base.min_stop_fee_mult if min_stop_fee_mult is None else float(min_stop_fee_mult)
             ),
@@ -666,7 +696,15 @@ def noise_floored_stop_outcome(
     # S2: the proof bar is the POSITION's (its charter), not the runtime's. "0.5R of proof" means "one
     # ATR of proof" only for a 2-ATR stop; on the measured 71% policy-floor cohort it is 0.15-0.4 ATR,
     # i.e. noise certified as evidence. No charter (legacy row) -> the book constant, unchanged.
-    if peak_favorable_r < effective_proof_r(position.charter, config.min_proven_r):
+    #
+    # M1-1 (2026-09-03): the book value this normalizes is the TRAIL's own ``trail_proof_r``, not the
+    # shared ``min_proven_r``. Every caller of this function is a risk-REDUCING stop move (the runner
+    # trail, the break-even move, and the BE residual armed alongside a partial), so the bar it must
+    # clear is "has price moved enough that a floored stop is meaningful", not "has this position
+    # earned the right to take MORE risk". The charter still normalizes it (``effective_proof_r``
+    # converts the caller's OWN book value, which is exactly the contract that lets each consumer
+    # keep its own number).
+    if peak_favorable_r < effective_proof_r(position.charter, config.trail_proof_r):
         return StopCandidateOutcome(None, STOP_ABSTAIN_BELOW_PROOF)
 
     if position.side is Side.LONG:

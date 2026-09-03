@@ -161,7 +161,15 @@ class SituationFact:
 # TIGHTEN alternate (conviction AND proven-winner), and the mitigation floor was extended across
 # bands to suppressed unconditional P3 partial demands. Elected actions genuinely differ from v2
 # on those ticks, so the 09 attribution can split pre/post-S4 cohorts on this stamp.
-MANAGE_POLICY_VERSION = "manage:resolve:v3"
+# v4 (M1-2, 2026-09-03): the declared target coordinate gained a real action — TARGET_ZONE_REACHED
+# P4/HOLD -> P3/PARTIAL_EXIT with a TIGHTEN_STOP conviction alternate, plus membership in the
+# spent-partial election release. It is the TP ladder's first rung, which had been unreachable since
+# every weapon started declaring an ExitPolicy (that suppresses ``take_profit_1``, so TP1_REACHED
+# fired zero times live). Elected actions genuinely differ from v3 on every tick a position sits in
+# its declared target band, so 09 attribution and the replay report can split pre/post cohorts on
+# this stamp instead of mixing them. (INVALIDATION_ZONE_APPROACHED was evaluated in the same slice
+# and deliberately left a P4 observation — see the 판정 note in ``priority._POLICY``.)
+MANAGE_POLICY_VERSION = "manage:resolve:v4"
 
 
 @dataclass(frozen=True)

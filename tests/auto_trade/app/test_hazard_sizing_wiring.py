@@ -300,3 +300,35 @@ def test_worst_case_four_axis_composite_is_exactly_one_sixteenth():
         event_window=release, macro_context=_Context(), range_vol_pct=100.0
     )
     assert worst == pytest.approx(0.0625)
+
+
+def test_bootstrap_resolves_the_band_drift_hold_dial(tmp_path):
+    """E-2 조립 계약: ``entry.band_drift_max_holds`` 가 entry 파이프라인까지 실제로 흐르고,
+    미지정이면 consumer 기본값(3)이 그대로 산다. 생산자(등록 키)만 만들고 소비자를 배선하지
+    않으면 다이얼은 조용한 no-op 이 된다(§3-O)."""
+    from auto_trade.app.entry_execution import DEFAULT_BAND_DRIFT_MAX_HOLDS
+    from auto_trade.infra.config import (
+        ENTRY_BAND_DRIFT_MAX_HOLDS_KEY,
+        NUMERIC_TUNING_BOUNDS,
+        NUMERIC_TUNING_KEYS,
+        RuntimeConfig,
+        RuntimeMode,
+    )
+
+    assert ENTRY_BAND_DRIFT_MAX_HOLDS_KEY in NUMERIC_TUNING_KEYS
+    low, high = NUMERIC_TUNING_BOUNDS[ENTRY_BAND_DRIFT_MAX_HOLDS_KEY]
+    assert low < DEFAULT_BAND_DRIFT_MAX_HOLDS <= high  # 기본값 그대로 주입해도 부팅한다
+
+    default = _build(tmp_path)
+    assert default.ticks._entry_pipeline._band_drift_max_holds == (
+        DEFAULT_BAND_DRIFT_MAX_HOLDS
+    )
+
+    tuned = _build(
+        tmp_path / "tuned",
+        config=RuntimeConfig(
+            mode=RuntimeMode.SHADOW,
+            numeric_tuning={ENTRY_BAND_DRIFT_MAX_HOLDS_KEY: 7.0},
+        ),
+    )
+    assert tuned.ticks._entry_pipeline._band_drift_max_holds == 7

@@ -25,6 +25,8 @@ from auto_trade.app.opportunity_gate import (
     PendingEntryIntent,
 )
 from auto_trade.risk.heat import HeatBudget
+from auto_trade.scenario.models import PriceBand
+from auto_trade.strategy.models import Side
 from auto_trade.scenario.arbiter import ArbitrationAction, ArbitrationDecision
 
 from tests.auto_trade.scenario.test_edge_arbiter import _candidate as _arb_candidate
@@ -60,7 +62,15 @@ class _SelectingArbiter:
         )
 
 
-def _gate(monkeypatch, *, arbiter, build=None, portfolio_fault=False, ready=()):
+def _gate(
+    monkeypatch,
+    *,
+    arbiter,
+    build=None,
+    portfolio_fault=False,
+    ready=(),
+    book_source=None,
+):
     portfolio = SimpleNamespace(equity=10_000.0, correlation_clusters={})
 
     class _Port:
@@ -70,10 +80,14 @@ def _gate(monkeypatch, *, arbiter, build=None, portfolio_fault=False, ready=()):
             return portfolio
 
     gate = ArbiterOpportunityGate(
-        book_source=SimpleNamespace(),
+        book_source=SimpleNamespace() if book_source is None else book_source,
         portfolio_port=_Port(),
         calibration_store=SimpleNamespace(),
-        limits=SimpleNamespace(max_symbol_notional_fraction=0.3, max_trade_risk_fraction=0.02),
+        limits=SimpleNamespace(
+            max_symbol_notional_fraction=0.3,
+            max_trade_risk_fraction=0.02,
+            max_fill_risk_drift=1.8,
+        ),
         depth_limit=100,
         feasibility_ttl=timedelta(seconds=30),
         ready_intent_reader=lambda: ready,
@@ -316,3 +330,220 @@ def test_outstanding_ready_heat_is_deducted_from_the_batch_budget(monkeypatch) -
     gate.admit([_pending("scn-btc")], now=NOW)  # BTC 후보 — ETH READY 와 비점유 관계
     # 기본 stub 예산 1e9 에서 0.5 x 10,000 x 0.02 = 100 차감
     assert seen["heat"].portfolio_remaining_cash == pytest.approx(1e9 - 100.0)
+
+
+# ── E-2 (2026-09-03 실가동 부검): 점유는 intent 가 아직 자기 영역 안에 있을 때만 ──
+
+
+def _outstanding_intent(*, low=99.0, high=101.0, reference=100.0, boundary=95.0):
+    """READY outbox 에 남아 있는 진입 intent 의 점유 판정에 필요한 좌표만 실은 대역."""
+    return SimpleNamespace(
+        symbol="BTCUSDT",
+        allocation_frac=0.5,
+        side=Side.LONG,
+        entry_band=PriceBand(low, high, reference),
+        invalidation=SimpleNamespace(boundary=boundary),
+        trigger_evidence=SimpleNamespace(confirmed_beyond_band=False),
+    )
+
+
+def _book_at(mid: float):
+    return SimpleNamespace(
+        book_ticker=lambda symbol: SimpleNamespace(
+            bid_price=mid - 0.05, ask_price=mid + 0.05
+        )
+    )
+
+
+def test_a_drifted_outstanding_intent_stops_occupying_its_symbol(monkeypatch) -> None:
+    """라이브 결함: 밴드 밖으로 간 시장 때문에 보류된 intent 가 TTL 15분 동안 심볼을
+    점유해 다른 시나리오를 전부 defer 시켰다(band_drifted 1,176건 · 0/N admitted 98건).
+    선언 영역에 시장이 없는 intent 는 그 심볼의 살아 있는 기회가 아니다 — 경쟁 후보를
+    막지 않는다."""
+    arbiter = _SelectingArbiter(("scn-btc",))
+    gate = _gate(
+        monkeypatch,
+        arbiter=arbiter,
+        build=lambda intent, portfolio, now, **kw: (_arb_candidate(intent.scenario_id), now),
+        ready=(_outstanding_intent(),),
+        book_source=_book_at(150.0),  # 밴드 [99,101] 밖으로 달아난 시장
+    )
+    report = gate.admit([_pending("scn-btc")], now=NOW)
+    assert report.admitted == {("scn-btc", "leg-1")}
+    assert report.deferred == {}
+
+
+def test_an_in_band_outstanding_intent_still_occupies_its_symbol(monkeypatch) -> None:
+    """08-05 계약은 그대로다: 자기 영역 안에 있는 intent 는 여전히 심볼 하나를 잡는다
+    (같은 북에 상충 주문 2건 금지)."""
+    arbiter = _SelectingArbiter(("scn-btc",))
+    gate = _gate(
+        monkeypatch,
+        arbiter=arbiter,
+        build=lambda intent, portfolio, now, **kw: (_arb_candidate(intent.scenario_id), now),
+        ready=(_outstanding_intent(),),
+        book_source=_book_at(100.0),  # 밴드 한가운데 — 곧 체결될 수 있다
+    )
+    report = gate.admit([_pending("scn-btc")], now=NOW)
+    assert report.admitted == frozenset()
+    assert report.deferred == {("scn-btc", "leg-1"): DEFER_OUTBOX_CONFLICT}
+    assert arbiter.batches == []
+
+
+def test_an_unreadable_book_keeps_the_symbol_occupied(monkeypatch) -> None:
+    """fail-closed: 점유 여부를 못 읽으면 이 메서드가 없던 시절과 같이 잡아 둔다."""
+    def _boom(symbol):
+        raise RuntimeError("book unavailable")
+
+    arbiter = _SelectingArbiter(("scn-btc",))
+    gate = _gate(
+        monkeypatch,
+        arbiter=arbiter,
+        build=lambda intent, portfolio, now, **kw: (_arb_candidate(intent.scenario_id), now),
+        ready=(_outstanding_intent(),),
+        book_source=SimpleNamespace(book_ticker=_boom),
+    )
+    report = gate.admit([_pending("scn-btc")], now=NOW)
+    assert report.deferred == {("scn-btc", "leg-1"): DEFER_OUTBOX_CONFLICT}
+
+
+def test_occupancy_is_not_probed_for_symbols_no_candidate_wants(monkeypatch) -> None:
+    """B6 F-6: 점유 판정은 **경쟁 중인 심볼**에만 필요하다(아래 defer 판정이 그 집합만 읽는다).
+    그런데 판정 1건 = 라이브 ``book_ticker`` GET 1건이라, 대기 후보가 없는 심볼의 outstanding
+    intent 는 watch 틱마다 아무도 묻지 않는 질문에 네트워크 왕복을 사왔다."""
+    probed: list[str] = []
+
+    def _counting_book_ticker(symbol):
+        probed.append(symbol)
+        return SimpleNamespace(bid_price=99.95, ask_price=100.05)
+
+    eth_intent = _outstanding_intent()
+    eth_intent.symbol = "ETHUSDT"  # 대기 후보(BTC)와 겹치지 않는 심볼
+    gate = _gate(
+        monkeypatch,
+        arbiter=_SelectingArbiter(("scn-btc",)),
+        build=lambda intent, portfolio, now, **kw: (_arb_candidate(intent.scenario_id), now),
+        ready=(eth_intent,),
+        book_source=SimpleNamespace(book_ticker=_counting_book_ticker),
+    )
+
+    report = gate.admit([_pending("scn-btc")], now=NOW)
+
+    assert probed == []  # ETH 점유 여부는 이 틱의 판정에 쓰이지 않는다
+    assert report.admitted == {("scn-btc", "leg-1")}
+
+
+def test_occupancy_is_still_probed_for_a_contested_symbol(monkeypatch) -> None:
+    """반대 방향 잠금: 경쟁 심볼이면 종전대로 판정하고(GET 1회) 점유 계약이 유지된다."""
+    probed: list[str] = []
+
+    def _counting_book_ticker(symbol):
+        probed.append(symbol)
+        return SimpleNamespace(bid_price=99.95, ask_price=100.05)
+
+    gate = _gate(
+        monkeypatch,
+        arbiter=_SelectingArbiter(("scn-btc",)),
+        build=lambda intent, portfolio, now, **kw: (_arb_candidate(intent.scenario_id), now),
+        ready=(_outstanding_intent(),),
+        book_source=SimpleNamespace(book_ticker=_counting_book_ticker),
+    )
+
+    report = gate.admit([_pending("scn-btc")], now=NOW)
+
+    assert probed == ["BTCUSDT"]
+    assert report.deferred == {("scn-btc", "leg-1"): DEFER_OUTBOX_CONFLICT}
+
+
+def test_a_drifted_intent_still_claims_its_heat(monkeypatch) -> None:
+    """심볼은 놓아도 예산은 놓지 않는다 — 밴드로 돌아오는 순간 체결될 수 있다."""
+    gate = _gate(
+        monkeypatch,
+        arbiter=_SelectingArbiter(()),
+        ready=(_outstanding_intent(),),
+        book_source=_book_at(150.0),
+    )
+    portfolio = SimpleNamespace(equity=10_000.0, correlation_clusters={})
+    budget = HeatBudget(
+        portfolio_remaining_cash=1_000.0, cluster_remaining_cash={}, unknown_reason=None
+    )
+    charged = gate._deduct_outstanding_heat(
+        budget, (_outstanding_intent(),), portfolio, NOW
+    )
+    # 0.5 x 10,000 x 0.02 = 100 이 여전히 차감된다.
+    assert charged.portfolio_remaining_cash == pytest.approx(900.0)
+
+
+# ── E-5: outbox 점유 기각의 관측 갭 봉합 ─────────────────────────────────────────────
+
+
+def _occupancy_lines(caplog):
+    return [r.message for r in caplog.records if "symbol held by" in r.message]
+
+
+def test_an_outbox_only_defer_is_logged_once_per_state(monkeypatch, caplog) -> None:
+    """라이브 관측 갭(2026-09-03): 후보가 **전부** outbox 점유로 기각되면 조립 목록이
+    비어 ``if not candidates:`` 에서 조기 반환하므로 기존 요약 로그 라인에 닿지 못했다 —
+    즉 그 기각은 로그가 0줄이었다. 상태가 바뀔 때만 1줄 남긴다(틱마다 홍수 금지)."""
+    import logging
+
+    arbiter = _SelectingArbiter(("scn-btc",))
+    gate = _gate(
+        monkeypatch,
+        arbiter=arbiter,
+        build=lambda intent, portfolio, now, **kw: (_arb_candidate(intent.scenario_id), now),
+        ready=(_outstanding_intent(),),
+        book_source=_book_at(100.0),  # 밴드 안 = 점유 유지
+    )
+    with caplog.at_level(logging.INFO, logger="auto_trade.app.opportunity_gate"):
+        first = gate.admit([_pending("scn-btc")], now=NOW)
+        assert first.deferred == {("scn-btc", "leg-1"): DEFER_OUTBOX_CONFLICT}
+        assert arbiter.batches == []  # 조립조차 안 했다 = 기존 요약 로그는 못 닿는다
+        lines = _occupancy_lines(caplog)
+        assert len(lines) == 1
+        assert "BTCUSDT" in lines[0] and "scn-btc" in lines[0]
+
+        # 같은 상태의 다음 틱들은 조용하다.
+        gate.admit([_pending("scn-btc")], now=NOW + timedelta(seconds=5))
+        gate.admit([_pending("scn-btc")], now=NOW + timedelta(seconds=10))
+        assert len(_occupancy_lines(caplog)) == 1
+
+
+def test_a_changed_occupancy_state_logs_again(monkeypatch, caplog) -> None:
+    """상태가 바뀌면(다른 시나리오가 밀림) 다시 1줄 — 침묵이 사실을 덮지 않는다."""
+    import logging
+
+    gate = _gate(
+        monkeypatch,
+        arbiter=_SelectingArbiter(()),
+        build=lambda intent, portfolio, now, **kw: (_arb_candidate(intent.scenario_id), now),
+        ready=(_outstanding_intent(),),
+        book_source=_book_at(100.0),
+    )
+    with caplog.at_level(logging.INFO, logger="auto_trade.app.opportunity_gate"):
+        gate.admit([_pending("scn-a")], now=NOW)
+        gate.admit([_pending("scn-b")], now=NOW + timedelta(seconds=5))
+    assert len(_occupancy_lines(caplog)) == 2
+
+
+def test_no_outbox_conflict_logs_nothing_and_clears_the_state(monkeypatch, caplog) -> None:
+    """점유가 풀린 틱은 조용하고, 그 다음 재점유는 다시 기록된다(래치 잔류 금지)."""
+    import logging
+
+    gate = _gate(
+        monkeypatch,
+        arbiter=_SelectingArbiter(("scn-btc",)),
+        build=lambda intent, portfolio, now, **kw: (_arb_candidate(intent.scenario_id), now),
+        ready=(_outstanding_intent(),),
+        book_source=_book_at(100.0),
+    )
+    with caplog.at_level(logging.INFO, logger="auto_trade.app.opportunity_gate"):
+        gate.admit([_pending("scn-btc")], now=NOW)
+        assert len(_occupancy_lines(caplog)) == 1
+        gate._book_source = _book_at(150.0)  # 시장이 밴드 밖 = 점유 해제
+        released = gate.admit([_pending("scn-btc")], now=NOW + timedelta(seconds=5))
+        assert released.admitted == {("scn-btc", "leg-1")}
+        assert len(_occupancy_lines(caplog)) == 1  # 새 줄 없음
+        gate._book_source = _book_at(100.0)  # 재점유
+        gate.admit([_pending("scn-btc")], now=NOW + timedelta(seconds=10))
+        assert len(_occupancy_lines(caplog)) == 2

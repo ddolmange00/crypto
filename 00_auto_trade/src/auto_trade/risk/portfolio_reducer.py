@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import sqlite3
 import threading
@@ -37,6 +38,9 @@ from auto_trade.risk.models import (
     RiskReservation,
 )
 from auto_trade.strategy.models import Side
+
+
+logger = logging.getLogger(__name__)
 
 
 # Upper bound (seconds) on how far an INVALID ``future_source_timestamp`` mark's event_time may
@@ -342,11 +346,14 @@ class SqlitePortfolioSnapshotStore:
             last_reduced_at = account["last_reduced_at"]
             if (last_equity is None) != (last_reduced_at is None):
                 raise ValueError("last portfolio reduction evidence is incomplete")
+            checkpoint_at = watermark
             if last_reduced_at is not None:
                 previous_reduction_at = datetime.fromisoformat(last_reduced_at)
                 self._aware(previous_reduction_at, "last_reduced_at")
                 if previous_reduction_at > watermark:
-                    raise ValueError("portfolio reduction watermark cannot move backward")
+                    checkpoint_at = self._absorbed_checkpoint(
+                        previous_reduction_at, watermark, utc_day
+                    )
             daily_start = account["daily_start_equity"]
             if account["utc_day"] is None and daily_start is None:
                 daily_start = self._initial_daily_start(
@@ -408,7 +415,7 @@ class SqlitePortfolioSnapshotStore:
                     utc_day,
                     daily_start,
                     equity,
-                    watermark.isoformat(),
+                    checkpoint_at.isoformat(),
                 ),
             )
             connection.execute("COMMIT")
@@ -479,6 +486,55 @@ class SqlitePortfolioSnapshotStore:
                 )
             normalized[symbol] = snapshot
         return normalized
+
+    @staticmethod
+    def _absorbed_checkpoint(
+        previous_reduction_at: datetime, watermark: datetime, utc_day: str
+    ) -> datetime:
+        """Keep the durable checkpoint monotone across a backward watermark, or fail closed.
+
+        WHY a backward watermark happens at all (live 2026-09-03, 15 occurrences): the four
+        reducer-mutating lanes (entry/exit/manage/kill) read their clock INSIDE ``_reducer_guard``
+        through the ratcheting ``RuntimeTicks._monotonic_now``, so they are ordered by
+        construction. The watch lane's :class:`ArbiterOpportunityGate` is a FIFTH consumer that
+        ``app/ticks.py`` never counted (its module invariant still says entry/exit/kill are "the
+        only effect/reducer mutators"): it calls ``portfolio_port.current(now)`` — which WRITES this
+        checkpoint — with the raw ``exchange_clock`` reading taken before the tick was queued onto
+        the background executor, outside that guard. Two orderings then regress the watermark: a
+        reducer lane committing between the watch lane's clock read and its reduction, and an
+        exchange clock-offset refresh that shortens the offset while ``_monotonic_now``'s ratchet
+        holds the older, larger value.
+
+        Neither is data corruption — the marks, positions and equity read at ``watermark`` are
+        exactly as valid as at ``previous_reduction_at`` — but raising made the whole tick fail
+        closed, and the ``opportunity gate`` deferred EVERY pending intent in the batch. So a
+        same-risk-day regression is absorbed: the reduction is computed at the requested watermark
+        and only the persisted checkpoint is held forward, loudly.
+
+        A regression that CROSSES the KST risk day still raises: that one is not cosmetic, because
+        the ``utc_day`` rollover below would re-seed ``daily_start_equity`` from ``last_equity`` and
+        silently reset the day's PnL — the exact axis the kill policy reads. Deliberately no numeric
+        second bound: a large regression cannot reach here with an open position (``_read_marks``
+        raises ``MarkUnavailable`` first, at the 90s entry / 900s kill freshness contract), and any
+        invented seconds limit would be a guess, not a derived one.
+        """
+        regression = (previous_reduction_at - watermark).total_seconds()
+        previous_day = previous_reduction_at.astimezone(_KST).date().isoformat()
+        if previous_day != utc_day:
+            raise ValueError(
+                "portfolio reduction watermark cannot move backward across the risk day "
+                f"({regression:.3f}s, {previous_day} -> {utc_day})"
+            )
+        logger.warning(
+            "portfolio reduction watermark moved backward %.3fs (%s -> %s) within risk day %s — "
+            "lane/clock ordering artifact; reduced at the requested watermark and held the durable "
+            "checkpoint forward",
+            regression,
+            previous_reduction_at.isoformat(),
+            watermark.isoformat(),
+            utc_day,
+        )
+        return previous_reduction_at
 
     def _position_risks(
         self,

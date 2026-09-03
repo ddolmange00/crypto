@@ -24,6 +24,7 @@ from auto_trade.manage.secondary import (
     classify_secondary_situations,
     secondary_add_band,
     secondary_add_cap_reached,
+    secondary_chase_beyond_band,
     secondary_permission,
     secondary_units_on,
 )
@@ -470,6 +471,63 @@ def test_secondary_permission_is_refused_without_a_usable_band() -> None:
     assert _permission(read) is None
 
 
+# ------------------------------------------------------- B6 F-2 근접 핀 (체결 좌표 = 시장가 mark)
+
+
+def test_secondary_permission_refuses_a_mark_that_ran_past_the_rung() -> None:
+    """눌림 확인 후 가격이 밴드에서 2폭 밖으로 달아났다 — 이 계열은 **시장가 @ mark** 로 체결되므로
+    그건 스케일인이 아니라 추격이다(구 코드의 유일한 상한은 체결시 risk-drift 1.8배뿐)."""
+    read = _read(entry_band=(99.0, 100.5))  # 폭 1.5 -> 허용 상한 = 100.5 + 1.0x1.5 = 102.0
+    assert _permission(read, frame=_frame(mark_price=103.6)) is None
+    assert (
+        secondary_chase_beyond_band(
+            _frame(mark_price=103.6), read, config=AddConfig()
+        )
+        is True
+    )
+
+
+def test_secondary_permission_allows_a_mark_within_one_band_width() -> None:
+    """핀 안(1폭 이내)이면 종전대로 허용 — 눌림 스케일인을 굶기지 않는다."""
+    read = _read(entry_band=(99.0, 100.5))
+    permission = _permission(read, frame=_frame(mark_price=101.9))
+    assert permission is not None and permission.band == (99.0, 100.5)
+    assert (
+        secondary_chase_beyond_band(
+            _frame(mark_price=101.9), read, config=AddConfig()
+        )
+        is False
+    )
+
+
+def test_secondary_chase_pin_is_short_symmetric() -> None:
+    read = _read(
+        side=Side.SHORT, entry_band=(99.5, 101.0), invalidation_price=103.0
+    )  # 폭 1.5 -> 허용 하한 = 99.5 − 1.5 = 98.0
+    near = _frame(side=Side.SHORT, mark_price=98.6)
+    far = _frame(side=Side.SHORT, mark_price=97.4)
+    candles = (_confirm_bar(side=Side.SHORT, band=(99.5, 101.0)),)
+    assert _permission(read, frame=near, candles=candles) is not None
+    assert _permission(read, frame=far, candles=candles) is None
+    assert secondary_chase_beyond_band(far, read, config=AddConfig()) is True
+
+
+def test_secondary_chase_pin_widens_with_its_dial() -> None:
+    """다이얼이 실제 판정을 움직인다(뮤테이션) — 기본 1.0 이 거부한 mark 를 2.0 은 허용한다."""
+    read = _read(entry_band=(99.0, 100.5))
+    frame = _frame(mark_price=102.9)
+    assert _permission(read, frame=frame) is None
+    widened = AddConfig(secondary_max_chase_band_widths=2.0)
+    assert _permission(read, frame=frame, config=widened) is not None
+
+
+def test_secondary_chase_predicate_does_not_claim_an_unprovable_band() -> None:
+    """밴드 자체가 증명 불가(부모 스톱 너머)면 그건 '추격'이 아니라 다른 거부다 — 센서스 오염 방지."""
+    read = _read(entry_band=(90.0, 95.0), invalidation_price=88.0, target_near_edge=99.0)
+    assert secondary_add_band(_frame(), read) is None
+    assert secondary_chase_beyond_band(_frame(), read, config=AddConfig()) is False
+
+
 def test_secondary_leg_namespace_is_disjoint_from_ladder_and_pyramid() -> None:
     from auto_trade.manage.adds import PYRAMID_LEG_PREFIX
 
@@ -715,18 +773,46 @@ def test_a_bare_fresh_signal_without_a_confirmed_bar_grants_no_permission() -> N
     assert _permission(candles=()) is None
 
 
-def test_a_bar_that_does_not_close_inside_the_band_grants_no_permission() -> None:
-    # Touched the zone and ran away (close ABOVE the band = a breakout, not a rung resume).
-    runaway = CandleBar(
+def test_a_bar_that_dipped_then_reclaimed_above_the_band_now_grants_permission() -> None:
+    # M2-1: closing ABOVE the (99.0, 100.5) band after dipping into it used to be refused as "a
+    # breakout, not a rung resume". On a band this narrow that clause was the needle that made this
+    # lane fire once in 4,352 support signals. It is a HOLD, and it confirms — the rung is still the
+    # resting fill coordinate, so a runaway cannot fill at a chase price.
+    reclaim = CandleBar(
         open_time=NOW - timedelta(minutes=15),
         close_time=NOW,
         open=100.0,
         high=102.0,
         low=99.2,
-        close=101.8,  # outside (above) the (99.0, 100.5) band
+        close=101.8,  # above the (99.0, 100.5) band
         volume=10.0,
     )
-    assert _permission(candles=(runaway,)) is None
+    assert _permission(candles=(reclaim,)) is not None
+
+
+def test_a_close_below_the_band_voids_the_secondary_confirmation_window() -> None:
+    # The discipline that replaced the in-band-close clause: an ADVERSE close past the rung is the
+    # structure being LOST, and it voids the window even though the last bar resumes (이탈 ≠ 눌림).
+    lost = CandleBar(
+        open_time=NOW - timedelta(minutes=18),
+        close_time=NOW - timedelta(minutes=15),
+        open=99.5, high=99.8, low=97.5, close=98.0,  # close 98.0 < band low 99.0
+        volume=10.0,
+    )
+    resumed = CandleBar(
+        open_time=NOW - timedelta(minutes=15),
+        close_time=NOW,
+        open=99.1, high=100.2, low=99.0, close=100.0,
+        volume=10.0,
+    )
+    assert _permission(candles=(lost, resumed)) is None
+    # Same last bar, window shortened past the breakdown -> the confirmation stands again.
+    assert (
+        _permission(
+            candles=(lost, resumed), config=AddConfig(add_confirm_window_bars=1)
+        )
+        is not None
+    )
 
 
 def test_a_red_bar_inside_the_band_grants_no_permission() -> None:
@@ -838,6 +924,7 @@ def test_every_add_1_refusal_reason_is_a_named_constant() -> None:
     from auto_trade.manage.service import (
         REASON_SECONDARY_ADD_BLOCKED_BY_CONTEXT,
         REASON_SECONDARY_ADD_CAP_REACHED,
+        REASON_SECONDARY_ADD_CHASE_BEYOND_BAND,
         REASON_SECONDARY_ADD_FRAME_LATCHED,
         REASON_SECONDARY_ADD_NO_PERMISSION,
         REASON_SECONDARY_ADD_NOT_ASSEMBLED,
@@ -850,8 +937,9 @@ def test_every_add_1_refusal_reason_is_a_named_constant() -> None:
         REASON_SECONDARY_ADD_BLOCKED_BY_CONTEXT,
         REASON_SECONDARY_ADD_CAP_REACHED,
         REASON_SECONDARY_ADD_FRAME_LATCHED,
+        REASON_SECONDARY_ADD_CHASE_BEYOND_BAND,
     }
-    assert len(reasons) == 5  # all distinct
+    assert len(reasons) == 6  # all distinct
     spent = frozenset(
         {
             f"{SECONDARY_LEG_PREFIX}:scenario-a",
@@ -875,6 +963,19 @@ def test_every_add_1_refusal_reason_is_a_named_constant() -> None:
     assert (
         _secondary_no_attempt_reason(False, False, frozenset(), AddConfig())
         == REASON_SECONDARY_ADD_NO_PERMISSION
+    )
+    # B6 F-2: the chase pin is its own bucket, ranked below the cap and above the generic.
+    assert (
+        _secondary_no_attempt_reason(
+            False, False, frozenset(), AddConfig(), chase_beyond_band=True
+        )
+        == REASON_SECONDARY_ADD_CHASE_BEYOND_BAND
+    )
+    assert (
+        _secondary_no_attempt_reason(
+            False, False, spent, AddConfig(), chase_beyond_band=True
+        )
+        == REASON_SECONDARY_ADD_CAP_REACHED
     )
 
 

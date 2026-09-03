@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Tuple
 
+from auto_trade.entry.execution_policy import entry_region_verdict
 from auto_trade.risk.edge_policy import build_risk_budgeted_candidate
 from auto_trade.risk.heat import project_heat
 from auto_trade.scenario.arbiter import OpportunityArbiter
@@ -130,6 +131,9 @@ class ArbiterOpportunityGate:
         # 최대 2배 heat 를 청구해 정상 후보를 굶긴다. None = 정적 limits(단위 스코프).
         self._limits_resolver = limits_resolver
         self._arbiter = arbiter or OpportunityArbiter()
+        # E-5 로그 래치 — 마지막으로 기록한 outbox 점유 상태(심볼·점유 intent·밀린 시나리오).
+        # 관측 전용이라 판정에 닿지 않고, 프로세스 로컬이라 재기동 시 한 줄 더 나올 뿐이다.
+        self._logged_outbox_conflicts: frozenset = frozenset()
 
     def admit(
         self, pending: Sequence[PendingEntryIntent], *, now: datetime
@@ -156,11 +160,22 @@ class ArbiterOpportunityGate:
         # duplicate) order in flight. One in-flight order per symbol: defer any candidate
         # whose symbol already has an outstanding READY intent; the leg re-fires next tick
         # once the entry lane consumed (or the reaper retired) the outstanding one.
-        # DELIBERATE occupancy policy (grok S2, 2026-08-05): a BAND_DRIFTED intent (held,
-        # not consumed) keeps its symbol occupied for up to its TTL — the band-waiting
-        # intent IS the symbol's active opportunity; an alternate strategy's candidate
-        # waits rather than racing a second order onto the same book. Bounded by the
-        # 15-minute intent reap + every consuming outcome.
+        # OCCUPANCY IS CONDITIONAL ON THE INTENT STILL BEING LIVE (E-2, 2026-09-03 부검).
+        # The 2026-08-05 policy (grok S2) charged a BAND_DRIFTED intent full occupancy for its
+        # whole TTL on the reasoning that "the band-waiting intent IS the symbol's active
+        # opportunity". Live that reasoning inverted: 1,176 band-drift holds (the WHOLE audit-time
+        # log for 2026-09-03; the 587 quoted in ``app/entry_execution`` is the timestamped SLICE of
+        # that same day — a subset, not a competing measurement) sat on their
+        # symbols for up to 15 minutes each while the market was demonstrably NOT where the
+        # trigger declared it had to be, and 98 watch ticks published ``0/N admitted`` behind
+        # them. An intent whose own declared region no longer contains the live mid is not the
+        # symbol's active opportunity — it is a stale observation waiting to be retired (the
+        # entry lane now retires it, ``entry.band_drift_max_holds``), so it stops blocking
+        # rivals here. An intent still INSIDE its region keeps the full 08-05 protection: one
+        # in-flight order per symbol, no second order racing onto the same book.
+        # Fail-closed by construction — an unreadable book/limits leaves the symbol occupied —
+        # and 06's own ``symbol_position_exists`` dedup is the backstop if a rival is admitted
+        # while the drifted intent's market returns in the same tick.
         #
         # Cross-SYMBOL heat (grok S2): those same outstanding READY intents also claim no
         # heat in the portfolio truth, so a second symbol's candidate could be admitted
@@ -170,7 +185,25 @@ class ArbiterOpportunityGate:
         # until the outbox drains (fail-closed direction, bounded by the same TTL).
         try:
             outstanding = tuple(self._ready_intent_reader())
-            outstanding_symbols = {intent.symbol for intent in outstanding}
+            # B6 F-6: the occupancy verdict is only ever READ for a symbol some pending candidate
+            # wants (``symbol in outstanding_symbols`` below), and each verdict costs a live
+            # ``book_ticker`` GET — so an outstanding intent on a symbol nobody is competing for was
+            # buying a network round trip per watch tick to answer a question no one asked. Filter to
+            # the contested symbols; the answer for every other symbol is unused by construction.
+            # (Heat is deducted for ALL outstanding intents below — that path is untouched.)
+            contested_symbols = {item.intent.symbol for item in pending}
+            occupancy: dict[str, str] = {}
+            for intent in outstanding:
+                if intent.symbol not in contested_symbols:
+                    continue
+                if self._occupies_symbol(intent, now):
+                    occupancy.setdefault(
+                        intent.symbol, getattr(intent, "intent_id", "?")
+                    )
+            outstanding_symbols = set(occupancy)
+            # Heat is deducted for EVERY outstanding intent, drifted or not: a drifted intent
+            # can still fill the moment its band is reached, so its budget claim stands even
+            # when it has stopped blocking a rival's symbol.
             heat_budget = self._deduct_outstanding_heat(
                 heat_budget, outstanding, portfolio, now
             )
@@ -196,10 +229,13 @@ class ArbiterOpportunityGate:
         deferred: dict[Tuple[str, str], str] = {}
         candidates = []
         evidence_now = now
+        outbox_conflicts: list[Tuple[str, str, str]] = []
         for scenario_id, items in by_scenario.items():
-            if items[0].intent.symbol in outstanding_symbols:
+            symbol = items[0].intent.symbol
+            if symbol in outstanding_symbols:
                 for item in items:
                     deferred[item.key] = DEFER_OUTBOX_CONFLICT
+                outbox_conflicts.append((symbol, occupancy[symbol], scenario_id))
                 continue
             try:
                 # The scenario's heat claim = the SUM of its pending legs' allocations
@@ -222,6 +258,24 @@ class ArbiterOpportunityGate:
                 for item in items:
                     deferred[item.key] = DEFER_ASSEMBLY_ERROR
 
+        # E-5 (2026-09-03 관측 갭 봉합): outbox 점유 기각은 **조립 전**에 일어나므로, 후보가
+        # 전부 그렇게 걸린 틱은 아래 조기 반환으로 빠져나가 요약 로그 라인에 닿지 못했다 —
+        # 라이브에서 그 기각은 로그가 0줄이었고, 심볼이 왜 굶는지 사후에 알 방법이 없었다.
+        # 상태(어느 심볼을 어느 intent 가 잡아 어느 시나리오를 밀었나)가 **바뀔 때만** 1줄:
+        # 진입 틱 5s x TTL 15분이면 같은 사실을 180번 찍게 되므로 래치를 둔다.
+        conflict_state = frozenset(outbox_conflicts)
+        if conflict_state != self._logged_outbox_conflicts:
+            self._logged_outbox_conflicts = conflict_state
+            if outbox_conflicts:
+                logger.info(
+                    "opportunity gate: %d scenario(s) deferred — symbol held by an "
+                    "outstanding READY intent: %s",
+                    len(outbox_conflicts),
+                    "; ".join(
+                        f"{symbol} held by {intent_id} -> {scenario_id} waits"
+                        for symbol, intent_id, scenario_id in sorted(outbox_conflicts)
+                    ),
+                )
         if not candidates:
             return AdmissionReport(admitted=frozenset(), deferred=deferred)
 
@@ -258,6 +312,53 @@ class ArbiterOpportunityGate:
                 len(deferred),
             )
         return AdmissionReport(admitted=admitted, deferred=deferred)
+
+    def _occupies_symbol(self, intent: "EntryIntent", now: datetime) -> bool:
+        """Does this outstanding READY intent still hold its symbol against rival candidates?
+
+        The predicate is the entry lane's OWN region test (``entry.execution_policy.
+        entry_region_verdict``) — one definition, three enforcement points (entry pre-claim,
+        fill-time band fence, this occupancy read). A second copy here would let the gate
+        release a symbol the entry tick is still about to fill.
+
+        The gate reads the region on the MID only (no latency projection): the entry lane
+        projects the crossing price to make its own gate strictly the more conservative of the
+        two, and reusing that projection here would RELEASE symbols the entry lane would still
+        admit. Mid-only is the permissive side of the same boundary, which for an occupancy
+        read is the fail-safe direction.
+
+        Fail-CLOSED on anything unreadable (missing coordinates, book fault, degenerate risk
+        unit): unknown means still occupied, exactly as before this method existed.
+        """
+        try:
+            quote = self._book_source.book_ticker(intent.symbol)
+            mid_price = (float(quote.bid_price) + float(quote.ask_price)) / 2.0
+            stop_price = float(intent.invalidation.boundary)
+            risk_per_unit = abs(float(intent.entry_band.reference) - stop_price)
+            if not math.isfinite(mid_price) or not math.isfinite(risk_per_unit):
+                return True
+            if risk_per_unit <= 0:
+                return True
+            limits = (
+                self._limits
+                if self._limits_resolver is None
+                else self._limits_resolver(now, symbol=intent.symbol)
+            )
+            return entry_region_verdict(
+                side=intent.side,
+                entry_band=intent.entry_band,
+                stop_price=stop_price,
+                risk_per_unit=risk_per_unit,
+                max_fill_risk_drift=limits.max_fill_risk_drift,
+                confirmed_beyond_band=intent.trigger_evidence.confirmed_beyond_band,
+                mid_price=mid_price,
+            ).acceptable
+        except Exception as exc:  # noqa: BLE001 — unreadable occupancy: keep the symbol held
+            logger.debug(
+                "opportunity gate: occupancy unreadable for %s — holding the symbol (%s: %s)",
+                getattr(intent, "symbol", "?"), type(exc).__name__, exc,
+            )
+            return True
 
     def _deduct_outstanding_heat(
         self,

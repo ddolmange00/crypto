@@ -204,6 +204,14 @@ class RiskDecisionRecord:
     ``margin_capacity_exhausted`` with a POSITIVE binding value the cause is the leverage/buffer
     SOLVER, not the cap; there ``bindings`` is context (which budget was tightest), never the reason.
     Reading a non-zero binding as the cause would misattribute a solver refusal to a budget.
+
+    **CENSUS DISCONTINUITY (2026-09-03, safety S3-4).** An exhausted MARGIN budget used to be
+    recorded as ``liquidation_buffer_unavailable`` (the solver returns 0 for a zero basis and the
+    old code reported the solver's reason); since 2026-09-03 it is recorded as its real cause,
+    ``margin_capacity_exhausted`` (``risk/sizing.py`` — live at the time of the split: 52 such denies
+    while the buffer itself still admitted 41x). A time series that crosses that date must therefore
+    SUM the two strings to stay continuous; comparing either one alone across the boundary reads as a
+    regime change that never happened.
     """
 
     lane: RiskLane

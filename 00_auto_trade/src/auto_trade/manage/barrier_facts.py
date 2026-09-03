@@ -399,6 +399,25 @@ class PyramidStructureReads:
     #: the band, dip-and-hold bar) is judged by the consumer against closed candles — this field is
     #: only WHICH structure. ``None`` = no structural level behind the position.
     retest_level_band: Optional[Tuple[float, float]] = None
+    #: M2-2 (2026-09-03): the PULLBACK lane's room read — True when a STRUCTURAL level sits BEHIND
+    #: the position (the same ``retest_level_band`` structure resolved just below; LONG = a major
+    #: support under the mark, SHORT mirror), i.e. a scale-in retreat that lands ON structure rather
+    #: than into air.
+    #:
+    #: WHY IT IS NOT ``barrier_room_ok`` (the defect this field closes). The SECONDARY family is a
+    #: PULLBACK scale-in, and it was gated on ``barrier_room_ok`` — "the barrier AHEAD is >= 1 ATR
+    #: away", the CONTINUATION lane's runway read. The two ask opposite questions: a breakout add
+    #: needs room in FRONT to travel, a pullback add needs a floor BEHIND to bounce off, and a
+    #: pullback that is 1 ATR clear of the next barrier ahead is simply one that has not pulled back
+    #: yet. Measured (manage journal, 2026-09-03): ``secondary_add_no_barrier_room`` 531 refusals,
+    #: the second-largest secondary bucket, judged by the wrong yardstick.
+    #:
+    #: FAIL-CLOSED by construction: this asserts the PRESENCE of a structural level, so an unusable
+    #: book / no candle / an abstained profile all yield ``False`` via :data:`_NO_STRUCTURE` or an
+    #: absent query result — an unjudged structure never permits a risk increase. It carries no ATR
+    #: distance term deliberately: "how far back is the support" is not a quality bar for a scale-in
+    #: (a rung AT support is the good case), and 06 still prices the geometry economically.
+    pullback_room_ok: bool = False
     #: S9: the measured runway to the forward barrier in ATR units — the SAME (mid − mark)/atr
     #: numerator ``_room_ok`` gates on (one SSOT: the outlook's continuous ``room`` and the boolean
     #: gate can never disagree about the yardstick — 검수 S2: an edge-based numerator was
@@ -562,6 +581,10 @@ def pyramid_structure_reads(
         # 보호 레인: 측정된 근접만 caution (미판정은 트레일을 조이지 않는다 — 위 필드 주석).
         continuation_caution=next_barrier is not None and not room_ok,
         retest_level_band=None if behind is None else (behind.lo, behind.hi),
+        # M2-2: the PULLBACK lane's room = the SAME structure-behind query (one SSOT — the retest
+        # band, the trail anchor and the scale-in floor can never disagree about which level backs
+        # this position). Presence-only, so every unjudged path already fails closed.
+        pullback_room_ok=behind is not None,
     )
 
 

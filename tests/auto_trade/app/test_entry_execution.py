@@ -478,6 +478,9 @@ def _build(
     # intent 를 다시 시드하지 않는다. 기존 전 호출자는 True 로 byte-identical.
     seed_intent=True,
     passive_max_wait_seconds=None,
+    # E-2: BAND_DRIFTED 연속 보류 상한. ``None`` = consumer 기본값(3) — 기존 전 호출자
+    # 는 byte-identical.
+    band_drift_max_holds=None,
 ):
     path = tmp_path / "entry-exec.sqlite3"
     intent = _intent() if intent is None else intent
@@ -526,6 +529,11 @@ def _build(
             {}
             if passive_max_wait_seconds is None
             else {"passive_max_wait_seconds": passive_max_wait_seconds}
+        ),
+        **(
+            {}
+            if band_drift_max_holds is None
+            else {"band_drift_max_holds": band_drift_max_holds}
         ),
     )
     return _Harness(
@@ -620,11 +628,18 @@ def test_execution_fill_that_falls_under_the_target_fee_floor_is_abandoned(tmp_p
 # ── fill-time risk-drift guard (2026-07-28 원장 분해, quant S1-1) ──
 #
 # Fixture geometry (tests.auto_trade.risk.test_engine._intent + RiskLimits defaults):
-#   approved entry price  = entry_band.reference          = 100.0
-#   approved stop         = 100 * (1 - max(0.01, 0.05))   =  95.0   (invalidation 95 is the wider)
-#   budgeted risk/unit    = |100 - 95|                    =   5.0
-# so the 1.15 default ceiling admits any fill at or under 100.75. The deep book's 100.1 ask fills at
-# 100.11001 (1 bp latency) = 1.022x — the ordinary, unaffected case.
+#   approved entry price  = entry_band.HIGH (E-1 worst-fill coordinate)  = 101.0
+#   approved stop         = 100 * (1 - max(0.01, 0.05))                  =  95.0
+#                           (the stop is still anchored on the 100 reference; the invalidation is
+#                            the wider of the two fractions)
+#   budgeted risk/unit    = |101 - 95|                                   =   6.0
+#
+# E-1 (2026-09-03) IS THE REASON THESE NUMBERS MOVED. Sizing on the band edge farthest from the
+# stop makes "any fill inside the declared band risks <= budget" an invariant, so an ordinary
+# in-band fill now measures BELOW 1.0 (the deep book's 100.1 ask fills at 100.11001 = 0.852x) and
+# the ceiling has stopped being a cleanup for the lane's own mid-band pricing. What it still gates
+# — and what the deny cases below now construct — is a fill that WALKS past the band on thin depth
+# while the book mid is still inside it (the band fence reads the mid, this ratio reads the fill).
 
 
 def _drift_book(ask: float, received_at: datetime = NOW) -> OrderBookSnapshot:
@@ -643,6 +658,42 @@ def _short_fill_book(bid: float, received_at: datetime = NOW) -> OrderBookSnapsh
         last_update_id=5,
         bids=(BookLevel(bid, 1000.0),),
         asks=(BookLevel(bid + 0.2, 1000.0),),
+        received_at=received_at,
+    )
+
+
+def _walk_book(
+    top: float,
+    top_quantity: float,
+    deep: float,
+    received_at: datetime = NOW,
+) -> OrderBookSnapshot:
+    """A LONG execution book whose MID is inside the band but whose ASK depth is a sliver.
+
+    E-1 made the entry lane budget the band's far edge, so the drift ceiling no longer fires on
+    ordinary in-band variation — the failure it still owns is a taker order that WALKS past the
+    declared band on thin depth. The band fence reads the book mid (inside), this ratio reads the
+    realized average (outside), which is exactly the gap these two tests pin.
+    """
+    return OrderBookSnapshot(
+        last_update_id=6,
+        bids=(BookLevel(top - 0.2, 1000.0),),
+        asks=(BookLevel(top, top_quantity), BookLevel(deep, 1000.0)),
+        received_at=received_at,
+    )
+
+
+def _short_walk_book(
+    top: float,
+    top_quantity: float,
+    deep: float,
+    received_at: datetime = NOW,
+) -> OrderBookSnapshot:
+    """The SHORT mirror of :func:`_walk_book` — a sliver of BID depth over an air pocket."""
+    return OrderBookSnapshot(
+        last_update_id=7,
+        bids=(BookLevel(top, top_quantity), BookLevel(deep, 1000.0)),
+        asks=(BookLevel(top + 0.2, 1000.0),),
         received_at=received_at,
     )
 
@@ -692,29 +743,34 @@ def test_a_fill_inside_the_risk_budget_is_unchanged_and_records_its_drift(tmp_pa
 
     assert report.filled == 1
     assert report.consumed == 1
-    # |100.11001 - 95| / 5.0 — above 1 (taker + latency are adverse by construction) but under the
-    # 1.15 ceiling, so the guard is INERT on this entry.
-    # ⚠️ 1.022 is a FIXTURE number, not a live one, and must not be quoted as "ordinary slippage
-    # books ~1.02x": this fixture's stop is 5% wide (invalidation 95 on a 100 reference) and its book
-    # spread is 20 bp (99.9/100.1). Live policy stops are 0.5-1% wide, where the SAME absolute
-    # adverse gap would read far higher. The only authority on the live distribution is the ledger
-    # cohort the ceiling was set from (coherent <=1.1, drift tail >=1.26).
+    # |100.11001 - 95| / 6.0 — BELOW 1.0, which is E-1's whole point: the budget was taken at the
+    # band top (101), so a fill at 100.11 is strictly inside the risk 06 approved. Before E-1 the
+    # same fill measured 1.022x and the ceiling was silently absorbing the lane's own mid-band
+    # pricing error.
+    # ⚠️ 0.852 is a FIXTURE number, not a live one: this fixture's stop is 5% wide (invalidation 95
+    # on a 100 reference) against a 2% band, and its book spread is 20 bp (99.9/100.1). The only
+    # authority on the live distribution is the ledger cohort the ceiling was set from.
     drift = _recorded_fill_drift(harness.path, harness.client_order_id)
-    assert drift == pytest.approx(1.0220020, abs=1e-6)
-    assert 1.0 < drift < RiskLimits().max_fill_risk_drift
+    assert drift == pytest.approx(0.8516683, abs=1e-6)
+    assert drift < 1.0  # every in-band fill is inside the budget by construction now
 
 
 def test_a_fill_that_drifts_past_the_risk_budget_is_atomically_abandoned(tmp_path) -> None:
     """The S1-1 defect: 06 approved the size, the fill landed 1.15x+ farther from the armed stop."""
-    # ask 100.75 -> fill 100.760075 -> |fill - 95| / 5.0 = 1.1520. The payoff target is the fixture's
-    # own 109-111 band, so the target fee floor (checked BEFORE this guard) passes with room — the
-    # denial can only come from the drift ceiling.
-    # 가드 거동은 기본값이 아니라 명시 캡에서 검증한다(기본 1.8은 07-29 백필 정정 — 이 테스트의
-    # 1.152x 드리프트는 원 설계 캡 1.15를 기준으로 만든 좌표라 캡을 그대로 고정 주입).
+    # 1.0 unit at ask 100.9 then an air pocket to 102.6: the book MID is 100.8 (inside the 99-101
+    # band, so the band fence passes) but the 15-unit taker walk averages 102.4969 ->
+    # |102.4969 - 95| / 6.0 = 1.2495. The payoff target is the fixture's own 109-111 band, so the
+    # target fee floor (checked BEFORE this guard) passes with room — the denial can only come
+    # from the drift ceiling.
+    # 가드 거동은 기본값이 아니라 명시 캡에서 검증한다(기본 1.8은 07-29 백필 정정 — 이 좌표는
+    # 원 설계 캡 1.15를 기준으로 만든 것이라 캡을 그대로 고정 주입).
     harness = _build(
         tmp_path,
         limits=RiskLimits(max_fill_risk_drift=1.15),
-        depth_books=[_deep_book(), _drift_book(100.75, NOW + timedelta(seconds=3))],
+        depth_books=[
+            _deep_book(),
+            _walk_book(100.9, 1.0, 102.6, NOW + timedelta(seconds=3)),
+        ],
     )
 
     report = harness.pipeline.run_once(NOW)
@@ -746,10 +802,16 @@ def test_a_fill_that_drifts_past_the_risk_budget_is_atomically_abandoned(tmp_pat
 
 def test_a_fill_just_under_the_ceiling_still_fills(tmp_path) -> None:
     """The other side of the same boundary — the guard refuses a tail, not ordinary slippage."""
-    # ask 100.73 -> fill 100.7400730 -> 1.1480 < 1.15.
+    # The SAME shape as the deny case with a shallower pocket: 5.0 units at 100.9 then 102.2 ->
+    # a 101.7768 average -> 1.1295 < 1.15. Only the walk depth differs, so the pair isolates the
+    # ceiling itself rather than two unrelated books.
     harness = _build(
         tmp_path,
-        depth_books=[_deep_book(), _drift_book(100.73, NOW + timedelta(seconds=3))],
+        limits=RiskLimits(max_fill_risk_drift=1.15),
+        depth_books=[
+            _deep_book(),
+            _walk_book(100.9, 5.0, 102.2, NOW + timedelta(seconds=3)),
+        ],
     )
 
     report = harness.pipeline.run_once(NOW)
@@ -757,8 +819,8 @@ def test_a_fill_just_under_the_ceiling_still_fills(tmp_path) -> None:
     assert report.filled == 1
     assert report.consumed == 1
     drift = _recorded_fill_drift(harness.path, harness.client_order_id)
-    assert drift == pytest.approx(1.1480146, abs=1e-6)
-    assert drift < RiskLimits().max_fill_risk_drift
+    assert drift == pytest.approx(1.1294739, abs=1e-6)
+    assert drift < 1.15
 
 
 def test_the_ceiling_is_inclusive_so_a_fill_exactly_at_the_cap_is_kept(tmp_path) -> None:
@@ -772,7 +834,7 @@ def test_the_ceiling_is_inclusive_so_a_fill_exactly_at_the_cap_is_kept(tmp_path)
         directory.mkdir()
         harness = _build(
             directory,
-            depth_books=[_deep_book(), _drift_book(100.5, NOW + timedelta(seconds=3))],
+            depth_books=[_deep_book(), _drift_book(101.0, NOW + timedelta(seconds=3))],
             limits=RiskLimits(max_fill_risk_drift=cap),
         )
         return harness, harness.pipeline.run_once(NOW)
@@ -796,15 +858,24 @@ def test_the_ceiling_is_inclusive_so_a_fill_exactly_at_the_cap_is_kept(tmp_path)
 
 
 def test_a_short_entry_is_gated_on_the_same_scale_as_a_long(tmp_path) -> None:
-    """Mirror geometry (stop 105 ABOVE, budget 5.0): the adverse side is DOWN, the ceiling is one."""
-    # bid 99.2 -> fill 99.19008 (1 bp latency, adverse = downward for a SHORT) -> |99.19008 - 105|
-    # / 5.0 = 1.1620 > 1.15. The 89-91 target sits far below the fill, so the fee floor passes.
+    """Mirror geometry (stop 105 ABOVE, budget 6.0): the adverse side is DOWN, the ceiling is one.
+
+    E-1 sizes a SHORT on the band BOTTOM (99), so its budget is |99 - 105| = 6.0 — the same number
+    the LONG carries from |101 - 95|. The mirror is the point of the test.
+    """
+    # 1.0 unit at bid 99.1 then an air pocket to 97.4: mid 99.2 is inside the band, the 15-unit
+    # walk averages 97.5036 (1 bp latency, adverse = downward for a SHORT) ->
+    # |97.5036 - 105| / 6.0 = 1.2494 > 1.15. The 89-91 target sits far below the fill, so the fee
+    # floor passes.
     harness = _build(
         tmp_path,
         intent=_short_intent(),
         edge=_edge(side=Side.SHORT),
         limits=RiskLimits(max_fill_risk_drift=1.15),
-        depth_books=[_deep_book(), _short_fill_book(99.2, NOW + timedelta(seconds=3))],
+        depth_books=[
+            _deep_book(),
+            _short_walk_book(99.1, 1.0, 97.4, NOW + timedelta(seconds=3)),
+        ],
     )
 
     report = harness.pipeline.run_once(NOW)
@@ -822,7 +893,8 @@ def test_a_short_entry_is_gated_on_the_same_scale_as_a_long(tmp_path) -> None:
 
 def test_a_short_entry_inside_its_budget_still_fills(tmp_path) -> None:
     """The SHORT ceiling is not a blanket refusal — the mirror of the LONG pass case."""
-    # bid 99.5 -> fill 99.49005 -> |99.49005 - 105| / 5.0 = 1.1020 < 1.15.
+    # bid 99.5 -> fill 99.49005 -> |99.49005 - 105| / 6.0 = 0.9183 — inside the budget, as every
+    # in-band fill now is (E-1).
     harness = _build(
         tmp_path,
         intent=_short_intent(),
@@ -834,8 +906,8 @@ def test_a_short_entry_inside_its_budget_still_fills(tmp_path) -> None:
 
     assert report.filled == 1
     drift = _recorded_fill_drift(harness.path, harness.client_order_id)
-    assert drift == pytest.approx(1.101990, abs=1e-6)
-    assert drift < RiskLimits().max_fill_risk_drift
+    assert drift == pytest.approx(0.9183250, abs=1e-6)
+    assert drift < 1.0
 
 
 # ── wrong-side fill (P3): the ADD lane's ``add_fill_crosses_current_stop`` symmetry ──
@@ -844,7 +916,7 @@ def test_a_short_entry_inside_its_budget_still_fills(tmp_path) -> None:
 def test_a_long_fill_that_punched_through_the_approved_stop_is_abandoned(tmp_path) -> None:
     """A position born already stopped out is refused as its OWN cause, not as a drift number.
 
-    This is the case the ratio structurally cannot express: |94.0094 - 95| / 5.0 = 0.198, i.e. the
+    This is the case the ratio structurally cannot express: |94.0094 - 95| / 6.0 = 0.165, i.e. the
     V-shaped magnitude reads a TINY drift for a catastrophic fill and would sail through the ceiling.
     """
     harness = _build(
@@ -2017,12 +2089,12 @@ def test_a_reclaim_confirmed_short_beyond_its_band_clears_both_gates(tmp_path):
 @pytest.mark.parametrize(
     "name, intent_factory, edge_side, exec_book",
     (
-        ("long", _intent, Side.LONG, _drift_book(104.2, NOW + timedelta(seconds=3))),
+        ("long", _intent, Side.LONG, _drift_book(106.0, NOW + timedelta(seconds=3))),
         (
             "short",
             _short_intent,
             Side.SHORT,
-            _short_fill_book(95.8, NOW + timedelta(seconds=3)),
+            _short_fill_book(94.0, NOW + timedelta(seconds=3)),
         ),
     ),
 )
@@ -2031,7 +2103,11 @@ def test_a_reclaim_confirmed_execution_book_past_the_ceiling_is_abandoned(
 ):
     """체결 관문의 영역도 무제한이 아니다 — 결정 시점에는 영역 안이었지만(기본 quote mid 100)
     집행북이 드리프트 천장(LONG 104 / SHORT 96)을 넘어가면 형제 재검들과 동일하게 terminal
-    abandon. 사유 토큰·소비 거동은 종전 그대로다."""
+    abandon. 사유 토큰·소비 거동은 종전 그대로다.
+
+    천장 좌표는 E-1 로 이동했다: span = max_fill_risk_drift x **승인** 단위리스크이고 그 단위
+    리스크가 5.0 -> 6.0 (밴드 far edge 사이징)이 됐으므로 LONG 천장 95+10.8 = 105.8 · SHORT
+    바닥 105-10.8 = 94.2 다(종전 104 / 96)."""
     directory = tmp_path / name
     directory.mkdir()
     harness = _build(
@@ -2098,3 +2174,209 @@ def test_a_mark_inside_band_intent_keeps_the_strict_band_predicate(
     assert outside_report.band_drifted == 1
     assert outside_report.filled == 0 and outside_report.consumed == 0
     assert outside_harness.effect_store.read_shadow_account().open_positions == ()
+
+
+def test_a_band_drift_streak_expires_the_intent_and_frees_the_symbol(tmp_path):
+    """E-2(2026-09-03 라이브 부검): 보류는 무한 재시도가 아니다.
+
+    라이브에서 ``band_drifted`` 는 1,176 건이었고(감사 시점 로그 전체) 보류된 intent 는 TTL
+    15분 동안 그 심볼을 점유해 다른 시나리오를 전부 defer 시켰다(``0/N admitted`` 98 건).
+    밴드가 N 틱 연속으로 비어 있으면 그 트리거 관측은 이미 낡은 것이므로 intent 를 EXPIRED 로
+    **소비**해 심볼을 즉시 놓아준다. 트레이드오프 정직화(quant REFUTE S2-2): ``LegState.EXPIRED``
+    는 터미널이라 이 레그는 여기서 끝나고, 셋업은 04 가 다음 스캔에서 새 좌표로 다시
+    materialize 해야 살아난다 — watcher 가 같은 레그를 재무장하는 것이 아니다.
+    """
+    from dataclasses import replace as _replace
+
+    harness = _build(tmp_path, band_drift_max_holds=3)
+    harness.pipeline._book_source.quote = _replace(
+        _quote(), bid_price=199.8, ask_price=200.0  # 밴드 [99,101] 위로 폭주한 시장
+    )
+
+    for tick in range(2):
+        held = harness.pipeline.run_once(NOW + timedelta(seconds=5 * tick))
+        assert held.band_drifted == 1
+        assert held.band_drift_expired == 0
+        assert held.consumed == 0
+        assert harness.scenario_store.read_ready_intents(), "still the symbol's opportunity"
+
+    expired = harness.pipeline.run_once(NOW + timedelta(seconds=10))
+
+    assert expired.band_drift_expired == 1
+    assert expired.band_drifted == 0
+    assert expired.consumed == 1
+    assert expired.filled == 0
+    # 심볼 해제: outbox 에 READY intent 가 남지 않으므로 04 기회 게이트의 점유도 사라진다.
+    assert harness.scenario_store.read_ready_intents() == ()
+    # 노출 0 — 예약도 포지션도 남기지 않는다.
+    assert harness.effect_store.read_shadow_account().open_positions == ()
+
+
+def test_an_economic_floor_deny_holds_the_intent_instead_of_retiring_the_leg(tmp_path):
+    """B6 F-3: ``size_below_economic_floor`` 는 셋업 판정이 아니라 그 틱의 예산 사실이다.
+
+    06 은 이 사유의 재시도 의미론을 진입 레인 계약으로 명시했는데(``RiskLimits.
+    min_size_fraction_of_intent``), 종전 RISK_DENIED 경로는 레그를 ``LegState.RISK_DENIED``
+    터미널로 닫아 그 전제를 거짓으로 만들었다 — 지연이 아니라 셋업 상실."""
+    harness = _build(
+        tmp_path,
+        limits=RiskLimits(max_total_margin_fraction=0.01, max_leverage=3),
+        band_drift_max_holds=3,
+    )
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.budget_held == 1
+    assert report.risk_denied == 0
+    assert report.consumed == 0  # 비소비 — intent 는 다음 틱에 그대로 남는다
+    assert harness.scenario_store.read_ready_intents(), "leg stays READY for the next tick"
+    assert harness.effect_store.read_shadow_account().open_positions == ()
+
+
+def test_an_economic_floor_hold_streak_retires_on_the_shared_cap(tmp_path):
+    """무한 보류 금지 — BAND_DRIFTED 와 **같은 카운터**를 쓰고 같은 상한에서 은퇴한다.
+    라벨만 원인별로 갈라 센서스를 보존한다(band-drift 은퇴와 합산되지 않는다)."""
+    harness = _build(
+        tmp_path,
+        limits=RiskLimits(max_total_margin_fraction=0.01, max_leverage=3),
+        band_drift_max_holds=3,
+    )
+
+    for tick in range(2):
+        held = harness.pipeline.run_once(NOW + timedelta(seconds=5 * tick))
+        assert held.budget_held == 1 and held.budget_held_expired == 0
+
+    expired = harness.pipeline.run_once(NOW + timedelta(seconds=10))
+
+    assert expired.budget_held_expired == 1
+    assert expired.band_drift_expired == 0  # 원인별 라벨 분리
+    assert expired.budget_held == 0
+    assert expired.consumed == 1
+    assert harness.scenario_store.read_ready_intents() == ()
+
+
+def test_a_deny_for_another_reason_still_consumes_the_intent(tmp_path):
+    """단독 사유일 때만 보류다 — 사유가 다르면(여기서는 같은 심볼 포지션 중복) 레그가 진짜로
+    게이트를 통과하지 못한 것이므로 종전 RISK_DENIED(소비) 경로가 그대로 선다."""
+    from tests.auto_trade.risk.test_engine import _open_position
+
+    harness = _build(
+        tmp_path,
+        portfolio=_portfolio(
+            positions=(_open_position("BTCUSDT", "btc-beta", quantity=1.0, leverage=5),)
+        ),
+    )
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.risk_denied == 1
+    assert report.budget_held == 0
+    assert report.consumed == 1
+    assert harness.scenario_store.read_ready_intents() == ()
+
+
+def test_a_returning_market_resets_the_band_drift_streak(tmp_path):
+    """연속(streak)이지 누적이 아니다 — 밴드로 돌아오면 카운터는 0 으로 돌아간다."""
+    from dataclasses import replace as _replace
+
+    harness = _build(tmp_path, band_drift_max_holds=2)
+    away = _replace(_quote(), bid_price=199.8, ask_price=200.0)
+    home = _quote()
+
+    harness.pipeline._book_source.quote = away
+    assert harness.pipeline.run_once(NOW).band_drifted == 1
+    harness.pipeline._book_source.quote = home
+    # 복귀한 틱에 그대로 체결된다 — 상한 2 였지만 streak 이 끊겼으므로 만료는 없다.
+    returned = harness.pipeline.run_once(NOW + timedelta(seconds=5))
+    assert returned.filled == 1 and returned.band_drift_expired == 0
+
+
+# ── E-4 배선: 06 이 승인 시점 adverse top-of-book 으로 사이징한다 ─────────────────────
+
+
+def _approved_sizing_price(path, client_order_id: str):
+    """``execution_order_facts.reference_price`` = ``RiskApproval.approved_entry_price``
+    (``execute/models.build_entry_order``) = 06 이 실제로 사이징한 좌표다."""
+    with sqlite3.connect(path) as connection:
+        row = connection.execute(
+            "SELECT reference_price, order_quantity, initial_risk_cash, stop_price "
+            "FROM execution_order_facts WHERE client_order_id = ?",
+            (client_order_id,),
+        ).fetchone()
+    return row
+
+
+def test_the_entry_lane_sizes_on_the_best_ask_it_would_actually_pay(tmp_path):
+    """E-4 배선 계약: pre-claim 게이트가 이미 쥐고 있는 book 의 adverse top-of-book 이
+    06 사이징 좌표로 흘러야 한다. 배선이 없으면 다이얼이 아니라 죽은 인자가 된다(§3-O).
+
+    호가 99.9/101.1 은 mid 100.5 라 밴드 [99,101] 안(=보류 없음)이지만, LONG 이 실제로
+    지불할 가격은 101.1 로 밴드 상단(E-1 좌표 101.0)보다 손실측이다."""
+    harness = _quoted(_build(tmp_path), bid=99.9, ask=101.1)
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.filled == 1 and report.band_drifted == 0
+    reference_price, quantity, risk_cash, stop_price = _approved_sizing_price(
+        harness.path, harness.client_order_id
+    )
+    assert reference_price == pytest.approx(101.1)
+    assert stop_price == pytest.approx(95.0)  # 스톱은 논지 기하 소유 — 불변
+    assert quantity == pytest.approx(risk_cash / (101.1 - 95.0))
+
+
+def test_a_top_of_book_inside_the_band_keeps_the_e1_edge(tmp_path):
+    """단조 fail-closed 배선판: 기본 픽스처 호가(ask 100.1)는 밴드 상단 안쪽이라
+    E-1 좌표 101.0 이 그대로 예산이다 — 기존 전 테스트가 무변경으로 통과하는 이유다."""
+    harness = _build(tmp_path)
+
+    assert harness.pipeline.run_once(NOW).filled == 1
+
+    reference_price, quantity, risk_cash, _stop = _approved_sizing_price(
+        harness.path, harness.client_order_id
+    )
+    assert reference_price == pytest.approx(101.0)
+    assert quantity == pytest.approx(risk_cash / 6.0)
+
+
+def test_a_short_entry_lane_sizes_on_the_best_bid(tmp_path):
+    """SHORT 대칭 배선: adverse 는 아래이므로 best bid 가 밴드 하단보다 낮으면 그것이 예산."""
+    harness = _quoted(
+        _build(tmp_path, intent=_short_intent(), edge=_edge(side=Side.SHORT)),
+        bid=98.7,
+        ask=100.1,  # mid 99.4 — 밴드 [99,101] 안이지만 지불가는 98.7
+    )
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert report.band_drifted == 0
+    reference_price, quantity, risk_cash, stop_price = _approved_sizing_price(
+        harness.path, harness.client_order_id
+    )
+    assert reference_price == pytest.approx(98.7)
+    assert stop_price == pytest.approx(105.0)
+    assert quantity == pytest.approx(risk_cash / (105.0 - 98.7))
+
+
+def test_the_fill_row_records_the_executing_top_of_book_for_drift_decomposition(tmp_path):
+    """E-6 배선: 생산자(시뮬)만 만들고 멈추지 않는다 — 컬럼이 원장에 실제로 앉아야
+    ``slippage_bps``(밴드 reference 대비 시장 변위)와 실행 슬리피지가 분리된다."""
+    harness = _build(tmp_path)
+
+    assert harness.pipeline.run_once(NOW).filled == 1
+
+    with sqlite3.connect(harness.path) as connection:
+        row = connection.execute(
+            "SELECT price, benchmark_price, book_best_bid, book_best_ask "
+            "FROM shadow_account_fills WHERE client_order_id = ? AND action = 'entry'",
+            (harness.client_order_id,),
+        ).fetchone()
+    price, benchmark, best_bid, best_ask = row
+    # 집행 북 = _deep_book() (99.9 / 100.1)
+    assert best_bid == pytest.approx(99.9)
+    assert best_ask == pytest.approx(100.1)
+    # benchmark 는 여전히 밴드 reference(100.0) — 의미 불변.
+    assert benchmark == pytest.approx(100.0)
+    # 두 성분 분해가 가능해진다: 시장 변위(best_ask - benchmark) + 실행분(price - best_ask).
+    assert best_ask - benchmark == pytest.approx(0.1)
+    assert price - best_ask == pytest.approx(0.01001, abs=1e-6)  # 지연 1bp, 단일 레벨

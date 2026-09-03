@@ -418,15 +418,22 @@ def test_s5b_service_lane_uses_the_enlarged_base_no_drift() -> None:
     assert legacy is None or legacy != pytest.approx(expected)
 
 
-def test_target_zone_starts_judgment_without_forcing_an_exit() -> None:
+def test_target_zone_banks_the_declared_target_and_keeps_a_runner() -> None:
+    """M1-2 (2026-09-03): 목표대 도달이 **TP 사다리 1단**으로 부활한다 — 전량이 아니라 부분.
+
+    이 tick 의 conviction 은 중립(_NEUTRAL: n_groups=0)이라 완화 권한이 닫혀 있고, 따라서 격자는
+    보수 기저인 부분 청산을 뽑는다. 분수는 degree 변조된 ``tp1_scaleout_fraction`` 이라 **1 미만**
+    — 러너는 남고 잔량은 트레일이 이어받는다(Goal §0 "승자의 유효 추세는 충분히 보유").
+    """
     policy = _policy(
         ceiling=PriceBand(low=103.0, high=105.0, reference=104.0)
     )
     plan = _run(_frame(_snapshot(exit_policy=policy), mark_price=104.0))
 
     assert plan.decision.situation is Situation.TARGET_ZONE_REACHED
-    assert plan.decision.action is ManageAction.HOLD
-    assert plan.directive is None
+    assert plan.decision.action is ManageAction.PARTIAL_EXIT
+    fraction = plan.decision.proposed_geometry.exit_fraction
+    assert fraction is not None and 0.0 < fraction < 1.0
 
 
 def test_signal_decay_still_decides_the_action_inside_the_target_zone() -> None:

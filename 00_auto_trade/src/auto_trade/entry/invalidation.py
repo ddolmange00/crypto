@@ -159,13 +159,16 @@ def closed_boundary_invalidation_held(
     negative — (i) a PYRAMID needs ``favorable_r >= pyramid_proof_r`` (the system proof SSOT: the book's
     0.5R since PYR-1, or the position's charter-normalized bar since S2 — clamped strictly positive either
     way, so structurally impossible there);
-    (ii) a PLANNED_LADDER add needs a thesis-direction resume bar closing INSIDE the pullback band
-    (``_ladder_dip_hold_resume``), which the bearish breakdown bar (closed BEYOND the boundary, past the
-    rung band that sits on the thesis side of it) fails. So a delayed STRUCTURAL_INVALIDATION never lets an
-    add into a breaking structure (대표님 실패① 보존). ⚠️ This add-block now rests on the pyramid fav-gate +
-    the ladder resume-geometry rather than on STRUCTURAL_INVALIDATION firing — a future geometry change
-    letting a ladder band reach the invalidation boundary must keep the resume-bar gate (regression-locked
-    in tests). The 1-bar hold also defers the fact's rung-retirement / thesis-death by one closed bar,
+    (ii) a PLANNED_LADDER add needs a dip-hold-resume WINDOW with no adverse close past the rung
+    (``_ladder_dip_hold_resume``, M2-1 2026-09-03: any bar in the window may dip, the last bar must
+    close in the thesis direction, and ONE close beyond the rung on the adverse side voids the whole
+    window), which the bearish breakdown bar (closed BEYOND the boundary, past the rung band that sits
+    on the thesis side of it) trips — it voids the window outright, a stronger block than the old
+    single-bar "close inside the band" test. So a delayed STRUCTURAL_INVALIDATION never lets an add into
+    a breaking structure (대표님 실패① 보존). ⚠️ This add-block now rests on the pyramid fav-gate + the
+    ladder window's adverse-close veto rather than on STRUCTURAL_INVALIDATION firing — a future geometry
+    change letting a ladder band reach the invalidation boundary must keep that veto (regression-locked
+    in ``tests/auto_trade/manage/test_adds.py``). The 1-bar hold also defers the fact's rung-retirement / thesis-death by one closed bar,
     backstopped by the resting protective SL / LIQUIDATION_IMMINENT (intra-bar mark).
     """
     try:

@@ -130,7 +130,7 @@ def test_tape_partial_records_delta_with_maker_fee_and_partially_consumes(tmp_pa
             "FROM risk_reservations WHERE reservation_id = ?",
             (reservation_id,),
         ).fetchone()
-    fraction = 1.0 - 0.4 / 18.0
+    fraction = 1.0 - 0.4 / 15.0  # E-1: 승인 수량 15.0
     assert row[1] == pytest.approx(row[0] * fraction)
     assert row[3] == pytest.approx(row[2] * fraction)
     # 보호: generation STOP 이 같은 tick 에 무장되고 protected == cumulative.
@@ -228,7 +228,7 @@ def test_terminal_race_keeps_partial_residual_until_fallback_settles(tmp_path):
     assert second.filled == 1
     projection = harness.effect_store.read_projection(harness.client_order_id)
     assert projection.status is ExecutionStatus.FILLED
-    assert projection.cumulative_filled_quantity == pytest.approx(18.0)
+    assert projection.cumulative_filled_quantity == pytest.approx(15.0)
     assert _reservation_state(harness.path, _reservation_id(harness)) == "consumed"
 
 
@@ -347,7 +347,7 @@ def test_terminal_filled_places_full_protection_and_consumes(tmp_path):
     harness = _accept(tmp_path)
     assert harness.effect_store.advance_passive_order(
         harness.client_order_id,
-        state=_tape(18.0, cursor=30, seconds=20.0),
+        state=_tape(15.0, cursor=30, seconds=20.0),
         coverage_as_of=NOW + timedelta(seconds=21),
         expected_version=0,
         terminal_reason="filled",
@@ -452,7 +452,7 @@ def test_expired_partial_fallback_records_weighted_average_and_both_fees(tmp_pat
     assert report.filled == 1
     projection = harness.effect_store.read_projection(harness.client_order_id)
     assert projection.status is ExecutionStatus.FILLED
-    assert projection.cumulative_filled_quantity == pytest.approx(18.0)
+    assert projection.cumulative_filled_quantity == pytest.approx(15.0)
     # blended 평균과 maker/taker delta fee를 실제 fill ledger 두 행으로 정확히 검산한다.
     with sqlite3.connect(harness.path) as connection:
         fills = [
@@ -473,9 +473,9 @@ def test_expired_partial_fallback_records_weighted_average_and_both_fees(tmp_pat
     assert maker_qty == pytest.approx(0.4)
     assert maker_price == pytest.approx(99.9)
     assert maker_role == "maker"
-    assert taker_qty == pytest.approx(17.6)
+    assert taker_qty == pytest.approx(14.6)
     assert taker_role == "taker"
-    expected_average = (maker_qty * maker_price + taker_qty * taker_price) / 18.0
+    expected_average = (maker_qty * maker_price + taker_qty * taker_price) / 15.0
     assert projection.average_fill_price == pytest.approx(expected_average)
     assert maker_fee == pytest.approx(maker_qty * maker_price * 0.0002)
     assert taker_fee == pytest.approx(taker_qty * taker_price * 0.0004)

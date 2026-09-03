@@ -91,6 +91,8 @@ APP_EXIT_REVIEW_INTERVAL_KEY = "app.exit_review_interval_seconds"
 APP_GRADUATION_PROOF_INTERVAL_KEY = "app.graduation_proof_interval_seconds"
 APP_CLOCK_INTERVAL_KEY = "app.clock_interval_seconds"
 APP_MACRO_INTERVAL_KEY = "app.macro_interval_seconds"
+ENTRY_BAND_DRIFT_MAX_HOLDS_KEY = "entry.band_drift_max_holds"
+
 # KILL-1 (2026-07-27) freq-kill rate ceilings — TWO INDEPENDENT axes. Before this slice ONE counter
 # summed ENTRY + ADD claims against ONE threshold, so a winner being pyramided on plan (Turtle 유닛
 # 계단식 증량) spent the budget meant for runaway NEW-position churn and the bot killed its own entries
@@ -107,6 +109,18 @@ NUMERIC_TUNING_KEYS = frozenset(
         # 등록한다. bounds 는 lower-EXCLUSIVE 라 exact 0 은 거부된다 — 완전 disable 은 다이얼이 아니라
         # ``watch_leg(quarter_cooloff_seconds=0.0)`` 직접 주입(봉경계 정렬 하네스용)이다.
         "entry.quarter_cooloff_seconds",
+        # E-2 (2026-09-03 실가동 부검) BAND_DRIFTED 연속 보류 상한: 집행 틱에 book mid 가
+        # 트리거 선언 영역 밖이면 그 틱은 체결하지 않고 intent 를 **보류**하는데(비소비),
+        # 보류된 intent 는 04 기회 게이트에서 자기 심볼을 intent TTL(15분 = 180 틱) 내내
+        # 점유해 다른 시나리오를 전부 defer 시켰다. 실측(2026-09-03 v3_runtime.log 의
+        # 시각인장 구간 587 hold-tick): 보류 streak 7 개가 그 전부였고 개별 streak 은
+        # 177·174·169·55 틱 = 사실상 intent TTL 을 통째로 채웠다. 이 횟수만큼 연속
+        # 보류되면 EXPIRED 로 은퇴시켜 심볼을 놓아준다
+        # (watcher 의 ARMED->트리거 정상 경로로 복귀 — 셋업 폐기가 아니다). 기본값은
+        # consumer(``app/entry_execution.DEFAULT_BAND_DRIFT_MAX_HOLDS`` = 3)가 소유하고
+        # 여기는 키+범위만 등록한다. 소비 시 ``int()`` 로 절삭된다(kill.*_rate_count 와 동일
+        # 규약)이므로 정수로 적는다.
+        ENTRY_BAND_DRIFT_MAX_HOLDS_KEY,
         # S1 (2026-07-24) chop-shakeout 결정성 게이트: 닫힌봉 무효화 이탈이 STRUCTURAL_INVALIDATION 을
         # 발화하려면 넘어야 하는 ATR 노이즈 밴드 배수(비-chop / RANGE·TRANSITION chop). bounds 는 lower-
         # EXCLUSIVE (0,5] 라 exact 0 은 거부된다 — 작은 양수로 낮추면 밴드≈0≈pre-S1(거의 항상 발화). 완전
@@ -136,6 +150,7 @@ NUMERIC_TUNING_KEYS = frozenset(
         "manage.trail_atr_buffer_mult",
         "manage.trail_runner_slack",
         "manage.trail_runner_slack_strong",
+        "manage.trail_proof_r",
         "manage.breakeven_earned_r",
         "manage.min_bars_before_breakeven",
         "manage.tp1_scaleout_base",
@@ -150,6 +165,19 @@ NUMERIC_TUNING_KEYS = frozenset(
         # 계열엔 없었다(식별자가 시나리오 id 라 새 시나리오마다 새 권한). 기본값 3 = pyramid 와 동일
         # (Turtle 4유닛 계보, manage/adds.py 근거 주석 참조).
         "manage.secondary_max_adds_per_position",
+        # B6 F-2 (2026-09-03): secondary add 의 **근접 핀** — rung 밴드에서 몇 밴드폭까지 벗어난
+        # mark 를 허용하나. LADDER 는 mark 가 밴드 **안**일 때만 발화하고 rung 이 체결 좌표지만,
+        # SECONDARY 는 한쪽 부등식(pullback zone)만 보고 체결은 **시장가 @ mark** 라 되돌림 후
+        # 달아난 가격을 추격 체결할 수 있었다(상한이 체결시 risk-drift 1.8x 뿐 — 위치가 아니라
+        # 리스크 상한이다). 기본 1.0 = "밴드 폭 하나만큼까지". 이 값은 forward-reweight 대상
+        # (09 add 체결 drift 센서스)이지 실측 최적값이 아니다.
+        "manage.secondary_max_chase_band_widths",
+        # M2-1 (2026-09-03): LADDER·SECONDARY 확인 윈도(닫힌 M3 봉 수). 구 규칙은 봉 **1개**가
+        # (밴드 dip + 밴드 **안** 종가 + 방향 마감)을 동시에 만족해야 했는데 밴드 폭이 VPVR bin 1개라
+        # 사실상 바늘구멍이었다(실측: 2차신호 지지 4,352회 → ADD intent 12 → 체결 1). 윈도 안 어느
+        # 봉이든 dip 했고 마지막 봉이 방향 마감이면 확정하되, 윈도 안에 **역방향 이탈 마감**이 있으면
+        # 무효다. 1 = 구 단일봉 창(밴드-안-종가 조항 제외).
+        "manage.add_confirm_window_bars",
         # 구조 배리어 익절 (manage/barrier_facts.py):
         "manage.profit_barrier_min_favorable_r",
         "manage.signal_baseline_window_hours",
@@ -178,6 +206,11 @@ NUMERIC_TUNING_KEYS = frozenset(
         # 드러나지 조용히 클램프되지 않는다.
         "risk.target_notional_fraction",
         "risk.max_total_margin_fraction",
+        # 리스크-증가 레그 1건의 증거금 발자국(자본 대비, 2026-09-03 실가동 부검). 레버리지 솔버가
+        # "맞는 최저 레버리지"를 고르므로 기준이 총 예산이면 첫 진입이 예산의 50~100% 를 삼켜 봇이
+        # 1포지션에 갇힌다(실측 $2,666→$3,035→$44→deny 52건). LEG1·래더 LEG2·ADD 유닛 각각에 적용
+        # (포지션당이면 후속 레그가 굶는다). 미주입 = max_total_margin_fraction(종전 거동).
+        "risk.per_leg_margin_fraction",
         "risk.max_trade_risk_fraction",
         "risk.max_portfolio_heat_fraction",
         "risk.max_cluster_heat_fraction",
@@ -191,6 +224,10 @@ NUMERIC_TUNING_KEYS = frozenset(
         # minNotional($5~20)만으로는 $0.16 추매가 통과해 수수료만 물었다. 기본 0.25 = Turtle 4유닛
         # 계보(마지막 유닛이 완성 포지션의 1/4). 근거 = risk/models.py RiskLimits 필드 주석.
         "risk.min_add_fraction_of_open",
+        # 신규 레그의 경제적 최소 사이즈 = 의도 리스크 대비 비율(2026-09-03 실가동 부검). 캡에 깎여
+        # 의도의 0.04%~4.4% 로 나간 먼지 레그 7건이 수수료·원장 오염·심볼 점유만 남겼다. 미달이면
+        # deny 후 다음 틱 재시도(셋업 유실 아님). 기본 0.25 = ADD-1 Turtle 유닛 계보와 동일.
+        "risk.min_size_fraction_of_intent",
         # 체결시점 리스크-드리프트 상한 (2026-07-28 신설 · 07-29 전수 백필로 기본값 정정). 승인 예산
         # 대비 **실제 체결가 기준** 진입 리스크 배수의 천장 — 넘기면 리사이즈가 아니라 포기. 기본 1.8 =
         # **전 체결 백필(n=193)의 p95 인접 꼬리 컷**(중앙 1.074·p95 1.721·최대 2.41 — 1.15 였다면
@@ -249,6 +286,15 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         # 분기시 쿨오프 창(초). 상한 60 = 1분 = "1분을 통째로 못 들어가면 게이트가 아니라 정책 변경"
         # 선이고, 현재 기본값 10 은 그 6분의 1 이다. lower-EXCLUSIVE 라 0 은 거부(위 주석 참조).
         "entry.quarter_cooloff_seconds": (0.0, 60.0),
+        # 연속 보류 상한(틱). lower-EXCLUSIVE 라 0 은 거부된다 — 0 은 "밴드 밖이면 즉시 포기"
+        # 여서 07-28 이 세운 "지연하되 건너뛰지 않는다" 보류 계약 자체를 없앤다. 상한 60 =
+        # 5분(entry tick 5s)이고, intent TTL 15분(180틱)보다 한참 짧아 그 위로는 다이얼이
+        # 다시 무발동이 된다.
+        # ⚠️ 이 범위는 "0 만 거부"가 아니다(quant S3-2 정정): 소비부가 ``int()`` 로 절삭한 뒤
+        # 생성자가 ``>= 1`` 인 int 를 재검증하므로(``app/entry_execution`` band_drift_max_holds),
+        # 범위 안이지만 절삭 결과가 0 이 되는 값(0.5, 0.9 …)도 **부팅에서 거부**된다. 즉 실효
+        # 정의역은 [1, 60] 의 정수다.
+        ENTRY_BAND_DRIFT_MAX_HOLDS_KEY: (0.0, 60.0),
         "manage.invalidation_decisive_atr_mult": (0.0, 5.0),
         "manage.invalidation_decisive_atr_mult_chop": (0.0, 5.0),
         # ── 08 관리층 다이얼 bounds (C6) ────────────────────────────────────────────────────────
@@ -275,6 +321,10 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         "manage.trail_atr_buffer_mult": (0.0, 5.0),
         "manage.trail_runner_slack": (0.0, 10.0),
         "manage.trail_runner_slack_strong": (0.0, 10.0),
+        # 트레일 전용 earned-progress 바(R, 현재 0.2). 공용 proof 상수(0.5 — 피라미드·신호축소)와
+        # 분리된 리스크-**감소** 전용 문턱이다. dataclass 가 ``<= min_proven_r`` 를 강제하므로
+        # 0.5 를 넘기면 부팅에서 거부된다(보호 이동이 리스크 증가보다 늦게 열리는 역전 금지).
+        "manage.trail_proof_r": (0.0, 0.5),
         # BREAKEVEN_EARNED 임계(R). 현재 1.0R.
         "manage.breakeven_earned_r": (0.0, 10.0),
         # BE 이전 최소 생존 봉수 — 정수 필드라 소비부에서 int() 로 절단한다(현재 3).
@@ -298,6 +348,14 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         # secondary 유닛 상한(현재 3, 정수 절단). 상한 20 = pyramid_max_adds 와 같은 "이 값이면 캡이
         # 무의미" 선. 낮추는 방향(조이기)은 항상 허용된다.
         "manage.secondary_max_adds_per_position": (0.0, 20.0),
+        # 확인 윈도(닫힌 봉 수, 현재 3, 정수 절단). 하한은 lower-EXCLUSIVE 라 0 은 거부되고 dataclass
+        # 가 >= 1 을 재검증한다(윈도 0 = 확인 자체를 끄는 것이라 금지). 상한 20 = 60분치 M3 봉 —
+        # 그 이상은 "확인"이 아니라 오래된 기억이라 오타로 본다.
+        "manage.add_confirm_window_bars": (0.0, 20.0),
+        # secondary 근접 핀(밴드폭 배수, 현재 1.0). lower-EXCLUSIVE 라 0 은 거부되고 dataclass 도
+        # > 0 을 재검증한다 — 0 은 "밴드 밖이면 무조건 거부"라 밴드 경계 float 흔들림에 걸려 계열이
+        # 사실상 꺼진다. 상한 10 = 밴드 10개 폭이면 핀이 무의미해지는 선(= 추격 무제한 복귀).
+        "manage.secondary_max_chase_band_widths": (0.0, 10.0),
         # 구조 배리어 거부 익절의 승자 하한(현재 0.3R).
         "manage.profit_barrier_min_favorable_r": (0.0, 5.0),
         "manage.signal_baseline_window_hours": (1.0, 168.0),
@@ -308,6 +366,8 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         "risk.target_notional_fraction": (0.0, 5.0),
         # 단위 필드들은 dataclass 가 (0,1] 을 강제하므로 bounds 도 동일하게 둔다(이중 방어).
         "risk.max_total_margin_fraction": (0.0, 1.0),
+        # 레그당 증거금 발자국. dataclass 가 (0, max_total_margin_fraction] 을 강제한다(이중 방어).
+        "risk.per_leg_margin_fraction": (0.0, 1.0),
         # 트레이드당 리스크는 heat 캡 이하여야 하고(dataclass 강제) 1 미만이어야 한다. 0.5 는
         # "한 방에 자본 절반"이라 이미 비현실적 — 0.05 를 5 로 잘못 넣는 사고를 잡는 천장.
         "risk.max_trade_risk_fraction": (0.0, 0.5),
@@ -326,6 +386,9 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         # 최소 유의미 추매 비율. dataclass 가 (0,1] 을 강제하므로 bounds 도 동일(이중 방어). 1.0 =
         # "추매는 최소한 현재 포지션과 같은 크기여야 한다"(사실상 ADD 봉쇄)가 상한이다.
         "risk.min_add_fraction_of_open": (0.0, 1.0),
+        # 경제적 최소 사이즈 비율. dataclass 는 [0,1](0=끔) 을 허용하지만 다이얼 파일로 0 을 넣어 끄는
+        # 것은 막는다(lower-EXCLUSIVE) — 끄는 것은 정책 변경이라 코드 기본값에서만.
+        "risk.min_size_fraction_of_intent": (0.0, 1.0),
         # 드리프트 상한. bounds 는 lower-EXCLUSIVE ``(low, high]`` 라 **1.0 은 거부**된다 — 정확히 1.0 은
         # "역방향 슬리피지 1틱도 불허" = 진입 레인 영구 폐쇄이므로 다이얼로 표현 가능해서는 안 된다.
         # 상한 2.0 = 예산의 2배 = "게이트가 무의미" 선(실측 최악 드리프트가 1.80x 였다). 두 경계 모두

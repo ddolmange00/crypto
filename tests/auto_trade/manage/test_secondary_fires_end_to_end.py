@@ -18,7 +18,15 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from auto_trade.levels.models import LevelBook, LevelBookQuality
+from auto_trade.levels.models import (
+    Level,
+    LevelBook,
+    LevelBookQuality,
+    LevelEvidence,
+    LevelKind,
+    LevelProvenance,
+    LevelRole,
+)
 from auto_trade.manage.conviction import Conviction
 from auto_trade.manage.models import ManageAction, Situation
 from auto_trade.manage.payoff import PayoffConfig
@@ -45,19 +53,48 @@ FRESH_TARGET = 103.0
 CLUSTERS = {"BTCUSDT": "majors"}
 
 
-def _book() -> LevelBook:
+def _structural_support(lo: float, mid: float, hi: float) -> Level:
+    """An H1 VPVR HVN support — a MAJOR structural level at the structure horizon (H1 floor)."""
+    return Level(
+        id=f"lvl-support-{lo}",
+        symbol="BTCUSDT",
+        role=LevelRole.SUPPORT,
+        kind=LevelKind.VPVR_HVN,
+        lo=lo,
+        mid=mid,
+        hi=hi,
+        base_strength=0.8,
+        uncertainty=0.1,
+        evidence=LevelEvidence(),
+        provenance=(
+            LevelProvenance(
+                source="vpvr",
+                timeframe="1h",
+                observed_at=NOW,
+                confirmed_at=NOW,
+                input_frame_id="lb-1",
+            ),
+        ),
+    )
+
+
+def _book(*, supports=None) -> LevelBook:
     return LevelBook(
         symbol="BTCUSDT",
         frame_id="lb-1",
         as_of=NOW,
         watermark=NOW,
         config_fingerprint="fp-1",
-        supports=(),
+        # M2-2: SECONDARY's structure precondition is the PULLBACK room — a structural level BEHIND
+        # the position for the scale-in to land on — NOT the continuation lane's forward runway
+        # (``barrier_room_ok``), which is what it used to be gated on and which this fixture used to
+        # satisfy with an EMPTY book (no barrier ahead = clear runway). "Every plan element present"
+        # therefore now includes a real support under the mark (97.2/97.5/97.8, below the 98.4 mark
+        # and the 98.0-98.6 rung).
+        supports=(_structural_support(97.2, 97.5, 97.8),) if supports is None else supports,
         resistances=(),
         nodes=(),
-        # S5: SECONDARY now shares the pyramid's barrier-room precondition (fail-closed on an
-        # UNUSABLE/unjudged structure), so "every plan element present" includes a READABLE book.
-        # VALID + no barrier + no abstained window = judged clear runway (room_ok True).
+        # Fail-closed on an UNUSABLE/unjudged structure, so the allow case needs a READABLE book.
         quality=LevelBookQuality.VALID,
     )
 
@@ -88,7 +125,7 @@ def _no_resume_bar() -> CandleBar:
     )
 
 
-def _position() -> PositionSnapshot:
+def _position(*, invalidation_judgment_price: float | None = None) -> PositionSnapshot:
     return PositionSnapshot(
         position_id="pos-1",
         position_version=3,
@@ -102,6 +139,7 @@ def _position() -> PositionSnapshot:
         liquidation_guard_price=90.0,
         invalidation_price=INVALIDATION,
         initial_quantity=1.0,
+        invalidation_judgment_price=invalidation_judgment_price,
     )
 
 
@@ -133,8 +171,10 @@ def _tick(
     latched: bool = False,
     conviction: Conviction = _LIVE_CONVICTION,
     frame_id: str = "frame-1",
+    book=None,
+    invalidation_judgment_price: float | None = None,
 ):
-    position = _position()
+    position = _position(invalidation_judgment_price=invalidation_judgment_price)
     return run_manage_tick(
         ManageFrame(
             frame_id=frame_id,
@@ -145,7 +185,7 @@ def _tick(
             position=position,
         ),
         candles=(_confirm_bar(),) if candles is None else candles,
-        level_book=_book(),
+        level_book=_book() if book is None else book,
         conviction=conviction,
         config=_CONFIG,
         now=NOW,
@@ -221,6 +261,47 @@ def test_a_fresh_scenario_without_its_own_objective_produces_no_add() -> None:
     target, so ``target_reward_under_fee_floor`` skipped every secondary add.
     """
     assert _tick(reads=(_fresh_read(target_near_edge=None),)).add_intent is None
+
+
+def test_no_structure_behind_the_position_refuses_the_scale_in() -> None:
+    """M2-2: the SECONDARY structure gate is the PULLBACK room, and it fails closed.
+
+    The book is otherwise identical to the allow case (VALID, no abstained window, no barrier ahead
+    — i.e. the CONTINUATION lane's ``barrier_room_ok`` still reads True on it) but carries no
+    structural support under the mark, so the scale-in would land in air. It is refused, and the
+    journal names the structure gate rather than folding into the generic "no permission" bucket.
+    """
+    airless = _tick(book=_book(supports=()))
+    assert airless.add_intent is None
+    assert "secondary_add_no_barrier_room" in {
+        entry.reason for entry in airless.journal_entries
+    }
+
+
+def test_the_invalidation_judgment_zone_blocks_the_discretionary_scale_in() -> None:
+    """M2-3: price sitting inside the thesis's own invalidation judgment zone forbids ENLARGING.
+
+    INVALIDATION_ZONE_APPROACHED is P4/HOLD, so neither the <=P2 production gate nor the
+    benign-elect gate can catch it — a P4 HOLD *is* the benign elect the augmentation lane rides.
+    Joining ``_PYRAMID_BLOCK_SITUATIONS`` is what closes that hole for the two DISCRETIONARY
+    families. (The PLANNED LADDER rung is deliberately untouched — see
+    ``test_ladder_fires_end_to_end.py::test_invalidation_judgment_zone_can_hold_and_still_assemble_
+    confirmed_second_entry``.)
+    """
+    in_zone = _tick(invalidation_judgment_price=98.5)  # mark 98.4 <= 98.5 -> the fact fires
+    # The fact FIRED even though another P4 won the election — which is exactly the shape that made
+    # this gap invisible: an elected-situation check would never have seen it.
+    assert Situation.INVALIDATION_ZONE_APPROACHED in (
+        *in_zone.decision.suppressed_situations,
+        in_zone.decision.situation,
+    )
+    assert in_zone.add_intent is None
+    assert "secondary_add_blocked_by_adverse_context" in {
+        entry.reason for entry in in_zone.journal_entries
+    }
+    # Control: the SAME tick one tick away from the zone still adds (the block is the zone, not the
+    # fixture).
+    assert _tick(invalidation_judgment_price=97.0).add_intent is not None
 
 
 def test_a_latched_observation_window_produces_no_add_but_keeps_the_fact() -> None:

@@ -39,7 +39,10 @@ from typing import Collection, Mapping, Optional
 
 from auto_trade.app.boot import AppBoot
 from auto_trade.app.composition import WeaponAssembly, assemble_weapons
-from auto_trade.app.entry_execution import EntryExecutionPipeline
+from auto_trade.app.entry_execution import (
+    DEFAULT_BAND_DRIFT_MAX_HOLDS,
+    EntryExecutionPipeline,
+)
 from auto_trade.app.entry_service import EntryPreparationService
 from auto_trade.app.exit_execution import ExitExecutionPipeline
 from auto_trade.app.opportunity_gate import ArbiterOpportunityGate
@@ -75,6 +78,7 @@ from auto_trade.entry.execution_policy import (
 from auto_trade.entry.watcher import ENTRY_QUARTER_COOLOFF_SECONDS_KEY
 from auto_trade.infra.config import (
     APP_SCAN_INTERVAL_KEY,
+    ENTRY_BAND_DRIFT_MAX_HOLDS_KEY,
     EXECUTION_PASSIVE_CANCELLATION_CREDIT_RATIO_KEY,
     EXECUTION_PASSIVE_MAX_WAIT_KEY,
     EXECUTION_PASSIVE_MIN_SPREAD_BPS_KEY,
@@ -323,12 +327,14 @@ def _risk_limits_from_tuning(
     for field_name, key in (
         ("target_notional_fraction", "risk.target_notional_fraction"),
         ("max_total_margin_fraction", "risk.max_total_margin_fraction"),
+        ("per_leg_margin_fraction", "risk.per_leg_margin_fraction"),
         ("max_trade_risk_fraction", "risk.max_trade_risk_fraction"),
         ("max_portfolio_heat_fraction", "risk.max_portfolio_heat_fraction"),
         ("max_cluster_heat_fraction", "risk.max_cluster_heat_fraction"),
         ("max_symbol_notional_fraction", "risk.max_symbol_notional_fraction"),
         ("max_daily_loss_fraction", "risk.max_daily_loss_fraction"),
         ("min_add_fraction_of_open", "risk.min_add_fraction_of_open"),
+        ("min_size_fraction_of_intent", "risk.min_size_fraction_of_intent"),
         ("max_fill_risk_drift", "risk.max_fill_risk_drift"),
     ):
         value = tuning.get(key)
@@ -1062,6 +1068,13 @@ def build_runtime(
         passive_cancellation_credit_ratio=float(
             config.numeric_tuning.get(
                 EXECUTION_PASSIVE_CANCELLATION_CREDIT_RATIO_KEY, 0.0
+            )
+        ),
+        # E-2: BAND_DRIFTED 연속 보류 상한. 기본값은 consumer(entry_execution)가 소유하고
+        # 등록 키로 덮는다 — ``int()`` 절삭은 kill.*_rate_count 와 같은 규약이다.
+        band_drift_max_holds=int(
+            config.numeric_tuning.get(
+                ENTRY_BAND_DRIFT_MAX_HOLDS_KEY, DEFAULT_BAND_DRIFT_MAX_HOLDS
             )
         ),
         # 위험 국면 사이징 축소 3축 배선 (2026-07-26 — 배선 갭 봉합). ``_event_scaled_limits`` 가

@@ -159,7 +159,8 @@ class ManagementPlaybook:
 
 
 # ── 실행기 (선언 스텝 → 08 틱 플랜 오버레이) ────────────────────────────────────────
-#: 매뉴얼이 만든 결정의 provenance. 격자(``manage:resolve:v3``)와 **다른 생산자**임을 저널·원장에
+#: 매뉴얼이 만든 결정의 provenance. 격자(``models.MANAGE_POLICY_VERSION`` — 버전이 오르는 문자열이라
+#: 여기 사본을 두지 않는다)와 **다른 생산자**임을 저널·원장에
 #: 남기고, 아래 :func:`is_playbook_decision` 의 판별 근거가 된다(문자열 비교가 아니라 이 상수 하나).
 PLAYBOOK_POLICY_VERSION = "manage:playbook:v1"
 

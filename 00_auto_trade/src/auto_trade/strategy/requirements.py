@@ -128,10 +128,27 @@ def requirement_disqualifiers(context: DetectionContext) -> Tuple[str, ...]:
         if len(series) < minimum_bars:
             reasons.append(f"required_candles_insufficient:{label}")
             continue
+        # PIT reference = the instant this window was OBSERVABLE, not the capture clock.
+        # ``observe/capture.py`` fetches the kline windows FIRST and reads the single capture clock
+        # LAST (after ~12 further public GETs), and the builder admits a bar only up to
+        # ``min(coherent_watermark, klines_received[tf])``. Measuring the newest closed bar's age
+        # against ``captured_at`` therefore charged the frame's own assembly latency to the market
+        # data: for every tick landing in [bar boundary, boundary + assembly duration) the just-
+        # closed bar is (correctly) not yet admissible, so the previous bar's age is
+        # ``cadence + offset`` and a bound declared as exactly one cadence (900.0s for 15m in every
+        # manifest) is mathematically unsatisfiable. Live 2026-09-03 evidence: ALL 1,312
+        # ``required_candles_stale`` cells in scan_dispositions.sqlite3 landed 0.03–24.0s after a
+        # bar boundary (15m: 952 cells, max 11.9s) — i.e. every one of them fell inside that
+        # structural window, and none outside it.
+        # The bound itself is untouched: a genuinely dead feed still ages past it, because the
+        # reference keeps advancing with each window receipt while ``close_time`` does not.
         reason = _age_reason(
             "required_candles",
             label,
-            (context.evaluated_at - series[-1].close_time).total_seconds(),
+            (
+                snapshot.candle_observed_at(requirement.timeframe)
+                - series[-1].close_time
+            ).total_seconds(),
             requirement.max_close_age_seconds,
         )
         if reason:

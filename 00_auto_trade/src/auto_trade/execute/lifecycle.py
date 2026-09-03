@@ -136,6 +136,12 @@ class ExecutionEvent:
     benchmark_price: Optional[float] = None
     book_digest: Optional[str] = None
     book_available_at: Optional[datetime] = None
+    # E-6: top-of-book of the book this fill executed against. Additive and optional — every
+    # legacy / protective-trigger / passive event leaves them None and keeps a byte-identical
+    # digest (the payload only adds keys that are present). Observation metadata for drift
+    # decomposition; deliberately NOT part of the ledger's economics digest.
+    book_best_bid: Optional[float] = None
+    book_best_ask: Optional[float] = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "event_id", _text(self.event_id, "event_id"))
@@ -195,6 +201,17 @@ class ExecutionEvent:
             object.__setattr__(self, "book_digest", _text(self.book_digest, "book_digest"))
             if self.source_frame_id is None:
                 raise ValueError("book_digest requires source_frame_id")
+        # E-6: both sides or neither, and never a crossed/absurd pair — a half-recorded or
+        # inverted top-of-book would silently corrupt the drift decomposition it exists for.
+        if (self.book_best_bid is None) != (self.book_best_ask is None):
+            raise ValueError("book_best_bid and book_best_ask are recorded together")
+        if self.book_best_bid is not None:
+            for name in ("book_best_bid", "book_best_ask"):
+                value = getattr(self, name)
+                if not math.isfinite(value) or value <= 0:
+                    raise ValueError(f"{name} must be finite and positive")
+            if self.book_best_bid >= self.book_best_ask:
+                raise ValueError("recorded top-of-book must not be crossed")
         if (self.fee_quote is None) != (self.liquidity_role is None):
             raise ValueError("fee_quote and liquidity_role must be provided together")
         if self.fee_quote is not None:

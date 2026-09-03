@@ -352,3 +352,31 @@ def test_unknown_heat_budget_defers_all_candidates_fail_closed():
 
     assert decision.action is ArbitrationAction.DEFER
     assert decision.deferred_scenario_ids == ("unknown-stop",)
+
+
+def test_unknown_heat_defer_carries_the_producers_own_diagnosis() -> None:
+    """An unknown heat budget defers the WHOLE batch, so its cause must survive the boundary.
+
+    Live 2026-09-03: 19 batch-wide defers logged only the bare verdict, so which of
+    ``risk/heat.project_heat``'s two causes fired (a position with no active protective STOP vs an
+    unregistered correlation cluster) is unrecoverable after the fact.
+    """
+    candidate = _candidate("blocked")
+
+    decision = OpportunityArbiter().decide(
+        (candidate,),
+        now=NOW,
+        heat_budget=_budget(
+            0.0,
+            {"blocked": 0.0},
+            unknown_reason="portfolio_heat_unknown_stop:scenario-abc:leg1:ETHUSDT:short",
+        ),
+    )
+
+    assert decision.action is ArbitrationAction.DEFER
+    assert decision.deferred_scenario_ids == ("blocked",)
+    assert decision.reason.split(":", 1)[0] == "heat_budget_unavailable"
+    assert decision.reason == (
+        "heat_budget_unavailable:portfolio_heat_unknown_stop:"
+        "scenario-abc:leg1:ETHUSDT:short"
+    )

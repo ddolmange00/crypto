@@ -28,6 +28,7 @@ from auto_trade.observe.models import (
     OrderBookImbalanceFact,
     SymbolSnapshot,
     Timeframe,
+    candle_admission_bound,
 )
 from auto_trade.observe.quality import Observed
 
@@ -139,12 +140,11 @@ def build_symbol_snapshot(
         # under the watermark and be promoted to a closed bar carrying a stale prefix (repaint). The
         # per-timeframe receive clock caps admission below the watermark; when unsupplied the bound
         # is the watermark alone (byte-identical to the prior behaviour).
-        if klines_received_times is None:
-            return watermark
-        received = klines_received_times.get(timeframe)
-        if received is None:
-            return watermark
-        return min(watermark, received)
+        received = (
+            None if klines_received_times is None
+            else klines_received_times.get(timeframe)
+        )
+        return candle_admission_bound(watermark, received)
 
     closed_candles = {
         timeframe: tuple(
@@ -281,6 +281,19 @@ def build_symbol_snapshot(
             timeframe: build_range_vol_facts(series)
             for timeframe, series in closed_candles.items()
         },
+        # The transport clock the truncation above used, carried forward so a consumer can judge
+        # candle freshness against the instant the window was observable instead of the capture
+        # clock read after every later field GET. Restricted to the timeframes actually stored so
+        # the snapshot never claims a receive clock for a window it does not carry.
+        klines_received_times=(
+            {}
+            if klines_received_times is None
+            else {
+                timeframe: received
+                for timeframe, received in klines_received_times.items()
+                if timeframe in closed_candles
+            }
+        ),
         funding_settlements=funding_settlements,
         funding_schedule=funding_schedule,
         orderbook_imbalance=orderbook_imbalance,

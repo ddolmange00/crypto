@@ -23,11 +23,13 @@ from auto_trade.infra.config import (
     RuntimeMode,
 )
 from auto_trade.manage.adds import (
+    ADD_CONFIRM_WINDOW_BARS_KEY,
     PYRAMID_MAX_ADDS_KEY,
     PYRAMID_PROOF_R_KEY,
     PYRAMID_RETRACE_MAX_R_KEY,
     PYRAMID_RETRACE_MIN_R_KEY,
     SECONDARY_MAX_ADDS_KEY,
+    SECONDARY_MAX_CHASE_BAND_WIDTHS_KEY,
     AddConfig,
 )
 from auto_trade.manage.barrier_facts import (
@@ -45,6 +47,7 @@ from auto_trade.manage.payoff import (
     TP1_SCALEOUT_BASE_KEY,
     TRAIL_ATR_BUFFER_MULT_KEY,
     TRAIL_RUNNER_SLACK_KEY,
+    TRAIL_PROOF_R_KEY,
     TRAIL_RUNNER_SLACK_STRONG_KEY,
     PayoffConfig,
     tp1_scaleout_fraction,
@@ -99,11 +102,22 @@ _DIAL_FIELDS = {
     TRAIL_RUNNER_SLACK_KEY: ("payoff", "trail_runner_slack", 2.0),
     TRAIL_RUNNER_SLACK_STRONG_KEY: ("payoff", "trail_runner_slack_strong", 4.0),
     MIN_BARS_BEFORE_BREAKEVEN_KEY: ("payoff", "min_bars_before_breakeven", 5),
+    # M1-1: 트레일 전용 proof 바. probe 는 기본값(0.2)과 다르고 bounds (0, 0.5] 안이며
+    # ``trail_proof_r <= min_proven_r``(0.5) 불변식도 만족해야 한다.
+    TRAIL_PROOF_R_KEY: ("payoff", "trail_proof_r", 0.35),
     TP1_SCALEOUT_BASE_KEY: ("payoff", "tp1_scaleout_base", 0.6),
     BREAKEVEN_EARNED_R_KEY: ("soft", "be_earn_r", 0.8),
     PYRAMID_PROOF_R_KEY: ("add", "pyramid_proof_r", 0.75),
     PYRAMID_MAX_ADDS_KEY: ("add", "pyramid_max_adds", 4),
     SECONDARY_MAX_ADDS_KEY: ("add", "secondary_max_adds_per_position", 2),
+    # B6 F-2: secondary 근접 핀(밴드폭 배수). probe 는 기본값(1.0)과 다르고 bounds (0,10] 안이다.
+    SECONDARY_MAX_CHASE_BAND_WIDTHS_KEY: (
+        "add",
+        "secondary_max_chase_band_widths",
+        2.0,
+    ),
+    # M2-1: 확인 윈도(닫힌 봉 수). probe 는 기본값(3)과 다르고 bounds (0,20] 안이며 정수여야 한다.
+    ADD_CONFIRM_WINDOW_BARS_KEY: ("add", "add_confirm_window_bars", 5),
     PYRAMID_RETRACE_MIN_R_KEY: ("add", "rebound_retrace_min_r", 0.3),
     PYRAMID_RETRACE_MAX_R_KEY: ("add", "rebound_retrace_max_r", 0.4),
     PROFIT_BARRIER_MIN_FAVORABLE_R_KEY: ("profit_barrier", "min_favorable_r", 0.4),

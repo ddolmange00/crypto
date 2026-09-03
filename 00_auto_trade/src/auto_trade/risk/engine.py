@@ -74,6 +74,7 @@ def evaluate_entry_intent(
     *,
     sizing_trace: Optional[SizingTrace] = None,
     execution_plan: Optional[EntryExecutionPlan] = None,
+    sizing_reference: Optional[float] = None,
 ) -> RiskDecision:
     """Approve or deny one 05 entry intent (deterministic min-combine).
 
@@ -86,6 +87,11 @@ def evaluate_entry_intent(
     ``execution_plan`` (maker E) — 05 resolver 의 resolved 집행 계획. ``None``/TAKER 는 기존
     거동과 byte-identical. PASSIVE_THEN_TAKER 만 reservation/approval TTL 을 resting 예산에
     묶는다(아래 expiry 주석) — 판정(min-combine·게이트)은 경로와 무관하게 동일하다.
+
+    ``sizing_reference`` (E-4) — 승인 시점의 **adverse top-of-book**(LONG=best ask,
+    SHORT=best bid). 호출자(entry tick)만이 그 book 을 손에 쥐고 있으므로 주입식이며,
+    ``None`` 이면 E-1 밴드 far-edge 좌표로 폴백해 종전과 byte-identical 이다. 주어지면
+    두 좌표 중 **손실측으로 더 먼 쪽**만 채택한다(아래 사이징 절) — 단조 fail-closed.
     """
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
@@ -269,8 +275,64 @@ def evaluate_entry_intent(
         if intent.side is Side.LONG
         else entry_reference * (1.0 + stop_fraction)
     )
+    # WORST-FILL SIZING COORDINATE (E-1, 2026-09-03 라이브 부검). 06 은 승인 뒤 수량을 다시
+    # 계산하지 않고, 보호주문은 위에서 정한 ``protective_stop`` 그 가격에 무장된다 — 그러니
+    # 밴드 한가운데(reference)로 사이징하면 "가장 운 좋은 체결"의 리스크를 예산으로 삼는 셈이다.
+    # 실측(2026-09-03 ETH 숏): reference 2383.295 로 승인돼 2374.4325 에 체결됐고 stop 2407.128
+    # 이 고정이라 계획 100.24 USDT 예산에 실제 137.52 USDT 를 실었다(``fill_risk_drift`` 1.372).
+    # ADD 레인은 처음부터 손실측 밴드 극단으로 사이징해 왔다(``risk/management._worst_fill_price``
+    # F2) — 진입 레인에만 없던 반쪽을 여기서 맞춘다. 스톱에서 **가장 먼** 밴드 가장자리
+    # (LONG=상단·SHORT=하단; ``PriceBand`` 가 ``low <= reference <= high`` 를 보장하므로
+    # max/min 은 방어적 표현이다)로 사이징하면 "밴드 안 어디서 체결돼도 리스크 <= 예산"이
+    # 불변식이 되고, ``max_fill_risk_drift`` 는 사후 청소부가 아니라 밴드 **밖** 체결만 잡는
+    # 상한으로 돌아간다.
+    #
+    # 이것이 드리프트의 **전부는 아니다**(범위 정직화 — 위 ETH 건의 시나리오 행은 이미 reap 되어
+    # 그 체결이 자기 밴드 안이었는지는 미확인이다). 시나리오가 남아 있던 3건(2026-09-03
+    # 08:46~09:00 BTC/ETH 숏 · BNB 롱)은 셋 다 자기 밴드 **밖**에서 체결됐고, 밴드 폭 자체가
+    # 6.8~13.2 bps 로 관측 드리프트(5~37 bps)보다 작다. 게다가 그 숏 2건은 ``reference ==
+    # band.low`` (이미 손실측 끝)라 이 좌표가 아무것도 바꾸지 않는다 — 레벨 모양이 정하는
+    # 것이지 규칙이 아니다. 밴드 밖 체결을 허용하는 쪽은 closed-reclaim 트리거의 확장 영역
+    # (``stop -/+ max_fill_risk_drift x 예산``)이고, 그 성분은 이 좌표가 아니라 그 영역 정의가
+    # 소유한다(후속 판정 대상).
+    # 이 좌표는 사이징 전용이다 — ``protective_stop`` 은 논지/정책 기하가 소유하므로 움직이지
+    # 않고, 따라서 이 변경은 수량을 **줄이는** 방향으로만 작동한다. 퇴화 밴드
+    # (low == high == reference)에서는 좌표가 reference 와 같아 종전과 byte-identical 이다.
+    band_sizing_edge = (
+        max(entry_reference, intent.entry_band.high)
+        if intent.side is Side.LONG
+        else min(entry_reference, intent.entry_band.low)
+    )
+    # E-4 — 승인 시점 ADVERSE TOP-OF-BOOK 을 사이징 좌표로 (2026-09-03 실측 후속 판정).
+    # E-1 이 남긴 결론: 드리프트의 지배 성분은 "밴드 안 어디서 체결됐나"가 아니라 **승인->체결
+    # 사이의 시장 변위**였다(시나리오가 보존돼 있던 진입 3건은 셋 다 자기 밴드 밖에서 체결).
+    # 밴드는 "가격이 여기로 와야 유효하다"는 04 의 논지 좌표이지 체결가의 추정치가 아니다 —
+    # 시장가 테이커의 기대 체결가는 **지금 이 순간 우리가 지불할 호가**(LONG=best ask,
+    # SHORT=best bid)다. 그것으로 예산을 잡으면 남는 drift 는 호가 walk + 지연(수 bps)뿐이라
+    # 체계 성분이 사라지고, ``max_fill_risk_drift`` 는 그 잔차만 재는 상한으로 돌아간다.
+    #
+    # 대안이었던 "허용 영역 far edge(``stop -/+ cap x 예산``)로 사이징"은 기각했다 —
+    # 그 좌표는 실제로 체결될 자리가 아니라 **거부선**이라, 채택하면 전 reclaim 로스터가
+    # 최대 1.8배 과소 사이징된다(리스크를 줄이는 게 아니라 알파를 버리는 것).
+    #
+    # 단조 fail-closed: 두 좌표 중 손실측으로 **더 먼 쪽**만 쓴다. top-of-book 이 밴드 안쪽에
+    # 있어도 E-1 좌표보다 완화되지 않는다 — 호가는 승인 다음 순간 밴드 끝까지 되돌아갈 수
+    # 있고 그 체결도 여전히 허용 영역 안이기 때문이다.
+    # 지연 보정(``latency_adverse_move_bps``)은 **일부러 빼둔다**: 그 몫까지 예산에 미리 넣으면
+    # ``fill_risk_drift`` 가 구조적으로 1.0 에 붙어 잔차 관측력이 죽는다.
+    sizing_entry = band_sizing_edge
+    if sizing_reference is not None:
+        if not math.isfinite(sizing_reference) or sizing_reference <= 0:
+            # 병든 호가로 사이징하느니 거부한다(조용한 폴백 = 거짓 정상 금지). 비소비 경로라
+            # 다음 틱에 신선한 book 으로 재시도된다.
+            return _deny("sizing_reference_unusable")
+        sizing_entry = (
+            max(band_sizing_edge, sizing_reference)
+            if intent.side is Side.LONG
+            else min(band_sizing_edge, sizing_reference)
+        )
     geometry = risk_geometry(
-        entry_price=entry_reference,
+        entry_price=sizing_entry,
         stop_price=protective_stop,
         side=intent.side,
     )
@@ -297,8 +359,16 @@ def evaluate_entry_intent(
     # the position is sized. This is pure geometry, so unlike ``economically_selectable`` (skipped for
     # ungraduated cells) it protects the BOOTSTRAP phase — the window where the account is funding the
     # very data the calibration needs. See RiskLimits.max_entry_cost_r for the live post-mortem.
+    #
+    # E-1 NOTE: this gate keeps the REFERENCE-anchored ``stop_fraction`` (not ``geometry``'s
+    # adverse-anchored one) — byte-identical to the pre-E-1 lane. The two are not
+    # interchangeable: the realized cost multiple is ``fee / (|fill - stop| / fill)``, which is
+    # LARGEST at the band edge NEAREST the stop, so the adverse coordinate is the optimistic end
+    # of that range. Reading the gate off ``geometry`` would silently LOOSEN a fee floor that
+    # exists to keep the bootstrap phase solvent, so the sizing coordinate deliberately does not
+    # propagate here.
     if limits.round_trip_fee_fraction > 0 and limits.max_entry_cost_r > 0:
-        entry_cost_r = limits.round_trip_fee_fraction / geometry.stop_fraction
+        entry_cost_r = limits.round_trip_fee_fraction / stop_fraction
         if entry_cost_r > limits.max_entry_cost_r:
             return _deny("entry_cost_over_fee_floor")
     resolved = resolve_leg_sizing(

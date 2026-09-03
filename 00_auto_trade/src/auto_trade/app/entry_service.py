@@ -237,6 +237,10 @@ class EntryPreparationService:
         # byte-identical. PASSIVE_THEN_TAKER 는 post-only LIMIT 주문 + resting 예산에 묶인
         # reservation TTL 로 승인된다(risk/engine 의 passive expiry 절 참조).
         execution_plan: Optional[EntryExecutionPlan] = None,
+        # E-4: 승인 시점 adverse top-of-book(LONG=best ask / SHORT=best bid). 이 서비스는
+        # book 을 읽지 않으므로 순수 통로다 — ``None``(직접 구성·테스트·퇴화 호가)이면 06 이
+        # E-1 밴드 far-edge 로 폴백해 종전과 byte-identical 이다.
+        sizing_reference: Optional[float] = None,
     ) -> EntryPreparationResult:
         edge = self._calibration_store.lookup(
             intent.cell_key,
@@ -260,6 +264,7 @@ class EntryPreparationService:
             now,
             sizing_trace=sizing_trace,
             execution_plan=execution_plan,
+            sizing_reference=sizing_reference,
         )
         try:
             evaluated_arming_state = edge_sizing(edge, limits).arming_state

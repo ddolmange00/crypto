@@ -759,8 +759,11 @@ def test_noise_floor_outcome_separates_an_unmeasurable_peak_from_a_young_one():
     # S3 census split: "measured but too young" (self-resolving) vs "no R denominator at all" (a data
     # defect that never resolves) must not share a bucket.
     frame = _frame(mark_price=110.0, position=_position(entry_price=100.0, current_stop=80.0))
+    # M1-1: the bar this stage reads is the TRAIL's own ``trail_proof_r``, not the shared
+    # ``min_proven_r`` (the pyramid / signal-scale bar). The census split being locked here is
+    # unchanged — only the number the gate compares against moved.
     unproven = noise_floored_stop_outcome(
-        frame, _flat_rising_candles(), CFG, 85.0, CFG.min_proven_r - 0.01
+        frame, _flat_rising_candles(), CFG, 85.0, CFG.trail_proof_r - 0.01
     )
     assert unproven.stop is None and unproven.reason == STOP_ABSTAIN_BELOW_PROOF
     for unmeasurable in (None, float("nan"), float("inf")):
@@ -770,7 +773,7 @@ def test_noise_floor_outcome_separates_an_unmeasurable_peak_from_a_young_one():
         assert missing_peak.stop is None
         assert missing_peak.reason == STOP_ABSTAIN_PEAK_UNAVAILABLE
     proven = noise_floored_stop_outcome(
-        frame, _flat_rising_candles(), CFG, 85.0, CFG.min_proven_r
+        frame, _flat_rising_candles(), CFG, 85.0, CFG.trail_proof_r
     )
     assert proven.stop == pytest.approx(85.0) and proven.reason == STOP_CANDIDATE_ACCEPTED
     # proven, but the CLAMPED candidate does not improve on the recorded stop -> the FLOOR is the

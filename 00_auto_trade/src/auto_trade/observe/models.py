@@ -228,6 +228,28 @@ class CandleBar:
             raise ValueError("taker_buy_quote_volume cannot exceed quote_volume")
 
 
+def candle_admission_bound(
+    watermark: datetime, received: Optional[datetime]
+) -> datetime:
+    """The instant a timeframe's closed window was actually observable — the SSOT bound.
+
+    A bar may be trusted as closed only if it had already closed when its kline window was
+    RECEIVED, not merely by the later single capture clock (``observe/builder.py`` truncates on
+    exactly this bound, and ``SymbolSnapshot`` re-validates against it). Because that same bound
+    is what decides which bar the snapshot *carries*, it is also the only honest reference for
+    judging whether that bar is stale: measuring the newest closed bar's age against the capture
+    clock instead compares the series to an instant it was never allowed to see, and reports the
+    pipeline's own admission latency as a data fault (``strategy/requirements.py``).
+    ``received is None`` = the producer supplied no transport clock, so the watermark alone bounds
+    admission (byte-identical to the pre-2026-09 behaviour).
+    """
+    _aware(watermark, "watermark")
+    if received is None:
+        return watermark
+    _aware(received, "klines_received_time")
+    return min(watermark, received)
+
+
 def validate_closed_candles(candles: Iterable[CandleBar], *, watermark: datetime) -> None:
     _aware(watermark, "watermark")
     previous_open = None
@@ -675,6 +697,7 @@ class PublicAggregateTrade:
 _NO_TREND_FACTS: Mapping[Timeframe, "TrendFacts"] = MappingProxyType({})
 _NO_BAR_FLOW_FACTS: Mapping[Timeframe, "BarFlowFacts"] = MappingProxyType({})
 _NO_RANGE_VOL_FACTS: Mapping[Timeframe, "RangeVolFacts"] = MappingProxyType({})
+_NO_KLINES_RECEIVED: Mapping[Timeframe, datetime] = MappingProxyType({})
 
 
 @dataclass(frozen=True)
@@ -853,6 +876,18 @@ class SymbolSnapshot:
     # mapping means "this producer did not derive them", never "a calm tape".
     # Also OUTSIDE the frame_id fingerprint (same rationale as the trend block).
     range_vol_facts: Mapping[Timeframe, "RangeVolFacts"] = _NO_RANGE_VOL_FACTS
+    # ── Per-timeframe kline transport receive clock (optional, default absent) ─
+    # The instant each closed window was RECEIVED. It is the producer's half of the admission
+    # bound the builder already truncates on (``candle_admission_bound``) — carried here so a
+    # consumer can ask the same question the builder answered: "at the moment this window was
+    # observable, was its newest closed bar the current one?". Without it, freshness could only be
+    # judged against ``captured_at`` (read AFTER every later field GET), which charges the frame's
+    # own assembly latency to the market data. An absent entry means "this producer supplied no
+    # transport clock", never "received now" — the watermark alone then bounds admission, which is
+    # byte-identical to the pre-2026-09 behaviour. Deliberately OUTSIDE the frame_id fingerprint:
+    # a transport clock is not market data, and ``captured_at`` already discriminates two frames
+    # over the same window.
+    klines_received_times: Mapping[Timeframe, datetime] = _NO_KLINES_RECEIVED
     funding_settlements: Tuple[FundingSettlementFact, ...] = ()
     funding_schedule: Optional[FundingScheduleFact] = None
     orderbook_imbalance: Optional[OrderBookImbalanceFact] = None
@@ -892,8 +927,22 @@ class SymbolSnapshot:
                         f"+ {FUTURE_SKEW_TOLERANCE_SECONDS}s future-skew tolerance"
                     )
         copied_candles = {timeframe: tuple(series) for timeframe, series in self.candles.items()}
-        for series in copied_candles.values():
-            validate_closed_candles(series, watermark=self.coherent_watermark)
+        copied_received = dict(self.klines_received_times)
+        for timeframe, received in copied_received.items():
+            if not isinstance(timeframe, Timeframe):
+                raise ValueError("klines_received_times keys must be Timeframe")
+            _aware(received, "klines_received_time")
+        for timeframe, series in copied_candles.items():
+            # Validate on the SAME bound the builder truncated with, not the watermark alone:
+            # ``strategy/requirements.py`` measures candle freshness from this instant, so an
+            # inconsistent construction (a bar newer than its own window's receive clock) must be
+            # rejected here rather than surfacing later as a negative age.
+            validate_closed_candles(
+                series,
+                watermark=candle_admission_bound(
+                    self.coherent_watermark, copied_received.get(timeframe)
+                ),
+            )
 
         copied_trend = dict(self.trend_facts)
         for timeframe, facts in copied_trend.items():
@@ -949,4 +998,19 @@ class SymbolSnapshot:
         object.__setattr__(self, "trend_facts", MappingProxyType(copied_trend))
         object.__setattr__(self, "bar_flow_facts", MappingProxyType(copied_flow))
         object.__setattr__(self, "range_vol_facts", MappingProxyType(copied_range_vol))
+        object.__setattr__(
+            self, "klines_received_times", MappingProxyType(copied_received)
+        )
         object.__setattr__(self, "funding_settlements", copied_funding)
+
+    def candle_observed_at(self, timeframe: Timeframe) -> datetime:
+        """The instant this timeframe's closed window was observable (its admission bound).
+
+        Every bar in ``candles[timeframe]`` closed at or before this instant (the invariant above
+        enforces it), so it is the point-in-time reference a freshness judgment must use. Consumers
+        that measure age from ``captured_at`` instead charge the frame's own assembly latency to
+        the market data.
+        """
+        return candle_admission_bound(
+            self.coherent_watermark, self.klines_received_times.get(timeframe)
+        )

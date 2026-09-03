@@ -88,7 +88,14 @@ def fill_risk_drift(
     protective stop is armed at the SAME approved stop and the quantity is never recomputed — so
     the position's real loss at that stop is ``quantity * |fill - stop|``, i.e. this ratio times
     the R the engine budgeted. ``1.0`` means the fill landed exactly one budgeted stop-distance away
-    from the stop (the approved entry reference).
+    from the stop — i.e. AT the coordinate 06 sized from.
+
+    That coordinate is the WORST fill inside the declared entry band (E-1, 2026-09-03: LONG = band
+    high, SHORT = band low — ``risk/engine.evaluate_entry_intent``), not the band's mid reference,
+    so every fill INSIDE its own band now reads ``<= 1.0`` by construction. What this ratio still
+    measures is the part the band cannot bound: a fill admitted OUTSIDE the band (a closed-reclaim
+    trigger's region extends to ``stop -/+ max_fill_risk_drift * budgeted``) or a taker walk past
+    the band on thin depth.
 
     IT IS A DISTANCE MULTIPLE, NOT A DIRECTION (§3-J). Both terms are absolute, so the function is
     V-shaped about the stop: ``> 1`` says the fill sits FARTHER from the stop than the budget

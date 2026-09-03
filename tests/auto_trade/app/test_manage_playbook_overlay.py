@@ -28,10 +28,11 @@ from auto_trade.risk.models import RiskLimits
 from tests.auto_trade.app.test_exit_execution import _open_bracketed_position
 from tests.auto_trade.app.test_manage_execution import _WATERMARK, _mark_snapshot
 
-# fixture 실측(2026-08-02): 진입 64007.400100000006 · 수량 0.066 · 초기 리스크 99.0 → 1R = 1500.0.
+# fixture 실측(2026-09-03 E-1 재측정): 진입 64007.4001 · 수량 0.05 · 초기 리스크 100.0 → 1R = 2000.0.
+# (E-1 이전 = 수량 0.066 · 리스크 99.0 · 1R 1500.0 — 06 이 밴드 reference 로 사이징하던 시절.)
 # 이 좌표계가 흔들리면 아래 테스트가 "발화 없음"으로 먼저 깨진다.
-_ENTRY_PRICE = 64007.400100000006
-_R_UNIT = 1500.0
+_ENTRY_PRICE = 64007.4001
+_R_UNIT = 2000.0
 # 선언 좌표를 **여유 있게** 넘겨서 관측한다: 스텝은 "닿았는가"(>=)로 발화하므로 정확히 경계에
 # 세우면 부동소수 1 ULP 가 판정을 뒤집는다. 실제 리플레이도 봉 종가로 관측하니 경계에 정확히
 # 서는 일은 없다 — 테스트가 재는 것은 경계값이 아니라 발화·수량이다.

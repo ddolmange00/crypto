@@ -41,6 +41,19 @@ class RiskLimits:
     max_portfolio_heat_fraction: float = 0.06
     max_cluster_heat_fraction: float = 0.04
     max_total_margin_fraction: float = 0.50
+    # PER-LEG MARGIN FOOTPRINT (2026-09-03 live post-mortem). The leverage solver picks the
+    # LOWEST leverage that fits the leg into its margin basis, so when that basis was the WHOLE
+    # remaining margin budget every entry consumed 50~100% of it (``initial_margin`` lands in
+    # ``(basis/2, basis]``): live the 1st leg took $2,666 of a $5,000 budget, the 2nd $3,035, the
+    # 3rd was $44 of dust and the next 52 evaluations were denied — the bot was structurally a
+    # one-position bot while ``max_leverage`` was a no-op. This dial caps ONE risk-increasing LEG's
+    # initial margin as a fraction of equity (LEG1, ladder LEG2 and ADD units alike — a position
+    # grows in footprint-sized units; a per-POSITION cap would have starved every follow-on leg,
+    # quant REFUTE S3-3). ``None`` = ``max_total_margin_fraction`` = the old whole-budget basis
+    # (byte-identical). It only changes WHICH leverage is chosen for the SAME notional — every
+    # notional cap, the liquidation-buffer solver and ``max_leverage`` still bound the leg exactly
+    # as before, and ``remaining_margin_cash`` still bounds the portfolio.
+    per_leg_margin_fraction: Optional[float] = None
     max_symbol_notional_fraction: float = 2.0
     max_leverage: int = 10
     liquidation_buffer_fraction: float = 0.01
@@ -126,6 +139,21 @@ class RiskLimits:
     # Applies to the ADD lane only (``risk/management.py``): an ENTRY has no existing position to be
     # a fraction of, and a risk-REDUCING exit is never filtered (an exit must always be able to leave).
     min_add_fraction_of_open: float = 0.25
+    # ECONOMIC SIZE FLOOR FOR A NEW LEG (2026-09-03 live post-mortem). The venue minimum lets a leg
+    # go out at ANY crumb of budget: live, 7 of 15 entries filled at 0.04%~4.4% of their intended
+    # risk (worst: an $8.77-notional XRP leg carrying $0.044 of risk, paying 18% of that risk in
+    # fees, then holding the symbol for 7 minutes so the full-size setup behind it was denied
+    # ``symbol_position_exists``). Such a leg is not a position decision — it is whatever budget
+    # crumb a cap left over that tick — and it pollutes the learning ledger with full-R outcomes
+    # on dust. The floor is a fraction of the leg's INTENDED risk (``trade_risk`` target); below it
+    # the leg denies ``size_below_economic_floor``. Retry semantics are NOT 06's to promise: a 06
+    # ``RISK_DENIED`` retires the leg in the entry lane, so ``app/entry_execution`` treats THIS reason
+    # as a non-consuming hold (bounded by the same streak cap as ``BAND_DRIFTED``) — that contract is
+    # what makes the floor a delay rather than a setup loss (quant REFUTE S2-1). 0.25 is a borrowed
+    # prior from the Turtle unit lineage ``min_add_fraction_of_open`` already cites (a quarter of the
+    # intended unit is the smallest increment this system calls a position); its forward-reweight
+    # target is the 09 dust census (fee share of R per size bucket). 0.0 switches the floor off.
+    min_size_fraction_of_intent: float = 0.25
     # FILL-TIME RISK DRIFT CEILING (2026-07-28 원장 분해, quant S1-1). 06 sizes the order against the
     # APPROVED geometry (``quantity = risk_cash / |approved_entry - approved_stop|``) and the entry
     # lane arms the protective stop at that same approved stop — but the FILL lands wherever the
@@ -157,6 +185,11 @@ class RiskLimits:
     # buffer / venue bracket) was evaluated against the approved one.
     # Consumed by the two risk-INCREASING fill lanes only (``app/entry_execution._fill_entry`` and
     # ``app/manage_execution._fill_add``); a risk-reducing exit is never gated.
+    # 2026-09-03 NOTE (quant REFUTE S2-4): the root fix named above LANDED today — 06 now sizes on the
+    # adverse band edge / approval-time adverse top-of-book (``risk/engine.evaluate_entry_intent``),
+    # so the gated ratio is adverse-anchored while the numbers above describe the reference-anchored
+    # distribution (n=193). 1.8 is therefore an UNMEASURED carry-over until the live residual (book
+    # walk + latency only) is re-measured; the cash bound it enforces (loss ≤ 1.8R) is unchanged.
     max_fill_risk_drift: float = 1.8
 
     def __post_init__(self) -> None:
@@ -180,6 +213,12 @@ class RiskLimits:
             raise ValueError("max_cluster_heat_fraction must be in (0, 1)")
         _positive(self.max_symbol_notional_fraction, "max_symbol_notional_fraction")
         if (
+            isinstance(self.min_size_fraction_of_intent, bool)
+            or not math.isfinite(self.min_size_fraction_of_intent)
+            or not 0 <= self.min_size_fraction_of_intent <= 1
+        ):
+            raise ValueError("min_size_fraction_of_intent must be finite and within [0, 1]")
+        if (
             not math.isfinite(self.min_add_fraction_of_open)
             or not 0 < self.min_add_fraction_of_open <= 1
         ):
@@ -201,6 +240,18 @@ class RiskLimits:
             raise ValueError("max_fill_risk_drift must be finite and within (1, 2]")
         if self.max_leverage < 1:
             raise ValueError("max_leverage must be positive")
+        if self.per_leg_margin_fraction is not None:
+            if (
+                isinstance(self.per_leg_margin_fraction, bool)
+                or not math.isfinite(self.per_leg_margin_fraction)
+                or not 0 < self.per_leg_margin_fraction <= self.max_total_margin_fraction
+            ):
+                # Above the total budget it would be a silent no-op (``min`` with the remaining
+                # budget always wins) — reject the misconfiguration at load instead.
+                raise ValueError(
+                    "per_leg_margin_fraction must be finite and within "
+                    "(0, max_total_margin_fraction]"
+                )
         _positive(self.max_portfolio_age_seconds, "max_portfolio_age_seconds")
         if self.max_trade_risk_fraction > self.max_portfolio_heat_fraction:
             raise ValueError("per-trade risk cannot exceed portfolio heat cap")
@@ -235,6 +286,18 @@ class RiskLimits:
             tier_mult[style] = MappingProxyType(bands)
         object.__setattr__(self, "style_base_r", MappingProxyType(style_base_r))
         object.__setattr__(self, "tier_mult", MappingProxyType(tier_mult))
+
+    @property
+    def effective_per_leg_margin_fraction(self) -> float:
+        """The margin basis one leg may be sized against, as a fraction of equity.
+
+        ``None`` resolves to ``max_total_margin_fraction`` — the whole remaining budget — which is
+        the pre-dial behaviour (``resolve_leg_sizing`` then reproduces its old leverage choice
+        exactly).
+        """
+        if self.per_leg_margin_fraction is None:
+            return self.max_total_margin_fraction
+        return self.per_leg_margin_fraction
 
 
 @dataclass(frozen=True)

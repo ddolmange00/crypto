@@ -42,7 +42,8 @@ Scope (slice 42i-d soft facts + 42i-e thesis disqualifiers):
   ``ADD_PARTIAL`` this module stamps the add-band geometry and assembles the quantity-free
   :class:`ManageIntent` (exposed as ``ManageTickPlan.add_intent``, journaled ``add_intent_assembled``)
   for the 42i-g execution slice to re-approve at 06 + submit at 07. When the intent cannot assemble
-  (no cell_key / planned leg / add-band) it journals the typed ``add_lane_deferred_42i`` skip — a
+  (no cell_key / planned leg / add-band / quantity) it journals the typed
+  ``add_lane_deferred_42i:<cause>`` skip — a
   visible no-op, never a dead branch or a crash. ``SECONDARY_SIGNAL_SUPPORTS`` (#20) stays for M6.
 * ``candles`` must already be sliced to confirmed (closed) bars by the caller (42e contract);
   the service only VALIDATES that (last ``close_time <= frame.observed_at``) and fails closed on
@@ -162,6 +163,7 @@ from auto_trade.manage.secondary import (
     evaluate_secondary_situations,
     secondary_add_band,
     secondary_add_cap_reached,
+    secondary_chase_beyond_band,
     secondary_permission,
     secondary_support_fact,
 )
@@ -199,10 +201,28 @@ from auto_trade.strategy.pattern_primitives import classify_approach_character
 
 logger = logging.getLogger(__name__)
 
-# A RISK_INCREASE (ADD) route resolved but its intent could NOT be assembled this tick (no cell_key,
-# no planned add leg, or no add-band geometry) — a visible typed skip, never a crash. 07 submission
-# is 42i-g; this lane only ASSEMBLES the intent.
+# A RISK_INCREASE (ADD) route resolved but its intent could NOT be assembled this tick — a visible
+# typed skip, never a crash. 07 submission is 42i-g; this lane only ASSEMBLES the intent.
+#
+# M2-4 (2026-09-03): this is now a PREFIX, always suffixed with the CAUSE
+# (``add_lane_deferred_42i:<cause>``), following the ``no_stop_candidate:<code>`` precedent in this
+# same file. Five structurally different refusals shared this one string, so the live census could
+# not tell them apart: 366 rows in the manage journal (2026-09-03) with no way to know whether the
+# lane was missing a learning cell, a permission, a band, or a quantity — three of which have
+# opposite remedies. Prefix-matching consumers keep working; the bare string is now unreachable.
 REASON_ADD_LANE_DEFERRED = "add_lane_deferred_42i"
+# The elected ADD had no learning cell key (09 attribution cell unresolved for this tick).
+ADD_DEFER_NO_CELL_KEY = "no_cell_key"
+# The cell key resolved to the OPPOSITE side of the live position — a coherence break, not a plain
+# absence, so it is named apart from ``no_cell_key`` (they would need different investigations).
+ADD_DEFER_CELL_KEY_SIDE_MISMATCH = "cell_key_side_mismatch"
+# No add PERMISSION for the elected mode (no unconsumed ladder rung / pyramid unit / secondary rung).
+ADD_DEFER_NO_PERMISSION = "no_permission"
+# The elected decision carried no add-band geometry to fill against.
+ADD_DEFER_NO_ADD_BAND = "no_add_band"
+# The proof-preserving cushion affords no unit (``max_add_quantity <= 0``) — a deliberate deferral,
+# never an intent whose only possible 06 outcome is a denial.
+ADD_DEFER_NO_QUANTITY = "no_quantity"
 # A RISK_INCREASE (ADD) route resolved AND its quantity-free ManageIntent was assembled (exposed on
 # the tick plan, pending 06 re-approval + 07 submission in 42i-g).
 REASON_ADD_INTENT_ASSEMBLED = "add_intent_assembled"
@@ -282,10 +302,29 @@ REASON_SECONDARY_ADD_BLOCKED_BY_CONTEXT = "secondary_add_blocked_by_adverse_cont
 # band, which is how the 15-add DOGE position looked normal for hours.
 REASON_SECONDARY_ADD_CAP_REACHED = "secondary_add_cap_reached"
 REASON_SECONDARY_ADD_NO_BARRIER_ROOM = "secondary_add_no_barrier_room"
+# B6 F-2: the rung is a pullback zone but the mark already ran more than the permitted band widths
+# PAST it — this family fills at the market mark, so that is a chase. Named apart from the generic
+# "no permission" because the pin is a new refusal class whose rate is the dial's own evidence
+# (forward-reweight input: how often the pin binds vs how often those adds would have been drift-denied).
+REASON_SECONDARY_ADD_CHASE_BEYOND_BAND = "secondary_add_chase_beyond_band"
 # ADD-1 S1: this (position, frame) already issued its secondary unit — the next one needs a NEW
 # observation window. Named separately from the cap so "one window, many units" and "position budget
 # spent" stay measurable apart.
 REASON_SECONDARY_ADD_FRAME_LATCHED = "secondary_add_frame_latched"
+
+
+def add_lane_deferred_reason(cause: str) -> str:
+    """``add_lane_deferred_42i:<cause>`` — the typed ADD deferral (M2-4).
+
+    One constructor so the prefix and the separator cannot drift between the five call sites, exactly
+    as :func:`no_stop_candidate_reason` does for the tighten census. A blank cause is a programming
+    error (it would resurrect the opaque bucket), so it raises rather than silently folding back to
+    the bare prefix.
+    """
+    cause = cause.strip()
+    if not cause:
+        raise ValueError("cause must be non-empty")
+    return f"{REASON_ADD_LANE_DEFERRED}:{cause}"
 
 
 def no_stop_candidate_reason(abstain: Optional[str]) -> str:
@@ -362,6 +401,22 @@ _THESIS_ALIVE_HOLD_FLOOR_R = -1.0
 # event-approaching context (대표님 실패① 끝물 불타기). SIGNAL_DECAY/REVERSAL_EVIDENCE are deliberately
 # EXCLUDED (quant REFUTE): SIGNAL_DECAY elects PARTIAL_EXIT (rank 3 < TIGHTEN 6) so the benign gate
 # skips the pyramid; REVERSAL_EVIDENCE is P2 so blocking_fact_present already blocks add production.
+#
+# M2-3 (2026-09-03) — the set is a RISK-INCREASE block set, not a "P3 caution" set. That is why
+# INVALIDATION_ZONE_APPROACHED joins it despite being P4/HOLD: price sitting inside the thesis's own
+# invalidation judgment zone is the single worst moment to ENLARGE, and its P4 rank means neither the
+# <=P2 production gate nor the benign-elect gate (a P4 HOLD *is* the benign elect) can catch it. The
+# gap was named by the fact's own policy row (``priority.py`` — "The consumer this fact actually lacks
+# is a risk-INCREASE block, not a reduce"), which deliberately left the fix to this file's owner.
+#
+# SCOPE — this blocks the two DISCRETIONARY families only: PYRAMID (the flag is threaded into
+# ``adds._classify_add_facts``, which gates the pyramid trigger and leaves LADDER untouched) and
+# SECONDARY (the ``secondary_attempted`` guard below). The PLANNED LADDER rung is deliberately NOT
+# blocked: a declared ladder BUYS exactly this pullback, its rung is a pre-approved split of one
+# scenario's risk (not a new unit), and blocking it would re-open the very contradiction
+# ``priority.py`` refuses — a tick that both sells and buys the same coordinate. Repro of the case
+# that must stay green: ``test_ladder_fires_end_to_end.py::
+# test_invalidation_judgment_zone_can_hold_and_still_assemble_confirmed_second_entry``.
 _PYRAMID_BLOCK_SITUATIONS = frozenset(
     {
         Situation.EXHAUSTION_GIVEBACK,
@@ -369,6 +424,7 @@ _PYRAMID_BLOCK_SITUATIONS = frozenset(
         Situation.REGIME_TRANSITION,
         Situation.TIME_BUDGET_EXHAUSTED,
         Situation.EVENT_WINDOW_APPROACHING,
+        Situation.INVALIDATION_ZONE_APPROACHED,
     }
 )
 
@@ -508,7 +564,7 @@ class ManageJournalEntry:
     """One structured journal line for a manage decision (HOLD / deferred ADD included).
 
     Every tick emits exactly one so the closed loop is observable end-to-end: a HOLD carries
-    ``reason == "hold"``, a deferred ADD ``reason == "add_lane_deferred_42i"``, and a
+    ``reason == "hold"``, a deferred ADD ``reason == "add_lane_deferred_42i:<cause>"``, and a
     risk-reducing directive its assembler reason (``accepted`` / ``no_stop_source`` / ...).
     """
 
@@ -893,6 +949,12 @@ def run_manage_tick(
     # frame themselves; there is no second reader to keep in step there.)
     charter = position.charter
     tick_proof_r = effective_proof_r(charter, config.min_proven_r)
+    # B6 F-1: the TRAIL's own (lower) bar, resolved through the SAME function+book value the trail
+    # itself reads (``payoff.noise_floored_stop_outcome`` -> ``effective_proof_r(charter,
+    # config.trail_proof_r)``). It feeds the add cushion cap below so an ADD can never dilute the peak
+    # back under the bar the runner stop is ALREADY armed on — resolving it from a second source here
+    # would fork the constant M1-1 deliberately split.
+    tick_trail_proof_r = effective_proof_r(charter, config.trail_proof_r)
     tick_giveback_cap_r = effective_giveback_cap_r(
         charter,
         _DEFAULT_GIVEBACK_CAP,
@@ -1278,9 +1340,10 @@ def run_manage_tick(
         flow_alignment=_flow_alignment(signal_flow_excess),
         conformance=manage_degree,
     )
-    # §3.2 끝물/반전 배제 (대표님 실패①): a P3 caution/adverse fact (:data:`_PYRAMID_BLOCK_SITUATIONS`)
-    # that can reach the augmentation lane is P3 — so it does NOT trip the ≤P2 ``blocking_fact_present``
-    # gate — yet a pyramid must not be assembled beside it. Computed over ALL pre-add fact sets (incl.
+    # §3.2 끝물/반전 배제 (대표님 실패①): a caution/adverse fact (:data:`_PYRAMID_BLOCK_SITUATIONS` —
+    # five P3 rows plus the P4_HOLD ``INVALIDATION_ZONE_APPROACHED``; the set's defining property is
+    # "reaches the augmentation lane", NOT one priority band) does NOT trip the ≤P2
+    # ``blocking_fact_present`` gate — yet a pyramid must not be assembled beside it. Computed over ALL pre-add fact sets (incl.
     # ``hard_facts`` — TIME_BUDGET_EXHAUSTED is a hard fact) so every producer of a block situation is
     # covered.
     # S3: keyed on the barrier OBSERVATION, not the fact — an approach-suppressed bank still means
@@ -1735,8 +1798,12 @@ def run_manage_tick(
     # ``favorable_r`` the facts were judged on. ``None`` = the bound does not apply (an unproven
     # position — the LADDER lane's normal state); ``0.0`` = the cushion affords no unit, so the
     # assemblers abstain rather than emit an intent 06 could only deny.
-    # S2: bounded against the SAME proof bar the trail will use for this position (its charter's), so an
-    # add can never be sized to leave the position below the level its own trail needs.
+    # S2 + B6 F-1: bounded against BOTH proof bars this position carries — the risk-INCREASE bar
+    # (``min_proven_r``) and the lower bar the runner TRAIL actually arms on (``trail_proof_r``, split
+    # out by M1-1) — taking the MIN of the two bounds, each normalized by this position's charter. The
+    # trail bar is what makes the cap bite on ``peak ∈ [0.2R, 0.5R)``: there the stop is already
+    # trailing while the single-bar cap was OFF, so an ADD could dilute the peak back below the bar and
+    # freeze the runner SL at its original wide stop (the exact S1 the cap exists to prevent).
     # S5 (⑧-1, F-4 주석 정정): the excursion is NOT clamped before sizing (the S5 review retired the
     # clamp — it bounded the unit but left dilution linear in fav); the giveback allowance is passed
     # through and the cap solves the dilution bound directly (None = legacy unbounded cushion).
@@ -1752,6 +1819,8 @@ def run_manage_tick(
         # mid-pullback (peak ≥ proof > fav) previously escaped the cap entirely (None = unbounded)
         # exactly where a SECONDARY/LADDER add could dilute the peak below proof and freeze the trail.
         max_favorable_r=max_favorable_r,
+        # B6 F-1: the trail's own bar (resolved above through the trail's own function+book value).
+        trail_proof_r=tick_trail_proof_r,
     )
     directive: Optional[ManageProtectiveDirective] = None
     add_intent: Optional[ManageIntent] = None
@@ -1882,16 +1951,23 @@ def run_manage_tick(
             # exclusion set and no new dial. Live conviction is still required — S10 keeps it as the
             # risk-increase co-judge (``risk_increase_conviction_permits``) beside the degree (the ADD is that fact's
             # conviction ALTERNATE, not its base).
-            # S5 (P4 갭): SECONDARY now requires the SAME barrier-room read the pyramid does — a
-            # risk increase into a barrier sitting closer than the room floor is the 꼭대기 the P4
-            # hard precondition forbids, whichever family sizes it. Fail-closed exactly like the
-            # pyramid lane (an unjudged structure denies a risk increase).
+            # S5 (P4 갭) required a structure read for SECONDARY too — a risk increase into a
+            # 꼭대기 is the thing the P4 hard precondition forbids whichever family sizes it — and
+            # M2-2 (2026-09-03) FIXES WHICH read. It was ``barrier_room_ok``, the CONTINUATION
+            # lane's forward runway (>= 1 ATR to the next opposing barrier). SECONDARY is a PULLBACK
+            # scale-in: its structural precondition is a floor BEHIND the retreat, not room ahead to
+            # travel — and a rung that still has a full ATR of forward runway is one price has not
+            # pulled back to yet. Measured cost of the mismatch: 531 ``secondary_add_no_barrier_room``
+            # refusals in the manage journal (2026-09-03), the second-largest bucket in this lane.
+            # ``pullback_room_ok`` is the same producer's structure-BEHIND read (one SSOT with the
+            # retest band and the trail anchor) and fails closed identically — an unjudged structure
+            # still denies the risk increase.
             secondary_attempted = (
                 add_intent is None
                 and bool(secondary_facts)
                 and secondary_add_leg is not None
                 and not pyramid_blocked_by_adverse_context
-                and pyramid_reads.barrier_room_ok
+                and pyramid_reads.pullback_room_ok
             )
             if secondary_attempted:
                 add_intent = _assemble_augmentation_add_intent(
@@ -1948,7 +2024,17 @@ def run_manage_tick(
                             consumed_secondary_ids,
                             resolved_add_config,
                             unit_budget=effective_add_unit_budget(position.charter),
-                            barrier_room_ok=pyramid_reads.barrier_room_ok,
+                            pullback_room_ok=pyramid_reads.pullback_room_ok,
+                            # B6 F-2: ask the permission's OWN pin (one predicate, two readers) so
+                            # the journal names the chase refusal instead of hiding it inside the
+                            # generic "no permission" bucket.
+                            chase_beyond_band=(
+                                secondary_read is not None
+                                and secondary_add_leg is None
+                                and secondary_chase_beyond_band(
+                                    frame, secondary_read, config=resolved_add_config
+                                )
+                            ),
                         ),
                     ),
                 )
@@ -2209,26 +2295,34 @@ def _secondary_no_attempt_reason(
     consumed_secondary_ids: frozenset,
     config: AddConfig,
     unit_budget: "Optional[int]" = None,
-    barrier_room_ok: bool = True,
+    pullback_room_ok: bool = True,
+    chase_beyond_band: bool = False,
 ) -> str:
     """Which typed reason a NON-attempted secondary add is journaled with (ADD-1).
 
     Ordered by precedence of cause: an adverse context blocks the lane outright, then the frame latch
     (this observation window already spent its unit), then the per-position unit cap (asked through
-    the cap SSOT ``secondary_add_cap_reached``, never a second comparison here), else the generic "no
-    permission" — which after ADD-1 also covers the new trigger-quality refusals (no 확인봉, not a
+    the cap SSOT ``secondary_add_cap_reached``, never a second comparison here), then the B6 F-2 chase
+    pin (asked through its own SSOT ``secondary.secondary_chase_beyond_band``), else the generic "no
+    permission" — which after ADD-1 also covers the remaining trigger-quality refusals (no 확인봉, not a
     pullback zone, no fee-provable target) as well as a consumed rung / an unprovable band.
     """
     if blocked_by_adverse_context:
         return REASON_SECONDARY_ADD_BLOCKED_BY_CONTEXT
-    if not barrier_room_ok:
+    if not pullback_room_ok:
         # S5 (grok S2 — 센서스 왜곡 방지): the room refusal is a DISTINCT cause; folding it into
-        # the generic "no permission" would hide the new P4 gate from the journal census entirely.
+        # the generic "no permission" would hide the P4 structure gate from the journal census
+        # entirely. M2-2: the read behind this reason is now the PULLBACK room (structure BEHIND the
+        # position), not the continuation runway — the reason STRING is deliberately unchanged so
+        # the existing census keeps one continuous series across the fix (the bucket still means
+        # "the structure gate refused this scale-in", only judged by the right yardstick).
         return REASON_SECONDARY_ADD_NO_BARRIER_ROOM
     if latched:
         return REASON_SECONDARY_ADD_FRAME_LATCHED
     if secondary_add_cap_reached(consumed_secondary_ids, config, unit_budget=unit_budget):
         return REASON_SECONDARY_ADD_CAP_REACHED
+    if chase_beyond_band:
+        return REASON_SECONDARY_ADD_CHASE_BEYOND_BAND
     return REASON_SECONDARY_ADD_NO_PERMISSION
 
 
@@ -2591,9 +2685,17 @@ def _tighten_stop_candidate(
     remedies (loosen the trail vs. resize the floor). The three stages run in a fixed order here, so
     each ``None`` is attributable to exactly one of them.
     """
-    # S2: one proof bar for this whole lane — the slack tier, the earned-progress gate inside
-    # ``noise_floored_stop_outcome`` (which reads the charter off the same frame), and the
-    # exit-substitute floor below all use the POSITION's bar, not the runtime's.
+    # S2: this lane's proof bar is the POSITION's, not the runtime's — the charter normalizes the
+    # book constant into the units of THIS position's stop.
+    #
+    # M1-1 (2026-09-03) split WHICH book constant each stage normalizes, so the older claim that
+    # every consumer here shares one bar is no longer true and is corrected rather than left to
+    # mislead: this ``proof_r`` is ``config.min_proven_r`` (0.5R — the shared proof SSOT) and it feeds
+    # the runner SLACK tier and the exit-substitute floor below. The earned-progress gate inside
+    # ``noise_floored_stop_outcome`` reads the TRAIL's own, lower bar (``config.trail_proof_r``, 0.2R)
+    # off the same frame's charter — deliberately, because arming a risk-REDUCING trail must never be
+    # gated as late as a risk-INCREASING pyramid (``PayoffConfig`` enforces
+    # ``trail_proof_r <= min_proven_r``).
     proof_r = effective_proof_r(frame.position.charter, config.min_proven_r)
     runner_slack_mult = _runner_slack_mult(
         firing_situations,
@@ -2768,24 +2870,28 @@ def _assemble_add_intent(
 
     Returns ``(intent, "add_intent_assembled")`` when the cell_key + planned add leg + add-band
     geometry are all present (and the cell_key side matches the position); otherwise
-    ``(None, "add_lane_deferred_42i")`` — a visible typed skip, never a crash. 07 submission is 42i-g;
-    this only assembles the intent (exposed on the tick plan). ``planned_add_leg.leg_id`` is the
-    SCENARIO add-leg id 06 keys ``leg_already_consumed`` on (judgment 2), distinct from the physical
-    parent leg the intent's ``leg_id`` carries.
+    ``(None, "add_lane_deferred_42i:<cause>")`` — a visible typed skip, never a crash. 07 submission
+    is 42i-g; this only assembles the intent (exposed on the tick plan). ``planned_add_leg.leg_id`` is
+    the SCENARIO add-leg id 06 keys ``leg_already_consumed`` on (judgment 2), distinct from the
+    physical parent leg the intent's ``leg_id`` carries.
+
+    M2-4: each refusal names its OWN cause (:func:`add_lane_deferred_reason`). The five were one
+    string, so 366 live deferrals were unattributable even though "no learning cell", "no permission",
+    "no band" and "no quantity" call for four different investigations.
     """
-    if (
-        cell_key is None
-        or planned_add_leg is None
-        or cell_key.side is not frame.position.side
-    ):
-        return None, REASON_ADD_LANE_DEFERRED
+    if cell_key is None:
+        return None, add_lane_deferred_reason(ADD_DEFER_NO_CELL_KEY)
+    if planned_add_leg is None:
+        return None, add_lane_deferred_reason(ADD_DEFER_NO_PERMISSION)
+    if cell_key.side is not frame.position.side:
+        return None, add_lane_deferred_reason(ADD_DEFER_CELL_KEY_SIDE_MISMATCH)
     geometry = decision.proposed_geometry
     if geometry is None or geometry.add_band is None:
-        return None, REASON_ADD_LANE_DEFERRED
+        return None, add_lane_deferred_reason(ADD_DEFER_NO_ADD_BAND)
     if max_add_quantity is not None and max_add_quantity <= 0:
         # PYR-1: the proof cushion affords no unit (favorable_r sits exactly at the proof gate) — a
         # visible deferral, never an intent whose only possible 06 outcome is a denial.
-        return None, REASON_ADD_LANE_DEFERRED
+        return None, add_lane_deferred_reason(ADD_DEFER_NO_QUANTITY)
     intent = build_add_intent(
         decision,
         frame,
@@ -2914,6 +3020,11 @@ def _assemble_directive(
 
 
 __all__ = [
+    "ADD_DEFER_CELL_KEY_SIDE_MISMATCH",
+    "ADD_DEFER_NO_ADD_BAND",
+    "ADD_DEFER_NO_CELL_KEY",
+    "ADD_DEFER_NO_PERMISSION",
+    "ADD_DEFER_NO_QUANTITY",
     "REASON_ADD_INTENT_ASSEMBLED",
     "REASON_ADD_LANE_DEFERRED",
     "REASON_ADD_SUPPRESSED_BY_TIGHTEN_GEOMETRY",
@@ -2926,6 +3037,7 @@ __all__ = [
     "ManageHoldContext",
     "ManageJournalEntry",
     "ManageTickPlan",
+    "add_lane_deferred_reason",
     "more_protective_stop",
     "no_stop_candidate_reason",
     "run_manage_tick",

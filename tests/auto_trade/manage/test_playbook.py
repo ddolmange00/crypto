@@ -17,6 +17,7 @@ from auto_trade.manage.intent import (
     build_flatten_directive,
 )
 from auto_trade.manage.models import (
+    MANAGE_POLICY_VERSION,
     DownstreamRoute,
     ManageAction,
     ManageDecision,
@@ -160,7 +161,8 @@ def _hold_plan(position: PositionSnapshot, **decision_overrides) -> ManageTickPl
         evidence_refs=("frame-1",),
         suppressed_situations=(),
         required_downstream_route=DownstreamRoute.NONE,
-        policy_version="manage:resolve:v3",
+        # 격자 생산자의 실제 스탬프(리터럴 사본 금지 — 정책 개정 때마다 조용히 낡는다).
+        policy_version=MANAGE_POLICY_VERSION,
         idempotency_key="mng-lattice",
     )
     for key, value in decision_overrides.items():

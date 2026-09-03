@@ -120,6 +120,8 @@ PYRAMID_MAX_ADDS_KEY = "manage.pyramid_max_adds"
 PYRAMID_RETRACE_MIN_R_KEY = "manage.pyramid_retrace_min_r"
 PYRAMID_RETRACE_MAX_R_KEY = "manage.pyramid_retrace_max_r"
 SECONDARY_MAX_ADDS_KEY = "manage.secondary_max_adds_per_position"
+SECONDARY_MAX_CHASE_BAND_WIDTHS_KEY = "manage.secondary_max_chase_band_widths"
+ADD_CONFIRM_WINDOW_BARS_KEY = "manage.add_confirm_window_bars"
 
 
 @dataclass(frozen=True)
@@ -167,6 +169,39 @@ class AddConfig:
     # no new runtime state and survives a restart. LADDER rungs are scenario-planned splits and are
     # counted by neither cap.
     secondary_max_adds_per_position: int = 3
+    # SECONDARY 근접 핀 — 체결 좌표가 rung 에서 몇 밴드폭까지 벗어나도 되나 (B6 F-2, 2026-09-03).
+    # WHY IT EXISTS: the LADDER lane pins the live mark INSIDE the rung band (``_classify_add_facts``
+    # ``in_band``) so its fill coordinate IS the rung, but the SECONDARY lane's only location test is
+    # ``_is_pullback_band`` — a ONE-SIDED inequality (LONG ``band_low <= mark``) with NO distance
+    # limit — while its fill is a MARKET order at the mark
+    # (``app/manage_execution._fill_add`` -> ``simulate_aggressive_fill(reference_price=mark)``). A dip
+    # that confirmed inside the window and then ran away therefore filled at the chase price, bounded
+    # only by the fill-time risk-drift ceiling (``max_fill_risk_drift`` 1.8x), which is a RISK bound,
+    # not a location one. This dial is the location bound: the mark must sit within
+    # ``N x (band width)`` of the rung's near edge (LONG ``mark <= high + N·W``, SHORT mirror).
+    # 1.0 = "one band width past the rung" — a PRIOR borrowed from the band's own geometry (the rung
+    # width is the scenario's declared price tolerance for this level), NOT a measured optimum. Its
+    # forward-reweight target is the 09 add-fill drift census (realized |fill − rung| in band widths
+    # per outcome bucket). Raising it re-opens the chase; there is no "off" value (bounds are
+    # lower-EXCLUSIVE), which is deliberate — an unbounded chase is the defect this closes.
+    secondary_max_chase_band_widths: float = 1.0
+    # LADDER / SECONDARY dip-hold-resume confirmation WINDOW, in closed M3 bars (M2-1, 2026-09-03).
+    # ``_ladder_dip_hold_resume`` used to judge exactly ONE bar and require all three of (dipped into
+    # the rung, closed INSIDE the rung, closed in the thesis direction) on that same bar. The middle
+    # clause is the needle: a rung band is ~1 VPVR profile bin wide, so demanding a CLOSE inside it —
+    # on the one bar that also had to dip and to close directional — is a conjunction of three
+    # low-probability events in a 3-minute window. MEASURED consequence (manage journal, 2026-09-03):
+    # 4,352 secondary support signals produced 12 assembled ADD intents and ONE fill, with
+    # ``secondary_add_no_permission`` (584) the top refusal, and a 5s manage tick re-failed the SAME
+    # closed bar ~36 times before it rolled.
+    # The window turns that AND into "the dip happened somewhere in the last N closed bars AND the
+    # LAST bar closed in the thesis direction", with the adverse-close invalidation below as the
+    # discipline (see :func:`_ladder_dip_hold_resume`). 3 bars = 9 minutes on the M3 organ — the same
+    # order as the 2-closed-bar shapes this module already judges (``_structural_retest_hold``) and
+    # short enough that the confirmation is still a the-moment read, not a stale memory. A
+    # forward-reweight target (09 IC) like the rest of this dataclass, not an intuited constant;
+    # ``1`` restores the pre-M2-1 single-bar window exactly (minus the in-band-close clause).
+    add_confirm_window_bars: int = 3
     # PYRAMID shallow-retrace band (peak - current, in R). V2 rebound band
     # ``CRYPTO_ADDON_REBOUND_RETRACE_MIN_R`` / ``..._MAX_R`` defaults 0.2 / 1.0
     # (``trade/manage/pyramiding_engine.py::_rebound_retrace_band``, reference only): below the min is
@@ -236,7 +271,11 @@ class AddConfig:
             or self.pyramid_proof_r <= 0
         ):
             raise ValueError("pyramid_proof_r must be finite and positive")
-        for name in ("pyramid_max_adds", "secondary_max_adds_per_position"):
+        for name in (
+            "pyramid_max_adds",
+            "secondary_max_adds_per_position",
+            "add_confirm_window_bars",
+        ):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{name} must be an integer of at least one")
@@ -255,6 +294,15 @@ class AddConfig:
             raise ValueError(
                 "rebound_retrace_min_r must be below the effective retrace max "
                 "(min(rebound_retrace_max_r, lifecycle giveback cap))"
+            )
+        if (
+            isinstance(self.secondary_max_chase_band_widths, bool)
+            or not isinstance(self.secondary_max_chase_band_widths, (int, float))
+            or not math.isfinite(self.secondary_max_chase_band_widths)
+            or self.secondary_max_chase_band_widths <= 0
+        ):
+            raise ValueError(
+                "secondary_max_chase_band_widths must be finite and positive"
             )
         if isinstance(self.swing_pivot_k, bool) or not isinstance(self.swing_pivot_k, int) or self.swing_pivot_k < 1:
             raise ValueError("swing_pivot_k must be an integer of at least one")
@@ -294,18 +342,21 @@ class AddConfig:
         """Build from the runtime ``numeric_tuning`` dials; an unset dial keeps its default.
 
         The exposed dials are the add families' firing envelope: the pyramid proof gate, the two
-        per-position unit caps (pyramid / secondary), and the shallow-retrace band. ``swing_pivot_k``
+        per-position unit caps (pyramid / secondary), the shallow-retrace band, the
+        LADDER/SECONDARY confirmation window (M2-1), and the SECONDARY chase pin (B6 F-2).
+        ``swing_pivot_k``
         (an indicator organ period) and the favorability floor/weights (a 09-IC reweight family, not
         a live knob) stay fixed (§7-6).
 
         SCOPE CAVEAT — ``pyramid_proof_r`` governs only the PYRAMID_PROOF_READY *gate*. The separate
         proof-PRESERVING quantity cap (:func:`proof_preserving_add_quantity_cap`) answers a different
         question — "does the blended peak R stay above the level the runner TRAIL needs?" — so it is fed
-        the TRAIL's bar, not this dial: the book's ``payoff.min_proven_r`` for a legacy position and the
-        position's ``charter.proof_r`` once it carries one (S2, resolved by the service). Lowering this
-        dial therefore opens the gate earlier while the cap still returns ``None`` below the trail's bar
-        (no add possible) — the sizing rule remains the binding constraint, so the dial cannot smuggle in
-        a pyramid the trail would not protect.
+        the PAYOFF bars, not this dial: ``payoff.min_proven_r`` AND the trail's own ``payoff.trail_proof_r``
+        (B6 F-1 — the cap takes the MIN of the bounds at the two), each normalized by the position's
+        charter when it carries one (S2, resolved by the service). Lowering this dial therefore opens the
+        gate earlier while the cap still bounds (or refuses, ``None`` below both bars) the unit — the
+        sizing rule remains the binding constraint, so the dial cannot smuggle in a pyramid the trail
+        would not protect.
 
         ``rebound_retrace_max_r`` above the giveback cap is INERT by construction (the effective bound
         takes the min — the BOOK cap here, the position's ladder-resolved cap at classification time),
@@ -323,6 +374,15 @@ class AddConfig:
             pyramid_max_adds=int(d.get(PYRAMID_MAX_ADDS_KEY, base.pyramid_max_adds)),
             secondary_max_adds_per_position=int(
                 d.get(SECONDARY_MAX_ADDS_KEY, base.secondary_max_adds_per_position)
+            ),
+            secondary_max_chase_band_widths=float(
+                d.get(
+                    SECONDARY_MAX_CHASE_BAND_WIDTHS_KEY,
+                    base.secondary_max_chase_band_widths,
+                )
+            ),
+            add_confirm_window_bars=int(
+                d.get(ADD_CONFIRM_WINDOW_BARS_KEY, base.add_confirm_window_bars)
             ),
             rebound_retrace_min_r=float(
                 d.get(PYRAMID_RETRACE_MIN_R_KEY, base.rebound_retrace_min_r)
@@ -441,6 +501,29 @@ def family_units_on(consumed_rung_ids: frozenset[str]) -> int:
 _CUSHION_EPS = 1e-9
 
 
+def _proof_cushion_bound(
+    *,
+    fav: float,
+    anchor: float,
+    open_quantity: float,
+    proof_r: float,
+) -> Optional[float]:
+    """The cushion bound for ONE proof bar, or ``None`` when that bar imposes none.
+
+    Split out of :func:`proof_preserving_add_quantity_cap` (B6 F-1) because the cap is now solved
+    against TWO bars — the pyramid/scale-out proof bar and the TRAIL's own, lower one — and a second
+    copy of this two-arm solve is exactly the dualization that let the two bars disagree.
+    """
+    if anchor < proof_r:
+        return None  # not proven on this bar's axis -> it cannot cost proof never earned
+    if fav >= proof_r:
+        return open_quantity * (fav / proof_r - 1.0)
+    denominator = proof_r + fav - anchor
+    if denominator > 0:
+        return open_quantity * (anchor - proof_r) / denominator
+    return None
+
+
 def proof_preserving_add_quantity_cap(
     favorable_r: Optional[float],
     open_quantity: float,
@@ -448,6 +531,7 @@ def proof_preserving_add_quantity_cap(
     proof_r: float = _DEFAULT_PROOF_R,
     giveback_bound_r: Optional[float] = None,
     max_favorable_r: Optional[float] = None,
+    trail_proof_r: Optional[float] = None,
 ) -> Optional[float]:
     """Max add quantity that keeps a PROVEN position proven after the fill, or ``None`` (no bound).
 
@@ -495,23 +579,49 @@ def proof_preserving_add_quantity_cap(
     not a third literal.
 
     Returns ``None`` = NO bound when it cannot apply: an unevaluable ``favorable_r``, a non-positive
-    ``open_quantity``, or a position not yet proven ON THE PEAK AXIS (``peak < proof_r`` — the trail
-    really is BELOW_PROOF, so an add cannot cost proof that was never earned). ``max_favorable_r``
+    ``open_quantity``, or a position not yet proven ON THE PEAK AXIS at the GOVERNING bar (below
+    ``trail_proof_r`` when one is supplied, else below ``proof_r`` — the trail really is BELOW_PROOF,
+    so an add cannot cost proof that was never earned). ``max_favorable_r``
     unavailable (legacy row / missing peak) falls back to the fav-only judgment — byte-identical
     legacy behavior. The caller treats ``0.0`` as "no add is possible this tick" (abstain), never
     as "unbounded".
 
-    ``proof_r`` (S2) must be the SAME proof bar the trail will use for this position — its charter's,
-    else the book default. The bound exists to keep ``peak_R_post`` above the level the trail needs, so
-    resolving it from a different source than the trail would re-open the exact hole it closes: a tight
-    (policy-floor) stop demands MORE proof, and an add sized against the book's 0.5R would then leave a
-    position the trail still reads as unproven.
+    ``proof_r`` (S2) is the position's RISK-INCREASE proof bar (``payoff.min_proven_r`` normalized by
+    the charter, 0.5R at the book). ``trail_proof_r`` is the bar the runner TRAIL actually arms on
+    (``payoff.trail_proof_r``, 0.2R at the book — M1-1, 2026-09-03, split the two apart).
+
+    **B6 F-1 — WHY A SECOND BAR.** The invariant this cap protects belongs to the TRAIL, and after the
+    M1-1 split the trail arms from 0.2R while this cap still judged 0.5R only. On
+    ``peak ∈ [trail bar, proof_r)`` the trail was therefore ARMED while the cap was OFF
+    (``anchor < proof_r`` → ``None`` = unbounded), which is exactly where a LADDER/SECONDARY add could
+    dilute ``peak_R_post`` back under the trail bar and freeze the runner stop at its original wide
+    stop (``STOP_ABSTAIN_BELOW_PROOF``) — the S1 mechanism above, re-opened by the split.
+
+    **WHERE the second bar applies, and why not everywhere.** It is consulted ONLY in that band
+    (``anchor < proof_r``), not as a blanket second bound, because above it the pyramid bar's judgment
+    already implies the trail's: every bound this function returns at ``proof_r`` lands
+    ``peak_R_post >= proof_r > trail bar`` by construction, so a min against the trail bar could never
+    be the binding invariant there — it would only import the ARM-1 (pessimistic fill-at-peak) model at
+    a bar the position clears with room, silently cutting the proven-runner pullback unit (measured on
+    the fixture cohort: 3.0Q → 1.0Q at peak 0.8 / fav 0.4) for no invariant. The deliberate
+    ``None`` abstentions at ``proof_r`` (deep-pullback fill, each unit carrying its own headroom) are
+    part of that judgment and are likewise not overridden.
+
+    ``None`` for ``trail_proof_r`` keeps the single-bar (pre-M1-1) judgment byte-identically. The caller
+    must resolve the trail bar through the trail's OWN function (``charter.effective_proof_r(charter,
+    payoff.trail_proof_r)``), never a second literal — a bar resolved from a different source than the
+    trail re-opens the same hole: a tight (policy-floor) stop demands MORE proof, and an add sized
+    against a looser bar leaves a position the trail still reads as unproven.
     """
     fav = _finite(favorable_r)
     if fav is None or not math.isfinite(open_quantity) or open_quantity <= 0:
         return None
     if not math.isfinite(proof_r) or proof_r <= 0:
         raise ValueError("proof_r must be finite and positive")
+    if trail_proof_r is not None and (
+        not math.isfinite(trail_proof_r) or trail_proof_r <= 0
+    ):
+        raise ValueError("trail_proof_r must be finite and positive when provided")
     # F-2: proven-ness is judged on the axis the trail reads (peak), not the current excursion.
     # A missing peak keeps the legacy fav-only judgment. A stale peak below fav is clamped up to
     # fav — the store's peak is monotone ≥ fav, so fav is the MINIMUM feasible true peak; the
@@ -520,27 +630,35 @@ def proof_preserving_add_quantity_cap(
     # conservative end of the feasible set, which is why the choice stands).
     peak = _finite(max_favorable_r)
     anchor = fav if peak is None else max(peak, fav)
-    if anchor < proof_r:
-        return None  # not proven on the trail's axis -> an add cannot cost proof never earned
+    # B6 F-1: the pyramid bar governs a position proven on it; the TRAIL bar governs the band M1-1
+    # opened below it (see the docstring's WHERE section). Each bar's own solve is the two-arm
+    # composite (:func:`_proof_cushion_bound`):
+    #   * ARM 1 ``fav >= bar`` (safety S1-1, 2026-07-27) — the legacy fav-only solve is kept. The
+    #     exact peak solve is LOOSER here (increasing in peak at fixed fav — e.g. fav 1.0/peak
+    #     1.2/proof 0.5: 1.0Q → 2.33Q) and leaves ZERO margin at its own bound (peak_R_post == proof
+    #     exactly, so any fill slip lands the trail below proof). The legacy solve prices the fill AT
+    #     the peak — an understated peak that only ever errs tight.
+    #   * ARM 2 ``peak >= bar > fav`` (B5 F-2) — the proven-runner pullback the legacy judgment
+    #     escaped entirely (None = unbounded exactly where the armed trail could be diluted below
+    #     proof). The exact solve applies; denominator <= 0 ⇒ the fill sits ≥bar below the peak, so
+    #     each added unit carries its own headroom and no finite bound is NEEDED from that arm.
+    # The bar that OWNS this tick: the pyramid bar while the position is proven on it, else (only
+    # then) the trail bar for the band M1-1 opened below it.
+    governing_bar = (
+        proof_r
+        if trail_proof_r is None or anchor >= proof_r
+        else trail_proof_r
+    )
+    if anchor < governing_bar:
+        # Below the governing bar -> nothing is armed on this position's peak axis, so an add cannot
+        # cost proof that was never earned (and the giveback arm below stays unreached, as before F-1).
+        return None
     bounds: list[float] = []
-    if fav >= proof_r:
-        # COMPOSITE ARM 1 (safety S1-1, 2026-07-27): a runner whose CURRENT excursion already
-        # clears proof keeps the legacy fav-only solve. The exact peak solve is LOOSER here
-        # (increasing in peak at fixed fav — e.g. fav 1.0/peak 1.2/proof 0.5: 1.0Q → 2.33Q) and
-        # leaves ZERO margin at its own bound (peak_R_post == proof exactly, so any fill slip
-        # lands the trail below proof). The legacy solve prices the fill AT the peak — an
-        # understated peak that only ever errs tight — so this arm never loosens live behavior.
-        bounds.append(open_quantity * (fav / proof_r - 1.0))
-    else:
-        # COMPOSITE ARM 2 (B5 F-2): peak ≥ proof > fav — the proven-runner pullback the legacy
-        # judgment escaped entirely (None = unbounded exactly where the armed trail could be
-        # diluted below proof). The exact solve applies; denominator <= 0 ⇒ the fill sits ≥proof
-        # below the peak, so each added unit carries its own proof headroom — no finite bound is
-        # NEEDED from this arm (fill-slip residual is documented in the docstring; the giveback
-        # arm and 06's risk-budget min-combine still bound chartered rows).
-        denominator = proof_r + fav - anchor
-        if denominator > 0:
-            bounds.append(open_quantity * (anchor - proof_r) / denominator)
+    bound = _proof_cushion_bound(
+        fav=fav, anchor=anchor, open_quantity=open_quantity, proof_r=governing_bar
+    )
+    if bound is not None:
+        bounds.append(bound)
     if (
         giveback_bound_r is not None
         and math.isfinite(giveback_bound_r)
@@ -637,29 +755,69 @@ _RETRACE_EPS = 1e-9
 
 
 def _ladder_dip_hold_resume(
-    side: Side, band: Tuple[float, float], candle: CandleBar
+    side: Side,
+    band: Tuple[float, float],
+    candles: Sequence[CandleBar],
+    *,
+    window: int,
 ) -> bool:
-    """LADDER confirmation: the last closed bar dipped INTO the rung, CLOSED INSIDE it, and resumed.
+    """LADDER / SECONDARY confirmation: a dip into the rung inside the window, held, then resumed.
 
-    LONG: the bar's low reached at/through the band top (``low <= high`` — a dip into the rung), its
-    close sits INSIDE the band (``low <= close <= high``), and it closed bullish (resume). SHORT
-    mirrors. A price that merely touched the rung without a holding resume bar does NOT confirm
-    (터치≠확정).
+    Judged over the last ``window`` CLOSED bars (``AddConfig.add_confirm_window_bars``), three
+    clauses, in order:
 
-    Stale-retouch guard (grok S2-2): requiring the close INSIDE the band (not merely ``>= low``) makes
-    the confirmation stateless-stale-safe — if price dipped, resumed, then EXITED the band, the next
-    bar to close does so OUTSIDE the band, so the latest confirmed bar's close is no longer in-band
-    and a bare live-mark re-entry cannot reuse the old confirmed bar. A fresh in-band-close bar is
-    required to re-confirm. Trade-off: a strong bar that reclaims ABOVE the band (close > high) is
-    treated as a breakout, not a rung resume — conservative for a risk increase (deliberate).
+    * **HELD** — no bar in the window CLOSED past the rung on the ADVERSE side (LONG: ``close < lo``;
+      SHORT: ``close > hi``). A closed bar beyond the rung is the structure being LOST, not tested,
+      and it invalidates the whole window (터치≠확정 has a mirror: 이탈≠눌림).
+    * **DIPPED** — some bar in the window reached into the rung (LONG: ``low <= hi``; SHORT mirror).
+    * **RESUMED** — the LAST closed bar closed in the thesis direction (the 확인봉).
+
+    M2-1 (2026-09-03) — WHY THE WINDOW. The pre-M2-1 rule judged ONE bar and required dip AND a close
+    INSIDE the band AND a directional close on that SAME bar. A rung band is ~1 VPVR profile bin
+    wide, so the in-band-close clause was a needle: the three had to coincide inside one 3-minute
+    bar, and a 5s manage tick then re-failed that identical closed bar ~36 times before it rolled.
+    Measured (manage journal, 2026-09-03): 4,352 secondary support signals -> 12 assembled ADD
+    intents -> 1 fill, ``secondary_add_no_permission`` 584 the top refusal.
+
+    The retired in-band-close clause was a STALE-retouch guard (grok S2-2): with no state, an old
+    confirmed bar could otherwise be reused after price left the rung. Two things replace it, and
+    neither is the needle:
+
+    * the WINDOW itself bounds recency (the dip must be within ``window`` closed bars), and
+    * every caller independently pins the LIVE price to the rung — but NOT the same way, and the
+      earlier text here claimed one rule for both (B6 F-2 정정):
+
+      - **LADDER** requires the mark INSIDE the band (:func:`_classify_add_facts` ``in_band``), and its
+        rung is the fill coordinate — a dip that resumed and ran away simply stops firing.
+      - **SECONDARY** fills at the MARKET mark (``app/manage_execution._fill_add``), so its location
+        rule is a PROXIMITY PIN, not an in-band test: the band must be a pullback zone under the mark
+        (``_is_pullback_band``) AND the mark must sit within
+        ``AddConfig.secondary_max_chase_band_widths`` band widths of the rung
+        (:func:`~auto_trade.manage.secondary.secondary_permission`). Beyond that pin the add refuses;
+        the fill-time risk-drift ceiling (1.8x) remains the last-resort backstop, not the location rule.
+
+    A bar that reclaims BEYOND the rung in the thesis direction (LONG: ``close > hi``) is no longer
+    disqualified — that was the old rule reading a strong hold as a breakout, and it is exactly the
+    shape a pullback scale-in wants.
+
+    ``window`` must be a positive int; ``window=1`` is the single-bar rule (minus the in-band close).
+    Empty ``candles`` -> ``False`` (no confirmed bar -> nothing to confirm, 결측=발화 없음).
     """
+    if isinstance(window, bool) or not isinstance(window, int) or window < 1:
+        raise ValueError("window must be an integer of at least one")
+    if not candles:
+        return False
+    recent = tuple(candles[-window:])
     low, high = band
-    close_in_band = low <= candle.close <= high
     if side is Side.LONG:
-        dipped = candle.low <= high
+        if any(bar.close < low for bar in recent):
+            return False  # 구조 이탈 마감 = 눌림이 아니라 상실
+        dipped = any(bar.low <= high for bar in recent)
     else:
-        dipped = candle.high >= low
-    return dipped and close_in_band and _resume_bar(side, candle)
+        if any(bar.close > high for bar in recent):
+            return False
+        dipped = any(bar.high >= low for bar in recent)
+    return dipped and _resume_bar(side, recent[-1])
 
 
 def _structural_retest_hold(
@@ -878,12 +1036,16 @@ def _classify_add_facts(
       modes.
     * ``forward_barrier`` (default ``False``) — there IS a defined next objective ahead. Required by the
       CONTINUATION mode only (no blue-sky blow-off chase, 2-lens review); the pullback mode ignores it.
-    * ``pyramid_blocked_by_adverse_context`` (default ``False``) — a P3 caution/adverse fact that reaches
+    * ``pyramid_blocked_by_adverse_context`` (default ``False``) — a caution/adverse fact that reaches
       the augmentation lane (``EXHAUSTION_GIVEBACK`` / ``PROFIT_BARRIER_REJECTION`` / ``REGIME_TRANSITION``
-      / ``TIME_BUDGET_EXHAUSTED`` / ``EVENT_WINDOW_APPROACHING`` — all P3, so NOT caught by the ≤P2
-      ``blocking_fact_present`` gate, yet each can soften to a benign TIGHTEN elect the pyramid would ride
-      beside) fired this tick; a pyramid abstains so it never adds into an exhausting / reversing / regime-
-      shifting / time-spent / event-approaching context (반전·끝물 신호).
+      / ``TIME_BUDGET_EXHAUSTED`` / ``EVENT_WINDOW_APPROACHING`` / ``INVALIDATION_ZONE_APPROACHED``;
+      the caller's SSOT is ``service._PYRAMID_BLOCK_SITUATIONS``) fired this tick; a pyramid abstains so
+      it never adds into an exhausting / reversing / regime-shifting / time-spent / event-approaching /
+      invalidation-approaching context (반전·끝물 신호). WHAT THEY SHARE is not one priority band —
+      the first five are P3 and ``INVALIDATION_ZONE_APPROACHED`` is P4_HOLD (``priority._POLICY``;
+      the earlier "all P3" enumeration predates its joining the set) — but that NONE of them is
+      caught by the ≤P2 ``blocking_fact_present`` gate, while each can still soften to a benign
+      HOLD/TIGHTEN elect the pyramid would ride beside.
     """
     if not isinstance(config, AddConfig):
         raise ValueError("config must be an AddConfig")
@@ -918,7 +1080,10 @@ def _classify_add_facts(
         )
 
     # PLANNED_LADDER_READY — the mark is at/within the planned rung band, the rung is a PULLBACK zone
-    # (not an upward chase, S2-1), AND the last closed bar dipped in, closed inside, and resumed.
+    # (not an upward chase, S2-1), AND the confirmation window held: a dip into the rung within the
+    # last ``config.add_confirm_window_bars`` closed bars, no adverse close past it, and a thesis-
+    # direction last bar (M2-1 — the live-mark ``in_band`` test below is what keeps the widened
+    # window from confirming a rung price has already left).
     # A PERMISSION-ONLY plan (band None — PYRAMID-eligible, no fee-covered ladder rung) fires no LADDER:
     # a pullback rung needs a real band, and the ladder rung is adverse-selected (ladder.py:121-134).
     mark = frame.mark_price
@@ -928,7 +1093,12 @@ def _classify_add_facts(
         if (
             in_band
             and _is_pullback_band(side, planned_add_leg.band, position.entry_price)
-            and _ladder_dip_hold_resume(side, planned_add_leg.band, last)
+            and _ladder_dip_hold_resume(
+                side,
+                planned_add_leg.band,
+                candles,
+                window=config.add_confirm_window_bars,
+            )
         ):
             _emit(
                 Situation.PLANNED_LADDER_READY,
@@ -1196,12 +1366,14 @@ def _latest_on_side(
 
 
 __all__ = [
+    "ADD_CONFIRM_WINDOW_BARS_KEY",
     "PYRAMID_LEG_PREFIX",
     "PYRAMID_MAX_ADDS_KEY",
     "PYRAMID_PROOF_R_KEY",
     "PYRAMID_RETRACE_MAX_R_KEY",
     "PYRAMID_RETRACE_MIN_R_KEY",
     "SECONDARY_MAX_ADDS_KEY",
+    "SECONDARY_MAX_CHASE_BAND_WIDTHS_KEY",
     "AddConfig",
     "PlannedAddLeg",
     "add_favorability",

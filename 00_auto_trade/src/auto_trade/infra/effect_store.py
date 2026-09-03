@@ -1270,6 +1270,8 @@ class SqliteEffectStore:
                     ,book_available_at TEXT
                     ,benchmark_price REAL
                     ,book_digest TEXT
+                    ,book_best_bid REAL
+                    ,book_best_ask REAL
                     ,economics_digest TEXT
                     ,funding_complete INTEGER NOT NULL DEFAULT 0
                     ,base_allocated_funding_quote REAL
@@ -1715,6 +1717,12 @@ class SqliteEffectStore:
                     ("book_available_at", "TEXT"),
                     ("benchmark_price", "REAL"),
                     ("book_digest", "TEXT"),
+                    # E-6 (2026-09-03): top-of-book of the executing book. NULL on legacy rows
+                    # and on every non-taker fill — a NULL means "not recorded", never "no
+                    # spread". Observation metadata only: deliberately absent from
+                    # ``economics_digest`` so two fills with identical economics keep one digest.
+                    ("book_best_bid", "REAL"),
+                    ("book_best_ask", "REAL"),
                     ("economics_digest", "TEXT"),
                     ("funding_complete", "INTEGER NOT NULL DEFAULT 0"),
                     # Immutable birth economics.  The compatibility projection above may advance
@@ -9462,9 +9470,10 @@ class SqliteEffectStore:
                 available_at, liquidity_role, simulated_fee_quote, allocated_funding_quote,
                 close_reason, fill_risk_drift, slippage_bps, source_frame_id,
                 book_observed_at, book_available_at, benchmark_price, book_digest,
+                book_best_bid, book_best_ask,
                 economics_digest, funding_complete, base_allocated_funding_quote,
                 base_net_pnl, base_net_r, base_economics_digest, base_funding_complete
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 event.event_id,
@@ -9497,6 +9506,8 @@ class SqliteEffectStore:
                 else event.book_available_at.isoformat(),
                 event.benchmark_price,
                 event.book_digest,
+                event.book_best_bid,
+                event.book_best_ask,
                 birth_economics_digest,
                 int(funding_complete),
                 allocated_funding_quote,

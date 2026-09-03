@@ -43,6 +43,12 @@ Consume policy (each is a terminal disposition of the intent for this attempt):
     lane) and no reservation/effect exists; the intent is consumed. A still-live setup
     re-materializes as a fresh scenario/intent on the next scan, so no signal is lost and
     the outbox does not accumulate re-deny noise.
+  * BUDGET_HELD   — the ONE 06 deny reason that is a TIMING fact rather than a verdict on the
+    setup (``size_below_economic_floor``: the caps left this leg a crumb of its intended risk
+    THIS tick). The deny is recorded exactly as any other, but the intent is NOT consumed —
+    consuming it would retire the leg (``LegState.RISK_DENIED`` is terminal), which is what
+    makes the floor a setup loss instead of the delay 06 documents it as. Bounded by the same
+    consecutive-hold cap as BAND_DRIFTED (shared streak counter), so it can never wait forever.
   * CLAIM_DENIED  — a durable authority re-read denied the entry. On the FRESH path this is
     ``claim`` (kill / version drift), which releases the reservation in its own transaction.
     On a genuine crash-RESUME it is ``resume_entry_or_abandon`` (kill tripped during downtime,
@@ -90,6 +96,7 @@ from auto_trade.entry.execution_policy import (
     DEFAULT_PASSIVE_MIN_SPREAD_BPS,
     EntryExecutionPlan,
     EntryExecutionRoute,
+    entry_region_verdict,
     resolve_entry_execution,
 )
 from auto_trade.entry.lifecycle import EntryEventType, LegState
@@ -172,6 +179,26 @@ _EFFECT_OUTBOX_KEY = "effect-outbox"
 _EVENT_CONTEXT_MAX_AGE_SECONDS = EVENT_WINDOW_MAX_AGE_SECONDS
 
 
+def _adverse_top_of_book(quote, side: Side) -> Optional[float]:
+    """The price a taker on ``side`` would ACTUALLY pay right now — 06 의 E-4 사이징 좌표.
+
+    LONG lifts the ask, SHORT hits the bid. Returns ``None`` for a degenerate quote
+    (non-finite / non-positive / crossed), where 06 falls back to its own E-1 band far-edge
+    coordinate — the conservative lower bound it would have used anyway, never a relaxation.
+    The latency projection is deliberately NOT applied here (see the ``sizing_reference`` note
+    in ``risk/engine``): leaving that few-bps residual outside the budget is what keeps
+    ``fill_risk_drift`` a live measurement instead of a constant 1.0.
+    """
+    try:
+        bid = float(quote.bid_price)
+        ask = float(quote.ask_price)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(bid) or not math.isfinite(ask) or bid <= 0 or ask <= bid:
+        return None
+    return ask if side is Side.LONG else bid
+
+
 class DepthBookSource(Protocol):
     """Public unauthenticated top-of-book + depth reads (BinancePublicRestSource)."""
 
@@ -196,6 +223,15 @@ class OwnerLeaseStore(Protocol):
     ) -> OwnerLease: ...
 
 
+#: E-2 (2026-09-03 라이브 부검) — BAND_DRIFTED 를 연속 몇 틱까지 보류할지. entry tick 은
+#: 5s 주기이므로 3 = 약 15초: 밴드가 그만큼 비어 있으면 트리거 관측이 이미 낡았다고 보고
+#: intent 를 은퇴시켜 심볼을 놓아준다(그 전에는 intent TTL 15분 = 180 틱까지 점유했다).
+#: 3 은 "한 번의 호가 흔들림은 보류, 지속된 이탈은 은퇴"의 최소 구간이다 — 1 이면 보류
+#: 계약(07-28) 자체가 사라지고, 크면 다시 심볼 기아로 돌아간다. 다이얼 =
+#: ``entry.band_drift_max_holds``.
+DEFAULT_BAND_DRIFT_MAX_HOLDS: int = 3
+
+
 class EntryExecutionOutcome(str, Enum):
     RISK_DENIED = "risk_denied"
     CLAIM_DENIED = "claim_denied"
@@ -216,6 +252,36 @@ class EntryExecutionOutcome(str, Enum):
     # leg is alive; if it does not, invalidation/TTL owns the death (the same "delay, never skip"
     # stance as the watcher's cooloff).
     BAND_DRIFTED = "band_drifted"
+    # BAND_DRIFT_EXPIRED (E-2, 2026-09-03 라이브 부검) — BAND_DRIFTED 가 연속으로
+    # ``band_drift_max_holds`` 회 쌓인 intent 의 종착. 보류는 "지연하되 건너뛰지 않는다"
+    # 계약이지 무한 대기가 아니다: 밴드가 그만큼 오래 비어 있으면 그 트리거 관측은 이미
+    # 낡았고, 그동안 이 intent 는 04 기회 게이트에서 자기 심볼을 TTL(15분) 내내 점유해
+    # 다른 시나리오를 전부 defer 시킨다. 실측(2026-09-03 v3_runtime.log 시각인장 구간
+    # 587 hold-tick): streak 7 개가 전부였고 개별 streak 177·174·169·55 틱 = intent TTL
+    # 을 통째로 채웠다. 3-틱 상한이면 그 점유 틱의 96.8% 가 사라진다.
+    # ⚠️ 창(window)이 다른 두 숫자다(quant REFUTE S2-2 화해): 여기의 **587** 은 시각인장이
+    # 붙은 구간만 센 것이고, ``app/opportunity_gate`` 주석의 **1,176** 은 같은 날 감사 시점의
+    # **로그 전체**를 센 것이다. 서로 모순이 아니라 부분집합 관계이며, 어느 쪽도 "고친 뒤"의
+    # 값이 아니다(효과는 상한 배선 후 재측정 대상).
+    # CONSUMED — 그리고 이 소비는 **이 레그의 종료**다(quant REFUTE S2-2 문구 정직화, 2026-09-03):
+    # ``LegState.EXPIRED`` 는 터미널이라(``entry/lifecycle.py`` 의 terminal 집합) watcher 의
+    # ARMED->트리거 경로로 "되돌아가지" 않는다. 실제 트레이드오프는 이것이다 — **약 15초(3틱)
+    # 동안 mid 가 선언 영역 밖이면 이 레그는 종료되고, 셋업은 04 가 다음 스캔에서 다시
+    # materialize 해야 살아난다**(그 재-materialize 가 "신호를 잃지 않는다"의 근거이며,
+    # 그때는 새 관측·새 좌표로 새 intent 가 발급된다). 그 대가로 심볼이 즉시 풀린다.
+    BAND_DRIFT_EXPIRED = "band_drift_expired"
+    # BUDGET_HELD (B6 F-3, 2026-09-03) — 06 이 ``size_below_economic_floor`` **단독**으로 거부한
+    # 틱. 이 사유는 셋업 판정이 아니라 **그 틱의 예산 상태**(캡들이 남긴 부스러기로는 경제적
+    # 사이즈가 안 나옴)라 06 스스로 "retryable 여부는 진입 레인 계약"이라고 명시한다
+    # (``risk/models.RiskLimits.min_size_fraction_of_intent``). 종전 RISK_DENIED 경로로 받으면
+    # ``_resolve_zero_exposure_intent`` 가 레그를 ``LegState.RISK_DENIED`` 터미널로 닫아 "재시도"
+    # 전제가 거짓이 된다. RETRYABLE, NOT consumed — 대신 BAND_DRIFTED 와 **같은 streak 카운터**를
+    # 써서 무한 보류를 막는다. 다른 사유가 하나라도 섞이면 종전대로 RISK_DENIED(소비).
+    BUDGET_HELD = "budget_held"
+    # BUDGET_HELD 가 연속 상한에 닿았을 때의 종착. band-drift 은퇴와 **분리된 라벨**이다:
+    # 두 보류는 원인이 다르고(시장 위치 vs 예산 고갈) 그 비율이 각 다이얼의 유일한 증거라,
+    # 한 통에 합치면 센서스가 오염된다(§3-N③).
+    BUDGET_HELD_EXPIRED = "budget_held_expired"
     # RESTING (maker E) — a passive maker entry is durably accepted (NEW / partial working) and
     # keeps observing the tape. NOT consumed: the intent is the drive's only recovery material
     # (band/invalidation/payoff coordinates) and is preserved from the reaper by the
@@ -230,8 +296,23 @@ _CONSUMING_OUTCOMES = frozenset(
         EntryExecutionOutcome.FILLED,
         EntryExecutionOutcome.PARTIALLY_FILLED,
         EntryExecutionOutcome.ZERO_FILL,
+        EntryExecutionOutcome.BAND_DRIFT_EXPIRED,
+        EntryExecutionOutcome.BUDGET_HELD_EXPIRED,
     }
 )
+
+#: B6 F-3: the RETRYABLE hold outcomes and the terminal each retires to. ONE streak counter serves
+#: both (a leg that alternates "band drifted" / "budget crumb" is still a leg that has not entered),
+#: and the cap is the single ``entry.band_drift_max_holds`` dial — its name predates this second
+#: hold class; the number it bounds is "consecutive ticks this intent held without entering".
+_HOLD_OUTCOME_EXPIRY = {
+    EntryExecutionOutcome.BAND_DRIFTED: EntryExecutionOutcome.BAND_DRIFT_EXPIRED,
+    EntryExecutionOutcome.BUDGET_HELD: EntryExecutionOutcome.BUDGET_HELD_EXPIRED,
+}
+
+#: 06's economic size-floor deny (``risk/sizing._traced(... "size_below_economic_floor")``). Held,
+#: not consumed, when it is the ONLY reason — see :class:`EntryExecutionOutcome.BUDGET_HELD`.
+_ECONOMIC_FLOOR_DENY_REASON = "size_below_economic_floor"
 
 
 @dataclass(frozen=True)
@@ -250,6 +331,12 @@ class EntryExecutionReport:
     intent_errors: Tuple[Tuple[str, str], ...] = ()
     # 05-4/07-4 밴드 재확인 가드 카운터 — additive default 0(기존 생성자·테스트 무영향).
     band_drifted: int = 0
+    # E-2: 연속 보류 상한에 걸려 EXPIRED 로 은퇴한 intent 수(소비됨) — additive default 0.
+    band_drift_expired: int = 0
+    # B6 F-3: 06 의 경제적 사이즈 바닥 단독 거부로 **보류**된 intent 수(비소비) — additive default 0.
+    budget_held: int = 0
+    # B6 F-3: 그 보류가 연속 상한에 닿아 EXPIRED 로 은퇴한 수(소비됨) — band-drift 은퇴와 분리.
+    budget_held_expired: int = 0
     # maker E: 이번 tick 종료 시점에 resting(NEW/partial working) 상태로 남은 passive 진입 수
     # — additive default 0(기존 생성자·테스트 무영향).
     resting: int = 0
@@ -311,6 +398,9 @@ class EntryExecutionPipeline:
         # X7 취소크레딧 비율(open_passive_state 입력) — 0.0 = 보수 기본(앞선 큐 전량 실존
         # 가정). 다이얼 = execution.passive_cancellation_credit_ratio.
         passive_cancellation_credit_ratio: float = 0.0,
+        # E-2 다이얼 — BAND_DRIFTED 연속 보류 상한. 기본값은 consumer(이 모듈)가 소유하고
+        # ``entry.band_drift_max_holds`` 로 덮는다(composition root 가 주입).
+        band_drift_max_holds: int = DEFAULT_BAND_DRIFT_MAX_HOLDS,
         depth_limit: int = 100,
         lease_ttl: timedelta = timedelta(seconds=60),
         feasibility_ttl: timedelta = timedelta(seconds=30),
@@ -338,6 +428,10 @@ class EntryExecutionPipeline:
             raise ValueError("passive_cancellation_credit_ratio must be in [0, 1)")
         if depth_limit < 1:
             raise ValueError("depth_limit must be positive")
+        # 1 이 하한이다: 0 은 "밴드 밖이면 즉시 포기"라 보류 계약 자체를 없애고, 음수/비정수는
+        # 조용히 무한 보류로 되돌아간다 — 둘 다 fail-closed 로 거부한다(다이얼 무발동 금지).
+        if not isinstance(band_drift_max_holds, int) or band_drift_max_holds < 1:
+            raise ValueError("band_drift_max_holds must be an int >= 1")
         for name, value in (
             ("lease_ttl", lease_ttl),
             ("feasibility_ttl", feasibility_ttl),
@@ -378,6 +472,12 @@ class EntryExecutionPipeline:
         self._passive_min_spread_bps = passive_min_spread_bps
         self._maker_fee_rate = maker_fee_rate
         self._passive_cancellation_credit_ratio = passive_cancellation_credit_ratio
+        self._band_drift_max_holds = band_drift_max_holds
+        # intent_id -> 연속 보류 횟수(BAND_DRIFTED + BUDGET_HELD 공유 — B6 F-3). PROCESS-LOCAL 이고
+        # durable 하지 않다: 재기동이 이 카운터를 0 으로 되돌리면 보류가 한 바퀴 더 돌 뿐이고
+        # (기존 거동 방향), 반대로 durable 로 만들면 스토어 스키마와 재시도 의미론을 함께 사야
+        # 한다. 매 tick READY 집합으로 prune 하므로 은퇴한 intent 의 키는 남지 않는다.
+        self._hold_streaks: dict[str, int] = {}
         self._depth_limit = depth_limit
         self._lease_ttl = lease_ttl
         self._feasibility_ttl = feasibility_ttl
@@ -446,6 +546,12 @@ class EntryExecutionPipeline:
         self._effect_store.reap_expired_reservations(now)
         phases.mark("ready_read")
         intents = self._scenario_store.read_ready_intents()
+        # 이번 tick 의 READY 집합 밖 키는 은퇴/체결된 intent 의 잔재다 — streak 상태가
+        # 프로세스 수명 동안 누적되지 않도록 여기서 잘라낸다.
+        live_intent_ids = {intent.intent_id for intent in intents}
+        for stale_id in tuple(self._hold_streaks):
+            if stale_id not in live_intent_ids:
+                del self._hold_streaks[stale_id]
         if not intents and not recovery_finalizations:
             return EntryExecutionReport(
                 ready=0,
@@ -495,6 +601,7 @@ class EntryExecutionPipeline:
                 portfolio = self._portfolio_port.current(now)
                 phases.mark("process_intent")
                 outcome = self._process_intent(intent, portfolio, lease, now)
+                outcome = self._settle_hold_streak(intent, outcome, now)
                 tally[outcome] += 1
             except Exception as exc:  # per-intent isolation — never abort the tick
                 errors.append((intent.intent_id, f"{type(exc).__name__}: {exc}"))
@@ -511,8 +618,49 @@ class EntryExecutionPipeline:
             consumed=sum(tally[outcome] for outcome in _CONSUMING_OUTCOMES),
             intent_errors=tuple(errors),
             band_drifted=tally[EntryExecutionOutcome.BAND_DRIFTED],
+            band_drift_expired=tally[EntryExecutionOutcome.BAND_DRIFT_EXPIRED],
+            budget_held=tally[EntryExecutionOutcome.BUDGET_HELD],
+            budget_held_expired=tally[EntryExecutionOutcome.BUDGET_HELD_EXPIRED],
             resting=tally[EntryExecutionOutcome.RESTING],
         )
+
+    def _settle_hold_streak(
+        self,
+        intent: EntryIntent,
+        outcome: EntryExecutionOutcome,
+        now: datetime,
+    ) -> EntryExecutionOutcome:
+        """연속 보류(:data:`_HOLD_OUTCOME_EXPIRY`)를 세고, 상한에 닿으면 EXPIRED 로 은퇴시킨다.
+
+        STREAK 이지 누적이 아니다 — 보류가 아닌 결과가 하나라도 나오면(체결·거부·resting)
+        카운터는 0 으로 돌아간다. 두 보류 클래스(BAND_DRIFTED = 시장이 선언 영역 밖 · BUDGET_HELD
+        = 예산이 경제적 사이즈에 못 미침)는 **하나의 카운터**를 공유한다: 둘을 번갈아 맞는 intent
+        도 결국 "들어가지 못한 채 심볼을 잡고 있는" 같은 상태이므로, 카운터를 나누면 교대 보류가
+        상한을 영원히 피해 간다. 은퇴 라벨만 원인별로 갈라 센서스를 보존한다.
+
+        은퇴는 ``_resolve_zero_exposure_intent`` 의 기존 EXPIRED 경로를 그대로 쓴다(leg 상태기계의
+        ``LegState.EXPIRED`` 재사용, 새 상태 없음): 이 시점의 누적 체결은 정의상 0 이고(두 보류 다
+        claim 이전이다) 예약도 아직 없다.
+        """
+        expiry = _HOLD_OUTCOME_EXPIRY.get(outcome)
+        if expiry is None:
+            self._hold_streaks.pop(intent.intent_id, None)
+            return outcome
+        holds = self._hold_streaks.get(intent.intent_id, 0) + 1
+        if holds < self._band_drift_max_holds:
+            self._hold_streaks[intent.intent_id] = holds
+            return outcome
+        self._hold_streaks.pop(intent.intent_id, None)
+        logger.info(
+            "entry intent retired after %d consecutive holds (last=%s) intent=%s symbol=%s "
+            "side=%s — the symbol is released for other scenarios (%s)",
+            holds, outcome.value, intent.intent_id, intent.symbol, intent.side.value,
+            expiry.value,
+        )
+        self._resolve_zero_exposure_intent(
+            intent, now, event_kind=EntryEventType.EXPIRED
+        )
+        return expiry
 
     def _resolve_zero_exposure_intent(
         self,
@@ -777,10 +925,11 @@ class EntryExecutionPipeline:
         #     (stop, band.low) zone — price that broke out and then fell back BELOW the band it
         #     was supposed to have reclaimed. That thesis is FALSIFIED, not merely cheap, and the
         #     measured cost proves it is not a bargain: band [99,101] / stop 95 / mid 95.05 filled
-        #     at 95.16 for a realized ``entry_cost_r`` of 0.597 against the 0.33 policy cap. 06
-        #     cannot catch it — ``evaluate_entry_intent`` prices everything off
-        #     ``entry_band.reference`` and never sees the book — so the location question belongs
-        #     to this predicate.
+        #     at 95.16 for a realized ``entry_cost_r`` of 0.597 against the 0.33 policy cap.
+        #     (E-4 since 2026-09-03: 06 now DOES see this book — the adverse top-of-book is handed
+        #     to it as ``sizing_reference`` below, so such a location is priced instead of merely
+        #     admitted. The location QUESTION still belongs to this predicate: sizing is not a
+        #     substitute for refusing a falsified thesis.)
         #   * FAR edge = the band top, or the ``max_fill_risk_drift`` ceiling if that is further.
         #     The ``max`` matters: the ceiling is derived from the THESIS invalidation while the
         #     band is anchor geometry, so for a tight boundary (headroom = W·(1.8u − 0.6), negative
@@ -789,46 +938,42 @@ class EntryExecutionPipeline:
         #
         # The ceiling is the SAME ``max_fill_risk_drift`` the fill gate enforces, so no new "how
         # far past the band is too far" constant is invented — the risk budget already answers it.
+        #
+        # 영역 판정 자체는 ``entry/execution_policy.entry_region_verdict`` 한 곳이 소유한다
+        # (fill-time band fence·04 기회 게이트의 점유 판정과 같은 정의 — 사본이 갈라지면 한
+        # 지점이 통과시킨 진입을 다른 지점이 terminal 로 버린다).
+        #
+        # 원단은 테이커가 **실제로 지불할** 가격으로 잰다(mid 아님). fill 관문은 실현 체결가를
+        # 재는데, 여기서 mid 를 쓰면 천장에 정확히 걸친 mid 가 통과한 뒤 하류에서 거부되고, 그
+        # 거부는 보류가 아니라 **소비**라 재시도 가능한 hold 가 비가역 포기로 바뀐다(적대검수 S2,
+        # 재현: quote 103.9/104.1, mid 104.0 → 통과 → entry_risk_drift_exceeded_at_fill, 포지션
+        # 0). 근단은 mid 그대로다 — 영역 안에서 교차해 나오는 테이커는 정당하게 반스프레드를
+        # 내며, 거기서 보류하면 모든 edge 트리거가 굶는다(07-28 계약).
         mid_price = (float(quote.bid_price) + float(quote.ask_price)) / 2.0
         stop_price = intent.invalidation.boundary
-        if intent.trigger_evidence.confirmed_beyond_band:
-            span = self._limits.max_fill_risk_drift * risk_per_unit
-            # The ceiling is compared against the price a TAKER WOULD ACTUALLY PAY, not the mid.
-            # The fill gate measures the realized fill; comparing the mid here let a mid sitting
-            # exactly at the ceiling be admitted and then refused downstream — and that refusal
-            # CONSUMES the intent instead of holding it, converting a retryable hold into an
-            # irreversible abandon (적대검수 S2, reproduced: quote 103.9/104.1, mid 104.0 →
-            # admitted → entry_risk_drift_exceeded_at_fill, no position). Projecting the crossing
-            # price makes pre-claim strictly the more conservative of the two, which is the
-            # property the "one definition, two enforcement points" claim actually needs.
-            # The NEAR edge keeps the mid: a taker crossing from inside the zone legitimately pays
-            # a half-spread, and holding on that would starve every edge trigger (07-28 contract).
-            crossing_price = float(
-                quote.ask_price if intent.side is Side.LONG else quote.bid_price
-            ) * (
-                1.0 + self._latency_adverse_move_bps / 10_000.0
-                if intent.side is Side.LONG
-                else 1.0 - self._latency_adverse_move_bps / 10_000.0
-            )
-            if intent.side is Side.LONG:
-                region_low = intent.entry_band.low
-                region_high = max(intent.entry_band.high, stop_price + span)
-                acceptable = region_low <= mid_price and crossing_price <= region_high
-            else:
-                region_high = intent.entry_band.high
-                region_low = min(intent.entry_band.low, stop_price - span)
-                acceptable = mid_price <= region_high and crossing_price >= region_low
-            region_label = "post-reclaim band..drift-ceiling"
-        else:
-            region_low, region_high = intent.entry_band.low, intent.entry_band.high
-            acceptable = region_low <= mid_price <= region_high
-            region_label = "entry band"
-        if not acceptable:
+        crossing_price = float(
+            quote.ask_price if intent.side is Side.LONG else quote.bid_price
+        ) * (
+            1.0 + self._latency_adverse_move_bps / 10_000.0
+            if intent.side is Side.LONG
+            else 1.0 - self._latency_adverse_move_bps / 10_000.0
+        )
+        region = entry_region_verdict(
+            side=intent.side,
+            entry_band=intent.entry_band,
+            stop_price=stop_price,
+            risk_per_unit=risk_per_unit,
+            max_fill_risk_drift=self._limits.max_fill_risk_drift,
+            confirmed_beyond_band=intent.trigger_evidence.confirmed_beyond_band,
+            mid_price=mid_price,
+            crossing_price=crossing_price,
+        )
+        if not region.acceptable:
             logger.info(
                 "entry held: %s %s book mid %.8g outside the %s region [%.8g, %.8g] — "
                 "retrying next tick (band_drifted)",
-                intent.symbol, intent.side.value, mid_price, region_label,
-                region_low, region_high,
+                intent.symbol, intent.side.value, mid_price, region.label,
+                region.low, region.high,
             )
             return EntryExecutionOutcome.BAND_DRIFTED, None
         # maker E — 05 resolver: 04 선언(execution_preference)을 freshest quote·잔여 TTL 로
@@ -892,8 +1037,28 @@ class EntryExecutionPipeline:
             # labels the evidence row.
             book_received_at=feasibility_depth.received_at,
             execution_plan=plan,
+            # E-4: 06 이 사이징할 좌표 = 지금 이 순간 우리가 실제로 지불할 호가. 위 영역
+            # 게이트가 이미 검증한 바로 그 quote 에서 나오므로 새 I/O 도 새 시계도 없다.
+            # ``None``(호가 퇴화)이면 06 은 E-1 밴드 far-edge 로 폴백한다 — 새 거부 클래스를
+            # 만들지 않고 종전 좌표를 쓰는 것이므로 조용한 완화가 아니다(그 좌표 자체가
+            # 보수적 하한이고, 06 안에서 max/min 단조 결합된다).
+            sizing_reference=_adverse_top_of_book(quote, intent.side),
         )
         if result.action is EntryPreparationAction.RISK_DENIED:
+            # B6 F-3: ONE deny reason is a tick-local BUDGET fact, not a verdict on the setup —
+            # ``size_below_economic_floor`` (06 explicitly delegates its retry semantics to this
+            # lane: ``risk/models.RiskLimits.min_size_fraction_of_intent``). Consuming it here
+            # would close the leg terminally (``LegState.RISK_DENIED``), turning 06's documented
+            # DELAY into a setup loss. Held instead — and ONLY when it is the sole reason: mixed
+            # with any other deny the leg genuinely failed the gate, so the legacy path stands.
+            # The deny row itself was already recorded by ``prepare`` either way (telemetry intact).
+            if tuple(result.decision.reasons) == (_ECONOMIC_FLOOR_DENY_REASON,):
+                logger.info(
+                    "entry held: %s %s sized below the economic floor this tick — the intent is "
+                    "kept for the next tick (budget_held, streak-capped)",
+                    intent.symbol, intent.side.value,
+                )
+                return EntryExecutionOutcome.BUDGET_HELD, None
             self._resolve_zero_exposure_intent(intent, now)
             return EntryExecutionOutcome.RISK_DENIED, None
 
@@ -940,9 +1105,12 @@ class EntryExecutionPipeline:
         now: datetime,
     ) -> Optional[ExecutionProjection]:
         # All fill inputs are time-independent and reconstructable from the intent + the
-        # stored projection (approved_entry_price == entry_band.reference, requested_quantity
-        # == the sized order quantity), so the fill is driven WITHOUT the stale-clock order —
-        # the crux of the crash-retry idempotency.
+        # stored projection (``requested_quantity`` == the sized order quantity), so the fill is
+        # driven WITHOUT the stale-clock order — the crux of the crash-retry idempotency.
+        # The slippage BENCHMARK stays ``entry_band.reference``: it answers "how far from the
+        # declared entry did this actually fill", an observation axis. It is deliberately NOT the
+        # approval's ``approved_entry_price``, which since E-1 is the band's worst-fill edge — the
+        # RISK denominator (``fill_risk_drift``), a different question with a different anchor.
         client_order_id = projection.client_order_id
         depth = self._book_source.depth(intent.symbol, self._depth_limit)
         book = self._shadow_book(intent.symbol, depth)
@@ -1032,6 +1200,10 @@ class EntryExecutionPipeline:
                 book_available_at=book.as_of,
                 benchmark_price=fill.benchmark_price,
                 book_digest=fill.book_digest,
+                # E-6: 이 체결을 만든 북의 top-of-book — ``slippage_bps``(밴드 reference 대비
+                # 시장 변위)에서 실행 슬리피지를 분리하는 두 번째 좌표.
+                book_best_bid=fill.book_best_bid,
+                book_best_ask=fill.book_best_ask,
                 available_at=accepted_at,
             ),
             lease,
@@ -1113,26 +1285,21 @@ class EntryExecutionPipeline:
         # 나오고 밴드는 앵커 기하라, 얇은 경계에서는 천장이 밴드 안으로 들어와 선언된 영역을 통째로
         # 배제해 버린다.
         exec_mid = (book.bids[0].price + book.asks[0].price) / 2.0
-        if intent.trigger_evidence.confirmed_beyond_band:
-            span = self._limits.max_fill_risk_drift * budgeted_risk_per_unit
-            if intent.side is Side.LONG:
-                region_low = intent.entry_band.low
-                region_high = max(intent.entry_band.high, approved_stop + span)
-            else:
-                region_high = intent.entry_band.high
-                region_low = min(intent.entry_band.low, approved_stop - span)
-            acceptable = region_low <= exec_mid <= region_high
-            region_label = "post-reclaim band..drift-ceiling"
-        else:
-            region_low, region_high = intent.entry_band.low, intent.entry_band.high
-            acceptable = region_low <= exec_mid <= region_high
-            region_label = "entry band"
-        if not acceptable:
+        region = entry_region_verdict(
+            side=intent.side,
+            entry_band=intent.entry_band,
+            stop_price=approved_stop,
+            risk_per_unit=budgeted_risk_per_unit,
+            max_fill_risk_drift=self._limits.max_fill_risk_drift,
+            confirmed_beyond_band=intent.trigger_evidence.confirmed_beyond_band,
+            mid_price=exec_mid,
+        )
+        if not region.acceptable:
             logger.info(
                 "entry fill abandoned: %s %s executing-book mid %.8g outside the %s region "
                 "[%.8g, %.8g] (band_departed_at_fill)",
-                intent.symbol, intent.side.value, exec_mid, region_label,
-                region_low, region_high,
+                intent.symbol, intent.side.value, exec_mid, region.label,
+                region.low, region.high,
             )
             return "entry_band_departed_at_fill"
         drift = fill_risk_drift(

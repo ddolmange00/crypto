@@ -156,10 +156,70 @@ def resolve_entry_execution(
     )
 
 
+@dataclass(frozen=True)
+class EntryRegionVerdict:
+    """진입 허용 영역 판정 — ``acceptable`` + 로그용 영역 좌표·라벨."""
+
+    acceptable: bool
+    low: float
+    high: float
+    label: str
+
+
+def entry_region_verdict(
+    *,
+    side: Side,
+    entry_band: PriceBand,
+    stop_price: float,
+    risk_per_unit: float,
+    max_fill_risk_drift: float,
+    confirmed_beyond_band: bool,
+    mid_price: float,
+    crossing_price: Optional[float] = None,
+) -> EntryRegionVerdict:
+    """"시장이 아직 트리거가 선언한 자리에 있는가" 의 **단일 정의** (pure).
+
+    영역의 모양은 트리거 자신의 선언(``TriggerEvidence.confirmed_beyond_band``)이 정한다:
+
+    * mark-inside-band 트리거 → 허용 영역 = 밴드 그 자체.
+    * closed-reclaim 트리거 → 밴드를 **확정 방향으로 넓힌 상위집합**(근단 = 밴드,
+      원단 = 밴드 끝 또는 ``max_fill_risk_drift`` 천장 중 더 먼 쪽). 근단을 stop 에 두면
+      되돌파가 반증된 구간이 통째로 열리고, 원단에 ``max`` 가 없으면 얇은 경계에서 천장이
+      밴드 안으로 들어와 선언된 영역을 통째로 배제한다.
+
+    ``crossing_price`` = 테이커가 **실제로 지불할** 가격(지연 보정 포함). 원단만 이 값으로
+    재고, 근단은 mid 로 잰다(안에서 교차해 나오는 테이커는 정당하게 반스프레드를 낸다).
+    ``None`` 이면 mid 로 대체되는데 이는 **더 관대한** 쪽이라, 이 판정을 "차단"이 아니라
+    "관측"(예: 04 게이트의 심볼 점유 판단)으로 쓰는 호출자에게 fail-safe 인 기본값이다.
+
+    호출자 3곳(entry tick 의 pre-claim 게이트 · fill-time band fence · 04 기회 게이트의
+    점유 판정)이 이 한 함수를 공유한다 — 사본이 갈라지면 한 지점이 통과시킨 진입을 다른
+    지점이 terminal 로 버리는 이원화가 된다.
+    """
+    crossing = mid_price if crossing_price is None else crossing_price
+    if confirmed_beyond_band:
+        span = max_fill_risk_drift * risk_per_unit
+        if side is Side.LONG:
+            low = entry_band.low
+            high = max(entry_band.high, stop_price + span)
+            acceptable = low <= mid_price and crossing <= high
+        else:
+            high = entry_band.high
+            low = min(entry_band.low, stop_price - span)
+            acceptable = mid_price <= high and crossing >= low
+        return EntryRegionVerdict(
+            acceptable, low, high, "post-reclaim band..drift-ceiling"
+        )
+    low, high = entry_band.low, entry_band.high
+    return EntryRegionVerdict(low <= mid_price <= high, low, high, "entry band")
+
+
 __all__ = [
     "DEFAULT_PASSIVE_MAX_WAIT_SECONDS",
     "DEFAULT_PASSIVE_MIN_SPREAD_BPS",
     "EntryExecutionPlan",
     "EntryExecutionRoute",
+    "EntryRegionVerdict",
+    "entry_region_verdict",
     "resolve_entry_execution",
 ]

@@ -61,6 +61,12 @@ wrong in the direction that mattered: 06's two add fee-floor gates were BOTH ine
 property, and the trigger is this module's job; 06 remains the single ECONOMIC gate (blended average,
 liquidation buffer, sizing) and now finally receives an objective to price.
 
+B6 F-2 (2026-09-03) completes that boundary: the pullback test is ONE-SIDED (LONG ``band_low <= mark``)
+and this family's fill is a MARKET order at the mark, so the far side was unbounded — a dip that
+confirmed and then ran away was chased. :func:`_chase_beyond_band` pins the mark to within
+``AddConfig.secondary_max_chase_band_widths`` band widths of the rung; the fill-time risk-drift
+ceiling (1.8x) stays the backstop it always was, not the location rule.
+
 Leg ownership is its own namespace, ``secondary:<scenario_id>`` — disjoint from ladder leg ids and
 from the ``pyramid:<scenario>:<n>`` unit sequence, keeping 06's ``leg_already_consumed`` idempotency
 intact.
@@ -80,9 +86,12 @@ to $0.003 — while the pyramid family sat at its cap of 3. Four bounds, all reu
    (``EffectStore.filled_add_rung_ids``, scoped to one position) — no new state, survives a restart.
    Value = ``AddConfig.secondary_max_adds_per_position`` (same Turtle 4-unit basis as
    ``pyramid_max_adds``).
-2. **Trigger quality** — a confirmed dip-hold-resume bar (``adds._ladder_dip_hold_resume``: dipped
-   into the band, CLOSED inside it, closed in the thesis direction) plus the pullback-zone test
-   above. ``adds``'s own rule ("a bare touch never fires", 대표님 2026-07-17) now applies here too.
+2. **Trigger quality** — a confirmed dip-hold-resume (``adds._ladder_dip_hold_resume``: a dip into
+   the band somewhere inside the confirmation window, no adverse close past it, and a
+   thesis-direction last bar) plus the pullback-zone test above. ``adds``'s own rule ("a bare touch
+   never fires", 대표님 2026-07-17) now applies here too. M2-1 (2026-09-03) widened that predicate
+   from one bar to ``AddConfig.add_confirm_window_bars`` — see its docstring for the measured
+   4,352-signals-to-1-fill funnel the single-bar needle produced.
 3. **Fee-provable objective** — the fresh scenario's own ``target_near_edge`` travels on the
    permission so 06's ``target_reward_under_fee_floor`` finally prices this family (see the field's
    note on :class:`FreshScenarioRead`). No target = no add.
@@ -482,6 +491,53 @@ def secondary_add_band(
     return (float(low), float(high))
 
 
+def _chase_beyond_band(
+    side: Side, band: Tuple[float, float], mark: float, config: AddConfig
+) -> bool:
+    """Has the mark run more than ``N`` band widths past the rung's near edge? (B6 F-2)
+
+    The SECONDARY add FILLS AT THE MARK (a market order — ``app/manage_execution._fill_add`` hands
+    ``reference_price=mark`` to ``simulate_aggressive_fill``), unlike the LADDER lane whose rung is the
+    fill coordinate. Its only location test was :func:`~auto_trade.manage.adds._is_pullback_band`, a
+    one-sided inequality with NO distance limit, so a dip that confirmed inside the window and then ran
+    away was chased at whatever price the tape reached — bounded only by the fill-time risk-drift
+    ceiling (1.8x), which prices RISK, not location.
+
+    The pin: ``LONG mark <= band_high + N·W`` / ``SHORT mark >= band_low − N·W`` where ``W`` is the
+    band width and ``N`` = ``AddConfig.secondary_max_chase_band_widths``. A degenerate band (non-finite
+    / non-positive width) fails CLOSED (treated as a chase) — the same 결측=발화 없음 direction the rest
+    of this module takes.
+    """
+    low, high = band
+    width = high - low
+    if not (math.isfinite(width) and width > 0) or not math.isfinite(mark):
+        return True  # unmeasurable geometry -> refuse the risk increase (fail-closed)
+    allowance = float(config.secondary_max_chase_band_widths) * width
+    if side is Side.LONG:
+        return mark > high + allowance
+    return mark < low - allowance
+
+
+def secondary_chase_beyond_band(
+    frame: ManageFrame, read: FreshScenarioRead, *, config: AddConfig
+) -> bool:
+    """Would :func:`secondary_permission` refuse THIS read as a chase? (journal reason SSOT)
+
+    The manage service journals a distinct reason for the chase refusal, and asking the permission's
+    own predicate here (rather than restating the comparison at the journal site) is what keeps the
+    refusal and its reason from disagreeing (§3-J — the same discipline
+    :func:`secondary_add_cap_reached` follows for the cap). ``False`` when the band itself cannot be
+    proven: that is a DIFFERENT refusal (no band), and mislabeling it as a chase would corrupt the
+    census this reason exists to feed.
+    """
+    if not isinstance(config, AddConfig):
+        raise ValueError("config must be an AddConfig")
+    band = secondary_add_band(frame, read)
+    if band is None:
+        return False
+    return _chase_beyond_band(frame.position.side, band, frame.mark_price, config)
+
+
 def secondary_units_on(consumed_rung_ids: frozenset[str]) -> int:
     """How many SECONDARY adds this position has durably filled (the unit count, ADD-1).
 
@@ -538,10 +594,14 @@ def secondary_permission(
     2. this signal's own rung is already durably consumed (unchanged idempotency);
     3. :func:`secondary_add_band` cannot prove a band against the parent stop;
     4. the band is not a PULLBACK zone relative to the mark (``adds._is_pullback_band``) — a rung
-       beyond the mark in the gain direction is a chase, not a scale-in;
-    5. the last CLOSED bar does not confirm a dip-hold-resume inside that band
-       (``adds._ladder_dip_hold_resume``) — 터치≠확정, and with no closed bar at all there is nothing
-       to confirm, so an empty ``candles`` refuses;
+       beyond the mark in the gain direction is a chase, not a scale-in — or the mark has run more
+       than ``config.secondary_max_chase_band_widths`` band widths PAST the rung (:func:
+       `_chase_beyond_band`, B6 F-2): this family fills at the market mark, so the one-sided pullback
+       test alone left the fill coordinate unbounded on the far side;
+    5. the last ``config.add_confirm_window_bars`` CLOSED bars do not confirm a dip-hold-resume
+       against that band (``adds._ladder_dip_hold_resume`` — a dip into the rung somewhere in the
+       window, no adverse close past it, and a thesis-direction last bar) — 터치≠확정, and with no
+       closed bar at all there is nothing to confirm, so an empty ``candles`` refuses;
     6. the fresh scenario declares no reward objective (``read.target_near_edge is None``) — an add
        with no provable target cannot be priced against the fee floor at all.
 
@@ -591,8 +651,15 @@ def secondary_permission(
     side = frame.position.side
     if not _is_pullback_band(side, band, frame.mark_price):
         return None  # an upward (LONG) / downward (SHORT) chase, not a pullback scale-in
-    if not candles or not _ladder_dip_hold_resume(side, band, candles[-1]):
-        return None  # no confirmed dip-hold-resume bar inside the rung (터치≠확정)
+    if _chase_beyond_band(side, band, frame.mark_price, config):
+        # B6 F-2 근접 핀: the pullback test above is one-sided (no distance), and THIS family fills at
+        # the market mark — so a rung the price already left by more than the permitted band widths
+        # would be chased, not scaled into.
+        return None
+    if not _ladder_dip_hold_resume(
+        side, band, candles, window=config.add_confirm_window_bars
+    ):
+        return None  # no confirmed dip-hold-resume inside the window (터치≠확정 / 이탈≠눌림)
     return PlannedAddLeg(
         leg_id=rung_id, band=band, target_near_edge=read.target_near_edge
     )
@@ -608,6 +675,7 @@ __all__ = [
     "elect_secondary_read",
     "secondary_add_band",
     "secondary_add_cap_reached",
+    "secondary_chase_beyond_band",
     "secondary_permission",
     "secondary_support_fact",
     "secondary_rung_id",

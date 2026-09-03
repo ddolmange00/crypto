@@ -105,7 +105,12 @@ EXPECTED_POLICY: dict[Situation, tuple[Priority, ManageAction]] = {
     # B4 macro-favorable hold (대표님 2026-07-20): a soft P4 observability HOLD for a macro-aligned
     # winner; its real "hold longer" effect is the service ManageHoldContext seam, not this action.
     Situation.MACRO_FAVORABLE_HOLD: (P4, ManageAction.HOLD),
-    Situation.TARGET_ZONE_REACHED: (P4, ManageAction.HOLD),
+    # M1-2 (2026-09-03): the declared TARGET coordinate is a P3 partial now — the touch opens the
+    # decision and the degree seam picks the branch (bank the declared target vs. trail the runner).
+    # The base action stated here is the CONSERVATIVE leg; the TIGHTEN_STOP alternate is exercised in
+    # test_priority_models. The INVALIDATION judgment zone deliberately stays a P4 observation
+    # (see the M1-3 판정 note in priority._POLICY).
+    Situation.TARGET_ZONE_REACHED: (P3, ManageAction.PARTIAL_EXIT),
     Situation.INVALIDATION_ZONE_APPROACHED: (P4, ManageAction.HOLD),
     Situation.NO_MATERIAL_CHANGE: (P4, ManageAction.HOLD),
     Situation.PLANNED_LADDER_READY: (P5, ManageAction.ADD_PARTIAL),
@@ -526,8 +531,8 @@ def test_three_way_debt_degraded_kill_flattens_when_the_g_flag_is_on():
 
 
 def test_pyramid_block_set_is_the_intended_p3_caution_facts():
-    """The B1 pyramid 끝물 exclusion set (_PYRAMID_BLOCK_SITUATIONS) must be exactly the P3 caution/
-    adverse facts a pyramid must never be assembled beside, and must not silently drift.
+    """The 끝물 exclusion set (_PYRAMID_BLOCK_SITUATIONS) must be exactly the facts a DISCRETIONARY
+    add (pyramid / secondary) must never be assembled beside, and must not silently drift.
 
     A pyramid rides the augmentation lane, which fires only beside a benign HOLD/TIGHTEN_STOP elect. The
     REAL gap the 2-lens found: three P3 facts (REGIME_TRANSITION / TIME_BUDGET_EXHAUSTED /
@@ -535,6 +540,12 @@ def test_pyramid_block_set_is_the_intended_p3_caution_facts():
     by the ≤P2 production gate). EXHAUSTION_GIVEBACK (P3 TIGHTEN base) reaches it too. PROFIT_BARRIER_
     REJECTION is P3 PARTIAL (defense-in-depth: it elects a reduce so the lattice already skips the lane,
     but it is the S3b barrier-exit signal and belongs semantically).
+
+    M2-3 (2026-09-03) adds INVALIDATION_ZONE_APPROACHED, the one P4 member. The membership rule is
+    therefore stated below as "not-P4, OR the invalidation zone" rather than a flat "all P3": that
+    fact's own policy row named the gap ("the consumer this fact actually lacks is a risk-INCREASE
+    block, not a reduce") and P4/HOLD is precisely why nothing else catches it — the ≤P2 production
+    gate is below it and a P4 HOLD *is* the benign elect the augmentation lane rides.
     """
     from auto_trade.manage.models import ACTION_RISK_ORDER
     from auto_trade.manage.service import _PYRAMID_BLOCK_SITUATIONS
@@ -546,12 +557,19 @@ def test_pyramid_block_set_is_the_intended_p3_caution_facts():
             Situation.REGIME_TRANSITION,
             Situation.TIME_BUDGET_EXHAUSTED,
             Situation.EVENT_WINDOW_APPROACHING,
+            Situation.INVALIDATION_ZONE_APPROACHED,
         }
     )
-    # Every member is P3 — below (≤P2) the production gate already blocks the add; above (P4) is a
-    # benign hold, not a caution.
-    for sit in _PYRAMID_BLOCK_SITUATIONS:
+    # Every member is P3 (a caution the production gate misses) except the invalidation zone, which
+    # is P4/HOLD and is in the set for the opposite reason — its band is the benign elect itself.
+    for sit in _PYRAMID_BLOCK_SITUATIONS - {Situation.INVALIDATION_ZONE_APPROACHED}:
         assert _POLICY[sit].priority is Priority.P3_PROFIT_PROTECT, sit
+    assert (
+        _POLICY[Situation.INVALIDATION_ZONE_APPROACHED].priority is Priority.P4_HOLD
+    )
+    assert (
+        _POLICY[Situation.INVALIDATION_ZONE_APPROACHED].action is ManageAction.HOLD
+    ), "무효화 존은 여전히 HOLD 다 — 리스크 증가만 막고 축소를 새로 만들지 않는다"
     # The three genuinely-reach-the-lane facts each soften to a TIGHTEN_STOP (benign) elect.
     for sit in (
         Situation.REGIME_TRANSITION,

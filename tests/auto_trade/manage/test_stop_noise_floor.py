@@ -303,3 +303,65 @@ def test_exit_substitute_tighten_is_not_blocked_by_the_gate() -> None:
     assert is_exit_substitute_tighten(Situation.TIME_BUDGET_EXHAUSTED) is True
     assert is_exit_substitute_tighten(Situation.EXHAUSTION_GIVEBACK) is False
     assert is_exit_substitute_tighten(Situation.TREND_ALIVE) is False
+
+
+# ── M1-1 (2026-09-03): 트레일 전용 proof 문턱 분리 ────────────────────────────────────────────
+#
+# 라이브 실측(manage 저널 3,582행): tighten abstain 1위가 ``no_stop_candidate:below_proof`` 491건.
+# 러너 스톱이 **0.5R 을 아직 못 찍었다는 이유로** 전혀 전진하지 못했고, 손실 8건 중 7건이 최초
+# 넓은 스톱에서의 스톱아웃(``premature_stop``)이었다. 0.5R 은 원래 **리스크 증가**(피라미드)와
+# **실현**(신호 축소)의 증거 바인데, 리스크를 **줄이는** 보호 이동까지 같은 바에 묶여 있었다.
+
+
+def test_the_trail_arms_below_the_shared_proof_bar() -> None:
+    """M1-1 핵심: 피크가 0.2R~0.5R 구간이면 이제 트레일이 무장한다(예전엔 below_proof abstain).
+
+    이 구간은 "리스크를 늘려도 되나"(0.5R)의 답은 아직 NO 지만, "보호 스톱을 노이즈 하한 밖으로
+    옮겨도 되나"의 답은 이미 YES 다 — 하한 클램프가 있는 한 이른 래칫이 코인플립 청산이 될 수 없다.
+    """
+    entry_stop = MARK * (1 - 0.01)
+    frame = _Frame(Side.LONG, current_stop=entry_stop)
+    candidate = MARK * (1 - 0.005)  # 하한(0.303%) 밖 = 하한이 구속하지 않는 정상 후보
+    mid_peak = 0.3  # trail_proof_r(0.2) 이상, min_proven_r(0.5) 미만
+
+    assert CONFIG.trail_proof_r < mid_peak < CONFIG.min_proven_r
+    assert noise_floored_stop(frame, _candles(), CONFIG, candidate, mid_peak) == pytest.approx(
+        candidate
+    )
+    # 문턱 아래는 여전히 abstain — 게이트가 사라진 것이 아니라 **낮아졌을 뿐**이다.
+    assert noise_floored_stop(
+        frame, _candles(), CONFIG, candidate, CONFIG.trail_proof_r - 0.01
+    ) is None
+
+
+def test_the_lower_trail_bar_never_glues_the_stop_to_the_mark() -> None:
+    """문턱을 낮춘 대가를 하한이 받는다 — 0.2R 짜리 어린 러너도 스톱이 마크에 붙지 않는다.
+
+    2026-07-22 실사고(스톱 −0.032%, 왕복비용 안쪽)의 재발 방지는 proof 게이트가 아니라
+    ``noise_floor_distance`` 다. 게이트를 낮췄으니 그 사실을 여기서 명시적으로 잠근다.
+    """
+    frame = _Frame(Side.LONG, current_stop=None)
+    glued = MARK * (1 - 0.00032)  # 실사고가 실제로 설치했던 −0.032%
+
+    floored = noise_floored_stop(frame, _candles(), CONFIG, glued, CONFIG.trail_proof_r)
+
+    assert floored is not None
+    assert abs(MARK - floored) == pytest.approx(_floor())
+    assert floored < glued  # 마크에서 **멀어지는** 방향으로만 교정된다
+
+
+def test_the_risk_increasing_proof_bars_are_untouched_by_the_split() -> None:
+    """분리의 경계: 리스크를 **늘리거나 실현하는** 두 소비자는 0.5R 그대로다(§7-6 상수 포크 방지)."""
+    from auto_trade.manage.adds import AddConfig
+    from auto_trade.manage.signal_exit import SignalExitConfig
+
+    assert AddConfig().pyramid_proof_r == pytest.approx(CONFIG.min_proven_r)
+    assert SignalExitConfig().min_scale_favorable_r == pytest.approx(CONFIG.min_proven_r)
+    assert CONFIG.trail_proof_r < CONFIG.min_proven_r
+
+
+def test_the_trail_bar_may_never_be_stricter_than_the_shared_one() -> None:
+    """역전 금지: 보호(리스크 감소)가 불타기(리스크 증가)보다 늦게 열리는 구성은 부팅에서 거부."""
+    PayoffConfig(trail_proof_r=0.5)  # 동률은 허용(= 분리 이전 거동)
+    with pytest.raises(ValueError):
+        PayoffConfig(trail_proof_r=0.51)

@@ -223,7 +223,67 @@ _POLICY = {
     # flattens (they win by priority); it only surfaces the macro tailwind in the journal and, when
     # it is the lone fact, keeps the conservative HOLD. Never P0-P2 (soft-only lock, tested).
     Situation.MACRO_FAVORABLE_HOLD: _PolicyEntry(Priority.P4_HOLD, ManageAction.HOLD),
-    Situation.TARGET_ZONE_REACHED: _PolicyEntry(Priority.P4_HOLD, ManageAction.HOLD),
+    # M1-2 (2026-09-03 라이브 실측 수술): P4 HOLD -> P3 PROFIT_PROTECT / PARTIAL_EXIT with a
+    # TIGHTEN_STOP conviction alternate — the TP ladder's first rung, restored WITHOUT reviving
+    # "어디 닿으면 딱".
+    #
+    # WHAT WAS MEASURED. 3,582 live manage decisions produced 13 actions (0.36%). Both winning
+    # exit_reviews closed as ``missed_runner`` and 7 of 8 losses as ``premature_stop``, i.e. the
+    # runner leg was never banked NOR ratcheted. ``TP1_REACHED`` fired ZERO times because every
+    # weapon declares an ``ExitPolicy`` and ``manage_execution`` then suppresses ``take_profit_1``
+    # (scenario/materializer moves that same ``payoff.targets[0].band`` onto
+    # ``ExitPolicy.structural_ceiling`` — the coordinate did not disappear, it MOVED here). So the
+    # only surviving consumer of a declared profit target was this P4 observation, and a P4 HOLD
+    # cannot produce an action by construction.
+    #
+    # WHY THIS IS NOT THE PRE-S3 PRICE TOUCH. The S3 demotion (설계 §3.3 #1) was right about the
+    # LEGACY fact: a raw ``take_profit_1`` touch carried no judgment input at all. This coordinate
+    # does — it exists only for a scenario that declared thesis_kind / style / runner_fraction, so
+    # the degree seam has something to judge. The touch OPENS the decision and the judgment picks
+    # the branch: picture gone -> bank the declared target (fraction = ``tp1_scaleout_fraction``,
+    # degree-modulated, keeping a runner); picture intact -> TIGHTEN_STOP, i.e. ratchet the runner's
+    # SL at the target instead of selling it. That is the same ``(base, conviction_action)`` idiom
+    # ``REGIME_TRANSITION`` / ``EVENT_WINDOW_APPROACHING`` already use.
+    #
+    # HONEST SCOPE (§3-N): what is MEASURED is that the declared target had no consumer that could
+    # act. Whether either branch improves realized economics is NOT measured and must not be claimed
+    # until the 09 cohort splits on ``MANAGE_POLICY_VERSION`` v3/v4. The trail branch in particular
+    # is not new behaviour for a position that also fires TREND_ALIVE — it only guarantees the
+    # ratchet gets the tick when that P4 fact does not fire.
+    #
+    # LATCHING. ``mark >= target_edge`` stays true for the rest of the position's life, so this fact
+    # is in ``_PARTIAL_BUDGET_CAPPED_SITUATIONS`` below: it banks once against the durable runner
+    # floor and then RELEASES the election so the P4 trail keeps ratcheting (the c527 frozen-SL
+    # class). Without that membership a latching P3 partial freezes the SL — the exact defect the
+    # 2026-08-11 slice fixed for REGIME/ADVERSE.
+    Situation.TARGET_ZONE_REACHED: _PolicyEntry(
+        Priority.P3_PROFIT_PROTECT,
+        ManageAction.PARTIAL_EXIT,
+        conviction_action=ManageAction.TIGHTEN_STOP,
+    ),
+    # M1-3 (2026-09-03) 판정: STAYS P4 HOLD — a proposed promotion to a P3 PARTIAL (reduce when the
+    # picture dies, hold when it lives) was REJECTED on the live evidence, and the reasoning is
+    # recorded here so the same proposal is not re-litigated from the fire count alone.
+    #
+    # The trigger was real: 332 live fires, 0 actions — the largest pure-observation bucket in the
+    # manage journal. But "fires without acting" is this fact's DESIGN (MF7: the coordinate opens
+    # judgment), and three measurements say an earlier reduce here is the wrong consumer:
+    #   1. The live loss distribution is already 7-of-8 ``premature_stop``. The system is exiting
+    #      losers too EARLY, not too late; a reduce at the judgment line — which sits INSIDE the hard
+    #      invalidation by the scenario's own noise buffer (ports.py) — moves every one of those
+    #      exits earlier still.
+    #   2. Three consecutive slices (2026-07-23 closed-bar confirm / 07-24 decisiveness / 07-25
+    #      reclaim-hold) exist to STOP flattening at this boundary on a wick, after 4 measured cases
+    #      of "-0.445R stop-out then +0.63R recovery". A partial at the judgment line re-opens that
+    #      class one buffer-width earlier, and none of those three guards apply to it.
+    #   3. It contradicts a co-firing planned rung. The declared ladder buys exactly this pullback,
+    #      and the P3 band does not trip the <=P2 ``blocking_fact_present`` gate, so the tick would
+    #      both SELL and BUY the same coordinate (concrete repro:
+    #      ``test_ladder_fires_end_to_end.py::test_invalidation_judgment_zone_can_hold_and_still_
+    #      assemble_confirmed_second_entry``).
+    # The consumer this fact actually lacks is a risk-INCREASE block, not a reduce: it is absent from
+    # ``service._PYRAMID_BLOCK_SITUATIONS``, so an add can still be assembled while price sits in the
+    # invalidation judgment zone. That set is owned by ``manage/service.py`` (outside this slice).
     Situation.INVALIDATION_ZONE_APPROACHED: _PolicyEntry(Priority.P4_HOLD, ManageAction.HOLD),
     Situation.NO_MATERIAL_CHANGE: _PolicyEntry(Priority.P4_HOLD, ManageAction.HOLD),
 }
@@ -327,11 +387,19 @@ _REALIZED_REDUCE_SOFTEN_SITUATIONS = frozenset(
 # 의미론). 캡 **적용** 범위는 2026-09-02 부터 service 의 조립 지점이 소유하며(SIGNAL_DECAY 제외
 # 격자 partial 전체 — 예전의 predicate ``is_partial_budget_capped_situation`` 은 그 게이트가
 # 유일한 소비자여서 함께 은퇴), 이 집합은 캡 범위가 아니라 "latch 하는 3종의 선출 해제"만 정한다.
+# M1-2 (2026-09-03): ``TARGET_ZONE_REACHED`` joins for exactly the reason above, and it is the
+# archetype of this set rather than an exception. It is a LATCHING coordinate read (``mark >=
+# target_edge`` stays true for the rest of the position's life — zone_facts.py) with NO producer-side
+# self-latch to fall back on, so a spent partial would hold the P3 election forever and starve the P4
+# trail (the c527 frozen-SL class). Membership is also why the promotion needs no new durable
+# "already banked" flag: the durable runner floor (``tp1_residual_floor``) bounds the reduction and
+# the release hands the tick back to the ratchet once that floor is reached.
 _PARTIAL_BUDGET_CAPPED_SITUATIONS = frozenset(
     {
         Situation.REGIME_TRANSITION,
         Situation.ADVERSE_LIQUIDITY_SHIFT,
         Situation.EVENT_WINDOW_APPROACHING,
+        Situation.TARGET_ZONE_REACHED,
     }
 )
 
@@ -415,8 +483,14 @@ _MANUAL_ONLY_SUPPRESS_SITUATIONS = frozenset(
 #:   (무효화·기각조건은 **무기가 진입 시점에 선언한** 사망 조건이다)
 #: * 선언된 시계 좌표: SCENARIO_EXPIRED · TIME_BUDGET_EXHAUSTED (도면/차터가 선언한 만료 — 종결)
 #: * 계획 rung 회수: SCALE_IN_INVALIDATED (선언된 사다리의 은퇴; 노출을 늘리지 않는다)
+#: * 선언된 목표 좌표: TARGET_ZONE_REACHED — M1-2 로 액션을 갖게 됐지만 **분류 축은 그대로**다
+#:   (액션의 모양이 아니라 출처가 축이다): 이 좌표는 무기가 진입 시점에 선언한 도면
+#:   (``ExitPolicy.structural_ceiling`` = 시나리오의 첫 목표 밴드)에서 오고, 이 모드에서는 완화
+#:   권한이 닫히므로(``degree_permits_alternate=False``) 격자는 **선언된 좌표에서 선언된 축소**만
+#:   집행한다 = 매뉴얼-only 의 정의 그대로. ⚠️ 채점 영향: 이 모드의 리플레이는 이제 목표대에서
+#:   부분청산을 집행한다(이전엔 HOLD) — ``MANAGE_POLICY_VERSION`` v4 가 구/신 코호트를 가른다.
 #: * 무행동 관측(HOLD 선출): TP1_REACHED · SECONDARY_SIGNAL_SUPPORTS · MACRO_FAVORABLE_HOLD ·
-#:   TARGET_ZONE_REACHED · INVALIDATION_ZONE_APPROACHED · NO_MATERIAL_CHANGE
+#:   INVALIDATION_ZONE_APPROACHED · NO_MATERIAL_CHANGE
 _MANUAL_ONLY_KEEP_SITUATIONS = frozenset(
     {
         Situation.LIQUIDATION_IMMINENT,

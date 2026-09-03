@@ -280,6 +280,23 @@ def resolve_leg_sizing(
         ),
     )
     remaining_cluster_cash = heat.cluster_remaining_cash[candidate_cluster]
+    # PER-LEG MARGIN FOOTPRINT (2026-09-03 live post-mortem). The leverage solver below picks the
+    # LOWEST leverage that fits the leg into its margin basis (``ceil``), so a basis equal to the WHOLE
+    # remaining budget made every entry swallow 50~100% of it (``initial_margin ∈ (basis/2, basis]``):
+    # live the budget went $5,000 → $2,334 → $44 → 0 in three entries and the next 52 evaluations were
+    # refused, i.e. ``max_leverage`` was a no-op and the bot was a one-position bot. The basis is now
+    # the per-LEG footprint (``RiskLimits.per_leg_margin_fraction``): every risk-increasing leg —
+    # LEG1, a ladder LEG2, an ADD unit — may carry at most one footprint of margin, so a position grows
+    # in footprint-sized units and the remaining budget (``remaining_margin_cash``, which already nets
+    # every open position's margin) still bounds the portfolio. Same-symbol margin is deliberately NOT
+    # netted here: a per-POSITION cap would have let LEG1 consume the whole footprint and left every
+    # follow-on leg a zero basis (quant REFUTE S3-3). This changes only which leverage carries the SAME
+    # notional: every notional cap, the liquidation-buffer solver and ``max_leverage`` still bound the
+    # leg as before. ``None`` dial → basis == remaining budget → byte-identical.
+    margin_basis = min(
+        remaining_margin_cash,
+        portfolio.equity * limits.effective_per_leg_margin_fraction,
+    )
     if remaining_group_risk_cash > 0:
         _, remaining_group_notional = quantity_from_risk(
             equity=portfolio.equity,
@@ -340,12 +357,20 @@ def resolve_leg_sizing(
     non_margin_notional_cap = min(candidates.values())
     if zero_capacity_reason is not None and non_margin_notional_cap <= 0:
         return _traced(trace, zero_capacity_reason, candidates)
+    if margin_basis <= 0:
+        # An exhausted margin budget is NOT a liquidation-buffer problem: the solver would return 0
+        # for a zero basis and the old code reported that as ``liquidation_buffer_unavailable``
+        # (live: 52 such denies while the buffer still admitted 41x). Name the real cause, and record
+        # the margin candidate as the EMPTY cap so the trace keeps its documented semantic ("absent
+        # margin_capacity" = died on a pre-margin budget; here the margin budget itself is the 0 cap).
+        candidates["margin_capacity"] = 0.0
+        return _traced(trace, "margin_capacity_exhausted", candidates)
     safe_leverage = isolated_stop_leverage_cap(
         geometry=geometry,
         bracket=bracket,
         max_leverage=limits.max_leverage,
         notional_cap=non_margin_notional_cap,
-        available_margin_cash=remaining_margin_cash,
+        available_margin_cash=margin_basis,
         liquidation_buffer_fraction=limits.liquidation_buffer_fraction,
     )
     if safe_leverage < 1:
@@ -357,9 +382,9 @@ def resolve_leg_sizing(
             forced_leverage, safe_leverage, rel_tol=1e-12, abs_tol=1e-12
         ):
             return _traced(trace, "position_leverage_exceeds_safe", candidates)
-        candidates["margin_capacity"] = remaining_margin_cash * forced_leverage
+        candidates["margin_capacity"] = margin_basis * forced_leverage
     else:
-        candidates["margin_capacity"] = remaining_margin_cash * safe_leverage
+        candidates["margin_capacity"] = margin_basis * safe_leverage
     allowed_notional = min(candidates.values())
     if not math.isfinite(allowed_notional) or allowed_notional <= 0:
         return _traced(trace, capacity_exhausted_reason, candidates)
@@ -394,6 +419,22 @@ def resolve_leg_sizing(
     quantized_quantity = bracket.quantize_quantity(quantity)
     if not bracket.meets_venue_minimums(quantized_quantity, geometry.entry_price):
         return _traced(trace, "below_venue_minimum", candidates)
+    if forced_leverage is None and limits.min_size_fraction_of_intent > 0:
+        # ECONOMIC SIZE FLOOR (2026-09-03 live post-mortem): a leg the caps have shrunk to a crumb of
+        # its intended risk is dust — full fees, a full-R ledger outcome and a symbol lock for no
+        # position decision. Measured on the quantized quantity (what would actually be submitted)
+        # against the ``trade_risk`` target. This is a DENY reason like any other from 06's point of
+        # view; whether it is retryable is the ENTRY LANE's contract (``app/entry_execution`` holds the
+        # intent on this reason instead of consuming it — a 06 ``RISK_DENIED`` would otherwise retire
+        # the leg, quant REFUTE S2-1). ADD legs on the pinned-leverage path have their own unit floor
+        # (``min_add_fraction_of_open``).
+        intended_risk_cash = target_notional * geometry.stop_fraction
+        if (
+            intended_risk_cash > 0
+            and risk_from_quantity(quantized_quantity, geometry)
+            < limits.min_size_fraction_of_intent * intended_risk_cash
+        ):
+            return _traced(trace, "size_below_economic_floor", candidates)
     if quantized_quantity != quantity:
         # Re-derive the dependent exposure from the quantized quantity on the SAME product the
         # approval's own consistency check uses (``notional == quantity * entry_price``), so the
@@ -401,9 +442,6 @@ def resolve_leg_sizing(
         quantity = quantized_quantity
         allowed_notional = quantity * geometry.entry_price
     risk_cash = risk_from_quantity(quantity, geometry)
-    margin_basis = remaining_margin_cash
-    if margin_basis <= 0:
-        return _traced(trace, "margin_capacity_exhausted", candidates)
     if forced_leverage is not None:
         # Leverage is fixed to the position's; margin_capacity already capped allowed_notional at
         # remaining_margin * forced_leverage, so initial_margin <= remaining_margin_cash holds.

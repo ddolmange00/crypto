@@ -184,12 +184,100 @@ def test_ladder_rejects_chase_band_above_entry_long():
     assert Situation.PLANNED_LADDER_READY not in _situations(facts)
 
 
-def test_ladder_rejects_stale_retouch_close_outside_band():
-    # S2-2: a bar that dipped into the band but CLOSED above it (reclaimed) is a breakout, not a rung
-    # resume -> no fire. (A subsequent bare live-mark re-entry cannot reuse a stale in-band bar.)
+def test_ladder_confirms_a_reclaim_close_the_old_in_band_needle_rejected():
+    # M2-1 (the retired S2-2 clause): a bar that dipped into the rung and CLOSED ABOVE it used to be
+    # read as "a breakout, not a rung resume" and refused. That is the strongest possible hold on a
+    # ~1-profile-bin band, and refusing it is what made the confirmation a needle. It now CONFIRMS —
+    # while the live mark is still what pins the fill to the rung (see the mark-not-in-band test).
     reclaim = _candle(open_=92.0, high=97.0, low=90.5, close=96.0)  # close 96 > band high 95
     facts = _classify(frame=_frame(mark_price=94.0), candles=(reclaim,))
+    assert Situation.PLANNED_LADDER_READY in _situations(facts)
+
+
+def _win_bar(minutes_ago, *, open_, high, low, close) -> CandleBar:
+    """A closed bar ``minutes_ago`` minutes back (M3 organ) — for multi-bar window fixtures."""
+    return CandleBar(
+        open_time=NOW - timedelta(minutes=minutes_ago + 3),
+        close_time=NOW - timedelta(minutes=minutes_ago),
+        open=open_, high=high, low=low, close=close, volume=5.0,
+    )
+
+
+def test_ladder_confirms_when_the_dip_happened_earlier_in_the_window():
+    # M2-1 core: the dip and the 확인봉 no longer have to be the SAME bar. Bar 1 dips into the rung
+    # (low 90.5) and closes RED; bar 2 never reaches the rung but closes GREEN above it. Neither bar
+    # alone satisfies the old single-bar rule, and together they are the ordinary "눌림 → 재개" shape.
+    dipped_red = _win_bar(3, open_=94.0, high=95.0, low=90.5, close=92.0)
+    resumed = _win_bar(0, open_=95.2, high=96.5, low=95.1, close=96.2)
+    facts = _classify(
+        frame=_frame(mark_price=94.0), candles=(dipped_red, resumed)
+    )
+    assert Situation.PLANNED_LADDER_READY in _situations(facts)
+
+
+def test_ladder_window_is_invalidated_by_an_adverse_close_past_the_rung():
+    # The discipline that replaces the in-band-close needle: ANY bar in the window that CLOSED below
+    # the rung (LONG) means the structure was LOST, not tested — the window is void even though a dip
+    # and a green last bar are both present (이탈 ≠ 눌림).
+    lost = _win_bar(3, open_=92.0, high=94.0, low=88.0, close=89.0)  # close 89 < band low 90
+    resumed = _win_bar(0, open_=91.0, high=94.5, low=90.8, close=94.0)
+    facts = _classify(frame=_frame(mark_price=94.0), candles=(lost, resumed))
     assert Situation.PLANNED_LADDER_READY not in _situations(facts)
+
+
+def test_ladder_window_dial_bounds_how_far_back_a_dip_counts():
+    # The window is a real recency bound, not decoration: the same three bars confirm at the default
+    # (3) and abstain at window=1, because the only dip sits outside the 1-bar window.
+    dipped = _win_bar(6, open_=94.0, high=95.0, low=90.5, close=92.5)
+    drifted = _win_bar(3, open_=95.5, high=96.0, low=95.2, close=95.4)
+    resumed = _win_bar(0, open_=95.6, high=97.0, low=95.5, close=96.8)
+    bars = (dipped, drifted, resumed)
+    assert Situation.PLANNED_LADDER_READY in _situations(
+        _classify(frame=_frame(mark_price=94.0), candles=bars)
+    )
+    assert Situation.PLANNED_LADDER_READY not in _situations(
+        _classify(
+            frame=_frame(mark_price=94.0),
+            candles=bars,
+            config=AddConfig(add_confirm_window_bars=1),
+        )
+    )
+
+
+def test_ladder_confirmation_window_must_be_a_positive_int():
+    from auto_trade.manage.adds import _ladder_dip_hold_resume
+
+    for bad in (0, -1, True, 1.5):
+        with pytest.raises(ValueError):
+            _ladder_dip_hold_resume(
+                Side.LONG, (90.0, 95.0), (_LADDER_BAR_LONG,), window=bad
+            )
+    for bad in (0, -1, True):
+        with pytest.raises(ValueError):
+            AddConfig(add_confirm_window_bars=bad)
+
+
+def test_ladder_window_short_symmetry():
+    # SHORT mirror of both halves: an earlier spike INTO the rung (105, 110) + a red last bar
+    # confirms; a close ABOVE the rung anywhere in the window voids it.
+    short_rung = PlannedAddLeg(leg_id="ladder-rung-1", band=(105.0, 110.0))
+    spiked = _win_bar(3, open_=104.0, high=106.0, low=103.5, close=105.5)
+    resumed = _win_bar(0, open_=105.0, high=105.4, low=103.0, close=104.0)
+    assert Situation.PLANNED_LADDER_READY in _situations(
+        _classify(
+            frame=_frame(side=Side.SHORT, mark_price=107.0),
+            planned_add_leg=short_rung,
+            candles=(spiked, resumed),
+        )
+    )
+    lost = _win_bar(3, open_=109.0, high=112.0, low=108.0, close=111.0)  # close 111 > hi 110
+    assert Situation.PLANNED_LADDER_READY not in _situations(
+        _classify(
+            frame=_frame(side=Side.SHORT, mark_price=107.0),
+            planned_add_leg=short_rung,
+            candles=(lost, resumed),
+        )
+    )
 
 
 # ==================== dynamic composite favorability gate ====================
@@ -669,13 +757,28 @@ def test_cushion_bound_worked_case_trail_stays_alive_where_a_full_unit_freezes_i
     assert bounded_peak >= PayoffConfig().min_proven_r
     assert unbounded_peak == pytest.approx(0.3)  # < 0.5 -> the trail freezes
 
-    # ...and that difference IS the trail gate, not an abstract number: the same tighten candidate is
-    # ACCEPTED at the bounded peak and abstains BELOW_PROOF at the unbounded one.
+    # ...and the bound is still what keeps the position PROVEN on the shared bar, which is what the
+    # pyramid's own gate (``pyramid_proof_r``) reads for the NEXT unit.
+    #
+    # M1-1 (2026-09-03) 정직화: the cushion no longer coincides with the TRAIL's gate. The trail now
+    # arms at ``trail_proof_r`` (0.2 — a risk-REDUCING bar), so the unbounded 0.3 peak this case was
+    # written around does NOT freeze the trail any more. The cushion therefore became STRICTER than
+    # the trail requires — deliberately left that way in this slice: relaxing it would enlarge ADDs,
+    # a risk-INCREASING change with no mandate. What is locked here is the direction: the cushion
+    # preserves the shared bar, and the trail's own (lower) bar is cleared by BOTH peaks.
     frame = _trail_frame()
     candles = _trail_candles()
-    accepted = noise_floored_stop_outcome(frame, candles, PayoffConfig(), 100.0, bounded_peak)
-    frozen = noise_floored_stop_outcome(frame, candles, PayoffConfig(), 100.0, unbounded_peak)
+    cfg = PayoffConfig()
+    assert cfg.trail_proof_r < cfg.min_proven_r
+    accepted = noise_floored_stop_outcome(frame, candles, cfg, 100.0, bounded_peak)
     assert accepted.stop is not None and accepted.reason != STOP_ABSTAIN_BELOW_PROOF
+    still_trailing = noise_floored_stop_outcome(frame, candles, cfg, 100.0, unbounded_peak)
+    assert still_trailing.reason != STOP_ABSTAIN_BELOW_PROOF
+    # The bar an unbounded 1:1 unit DOES break is the shared one the pyramid gate re-reads.
+    assert unbounded_peak < cfg.min_proven_r <= bounded_peak
+    frozen = noise_floored_stop_outcome(
+        frame, candles, cfg, 100.0, cfg.trail_proof_r - 0.01
+    )
     assert frozen.stop is None and frozen.reason == STOP_ABSTAIN_BELOW_PROOF
 
 
@@ -1037,3 +1140,53 @@ def test_composite_cap_stale_peak_below_fav_clamps_to_fav():
     assert proof_preserving_add_quantity_cap(
         0.8, 1.0, proof_r=0.5, max_favorable_r=0.3
     ) == pytest.approx(0.6, rel=1e-6)
+
+
+# ── B6 F-1: 트레일 바(0.2R)까지 함께 잠그는 2-bar min (2026-09-03) ──────────────────────
+# M1-1 이 트레일 무장 바를 0.5R -> 0.2R 로 분리한 뒤, 캡만 0.5R 로 판정하면
+# peak ∈ [0.2, 0.5) 구간에서 "트레일은 무장됐는데 캡은 꺼짐"이 된다.
+
+
+def test_cap_binds_on_the_trail_bar_while_the_pyramid_bar_is_unproven():
+    """peak 0.35R: 피라미드 바(0.5)로는 미증명(None)이지만 트레일(0.2)은 이미 무장 —
+    캡은 트레일 바 기준으로 물려 체결 후 peak_R_post 가 그 바 아래로 안 내려간다."""
+    single_bar = proof_preserving_add_quantity_cap(0.35, 1.0, proof_r=0.5)
+    assert single_bar is None  # 구 거동 = 무제한
+    cap = proof_preserving_add_quantity_cap(0.35, 1.0, proof_r=0.5, trail_proof_r=0.2)
+    assert cap == pytest.approx(0.75, rel=1e-6)
+    # 체결이 mark(=peak)에서 나면 peak_R_post = fav·Q/(Q+q) — 트레일 바 이상이어야 한다.
+    peak_post = 0.35 * 1.0 / (1.0 + cap)
+    assert peak_post >= 0.2
+
+
+def test_cap_is_none_below_every_bar():
+    """peak 0.15R: 트레일 바(0.2)에도 못 미치면 잃을 proof 자체가 없다 — 종전대로 None."""
+    assert (
+        proof_preserving_add_quantity_cap(0.15, 1.0, proof_r=0.5, trail_proof_r=0.2)
+        is None
+    )
+
+
+def test_the_pyramid_bar_still_governs_once_the_position_is_proven_on_it():
+    """peak 0.7R: 피라미드 바에서 이미 증명된 포지션은 그 바의 판정이 트레일 불변식을 함의한다
+    (peak_post ≥ 0.5 > 0.2). 트레일 바를 더해도 값은 종전 그대로여야 한다."""
+    legacy = proof_preserving_add_quantity_cap(0.7, 1.0, proof_r=0.5)
+    both = proof_preserving_add_quantity_cap(0.7, 1.0, proof_r=0.5, trail_proof_r=0.2)
+    assert legacy == both == pytest.approx(0.4, rel=1e-6)
+
+
+def test_the_trail_bar_does_not_tighten_the_proven_runner_pullback_arm():
+    """B5 F-2 코호트 무변경 잠금: peak 0.8 ≥ proof 0.5 > fav 0.4 는 피라미드 바가 이미
+    유한 바운드(3.0Q, 착지 peak_post = 0.5)를 싣는다. 여기에 트레일 바의 ARM-1(비관적
+    fill-at-peak) 모델을 겹치면 1.0Q 로 3배 조여지는데, 그 조임 뒤엔 지켜야 할 불변식이
+    없다 — 이전 슬라이스가 의도적으로 연 코호트를 조용히 되돌리지 않는다."""
+    governed = proof_preserving_add_quantity_cap(
+        0.4, 1.0, proof_r=0.5, max_favorable_r=0.8, trail_proof_r=0.2
+    )
+    assert governed == pytest.approx(3.0, rel=1e-6)
+
+
+def test_cap_rejects_a_degenerate_trail_bar():
+    """트레일 바도 proof_r 과 같은 계약(유한·양수) — 조용한 무시 금지."""
+    with pytest.raises(ValueError):
+        proof_preserving_add_quantity_cap(0.7, 1.0, proof_r=0.5, trail_proof_r=0.0)

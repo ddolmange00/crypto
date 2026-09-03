@@ -571,7 +571,7 @@ def test_terminal_full_recovery_crash_before_settlement_remains_blocked_and_conv
         client_order_id=harness.client_order_id,
     )
     assert harness.effect_store.stage_passive_conflict_resolution(request)
-    proof = _proof_for_harness(harness, request, filled=18.0)
+    proof = _proof_for_harness(harness, request, filled=15.0)
     assert proof.terminal_reason == "filled"
     assert harness.effect_store.record_passive_recovery_proof(proof)
     lease = SqliteOwnershipStore(harness.path).acquire(
@@ -606,8 +606,8 @@ def test_terminal_full_recovery_crash_before_settlement_remains_blocked_and_conv
     assert row is not None and row.coverage_state == "ok" and row.working is False
     projection = harness.effect_store.read_projection(harness.client_order_id)
     assert projection.status is ExecutionStatus.FILLED
-    assert projection.cumulative_filled_quantity == pytest.approx(18.0)
-    assert projection.protected_quantity == pytest.approx(18.0)
+    assert projection.cumulative_filled_quantity == pytest.approx(15.0)
+    assert projection.protected_quantity == pytest.approx(15.0)
     assert harness.scenario_store.read_ready_intents() == ()
     assert harness.effect_store.passive_conflict_resolution_outcome(request.command_id)
 
@@ -653,8 +653,8 @@ def test_recovered_expiry_runs_declared_taker_fallback_before_applied_outcome(
     assert report.filled == 1 and report.intent_errors == ()
     projection = harness.effect_store.read_projection(harness.client_order_id)
     assert projection.status is ExecutionStatus.FILLED
-    assert projection.cumulative_filled_quantity == pytest.approx(18.0)
-    assert projection.protected_quantity == pytest.approx(18.0)
+    assert projection.cumulative_filled_quantity == pytest.approx(15.0)
+    assert projection.protected_quantity == pytest.approx(15.0)
     assert harness.scenario_store.read_ready_intents() == ()
     row = harness.effect_store.read_passive_order(harness.client_order_id)
     assert row is not None and row.coverage_state == "ok" and row.working is False
@@ -695,7 +695,7 @@ def test_terminal_settlement_then_finalize_crash_is_swept_without_ready_intent(
         client_order_id=harness.client_order_id,
     )
     assert harness.effect_store.stage_passive_conflict_resolution(request)
-    proof = _proof_for_harness(harness, request, filled=18.0)
+    proof = _proof_for_harness(harness, request, filled=15.0)
     assert harness.effect_store.record_passive_recovery_proof(proof)
 
     first = harness.pipeline.run_once(ENTRY_NOW + timedelta(seconds=10))
@@ -752,7 +752,7 @@ def test_pre_cancel_recovery_fill_is_accepted_and_finalize_crash_is_swept(tmp_pa
     )
     assert harness.effect_store.stage_passive_conflict_resolution(request)
     assert harness.effect_store.record_passive_recovery_proof(
-        _proof_for_harness(harness, request, filled=18.0)
+        _proof_for_harness(harness, request, filled=15.0)
     )
     harness.effect_store.authority_store().trip("test kill after passive claim")
 
@@ -767,12 +767,12 @@ def test_pre_cancel_recovery_fill_is_accepted_and_finalize_crash_is_swept(tmp_pa
     assert interrupted.intent_errors and "simulated crash" in interrupted.intent_errors[0][1]
     passive = harness.effect_store.read_passive_order(harness.client_order_id)
     assert passive is not None and passive.coverage_state.startswith("recovering:")
-    assert passive.state.filled_quantity == pytest.approx(18.0)
+    assert passive.state.filled_quantity == pytest.approx(15.0)
     assert passive.terminal_reason == "filled"
     projection = harness.effect_store.read_projection(harness.client_order_id)
     assert projection.status is ExecutionStatus.FILLED
-    assert projection.cumulative_filled_quantity == pytest.approx(18.0)
-    assert projection.protected_quantity == pytest.approx(18.0)
+    assert projection.cumulative_filled_quantity == pytest.approx(15.0)
+    assert projection.protected_quantity == pytest.approx(15.0)
     assert harness.effect_store.passive_conflict_resolution_outcome(request.command_id) is None
 
     swept = harness.pipeline.run_once(ENTRY_NOW + timedelta(seconds=11))
@@ -814,7 +814,7 @@ def test_pre_cancel_recovery_completes_existing_partial_and_protection(
     )
     assert harness.effect_store.stage_passive_conflict_resolution(request)
     assert harness.effect_store.record_passive_recovery_proof(
-        _proof_for_harness(harness, request, filled=18.0)
+        _proof_for_harness(harness, request, filled=15.0)
     )
     harness.effect_store.authority_store().trip("kill after confirmed partial")
 
@@ -829,12 +829,12 @@ def test_pre_cancel_recovery_completes_existing_partial_and_protection(
     assert report.filled == 1 and report.intent_errors == ()
     passive = harness.effect_store.read_passive_order(harness.client_order_id)
     assert passive is not None and passive.coverage_state == "ok"
-    assert passive.state.filled_quantity == pytest.approx(18.0)
+    assert passive.state.filled_quantity == pytest.approx(15.0)
     projection = harness.effect_store.read_projection(harness.client_order_id)
     assert projection.status is ExecutionStatus.FILLED
-    assert projection.cumulative_filled_quantity == pytest.approx(18.0)
-    assert projection.protected_quantity == pytest.approx(18.0)
-    assert sum(_active_protections(harness).values()) == pytest.approx(18.0)
+    assert projection.cumulative_filled_quantity == pytest.approx(15.0)
+    assert projection.protected_quantity == pytest.approx(15.0)
+    assert sum(_active_protections(harness).values()) == pytest.approx(15.0)
     assert _reservation_state(harness.path, _reservation_id(harness)) == "consumed"
     outcome = harness.effect_store.passive_conflict_resolution_outcome(request.command_id)
     assert outcome is not None and "economically_converged" in outcome.detail
@@ -868,7 +868,7 @@ def test_followup_gap_supersedes_old_recovery_and_allows_a_fresh_disposition(
     )
     assert harness.effect_store.stage_passive_conflict_resolution(request)
     assert harness.effect_store.record_passive_recovery_proof(
-        _proof_for_harness(harness, request, filled=18.0)
+        _proof_for_harness(harness, request, filled=15.0)
     )
     harness.effect_store.authority_store().trip("kill before recovery convergence")
     cancel_at = ENTRY_NOW + timedelta(seconds=10)
@@ -973,7 +973,7 @@ def test_expired_conflict_reservation_is_preserved_for_verified_recovery_fill(
         client_order_id=harness.client_order_id,
     )
     assert harness.effect_store.stage_passive_conflict_resolution(request)
-    proof = _proof_for_harness(harness, request, filled=18.0)
+    proof = _proof_for_harness(harness, request, filled=15.0)
     assert harness.effect_store.record_passive_recovery_proof(proof)
 
     recovered = harness.pipeline.run_once(late + timedelta(seconds=5))
@@ -983,8 +983,8 @@ def test_expired_conflict_reservation_is_preserved_for_verified_recovery_fill(
     assert row is not None and row.coverage_state == "ok" and row.working is False
     projection = harness.effect_store.read_projection(harness.client_order_id)
     assert projection.status is ExecutionStatus.FILLED
-    assert projection.cumulative_filled_quantity == pytest.approx(18.0)
-    assert projection.protected_quantity == pytest.approx(18.0)
+    assert projection.cumulative_filled_quantity == pytest.approx(15.0)
+    assert projection.protected_quantity == pytest.approx(15.0)
     assert _reservation_state(harness.path, _reservation_id(harness)) == "consumed"
     assert harness.effect_store.passive_conflict_resolution_outcome(request.command_id)
 

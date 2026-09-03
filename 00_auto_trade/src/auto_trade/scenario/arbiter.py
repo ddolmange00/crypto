@@ -100,11 +100,19 @@ class OpportunityArbiter:
         if not ordered:
             return ArbitrationDecision(ArbitrationAction.FLAT, (), (), "no_candidates")
         if heat_budget.unknown_reason is not None:
+            # CARRY the producer's own diagnosis. ``risk/heat.project_heat`` names exactly why the
+            # budget is unknown (``portfolio_heat_unknown_stop:<position_id>`` — an open position
+            # with no active protective STOP, or one whose stop already sits through the mark; or
+            # ``portfolio_heat_unregistered_cluster:<id>``), and collapsing all of them to the bare
+            # verdict destroyed the only evidence at the one surface that logs it. Live 2026-09-03:
+            # 19 batch-wide defers whose cause is now unrecoverable because this line dropped it.
+            # ``risk/engine`` and ``risk/management`` already carry the same string colon-prefixed,
+            # so a reader splits on ':' for the class and keeps the tail for the instance.
             return ArbitrationDecision(
                 ArbitrationAction.DEFER,
                 (),
                 tuple(sorted(candidate.scenario_id for candidate in ordered)),
-                "heat_budget_unavailable",
+                f"heat_budget_unavailable:{heat_budget.unknown_reason}",
             )
 
         deferred = []

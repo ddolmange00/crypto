@@ -186,6 +186,13 @@ class ShadowFill:
     source_frame_id: str
     benchmark_price: float
     book_digest: str
+    # E-6 (2026-09-03 관측 갭): 이 체결을 만든 북의 top-of-book. ``slippage_bps`` 는
+    # ``benchmark_price``(=밴드 reference) 대비라서 "시장이 선언 좌표에서 얼마나 벗어났나"를
+    # 재는 값이지 실행 슬리피지가 아니다 — 두 성분(시장 변위 = best quote - benchmark,
+    # 실행분 = 체결가 - best quote)은 이 두 필드가 있어야 사후 분리된다. ``ShadowBook`` 이
+    # 양쪽 depth 비어있음·crossed 를 거부하므로 taker 경로에서는 항상 채워진다.
+    book_best_bid: float
+    book_best_ask: float
 
     @property
     def partial(self) -> bool:
@@ -258,6 +265,8 @@ def simulate_aggressive_fill(
         source_frame_id=book.source_frame_id,
         benchmark_price=reference_price,
         book_digest=book.content_digest,
+        book_best_bid=book.bids[0].price,
+        book_best_ask=book.asks[0].price,
     )
 
 

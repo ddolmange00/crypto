@@ -235,3 +235,38 @@ def test_shipped_example_file_matches_current_defaults():
     for field in _SCALARS:
         assert getattr(got, field) == getattr(defaults, field), field
     assert dict(got.style_base_r) == dict(defaults.style_base_r)
+
+
+def test_per_position_margin_footprint_dial_is_injected_and_defaults_to_the_whole_budget():
+    # 2026-09-03 실가동 부검: 레버리지 솔버가 "맞는 최저 레버리지"를 고르므로 기준이 총 예산이면
+    # 첫 진입이 예산의 50~100% 를 삼킨다. 포지션당 발자국 다이얼은 미주입이면 종전 거동(None →
+    # max_total_margin_fraction) 이고, 주입하면 총 예산 안에서만 허용된다.
+    unset = _risk_limits_from_tuning(_cfg(), round_trip_fee_fraction=_FEE)
+    assert unset.per_leg_margin_fraction is None
+    assert unset.effective_per_leg_margin_fraction == pytest.approx(
+        unset.max_total_margin_fraction
+    )
+    got = _risk_limits_from_tuning(
+        _cfg(**{"risk.per_leg_margin_fraction": 0.1}), round_trip_fee_fraction=_FEE
+    )
+    assert got.per_leg_margin_fraction == pytest.approx(0.1)
+    assert got.effective_per_leg_margin_fraction == pytest.approx(0.1)
+    # 총 예산보다 큰 발자국은 조용한 no-op 이 아니라 부팅 거부(2차 방어).
+    with pytest.raises(ValueError, match="per_leg_margin_fraction"):
+        _risk_limits_from_tuning(
+            _cfg(**{"risk.per_leg_margin_fraction": 0.8}), round_trip_fee_fraction=_FEE
+        )
+    with pytest.raises(ValueError):
+        _cfg(**{"risk.per_leg_margin_fraction": 1.5})
+
+
+def test_economic_size_floor_dial_is_injected_and_cannot_be_switched_off_from_the_file():
+    assert _risk_limits_from_tuning(_cfg(), round_trip_fee_fraction=_FEE).min_size_fraction_of_intent == (
+        pytest.approx(0.25)
+    )
+    got = _risk_limits_from_tuning(
+        _cfg(**{"risk.min_size_fraction_of_intent": 0.4}), round_trip_fee_fraction=_FEE
+    )
+    assert got.min_size_fraction_of_intent == pytest.approx(0.4)
+    with pytest.raises(ValueError):
+        _cfg(**{"risk.min_size_fraction_of_intent": 0.0})

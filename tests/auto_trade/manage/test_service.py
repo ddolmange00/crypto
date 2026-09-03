@@ -30,10 +30,16 @@ from auto_trade.manage.models import (
 from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.manage.service import (
+    ADD_DEFER_CELL_KEY_SIDE_MISMATCH,
+    ADD_DEFER_NO_ADD_BAND,
+    ADD_DEFER_NO_CELL_KEY,
+    ADD_DEFER_NO_PERMISSION,
+    ADD_DEFER_NO_QUANTITY,
     REASON_ADD_INTENT_ASSEMBLED,
     REASON_ADD_LANE_DEFERRED,
     REASON_HOLD,
     ManageTickPlan,
+    add_lane_deferred_reason,
     _assemble_add_intent,
     _assemble_directive,
     _regime_alignment,
@@ -468,7 +474,8 @@ def test_planned_ladder_without_cell_key_defers_the_intent() -> None:
     assert plan.decision.action is ManageAction.ADD_PARTIAL
     assert plan.add_intent is None
     assert plan.add_lane_deferred is True
-    assert plan.reason == REASON_ADD_LANE_DEFERRED
+    # M2-4: the deferral names its CAUSE — this fixture withholds the learning cell key.
+    assert plan.reason == add_lane_deferred_reason(ADD_DEFER_NO_CELL_KEY)
 
 
 def test_disqualifier_tick_produces_no_add_fact_at_all() -> None:
@@ -616,7 +623,58 @@ def test_risk_increasing_add_without_cell_key_or_leg_is_a_typed_deferred_skip() 
         directive_ttl_sec=_TTL,
     )
     assert intent is None
-    assert reason == REASON_ADD_LANE_DEFERRED
+    # M2-4: cell_key is checked first, so THIS fixture's cause is the missing cell key; the sibling
+    # test below pins the permission cause so the two can never collapse back into one bucket.
+    assert reason == add_lane_deferred_reason(ADD_DEFER_NO_CELL_KEY)
+
+
+def test_every_add_deferral_cause_gets_its_own_journal_reason() -> None:
+    """M2-4: five structurally different refusals used to share ONE opaque string.
+
+    Live consequence (manage journal, 2026-09-03): 366 ``add_lane_deferred_42i`` rows with no way to
+    tell "no learning cell" from "no permission" from "no band" from "no quantity" — four causes with
+    four different investigations. Each now names itself, and this test is the anti-collapse lock:
+    every cause must be DISTINCT, and all must share the prefix so a prefix census keeps working.
+    """
+    from auto_trade.manage.adds import PlannedAddLeg
+    from auto_trade.manage.models import ProposedGeometry
+    from auto_trade.scenario.edge import CellKey
+
+    band_geometry = ProposedGeometry(add_band=(90.0, 95.0))
+    long_cell = CellKey(strategy_id="strat-1", regime="trend", side=Side.LONG, style="swing")
+    short_cell = CellKey(strategy_id="strat-1", regime="trend", side=Side.SHORT, style="swing")
+    planned = PlannedAddLeg(leg_id="ladder-rung-1", band=(90.0, 95.0))
+
+    def _reason(**kwargs) -> str:
+        _, reason = _assemble_add_intent(
+            _add_decision(geometry=kwargs.pop("geometry", band_geometry)),
+            _frame(_position()),
+            now=NOW,
+            directive_ttl_sec=_TTL,
+            **kwargs,
+        )
+        return reason
+
+    causes = {
+        ADD_DEFER_NO_CELL_KEY: _reason(cell_key=None, planned_add_leg=planned),
+        ADD_DEFER_NO_PERMISSION: _reason(cell_key=long_cell, planned_add_leg=None),
+        ADD_DEFER_CELL_KEY_SIDE_MISMATCH: _reason(
+            cell_key=short_cell, planned_add_leg=planned
+        ),
+        ADD_DEFER_NO_ADD_BAND: _reason(
+            cell_key=long_cell, planned_add_leg=planned, geometry=None
+        ),
+        ADD_DEFER_NO_QUANTITY: _reason(
+            cell_key=long_cell, planned_add_leg=planned, max_add_quantity=0.0
+        ),
+    }
+    for cause, reason in causes.items():
+        assert reason == f"{REASON_ADD_LANE_DEFERRED}:{cause}", cause
+    assert len(set(causes.values())) == len(causes), "두 원인이 같은 문자열로 무너졌다"
+    # The bare prefix is no longer produced by any path (the census is fully subtyped).
+    assert REASON_ADD_LANE_DEFERRED not in set(causes.values())
+    with pytest.raises(ValueError):
+        add_lane_deferred_reason("  ")
 
 
 def test_risk_increasing_add_assembles_intent_with_cell_key_and_planned_leg() -> None:
@@ -1041,4 +1099,14 @@ def test_zeno_cap_gate_is_situation_wide_except_signal_decay() -> None:
     assert "is_partial_budget_capped_situation(" not in source
     # 은퇴한 predicate 가 부활해 이원화되지 않게 — 집합 자체(해제 루프 소유)는 남는다.
     assert not hasattr(priority_module, "is_partial_budget_capped_situation")
-    assert len(priority_module._PARTIAL_BUDGET_CAPPED_SITUATIONS) == 3
+    # 집합의 내용을 명시로 잠근다(개수보다 강하다 — 무엇이 들어가고 빠졌는지가 계약이다).
+    # M1-2 로 목표대 좌표가 합류: 래칭 P3 partial 인데 생산자 self-latch 가 없어 선출을 놓지
+    # 않으면 러너 SL 이 영구 동결된다(c527 클래스).
+    assert priority_module._PARTIAL_BUDGET_CAPPED_SITUATIONS == frozenset(
+        {
+            Situation.REGIME_TRANSITION,
+            Situation.ADVERSE_LIQUIDITY_SHIFT,
+            Situation.EVENT_WINDOW_APPROACHING,
+            Situation.TARGET_ZONE_REACHED,
+        }
+    )
