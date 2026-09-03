@@ -58,7 +58,7 @@ from auto_trade.app.snapshot_registry import CoherentSnapshotRegistry
 from auto_trade.app.entry_execution import EntryExecutionPipeline
 from auto_trade.app.exit_execution import ExitExecutionPipeline
 from auto_trade.app.manage_execution import ManageExecutionPipeline
-from auto_trade.app.types import TickContext
+from auto_trade.app.types import SLOW_REDUCER_RUN_SECONDS, TickContext
 from auto_trade.app.watch import run_scenario_watch_tick
 from auto_trade.entry.invalidation import InvalidationEvaluatorRegistry
 from auto_trade.entry.trigger import TriggerEvaluatorRegistry
@@ -118,7 +118,8 @@ class RuntimeQuiescenceTimeout(TimeoutError):
 # background executor 는 다중 스레드에 macro timeout 90s 가 상한이라 훨씬 느슨하게 잡는다
 # (gamma 10s 자체 예산·수집 GET 은 수십 초가 정상 범위일 수 있음).
 _SLOW_REDUCER_WAIT_SECONDS: float = 1.0
-_SLOW_REDUCER_RUN_SECONDS: float = 2.0
+#: 틱-내부 phase 계측(manage_execution)과 공유하는 SSOT — app.types 소유.
+_SLOW_REDUCER_RUN_SECONDS: float = SLOW_REDUCER_RUN_SECONDS
 _SLOW_BACKGROUND_WAIT_SECONDS: float = 5.0
 _SLOW_BACKGROUND_RUN_SECONDS: float = 30.0
 

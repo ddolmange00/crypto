@@ -83,6 +83,7 @@ from auto_trade.app.entry_service import (
     _client_order_id,
 )
 from auto_trade.app.execution_capture import ExecutionCapture
+from auto_trade.app.types import PhaseStopwatch
 from auto_trade.app.ports import PortfolioSnapshotPort
 from auto_trade.entry.execution_policy import (
     DEFAULT_PASSIVE_MAX_WAIT_SECONDS,
@@ -398,6 +399,19 @@ class EntryExecutionPipeline:
         return result
 
     def run_once(self, now: datetime) -> EntryExecutionReport:
+        # 결함 B 는 manage 만의 병이 아니다 — entry 본체도 라이브에서 2.70s·4.09s 로 실측됐고
+        # (2026-09-03 slow-op WARN), 네 레인은 같은 단일 reducer 스레드를 공유한다. 한 레인만
+        # 계측하면 원인이 다른 레인일 때 이 로그는 아무 숫자도 내지 않는다(§3-K · quant REFUTE
+        # S2-3). ``finally`` 소유 = 예외로 끝난 틱도 내역을 남긴다(S1-1).
+        phases = PhaseStopwatch("entry", logger)
+        try:
+            return self._run_once(now, phases)
+        finally:
+            phases.log_if_slow()
+
+    def _run_once(
+        self, now: datetime, phases: PhaseStopwatch
+    ) -> EntryExecutionReport:
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("now must be timezone-aware")
 
@@ -417,6 +431,7 @@ class EntryExecutionPipeline:
         # CONSUMED intent. The store also accepts an already-reaped intent only when every
         # durable economic projection below proves convergence, so deployments that crashed
         # in the old reap-before-discovery ordering can heal on their next tick.
+        phases.mark("recovery_scan")
         recovery_finalizations = (
             self._effect_store.passive_recoveries_ready_to_finalize()
         )
@@ -424,10 +439,12 @@ class EntryExecutionPipeline:
             self._effect_store.intent_ids_with_protection_debt()
             | self._effect_store.intent_ids_with_unsettled_passive()
         )
+        phases.mark("intent_reap")
         reaped = self._scenario_store.reap_intents(
             now, protected_intent_ids=protected_intent_ids
         )
         self._effect_store.reap_expired_reservations(now)
+        phases.mark("ready_read")
         intents = self._scenario_store.read_ready_intents()
         if not intents and not recovery_finalizations:
             return EntryExecutionReport(
@@ -450,6 +467,8 @@ class EntryExecutionPipeline:
         # uses ``now`` (== the reaper/lease instant), so as_of == now clears the risk engine's
         # ``portfolio_snapshot_from_future`` guard and keeps the checkpoint watermark
         # nondecreasing.
+        phases.mark("lease_acquire")
+        phases.note_units(len(intents))
         lease = self._lease_store.acquire(
             _EFFECT_OUTBOX_KEY, self._lease_owner_id, now, self._lease_ttl
         )
@@ -460,6 +479,7 @@ class EntryExecutionPipeline:
         # intent but before the resolution outcome was finalized. Such a command is no longer
         # reachable through ``read_ready_intents``; finish it from durable convergence facts
         # under the same fence before processing new intents.
+        phases.mark("recovery_finalize")
         for command_id in recovery_finalizations:
             try:
                 self._effect_store.finalize_passive_conflict_recovery(
@@ -471,7 +491,9 @@ class EntryExecutionPipeline:
                 )
         for intent in intents:
             try:
+                phases.mark("portfolio_read")
                 portfolio = self._portfolio_port.current(now)
+                phases.mark("process_intent")
                 outcome = self._process_intent(intent, portfolio, lease, now)
                 tally[outcome] += 1
             except Exception as exc:  # per-intent isolation — never abort the tick

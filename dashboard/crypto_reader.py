@@ -3317,6 +3317,25 @@ _LOG_TAIL_MAX_LINES = 2000        # 응답 1건이 가져갈 수 있는 최대 �
 _LOG_TAIL_DEFAULT_LINES = 200
 _LOG_TAIL_MAX_BYTES = 512 * 1024  # 파일 끝에서 이만큼만 읽는다 — 로그가 GB 라도 응답시간 일정
 _LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+#: 로그 한 줄에서 레벨을 읽는다 — **두 포맷을 모두** 받는다. 봇은 2026-09-03 부터
+#: ``2026-09-03T00:49:51.986Z WARNING auto_trade.app.x: msg`` 로 찍지만(시각 축 신설),
+#: ``v3_runtime.log`` 는 append 라 같은 파일에 구 포맷(``WARNING:auto_trade.app.x:msg``)
+#: 줄이 함께 남아 있다. 구 판정은 ``line.startswith("WARNING:")`` 라 새 줄을 **전부 탈락**
+#: 시켰다 — 오류가 쏟아지는 중에도 "경고+/오류만" 화면이 빈 채로 정상처럼 보이는
+#: 조용한 폴백(§3-O②, safety REFUTE 2026-09-03 채택).
+_LOG_LEVEL_RE = re.compile(
+    r"^(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s+)?"
+    r"(DEBUG|INFO|WARNING|ERROR|CRITICAL)[\s:]"
+)
+
+
+def _log_line_level(line: str) -> Optional[str]:
+    """줄의 로깅 레벨(없으면 None) — 포맷 무관."""
+
+    match = _LOG_LEVEL_RE.match(line)
+    return match.group(1) if match is not None else None
+
+
 _LOG_FILES = {"runtime": "v3_runtime.log", "dashboard": "dashboard.log"}
 
 # 크레덴셜 마스킹 — 2026-07-21 실측으로 현재 v3_runtime.log 에 토큰은 **없다**(텔레그램 발신은
@@ -3394,7 +3413,7 @@ def _read_log_tail(
     q = str(query or "").strip()
     picked = []
     for line in raw:
-        if lvl and lvl in _LOG_LEVELS and not line.startswith(f"{lvl}:"):
+        if lvl and lvl in _LOG_LEVELS and _log_line_level(line) != lvl:
             continue
         if q and q.lower() not in line.lower():
             continue
@@ -3754,10 +3773,11 @@ def _audit_dust_fills(runtime_db: Path) -> dict[str, Any]:
 def _audit_log_signals(log_path: Path) -> list[dict[str, Any]]:
     """로그 기반 재발 신호 2종 — reducer 헛 kill · 전 심볼 unusable.
 
-    **한계를 먼저 밝힌다:** ``v3_runtime.log`` 는 로깅 포맷에 asctime 이 없어 **줄마다 시각이
-    없다**(실측). 따라서 "언제"로는 자를 수 없고, 대신 **"현재 프로세스의 부팅 이후 구간"**으로
-    자른다 — 부팅 마커(``runtime phase -> reconciling``)의 마지막 출현 이후 줄들이 곧 현재 실행분.
-    이 기준을 화면에도 그대로 적는다(시각을 지어내지 않는다).
+    **한계를 먼저 밝힌다:** ``v3_runtime.log`` 는 append 라 **시각 축 신설(2026-09-03) 이전에
+    찍힌 줄에는 시각이 없다**. 따라서 파일 전체를 "언제"로 자를 수는 없고, 대신 **"현재
+    프로세스의 부팅 이후 구간"**으로 자른다 — 부팅 마커(``runtime phase -> reconciling``)의
+    마지막 출현 이후 줄들이 곧 현재 실행분. 이 기준을 화면에도 그대로 적는다(시각을 지어내지
+    않는다). 신 포맷 줄만 남는 시점에는 시간 슬라이스로 승격 가능하다(이월).
     """
     reducer: dict[str, Any] = {
         "key": "reducer_kill_trip",
@@ -3766,7 +3786,7 @@ def _audit_log_signals(log_path: Path) -> list[dict[str, Any]]:
             f"현재 프로세스 부팅 이후 구간에서 '{_REDUCER_KILL_MARKER}' 줄을 세고 0 이어야 정상 "
             f"(부팅 경계 = 마지막 '{_BOOT_MARKER}' 줄)"
         ),
-        "source": "logs/v3_runtime.log (줄 단위 · 로그에 타임스탬프 없음)",
+        "source": "logs/v3_runtime.log (줄 단위 · 부팅 마커 기준 구간 — 구 포맷 줄은 무시각)",
         "fixed_at": _FIX_BOOT_KILL_UTC,
         "count_current_boot": None, "verdict": "미확인", "detail": None, "sample": None,
     }
@@ -5340,7 +5360,8 @@ def _offline_state(reason: str, data_dir: Path | None = None) -> dict[str, Any]:
 #     runtime/learning)에도 funnel 사유 집계 저장이 없다 — infra/flow_observations.py 는 가격/OI/taker/
 #     funding 시계열이지 funnel 사유가 아니며(실측), scan.py 는 ScanReport 를 **로그로만** 내보내고 어떤
 #     store 에도 persist 하지 않는다(app/scan.py:308 `logger.info("scan[...")` — .record() 없음). 게다가
-#     이 로그는 **줄마다 타임스탬프가 없다**(포맷 `INFO:name:message` — 실측) → 사유는 KST 일로 못 자른다.
+#     이 로그는 2026-09-03 이전 줄에 타임스탬프가 없다(구 포맷 `INFO:name:message` — 실측) → 과거분을
+#     섞으면 사유를 KST 일로 못 자른다.
 #     따라서 funnel 사유는 '현재 실행 구간(부팅 이후)'으로만 정직하게 집계하고(_audit_log_signals 선례),
 #     '오늘 0진입 종목'은 fills 로 일 슬라이스가 되므로 그것만 일 단위로 낸다(지어낸 일 슬라이스 0).
 
@@ -6001,8 +6022,8 @@ class CryptoReader:
 
           * graded(성적)  = learning.sqlite3 exit_reviews closed_at 을 KST 일로 버킷(진짜 일 슬라이스).
           * entries(진입) = runtime.sqlite3 shadow_account_fills action='entry' 를 KST 일로 버킷.
-          * missed(놓친것)= v3_runtime.log scan 라인 funnel(로그 무타임스탬프 → '현재 실행 구간' 정직
-                            표기) + 오늘 0진입 종목(universe − 오늘 진입 심볼, 이건 일 슬라이스 가능).
+          * missed(놓친것)= v3_runtime.log scan 라인 funnel(구 포맷 줄은 무시각 → '현재 실행 구간'
+                            정직 표기) + 오늘 0진입 종목(universe − 오늘 진입 심볼, 일 슬라이스 가능).
         """
         now = datetime.now(timezone.utc)
         learning_db = _v3_learning_db_path()

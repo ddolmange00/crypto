@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import time
 from dataclasses import dataclass
 from enum import Enum
 from typing import Optional, Tuple
@@ -54,6 +56,12 @@ DEFAULT_MANAGE_INTERVAL_SECONDS: float = 5.0
 DEFAULT_MANAGE_TIMEOUT_SECONDS: float = 4.0
 DEFAULT_KILL_INTERVAL_SECONDS: float = 10.0
 DEFAULT_KILL_TIMEOUT_SECONDS: float = 8.0
+
+# 느린 블로킹 본체를 WARN 으로 지목하는 임계 — reducer 풀(entry/exit/manage/kill)의 run 기준.
+# ``app.ticks`` 의 레인 계측과 ``app.manage_execution`` 의 틱-내부 phase 계측이 **같은 임계**를
+# 써야 한다: 레인 로그가 "manage 3.2s" 를 찍은 그 틱이 곧 phase 내역을 남긴 틱이어야 두 줄을
+# 짝지어 읽을 수 있다(임계가 갈라지면 내역 없는 WARN·WARN 없는 내역이 생긴다 — §3-J).
+SLOW_REDUCER_RUN_SECONDS: float = 2.0
 # maker E tape collector lane (dial key = ``execution.passive_poll_interval_seconds`` — 설계
 # SSOT §② 가 execution 패밀리로 명명). 10s = 설계 engineering default: active-maker-only 라
 # 평시(working maker 0) tick 은 sqlite 1회 조회의 no-op 이고, working 시 심볼당 분당 6회
@@ -271,3 +279,114 @@ class ScanReport:
         ``CaptureCompletenessManifest`` slice.
         """
         return sum(outcome.disposition_failed for outcome in self.outcomes)
+
+
+class PhaseStopwatch:
+    """한 레인 틱(manage/entry — 같은 단일 reducer 스레드를 공유한다)의 소요를 **국면별로** 쪼개는 순차 스톱워치 (관측 전용).
+
+    결함 B(entry/exit/manage/kill 네 레인 동기 TimeoutError) 의 비용이 어디인지 확정하기 위한
+    계측이다. 2026-09-03 오프라인 실측으로 세 후보가 이미 기각됐다 — 순수 판정
+    ``run_manage_tick`` 50.0ms/건(n=6, 저장된 실입력 재생) · semantic replay 인코딩 38.2ms/건
+    (n=5) · effect/scenario store 읽기 0~5ms. 4포지션이어도 합이 ~0.36s 인데 라이브 관측은
+    2~5s 라 **90% 가 미귀속**이었고, 그 잔여는 라이브가 아니면 재현되지 않는다(§3-O⑥).
+
+    **합계 = 전체는 산술 항등식이지 커버리지 증거가 아니다** (quant REFUTE S2-4 채택). ``mark``
+    가 직전 구간을 닫고 다음을 여는 텔레스코핑이라 마크를 하나 빼도 합은 그대로다 — 빠진 마크는
+    "구멍"이 아니라 **직전 라벨로의 오귀속**으로 나타나고, 그건 산술로 잡히지 않는다. 그래서
+    라벨-내용 대응은 계약 테스트가 잠그고, 라벨 이름은 **그 구간이 실제로 하는 일**을 가리켜야
+    한다(라벨이 거짓이면 다음 수술이 엉뚱한 곳을 판다 — quant REFUTE S1-2/3/4 채택).
+
+    두 축을 함께 싣는다 (quant REFUTE S2-2 채택): ``perf_counter`` 벽시계는 "느리다"를 말할 뿐
+    "내가 느린가, 남의 락을 기다렸나"를 구분하지 못한다. 같은 구간의 ``thread_time``(이 스레드의
+    CPU) 을 함께 재서 **벽시계≫CPU = 대기**(sqlite 락·네트워크), **벽시계≈CPU = 계산**으로 읽는다.
+    CPU 축의 한계: Windows ``GetThreadTimes`` 는 실질 15.6ms 격자라 수십 ms
+    구간은 0 으로 반올림된다(실측) — 초 단위 틱을 재는 이 용도에선 무해하다.
+    라벨별 통과 횟수도 센다 — 조기반환 경로가 있어 ``positions=N`` 은 각 국면의 실행 횟수가
+    아니고, 그 분모로 나눈 1건당 비용은 거짓이다(quant REFUTE S2-1 채택).
+
+    로그는 틱 전체가 :data:`SLOW_REDUCER_RUN_SECONDS` 를 넘을 때만 1줄 — 정상 틱에서 매 5초
+    로그를 늘리지 않는다.
+    """
+
+    __slots__ = ("_lane", "_logger", "_totals", "_counts", "_cpu", "_opened_at",
+                 "_cpu_at", "_label", "_started_at", "_units", "_logged")
+
+    def __init__(self, lane: str, logger: logging.Logger) -> None:
+        self._lane = lane
+        self._logger = logger
+        self._started_at = time.perf_counter()
+        self._opened_at = self._started_at
+        self._cpu_at = self._thread_cpu()
+        self._label = "prologue"
+        self._totals: dict[str, float] = {}
+        self._counts: dict[str, int] = {}
+        self._cpu: dict[str, float] = {}
+        self._units = 0
+        self._logged = False
+
+    @staticmethod
+    def _thread_cpu() -> float:
+        # thread_time 은 이 스레드의 CPU 시간(Windows/Linux 지원). 없으면 CPU 축만 포기한다.
+        clock = getattr(time, "thread_time", None)
+        return clock() if clock is not None else 0.0
+
+    def mark(self, label: str) -> None:
+        now = time.perf_counter()
+        cpu = self._thread_cpu()
+        self._totals[self._label] = self._totals.get(self._label, 0.0) + (now - self._opened_at)
+        self._cpu[self._label] = self._cpu.get(self._label, 0.0) + (cpu - self._cpu_at)
+        self._counts[label] = self._counts.get(label, 0) + 1
+        self._opened_at = now
+        self._cpu_at = cpu
+        self._label = label
+
+    def note_units(self, count: int) -> None:
+        """이 틱이 다룬 단위 수(manage=포지션 · entry=intent).
+
+        국면 실행 횟수와는 다르다 — 조기반환 경로가 있어 이 값으로 나눈 1건당 비용은 거짓일
+        수 있다. 그래서 라벨마다 통과 횟수를 따로 센다(quant REFUTE S2-1).
+        """
+
+        self._units = count
+
+    def elapsed(self) -> float:
+        return time.perf_counter() - self._started_at
+
+    def log_if_slow(self) -> None:
+        """느린 틱에서만 국면 내역을 남긴다.
+
+        ``run_once`` 의 ``finally`` 에서 불린다 — **예외로 끝난 틱이야말로 찾는 표본**이기
+        때문이다(quant REFUTE S1-1 채택: 실측된 라이브 실패모드가 "수 초 블록 후
+        ``database is locked``" 다). 재호출 시 epilogue 가 자기에게 누적되지 않도록 1회만
+        발화하고(S3-3), 관측이 보호 틱을 깨뜨리지 않도록 fail-soft 다(S3-7 — 이 파일의
+        "an instrument never aborts a protective tick" 관례와 동형).
+        """
+
+        if self._logged:
+            return
+        self._logged = True
+        try:
+            self.mark("epilogue")
+            total = self.elapsed()
+            if total < SLOW_REDUCER_RUN_SECONDS:
+                return
+            breakdown = " ".join(
+                "%s=%.2fs/cpu%.2f(%d)" % (
+                    label, seconds, self._cpu.get(label, 0.0), self._counts.get(label, 0)
+                )
+                for label, seconds in sorted(
+                    self._totals.items(), key=lambda pair: -pair[1]
+                )
+                if seconds >= 0.005
+            )
+            self._logger.warning(
+                "slow %s tick: total %.2fs units=%d | %s",
+                self._lane,
+                total,
+                self._units,
+                breakdown,
+            )
+        except Exception:  # an instrument never aborts a protective tick
+            self._logger.warning(
+                "%s phase instrumentation failed (fail-soft)", self._lane, exc_info=True
+            )

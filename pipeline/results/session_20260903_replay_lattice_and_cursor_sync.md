@@ -50,3 +50,83 @@
 - 정직 표기: promotion-grade 큐 항목(P2-D0/I10a·O6·M7·D1)은 PLAN 에서 여전히 `[~]`/`[ ]` —
   **08-18 이후 진척 0**이다. 커서가 틀렸던 게 아니라 실행선이 옮겨간 사실이 문서에 없었다.
 - `CHECKLIST.md`: 현재 작업·최신 완료 증거 행 갱신 + 대표님 (b) 지시 행 신설.
+
+## 3. ③ 결함 B — 비용 귀속 계측 (수술 1단계)
+
+### 3-a. 실측으로 좁힌 것 (가설 2개를 자체 기각)
+
+선행 세션의 진단은 "reducer 직렬 병목"이었으나 **계측이 그 절반을 기각**했다.
+
+| 구간 | 실측 | 판정 |
+|---|---|---|
+| 큐 대기(직렬 reducer 경합) | slow-op 로그 29건 전부 **queue-wait 0.00~0.06s** | **기각** — 직렬화는 병목이 아니다 |
+| 순수 판정 `run_manage_tick` | **50.0 ms**/건 (n=6 — 저장된 `decision_contexts` 실입력을 `replay_payload_value` 로 복원해 재생) | 기각 |
+| semantic replay 인코딩 | **38.2 ms**/건 (n=5, 동일 방법) | 기각 |
+| effect/scenario store 읽기 | 0~5 ms (라이브 사본 probe — `read_open_protective_positions` 5ms · `read_incomplete_funding_windows` ×6 = 0ms) | 기각 |
+| **나머지 `run_once` 구간** | 4포지션 기준 위 합계 ≈0.36s vs 라이브 관측 **2~5s** → **90% 미귀속** | **미확정 — 라이브 국면 계측으로만 좁혀진다**(§3-O⑥) |
+
+또한 **틱 예산이 실측 비용보다 좁다**: manage/entry = interval 5.0s · timeout **4.0s**
+(`app/types.py`), 관측된 본체 2~5s. scan 레인은 같은 병을 2026-08-08 에 이미 겪고 예산을
+45/40 으로 올린 선례가 있다(`types.py` 주석). **다만 예산 조정은 이번 슬라이스에서 하지
+않는다** — 비용이 정당한지 모르는 채 임계를 올리면 band-aid 다(§3-C).
+
+### 3-b. 배선 (관측 전용 · 판정 무변경)
+
+1. **런타임 로그에 시각 축 신설** — `logging.basicConfig(level=INFO)` 는 `LEVEL:logger:message`
+   라 **줄마다 시각이 없었다**. `2026-09-03T00:49:51.986Z WARNING auto_trade.app.x: msg`
+   (UTC·ms)로 교체. 지연·순서 진단의 전제 도구이며, 직전 세션의 "봇 종료 요청자·시각 무기록"도
+   같은 뿌리다.
+2. **레인 국면 스톱워치** `app/types.PhaseStopwatch` — 순차 마크로 틱을 국면으로 분할,
+   **벽시계와 스레드 CPU 를 함께** 재고(대기 vs 계산 구분), **라벨별 통과 횟수**를 센다.
+   느린 틱(≥ `SLOW_REDUCER_RUN_SECONDS` = 2.0s)에만 WARN 1줄.
+3. **manage 21국면 + entry 7국면** 배선. 발화는 `run_once` 의 `finally` 가 소유한다.
+4. 임계 SSOT = `app/types.SLOW_REDUCER_RUN_SECONDS` — 레인 계측(`app/ticks.py`)과 공유.
+
+### 3-c. 2렌즈 REFUTE 채택분 (검수가 계측을 고쳤다)
+
+`safety-auditor` + `quant-reviewer` 병렬. **S0·S1 채택 0**(차단 사유 없음). 아래는 전부
+"계측이 **거짓 숫자**를 낼 구조"로 지적된 것이고, 실코드 대조 후 **같은 커밋에서 수정**했다.
+
+| 렌즈·등급 | 지적 | 조치 |
+|---|---|---|
+| quant S1-1 | 예외로 끝난 틱은 국면 로그 0줄 — 실측 실패모드가 "수 초 블록 후 `database is locked`" 라 **가장 필요한 표본이 체계적으로 누락** | `run_once` 를 얇은 래퍼로 분리해 `finally` 가 발화 소유 |
+| quant S1-2/3/4 | 라벨-내용 불일치: `apply` 가 최대 10초 공개 depth GET·ADD 06→07 재승인을, `position_frame` 이 포지션당 비풀링 sqlite 재연결(`timeout=10`)을, `group_evidence` 가 durable read 3건을 삼킴 → **다음 수술이 엉뚱한 곳을 판다** | 21국면으로 분해(`kill_authority`·`frame_gate`·`position_marks`·`frame_assemble`·`macro_context`·`add_inputs`·`execute_plan`·`kill_estimate`·`add_lane`·`signal_arrivals` 분리) |
+| quant S2-1 | `positions=N` 은 국면 실행 횟수가 아니다(조기반환 4경로) → 1건당 비용 오독 유도 | 라벨별 통과 횟수 계측·표기(`level_book=1.80s/cpu0.30(3)`) |
+| quant S2-2 | 벽시계만으로는 "내가 느림"과 "남의 락 대기"를 구분 못 함 — 오프라인 3종 기준선과 **모순 귀속** 가능 | `thread_time` CPU 축 병기 |
+| quant S2-4 | 커버리지 테스트가 **항진명제**(텔레스코핑이라 마크를 빼도 합=전체) — 거짓 위안 | 테스트·docstring 정정(합=전체는 항등식임을 명시), 실제 잠금은 **라벨 계약**으로 이전 |
+| quant S3-3/S3-7 | 이중 호출 시 epilogue 자기누적 · "예외 안 던짐" 계약 미강제 | 1회 발화 래치 + `try/except` fail-soft |
+| safety S2 | **로그 포맷 변경이 소비자를 파괴**(§3-O①): `dashboard/crypto_reader.py:3397` 이 `line.startswith("WARNING:")` 라 신 포맷을 전부 탈락 → 데스크 "경고+/오류만" 화면이 **오류가 쏟아지는 중에도 빈 채로 정상처럼** 보임 | 레벨 판정을 포맷 무관 정규식(`_log_line_level`)으로 교체 — **구·신 포맷 공존**(append 로그) 지원 |
+| safety S2 | 그 소비자를 지키는 계약 테스트가 **구 포맷을 하드코딩**해 영원히 초록 | 픽스처를 `_LOG_FORMAT` 으로 실제 포맷해 생성 + 구 포맷 줄 공존 케이스 추가. **뮤테이션 검증**: 필터를 구 판정으로 되돌리면 red 확인 |
+| safety S3 (§3-K) | manage 만 계측 = 예시 하나만 고친 것. entry 도 라이브 2.70s·4.09s 실측 | entry 레인 동형 배선(7국면) + 계약 테스트 |
+| safety S3 | 데스크에 표출되는 "로그에 타임스탬프 없음" 문구 4곳이 거짓이 됨 | 전 인스턴스 정정(구 포맷 줄 한정으로) |
+| safety S3 | 테스트 상대경로 cwd 의존 | `Path(__file__).resolve().parents[3]` |
+
+기각·이월: quant S3-1(`>=0.005` 필터의 침묵 왜곡 — 라벨 13종 유계라 최대 은닉 65ms = 임계의
+3.3%, 구조적 불가) · quant S2-3 잔여(`_reducer_guard` 획득 대기는 여전히 어느 계측에도 안 잡힌다
+— ticks 레인 계측 확장 필요, **이월**) · safety uncertain(`logging.Formatter.converter` 전역
+변경 — 현재 `main()` 을 in-process 로 부르는 코드 0건이라 무해, 배선 생기면 재검토).
+
+### 3-d. 검증
+- `tests/auto_trade/app/test_lane_phase_instrumentation.py` **11 passed**(신설)
+- 데스크 로그 소비자 뮤테이션 검증: 필터를 구 판정으로 되돌리면 `test_logs_tail_...` **red**
+- 로그 라인 실물 확인: `2026-09-03T00:49:51.986Z WARNING auto_trade.app.manage_execution: ...`
+
+### 3-d-2. 자가유발 결함 1건 (기록)
+
+CPU 축 테스트를 **벽시계 대비 비율**로 단정했다가(`cpu > wall/2`) 전체 스위트를 다른 pytest 와
+병렬로 돌리는 순간 red 를 봤다 — 부하가 걸리면 바쁜 구간도 선점당해 벽시계가 CPU 를 앞선다.
+같은 병(§3-G: 측정 환경 ≠ 실제 조건)이라 **CPU 로 목표를 채우는 방식**(`thread_time` 목표까지
+루프 + 벽시계 상한)으로 교체해 부하 무관하게 결정적이 되도록 고쳤다. 원인 = 내가 만든 부하
+(동시 pytest 3개)였고, 라이브 봇도 같은 기기에서 돌고 있었다.
+
+### 3-e. 남은 위험 · 다음 한 걸음
+1. **계측은 재기동해야 발효된다** — 봇은 디스크 코드를 프로세스 시작 시 읽는다. 재기동 =
+   runtime 시작이라 **대표님 명시 승인**이 필요하다(내가 못 하는 이유 = 정책 불변).
+   승인 시 `./ctl bot restart` 후 느린 틱 1건이면 90% 미귀속 구간이 이름으로 지목된다.
+2. 그 로그를 보기 전에는 **타임아웃 예산(4.0s)을 건드리지 않는다** — 비용이 정당하면 예산
+   재산정(scan 45/40 선례)이고, 정당하지 않으면 그 국면 수술이다. 지금 올리면 band-aid.
+3. `_reducer_guard` 획득 대기 미계측(quant S2-3 잔여) — 역방향(scan/kill 이 오래 잡아 manage 가
+   늦음)이면 아직 숫자가 안 나온다.
+4. 별건 티켓: `decision_contexts` 무제한 증식 — 건당 366KB(htf_candles 181KB + level_book 63KB
+   + candles 50KB), **시간당 39.9MB**(가동 5시간 555건 199.6MB), 4포지션 국면은 시간당 53~79MB
+   → 24h 환산 1.3~1.9GB. 인코딩 비용은 38ms 라 틱 지연의 주범은 아니고 **디스크·원장 위생**이다.

@@ -34,6 +34,7 @@ import json
 import logging
 import os
 import sqlite3
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Sequence
@@ -432,8 +433,24 @@ def _kill_clear(data_dir: str, metric: Optional[str]) -> None:
         )
 
 
+#: 런타임 로그 한 줄의 시각 축. 기본 ``basicConfig`` 는 ``LEVEL:logger:message`` 라 **시각이 없었다** —
+#: 결함 B(레인 동기 TimeoutError) 추적에서 slow-op WARN·TimeoutError·스캔 로그를 시간으로 엮을 수
+#: 없었고, 직전 세션의 "stop 요청자·시각 무기록"도 같은 뿌리다. 지연·순서 진단의 전제 도구다.
+#: UTC(+Z) 고정 — 저널·원장·거래소 시각이 전부 UTC 라 로컬시각을 섞으면 대조가 다시 어긋난다
+#: (KST 표시는 데스크가 소유). 밀리초까지 — 틱 예산이 초 단위다.
+_LOG_FORMAT = "%(asctime)s.%(msecs)03dZ %(levelname)s %(name)s: %(message)s"
+_LOG_DATEFMT = "%Y-%m-%dT%H:%M:%S"
+
+
+def _configure_logging() -> None:
+    logging.Formatter.converter = time.gmtime
+    logging.basicConfig(
+        level=logging.INFO, format=_LOG_FORMAT, datefmt=_LOG_DATEFMT
+    )
+
+
 def main(argv: Optional[Sequence[str]] = None) -> None:
-    logging.basicConfig(level=logging.INFO)
+    _configure_logging()
     args = _parse_args(argv)
     if args.command == "kill-manual":
         _kill_manual(args.data_dir, args.reason)

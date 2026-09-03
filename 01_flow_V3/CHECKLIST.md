@@ -123,6 +123,8 @@ tags: [crypto, flow_v3, owner, command, verification]
 
 | 35 | (b) "지금 돌고 있는 봇 그대로를 백테스트로 검증" — 리플레이 채점 권한 개정 (2026-09-03) | ✅ | 리플레이 기본 채점 권한을 고정 상수 매뉴얼-only 에서 **LATTICE(라이브 거울)** 로 개정하고 매뉴얼-only 는 `manage_mode=PLAYBOOK_ONLY` 선택 모드로 강등(`7260e210` — report_version 5/batch_version 7, run_id 가 mode 를 물어 store 미혼합). 배치 재사용 3차 방어(mode 불일치 거부)·런처 `--manage-mode`·데스크 채점 축 분리(`batch_version` 정렬 키·격자 런의 빈 억제 dict 를 "해당 없음"으로 정직화)까지 소비자 전수 배선. 구 Goal §1-B "동적 관리 폐기"는 취소선 처리 — 격자 철거/대체 판정 자체가 의제에서 내려갔다. **비교 금지 계약**: report≤4/batch≤6 = 전부 매뉴얼-only 축 | [증거](../pipeline/results/session_20260903_replay_lattice_and_cursor_sync.md) · 커밋 `7260e210` |
 
+| 36 | "추천 순서대로 진행해" — ①미커밋 커밋 ②커서 동기화 ③결함 B 수술 (2026-09-03) | 🟡 | ①②✅(위 행 35·`1c728a1a`, 전체 회귀 6452 passed). ③ **1단계 = 비용 귀속 계측 완료·재기동 대기(🔒)**: 선행 세션 진단 "reducer 직렬 병목"의 절반을 실측이 기각(큐 대기 29건 전부 0.00~0.06s)했고, 순수 판정 50.0ms/replay 인코딩 38.2ms/store 읽기 0~5ms 도 오프라인 재생으로 기각 — 4포지션 합 ≈0.36s vs 라이브 2~5s 로 **90% 미귀속**. 그래서 ⓐ런타임 로그에 UTC 시각 축 신설(종전 `LEVEL:logger:message` = 시각 부재) ⓑmanage 21국면·entry 7국면 스톱워치(벽시계+스레드CPU+통과횟수, 느린 틱에만 1줄, `finally` 소유) 배선. 2렌즈 REFUTE S0·S1 채택 0 이나 **계측이 거짓 숫자를 낼 구조** 지적 10건을 같은 커밋에서 수정(라벨-내용 불일치 분해·항진 테스트 정정·데스크 로그 소비자 파괴 봉합[뮤테이션 red 확인]·entry 레인 클래스 확장). **타임아웃 예산(5s/4s)은 의도적으로 미변경** — 비용 정당성 확인 전 조정은 band-aid | [증거](../pipeline/results/session_20260903_replay_lattice_and_cursor_sync.md#3-③-결함-b--비용-귀속-계측-수술-1단계) |
+
 ## 갱신 규칙
 
 1. 대표님이 새 구조·기능·정리 지시를 내리면 이 표에 **의도 단위 한 줄**을 추가한다.

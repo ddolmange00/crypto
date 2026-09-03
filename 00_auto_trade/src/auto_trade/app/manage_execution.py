@@ -64,11 +64,13 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
+import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Mapping, NamedTuple, Optional, Protocol, Sequence, Tuple
 
 from auto_trade.app.entry_service import EdgeCalibrationPort, RiskDecisionSink
+from auto_trade.app.types import PhaseStopwatch
 from auto_trade.app.execution_capture import ExecutionCapture
 from auto_trade.app.ports import PortfolioSnapshotPort, ReconcileReport
 from auto_trade.execute.approval import ApprovalContext
@@ -252,6 +254,8 @@ from auto_trade.strategy.models import Side
 logger = logging.getLogger(__name__)
 
 _EFFECT_OUTBOX_KEY = "effect-outbox"
+
+
 _MANAGE_FILL_MODEL = "manage-reduce-fill"
 _MANAGE_PROTECT_MODEL = "manage-protect-new"
 _QTY_TOLERANCE = 1e-12
@@ -1309,10 +1313,23 @@ class ManageExecutionPipeline:
         return result
 
     def run_once(self, now: datetime) -> ManageExecutionReport:
+        # 국면 계측은 ``finally`` 가 소유한다: 예외로 끝난 틱(실측 실패모드 = 수 초 블록 후
+        # ``database is locked``)이야말로 비용 귀속이 가장 필요한 표본이라, 정상 종료 경로에만
+        # 로그를 걸면 찾는 표본이 체계적으로 빠진다(quant REFUTE S1-1 채택).
+        phases = PhaseStopwatch("manage", logger)
+        try:
+            return self._run_once(now, phases)
+        finally:
+            phases.log_if_slow()
+
+    def _run_once(
+        self, now: datetime, phases: PhaseStopwatch
+    ) -> ManageExecutionReport:
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("now must be timezone-aware")
         positions = self._effect_store.read_open_protective_positions()
         snapshots = self._snapshot_source.latest()
+        phases.mark("funding_reconcile")
         # Exact funding facts can be published after a protective close has already retired the
         # position row.  Reconcile the cached public snapshots before the no-position early return,
         # so a fully closed book still repairs its learning economics on the next scan/manage tick.
@@ -1360,11 +1377,14 @@ class ManageExecutionPipeline:
         # live set as the eviction oracle. Done BEFORE the early return so a tick that closed the last
         # position still cleans up (otherwise the latch would only ever be pruned while positions
         # exist, i.e. never at the moment its entries actually become stale).
+        phases.mark("add_latch_prune")
         self._prune_add_frame_latch(
             frozenset(self._position_id(position) for position in positions)
         )
         if not positions:
             return ManageExecutionReport(0, 0, 0, 0, 0, 0, 0)
+        phases.mark("scenario_join")
+        phases.note_units(len(positions))
 
         # Join-gap fix (42i-e): a live position may hold a scenario that has already expired. The
         # TTL reaper preserves that row (``reap_expired``'s ``protected_scenario_ids``), but the
@@ -1379,6 +1399,7 @@ class ManageExecutionPipeline:
                 now, include_scenario_ids=protected_scenario_ids
             )
         }
+        phases.mark("lease_acquire")
         lease = self._lease_store.acquire(
             _EFFECT_OUTBOX_KEY, self._lease_owner_id, now, self._lease_ttl
         )
@@ -1389,7 +1410,9 @@ class ManageExecutionPipeline:
         errors: list[Tuple[str, str]] = []
         for position in positions:
             try:
-                outcome = self._manage_position(position, snapshots, scenarios, lease, now)
+                outcome = self._manage_position(
+                    position, snapshots, scenarios, lease, now, phases=phases
+                )
             except Exception as exc:  # per-position isolation — never abort the tick
                 errors.append(
                     (position.entry_client_order_id, f"{type(exc).__name__}: {exc}")
@@ -1413,7 +1436,10 @@ class ManageExecutionPipeline:
         scenarios: Mapping[str, object],
         lease: OwnerLease,
         now: datetime,
+        *,
+        phases: PhaseStopwatch,
     ) -> _Outcome:
+        phases.mark("kill_authority")
         snapshot = snapshots.get(position.symbol)
         if snapshot is None:
             return _HOLD  # no coherent mark this tick — retried next tick
@@ -1429,6 +1455,7 @@ class ManageExecutionPipeline:
         # second ``flatten_epoch`` re-read (removes the clear/retrip TOCTOU that could attribute a
         # different epoch between the flatten decision and its provenance record, S2).
         kill_exit = self._kill_exit_decision(position.symbol, now)
+        phases.mark("frame_gate")
         kill_exit_required = kill_exit is not None
         # Frame-age gate (layer parity with the watch tick's MANDATORY freshness triple): the manage
         # tick reads ``latest()`` — the freshest published frame — but a frame whose coherent watermark
@@ -1527,6 +1554,7 @@ class ManageExecutionPipeline:
         # MFE ledger), scoped by position_id, BEFORE frame assembly so a peak reached this tick
         # survives a later lower mark (and never bleeds into a co-symbol position). Skipped on an
         # unfresh kill-exit frame (B: the future/stale mark must not enter the MFE ledger).
+        phases.mark("position_marks")
         if not skip_state_mutation:
             self._effect_store.note_position_mark(self._position_id(position), mark)
             # SYMMETRY WITH THE LOSS SIDE (2026-08-11). The mark alone made this peak a ~45s POINT
@@ -1583,6 +1611,7 @@ class ManageExecutionPipeline:
             else:
                 self._execution_capture.reconcile(funding_capture)
         favorable_r, max_favorable_r = self._favorable_r_pair(position, mark)
+        phases.mark("frame_assemble")
         frame = self._assemble_frame(
             position,
             snapshot,
@@ -1596,6 +1625,7 @@ class ManageExecutionPipeline:
         # == the decision's available_at), not wall-clock now — so a macro-influenced action can never
         # be journaled as available before the macro that shaped it (PIT-availability discipline). None
         # when the holder is absent / the context is stale or resolved after the watermark.
+        phases.mark("macro_context")
         macro_context = self._latest_macro_context(frame.observed_at)
         # Build the real level book once (from the SAME published coherent snapshot the scan
         # produced, via the shared config SSOT) and reuse it for BOTH the soft-conviction evidence
@@ -1604,7 +1634,9 @@ class ManageExecutionPipeline:
         # its ATR/swing while the soft evidence reads HTF (H1) candles + this VPVR book; if the M3
         # window is not fetched the trail silently abstains (a valid fail-safe, but the reason lives
         # in the fetch config, not here).
+        phases.mark("level_book")
         level_book = self._level_book(snapshot)
+        phases.mark("group_evidence")
         # Build the soft-group evidence ONCE and feed it to BOTH the conviction synthesizer and the
         # 42i-d soft-fact momentum/structure inputs — one computation, no dual read (§3-J). The
         # regime pair is the coherent snapshot's live regime vs the position's birth regime, and
@@ -1645,6 +1677,7 @@ class ManageExecutionPipeline:
             # S5 (F5 판정 1): a chartered position's pyramid draws from the UNIFIED family budget.
             unit_budget=effective_add_unit_budget(frame.position.charter),
         )
+        phases.mark("add_inputs")
         has_unknown_orders = self._unknown_orders_for(position)
         add_cell_key = self._add_cell_key(stored, snapshot, position.position_side)
         # P2-M6 ③: the symbol's FRESH scenario reads. Derived from the SAME ``scenarios`` map this tick
@@ -1675,6 +1708,7 @@ class ManageExecutionPipeline:
         )
         # S8: the arrival census is read BEFORE the tick (it is now a decision input, not only the
         # journal's) and the SAME read is reused for the decision record below — one read per tick.
+        phases.mark("flow_reads")
         signal_census = self._signal_flow_census(
             frame, regime=snapshot.market_conditions.primary_regime.value
         )
@@ -1686,6 +1720,7 @@ class ManageExecutionPipeline:
         # P2-D0/DC1: read the flow plane exactly once.  The same frozen object drives the pure
         # classifiers and the durable context; a post-decision re-read would be lookahead.
         flow_reads = self._flow_reads(position.symbol, frame.observed_at)
+        phases.mark("decide")
         plan = run_manage_tick(
             frame,
             candles=self._closed_candles(snapshot),
@@ -1790,6 +1825,7 @@ class ManageExecutionPipeline:
                 semantic_replay_overlay_kind="playbook",
                 semantic_replay_overlay_input_json=overlay_input_json,
             )
+        phases.mark("post_decide")
         for entry in plan.journal_entries:
             logger.info(
                 "manage decision position=%s situation=%s action=%s route=%s reason=%s",
@@ -1812,6 +1848,7 @@ class ManageExecutionPipeline:
         # action could (측정은 실행 앞을 막지 않는다).
         # M9-a/M9-b: durably record the ELECTED decision (content SSOT) + a point-in-time 09 reference
         # event (index) alongside the logger line — fail-soft (never aborts the tick, never silent).
+        phases.mark("record_decision")
         self._record_decision(
             plan,
             frame,
@@ -1852,6 +1889,7 @@ class ManageExecutionPipeline:
             flow_reads=flow_reads,
             expected_protection_topology=expected_protection_topology,
         )
+        phases.mark("conformance_fold")
         # S9: fold this tick's conformance into the durable trough (monotone MIN — the
         # ``peak_favorable_price`` twin: idempotent, crash-safe, never rewinds). "그림에서 한 번
         # 크게 벗어났다"는 회복 후에도 관리에 남는다(§6.3) — reader = 차기 슬라이스(S11)의 add
@@ -1878,6 +1916,7 @@ class ManageExecutionPipeline:
                     position_key,
                     exc_info=True,
                 )
+        phases.mark("execute_plan")
         # Execute the elected protective directive first (unchanged reduce/tighten/rearm/hold lane).
         outcome = self._execute_plan(
             plan,
@@ -1908,6 +1947,7 @@ class ManageExecutionPipeline:
         # anchors the record's availability, so the later read can never present as earlier knowledge).
         # ``outcome`` decides whether a flatten demand actually became a flatten — see
         # ``_kill_exit_estimate_case``.
+        phases.mark("kill_estimate")
         self._record_kill_exit_estimate(
             position, frame, mark, favorable_r, kill_exit, now, outcome
         )
@@ -1916,6 +1956,7 @@ class ManageExecutionPipeline:
         # full 06 re-approval + 07 submit -> shadow fill -> ADD-parented protective re-arm. The 08 ADD
         # never bypasses 06 (kill/blended-buffer/protection-debt all re-checked there). Re-read the
         # position AFTER the directive so the ADD sees the post-tighten stop (Turtle: raise then add).
+        phases.mark("add_lane")
         if plan.add_intent is not None:
             # ADD-1 S1: latch the SECONDARY family on this frame as soon as its permission became an
             # intent — the same set-point the pyramid uses (permission issued, not fill observed), so a
@@ -1938,6 +1979,7 @@ class ManageExecutionPipeline:
         # the protective/exit path needs (contention on it is a MEASURED live failure mode —
         # 2026-07-25 database-is-locked). A tick that FLATTENED skips it: the position row is gone, so
         # its arrivals would be born orphaned (the reaper would clear them, but writing them is pointless).
+        phases.mark("signal_arrivals")
         if not outcome.flattened:
             self._record_signal_arrivals(frame, secondary_reads)
         return outcome

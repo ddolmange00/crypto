@@ -1523,11 +1523,40 @@ def test_logs_tail_masks_secrets_and_bounds_window(tmp_path, monkeypatch):
     """로그 tail: 크레덴셜 형태 마스킹 + 필터 + allowlist 경로."""
     logdir = tmp_path / "logs"
     logdir.mkdir()
+    # 생산자 포맷을 하드코딩하지 않는다: 봇이 실제로 쓰는 포맷(``app.__main__._LOG_FORMAT``)으로
+    # 줄을 만들어 넣는다 — 포맷이 바뀌면 이 테스트가 **자동으로** 깨져야 한다(구 판정은 구 포맷을
+    # 박아둔 탓에 소비자가 전멸해도 초록이었다 — safety REFUTE 2026-09-03 채택, §3-O②).
+    import logging as _logging
+    import sys as _sys
+    import time as _time
+
+    _sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "00_auto_trade" / "src"))
+    from auto_trade.app.__main__ import _LOG_DATEFMT, _LOG_FORMAT
+
+    _formatter = _logging.Formatter(_LOG_FORMAT, datefmt=_LOG_DATEFMT)
+    _formatter.converter = _time.gmtime
+
+    def _line(level: int, name: str, message: str) -> str:
+        return _formatter.format(
+            _logging.LogRecord(name, level, __file__, 1, message, None, None)
+        )
+
     (logdir / "v3_runtime.log").write_text(
-        "INFO:auto_trade.app.scan:scan tick ok\n"
-        "WARNING:auto_trade.app.ticks:kill tick trouble\n"
-        "INFO:auth:token=SUPERSECRETVALUE123456 sent\n"
-        "INFO:auth:bot123456789:AAHfakeTelegramTokenPayloadXYZ used\n",
+        "\n".join(
+            [
+                # 구 포맷 줄(2026-09-03 이전 실행분) — append 로그라 같은 파일에 공존한다.
+                "INFO:auto_trade.app.scan:legacy scan line",
+                _line(_logging.INFO, "auto_trade.app.scan", "scan tick ok"),
+                _line(_logging.WARNING, "auto_trade.app.ticks", "kill tick trouble"),
+                _line(_logging.INFO, "auth", "token=SUPERSECRETVALUE123456 sent"),
+                _line(
+                    _logging.INFO,
+                    "auth",
+                    "bot123456789:AAHfakeTelegramTokenPayloadXYZ used",
+                ),
+            ]
+        )
+        + "\n",
         encoding="utf-8",
     )
     # _read_log_tail 은 경로를 인자로 받으므로 임시 로그 파일을 직접 넘겨 검증한다.
@@ -1544,6 +1573,10 @@ def test_logs_tail_masks_secrets_and_bounds_window(tmp_path, monkeypatch):
     # 레벨 필터
     warn = _read_log_tail(logdir / "v3_runtime.log", 100, "WARNING", None)
     assert warn["returned"] == 1 and "kill tick trouble" in warn["lines"][0]
+    # 구 포맷 줄도 같은 필터로 잡힌다(append 로그의 공존 구간 — 한쪽만 되면 절반이 침묵한다).
+    info = _read_log_tail(logdir / "v3_runtime.log", 100, "INFO", None)
+    joined_info = "\n".join(info["lines"])
+    assert "legacy scan line" in joined_info and "scan tick ok" in joined_info
 
 
 def test_logs_path_is_allowlisted_no_traversal(tmp_path):
