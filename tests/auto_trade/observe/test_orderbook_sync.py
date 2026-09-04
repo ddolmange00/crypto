@@ -99,3 +99,43 @@ def test_crossed_book_marks_invalid_and_requires_resync():
         book.apply(_event(102, 102, 101, bids=((103.0, 1.0),)))
     assert book.state is BookSyncState.GAPPED
 
+
+def test_applying_a_diff_never_materializes_the_whole_book(monkeypatch):
+    """2026-09-05 라이브 사고 잠금: apply 마다 전체 북을 정렬·객체화(``_make_view``)하던 검증이
+    수집 스레드에서 프로세스 CPU 91% 를 먹어 manage 워커를 죽였다. 프레임당 검사는 교차 여부
+    (두 touch 비교)만이고, 뷰는 읽는 쪽이 요청할 때 한 번만 만든다."""
+    book = LocalOrderBook()
+    book.buffer(_event(99, 101, 98))
+    book.apply_snapshot(_snapshot())
+    views: list[int] = []
+    original = LocalOrderBook._make_view
+
+    def counting(self, depth, *, received_at=None):
+        views.append(1)
+        return original(self, depth, received_at=received_at)
+
+    monkeypatch.setattr(LocalOrderBook, "_make_view", counting)
+    # 200 contiguous diffs that grow the book on both sides — none may build a view.
+    for index in range(200):
+        update_id = 102 + index
+        book.apply(
+            _event(
+                update_id,
+                update_id,
+                update_id - 1,
+                bids=((90.0 - index * 0.01, 1.0),),
+                asks=((110.0 + index * 0.01, 1.0),),
+            )
+        )
+    assert views == []
+    assert book.state is BookSyncState.SYNCED
+    # The reader still gets a correctly ordered, uncrossed view — exactly one build per read.
+    snapshot = book.view(depth=3)
+    assert len(views) == 1
+    assert [level.price for level in snapshot.bids] == [99.0, 98.0, 90.0]
+    assert [level.price for level in snapshot.asks] == [101.0, 102.0, 110.0]
+    # ...and a crossed frame is still refused with the same contract.
+    with pytest.raises(ValueError, match="crossed"):
+        book.apply(_event(302, 302, 301, asks=((98.5, 1.0),)))
+    assert book.state is BookSyncState.GAPPED
+

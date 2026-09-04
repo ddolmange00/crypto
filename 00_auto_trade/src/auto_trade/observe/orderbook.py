@@ -203,5 +203,21 @@ class LocalOrderBook:
         )
 
     def _validate_current(self) -> None:
-        self._make_view(None)
+        """Reject a crossed book — the ONLY invariant a diff frame can break.
+
+        LIVE INCIDENT (2026-09-05 08:19~08:43 KST, py-spy on PID 31476): this used to build a
+        full ``OrderBookSnapshot`` view (sort BOTH sides + one ``BookLevel`` per level) on EVERY
+        applied diff frame. A 1000-level seed grows to thousands of levels under the diff stream,
+        so at ~28 depth frames/s across five symbols the collector thread held the GIL for 91% of
+        the process's CPU (2,791s of 3,061s); every other lane's sqlite reads crawled to 1~3s,
+        manage/exit/scan ticks timed out five in a row, the manage worker exhausted its restart
+        budget and tripped ``worker_critical:manage`` on the kill authority — the observation plane
+        took the judgment plane down with it.
+
+        Ordering and uniqueness are guaranteed by construction (one dict per side keyed by price;
+        the view sorts at READ time, once per symbol per scan tick), so the per-frame check is
+        reduced to the crossed-book test on the two touches: O(n) key scans in C, no allocation.
+        """
+        if self._bids and self._asks and max(self._bids) >= min(self._asks):
+            raise ValueError("crossed order book")
 
