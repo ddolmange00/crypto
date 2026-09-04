@@ -128,6 +128,22 @@ class ObservationSnapshotRow:
     # formula/window version, sequence and receive/freshness coordinates. NULL means the row predates
     # D6; an unusable fetch is a non-NULL typed payload with its reason.
     obi_json: Optional[str] = None
+    # Additive (V-1, 2026-09-05): the SHARED per-tick clock the scan lane read ONCE at tick start.
+    # ``observed_at`` / ``captured_at`` are per-symbol coordinates — the scan lane reads its clock
+    # again inside every symbol's capture (``app/scan._default_clock`` via ``build_symbol_frame``), so
+    # two symbols of the SAME tick carry capture instants seconds-to-tens-of-seconds apart. Any
+    # cross-symbol read (relative strength, "what did the book look like at once") needs a coordinate
+    # that says "these rows are one tick", and no combination of the per-symbol clocks supplies it.
+    # NULL = the row predates the column, or the tick clock itself was unreadable.
+    tick_as_of: Optional[datetime] = None
+    # Additive (V-2, 2026-09-05): the cross-symbol :class:`~auto_trade.observe.market_view.MarketView`
+    # THAT WAS IN EFFECT while this frame was captured — i.e. the view the 04 admission gate was
+    # selecting on at that moment (normally the previous tick's, since this tick's view can only be
+    # assembled after every symbol's frame exists). It carries ``selection_active`` and ``reasons``,
+    # so a tick where selection was NOT applied is durably visible with its cause instead of looking
+    # identical to a tick where everything happened to be selected (§3-O② 조용한 폴백 금지).
+    # NULL = the row predates the column, or no view had been published yet (first tick after boot).
+    market_view_json: Optional[str] = None
 
 
 def _epoch(value: datetime, name: str) -> float:
@@ -197,6 +213,8 @@ class SqliteObservationSnapshotStore:
                     trend_json TEXT,
                     index_price REAL,
                     obi_json TEXT,
+                    tick_as_of REAL,
+                    market_view_json TEXT,
                     UNIQUE (symbol, observed_at)
                 );
                 """
@@ -231,6 +249,14 @@ class SqliteObservationSnapshotStore:
             connection.execute(
                 "ALTER TABLE observation_snapshots ADD COLUMN obi_json TEXT"
             )
+        if "tick_as_of" not in columns:
+            connection.execute(
+                "ALTER TABLE observation_snapshots ADD COLUMN tick_as_of REAL"
+            )
+        if "market_view_json" not in columns:
+            connection.execute(
+                "ALTER TABLE observation_snapshots ADD COLUMN market_view_json TEXT"
+            )
 
     # -- write ---------------------------------------------------------------
 
@@ -254,6 +280,8 @@ class SqliteObservationSnapshotStore:
         trend_json: Optional[str] = None,
         index_price: Optional[float] = None,
         obi_json: Optional[str] = None,
+        tick_as_of: Optional[datetime] = None,
+        market_view_json: Optional[str] = None,
     ) -> bool:
         """Append one observation summary; return True if a new row was inserted.
 
@@ -278,8 +306,8 @@ class SqliteObservationSnapshotStore:
                     symbol, observed_at, captured_at, frame_id, mark_price, data_health,
                     regime, overlays, condition_evidence, condition_revision,
                     level_book_quality, levels_json, bar_flow_json, range_vol_json,
-                    trend_json, index_price, obi_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    trend_json, index_price, obi_json, tick_as_of, market_view_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     normalized,
@@ -299,6 +327,8 @@ class SqliteObservationSnapshotStore:
                     None if trend_json is None else str(trend_json),
                     _finite_or_none(index_price),
                     None if obi_json is None else str(obi_json),
+                    None if tick_as_of is None else _epoch(tick_as_of, "tick_as_of"),
+                    None if market_view_json is None else str(market_view_json),
                 ),
             )
             return cursor.rowcount > 0
@@ -438,6 +468,16 @@ def _row_to_summary(row: sqlite3.Row) -> ObservationSnapshotRow:
         trend_json=row["trend_json"] if "trend_json" in row.keys() else None,
         index_price=row["index_price"] if "index_price" in row.keys() else None,
         obi_json=row["obi_json"] if "obi_json" in row.keys() else None,
+        # Same column-presence guard as the blocks above: a missing COLUMN and a NULL value both
+        # mean "this row carries no tick coordinate / no view", so mapping both to None is honest.
+        tick_as_of=(
+            _aware(row["tick_as_of"])
+            if "tick_as_of" in row.keys() and row["tick_as_of"] is not None
+            else None
+        ),
+        market_view_json=(
+            row["market_view_json"] if "market_view_json" in row.keys() else None
+        ),
     )
 
 

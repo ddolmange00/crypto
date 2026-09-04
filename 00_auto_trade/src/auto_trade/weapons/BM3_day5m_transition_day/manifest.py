@@ -1,4 +1,4 @@
-"""Manifest for the active BM3_day5m_transition_day weapon."""
+"""Manifest for the observe-only BM3_day5m_transition_day weapon (PASSIVE_OBSERVE)."""
 
 from auto_trade.observe.models import TREND_FACT_VERSION, MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
@@ -34,7 +34,9 @@ SPEC = StrategySpec(
     required_evidence=frozenset(
         {EvidenceGroup.STRUCTURE, EvidenceGroup.VOLUME_FLOW}
     ),
-    state=StrategyState.ACTIVE,
+    # 관측 전용 강등(2026-09-05 2렌즈 무기 감사): 활성 유지 근거 미확보 — 표본 축적 후 재판정.
+    # 탐지·원장은 계속 남긴다(C8).
+    state=StrategyState.PASSIVE_OBSERVE,
     # Legacy day_5m_signal.py carries no regime gate; the chop gate suppresses
     # flat-EMA (RANGE-like) 1h states, so {TREND, TRANSITION} maps its Supertrend
     # trend-flip premise and RANGE/UNKNOWN stay fail-closed (session_20260718 s21).

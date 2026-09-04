@@ -459,6 +459,14 @@ class _SentOnceLedger:
         self._prune_expired()
 
 
+#: The durable sent-once contract, exported for OUT-OF-PROCESS senders that write to the SAME
+#: ledger file (``scripts/ops/daily_retro_notify.py`` — the 00:05 KST self-review report). It is
+#: exported rather than re-implemented so there is ONE marker table and ONE claim ordering
+#: (claim written only AFTER a confirmed send); a second private copy is how a restart ends up
+#: re-sending an alert one writer already delivered. Same class, no behaviour change.
+SentOnceLedger = _SentOnceLedger
+
+
 class TelegramNotifier:
     """The V3 runtime's minimal alerting layer (see module docstring for the contract).
 
@@ -1258,6 +1266,7 @@ def build_telegram_notifier_from_env(
 __all__ = [
     "NotifierStatus",
     "SendOutcome",
+    "SentOnceLedger",
     "TelegramNotifier",
     "Transport",
     "build_telegram_notifier_from_env",

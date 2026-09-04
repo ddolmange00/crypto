@@ -93,6 +93,26 @@ class RiskLimits:
     # the two best cells (0.25 scored marginally better on that single day) to avoid overfitting one
     # session and to keep the bootstrap sample flowing.
     max_entry_cost_r: float = 0.33
+    # MINIMUM REWARD-TO-RISK (2026-09-05 게이트 감사 — 2 렌즈 독립 감사가 동일 지목, S1). The two
+    # economic gates that existed are each ONE-SIDED: ``max_entry_cost_r`` prices the FEE against the
+    # STOP, and ``StructuralTargetPolicy.min_target_reward_fraction`` prices the FEE against the
+    # TARGET. Neither compares the two legs to EACH OTHER, so a trade whose target is worth 0.303% of
+    # price while the stop this engine actually arms is 1.00% wide (the shipped scalp/day policy stop)
+    # clears BOTH and is still a structural loser at RR 0.30. Nothing downstream caught it either:
+    # ``economically_selectable`` (``risk/edge_policy``) is SKIPPED for UNGRADUATED cells, i.e. for
+    # the entire bootstrap phase, and the only reward-vs-risk invariant in the codebase lived inside
+    # ONE weapon — ``weapons/BM1_momentum_burst_scalp/blueprint.py:82-85`` raises
+    # ``bm1_gross_geometry_below_one_to_one`` when ``reward < risk``. This field promotes that
+    # per-weapon invariant to the universal 06 gate and measures it against the stop 06 ARMS rather
+    # than the blueprint's own invalidation.
+    # 1.2 IS A PRIOR, NOT A MEASUREMENT (정직 표기): 1.0 is BM1's inherited floor (a trade must at
+    # least pay 1:1 gross), and the extra 0.2 is the round-trip execution cost this system already
+    # prices elsewhere — the fee in R is ``round_trip_fee_fraction / stop_fraction`` (0.10R at the
+    # shipped 1.00% stop) and ``max_entry_cost_r`` admits it up to 0.33R, so a 1:1 GROSS trade is a
+    # net loser by exactly that cost. 1.2 keeps a thin positive margin without claiming a measured
+    # optimum. Forward-reweight target = the realized RR distribution in the 09 ledger (planned
+    # reward vs realized risk per closed trade); until that exists this stays an unmeasured prior.
+    min_reward_to_risk: float = 1.2
     # SIZING DIRECTION (대표님 2026-07-21): position size is the POLICY variable and the stop width
     # FOLLOWS it — not the other way round. The old direction (stop width -> size, i.e.
     # ``quantity = risk_cash / stop_distance`` fed by the thesis invalidation) let a tight
@@ -238,6 +258,15 @@ class RiskLimits:
             # only guards the dial FILE, while a direct construction (tests, future callers)
             # reaches this dataclass instead.
             raise ValueError("max_fill_risk_drift must be finite and within (1, 2]")
+        if (
+            isinstance(self.min_reward_to_risk, bool)
+            or not math.isfinite(self.min_reward_to_risk)
+            or self.min_reward_to_risk <= 0
+        ):
+            # Non-positive would disable the floor silently (every ratio clears 0), and a non-finite
+            # value would refuse EVERY targeted entry. The dial FILE is bounded more tightly in
+            # ``infra/config.NUMERIC_TUNING_BOUNDS``; this guards every direct construction.
+            raise ValueError("min_reward_to_risk must be finite and positive")
         if self.max_leverage < 1:
             raise ValueError("max_leverage must be positive")
         if self.per_leg_margin_fraction is not None:

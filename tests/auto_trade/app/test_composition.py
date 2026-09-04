@@ -216,7 +216,10 @@ def test_active_weapon_missing_evaluators_fails_boot_with_typed_violations(
         if manifest.strategy_id == "L2_naked_poc_magnet_scalp"
     )
     manifest = manifests[index]
-    assert manifest.spec.state is StrategyState.ACTIVE
+    # 2026-09-05 로스터: L2 는 PASSIVE_OBSERVE 로 강등됐다(0.30ATR 하한 < 수수료 바닥) — 관측은
+    # 계속(runs_detectors) 하되 진입은 하지 않는다.
+    assert manifest.spec.state is StrategyState.PASSIVE_OBSERVE
+    assert manifest.spec.state.runs_detectors and not manifest.spec.state.may_materialize
     # Strip the owned evaluators to simulate an active weapon whose declared
     # trigger/invalidation rules lack backing evaluators (invariants 5 and 8).
     manifests[index] = replace(

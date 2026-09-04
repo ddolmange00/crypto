@@ -235,6 +235,12 @@ NUMERIC_TUNING_KEYS = frozenset(
         # 근본해(06 을 adverse_entry 좌표로 사이징 → 체계 성분 소멸) 후 잔차 분포로 재조임 예정.
         # 근거·소비자 = risk/models.py RiskLimits.max_fill_risk_drift.
         "risk.max_fill_risk_drift",
+        # 보상/리스크 비 하한 (2026-09-05 게이트 감사). 기존 경제 게이트 2종은 각각 수수료 대 스톱 ·
+        # 수수료 대 목표만 봐서 **목표와 스톱을 서로 비교하는 게이트가 없었다** — 0.303% 목표 대
+        # 1.00% 스톱(RR 0.30)이 둘 다 통과했다. 기본 1.2 = BM1 무기가 자체적으로 갖고 있던
+        # ``reward >= risk``(1.0)의 승격 + 왕복 집행비용 여유. 근거·소비자 = risk/models.py
+        # RiskLimits.min_reward_to_risk.
+        "risk.min_reward_to_risk",
         "conditions.regime_adx_trend",
         "conditions.regime_adx_range",
         "conditions.regime_hurst_trend",
@@ -279,6 +285,11 @@ NUMERIC_TUNING_KEYS = frozenset(
         "macro.risk_weight_vixy",
         "macro.risk_neutral_band",
         "macro.hold_floor_r",
+        # V-4 방향별 노출 예산 (대표님 2026-09-05 채택 설계): 롱 R 합 / 숏 R 합의 상한과
+        # 넷(|롱−숏|) 상한. 기본 *값*은 consumer 소유(``observe/market_view.py``
+        # ``DEFAULT_MAX_SIDE_R`` / ``DEFAULT_MAX_NET_R`` = 2.0) — 다른 다이얼과 동일 규약.
+        "market_view.max_side_r",
+        "market_view.max_net_r",
     }
 )
 NUMERIC_TUNING_BOUNDS = MappingProxyType(
@@ -395,6 +406,11 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         # ``RiskLimits.__post_init__`` 이 동일하게 재강제한다(이중화) — 여기는 다이얼 **파일**만 막고,
         # 직접 생성 경로는 dataclass 가 막는다. 조이는 방향(1.0 초과의 더 낮은 값)은 항상 허용.
         "risk.max_fill_risk_drift": (1.0, 2.0),
+        # 보상/리스크 비 하한. lower-EXCLUSIVE 라 0 은 거부된다 — 0 은 게이트를 파일로 끄는 것이고,
+        # 끄는 것은 정책 변경이라 코드 기본값에서만 한다(min_size_fraction_of_intent 와 같은 규약).
+        # 상한 10 = "리스크의 10배를 못 벌면 안 한다" 선으로, 그 위는 사실상 진입 레인 폐쇄라
+        # 다이얼로 표현 가능해서는 안 된다. dataclass 는 > 0 만 재강제한다(직접 생성 경로).
+        "risk.min_reward_to_risk": (0.0, 10.0),
         "conditions.regime_adx_trend": (0.0, 100.0),
         "conditions.regime_adx_range": (0.0, 100.0),
         "conditions.regime_hurst_trend": (0.0, 1.0),
@@ -480,6 +496,11 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         "macro.risk_weight_vixy": (-1.0, 1.0),
         "macro.risk_neutral_band": (0.0, 1.0),
         "macro.hold_floor_r": (-1.0, 0.0),
+        # 방향별 R 예산. bounds 는 lower-EXCLUSIVE 라 0 은 거부된다 — 0 은 "그 방향 영구
+        # 봉쇄"라 다이얼이 아니라 정책 변경이다. 상한 10R = 3심볼 북에서 그 값이면 예산이
+        # 무의미해지는 선(현재 2R 의 5배)이라 오타 차단선으로만 쓴다. 조이는 방향은 항상 허용.
+        "market_view.max_side_r": (0.0, 10.0),
+        "market_view.max_net_r": (0.0, 10.0),
     }
 )
 

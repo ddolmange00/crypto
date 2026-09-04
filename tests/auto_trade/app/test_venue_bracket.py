@@ -104,7 +104,7 @@ def _exchange_info_body(rows) -> str:
     return json.dumps({"symbols": rows})
 
 
-def _row(symbol, *, step="0.001", min_qty="0.001", notional="50", market_step=None):
+def _row(symbol, *, step="0.001", min_qty="0.001", notional="50", market_step=None, tick=None):
     filters = [
         {"filterType": "LOT_SIZE", "stepSize": step, "minQty": min_qty},
         {
@@ -114,6 +114,8 @@ def _row(symbol, *, step="0.001", min_qty="0.001", notional="50", market_step=No
         },
         {"filterType": "MIN_NOTIONAL", "notional": notional},
     ]
+    if tick is not None:
+        filters.append({"filterType": "PRICE_FILTER", "tickSize": tick})
     return {"symbol": symbol, "status": "TRADING", "filters": filters}
 
 
@@ -326,3 +328,89 @@ def test_a_fully_fetched_book_logs_no_fallback_warning(caplog) -> None:
     with caplog.at_level(logging.WARNING, logger="auto_trade.app.venue_bracket"):
         resolve_venue_quantity_filters(("BTCUSDT",), live)
     assert "FELL BACK" not in " ".join(r.getMessage() for r in caplog.records)
+
+
+# ══════════ D-6: the PRICE grid the same exchangeInfo row already carried ══════════
+
+
+def test_price_filter_tick_size_is_parsed_per_symbol() -> None:
+    # The only tick reference in the tree was LevelConfig.tick_size — ONE hardcoded 0.01 for every
+    # symbol. The real values span three orders of magnitude and the venue publishes them in the
+    # row we already fetch, so per-symbol parsing is the point: a single shared value would be
+    # wrong for five of six core symbols.
+    import json
+
+    from auto_trade.app.venue_bracket import parse_venue_quantity_filters
+
+    payload = json.loads(
+        _exchange_info_body(
+            [
+                _row("BTCUSDT", tick="0.10"),
+                _row("XRPUSDT", step="0.1", min_qty="0.1", notional="5", tick="0.0001"),
+            ]
+        )
+    )
+    parsed = parse_venue_quantity_filters(payload, ("BTCUSDT", "XRPUSDT"))
+
+    assert parsed["BTCUSDT"].tick_size == pytest.approx(0.1)
+    assert parsed["XRPUSDT"].tick_size == pytest.approx(0.0001)
+
+
+def test_a_row_without_a_price_filter_is_still_a_usable_quantity_row() -> None:
+    # THE regression this fix must not cause: making tick_size part of the completeness test would
+    # newly DROP rows the resolver accepts today and push those symbols onto the biased fallback —
+    # a data-collection improvement degrading live sizing.
+    import json
+
+    from auto_trade.app.venue_bracket import parse_venue_quantity_filters
+
+    payload = json.loads(_exchange_info_body([_row("BTCUSDT")]))  # no PRICE_FILTER
+    parsed = parse_venue_quantity_filters(payload, ("BTCUSDT",))
+
+    assert parsed["BTCUSDT"].step_size == pytest.approx(0.001)
+    assert parsed["BTCUSDT"].min_notional == pytest.approx(50.0)
+    # None means "the venue did not publish a usable tick", never "the tick is 1.0".
+    assert parsed["BTCUSDT"].tick_size is None
+
+
+@pytest.mark.parametrize("bad_tick", ["0", "-0.1", "abc", "NaN"])
+def test_a_malformed_tick_is_absent_rather_than_trusted(bad_tick) -> None:
+    import json
+
+    from auto_trade.app.venue_bracket import parse_venue_quantity_filters
+
+    payload = json.loads(_exchange_info_body([_row("BTCUSDT", tick=bad_tick)]))
+    parsed = parse_venue_quantity_filters(payload, ("BTCUSDT",))
+
+    assert parsed["BTCUSDT"].tick_size is None
+    assert parsed["BTCUSDT"].step_size == pytest.approx(0.001)  # row still usable
+
+
+def test_tick_size_survives_resolution_and_is_not_scaled_by_fallback_headroom() -> None:
+    # A tick is a GRID, not a threshold — the same argument that keeps step_size unmultiplied.
+    from auto_trade.app.venue_bracket import (
+        VenueQuantityFilter,
+        resolve_venue_quantity_filters,
+    )
+
+    live = {
+        "BTCUSDT": VenueQuantityFilter(
+            step_size=0.001, min_quantity=0.001, min_notional=50.0, tick_size=0.1
+        )
+    }
+    resolved = resolve_venue_quantity_filters(("BTCUSDT", "ETHUSDT"), live)
+
+    assert resolved["BTCUSDT"].tick_size == pytest.approx(0.1)  # live row verbatim
+    # The 2026-07-27 measured snapshot recorded no tick, so the fallback row must say "unknown"
+    # rather than invent one.
+    assert resolved["ETHUSDT"].tick_size is None
+    assert resolved["ETHUSDT"].min_notional == pytest.approx(40.0)  # headroom still applied
+
+
+def test_a_non_positive_tick_is_rejected_at_construction() -> None:
+    from auto_trade.app.venue_bracket import VenueQuantityFilter
+
+    with pytest.raises(ValueError, match="tick_size"):
+        VenueQuantityFilter(
+            step_size=0.001, min_quantity=0.001, min_notional=5.0, tick_size=0.0
+        )

@@ -1,11 +1,12 @@
 """Closed-bar crowd<->smart-money divergence fade evidence for RF3.
 
 Field-based detector: it consumes the derived ``crowd_top_divergence`` and
-``crowd_top_divergence_z`` scalars plus the ``taker_buy_sell_ratio`` Observed
-field declared as :class:`StrategyFieldRequirement` in the manifest. Quality,
-freshness and source enforcement is owned by ``strategy/requirements.py`` (the
-gate runs before any detector — ``strategy/evaluator.py``); this detector only
-reads the admitted values, so there is no duplicated field validation here.
+``crowd_top_divergence_z`` scalars declared as :class:`StrategyFieldRequirement` in the
+manifest, plus the bar-aligned BAR_FLOW organ declared as an
+:class:`OrganRequirement` there. Quality, freshness, source and organ-member presence
+enforcement is owned by ``strategy/requirements.py`` (the gate runs before any detector
+— ``strategy/evaluator.py``); this detector only reads the admitted values, so there is
+no duplicated field validation here.
 
 Legacy edge (trade/strategy/engines/crowd_fade_signal.py): a crowd of small
 accounts (global LSR) piles onto one side while top traders (top-position LSR =
@@ -17,8 +18,18 @@ crowd is getting trapped -> fade. All firing dials are legacy-inherited:
 - direction from the div sign with div/z same-sign required (:102-112): div>0 &
   z>0 -> SHORT fade, div<0 & z<0 -> LONG fade (z sign alone is unsafe because a
   non-zero baseline median can flip it against div)
-- taker aggressor flip to the fade side (:119-126): SHORT needs taker<1, LONG
-  needs taker>1; taker==1 (neutral) does not confirm
+- taker aggressor flip to the fade side (:119-126). The QUESTION is legacy-inherited;
+  the SOURCE is not (2026-09-05 게이트 감사, S1). The legacy predicate read the
+  ``taker_buy_sell_ratio`` FIELD — a 5m bucket that publishes one full bucket late, so
+  its freshest reading ages through [~596s, ~896s] and a "confirmation" of a closed 15m
+  bar was routinely built on flow up to ~16 minutes old (the 960s freshness ceiling the
+  previous slice had to grant it is the measure of that, not its repair). The same
+  question is now asked of the BAR_FLOW organ, derived from the taker aggregates carried
+  in the SAME kline response as the trigger bar: bar-aligned, zero extra requests, no
+  publication lag. Predicate: SHORT needs ``delta_z < -rf3_flow_flip_z``, LONG needs
+  ``delta_z > +rf3_flow_flip_z``; at the default 0.0 that is the same SIGN test the
+  legacy "ratio ≷ 1" was, with the neutral point still failing to confirm either side.
+  The 5m field is kept as a recorded fact only, so the two reads stay comparable.
 - directional reversal candle, doji/inside-bar excluded (:73-75, full parity via
   ``directional_reversal_pattern``)
 - panic maps to ``_BLOCKED_OVERLAYS`` (RF-family overlay veto; legacy non-panic
@@ -108,6 +119,37 @@ def _gated_field_value(context: DetectionContext, name: str) -> float:
     return float(context.snapshot.fields[name].value)
 
 
+def _recorded_field_value(context: DetectionContext, name: str) -> Optional[float]:
+    """Read a NON-required Observed field for the record, or ``None``.
+
+    Only for facts that inform nothing and gate nothing. The absence is reported as
+    ``None`` in the detection facts (never a fabricated 0.0 or 1.0), so a reader can tell
+    "the series was not carried this frame" from a real reading. Used for the demoted
+    ``taker_buy_sell_ratio`` bucket: ``observe/capture.py`` fetches it every frame
+    regardless of any weapon requirement, so it is normally present, and when it is not
+    that is itself the fact worth recording.
+    """
+    observed = context.snapshot.fields.get(name)
+    if observed is None or observed.value is None:
+        return None
+    value = observed.value
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def _bar_flow(context: DetectionContext, timeframe: Timeframe):
+    """The declared BAR_FLOW organ fact for ``timeframe``, or ``None`` (fail-closed).
+
+    The OrganRequirement gate has already proven the fact's presence, its formula version,
+    its cutoff policy and the non-``None``-ness of every declared member before this
+    detector runs. The abstaining read is kept for the same reason ``trend_ema`` keeps
+    one (strategy/primitives.py): a detector invoked outside the gate must abstain, never
+    fabricate a flow reading.
+    """
+    return context.snapshot.bar_flow_facts.get(timeframe)
+
+
 def _body_band(trigger: CandleBar) -> AnchorBand:
     return AnchorBand(
         min(trigger.open, trigger.close),
@@ -168,7 +210,12 @@ class CrowdTopDivergenceFadeDetector:
 
         divergence = _gated_field_value(context, "crowd_top_divergence")
         z_score = _gated_field_value(context, "crowd_top_divergence_z")
-        taker = _gated_field_value(context, "taker_buy_sell_ratio")
+        flow = _bar_flow(context, Timeframe.M15)
+        if flow is None or flow.delta_z is None or flow.delta_ratio is None:
+            return None
+        # Recorded, never gated (2026-09-05): the stale 5m bucket the flip used to be read
+        # from, kept alongside the bar-aligned reading that replaced it.
+        taker_bucket = _recorded_field_value(context, "taker_buy_sell_ratio")
 
         threshold = parameter(context, "rf3_z_threshold", 2.0, lower=0.0, upper=10.0)
         if abs(z_score) < threshold:  # legacy :99 — inclusive z-extreme gate
@@ -184,11 +231,21 @@ class CrowdTopDivergenceFadeDetector:
         else:
             return None
 
-        # Taker aggressor flip to the fade side (legacy :119-126). taker == 1 is
-        # neutral and does not confirm either fade.
-        if side is Side.SHORT and taker >= 1.0:
+        # Aggressor flip to the fade side, read BAR-ALIGNED (legacy :119-126 question, new
+        # source — see the module docstring). ``delta_z`` is the trigger bar's taker
+        # imbalance standardised against the strictly-earlier bars of the same window, so a
+        # negative z is "sellers hit harder on THIS bar than they have been" — the flip the
+        # fade needs, measured on the bar the fade is triggered by. At the default
+        # ``rf3_flow_flip_z`` = 0.0 this is a sign test with the neutral point excluded on
+        # both sides, exactly as the legacy ``taker == 1`` neutral did not confirm.
+        # ``lower_inclusive`` because 0.0 IS the shipped value (a pure sign test); the
+        # bound is exclusive by default (strategy/primitives.py::parameter).
+        flip_z = parameter(
+            context, "rf3_flow_flip_z", 0.0, lower=0.0, upper=10.0, lower_inclusive=True
+        )
+        if side is Side.SHORT and flow.delta_z >= -flip_z:
             return None
-        if side is Side.LONG and taker <= 1.0:
+        if side is Side.LONG and flow.delta_z <= flip_z:
             return None
 
         # Directional reversal candle (crowd getting trapped); doji/inside-bar are
@@ -231,6 +288,10 @@ class CrowdTopDivergenceFadeDetector:
             "timeframe": Timeframe.M15.value,
             "lookback_15m": lookback_15m,
             "z_threshold": threshold,
+            # Part of the anchor-identity fingerprint on purpose: detections confirmed by
+            # the stale 5m bucket must not share an identity with detections confirmed by
+            # the bar-aligned organ.
+            "flow_flip_z": flip_z,
             "atr_period": atr_period,
             "stop_atr_mult": buffer / atr,
             "wick_buffer_mult": wick_buffer / atr,
@@ -245,7 +306,15 @@ class CrowdTopDivergenceFadeDetector:
             "prior_window_excludes_trigger": True,
             "crowd_top_divergence": divergence,
             "crowd_top_divergence_z": z_score,
-            "taker_buy_sell_ratio": taker,
+            # The confirmation actually used: bar-aligned flow of the trigger bar, plus the
+            # z's baseline size (an unrecorded sample size is unrecoverable, and z values
+            # measured against different baselines are differently-scaled statistics).
+            "bar_flow_delta_z": flow.delta_z,
+            "bar_flow_delta_ratio": flow.delta_ratio,
+            "bar_flow_delta_z_baseline_bars": flow.delta_z_baseline_bars,
+            "flow_flip_z": flip_z,
+            # The demoted 5m bucket, recorded only (``None`` = not carried this frame).
+            "taker_buy_sell_ratio": taker_bucket,
             "z_threshold": threshold,
             "z_excess_ratio": excess,
             "atr_15m": atr,
@@ -293,8 +362,8 @@ class CrowdTopDivergenceFadeDetector:
             reliability=reliability,
             facts=facts,
             reason=(
-                "a crowd<->smart-money divergence z-extreme with a taker aggressor "
-                "flip and a directional reversal candle fades the trapped crowd"
+                "a crowd<->smart-money divergence z-extreme with a bar-aligned taker "
+                "aggressor flip and a directional reversal candle fades the trapped crowd"
             ),
             anchor_id=None,
             micro_anchors=(body_anchor, stop_anchor),

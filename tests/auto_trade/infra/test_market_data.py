@@ -30,6 +30,32 @@ def test_server_time_path_is_an_allowlisted_parameterless_public_get() -> None:
         builder.rest("/fapi/v1/time", {"timestamp": "1", "signature": "x"})
 
 
+def test_top_trader_account_ratio_path_is_an_allowlisted_public_get() -> None:
+    """D-3 단위정합 leg(``topLongShortAccountRatio``)은 공개 무인증 GET allowlist 안 · 서명 표면 0."""
+    builder = PublicMarketDataRequestBuilder.binance_usdm()
+    request = builder.rest(
+        "/futures/data/topLongShortAccountRatio",
+        {"symbol": "BTCUSDT", "period": "5m", "limit": 288},
+    )
+    assert request.method == "GET"
+    assert request.url == (
+        "https://fapi.binance.com/futures/data/topLongShortAccountRatio"
+        "?limit=288&period=5m&symbol=BTCUSDT"
+    )
+    assert request.headers == ()
+    # 경로가 허용됐다고 해서 인증/서명 파라미터가 허용되는 것은 아니다(경로별 예외 없음).
+    with pytest.raises(ValueError, match="credential/signing"):
+        builder.rest(
+            "/futures/data/topLongShortAccountRatio",
+            {"symbol": "BTCUSDT", "signature": "x"},
+        )
+    # 접두가 같은 이웃 경로는 여전히 거부된다(allowlist 는 정확 일치다).
+    with pytest.raises(ValueError, match="public market-data path"):
+        builder.rest(
+            "/futures/data/topLongShortAccountRatioHist", {"symbol": "BTCUSDT"}
+        )
+
+
 @pytest.mark.parametrize(
     "path",
     ("/fapi/v1/order", "/fapi/v2/account", "/fapi/v1/listenKey", "/unknown"),

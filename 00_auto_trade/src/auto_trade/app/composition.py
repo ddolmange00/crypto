@@ -338,7 +338,10 @@ def assemble_weapons(
     active = tuple(
         manifest
         for manifest in copied
-        if manifest.spec.state is StrategyState.ACTIVE
+        # R-1 (2026-09-05): PASSIVE_OBSERVE weapons run their detectors (opinions + scan-disposition
+        # census keep flowing) and only stop at 04 materialization — so they MUST be assembled here
+        # like ACTIVE ones, or the evaluator raises "registered strategy detector is unavailable".
+        if manifest.spec.state.runs_detectors
     )
     try:
         validate_arsenal(active)

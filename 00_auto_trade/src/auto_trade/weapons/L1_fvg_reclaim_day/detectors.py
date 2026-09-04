@@ -37,10 +37,20 @@ def _fresh(
     boundary: float,
     side: Side,
 ) -> bool:
+    """갭이 아직 **소진되지 않았는가** — 중간봉이 갭의 먼 쪽 경계를 관통하지 않았는가.
+
+    종전에는 중간봉의 **종가**만 봤다(2026-09-05 무기 감사 accepted). 종가 기준은 갭을 뚫고
+    내려갔다가 되돌아 마감한 봉을 "신선함"으로 판정한다 — 그 봉이 갭 안의 유동성을 이미 다
+    먹었는데도 그렇다. FVG 의 신선함은 정의상 **거래된 범위**의 문제이므로 관통은 low/high 로
+    본다: LONG(강세 갭)이면 어떤 중간봉의 low 도 갭 하단 아래로 내려가지 않아야 하고,
+    SHORT(약세 갭)이면 어떤 중간봉의 high 도 갭 상단 위로 올라가지 않아야 한다.
+
+    트리거봉(마지막 확정봉)은 구간에서 제외된다 — 중간값을 되찾는 것이 그 봉의 역할이다.
+    """
     intermediate = series[completed_index + 1 : -1]
     if side is Side.LONG:
-        return all(bar.close >= boundary for bar in intermediate)
-    return all(bar.close <= boundary for bar in intermediate)
+        return all(bar.low >= boundary for bar in intermediate)
+    return all(bar.high <= boundary for bar in intermediate)
 
 
 def _latest_reclaimed_gap(

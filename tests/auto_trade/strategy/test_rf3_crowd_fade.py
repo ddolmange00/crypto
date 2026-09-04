@@ -9,7 +9,9 @@ from urllib.parse import urlsplit
 import pytest
 
 from auto_trade.observe.health import DataHealth, DataHealthState
+from auto_trade.observe.indicators import build_bar_flow_facts
 from auto_trade.observe.models import (
+    BAR_FLOW_FACT_VERSION,
     CandleBar,
     MarketConditionSet,
     MarketOverlay,
@@ -35,7 +37,12 @@ from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.evaluator import StrategyEvaluator
 from auto_trade.strategy.manifest import validate_arsenal
 from auto_trade.strategy.models import AnchorKind, EvidenceGroup, OpinionDisposition, Side
-from auto_trade.strategy.spec import FieldValueKind, StrategyState
+from auto_trade.strategy.spec import (
+    DerivedOrgan,
+    FieldValueKind,
+    OrganCutoffPolicy,
+    StrategyState,
+)
 from auto_trade.weapons.RF3_crowd_fade_scalp.blueprint import CrowdFadeScalpBlueprint
 from auto_trade.weapons.RF3_crowd_fade_scalp.detectors import (
     CrowdTopDivergenceFadeDetector,
@@ -50,6 +57,30 @@ _DETECTOR_ID = "rf3_crowd_top_divergence_fade"
 _Z_THRESHOLD = 2.0
 _STOP_ATR_MULT = 1.30  # fade_sl_tp sl_mult default (setup_primitives.py:468)
 _WICK_BUFFER_MULT = 0.10  # fade_sl_tp wick floor term (setup_primitives.py:482,491)
+
+# ── BAR_FLOW fixture shares (2026-09-05: the aggressor flip moved off the 5m bucket) ──
+# A CONSTANT taker share would make every bar's delta identical, the baseline MAD 0 and
+# therefore ``delta_z`` absent (robust_stats: no z without dispersion) — a fixture has to
+# supply a distribution, not a flat line. This three-value cycle gives baseline deltas
+# {-4, 0, +4} at volume 100, whose median is 0 and whose MAD is 4 at ANY window length
+# (the median index always lands in the middle third), so the trigger bar's z carries
+# exactly the sign of its own delta and the fixture never silently depends on how deep the
+# warm-up prefix happens to be.
+_BASELINE_SHARES = (0.48, 0.50, 0.52)
+_FADE_SHARES = {Side.SHORT: 0.30, Side.LONG: 0.70}  # delta -/+40 -> |delta_z| ~ 6.7
+_NEUTRAL_SHARE = 0.50  # delta == the baseline median -> delta_z == 0, confirms neither
+
+
+def _with_bar_flow(bars, trigger_share):
+    """Stamp per-bar taker aggregates, with the trigger bar's share set explicitly."""
+    stamped = tuple(
+        replace(bar, taker_buy_volume=bar.volume * _BASELINE_SHARES[index % 3])
+        for index, bar in enumerate(bars)
+    )
+    trigger = stamped[-1]
+    return stamped[:-1] + (
+        replace(trigger, taker_buy_volume=trigger.volume * trigger_share),
+    )
 
 
 # Overlays that still GATE this weapon. VOL_SHOCK was demoted to observe-only on 2026-07-21
@@ -124,19 +155,26 @@ def _fields(*, divergence, z_score, taker, overrides=None):
     return fields
 
 
-def _snapshot(*, fields, m15=None, side=Side.SHORT, regime=MarketRegime.RANGE):
+def _snapshot(
+    *, fields, m15=None, side=Side.SHORT, regime=MarketRegime.RANGE, flow_share=None
+):
+    series = _with_bar_flow(
+        prepend_flat_history(
+            m15 if m15 is not None else _m15_series(side),
+            SPEC.candle_requirements[0].minimum_bars,
+        ),
+        _FADE_SHARES[side] if flow_share is None else flow_share,
+    )
     return SymbolSnapshot(
         frame_id="frame-1",
         symbol="BTCUSDT",
         captured_at=NOW,
         coherent_watermark=NOW,
         fields=fields,
-        candles={
-            Timeframe.M15: prepend_flat_history(
-                m15 if m15 is not None else _m15_series(side),
-                SPEC.candle_requirements[0].minimum_bars,
-            )
-        },
+        candles={Timeframe.M15: series},
+        # The organ the builder derives in production (observe/builder.py) over exactly
+        # the closed window the snapshot exposes — same call, same window.
+        bar_flow_facts={Timeframe.M15: build_bar_flow_facts(series)},
         data_health=DataHealth(DataHealthState.HEALTHY),
         market_conditions=MarketConditionSet(regime, frozenset(), ("fixture",), NOW, 1),
     )
@@ -190,7 +228,7 @@ def _evaluate_with(detector, snapshot):
 
 @pytest.mark.parametrize(
     "missing",
-    (CROWD_TOP_DIVERGENCE_FIELD, CROWD_TOP_DIVERGENCE_Z_FIELD, "taker_buy_sell_ratio"),
+    (CROWD_TOP_DIVERGENCE_FIELD, CROWD_TOP_DIVERGENCE_Z_FIELD),
 )
 def test_missing_any_required_field_abstains_without_running_detector(missing) -> None:
     probe = _Probe()
@@ -200,6 +238,50 @@ def test_missing_any_required_field_abstains_without_running_detector(missing) -
 
     assert probe.calls == 0
     assert all(f"required_field_missing:{missing}" in item.disqualifiers for item in opinions)
+
+
+def test_missing_taker_bucket_no_longer_gates_anything() -> None:
+    # 2026-09-05 게이트 감사: the 5m taker bucket is recorded, not required. It publishes one
+    # full bucket late (freshest reading ages to ~896s), so requiring it starved RF3 on
+    # 41.9% of live observations while "confirming" a closed 15m bar with up to ~16-minute-
+    # old flow. Its absence must now be invisible to the gate and to the detector.
+    fields = _short_fields()
+    del fields["taker_buy_sell_ratio"]
+    opinions = _evaluate_with(CrowdTopDivergenceFadeDetector(), _snapshot(fields=fields))
+
+    assert all(
+        not any(
+            reason.startswith("required_field") for reason in item.disqualifiers
+        )
+        for item in opinions
+    )
+    detection = CrowdTopDivergenceFadeDetector().evaluate(_context(_snapshot(fields=fields)))
+    assert detection is not None and detection.side is Side.SHORT
+    # Absent is recorded as absent — never a fabricated neutral 1.0.
+    assert detection.facts["taker_buy_sell_ratio"] is None
+
+
+def test_missing_bar_flow_organ_abstains_without_running_detector() -> None:
+    # The confirmation's new source is fail-closed in its own right: a frame whose kline
+    # response carried no taker aggregates produces a BAR_FLOW fact with absent members,
+    # and the organ gate must stop the detector rather than let it fade unconfirmed.
+    probe = _Probe()
+    snapshot = _snapshot(fields=_short_fields())
+    plain = tuple(replace(bar, taker_buy_volume=None) for bar in snapshot.candles[Timeframe.M15])
+    snapshot = replace(
+        snapshot,
+        candles={Timeframe.M15: plain},
+        bar_flow_facts={Timeframe.M15: build_bar_flow_facts(plain)},
+    )
+    opinions = _evaluate_with(probe, snapshot)
+
+    assert probe.calls == 0
+    assert all(
+        "required_organ_member_missing:bar_flow:15m:delta_z" in item.disqualifiers
+        for item in opinions
+    )
+    # And the detector abstains even when invoked outside the gate (no fabricated flow).
+    assert CrowdTopDivergenceFadeDetector().evaluate(_context(snapshot)) is None
 
 
 def test_invalid_quality_divergence_abstains_without_running_detector() -> None:
@@ -383,7 +465,7 @@ def test_producer_z_sign_mismatch_makes_detector_skip_end_to_end() -> None:
     fields = {
         CROWD_TOP_DIVERGENCE_FIELD: divergence,
         CROWD_TOP_DIVERGENCE_Z_FIELD: z_score,
-        "taker_buy_sell_ratio": _observed(0.8),  # seller aggressor would confirm a short
+        "taker_buy_sell_ratio": _observed(0.8),  # recorded only since 2026-09-05
     }
     detection = CrowdTopDivergenceFadeDetector().evaluate(
         _context(_snapshot(fields=fields, side=Side.SHORT))
@@ -392,27 +474,64 @@ def test_producer_z_sign_mismatch_makes_detector_skip_end_to_end() -> None:
 
 
 @pytest.mark.parametrize(
-    ("side", "divergence", "z_score", "taker", "fires"),
+    ("side", "divergence", "z_score", "flow_share", "fires"),
     (
-        (Side.SHORT, 0.40, 2.5, 0.8, True),  # short fade: seller aggressor confirms
-        (Side.SHORT, 0.40, 2.5, 1.2, False),  # short fade but buyer aggressor -> skip
-        (Side.SHORT, 0.40, 2.5, 1.0, False),  # neutral taker does not confirm
-        (Side.LONG, -0.40, -2.5, 1.2, True),  # long fade: buyer aggressor confirms
-        (Side.LONG, -0.40, -2.5, 0.8, False),  # long fade but seller aggressor -> skip
-        (Side.LONG, -0.40, -2.5, 1.0, False),  # neutral taker does not confirm
+        # The legacy question ("has the aggressor flipped to the fade side?") asked of the
+        # BAR-ALIGNED organ instead of the 16-minute-old 5m bucket. Sign test at the
+        # shipped rf3_flow_flip_z = 0.0, with the neutral point excluded on both sides
+        # exactly as the legacy ``taker == 1`` did not confirm.
+        (Side.SHORT, 0.40, 2.5, _FADE_SHARES[Side.SHORT], True),  # sellers hit -> confirms
+        (Side.SHORT, 0.40, 2.5, _FADE_SHARES[Side.LONG], False),  # buyers lift -> skip
+        (Side.SHORT, 0.40, 2.5, _NEUTRAL_SHARE, False),  # delta_z == 0 does not confirm
+        (Side.LONG, -0.40, -2.5, _FADE_SHARES[Side.LONG], True),
+        (Side.LONG, -0.40, -2.5, _FADE_SHARES[Side.SHORT], False),
+        (Side.LONG, -0.40, -2.5, _NEUTRAL_SHARE, False),
     ),
 )
-def test_taker_aggressor_flip_gates_all_four_directions(
-    side, divergence, z_score, taker, fires
+def test_bar_flow_aggressor_flip_gates_all_four_directions(
+    side, divergence, z_score, flow_share, fires
 ) -> None:
-    fields = _fields(divergence=divergence, z_score=z_score, taker=taker)
-    detection = CrowdTopDivergenceFadeDetector().evaluate(
-        _context(_snapshot(fields=fields, side=side))
-    )
+    fields = _fields(divergence=divergence, z_score=z_score, taker=1.0)
+    snapshot = _snapshot(fields=fields, side=side, flow_share=flow_share)
+    detection = CrowdTopDivergenceFadeDetector().evaluate(_context(snapshot))
     if fires:
         assert detection is not None and detection.side is side
     else:
         assert detection is None
+
+
+def test_the_stale_taker_bucket_no_longer_decides_the_fade() -> None:
+    # The regression this replaces: the same closed bar, the same crowd extreme, the same
+    # bar-aligned flow — only the (stale) 5m bucket differs. It used to flip the outcome;
+    # it must now change nothing but the recorded fact.
+    outcomes = []
+    for bucket in (0.8, 1.0, 1.2):
+        snapshot = _snapshot(fields=_fields(divergence=0.40, z_score=2.5, taker=bucket))
+        detection = CrowdTopDivergenceFadeDetector().evaluate(_context(snapshot))
+        assert detection is not None and detection.side is Side.SHORT
+        assert detection.facts["taker_buy_sell_ratio"] == pytest.approx(bucket)
+        outcomes.append(detection.facts["bar_flow_delta_z"])
+
+    assert len(set(outcomes)) == 1  # the confirmation reading is bucket-independent
+
+
+def test_detection_records_the_bar_aligned_flow_it_confirmed_on() -> None:
+    snapshot = _snapshot(fields=_short_fields())
+    detection = CrowdTopDivergenceFadeDetector().evaluate(_context(snapshot))
+    observed = build_bar_flow_facts(snapshot.candles[Timeframe.M15])
+
+    assert detection.facts["bar_flow_delta_z"] == pytest.approx(observed.delta_z)
+    assert detection.facts["bar_flow_delta_ratio"] == pytest.approx(observed.delta_ratio)
+    assert detection.facts["bar_flow_delta_z"] < 0.0  # the flip the short fade needed
+    # The z's sample size travels with it: z values measured against baselines of
+    # different sizes are differently-scaled statistics and the size is unrecoverable
+    # after the frame is gone.
+    assert (
+        detection.facts["bar_flow_delta_z_baseline_bars"]
+        == observed.delta_z_baseline_bars
+        >= 20
+    )
+    assert detection.facts["flow_flip_z"] == pytest.approx(0.0)
 
 
 def test_missing_directional_reversal_candle_abstains() -> None:
@@ -516,37 +635,51 @@ def test_blueprint_fails_closed_without_a_fade_direction_level() -> None:
 
 
 def test_arsenal_validates_active_weapons_including_rf3() -> None:
-    active = tuple(
+    observed = tuple(
         manifest
         for manifest in manifests()
-        if manifest.spec.state is StrategyState.ACTIVE
+        if manifest.spec.state.runs_detectors
     )
-    validate_arsenal(active)
+    validate_arsenal(observed)
 
-    active_ids = {spec.strategy_id for spec in assembly().strategy_registry.active_specs}
-    assert len(active_ids) == 19
-    assert "RF3_crowd_fade_scalp" in active_ids
+    registry = assembly().strategy_registry
+    observed_ids = {spec.strategy_id for spec in registry.active_specs}
+    assert len(observed_ids) == 19
+    # RF3 는 2026-09-05 로스터에서 **진입 권한을 유지한** 7 무기 중 하나다.
+    assert "RF3_crowd_fade_scalp" in {
+        spec.strategy_id for spec in registry.entering_specs
+    }
 
 
-def test_rf3_declares_three_typed_field_requirements() -> None:
+def test_rf3_declares_two_typed_field_requirements_and_the_bar_flow_organ() -> None:
     spec = assembly().strategy_registry.require("RF3_crowd_fade_scalp")
     by_name = {item.name: item for item in spec.field_requirements}
 
-    assert set(by_name) == {
-        CROWD_TOP_DIVERGENCE_FIELD,
-        CROWD_TOP_DIVERGENCE_Z_FIELD,
-        "taker_buy_sell_ratio",
-    }
+    # 2026-09-05 게이트 감사: the taker bucket is GONE from the requirements. Raising its
+    # ceiling to 960s (04-7) admitted the frame but not the problem — the confirmation of a
+    # closed 15m bar was still built on flow up to ~16 minutes old. The remaining pair is
+    # the LSR-derived divergence, whose 5m-bucket cadence is intrinsic to the signal.
+    assert set(by_name) == {CROWD_TOP_DIVERGENCE_FIELD, CROWD_TOP_DIVERGENCE_Z_FIELD}
     for requirement in by_name.values():
         assert requirement.allowed_sources == frozenset({SOURCE_NAME})
         assert requirement.value_kind is FieldValueKind.NUMBER
         assert requirement.max_receive_age_seconds == 180.0
-    # 04-7(2026-08-04): ceilings follow the series' REAL publication cycle — the LSR-derived
-    # pair's freshest point ages to ~596s (ceiling 660), the taker series publishes one full
-    # bucket later so its freshest ages to ~896s (ceiling 960). One shared 600 starved RF3
-    # on the taker field 41.9% of observations (실측 scan_dispositions).
-    assert by_name[CROWD_TOP_DIVERGENCE_FIELD].max_event_age_seconds == 660.0
-    assert by_name[CROWD_TOP_DIVERGENCE_Z_FIELD].max_event_age_seconds == 660.0
-    assert by_name["taker_buy_sell_ratio"].max_event_age_seconds == 960.0
+        # 04-7(2026-08-04): the ceiling follows the series' REAL publication cycle — the
+        # LSR-derived pair's freshest point ages to ~596s.
+        assert requirement.max_event_age_seconds == 660.0
+
+    organ = next(iter(spec.organ_requirements))
+    assert len(spec.organ_requirements) == 1
+    assert organ.organ is DerivedOrgan.BAR_FLOW
+    assert organ.timeframe is Timeframe.M15  # the trigger's own timeframe
+    # Only the two members the detector consumes: declaring cvd_slope/divergence would
+    # fail frames closed for readings nobody reads.
+    assert organ.members == frozenset({"delta_ratio", "delta_z"})
+    assert organ.formula_version == BAR_FLOW_FACT_VERSION
+    # The confirmation is ABOUT the trigger bar, so the latest closed bar is included.
+    assert organ.cutoff_policy is OrganCutoffPolicy.INCLUDE_LATEST_CLOSED
+
+    assert "rf3_flow_flip_z" in spec.parameters
+    assert float(spec.parameters["rf3_flow_flip_z"]) == 0.0  # a sign test, no magnitude
     assert WEAPON.strategy_id == "RF3_crowd_fade_scalp"
     assert all_blueprints().require("RF3_CROWD_FADE_SCALP_V1") is not None

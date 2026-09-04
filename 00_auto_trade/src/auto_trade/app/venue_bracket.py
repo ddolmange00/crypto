@@ -16,6 +16,18 @@ note) — never to a permissive guess. The fetch stays at composition, never ins
 :meth:`ConfigVenueBracketPort.current`, because ``current`` is called on the risk path of every entry
 and manage tick and must not do I/O.
 
+D-6 (2026-09-05) adds ``PRICE_FILTER.tickSize`` to that same parse — the venue's PRICE grid, which
+the row already carried and nobody read. It is COLLECTED here and reachable through
+:func:`resolve_venue_quantity_filters`, but it is NOT yet wired to a consumer, and that is a
+deliberate stop rather than an oversight: the only tick reference in the tree is
+``levels/config.LevelConfig.tick_size`` (a hardcoded 0.01 for every symbol, with ZERO readers —
+``levels/round_grid.py``:47-50 records the decision not to consume it). Feeding it per-symbol means
+a per-symbol ``LevelConfig``, and ``LevelConfig.fingerprint`` is stamped into every ``LevelBook``,
+``VolumeProfile`` and naked-POC record as ``config_fingerprint`` — i.e. replay identity — while
+``app/bootstrap.py``:924 deliberately builds ONE shared instance so the scan and manage lanes cannot
+fingerprint-drift (``app/manage_execution.py``:1076-1084). That is a replay/SSOT decision, not a
+data-collection one, so it is surfaced for the owner instead of being made here.
+
 Values are STATIC CONSERVATIVE placeholders — paper-tuning targets, NOT a performance claim;
 the real per-tier venue bracket is a follow-up slice:
   * ``margin_mode`` is fixed ``"isolated"`` — the risk engine only accepts isolated brackets
@@ -110,6 +122,18 @@ class VenueQuantityFilter:
     step_size: float
     min_quantity: float
     min_notional: float
+    #: PRICE_FILTER.tickSize — the venue's PRICE grid (D-6, additive 2026-09-05). The three fields
+    #: above are the QUANTITY grid; the venue publishes the price grid in the same exchangeInfo row
+    #: and it was simply not being read, so the only tick reference in the codebase was
+    #: ``LevelConfig.tick_size``: one hardcoded 0.01 for every symbol (真 values span 0.1 for BTC to
+    #: 0.0001 for XRP — three orders of magnitude).
+    #:
+    #: OPTIONAL BY CONSTRUCTION. A row missing PRICE_FILTER must NOT be dropped: dropping it would
+    #: newly reject rows the resolver accepts today and push those symbols onto the fallback
+    #: snapshot, i.e. a collection improvement would have degraded live sizing. ``None`` therefore
+    #: means "the venue did not publish a usable tick for this row", never "the tick is 1.0".
+    #: Consumers must treat ``None`` as unknown and fail closed on it rather than defaulting.
+    tick_size: Optional[float] = None
 
     def __post_init__(self) -> None:
         for name in ("step_size", "min_quantity", "min_notional"):
@@ -122,6 +146,15 @@ class VenueQuantityFilter:
             ):
                 raise ValueError(f"{name} must be finite and positive")
             object.__setattr__(self, name, float(value))
+        if self.tick_size is not None:
+            if (
+                isinstance(self.tick_size, bool)
+                or not isinstance(self.tick_size, (int, float))
+                or not math.isfinite(self.tick_size)
+                or self.tick_size <= 0
+            ):
+                raise ValueError("tick_size must be finite and positive when present")
+            object.__setattr__(self, "tick_size", float(self.tick_size))
 
 
 # MEASURED fallback snapshot — Binance USD-M ``GET /fapi/v1/exchangeInfo``, read 2026-07-27
@@ -178,6 +211,11 @@ def _with_fallback_headroom(row: VenueQuantityFilter) -> VenueQuantityFilter:
         step_size=row.step_size,
         min_quantity=row.min_quantity * _FALLBACK_MINIMUM_HEADROOM,
         min_notional=row.min_notional * _FALLBACK_MINIMUM_HEADROOM,
+        # ``tick_size`` is carried through unscaled and stays ``None`` for every measured row: the
+        # 2026-07-27 snapshot recorded only the quantity filters, so there is no measured tick to
+        # bias. A guessed tick would be worse than an absent one (it is a GRID, not a threshold —
+        # the same argument that keeps ``step_size`` unmultiplied above).
+        tick_size=row.tick_size,
     )
 
 
@@ -227,6 +265,11 @@ def parse_venue_quantity_filters(
         market_step = _filter_value(entries, "MARKET_LOT_SIZE", "stepSize")
         market_min = _filter_value(entries, "MARKET_LOT_SIZE", "minQty")
         min_notional = _filter_value(entries, "MIN_NOTIONAL", "notional")
+        # D-6: the price grid rides in the same row. Deliberately NOT part of the completeness
+        # test below — see ``VenueQuantityFilter.tick_size``: a row without PRICE_FILTER is still
+        # a fully usable QUANTITY row, and rejecting it would turn a data-collection fix into a
+        # live sizing regression.
+        tick_size = _filter_value(entries, "PRICE_FILTER", "tickSize")
         steps = [value for value in (lot_step, market_step) if value is not None]
         minimums = [value for value in (lot_min, market_min) if value is not None]
         if not steps or not minimums or min_notional is None:
@@ -235,6 +278,7 @@ def parse_venue_quantity_filters(
             step_size=max(steps),
             min_quantity=max(minimums),
             min_notional=min_notional,
+            tick_size=tick_size,
         )
     return parsed
 

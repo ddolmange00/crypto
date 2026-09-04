@@ -1,4 +1,4 @@
-"""Manifest for the active RF6_lsr_flat_funding_scalp weapon (field-based spec).
+"""Manifest for the observe-only RF6_lsr_flat_funding_scalp weapon (PASSIVE_OBSERVE, field-based spec).
 
 Declares two :class:`StrategyFieldRequirement` entries — ``long_short_ratio``
 and ``funding_rate`` — both must pass the strategy requirement gate
@@ -43,7 +43,9 @@ SPEC = StrategySpec(
     detector_ids=("rf6_lsr_flat_funding_fade",),
     blueprint_id="RF6_LSR_FLAT_FUNDING_SCALP_V1",
     required_evidence=frozenset({EvidenceGroup.POSITIONING_SENTIMENT}),
-    state=StrategyState.ACTIVE,
+    # 관측 전용 강등 근거(2026-09-05 2렌즈 무기 감사): 자인된 채굴 부분집합(독립 알파 미확보).
+    # 탐지·원장은 계속 남긴다(C8).
+    state=StrategyState.PASSIVE_OBSERVE,
     # Legacy gate = 1h ADX(14) < 28 only (no primary-regime concept); mapped to
     # the non-trending V3 regimes, UNKNOWN excluded fail-closed.
     allowed_regimes=frozenset({MarketRegime.RANGE, MarketRegime.TRANSITION}),

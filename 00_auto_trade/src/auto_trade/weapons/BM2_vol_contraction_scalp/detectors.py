@@ -6,7 +6,9 @@ a closed 15m break of the band, confirmed by an expanding relative volume, a
 non-exhausted RSI, and a 1h EMA20/50 alignment in the break direction. Two
 detectors emit one opinion — the STRUCTURE detector owns the squeeze/break
 geometry (BOLLINGER_ENVELOPE + IMPULSE_LEG + PRIOR_STOP anchors) and the RSI
-filter, the VOLUME_FLOW detector owns the prior-window volume expansion.
+filter, the VOLUME_FLOW detector owns the prior-window volume expansion. The stop is
+the farther of the recent 5-bar swing and the legacy ATR buffer; the band middle is
+no longer a stop candidate (2026-09-05 게이트 감사 — see ``_structural_stop``).
 Confluence requires both to agree on side. Bollinger bands, bandwidth history and
 the ATR are computed on the prior (trigger-excluded) window (RF1 closed-bar
 doctrine); the legacy engine folded the trigger into its band, bandwidth history
@@ -256,22 +258,46 @@ def _config_fingerprint(config: _Config) -> str:
 
 
 def _structural_stop(setup: _Setup, config: _Config) -> Optional[float]:
-    """Legacy volatility_contraction SL (:189-194 long / :238-243 short)."""
+    """The FARTHER of the recent swing and the ATR buffer (2026-09-05 게이트 감사, S1).
+
+    The legacy pick (volatility_contraction.py:189-194 long / :238-243 short) was
+    ``max(recent_low_5, close - k*ATR, band.middle)`` — the TIGHTEST of three candidates —
+    and one of those candidates is structurally guaranteed to be the tightest here: the
+    band middle is the SMA20 at the centre of a SQUEEZE, i.e. the line price has just spent
+    the contraction oscillating around. Whenever this weapon fires, that mid is by
+    construction close to the break bar, so it won the ``max``/``min`` and armed the stop
+    inside the very noise band the breakout is escaping — maximising stop-outs on the
+    setups the weapon exists to take. Parity with the legacy number is not a
+    justification: it records what the legacy engine did, not evidence that it worked.
+
+    Two changes, both minimal:
+      * the band middle is removed from the stop candidates entirely. It is a TARGET/trail
+        coordinate (the mean the break runs away from), not an invalidation coordinate —
+        price returning to the mean of a broken squeeze is the ordinary retest, not proof
+        the break failed;
+      * the remaining two are combined by DISTANCE, not tightness. The legacy ATR buffer
+        becomes a FLOOR (no stop is ever tighter than it was) and the recent 5-bar swing
+        widens it when the structure sits beyond it.
+
+    Fail-closed when the result is not strictly beyond the trigger close. That is
+    unreachable while ``bm2_atr_sl_mult`` holds its exclusive lower bound of 0
+    (strategy/primitives.py::parameter), so it is a guard, not an expected branch — and a
+    guard rather than the old fallback, which re-armed one of the two candidates it had
+    just rejected.
+    """
     trigger = setup.trigger
     last5 = setup.bars[-5:]
     if setup.side is Side.LONG:
-        recent_low = min(bar.low for bar in last5)
-        sl_atr = trigger.close - config.sl_mult * setup.atr
-        stop = max(recent_low, sl_atr, setup.band.middle)
-        if stop >= trigger.close:
-            stop = trigger.close - config.sl_mult * setup.atr
-        return stop if stop > 0 else None
-    recent_high = max(bar.high for bar in last5)
-    sl_atr = trigger.close + config.sl_mult * setup.atr
-    stop = min(recent_high, sl_atr, setup.band.middle)
-    if stop <= trigger.close:
-        stop = trigger.close + config.sl_mult * setup.atr
-    return stop if stop > 0 else None
+        stop = min(
+            min(bar.low for bar in last5),
+            trigger.close - config.sl_mult * setup.atr,
+        )
+        return stop if 0 < stop < trigger.close else None
+    stop = max(
+        max(bar.high for bar in last5),
+        trigger.close + config.sl_mult * setup.atr,
+    )
+    return stop if stop > trigger.close else None
 
 
 @dataclass(frozen=True)
@@ -372,7 +398,7 @@ class VolatilityContractionStructureDetector:
             band=AnchorBand(stop, stop, stop),
             owner_strategy_id=_STRATEGY,
             frame_id=context.snapshot.frame_id,
-            source="legacy_volcon_structural_stop:max_recent_low_atr_bbmid",
+            source="volcon_structural_stop:farther_of_recent_swing_and_atr_buffer",
             observed_at=trigger.open_time,
             confirmed_at=trigger.close_time,
             expires_at=setup.expires_at,

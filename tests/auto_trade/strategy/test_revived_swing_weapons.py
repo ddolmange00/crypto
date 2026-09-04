@@ -285,12 +285,14 @@ def test_breakout_detector_ignores_vpvr_geometry() -> None:
     였고 바로 그 상태에서만 구 detector(=resistances 순회)가 통과했다 — 라이브 발화 0 을 가려온
     자리가 여기다(2026-08-10). 좌표·봉·kind 대비는 그대로 두고 파티션만 규칙에 맞춘다.
     """
+    # 배경 20 -> 26 (2026-09-05): B 의 detector 최소창이 리테스트 스캔 폭만큼 늘어
+    # ``_MINIMUM_BARS = 29`` 가 됐다. 판정 대상인 마지막 3봉 패턴은 그대로다.
     m15 = _bars(
-        [100.0] * 20 + [100.5, 102.0, 101.5],
+        [100.0] * 26 + [100.5, 102.0, 101.5],
         minutes=15,
-        lows=[99.5] * 20 + [100.0, 101.0, 100.8],
-        highs=[100.5] * 20 + [101.0, 102.5, 102.0],
-        volumes=[100.0] * 20 + [100.0, 400.0, 150.0],
+        lows=[99.5] * 26 + [100.0, 101.0, 100.8],
+        highs=[100.5] * 26 + [101.0, 102.5, 102.0],
+        volumes=[100.0] * 26 + [100.0, 400.0, 150.0],
     )
     snapshot = _snapshot(regime=MarketRegime.TRANSITION, m15=m15, mark=101.5)
     spec = activated_spec("B_breakout_day")
@@ -314,12 +316,13 @@ def test_breakdown_detector_ignores_vpvr_geometry() -> None:
     거울을 명시적으로 시험해 두 순회가 같은 계보 규율을 지게 한다. 좌표는 마크(98.5) 위 =
     프로덕션이 실제로 RESISTANCE 파티션에 넣는 자리다(무너진 지지선).
     """
+    # 배경 20 -> 26: 위 LONG 테스트와 같은 이유(``_MINIMUM_BARS = 29``).
     m15 = _bars(
-        [100.0] * 20 + [99.5, 98.0, 98.5],
+        [100.0] * 26 + [99.5, 98.0, 98.5],
         minutes=15,
-        lows=[99.5] * 20 + [99.0, 97.5, 98.0],
-        highs=[100.5] * 20 + [100.0, 99.5, 99.2],
-        volumes=[100.0] * 20 + [100.0, 400.0, 150.0],
+        lows=[99.5] * 26 + [99.0, 97.5, 98.0],
+        highs=[100.5] * 26 + [100.0, 99.5, 99.2],
+        volumes=[100.0] * 26 + [100.0, 400.0, 150.0],
     )
     snapshot = _snapshot(regime=MarketRegime.TRANSITION, m15=m15, mark=98.5)
     spec = activated_spec("B_breakout_day")

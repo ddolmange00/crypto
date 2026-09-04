@@ -38,6 +38,7 @@ from auto_trade.scenario.models import (
 )
 from auto_trade.scenario.registry import BlueprintRegistry
 from auto_trade.strategy.models import OpinionDisposition, StrategyOpinion
+from auto_trade.strategy.spec import StrategyState
 
 
 # The charter's birth ATR uses the SAME period the manage lane measures with (``PayoffConfig``
@@ -46,6 +47,12 @@ from auto_trade.strategy.models import OpinionDisposition, StrategyOpinion
 # ``tests/auto_trade/scenario/test_management_charter_spec.py``, and the resolved charter records the
 # period durably so any future divergence is visible in the census rather than silent.
 _CHARTER_ATR_PERIOD = 14
+
+#: 관측 전용(``StrategyState.PASSIVE_OBSERVE``) 무기의 후보 의견이 04 에서 멈춘 사유 코드.
+#: 문자열 SSOT 는 **생산자인 이 모듈**이다 — 스캔 원장(``learn/scan_disposition``)이 이 값을
+#: 그대로 저장하고 로스터 계약 테스트가 같은 상수를 읽는다(세 곳이 각자 리터럴을 들면 하나만
+#: 고쳐도 조용히 어긋난다 — ``strategy/evaluator.DETECTOR_CONFIGURATION_ERROR_PREFIX`` 와 동일 규율).
+PASSIVE_OBSERVE_CODE = "passive_observe"
 
 
 class MaterializationAction(str, Enum):
@@ -323,15 +330,34 @@ def materialize_scenario(
     registry: BlueprintRegistry,
     *,
     target_policy: StructuralTargetPolicy = DEFAULT_STRUCTURAL_TARGET_POLICY,
+    strategy_state: StrategyState = StrategyState.ACTIVE,
 ) -> MaterializationResult:
+    """의견 하나를 시나리오 후보로 실체화하거나, 왜 못 하는지 typed 코드로 답한다.
+
+    ``strategy_state`` 는 이 의견을 낸 무기의 로스터 상태다(호출부가 자기 ``spec.state`` 를
+    그대로 넘긴다). ``PASSIVE_OBSERVE`` 무기는 의견까지는 ACTIVE 와 똑같이 내되 여기서 멈춘다 —
+    관측(원장 셀·group scores·opinion_id)은 남고 진입 후보만 생기지 않는다. 기본값이 ACTIVE 인
+    것은 기존 호출부/픽스처를 그대로 두기 위함이고, 라이브 스캔 레인은 **반드시** 실제 상태를
+    넘겨야 한다(안 넘기면 강등이 무력화된다).
+    """
     if not isinstance(target_policy, StructuralTargetPolicy):
         raise TypeError("target_policy must be a StructuralTargetPolicy")
+    if not isinstance(strategy_state, StrategyState):
+        raise TypeError("strategy_state must be a StrategyState")
     if opinion.disposition is not OpinionDisposition.CANDIDATE:
         return _result(MaterializationAction.REJECT, "opinion_abstained")
     if len({opinion.symbol, level_book.symbol, snapshot.symbol}) != 1:
         return _result(MaterializationAction.REJECT, "symbol_mismatch")
     if len({opinion.frame_id, level_book.frame_id, snapshot.frame_id}) != 1:
         return _result(MaterializationAction.REJECT, "frame_mismatch")
+    # 관측 전용 무기의 정지선. REJECT 인 이유: 이 축은 "데이터가 아직 안 좋다"(DEFER, 다음
+    # 프레임에 재시도 가능)가 아니라 "이 무기는 배포가 바뀌기 전까지 이 셀을 후보로 만들 수
+    # 없다"이며, 그것이 ``ScanDisposition.REJECT`` 의 정의다(structurally impossible for this
+    # cell). 식별 검사 **뒤**, 데이터/기하 게이트 **앞**에 두어 PASSIVE 셀의 사유 코드가 시장
+    # 상태에 따라 흔들리지 않게 한다 — 원장에는 "후보 의견이 났고(opinion_fired) 로스터 때문에
+    # 멈췄다"가 한 가지 코드로 남는다.
+    if not strategy_state.may_materialize:
+        return _result(MaterializationAction.REJECT, PASSIVE_OBSERVE_CODE)
     # DATA-QUALITY / ENTRY-SAFETY SPLIT (대표님 2026-07-21). This gate used to DEFER on anything
     # that was not HEALTHY, which also caught PARTIAL — and PARTIAL means only that an OPTIONAL,
     # non-required field was missing or stale (observe/health.py assess_fields: ``required_failure``
@@ -448,6 +474,7 @@ def materialize_scenario(
 
 
 __all__ = [
+    "PASSIVE_OBSERVE_CODE",
     "MaterializationAction",
     "MaterializationResult",
     "materialize_scenario",

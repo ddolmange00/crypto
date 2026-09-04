@@ -321,10 +321,17 @@ def test_entry_band_overlap_alone_does_not_invalidate() -> None:
 # ── Wiring + ACTIVE promotion ──────────────────────────────────────────────────
 
 
-def test_l2_wires_owned_evaluators_and_is_active() -> None:
+def test_l2_wires_owned_evaluators_and_is_observed() -> None:
+    """L2 는 2026-09-05 감사로 **관측 전용**이 됐다(목표 하한 0.30ATR < 왕복 수수료 0.303%).
+
+    배선은 그대로 살아 있어야 한다 — 관측 전용은 "끈 것"이 아니라 "돈을 안 거는 것"이라
+    detector·evaluator·불변식은 ACTIVE 와 동일하게 유지된다. ``disabled_reason`` 은 비활성
+    전용 칸이므로 여전히 비어 있다.
+    """
     assert TRIGGER_EVALUATORS == {_TRIGGER_KEY: mark_inside_band_evaluator}
     assert INVALIDATION_EVALUATORS == {
         _INVALIDATION_RULE: naked_poc_magnet_invalidation_evaluator,
     }
-    assert SPEC.state is StrategyState.ACTIVE
+    assert SPEC.state is StrategyState.PASSIVE_OBSERVE
+    assert SPEC.state.runs_detectors and not SPEC.state.may_materialize
     assert SPEC.disabled_reason == ""

@@ -36,9 +36,22 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Tuple
 
+from auto_trade.app.types import DEFAULT_SCAN_INTERVAL_SECONDS
 from auto_trade.entry.execution_policy import entry_region_verdict
+from auto_trade.observe.market_view import (
+    DEFAULT_MAX_NET_R,
+    DEFAULT_MAX_SIDE_R,
+    SHARED_MARKET_VIEW_HOLDER,
+    SIDE_LONG,
+    SIDE_SHORT,
+    MarketView,
+    SideExposure,
+    exposure_budget_breach,
+    side_exposure,
+)
 from auto_trade.risk.edge_policy import build_risk_budgeted_candidate
 from auto_trade.risk.heat import project_heat
+from auto_trade.risk.models import ReservationState
 from auto_trade.scenario.arbiter import OpportunityArbiter
 from auto_trade.scenario.feasibility_builder import build_execution_feasibility
 
@@ -53,6 +66,30 @@ DEFER_ASSEMBLY_ERROR = "opportunity_assembly_error"
 DEFER_ARBITER = "arbiter_deferred"
 DEFER_GATE_ERROR = "opportunity_gate_error"
 DEFER_OUTBOX_CONFLICT = "outbox_conflict"
+#: V-3: the ``(symbol, side)`` is outside this tick's cross-symbol universe (``observe/market_view``).
+#: A MEMBERSHIP verdict, never a score — the candidate is not ranked down, it is simply not one of
+#: the three symbols the book is trading this tick, and it re-competes the moment the view changes.
+DEFER_MARKET_VIEW_NOT_SELECTED = "market_view:not_selected"
+#: V-4: admitting this candidate would push the directional R budget past its ceiling.
+DEFER_MARKET_VIEW_EXPOSURE = "market_view:exposure_budget"
+
+#: Reservation states that still hold risk, mirroring ``risk/heat._ACTIVE_RESERVATIONS`` — one
+#: definition of "a live claim" for heat and for the directional budget (a second, drifting copy is
+#: exactly how two gates end up disagreeing about what the book is already carrying).
+_ACTIVE_RESERVATIONS = frozenset(
+    {
+        ReservationState.RESERVED,
+        ReservationState.PARTIALLY_CONSUMED,
+        ReservationState.RELEASE_PENDING,
+        ReservationState.UNKNOWN_RECONCILE,
+    }
+)
+
+#: How stale a published :class:`MarketView` may be before the gate stops selecting on it. Two scan
+#: ticks: the view is republished every scan tick, so one missed tick is a blip while two mean the
+#: producer is down and the "strongest alt" it names may no longer be strongest at all. Expiry does
+#: NOT tighten anything — it releases the rule (see ``_resolve_market_view``).
+DEFAULT_MARKET_VIEW_MAX_AGE = timedelta(seconds=2 * DEFAULT_SCAN_INTERVAL_SECONDS)
 
 
 @dataclass(frozen=True)
@@ -110,6 +147,10 @@ class ArbiterOpportunityGate:
         ready_intent_reader,
         limits_resolver=None,
         arbiter: Optional[OpportunityArbiter] = None,
+        market_view_reader=SHARED_MARKET_VIEW_HOLDER.latest,
+        market_view_max_age: timedelta = DEFAULT_MARKET_VIEW_MAX_AGE,
+        max_side_r: float = DEFAULT_MAX_SIDE_R,
+        max_net_r: float = DEFAULT_MAX_NET_R,
     ) -> None:
         if depth_limit < 1:
             raise ValueError("depth_limit must be positive")
@@ -131,9 +172,32 @@ class ArbiterOpportunityGate:
         # 최대 2배 heat 를 청구해 정상 후보를 굶긴다. None = 정적 limits(단위 스코프).
         self._limits_resolver = limits_resolver
         self._arbiter = arbiter or OpportunityArbiter()
+        # V-3/V-4 (2026-09-05 대표님 채택 설계). The cross-symbol universe rule: BTC 고정 + 롱/숏
+        # 각각 상대강도 1위/최하위 = 세 심볼, plus the per-direction R budget (롱 ≤ 2R, 숏 ≤ 2R,
+        # 넷 ≤ 2R). Both are PRE-SELECTION membership rules applied before arbitration; neither
+        # scales a size (06 keeps sole ownership of that) and neither can approve anything 06 would
+        # not. ``market_view_reader=None`` disables the rule outright.
+        #
+        # The default reader is the process-wide holder the scan lane publishes to
+        # (``observe/market_view.SHARED_MARKET_VIEW_HOLDER``) — see that module's note on why the
+        # seam is a module default rather than a bootstrap injection today.
+        if market_view_reader is not None and not callable(market_view_reader):
+            raise ValueError("market_view_reader must be callable or None")
+        if market_view_max_age <= timedelta(0):
+            raise ValueError("market_view_max_age must be positive")
+        for name, value in (("max_side_r", max_side_r), ("max_net_r", max_net_r)):
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be finite and positive")
+        self._market_view_reader = market_view_reader
+        self._market_view_max_age = market_view_max_age
+        self._max_side_r = float(max_side_r)
+        self._max_net_r = float(max_net_r)
         # E-5 로그 래치 — 마지막으로 기록한 outbox 점유 상태(심볼·점유 intent·밀린 시나리오).
         # 관측 전용이라 판정에 닿지 않고, 프로세스 로컬이라 재기동 시 한 줄 더 나올 뿐이다.
         self._logged_outbox_conflicts: frozenset = frozenset()
+        # Same latch discipline for the market-view state: the universe changes on the ~45s scan
+        # cadence while this gate runs every 5s, so an unlatched line would repeat one fact ~9x.
+        self._logged_market_view: Optional[Tuple] = None
 
     def admit(
         self, pending: Sequence[PendingEntryIntent], *, now: datetime
@@ -226,6 +290,13 @@ class ArbiterOpportunityGate:
         for item in pending:
             by_scenario.setdefault(item.scenario_id, []).append(item)
 
+        # V-3/V-4 inputs, resolved ONCE for the whole batch so every candidate of this tick is
+        # judged against one universe and one exposure reading (a per-candidate re-read could admit
+        # two candidates against the same remaining budget).
+        market_view, market_view_reason = self._resolve_market_view(now)
+        self._log_market_view(market_view, market_view_reason)
+        base_exposure = self._base_side_exposure(portfolio)
+
         deferred: dict[Tuple[str, str], str] = {}
         candidates = []
         evidence_now = now
@@ -237,6 +308,17 @@ class ArbiterOpportunityGate:
                     deferred[item.key] = DEFER_OUTBOX_CONFLICT
                 outbox_conflicts.append((symbol, occupancy[symbol], scenario_id))
                 continue
+            side_value = self._intent_side(items[0].intent)
+            # V-3 universe membership. Checked BEFORE assembly: a symbol that is not in this tick's
+            # book should not be costing the gate two live public GETs to price.
+            if (
+                market_view is not None
+                and side_value is not None
+                and not self._selected(market_view, symbol, side_value)
+            ):
+                for item in items:
+                    deferred[item.key] = DEFER_MARKET_VIEW_NOT_SELECTED
+                continue
             try:
                 # The scenario's heat claim = the SUM of its pending legs' allocations
                 # (grok S2): pricing only items[0]'s share while admitting every leg would
@@ -247,9 +329,34 @@ class ArbiterOpportunityGate:
                 candidate, candidate_as_of = self._build_candidate(
                     items[0].intent, portfolio, now, allocation_frac=allocation_frac
                 )
-                candidates.append(candidate)
                 if candidate_as_of > evidence_now:
+                    # The depth GET happened regardless of the verdict below, so its receive clock
+                    # is real evidence time and must not be discarded by a later defer.
                     evidence_now = candidate_as_of
+                # V-4 directional budget, charged against the CURRENT book (open positions + active
+                # reservations) with this candidate's own provisional R added to its side. Measured
+                # against the live portfolio rather than an in-batch running total on purpose: the
+                # arbiter's heat lattice already serializes the batch, and double-charging here
+                # would defer candidates 06 would approve.
+                if base_exposure is not None and side_value is not None:
+                    breach = exposure_budget_breach(
+                        base_exposure,
+                        side_value,
+                        candidate.provisional_risk_cash / portfolio.equity,
+                        max_side_r=self._max_side_r,
+                        max_net_r=self._max_net_r,
+                    )
+                    if breach is not None:
+                        for item in items:
+                            deferred[item.key] = DEFER_MARKET_VIEW_EXPOSURE
+                        logger.info(
+                            "opportunity gate: %s %s deferred — directional budget %s "
+                            "(book long=%.3fR short=%.3fR)",
+                            scenario_id, side_value, breach,
+                            base_exposure.long_r, base_exposure.short_r,
+                        )
+                        continue
+                candidates.append(candidate)
             except Exception as exc:  # noqa: BLE001 — per-candidate isolation, fail-closed
                 logger.warning(
                     "opportunity gate: candidate assembly failed for %s — deferred "
@@ -312,6 +419,135 @@ class ArbiterOpportunityGate:
                 len(deferred),
             )
         return AdmissionReport(admitted=admitted, deferred=deferred)
+
+    def _resolve_market_view(
+        self, now: datetime
+    ) -> Tuple[Optional[MarketView], str]:
+        """This tick's usable universe rule, or ``(None, reason)`` when there is none.
+
+        FAIL-OPEN BY DESIGN, and that direction is deliberate. Every other guard in this gate fails
+        CLOSED because it protects against a risk-INCREASING publish on degraded truth. This one is
+        the opposite kind of rule: it NARROWS an already-approved opportunity set to the three
+        symbols worth trading. Failing it closed would mean "the observation lane blinked, therefore
+        trade nothing" — the supply-to-zero regression 대표님 ruled out ("핑계 금지"), and a strictly
+        worse outcome than the pre-slice behaviour (which selected nothing and still traded). So an
+        absent / stale / inactive view releases the rule and the reason is logged and, on the scan
+        side, recorded durably on every observation row. 06 remains the risk gate throughout.
+
+        Staleness is measured on the view's own tick coordinate, so a dead scan lane cannot keep a
+        frozen universe alive: past ``market_view_max_age`` the rule simply stops applying.
+        """
+        if self._market_view_reader is None:
+            return None, "unwired"
+        try:
+            view = self._market_view_reader()
+        except Exception as exc:  # noqa: BLE001 — an observation read never blocks admission
+            logger.warning(
+                "opportunity gate: market view unreadable — selection not applied (%s: %s)",
+                type(exc).__name__, exc,
+            )
+            return None, "read_failed"
+        if view is None:
+            return None, "not_published"
+        if not isinstance(view, MarketView):
+            logger.warning(
+                "opportunity gate: market view reader returned %s — selection not applied",
+                type(view).__name__,
+            )
+            return None, "wrong_type"
+        if not view.selection_active:
+            return None, f"inactive:{','.join(view.reasons) or 'unknown'}"
+        age = now - view.tick_as_of
+        if age > self._market_view_max_age:
+            return None, f"stale:{age.total_seconds():.0f}s"
+        return view, "active"
+
+    def _log_market_view(
+        self, view: Optional[MarketView], reason: str
+    ) -> None:
+        """One INFO line per market-view STATE change (latched — the gate runs 9x per scan tick)."""
+        state = (
+            reason,
+            None if view is None else view.revision,
+            () if view is None else view.long_symbols,
+            () if view is None else view.short_symbols,
+        )
+        if state == self._logged_market_view:
+            return
+        self._logged_market_view = state
+        if view is None:
+            logger.info(
+                "opportunity gate: market view selection NOT applied (%s) — every "
+                "(symbol, side) stays admissible", reason,
+            )
+        else:
+            logger.info(
+                "opportunity gate: market view[%d] bias=%s long=%s short=%s",
+                view.revision, view.btc_bias,
+                list(view.long_symbols), list(view.short_symbols),
+            )
+
+    @staticmethod
+    def _intent_side(intent) -> Optional[str]:
+        """The intent's side as ``"long"`` / ``"short"``, or ``None`` when it cannot be read.
+
+        Total on purpose. Both V-3 and V-4 are NARROWING rules, so a side this gate cannot read
+        must release them (the candidate still faces the arbiter, 06, and every pre-existing
+        guard) rather than defer an opportunity on a reflection failure. ``None`` here is also
+        what keeps unit scopes that stub the intent with a minimal stand-in unaffected.
+        """
+        side = getattr(intent, "side", None)
+        value = getattr(side, "value", side)
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized in (SIDE_LONG, SIDE_SHORT):
+                return normalized
+        logger.debug(
+            "opportunity gate: unreadable intent side %r — market view rules released", side
+        )
+        return None
+
+    @staticmethod
+    def _selected(view: MarketView, symbol: str, side: str) -> bool:
+        """Membership verdict, total: an unreadable side releases the rule for that candidate."""
+        try:
+            return view.allows(symbol, side)
+        except Exception as exc:  # noqa: BLE001 — a rule fault never blocks admission
+            logger.warning(
+                "opportunity gate: market view could not judge %s/%s — admitting (%s: %s)",
+                symbol, side, type(exc).__name__, exc,
+            )
+            return True
+
+    def _base_side_exposure(
+        self, portfolio: "PortfolioRiskSnapshot"
+    ) -> Optional[SideExposure]:
+        """Per-direction R already committed by the live book, or ``None`` when unreadable.
+
+        Claims = open positions' MARK-based ``risk_cash`` plus ACTIVE reservations' ``risk_cash``,
+        the same two populations ``risk/heat.project_heat`` sums (one definition of "live claim").
+        A position with no protective stop carries ``risk_cash is None`` and is skipped here — that
+        exact condition already makes ``project_heat`` return an unknown budget, which defers the
+        whole batch upstream, so skipping it cannot buy anything admission.
+        """
+        try:
+            claims = [
+                (position.side.value, position.risk_cash)
+                for position in portfolio.positions
+                if position.risk_cash is not None
+            ]
+            claims.extend(
+                (reservation.side.value, reservation.risk_cash)
+                for reservation in portfolio.reservations
+                if reservation.state in _ACTIVE_RESERVATIONS
+            )
+            return side_exposure(claims, portfolio.equity)
+        except Exception as exc:  # noqa: BLE001 — see _resolve_market_view on fail-open
+            logger.warning(
+                "opportunity gate: directional exposure unreadable — budget not applied "
+                "(%s: %s)", type(exc).__name__, exc,
+            )
+            return None
 
     def _occupies_symbol(self, intent: "EntryIntent", now: datetime) -> bool:
         """Does this outstanding READY intent still hold its symbol against rival candidates?
@@ -509,9 +745,12 @@ __all__ = [
     "AdmissionReport",
     "AdmitAllGate",
     "ArbiterOpportunityGate",
+    "DEFAULT_MARKET_VIEW_MAX_AGE",
     "DEFER_ARBITER",
     "DEFER_ASSEMBLY_ERROR",
     "DEFER_GATE_ERROR",
+    "DEFER_MARKET_VIEW_EXPOSURE",
+    "DEFER_MARKET_VIEW_NOT_SELECTED",
     "DEFER_OUTBOX_CONFLICT",
     "PendingEntryIntent",
 ]

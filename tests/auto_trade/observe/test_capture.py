@@ -13,10 +13,11 @@ from auto_trade.observe.capture import (
     assert_no_weapon_owned_freshness_requirements,
     build_symbol_frame,
     builder_requirements,
+    dropped_field_reasons,
 )
 from auto_trade.observe.health import DataHealthState, FieldRequirement
 from auto_trade.observe.models import BookLevel, MarketOverlay, OrderBookSnapshot, Timeframe
-from auto_trade.observe.orderbook_imbalance import REASON_DERIVATION_FAILED
+from auto_trade.observe.orderbook_imbalance import OBI_DEPTH_LIMIT, REASON_DERIVATION_FAILED
 from auto_trade.observe.sources.binance_rest import (
     BinancePublicRestSource,
     WEAPON_OWNED_FRESHNESS_FIELDS,
@@ -140,9 +141,12 @@ def test_capture_samples_depth_once_for_unbiased_obi_census() -> None:
         for request in transport.requests
         if urlsplit(request.url).path == "/fapi/v1/depth"
     ]
-    assert depth_requests == [{"symbol": "BTCUSDT", "limit": "100"}]
+    # D-1: the census depth tier is OBI_DEPTH_LIMIT, asserted through the constant rather than
+    # a literal so the request and the band-coverage predicate can never drift apart.
+    assert depth_requests == [{"symbol": "BTCUSDT", "limit": str(OBI_DEPTH_LIMIT)}]
     assert snapshot.orderbook_imbalance is not None
     assert snapshot.orderbook_imbalance.usable
+    assert snapshot.orderbook_imbalance.requested_limit == OBI_DEPTH_LIMIT
 
 
 def test_optional_obi_derivation_failure_does_not_abort_mark_frame(monkeypatch) -> None:
@@ -328,3 +332,232 @@ def test_absent_event_window_keeps_the_frame_byte_identical() -> None:
         "event_window=unpublished coverage=no_event_window_fact"
         in snapshot.market_conditions.evidence
     )
+
+
+# ── D-2: one GET per ratio endpoint per symbol per tick ──
+
+
+def _requests_for(transport, path):
+    return [
+        dict(parse_qsl(urlsplit(request.url).query))
+        for request in transport.requests
+        if urlsplit(request.url).path == path
+    ]
+
+
+def test_crowd_lsr_endpoint_is_requested_exactly_once_per_tick() -> None:
+    # Before D-2 this endpoint was hit TWICE per symbol per tick — limit=1 for the
+    # ``long_short_ratio`` field and limit=288 for the divergence window — for the same bucket,
+    # because the limit=1 row IS rows[-1] of the 288 window. Counting the REQUESTS (not just
+    # asserting the field value) is what makes the de-duplication provable: a re-introduced
+    # second fetch would still produce a correct value and would still pass a value-only test.
+    transport = FakeScanTransport()
+    build_symbol_frame(
+        BinancePublicRestSource(transport),
+        "BTCUSDT",
+        clock=clock,
+        fetch_limits=SCAN_FETCH_LIMITS,
+    )
+    crowd = _requests_for(transport, GLOBAL_LSR_PATH)
+    assert [params["limit"] for params in crowd] == ["288"]
+    assert [params["limit"] for params in _requests_for(transport, TOP_LSR_PATH)] == ["288"]
+
+
+def test_shared_crowd_fetch_produces_the_same_lsr_value_as_the_single_row_path() -> None:
+    # The de-duplication must be a routing change, not a semantic one: the value the snapshot
+    # carries has to equal what the dedicated limit=1 producer grades from the same feed.
+    transport = FakeScanTransport()
+    source = BinancePublicRestSource(transport)
+    snapshot = build_symbol_frame(
+        source, "BTCUSDT", clock=clock, fetch_limits=SCAN_FETCH_LIMITS
+    )
+    single_row = source.long_short_ratio_field("BTCUSDT")["long_short_ratio"]
+
+    assert snapshot.fields["long_short_ratio"].value == pytest.approx(single_row.value)
+    assert snapshot.fields["long_short_ratio"].meta.event_time == single_row.meta.event_time
+    assert snapshot.fields["long_short_ratio"].meta.quality is single_row.meta.quality
+
+
+def test_a_top_leg_failure_does_not_poison_the_crowd_lsr_field() -> None:
+    # The divergence pair is atomic (it genuinely needs both legs) but ``long_short_ratio`` reads
+    # only the crowd endpoint. Sharing one fetch must not widen the atomic drop to the crowd
+    # field — that would turn a smart-money outage into a crowd-data outage.
+    source = BinancePublicRestSource(
+        transport=FakeScanTransport(fail_paths=frozenset({TOP_LSR_PATH}))
+    )
+    snapshot = build_symbol_frame(
+        source, "BTCUSDT", clock=clock, fetch_limits=SCAN_FETCH_LIMITS
+    )
+    assert snapshot.data_health.state is DataHealthState.HEALTHY
+    assert snapshot.fields["long_short_ratio"].value == pytest.approx(1.6)
+    assert "crowd_top_divergence" not in snapshot.fields
+    assert "crowd_top_divergence_z" not in snapshot.fields
+
+
+# ── D-5: a dropped field names itself instead of vanishing ──
+
+
+def test_dropped_fields_are_named_with_a_reason_and_do_not_change_health() -> None:
+    # A failed positioning endpoint used to leave NO trace but the field's absence, which reads
+    # downstream as "no opinion" rather than "never observed". The census must name the field and
+    # why — and must not touch the health grade while doing it.
+    source = BinancePublicRestSource(
+        transport=FakeScanTransport(fail_paths=frozenset({GLOBAL_LSR_PATH, TAKER_RATIO_PATH}))
+    )
+    snapshot = build_symbol_frame(
+        source, "BTCUSDT", clock=clock, fetch_limits=SCAN_FETCH_LIMITS
+    )
+
+    produced = {}
+    produced.update(source.premium_index_fields("BTCUSDT"))
+    produced.update(source.taker_buy_sell_ratio_field("BTCUSDT"))
+    produced.update(source.positioning_fields("BTCUSDT"))
+    reasons = dict(dropped_field_reasons(produced, captured_at=BASE))
+
+    assert "long_short_ratio" in reasons and reasons["long_short_ratio"]
+    assert "taker_buy_sell_ratio" in reasons and reasons["taker_buy_sell_ratio"]
+    # The reason is a real diagnosis, not a placeholder: the transport returned HTTP 500.
+    assert "500" in reasons["long_short_ratio"]
+    # Health is UNCHANGED — instrumenting a failure must not become a new way to fail.
+    assert snapshot.data_health.state is DataHealthState.HEALTHY
+    assert "long_short_ratio" not in snapshot.fields
+
+
+def test_the_census_reports_exactly_the_dropped_fields_and_never_a_healthy_one() -> None:
+    # Built by hand rather than from the fixture so the contract is stated directly: a VALID field
+    # is never named, and each non-VALID cause (bad grade / null value / unknown event time) is.
+    from auto_trade.observe.quality import FieldMeta, FieldQuality as _Q, Observed
+
+    def _observed(value, quality, event_time):
+        return Observed(
+            value,
+            FieldMeta(
+                source="test",
+                event_time=event_time,
+                received_time=BASE,
+                received_monotonic=1.0,
+                sequence=None,
+                quality=quality,
+                errors=() if quality is _Q.VALID else ("synthetic_reason",),
+            ),
+        )
+
+    produced = {
+        "open_interest": _observed(10.0, _Q.VALID, BASE),
+        "long_short_ratio": _observed(None, _Q.UNAVAILABLE, None),
+        "taker_buy_sell_ratio": _observed(1.05, _Q.INVALID, BASE),
+        "crowd_top_divergence": _observed(0.1, _Q.VALID, None),
+    }
+    reasons = dict(dropped_field_reasons(produced, captured_at=BASE))
+
+    assert "open_interest" not in reasons  # healthy fields are never named
+    assert set(reasons) == {
+        "long_short_ratio",
+        "taker_buy_sell_ratio",
+        "crowd_top_divergence",
+    }
+    assert all(reason for reason in reasons.values())  # every drop carries a WHY
+
+
+# ── D-4: a frozen H1 window holds its label and SAYS it is frozen ──
+
+
+def test_a_fresh_h1_window_emits_no_stale_evidence() -> None:
+    snapshot = build_symbol_frame(
+        fake_source(), "BTCUSDT", clock=clock, fetch_limits=SCAN_FETCH_LIMITS
+    )
+    assert not [
+        line for line in snapshot.market_conditions.evidence if line.startswith("stale_h1")
+    ]
+
+
+def test_a_frozen_h1_feed_holds_the_regime_label_and_records_stale_h1() -> None:
+    # Feed the classifier a window whose newest closed bar is far older than one H1 cadence while
+    # the admission bound advances (a live receive clock over a dead tape). The label must be the
+    # SAME one the identical window produces at its own time — held, not UNKNOWN, because
+    # UNKNOWN would silence every weapon on a feed hiccup — and the frame must say it is stale.
+    from datetime import timedelta
+
+    from auto_trade.observe.conditions import classify_market_conditions
+
+    fresh_now = BASE
+    frozen_now = BASE + timedelta(hours=6)
+    candles = _h1_window(count=200, newest_close=BASE)
+
+    fresh = classify_market_conditions(
+        candles_1h=candles, funding=None, captured_at=fresh_now, h1_observed_at=fresh_now
+    )
+    frozen = classify_market_conditions(
+        candles_1h=candles, funding=None, captured_at=frozen_now, h1_observed_at=frozen_now
+    )
+
+    assert frozen.primary_regime is fresh.primary_regime  # label HELD, not UNKNOWN
+    stale = [line for line in frozen.evidence if line.startswith("stale_h1")]
+    assert len(stale) == 1
+    assert "basis=admission_bound" in stale[0]
+    assert "regime_label=held" in stale[0]
+    assert not [line for line in fresh.evidence if line.startswith("stale_h1")]
+
+
+def test_staleness_is_measured_from_the_admission_bound_not_the_capture_clock() -> None:
+    # The capture clock is read AFTER every later field GET, so measuring from it would charge the
+    # frame's own assembly latency to the feed. A window observed on time but assembled slowly is
+    # NOT stale.
+    from datetime import timedelta
+
+    from auto_trade.observe.conditions import classify_market_conditions
+
+    candles = _h1_window(count=200, newest_close=BASE)
+    conditions = classify_market_conditions(
+        candles_1h=candles,
+        funding=None,
+        captured_at=BASE + timedelta(hours=6),
+        h1_observed_at=BASE + timedelta(seconds=30),
+    )
+    assert not [line for line in conditions.evidence if line.startswith("stale_h1")]
+
+
+def test_capture_hands_the_classifier_the_h1_admission_bound(monkeypatch) -> None:
+    # Wiring lock: the bound the classifier judges freshness against must be the SAME bound that
+    # decided which bars the snapshot carries, or the two answer different questions.
+    import auto_trade.observe.capture as capture_module
+
+    real = capture_module.classify_market_conditions
+    seen = {}
+
+    def _spy(**kwargs):
+        seen.update(kwargs)
+        return real(**kwargs)
+
+    monkeypatch.setattr(capture_module, "classify_market_conditions", _spy)
+    snapshot = build_symbol_frame(
+        fake_source(), "BTCUSDT", clock=clock, fetch_limits=SCAN_FETCH_LIMITS
+    )
+
+    assert seen["h1_observed_at"] == snapshot.candle_observed_at(Timeframe.H1)
+
+
+def _h1_window(*, count: int, newest_close):
+    """``count`` contiguous closed H1 bars ending at ``newest_close`` (gently trending)."""
+    from datetime import timedelta
+
+    from auto_trade.observe.models import CandleBar
+
+    step = timedelta(hours=1)
+    bars = []
+    for index in range(count):
+        close_time = newest_close - step * (count - 1 - index)
+        open_time = close_time - step
+        base_price = 60000.0 + 10.0 * index
+        bars.append(
+            CandleBar(
+                open_time=open_time,
+                close_time=close_time,
+                open=base_price,
+                high=base_price + 25.0,
+                low=base_price - 25.0,
+                close=base_price + 5.0,
+                volume=100.0,
+            )
+        )
+    return tuple(bars)

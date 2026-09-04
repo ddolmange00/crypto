@@ -6,10 +6,16 @@ rejection wick reaches past the ATR stop — fade_sl_tp, setup_primitives.py:468
 482,491); this blueprint owns the coordinates: one entry leg at the trigger body,
 invalidation at the detector-supplied stop boundary, and a single structural
 target at the nearest LevelBook level in the fade direction. No level in the fade
-direction means the fade has nowhere to travel — fail-closed (04 contract). The
-RR floor is a G2 shared open item (same as RF1/RF6 — no local gate). The RF6
+direction means the fade has nowhere to travel — fail-closed (04 contract). The RF6
 LSR-fade blueprint is the mirror template (same REJECTION_BODY + PRIOR_STOP anchor
 pair, same structural-only target).
+
+RR floor: this blueprint deliberately has no local one, and that is no longer an open
+item (2026-09-05). A reward-to-risk invariant belongs to 06, not to a weapon: the
+blueprint's own invalidation is NOT the stop 06 arms, so an RR checked here would be
+measured against a distance the engine then replaces. The gate lives at
+``risk/models.py::RiskLimits.min_reward_to_risk``, applied universally against the
+stop 06 actually arms.
 """
 
 from __future__ import annotations

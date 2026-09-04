@@ -470,7 +470,9 @@ def test_directional_reversal_pattern_matches_the_legacy_set() -> None:
 
 def test_rf1_is_a_discovered_active_weapon_with_a_registered_blueprint() -> None:
     registry = assembly().strategy_registry
+    # 2026-09-05 로스터: 관측 전용(PASSIVE_OBSERVE) — 탐지·원장은 남고 진입 후보만 안 만든다.
     assert "RF1_band_fade_scalp" in {spec.strategy_id for spec in registry.active_specs}
+    assert "RF1_band_fade_scalp" in {spec.strategy_id for spec in registry.passive_specs}
     spec = registry.require("RF1_band_fade_scalp")
     assert spec.detector_ids == (
         "rf1_keltner_rsi_band_reentry",

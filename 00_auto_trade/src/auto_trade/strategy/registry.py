@@ -50,7 +50,31 @@ class StrategyRegistry:
 
     @property
     def active_specs(self) -> Tuple[StrategySpec, ...]:
-        return tuple(spec for spec in self.specs if spec.state is StrategyState.ACTIVE)
+        """이번 스캔에서 **실행되는** roster — ``ACTIVE`` + ``PASSIVE_OBSERVE``.
+
+        ⚠️ 이름은 그대로지만 뜻은 "진입 후보를 만드는 무기"가 아니라 "**detector 가 돌고 원장
+        셀을 남기는 무기**"다(``StrategyState.runs_detectors``). 스캔 분모(``app/scan.py`` 의
+        ``expected_cells_per_frame`` · 캔들/EMA 수요 · frame-error 셀)는 전부 "관측되는 무기"를
+        물어보는 자리이므로 이 집합이 맞다 — PASSIVE 를 여기서 빼면 강등된 무기의 표본이 즉시
+        끊겨 캘리브레이션 졸업이 영구 불가가 된다(C8, ``StrategyState`` docstring).
+
+        진입 권한을 묻는 자리는 :attr:`entering_specs` 를 쓴다. 두 집합을 혼동하면 PASSIVE 가
+        조용히 시나리오를 만들므로, 04 경계는 별도로 ``StrategyState.may_materialize`` 를
+        재확인한다(``scenario/materializer.py``).
+        """
+        return tuple(spec for spec in self.specs if spec.state.runs_detectors)
+
+    @property
+    def entering_specs(self) -> Tuple[StrategySpec, ...]:
+        """04 시나리오(=진입 후보)를 만들 권한이 있는 roster — ``ACTIVE`` 만."""
+        return tuple(spec for spec in self.specs if spec.state.may_materialize)
+
+    @property
+    def passive_specs(self) -> Tuple[StrategySpec, ...]:
+        """관측만 하는 roster — ``PASSIVE_OBSERVE`` (탐지·원장 O, materialize X)."""
+        return tuple(
+            spec for spec in self.specs if spec.state is StrategyState.PASSIVE_OBSERVE
+        )
 
     @property
     def disabled_specs(self) -> Tuple[StrategySpec, ...]:

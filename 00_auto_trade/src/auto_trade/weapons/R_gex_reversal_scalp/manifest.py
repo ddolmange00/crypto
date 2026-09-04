@@ -1,4 +1,4 @@
-"""Manifest for the active R_gex_reversal_scalp weapon (fact-based spec).
+"""Manifest for the observe-only R_gex_reversal_scalp weapon (PASSIVE_OBSERVE, fact-based spec).
 
 NO ``StrategyFieldRequirement`` HERE, ON PURPOSE. The options-pin input does not arrive as an
 ``Observed`` field on the symbol snapshot — it arrives as a typed
@@ -81,7 +81,9 @@ SPEC = StrategySpec(
     detector_ids=("r_gex_expiry_pin_fade",),
     blueprint_id="R_GEX_REVERSAL_SCALP_V1",
     required_evidence=frozenset({EvidenceGroup.POSITIONING_SENTIMENT}),
-    state=StrategyState.ACTIVE,
+    # 관측 전용 강등 근거(2026-09-05 2렌즈 무기 감사): 설계 RR ≈ 0.3 — 승률로 메울 수 없는
+    # 기하다. 탐지·원장은 계속 남긴다(C8).
+    state=StrategyState.PASSIVE_OBSERVE,
     # A pin fade is a counter-trend rotation (legacy thesis RANGE_REVERSAL); UNKNOWN excluded
     # fail-closed, TREND excluded because a trending market is running away from the pin.
     allowed_regimes=frozenset({MarketRegime.RANGE, MarketRegime.TRANSITION}),

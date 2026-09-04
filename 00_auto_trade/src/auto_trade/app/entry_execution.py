@@ -134,6 +134,7 @@ from auto_trade.infra.effect_store import (
 )
 from auto_trade.infra.ownership import OwnerLease
 from auto_trade.learn.capture_completeness import SqliteCaptureCompletenessManifest
+from auto_trade.learn.excursion_stats import giveback_mult_raw
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.manage.charter import (
     CharterBook,
@@ -382,6 +383,11 @@ class EntryExecutionPipeline:
         # is resolved at all, which is the legacy state and byte-identical behaviour — the degenerate
         # arm of the identity check, not a dormant flag.
         charter_book: Optional[CharterBook] = None,
+        # M-C 유동 관리 계수 소스 (``learn/excursion_stats.SqlitePositionExcursionStore``). READ-ONLY
+        # 소비: ``coefficient_for(...)`` 하나만 호출하고 이 레인은 학습 DB 에 아무것도 쓰지 않는다.
+        # ``None`` = 계수 없음 = ``kind_sample_count`` 0 = book 값 그대로(슬라이스 이전과
+        # byte-identical). 미배선 상태이지 dormant 토글이 아니다.
+        management_coefficient_source=None,
         lease_owner_id: str,
         taker_fee_rate: float,
         latency_adverse_move_bps: float,
@@ -471,6 +477,7 @@ class EntryExecutionPipeline:
         if charter_book is not None and not isinstance(charter_book, CharterBook):
             raise TypeError("charter_book must be a CharterBook or None")
         self._charter_book = charter_book
+        self._management_coefficient_source = management_coefficient_source
         self._lease_owner_id = lease_owner_id.strip()
         self._taker_fee_rate = taker_fee_rate
         self._latency_adverse_move_bps = latency_adverse_move_bps
@@ -2220,12 +2227,18 @@ class EntryExecutionPipeline:
             )
             if unit_risk is None:
                 return ()
+            measured_mult, sample_count, credibility_k = self._management_coefficients(
+                intent, book
+            )
             charter = resolve_management_charter(
                 spec,
                 book,
                 entry_price=average_fill_price,
                 stop_distance=unit_risk,
                 invalidation_boundary=intent.invalidation.boundary,
+                kind_sample_count=sample_count,
+                kind_credibility_k=credibility_k,
+                measured_giveback_mult=measured_mult,
             )
             if charter is None:
                 return ()
@@ -2252,6 +2265,61 @@ class EntryExecutionPipeline:
             PositionMarker(position_id, "charter", at, text=document),
             PositionMarker(position_id, "charter_digest", at, text=digest),
         )
+
+    def _management_coefficients(
+        self, intent: EntryIntent, book: CharterBook
+    ) -> Tuple[Optional[float], int, Optional[float]]:
+        """This position's cell-measured giveback coefficient, or the degenerate ``(None, 0, None)``.
+
+        M-C: the ONE place the learning plane's measured management coefficient reaches a birth
+        charter. Returns ``(h_raw, n, k)`` for ``h = 1 + (h_raw − 1)·n/(n+k)``; ``(None, 0, None)``
+        is the ordinary absence — no source wired, no coefficient for this cell yet, a cell whose
+        realized give-back is not a usable ratio, or a ledger that cannot yet MEASURE ``k`` — and it
+        makes the charter byte-identical to a pre-M-C one, so the fallback and the wired path are one
+        code path (the same degenerate-arm discipline the ``effective_*`` resolvers rest on).
+
+        POINT-IN-TIME: the read is bounded by ``intent.created_at``, the intent's own durable clock —
+        NOT this tick's wall time. That is both the no-lookahead bound (a decision may only see
+        knowledge published before it was formed) and what keeps a crash-retry's marker
+        byte-identical, exactly as the marker instant above already is.
+
+        ``n`` is ``floor(n_eff)``: the credibility-adjusted count (correlation-cluster and
+        autocorrelation collapsed, ``learn/effective_n``), floored so the rounding can only ever
+        REDUCE the weight the evidence gets.
+
+        Fail-soft and READ-ONLY: any fault degrades to the degenerate arm. A coefficient is a
+        refinement of a threshold, never a precondition for protecting a filled position.
+        """
+        source = self._management_coefficient_source
+        if source is None:
+            return None, 0, None
+        try:
+            cell = intent.cell_key
+            coefficient = source.coefficient_for(
+                strategy_id=cell.strategy_id,
+                regime=cell.regime,
+                side=cell.side.value,
+                style=cell.style,
+                as_of=intent.created_at,
+            )
+            if coefficient is None or coefficient.shrinkage_k is None:
+                # No estimate, or the ledger cannot yet distinguish the cells (k unmeasurable).
+                # Either way there is no basis to weight the evidence — keep the book value.
+                return None, 0, None
+            h_raw = giveback_mult_raw(coefficient, book.giveback_cap_r)
+            if h_raw is None:
+                return None, 0, None
+            sample_count = int(math.floor(coefficient.n_eff))
+            if sample_count <= 0:
+                return None, 0, None
+            return h_raw, sample_count, coefficient.shrinkage_k
+        except Exception:  # noqa: BLE001 — a coefficient read must never disturb a filled entry
+            logger.warning(
+                "management coefficient read failed intent=%s (book value kept)",
+                intent.intent_id,
+                exc_info=True,
+            )
+            return None, 0, None
 
     def _range_vol_pct(self, symbol: str, now: datetime) -> Optional[float]:
         """The symbol's own realized range-vol percentile (``RangeVolFacts.gk_pct``) at ``now``.

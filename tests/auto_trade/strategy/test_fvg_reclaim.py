@@ -96,6 +96,26 @@ def test_fvg_reclaim_rejects_gap_already_closed_through_before_trigger() -> None
     assert all(item.disposition is OpinionDisposition.ABSTAIN for item in opinions)
 
 
+def test_fvg_reclaim_rejects_a_gap_pierced_by_a_wick_that_closed_back_outside() -> None:
+    """관통 = 소진. 종가만 보던 신선도 판정이 갭을 이미 다 먹은 봉을 통과시켰다(2026-09-05 감사).
+
+    이 픽스처의 중간봉은 갭 하단(101.0)을 **저가로 뚫고** 갭 위(103.0)에서 마감한다 — 종가
+    기준으로는 "갭 밖에 머물렀다"로 보이지만, 실제로는 갭 안의 유동성이 전부 거래됐다.
+    FVG 의 신선함은 거래된 **범위**의 문제이므로 low/high 로 판정해야 한다.
+    """
+    bars = list(_bullish_reclaim_bars())
+    idx = _SIGNAL_OFFSET + 4
+    bars[idx] = _bar(idx, open_=103.4, high=103.8, low=100.5, close=103.0)
+
+    # 픽스처의 뜻을 못박는다: 구식(종가) 술어로는 신선, 신식(관통) 술어로는 소진.
+    assert bars[idx].close >= 101.0
+    assert bars[idx].low < 101.0
+
+    opinions = _evaluate(tuple(bars))
+
+    assert all(item.disposition is OpinionDisposition.ABSTAIN for item in opinions)
+
+
 def test_fvg_reclaim_does_not_use_trigger_bar_as_gap_confirmation() -> None:
     bars = list(_bullish_reclaim_bars())
     o = _SIGNAL_OFFSET

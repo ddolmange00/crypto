@@ -4,8 +4,15 @@ Fixture indicator values are probed (session_20260718 slice21): 24 volatile bars
 (+/-1.6 around 100) then 20 tight bars (+/-0.03) give a prior-window band of
 lower 99.94 / mid 100.0 / upper 100.06 with current bandwidth 0.0012 vs a 0.044
 history mean (squeeze < 0.55x), RSI14 == 55.9, prior ATR14 == 1.633; the 101.2
-long trigger breaks the upper band and the legacy structural stop resolves to the
-band mid 100.0.
+long trigger breaks the upper band.
+
+The stop this fixture produces is the point of the 2026-09-05 게이트 감사 change: the
+legacy tightest-of-three pick resolved to the band mid (100.0) — the SMA20 at the centre
+of the squeeze, i.e. inside the noise the break is escaping, roughly 1.2 below the
+101.2 trigger close while the ATR buffer sat 2.45 below it. The stop is now the FARTHER
+of the recent 5-bar swing and that ATR buffer, with the band mid removed from the
+candidates entirely; the assertions below recompute both candidates from the detection's
+own facts rather than pinning the resulting number.
 """
 
 from __future__ import annotations
@@ -57,6 +64,27 @@ _RISING_H1 = _bars([80.0 + index for index in range(160)], minutes=60)
 _FALLING_H1 = _bars([240.0 - index for index in range(160)], minutes=60)
 _VOLATILE = [100.0 + (1.6 if index % 2 else -1.6) for index in range(24)]
 _TIGHT = [100.0 + (0.03 if index % 2 else -0.03) for index in range(20)]
+_SL_MULT = 1.5  # bm2_atr_sl_mult
+
+
+def _stop_candidates(detection, closes, volumes):
+    """The two stop candidates the detector combines, from its own facts + the fixture.
+
+    The recent-swing candidate needs the bar series (the detector does not report it), so
+    it is rebuilt with the same ``_bars`` call the context used.
+    """
+    bars = _bars(closes, minutes=15, volumes=volumes)
+    trigger = bars[-1]
+    atr = detection.facts["atr"]
+    if detection.side is Side.LONG:
+        return (
+            trigger.close - _SL_MULT * atr,
+            min(bar.low for bar in bars[-5:]),
+        )
+    return (
+        trigger.close + _SL_MULT * atr,
+        max(bar.high for bar in bars[-5:]),
+    )
 
 
 # Overlays that still GATE this weapon. VOL_SHOCK was demoted to observe-only on 2026-07-21
@@ -142,9 +170,32 @@ def test_long_structure_emits_three_anchors_on_a_squeeze_break() -> None:
     assert detection.facts["band_window_excludes_trigger"] is True
     assert detection.facts["current_bandwidth"] < 0.55 * detection.facts["avg_bandwidth"]
     assert detection.facts["trigger_close"] > detection.facts["bb_upper"]
-    # legacy SL = max(recent_low, close - 1.5*ATR, BB middle) → the band mid here.
-    assert detection.facts["structural_stop"] == pytest.approx(detection.facts["bb_middle"])
+    # 2026-09-05 게이트 감사: SL = the FARTHER of the recent 5-bar swing low and the ATR
+    # buffer. The band mid is no longer a candidate — being the SMA20 at the centre of the
+    # squeeze it always won the legacy tightest-of-three pick and armed the stop inside the
+    # noise band the break is escaping.
+    atr_stop, recent_swing = _stop_candidates(detection, _long_closes(), _vols())
+    assert detection.facts["structural_stop"] == pytest.approx(min(atr_stop, recent_swing))
+    assert detection.facts["structural_stop"] < detection.facts["bb_middle"]
     assert detection.facts["ema_fast_1h"] == context.snapshot.trend_facts[Timeframe.H1].ema(20)
+
+
+def test_long_stop_is_never_tighter_than_the_legacy_atr_floor() -> None:
+    # The change only ever WIDENS the stop: the legacy ATR buffer is a floor and the recent
+    # swing extends it. Locked on both sides so a future "tightest" regression is visible.
+    long = VolatilityContractionStructureDetector().evaluate(
+        _context(_long_closes(), _vols(), _RISING_H1)
+    )
+    atr_stop, recent_swing = _stop_candidates(long, _long_closes(), _vols())
+    assert long.facts["structural_stop"] <= atr_stop
+    assert long.facts["structural_stop"] <= recent_swing
+
+    short = VolatilityContractionStructureDetector().evaluate(
+        _context(_short_closes(), _vols(), _FALLING_H1)
+    )
+    atr_stop, recent_swing = _stop_candidates(short, _short_closes(), _vols())
+    assert short.facts["structural_stop"] == pytest.approx(max(atr_stop, recent_swing))
+    assert short.facts["structural_stop"] > short.facts["bb_middle"]
 
 
 def test_short_structure_is_the_mirror() -> None:
@@ -240,7 +291,14 @@ def test_long_opinion_requires_both_squeeze_and_volume_and_materializes() -> Non
     result = materialize_scenario(opinion, _book(), snapshot, all_blueprints())
     assert result.action is MaterializationAction.MATERIALIZED
     candidate = result.candidate
-    assert candidate.invalidation.boundary == pytest.approx(100.0)
+    structure = next(
+        item for item in opinion.detections
+        if item.detector_id == "bm2_squeeze_breakout_structure"
+    )
+    atr_stop, recent_swing = _stop_candidates(structure, _long_closes(), _vols())
+    assert candidate.invalidation.boundary == pytest.approx(min(atr_stop, recent_swing))
+    # The stop the legacy pick armed (the band mid) is now strictly INSIDE the live one.
+    assert candidate.invalidation.boundary < structure.facts["bb_middle"]
     assert candidate.invalidation.boundary < candidate.legs[0].band.low
     assert candidate.invalidation.noise_buffer == 0.0
     assert candidate.legs[0].band.high < candidate.payoff.targets[0].band.low

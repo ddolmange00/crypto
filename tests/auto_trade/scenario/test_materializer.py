@@ -25,6 +25,7 @@ from auto_trade.weapons.A_pullback_swing.blueprint import PullbackSwingBlueprint
 from auto_trade.weapons.B_breakout_day.blueprint import BreakoutDayBlueprint
 from auto_trade.weapons.S_sweep_reversal_swing.blueprint import SweepReversalSwingBlueprint
 from auto_trade.scenario.materializer import (
+    PASSIVE_OBSERVE_CODE,
     MaterializationAction,
     materialize_scenario,
 )
@@ -37,6 +38,7 @@ from auto_trade.strategy.models import (
     SignalDetection,
     StrategyOpinion,
 )
+from auto_trade.strategy.spec import StrategyState
 from tests.auto_trade.weapon_fixtures import repartition_by_mark
 
 
@@ -386,6 +388,109 @@ def test_sweep_reversal_blueprint_uses_swept_range_edge_and_reclaim_trigger() ->
     assert candidate.legs[0].trigger.event == "liquidity_sweep_reclaim"
     assert candidate.invalidation.anchor_id == "support-entry"
     assert candidate.blueprint_id == "S_SWEEP_REVERSAL_SWING_V1"
+
+
+def test_sweep_reversal_blueprint_also_materializes_in_transition() -> None:
+    """S 의 레짐 계약은 SPEC 과 같아야 한다 — {RANGE, TRANSITION} (2026-09-05 감사 accepted).
+
+    종전 도면은 ``primary_regime is not RANGE`` 로 TRANSITION 프레임의 후보를 전량 DEFER 했는데,
+    같은 무기의 SPEC(``allowed_regimes``)과 detector(``usable(regimes=...)``)는 둘 다 TRANSITION 을
+    허용한다 — 즉 detector 가 낸 의견을 도면이 되받아 버리는 자기모순이었다.
+    """
+    from auto_trade.weapons.S_sweep_reversal_swing.manifest import SPEC as SWEEP_SPEC
+
+    assert SWEEP_SPEC.allowed_regimes == frozenset(
+        {MarketRegime.RANGE, MarketRegime.TRANSITION}
+    )
+    for regime in sorted(SWEEP_SPEC.allowed_regimes, key=lambda item: item.value):
+        result = materialize_scenario(
+            _opinion(
+                strategy_id="S_sweep_reversal_swing",
+                blueprint_id="S_SWEEP_REVERSAL_SWING_V1",
+                situation_hint="liquidity_sweep_reclaim",
+            ),
+            _book(),
+            _snapshot(regime=regime),
+            _registry(),
+        )
+        assert result.action is MaterializationAction.MATERIALIZED, regime
+
+    # 계약 밖 레짐은 여전히 fail-closed 다(넓힌 것이 아니라 SPEC 에 맞춘 것이다).
+    blocked = materialize_scenario(
+        _opinion(
+            strategy_id="S_sweep_reversal_swing",
+            blueprint_id="S_SWEEP_REVERSAL_SWING_V1",
+            situation_hint="liquidity_sweep_reclaim",
+        ),
+        _book(),
+        _snapshot(regime=MarketRegime.TREND),
+        _registry(),
+    )
+    assert blocked.action is MaterializationAction.DEFER
+    assert blocked.code == "sweep_reversal_regime_unsupported"
+
+
+# ── 관측 전용(PASSIVE_OBSERVE) 정지선 ─────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("state", "materializes"),
+    (
+        (StrategyState.ACTIVE, True),
+        (StrategyState.PASSIVE_OBSERVE, False),
+        (StrategyState.DISABLED_MAINTENANCE, False),
+    ),
+)
+def test_only_an_active_weapon_may_materialize(state, materializes) -> None:
+    result = materialize_scenario(
+        _opinion(), _book(), _snapshot(), _registry(), strategy_state=state
+    )
+    if materializes:
+        assert result.action is MaterializationAction.MATERIALIZED
+        assert result.candidate is not None
+        return
+    assert result.action is MaterializationAction.REJECT
+    assert result.code == PASSIVE_OBSERVE_CODE
+    assert result.candidate is None
+
+
+def test_passive_stop_precedes_the_data_and_geometry_gates() -> None:
+    """관측 전용 셀의 사유 코드는 시장 상태에 흔들리지 않는다 — 원장에 한 가지 뜻만 남는다.
+
+    데이터 품질/오버레이/기하 게이트보다 앞에 서므로, 같은 무기의 PASSIVE 셀은 프레임이
+    나쁘든 좋든 ``reject:passive_observe`` 하나로 기록된다(런 압축·집계가 갈라지지 않는다).
+    """
+    for snapshot in (
+        _snapshot(),
+        _snapshot(health=DataHealthState.UNUSABLE),
+        _snapshot(overlays=(MarketOverlay.DERIVATIVE_DISLOCATION,)),
+    ):
+        result = materialize_scenario(
+            _opinion(),
+            _book(LevelBookQuality.DEGRADED),
+            snapshot,
+            _registry(),
+            strategy_state=StrategyState.PASSIVE_OBSERVE,
+        )
+        assert result.action is MaterializationAction.REJECT
+        assert result.code == PASSIVE_OBSERVE_CODE
+
+    # 다만 **의견 자체가 기권**이면 그 사실이 먼저다 — 관측 전용이 기권 사유를 덮지 않는다.
+    abstained = materialize_scenario(
+        _opinion(disposition=OpinionDisposition.ABSTAIN),
+        _book(),
+        _snapshot(),
+        _registry(),
+        strategy_state=StrategyState.PASSIVE_OBSERVE,
+    )
+    assert abstained.code == "opinion_abstained"
+
+
+def test_materializer_refuses_an_untyped_strategy_state() -> None:
+    with pytest.raises(TypeError, match="StrategyState"):
+        materialize_scenario(
+            _opinion(), _book(), _snapshot(), _registry(), strategy_state="active"
+        )
 
 
 @pytest.mark.parametrize(

@@ -799,6 +799,16 @@ _SCRIPT_END_DATE = date(2026, 6, 9)
 # 트리거 TTL(4 봉)을 그대로 태워 ARMED 상태로 만료된다 — 라이브는 30s cadence 라 같은
 # lifecycle 이 수 초에 끝난다. 스텝은 판정이 아니라 **관측 해상도**다.
 _SCRIPT_STEP = "5m"
+#: 2026-09-05: 06 got a hard reward/risk floor (``RiskLimits.min_reward_to_risk`` = 1.2). The scripted
+#: dataset's synthetic A5 geometry was authored before that gate and clears the fee floor only, so
+#: every end-to-end run below would now stop at ``reward_to_risk_below_floor`` — those tests lock the
+#: OBSERVE→SCENARIO→TRIGGER→RISK→FILL plumbing, not the RR policy, so the floor is lowered explicitly
+#: (the geometry is left untouched). The RR gate itself is locked in tests/auto_trade/risk/test_engine.py.
+_SCRIPTED_CONFIG = RuntimeConfig(
+    mode=RuntimeMode.SHADOW,
+    symbols=(SYMBOL,),
+    numeric_tuning={"risk.min_reward_to_risk": 0.05},
+)
 _SCRIPT_WARMUP_TICKS = 2552
 _SCRIPT_TICKS = 14
 
@@ -911,6 +921,7 @@ def test_the_modeled_book_lets_the_entry_lane_actually_fill(tmp_path) -> None:
     report = run_replay(
         dataset_root,
         runs_root=tmp_path / "runs",
+        config=_SCRIPTED_CONFIG,
         step_interval=_SCRIPT_STEP,
         warmup_ticks=_SCRIPT_WARMUP_TICKS,
         max_ticks=_SCRIPT_TICKS,
@@ -955,6 +966,7 @@ def test_a_dataset_that_excludes_book_ticker_still_fills_at_the_modeled_grade(
     lean_report = run_replay(
         build_scripted_dataset(tmp_path / "lean", excluded_series=(BOOK_TICKER.name,)),
         runs_root=tmp_path / "runs-lean",
+        config=_SCRIPTED_CONFIG,
         step_interval=_SCRIPT_STEP,
         warmup_ticks=_SCRIPT_WARMUP_TICKS,
         max_ticks=_SCRIPT_TICKS,
@@ -973,6 +985,7 @@ def test_a_dataset_that_excludes_book_ticker_still_fills_at_the_modeled_grade(
     full_report = run_replay(
         build_scripted_dataset(tmp_path / "full"),
         runs_root=tmp_path / "runs-full",
+        config=_SCRIPTED_CONFIG,
         step_interval=_SCRIPT_STEP,
         warmup_ticks=_SCRIPT_WARMUP_TICKS,
         max_ticks=_SCRIPT_TICKS,
@@ -997,6 +1010,7 @@ def test_without_the_model_the_same_window_cannot_fill(tmp_path) -> None:
     report = run_replay(
         dataset_root,
         runs_root=tmp_path / "runs",
+        config=_SCRIPTED_CONFIG,
         step_interval=_SCRIPT_STEP,
         warmup_ticks=_SCRIPT_WARMUP_TICKS,
         max_ticks=_SCRIPT_TICKS,
@@ -1360,6 +1374,7 @@ def test_the_injected_manual_banks_a_declared_step_inside_a_real_run(tmp_path) -
             dataset_root,
             bundle=_bundle(steps=steps),
             runs_root=runs_root,
+            config=_SCRIPTED_CONFIG,
             step_interval=_SCRIPT_STEP,
             warmup_ticks=_SCRIPT_WARMUP_TICKS,
             max_ticks=ticks,
@@ -1398,6 +1413,7 @@ def test_the_filtered_arsenal_still_reaches_a_fill_end_to_end(tmp_path) -> None:
         build_scripted_dataset(tmp_path),
         bundle=_bundle(),
         runs_root=tmp_path / "runs",
+        config=_SCRIPTED_CONFIG,
         step_interval=_SCRIPT_STEP,
         warmup_ticks=_SCRIPT_WARMUP_TICKS,
         max_ticks=_SCRIPT_TICKS,
@@ -1427,6 +1443,7 @@ def test_an_out_of_domain_override_refuses_to_score_instead_of_writing_a_clean_r
             dataset_root,
             bundle=_bundle(overrides={"a5_htf_min_separation_atr": 0.0}),
             runs_root=runs_root,
+            config=_SCRIPTED_CONFIG,
             step_interval=_SCRIPT_STEP,
             warmup_ticks=_SCRIPT_WARMUP_TICKS,
             max_ticks=_SCRIPT_TICKS,
@@ -1455,6 +1472,7 @@ def test_an_override_reaches_the_detector_inside_a_real_run(tmp_path) -> None:
             dataset_root,
             bundle=_bundle(overrides=overrides),
             runs_root=runs_root,
+            config=_SCRIPTED_CONFIG,
             step_interval=_SCRIPT_STEP,
             warmup_ticks=_SCRIPT_WARMUP_TICKS,
             max_ticks=_SCRIPT_TICKS,
@@ -1686,6 +1704,7 @@ def test_lattice_byte_identity_holds_on_a_window_that_opens_a_position(tmp_path)
     dataset_root = build_scripted_dataset(tmp_path)
     kwargs = dict(
         bundle=_bundle(),
+        config=_SCRIPTED_CONFIG,
         step_interval=_SCRIPT_STEP,
         warmup_ticks=_SCRIPT_WARMUP_TICKS,
         max_ticks=_SCRIPT_TICKS + 20,

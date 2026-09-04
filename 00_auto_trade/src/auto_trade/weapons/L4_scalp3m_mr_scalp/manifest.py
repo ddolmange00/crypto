@@ -1,4 +1,4 @@
-"""Manifest for the active L4_scalp3m_mr_scalp weapon."""
+"""Manifest for the observe-only L4_scalp3m_mr_scalp weapon (PASSIVE_OBSERVE)."""
 
 from auto_trade.observe.indicators import wilder_lookback
 from auto_trade.observe.models import MarketRegime, Timeframe
@@ -19,7 +19,9 @@ SPEC = StrategySpec(
     detector_ids=("scalp3m_closed_band_rejection",),
     blueprint_id="L4_SCALP3M_MR_SCALP_V1",
     required_evidence=frozenset({EvidenceGroup.STRUCTURE}),
-    state=StrategyState.ACTIVE,
+    # 관측 전용 강등(2026-09-05 2렌즈 무기 감사): 활성 유지 근거 미확보 — 표본 축적 후 재판정.
+    # 탐지·원장은 계속 남긴다(C8).
+    state=StrategyState.PASSIVE_OBSERVE,
     allowed_regimes=frozenset({MarketRegime.RANGE}),
     candle_requirements=(
         CandleRequirement(

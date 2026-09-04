@@ -557,12 +557,14 @@ def test_an_unsupported_regime_defers_at_the_blueprint_too() -> None:
 
 def test_the_weapon_is_a_discovered_active_member_of_the_arsenal() -> None:
     active = tuple(
-        manifest for manifest in manifests() if manifest.spec.state is StrategyState.ACTIVE
+        manifest for manifest in manifests() if manifest.spec.state.runs_detectors
     )
     validate_arsenal(active)
 
     registry = assembly().strategy_registry
+    # 2026-09-05 로스터: 관측 전용(PASSIVE_OBSERVE) — 탐지·원장은 남고 진입 후보만 안 만든다.
     assert "R_gex_reversal_scalp" in {spec.strategy_id for spec in registry.active_specs}
+    assert "R_gex_reversal_scalp" in {spec.strategy_id for spec in registry.passive_specs}
     assert WEAPON.strategy_id == "R_gex_reversal_scalp"
     assert all_blueprints().require("R_GEX_REVERSAL_SCALP_V1") is not None
     assert _DETECTOR_ID in all_detectors()

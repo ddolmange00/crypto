@@ -580,13 +580,22 @@ def test_detector_anchor_declarations_are_factual(detector_type, expected) -> No
     assert detector_type.produced_anchor_kinds == expected
 
 
-def test_discovered_arsenal_validates_only_active_and_reports_exact_disabled_set() -> None:
+def test_discovered_arsenal_validates_every_observed_weapon_and_reports_exact_disabled_set() -> None:
+    """부팅 불변식의 대상은 "관측되는" 무기 전부다 — ACTIVE + PASSIVE_OBSERVE.
+
+    2026-09-05 전에는 ``state is ACTIVE`` 였다. 관측 전용 강등(``PASSIVE_OBSERVE``)이 생긴 뒤
+    그 술어를 그대로 두면 강등이 곧 **검사 면제**가 되어, 계속 돌고 있는 무기가 결손을 안은 채
+    조용히 관측을 생산하게 된다. 권한 질의는 ``StrategyState.runs_detectors`` 로 통일한다.
+    """
     manifests = discover_weapon_manifests()
     assembly = assemble_weapons()
-    active = tuple(
-        manifest for manifest in manifests if manifest.spec.state is StrategyState.ACTIVE
+    observed = tuple(
+        manifest for manifest in manifests if manifest.spec.state.runs_detectors
     )
-    validate_arsenal(active)
+    assert any(
+        manifest.spec.state is StrategyState.PASSIVE_OBSERVE for manifest in observed
+    )
+    validate_arsenal(observed)
 
     disabled = {
         item.strategy_id for item in assembly.strategy_registry.disabled_specs

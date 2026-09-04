@@ -10,7 +10,27 @@ from auto_trade.observe.models import OrderBookImbalanceFact, OrderBookSnapshot
 OBI_FORMULA_VERSION = "symmetric_mid_notional_v1"
 OBI_WINDOW_BPS = 10.0
 OBI_MAX_AGE_SECONDS = 15.0
-OBI_DEPTH_LIMIT = 100
+#: One-sided depth levels requested per census snapshot.
+#:
+#: WAS 100 until 2026-09-05 (D-1). 100 levels is a level COUNT, but the band below is a PRICE
+#: distance, and the two only agree when the venue's tick is coarse relative to price. At a
+#: BTCUSDT tick of 0.1 those 100 levels span ~10 USDT, i.e. ~1bp at a six-figure mark — far
+#: short of the +-10bp band — so ``bid_band_covered``/``ask_band_covered`` (line ~111) failed and
+#: every BTC sample graded ``depth_band_truncated`` while coarse-tick symbols (XRP/SOL) graded
+#: ``observed``. That is not a measurement of the book, it is a SYMBOL FILTER: the census
+#: systematically excluded exactly the symbols with the finest price grid.
+#:
+#: 500 is the next venue depth tier (Binance USD-M weight 10 vs 5 at 100; the six-symbol scan at
+#: the 45s cadence spends ~60 weight/45s = ~80/min on depth against a 2400/min IP budget, so the
+#: raise is ~3% of budget). The band definition and the ``usable`` predicate are UNCHANGED — only
+#: how much book is asked for.
+#:
+#: ⚠️ NOT proven sufficient for BTC. 500 levels x 0.1 tick spans ~50 USDT ~= 4.5bp at a 110k mark,
+#: still inside the +-10bp band, so a fully-populated BTC book can continue to grade truncated.
+#: The fact records ``requested_limit`` and the two ``*_band_covered`` flags, so the residual is
+#: MEASURABLE from the census itself rather than assumed away — read those before deciding whether
+#: the next step is limit=1000 (weight 20) or a symbol-relative band.
+OBI_DEPTH_LIMIT = 500
 
 REASON_OBSERVED = "observed"
 REASON_FETCH_FAILED = "depth_fetch_failed"

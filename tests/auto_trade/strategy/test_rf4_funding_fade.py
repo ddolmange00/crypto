@@ -562,8 +562,12 @@ def test_blueprint_defers_outside_its_regimes() -> None:
 
 def test_rf4_is_a_discovered_active_weapon_with_typed_field_requirements() -> None:
     registry = assembly().strategy_registry
+    # 2026-09-05 로스터: 관측 전용(PASSIVE_OBSERVE) — 탐지·원장은 남고 진입 후보만 안 만든다.
     assert "RF4_funding_fade_scalp" in {
         spec.strategy_id for spec in registry.active_specs
+    }
+    assert "RF4_funding_fade_scalp" in {
+        spec.strategy_id for spec in registry.passive_specs
     }
     spec = registry.require("RF4_funding_fade_scalp")
     assert [item.name for item in spec.field_requirements] == ["funding_rate"]

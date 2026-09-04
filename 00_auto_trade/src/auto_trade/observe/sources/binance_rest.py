@@ -13,6 +13,10 @@ Response schemas verified against the legacy parser and a live public probe
 - ``/futures/data/takerlongshortRatio`` -> ascending array, rows carry
   ``buySellRatio``/``timestamp`` ms (binance_live_client.py:633-644;
   tests/test_binance_positioning_data.py:5,17-18).
+- ``/futures/data/topLongShortAccountRatio`` -> same wire shape as the two
+  long/short ratio endpoints above (ascending array, ``longShortRatio``/
+  ``timestamp`` ms). It is the top-trader ACCOUNT ratio, i.e. the unit-matched
+  counterpart of ``globalLongShortAccountRatio`` (D-3).
 
 Requests are built exclusively through the allowlist SSOT
 (:class:`auto_trade.infra.market_data.PublicMarketDataRequestBuilder`) and
@@ -63,6 +67,8 @@ from auto_trade.observe.sources.base import (
 # here so every producer-side reference below stays byte-identical.
 from auto_trade.observe.source_fields import (  # noqa: F401 — re-export for compat
     CORE_FIELD_NAMES,
+    CROWD_TOP_ACCOUNT_DIVERGENCE_FIELD,
+    CROWD_TOP_ACCOUNT_DIVERGENCE_Z_FIELD,
     CROWD_TOP_DIVERGENCE_FIELD,
     CROWD_TOP_DIVERGENCE_Z_FIELD,
     PRODUCER_TO_SNAPSHOT_FIELD,
@@ -84,6 +90,10 @@ AGG_TRADES_PATH = "/fapi/v1/aggTrades"
 AGG_TRADES_MAX_LIMIT = 1000
 GLOBAL_LSR_PATH = "/futures/data/globalLongShortAccountRatio"
 TOP_LSR_PATH = "/futures/data/topLongShortPositionRatio"
+# Top-trader ACCOUNT ratio: same wire shape as the two paths above, different unit
+# (accounts, not notional). It is the leg that makes the divergence unit-coherent with
+# the crowd account ratio (D-3) — see ``positioning_fields``.
+TOP_ACCOUNT_LSR_PATH = "/futures/data/topLongShortAccountRatio"
 TAKER_RATIO_PATH = "/futures/data/takerlongshortRatio"
 
 # ── LSR-type non-registration contract (lock: tests/auto_trade/observe/
@@ -904,14 +914,135 @@ class BinancePublicRestSource:
         """
         _validate_symbol(symbol)
         _validate_period(period)
-        crowd_rows, crowd_response, crowd_failure = self._ratio_history(
-            GLOBAL_LSR_PATH, symbol, period
+        crowd_payload, crowd_response, crowd_failure = self._ratio_window(
+            GLOBAL_LSR_PATH, symbol, period, limit=_DIVERGENCE_HISTORY_LIMIT
         )
         if crowd_failure is not None:
             return self._divergence_failure_pair(crowd_failure)
-        top_rows, top_response, top_failure = self._ratio_history(TOP_LSR_PATH, symbol, period)
+        top_payload, top_response, top_failure = self._ratio_window(
+            TOP_LSR_PATH, symbol, period, limit=_DIVERGENCE_HISTORY_LIMIT
+        )
         if top_failure is not None:
             return self._divergence_failure_pair(top_failure)
+        return self._divergence_pair(
+            self._ratio_rows(crowd_payload),
+            crowd_response,
+            self._ratio_rows(top_payload),
+            top_response,
+        )
+
+    def positioning_fields(
+        self, symbol: str, period: str = _DEFAULT_RATIO_PERIOD
+    ) -> Mapping[str, Observed[float]]:
+        """Crowd LSR + the derived divergence pairs from ONE GET per ratio endpoint (D-2/D-3).
+
+        The capture seam needs both ``long_short_ratio`` (the newest crowd bucket) and the
+        ``crowd_top_divergence`` pair (the rolling window) in the SAME tick. Asking for them
+        through :meth:`long_short_ratio_field` and :meth:`positioning_divergence_fields` issued
+        the crowd endpoint TWICE per symbol per tick — once at ``limit=1`` and once at
+        ``limit=288`` — for values that are by construction the same bucket, because the
+        ``limit=1`` row IS ``rows[-1]`` of the 288-row window. This method fetches each endpoint
+        once and derives both, so six symbols stop spending six redundant weighted GETs a tick.
+
+        Semantics are unchanged, not merely similar: ``long_short_ratio`` is graded by the SAME
+        :meth:`_latest_row_observed` -> ``_field`` path on the SAME newest-by-timestamp row, and
+        the divergence pair by the same :meth:`_divergence_pair`. The one narrow difference is a
+        pathological payload in which EVERY row carries an unusable timestamp: at ``limit=1`` that
+        was a single row graded ``UNKNOWN_TIME`` by ``_field``, while a 288-row window grades
+        ``indeterminate_latest_row`` (INVALID). Both are non-VALID and fail closed identically at
+        every consumer; the window form is the stricter of the two.
+
+        A top-leg failure does NOT poison the crowd field: the crowd value is graded from its own
+        response before the divergence pair is attempted, so the atomic drop stays scoped to the
+        derived pair (which genuinely needs both legs) exactly as before.
+
+        D-3 (2026-09-05) adds a THIRD leg and a second derived pair. The historical pair divides
+        the crowd ACCOUNT ratio by the top-trader POSITION ratio, so its logarithm mixes accounts
+        by notional — a unit mismatch that biases the level (and therefore the rolling z baseline)
+        by whatever the two units happen to differ by. Binance publishes the unit-matched leg
+        (``topLongShortAccountRatio``), so this method fetches it once more (one extra weighted GET
+        per symbol per tick) and derives ``crowd_top_account_divergence``/``_z`` from the SAME
+        crowd window through the SAME :meth:`_divergence_pair`. The legacy pair is kept unchanged
+        because its consumers (weapons/RF3) and its z baseline continuity depend on it; the two
+        pairs are independent — a failure on one top leg drops only that pair, and neither can drop
+        ``long_short_ratio``, which needs the crowd leg alone.
+        """
+        _validate_symbol(symbol)
+        _validate_period(period)
+        crowd_payload, crowd_response, crowd_failure = self._ratio_window(
+            GLOBAL_LSR_PATH, symbol, period, limit=_DIVERGENCE_HISTORY_LIMIT
+        )
+        if crowd_failure is not None:
+            # One whole-response failure grades every field that reads this endpoint — both
+            # derived pairs included, since each needs the crowd leg.
+            fields = {"long_short_ratio": crowd_failure}
+            fields.update(self._divergence_failure_pair(crowd_failure))
+            fields.update(
+                self._divergence_failure_pair(
+                    crowd_failure,
+                    divergence_field=CROWD_TOP_ACCOUNT_DIVERGENCE_FIELD,
+                    z_field=CROWD_TOP_ACCOUNT_DIVERGENCE_Z_FIELD,
+                )
+            )
+            return fields
+        crowd_latest = self._latest_row_observed(
+            crowd_payload,
+            crowd_response,
+            field_name="long_short_ratio",
+            value_key="longShortRatio",
+        )
+        # Parsed once and shared by both pairs: ``_ratio_rows`` is pure, so this is the same
+        # series either derivation would have built for itself.
+        crowd_rows = self._ratio_rows(crowd_payload)
+        fields = {"long_short_ratio": crowd_latest}
+        for path, divergence_field, z_field in (
+            (TOP_LSR_PATH, CROWD_TOP_DIVERGENCE_FIELD, CROWD_TOP_DIVERGENCE_Z_FIELD),
+            (
+                TOP_ACCOUNT_LSR_PATH,
+                CROWD_TOP_ACCOUNT_DIVERGENCE_FIELD,
+                CROWD_TOP_ACCOUNT_DIVERGENCE_Z_FIELD,
+            ),
+        ):
+            top_payload, top_response, top_failure = self._ratio_window(
+                path, symbol, period, limit=_DIVERGENCE_HISTORY_LIMIT
+            )
+            if top_failure is not None:
+                fields.update(
+                    self._divergence_failure_pair(
+                        top_failure, divergence_field=divergence_field, z_field=z_field
+                    )
+                )
+                continue
+            fields.update(
+                self._divergence_pair(
+                    crowd_rows,
+                    crowd_response,
+                    self._ratio_rows(top_payload),
+                    top_response,
+                    divergence_field=divergence_field,
+                    z_field=z_field,
+                )
+            )
+        return fields
+
+    def _divergence_pair(
+        self,
+        crowd_rows: Sequence[Tuple[datetime, float]],
+        crowd_response: TransportResponse,
+        top_rows: Sequence[Tuple[datetime, float]],
+        top_response: TransportResponse,
+        *,
+        divergence_field: str = CROWD_TOP_DIVERGENCE_FIELD,
+        z_field: str = CROWD_TOP_DIVERGENCE_Z_FIELD,
+    ) -> Mapping[str, Observed[float]]:
+        """Derive the atomic divergence pair from two already-fetched aligned ratio windows.
+
+        ``divergence_field``/``z_field`` select which pair is being labelled: the historical
+        crowd-account vs top-POSITION pair (default) or the D-3 crowd-account vs top-ACCOUNT
+        pair. Everything else — alignment, baseline, robust z, the conservative receive clock
+        and the skew guard — is one shared derivation, so the two pairs cannot diverge in
+        anything except which top leg they were fed.
+        """
         # The derived pair fuses two independent fetches, so its receive freshness is
         # bounded by the *earlier*-received leg — never the top leg alone. Emitting
         # the earlier receive clock keeps both the downstream receive-age gate
@@ -928,7 +1059,9 @@ class BinancePublicRestSource:
             return self._divergence_failure_pair(
                 self._failure(
                     receive_response, FieldQuality.MISSING, "no_aligned_divergence_bucket"
-                )
+                ),
+                divergence_field=divergence_field,
+                z_field=z_field,
             )
         event_time, current = aligned[-1]
         baseline = [divergence for _, divergence in aligned[:-1]]
@@ -937,7 +1070,9 @@ class BinancePublicRestSource:
             return self._divergence_failure_pair(
                 self._failure(
                     receive_response, FieldQuality.MISSING, "insufficient_divergence_baseline"
-                )
+                ),
+                divergence_field=divergence_field,
+                z_field=z_field,
             )
         if (
             (event_time - receive_response.received_time).total_seconds()
@@ -948,14 +1083,16 @@ class BinancePublicRestSource:
             # quality contract, no dual standard). The earlier receive clock makes
             # this guard the stricter of the two legs.
             return self._divergence_failure_pair(
-                self._failure(receive_response, FieldQuality.INVALID, "future_source_timestamp")
+                self._failure(receive_response, FieldQuality.INVALID, "future_source_timestamp"),
+                divergence_field=divergence_field,
+                z_field=z_field,
             )
         return {
-            CROWD_TOP_DIVERGENCE_FIELD: self._valid_observed(
-                CROWD_TOP_DIVERGENCE_FIELD, current, receive_response, event_time
+            divergence_field: self._valid_observed(
+                divergence_field, current, receive_response, event_time
             ),
-            CROWD_TOP_DIVERGENCE_Z_FIELD: self._valid_observed(
-                CROWD_TOP_DIVERGENCE_Z_FIELD, z_score, receive_response, event_time
+            z_field: self._valid_observed(
+                z_field, z_score, receive_response, event_time
             ),
         }
 
@@ -1172,20 +1309,54 @@ class BinancePublicRestSource:
     ) -> Mapping[str, Observed[float]]:
         _validate_symbol(symbol)
         _validate_period(period)
+        payload, response, failure = self._ratio_window(path, symbol, period, limit=1)
+        if failure is not None:
+            return {field_name: failure}
+        return {
+            field_name: self._latest_row_observed(
+                payload, response, field_name=field_name, value_key=value_key
+            )
+        }
+
+    def _ratio_window(
+        self, path: str, symbol: str, period: str, *, limit: int
+    ) -> Tuple[List[Mapping[str, object]], TransportResponse, Optional[Observed[float]]]:
+        """ONE ``/futures/data`` ratio GET -> (raw rows, response, whole-response failure).
+
+        The shared fetch+decode seam for every ratio consumer (the single-latest field, the
+        rolling divergence window, and the combined :meth:`positioning_fields`), so no caller
+        can grade a ratio payload by a private set of rules. Callers pass their own ``limit``;
+        everything after the wire is derived from the returned rows.
+        """
         response = self._request(
-            path, {"symbol": symbol, "period": period, "limit": 1}
+            path, {"symbol": symbol, "period": period, "limit": limit}
         )
         payload, failure = self._decode(response, list)
         if failure is not None:
-            return {field_name: failure}
+            return [], response, failure
         if any(not isinstance(row, dict) for row in payload):
-            return {
-                field_name: self._failure(
-                    response, FieldQuality.INVALID, "malformed_row"
-                )
-            }
-        # Never trust wire ordering: select the newest row by source timestamp
-        # (ascending, descending and single-row payloads all resolve identically).
+            return (
+                [],
+                response,
+                self._failure(response, FieldQuality.INVALID, "malformed_row"),
+            )
+        return list(payload), response, None
+
+    def _latest_row_observed(
+        self,
+        payload: Sequence[Mapping[str, object]],
+        response: TransportResponse,
+        *,
+        field_name: str,
+        value_key: str,
+    ) -> Observed[float]:
+        """Grade the NEWEST row of an already-fetched ratio payload.
+
+        Never trust wire ordering: select the newest row by source timestamp (ascending,
+        descending and single-row payloads all resolve identically). A payload whose rows all
+        carry unusable timestamps is ``indeterminate_latest_row`` unless it holds exactly one row,
+        which is trivially the latest and whose failed timestamp ``_field`` then grades.
+        """
         timed_rows: List[Tuple[datetime, Mapping[str, object]]] = []
         for candidate in payload:
             row_time, _ = _parse_epoch_ms(candidate.get("timestamp"))
@@ -1194,19 +1365,29 @@ class BinancePublicRestSource:
         if timed_rows:
             row = max(timed_rows, key=lambda item: item[0])[1]
         elif len(payload) == 1:
-            # Trivially the latest; ``_field`` grades the failed timestamp below.
             row = payload[0]
         else:
-            return {
-                field_name: self._failure(
-                    response, FieldQuality.INVALID, "indeterminate_latest_row"
-                )
-            }
-        return {
-            field_name: self._field(
-                row, response, name=field_name, value_key=value_key, ts_key="timestamp"
+            return self._failure(
+                response, FieldQuality.INVALID, "indeterminate_latest_row"
             )
-        }
+        return self._field(
+            row, response, name=field_name, value_key=value_key, ts_key="timestamp"
+        )
+
+    @staticmethod
+    def _ratio_rows(
+        payload: Sequence[Mapping[str, object]],
+    ) -> Tuple[Tuple[datetime, float], ...]:
+        """``(event_time, ratio)`` pairs for rows with a valid ms timestamp and a finite
+        positive ``longShortRatio`` (unordered — wire order is untrusted)."""
+        rows: List[Tuple[datetime, float]] = []
+        for candidate in payload:
+            event_time, _ = _parse_epoch_ms(candidate.get("timestamp"))
+            ratio = _parse_finite(candidate.get("longShortRatio"))
+            if event_time is None or ratio is None or ratio <= 0.0:
+                continue
+            rows.append((event_time, ratio))
+        return tuple(rows)
 
     def _ratio_history(
         self, path: str, symbol: str, period: str
@@ -1219,31 +1400,27 @@ class BinancePublicRestSource:
         fetch/decode fails, else None. ``response`` is always the live transport
         response (429/418 raise a shared cooldown before returning).
         """
-        response = self._request(
-            path,
-            {"symbol": symbol, "period": period, "limit": _DIVERGENCE_HISTORY_LIMIT},
+        payload, response, failure = self._ratio_window(
+            path, symbol, period, limit=_DIVERGENCE_HISTORY_LIMIT
         )
-        payload, failure = self._decode(response, list)
         if failure is not None:
             return (), response, failure
-        if any(not isinstance(row, dict) for row in payload):
-            return (), response, self._failure(response, FieldQuality.INVALID, "malformed_row")
-        rows: List[Tuple[datetime, float]] = []
-        for candidate in payload:
-            event_time, _ = _parse_epoch_ms(candidate.get("timestamp"))
-            ratio = _parse_finite(candidate.get("longShortRatio"))
-            if event_time is None or ratio is None or ratio <= 0.0:
-                continue
-            rows.append((event_time, ratio))
-        return tuple(rows), response, None
+        return self._ratio_rows(payload), response, None
 
     def _divergence_failure_pair(
-        self, failure: Observed[float]
+        self,
+        failure: Observed[float],
+        *,
+        divergence_field: str = CROWD_TOP_DIVERGENCE_FIELD,
+        z_field: str = CROWD_TOP_DIVERGENCE_Z_FIELD,
     ) -> Mapping[str, Observed[float]]:
-        # Atomic pair: a single shortfall drops both derived fields fail-closed.
+        # Atomic pair: a single shortfall drops both derived fields fail-closed. The field
+        # names are parameters (defaulting to the position-ratio pair) because D-3 produces a
+        # second, unit-matched pair from the same derivation — one code path, two labellings,
+        # so neither pair can drift into a private set of grading rules.
         return {
-            CROWD_TOP_DIVERGENCE_FIELD: failure,
-            CROWD_TOP_DIVERGENCE_Z_FIELD: failure,
+            divergence_field: failure,
+            z_field: failure,
         }
 
     def _valid_observed(
@@ -1411,6 +1588,8 @@ class BinancePublicRestSource:
 __all__ = [
     "BOOK_TICKER_PATH",
     "CORE_FIELD_NAMES",
+    "CROWD_TOP_ACCOUNT_DIVERGENCE_FIELD",
+    "CROWD_TOP_ACCOUNT_DIVERGENCE_Z_FIELD",
     "CROWD_TOP_DIVERGENCE_FIELD",
     "CROWD_TOP_DIVERGENCE_Z_FIELD",
     "DEPTH_PATH",
@@ -1421,6 +1600,7 @@ __all__ = [
     "PREMIUM_INDEX_PATH",
     "SOURCE_NAME",
     "TAKER_RATIO_PATH",
+    "TOP_ACCOUNT_LSR_PATH",
     "TOP_LONG_SHORT_RATIO_FIELD",
     "TOP_LSR_PATH",
     "WEAPON_OWNED_FRESHNESS_FIELDS",

@@ -19,7 +19,9 @@ SPEC = StrategySpec(
     detector_ids=("naked_poc_magnet_reversal",),
     blueprint_id="L2_NAKED_POC_MAGNET_SCALP_V1",
     required_evidence=frozenset({EvidenceGroup.STRUCTURE}),
-    state=StrategyState.ACTIVE,
+    # 관측 전용 강등 근거(2026-09-05 2렌즈 무기 감사): 목표 거리 하한 0.30ATR 이 왕복 수수료
+    # 바닥 0.303% 보다 좁다 — 구조적으로 비용을 못 넘는다. 탐지·원장은 계속 남긴다(C8).
+    state=StrategyState.PASSIVE_OBSERVE,
     allowed_regimes=frozenset({MarketRegime.RANGE, MarketRegime.TRANSITION}),
     candle_requirements=(
         CandleRequirement(Timeframe.H1, 264, 3600.0, GapPolicy.REJECT),

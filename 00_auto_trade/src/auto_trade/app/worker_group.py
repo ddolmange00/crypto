@@ -29,6 +29,7 @@ from typing import Mapping, Tuple, Optional
 from auto_trade.app.loops import CadencedLoop, LoopPolicy, DEFAULT_CONSECUTIVE_FAILURE_BUDGET
 from auto_trade.app.supervisor import RestartPolicy, TaskSupervisor, WorkerSpec
 from auto_trade.app.ticks import RuntimeTicks
+from auto_trade.observe.sources.binance_streams import MarketStreamCollector
 from auto_trade.observe.sources.binance_ws import ForceOrderCollector
 from auto_trade.app.types import (
     DEFAULT_CALIBRATION_INTERVAL_SECONDS,
@@ -117,6 +118,7 @@ class AppWorkerGroup:
         config: RuntimeConfig,
         authority_store: AuthorityVersionStore,
         force_order_collector: Optional["ForceOrderCollector"] = None,
+        market_stream_collector: Optional["MarketStreamCollector"] = None,
         restart_policy: RestartPolicy = _DEFAULT_RESTART_POLICY,
         shutdown_deadline_seconds: float = _SHUTDOWN_DEADLINE_SECONDS,
         notifier=None,
@@ -125,6 +127,11 @@ class AppWorkerGroup:
     ) -> None:
         self._ticks = ticks
         self._force_order_collector = force_order_collector
+        # Public market-stream plane (관측 밀도). NON-CRITICAL by construction: it is not a loop,
+        # so it has no supervisor entry and no restart budget — its death degrades every reader to
+        # the REST producer it wraps (byte-identical pre-stream behaviour), which is why it must
+        # never be able to escalate to a kill trip.
+        self._market_stream_collector = market_stream_collector
         self._config = config
         self._authority = authority_store
         # Observation-only alert layer (None -> disabled). A critical worker's death is alerted
@@ -319,6 +326,17 @@ class AppWorkerGroup:
             # constructed at build, started only when the runtime actually starts (so tests that
             # build the app never open a network connection), stopped with the group.
             self._force_order_collector.start()
+        if self._market_stream_collector is not None:
+            # Same contract as the force-order stream: constructed at build, connected only when
+            # the runtime actually starts, so an assembly-only test never opens a socket. A start
+            # failure must not stop the trading loops — the readers simply stay on REST.
+            try:
+                self._market_stream_collector.start()
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "market stream collector failed to start — observation stays REST-only",
+                    exc_info=True,
+                )
         self._ticks.set_boot_ready(allow_new)
         stop = asyncio.Event()
         supervisor = TaskSupervisor(
@@ -357,6 +375,13 @@ class AppWorkerGroup:
                 collector.request_stop()
             except Exception as exc:  # noqa: BLE001
                 collector_stop_error = exc
+        stream_collector = self._market_stream_collector
+        if stream_collector is not None:
+            try:
+                # Signal first so the socket unwinds concurrently with the supervisor join.
+                stream_collector.request_stop()
+            except Exception:  # noqa: BLE001
+                logger.warning("market stream collector stop signal failed", exc_info=True)
         if self._stop is not None:
             self._stop.set()
         desk = self._telegram_desk
@@ -388,6 +413,18 @@ class AppWorkerGroup:
         # executor futures and the desk thread inside the SAME remaining deadline before stores
         # can close. TelegramCommandDesk retains its thread and raises if the bound expires.
         await self._ticks.wait_for_quiescence(max(0.0, deadline - loop.time()))
+        if stream_collector is not None:
+            # Joined BEFORE the force-order collector's raising join so a hung observation socket
+            # cannot skip this one. Its failure is logged, never raised: this thread owns no store
+            # and no decision, so refusing to finish shutdown over it would be strictly worse than
+            # leaving one daemon socket to the interpreter exit.
+            try:
+                stream_collector.stop(join_timeout=max(0.0, deadline - loop.time()))
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "market stream collector did not stop within the shutdown deadline",
+                    exc_info=True,
+                )
         if collector is not None:
             if collector_stop_error is not None:
                 raise collector_stop_error

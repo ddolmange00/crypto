@@ -598,6 +598,9 @@ def test_execution_fill_that_falls_under_the_target_fee_floor_is_abandoned(tmp_p
         tmp_path,
         intent=intent,
         depth_books=[_deep_book(), _adverse_execution_book(NOW + timedelta(seconds=5))],
+        # 2026-09-05: 06 RR 하한(기본 1.2) 도입 — 이 픽스처(목표 101.35, RR 0.069)는 체결시점
+        # 수수료 재검사 계약만 잠그므로 RR 축은 명시적으로 그 아래로 낮춘다(기하 불변).
+        limits=RiskLimits(min_reward_to_risk=0.06),
     )
 
     report = harness.pipeline.run_once(NOW)
@@ -1068,6 +1071,9 @@ def test_crash_after_fill_economics_deny_resumes_at_durable_deny(tmp_path) -> No
         intent=intent,
         scenario_store=flaky,
         depth_books=[_deep_book(), _adverse_execution_book()],
+        # 2026-09-05: 06 RR 하한(기본 1.2) 도입 — 이 픽스처(목표 101.35, RR 0.069)는 체결시점
+        # 수수료 재검사 계약만 잠그므로 RR 축은 명시적으로 그 아래로 낮춘다(기하 불변).
+        limits=RiskLimits(min_reward_to_risk=0.06),
     )
 
     first = harness.pipeline.run_once(NOW)

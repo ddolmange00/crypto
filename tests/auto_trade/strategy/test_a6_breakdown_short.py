@@ -54,8 +54,17 @@ from tests.auto_trade.strategy.test_pilot_detectors import NOW, _bars, _book, _l
 from tests.auto_trade.weapon_fixtures import all_blueprints, all_detectors, assembly
 
 
-_MAX_FUNDING = 0.0005  # breakdown_signal.py:88; strict '>' block, so exactly this fires
+_CROWDED_FUNDING = 0.0005  # a6_funding_crowded_rate — a LABEL boundary since 2026-09-05
 _SL_MULT = 1.50  # tier_thresholds.yaml:59,105 btc.{scalp,swing}.neutral.atr_sl_mult
+_STRUCTURE_BUFFER = 0.25  # a6_structure_stop_buffer_atr (= a6_ema_touch_atr)
+
+
+def _stop_candidates(detection):
+    """The two stop prices the detector combines, recomputed from its own facts."""
+    atr = detection.facts["atr_15m"]
+    atr_stop = detection.facts["ema20_15m"] + _SL_MULT * atr
+    structural = detection.facts["prior_bar_high"] + _STRUCTURE_BUFFER * atr
+    return atr_stop, structural
 
 
 # ── Fixtures ─────────────────────────────────────────────────────────────────
@@ -141,6 +150,19 @@ def _m15_no_bounce():
         lows=[value - 3.0 for value in head] + [value - 0.05 for value in tail],
         highs=[value + 3.0 for value in head] + [value + 0.05 for value in tail],
     )
+
+
+def _m15_structural_stop():
+    # 2026-09-05 게이트 감사: the rejection bar leaves a long UPPER WICK — it rallies well
+    # past the 15m EMA20 before closing back under it — so the coordinate that actually
+    # invalidates the thesis (that wick's extreme + 0.25 ATR) sits BEYOND the 1.50*ATR
+    # buffer. This is exactly the class the ATR-only stop armed too tight: the stop sat
+    # inside the very bounce whose rejection IS the thesis. Only the one high differs from
+    # `_m15_fire`; every other gate in the chain sees the identical series.
+    closes = _osc_base() + [98.5, 97.8, 99.0, 99.5, 99.0]
+    highs = [value + 0.5 for value in closes]
+    highs[-2] = 102.0  # the rejection wick
+    return _bars(closes, minutes=15, volumes=_DECAYING_VOLUMES, highs=highs)
 
 
 def _m15_no_breakdown():
@@ -421,13 +443,51 @@ def test_dead_cat_breakdown_fires_a_short_structure_detection() -> None:
     # Full break leg: trigger close -> rejected EMA20 (not the BM3 upper half).
     assert leg.band.low == pytest.approx(detection.facts["trigger_close"])
     assert leg.band.high == pytest.approx(detection.facts["ema20_15m"])
-    # Single hard breakdown stop = rejected EMA20 (the broken level, = entry.high)
-    # + 1.50 * prior-window ATR, re-anchored off the trigger close so ATR > 0 keeps
-    # the stop above entry.high even for a deep breakdown.
-    assert stop.band.mid == pytest.approx(
-        detection.facts["ema20_15m"] + _SL_MULT * detection.facts["atr_15m"]
-    )
+    # Breakdown stop = the FARTHER of the re-anchored ATR buffer (rejected EMA20 = the
+    # broken level = entry.high, + 1.50 * prior-window ATR) and the structural line (the
+    # rejected bounce high + 0.25 ATR). On this fixture the ATR buffer is the farther of
+    # the two, so it is the hard boundary and the structural line is the judgment edge.
+    atr_stop, structural = _stop_candidates(detection)
+    assert atr_stop > structural  # the shallow-wick class
+    assert stop.band.high == pytest.approx(atr_stop)
+    assert stop.band.mid == pytest.approx(structural)
+    assert detection.facts["stop_price"] == pytest.approx(atr_stop)
+    assert detection.facts["stop_is_structural"] is False
     assert detection.facts["prior_window_excludes_trigger"] is True
+
+
+def test_stop_takes_the_rejected_bounce_extreme_when_it_sits_beyond_the_atr_buffer() -> None:
+    # 2026-09-05 게이트 감사: the stop is the FARTHER of the ATR buffer and the structural
+    # coordinate. On a long rejection wick the structure binds — under the ATR-only stop
+    # this position was armed to be knocked out INSIDE the very bounce whose rejection is
+    # the thesis, by a move that had not yet contradicted anything.
+    detection = _detect(m15=_m15_structural_stop)
+
+    assert detection is not None
+    atr_stop, structural = _stop_candidates(detection)
+    assert structural > atr_stop  # the fixture's whole point
+    stop = detection.micro_anchors[1]
+    assert stop.band.high == pytest.approx(structural)
+    assert detection.facts["stop_price"] == pytest.approx(structural)
+    assert detection.facts["stop_is_structural"] is True
+    # The legacy ATR distance is a FLOOR: the structure only ever widens the stop.
+    assert stop.band.high >= atr_stop
+
+
+def test_structural_stop_materializes_with_a_zero_noise_buffer() -> None:
+    # When the structure IS the boundary the judgment line and the hard line coincide, so
+    # the noise buffer is 0 — admitted here (unlike A5, whose cushion must exist) because
+    # that is the strongest case, not a malformed one.
+    snapshot = _snapshot(m15=_m15_structural_stop)
+    detection = BreakdownShortStructureDetector().evaluate(_context(snapshot))
+    result = _materialize(detection, snapshot)
+
+    assert result.action is MaterializationAction.MATERIALIZED
+    candidate = result.candidate
+    _atr_stop, structural = _stop_candidates(detection)
+    assert candidate.invalidation.boundary == pytest.approx(structural)
+    assert candidate.invalidation.noise_buffer == pytest.approx(0.0)
+    assert candidate.invalidation.boundary > candidate.legs[0].band.high
 
 
 def test_h4_requirement_fails_closed_when_the_producer_is_absent() -> None:
@@ -440,10 +500,49 @@ def test_h4_requirement_fails_closed_when_the_producer_is_absent() -> None:
     assert "required_candles_insufficient:4h" in reasons
 
 
-def test_funding_boundary_blocks_only_a_strictly_overheated_long_crowd() -> None:
-    # Legacy :105 strict '>': exactly the threshold fires, one tick above blocks.
-    assert _detect(funding=_MAX_FUNDING) is not None
-    assert _detect(funding=_MAX_FUNDING + 1e-6) is None
+def test_overheated_long_funding_no_longer_blocks_the_short() -> None:
+    # 2026-09-05 게이트 감사: the legacy gate killed the SHORT above the threshold. A
+    # crowded long side is the short's fuel AND pays it to hold, so the block fired in
+    # precisely the state the thesis wants. Blocking is now 0 at every magnitude.
+    for funding in (_CROWDED_FUNDING, _CROWDED_FUNDING + 1e-6, _CROWDED_FUNDING * 20.0):
+        detection = _detect(funding=funding)
+        assert detection is not None, funding
+        assert detection.side is Side.SHORT
+
+
+def test_funding_is_recorded_as_evidence_on_both_sides() -> None:
+    # Demotion, not reversal: the reading is kept in full (raw rate, crowd label, and
+    # whether the carry pays this side) so realised R can be split by funding sign later.
+    crowded = _detect(funding=_CROWDED_FUNDING * 20.0)
+    assert crowded.facts["funding_rate"] == pytest.approx(_CROWDED_FUNDING * 20.0)
+    assert crowded.facts["funding_crowded_rate"] == pytest.approx(_CROWDED_FUNDING)
+    assert crowded.facts["funding_crowd"] == "long_crowded"
+    assert crowded.facts["funding_carry_favors_side"] is True  # longs pay this short
+
+    balanced = _detect(funding=0.0)
+    assert balanced.facts["funding_crowd"] == "balanced"
+    assert balanced.facts["funding_carry_favors_side"] is False
+
+    inverted = _detect(funding=-_CROWDED_FUNDING * 20.0)
+    assert inverted.facts["funding_crowd"] == "short_crowded"
+    assert inverted.facts["funding_carry_favors_side"] is False
+
+
+def test_funding_evidence_is_symmetric_across_the_two_sides() -> None:
+    # The legacy asymmetry (a gate on SHORT, nothing on LONG) is gone: both detectors
+    # record the same three reads, with the carry direction mirrored.
+    short = BreakdownShortStructureDetector().evaluate(
+        _context(_snapshot(funding=_CROWDED_FUNDING * 20.0))
+    )
+    long = BreakoutLongStructureDetector().evaluate(
+        _context(_reflect_snapshot(_snapshot(funding=_CROWDED_FUNDING * 20.0)))
+    )
+
+    assert short is not None and long is not None
+    for detection in (short, long):
+        assert detection.facts["funding_crowd"] == "long_crowded"
+    assert short.facts["funding_carry_favors_side"] is True
+    assert long.facts["funding_carry_favors_side"] is False
 
 
 def test_one_hour_uptrend_blocks_the_breakdown_short() -> None:
@@ -544,13 +643,13 @@ def test_missing_funding_field_abstains_without_running_detector() -> None:
 
 def test_directional_roster_emits_each_side_from_its_mirrored_structure() -> None:
     short = BreakdownShortStructureDetector().evaluate(_context(_snapshot()))
-    long_snapshot = _reflect_snapshot(_snapshot(funding=_MAX_FUNDING * 20.0))
+    long_snapshot = _reflect_snapshot(_snapshot(funding=_CROWDED_FUNDING * 20.0))
     long = BreakoutLongStructureDetector().evaluate(_context(long_snapshot))
 
     assert short is not None and short.side is Side.SHORT
     assert long is not None and long.side is Side.LONG
-    # Funding is raw evidence for LONG, not an unvalidated sign-reflected hard gate.
-    assert long.facts["funding_rate"] == pytest.approx(_MAX_FUNDING * 20.0)
+    # Funding is raw evidence on both sides, never a sign-reflected hard gate.
+    assert long.facts["funding_rate"] == pytest.approx(_CROWDED_FUNDING * 20.0)
 
 
 # ── Blueprint geometry (04 owns SL/TP) ───────────────────────────────────────
@@ -587,18 +686,25 @@ def test_short_blueprint_places_stop_above_entry_and_a_support_target_below() ->
     assert 0 < add_leg.allocation_frac < 1.0
     assert sum(item.allocation_frac for item in candidate.legs) <= 1.0 + 1e-12
 
-    assert candidate.invalidation.boundary == pytest.approx(
-        detection.facts["ema20_15m"] + _SL_MULT * detection.facts["atr_15m"]
-    )
+    atr_stop, structural = _stop_candidates(detection)
+    assert candidate.invalidation.boundary == pytest.approx(max(atr_stop, structural))
     assert candidate.invalidation.boundary > candidate.legs[0].band.high
-    assert candidate.invalidation.noise_buffer == pytest.approx(0.0)
+    # The noise buffer is now the gap between the hard boundary and the structural
+    # judgment line, so 08 starts judging the thesis when price reclaims the rejected
+    # bounce high — before the hard stop, instead of not at all (it was pinned to 0).
+    assert candidate.invalidation.noise_buffer == pytest.approx(
+        max(atr_stop, structural) - structural
+    )
+    assert candidate.invalidation.noise_buffer > 0.0
+    judgment = candidate.invalidation.boundary - candidate.invalidation.noise_buffer
+    assert candidate.legs[0].band.high <= judgment < candidate.invalidation.boundary
     assert candidate.payoff.targets[0].band.high < candidate.legs[0].band.low
     assert candidate.legs[0].trigger.timeframe == Timeframe.M15.value
     assert candidate.legs[0].trigger.max_wait_seconds == 4500  # swing patience
 
 
 def test_long_blueprint_places_stop_below_entry_and_resistance_target_above() -> None:
-    snapshot = _reflect_snapshot(_snapshot(funding=_MAX_FUNDING * 20.0))
+    snapshot = _reflect_snapshot(_snapshot(funding=_CROWDED_FUNDING * 20.0))
     detection = BreakoutLongStructureDetector().evaluate(_context(snapshot))
     assert detection is not None
 
@@ -611,6 +717,15 @@ def test_long_blueprint_places_stop_below_entry_and_resistance_target_above() ->
     assert candidate.legs[0].trigger.event == "a6_breakout_retest_limit"
     assert candidate.invalidation.boundary < candidate.legs[0].band.low
     assert candidate.payoff.targets[0].band.low > candidate.legs[0].band.high
+    # LONG mirror of the stop combination: the FARTHER of the two candidates, measured
+    # downward, with the structural line taken from the rejected pullback LOW.
+    atr = detection.facts["atr_15m"]
+    atr_stop = detection.facts["ema20_15m"] - _SL_MULT * atr
+    structural = detection.facts["prior_bar_low"] - _STRUCTURE_BUFFER * atr
+    assert candidate.invalidation.boundary == pytest.approx(min(atr_stop, structural))
+    assert candidate.invalidation.noise_buffer == pytest.approx(
+        structural - min(atr_stop, structural)
+    )
 
 
 def test_deep_breakdown_materializes_after_stop_reanchor() -> None:
@@ -635,9 +750,8 @@ def test_deep_breakdown_materializes_after_stop_reanchor() -> None:
 
     assert result.action is MaterializationAction.MATERIALIZED
     candidate = result.candidate
-    assert candidate.invalidation.boundary == pytest.approx(
-        detection.facts["ema20_15m"] + _SL_MULT * detection.facts["atr_15m"]
-    )
+    atr_stop, structural = _stop_candidates(detection)
+    assert candidate.invalidation.boundary == pytest.approx(max(atr_stop, structural))
     assert candidate.invalidation.boundary > candidate.legs[0].band.high
     assert candidate.payoff.targets[0].band.high < candidate.legs[0].band.low
 

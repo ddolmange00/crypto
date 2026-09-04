@@ -421,13 +421,18 @@ def test_arsenal_validates_active_weapons_including_rf4_and_rf6() -> None:
     active = tuple(
         manifest
         for manifest in manifests()
-        if manifest.spec.state is StrategyState.ACTIVE
+        if manifest.spec.state.runs_detectors
     )
     validate_arsenal(active)
 
-    active_ids = {spec.strategy_id for spec in assembly().strategy_registry.active_specs}
-    assert len(active_ids) == 19
-    assert {"RF4_funding_fade_scalp", "RF6_lsr_flat_funding_scalp"} <= active_ids
+    registry = assembly().strategy_registry
+    observed_ids = {spec.strategy_id for spec in registry.active_specs}
+    assert len(observed_ids) == 19
+    assert {"RF4_funding_fade_scalp", "RF6_lsr_flat_funding_scalp"} <= observed_ids
+    # 2026-09-05 로스터: 둘 다 관측 전용 — 관측은 계속하되 진입 후보는 만들지 않는다.
+    assert {"RF4_funding_fade_scalp", "RF6_lsr_flat_funding_scalp"} <= {
+        spec.strategy_id for spec in registry.passive_specs
+    }
 
 
 def test_rf6_declares_both_typed_field_requirements() -> None:

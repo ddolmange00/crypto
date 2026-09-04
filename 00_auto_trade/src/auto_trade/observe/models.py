@@ -548,8 +548,11 @@ class OrderBookSnapshot:
     # ``TransportResponse.received_time``). A shadow fill anchors its acceptance and
     # lookahead guard to this real receive time — never a re-labelled tick clock — so a
     # book that arrived AFTER a decision cannot masquerade as coincident with it. Left
-    # ``None`` only by non-fill producers (the WS diff-stream view) that never feed the
-    # lookahead-sensitive fill path; the fill assembler fails closed on a ``None`` here.
+    # ``None`` only by non-fill producers that never feed the lookahead-sensitive fill path;
+    # the fill assembler fails closed on a ``None`` here. The WS diff-stream view
+    # (``observe/orderbook.LocalOrderBook.view``) leaves it ``None`` by default and stamps it
+    # only when its caller supplies the LOCAL receipt of the last applied diff — the D6 depth
+    # census does, because it grades staleness; nothing on the fill path reads that view today.
     received_at: Optional[datetime] = None
 
     def __post_init__(self) -> None:

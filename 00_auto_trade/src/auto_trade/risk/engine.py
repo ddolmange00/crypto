@@ -213,6 +213,11 @@ def evaluate_entry_intent(
     # worse of those two covers a fresh book that has moved past the birth-frame band without
     # pretending the eventual fill is known. Targetless signal-exit policies have no price target
     # to test and continue through the existing hard-stop/edge gates.
+    #
+    # The reward fraction computed here is REUSED by the reward-to-risk floor below (it is the same
+    # adverse-anchored reward, so the two gates cannot price the same target differently); ``None``
+    # means "this intent has no target", which both gates skip identically.
+    target_reward: Optional[float] = None
     if intent.payoff.targets:
         entry_reference = intent.entry_band.reference
         risk_per_unit = abs(entry_reference - intent.invalidation.boundary)
@@ -233,11 +238,12 @@ def evaluate_entry_intent(
             round_trip_fee_fraction=limits.round_trip_fee_fraction,
             max_cost_to_reward=limits.max_entry_cost_r,
         )
-        if target_reward_fraction(
+        target_reward = target_reward_fraction(
             entry_price=adverse_entry,
             target_near_edge=target_near_edge,
             side=intent.side,
-        ) < target_policy.min_target_reward_fraction:
+        )
+        if target_reward < target_policy.min_target_reward_fraction:
             return _deny("target_reward_under_fee_floor")
 
     # PROTECTIVE STOP FROM THE SIZE POLICY (대표님 2026-07-21 — sizing direction inverted).
@@ -374,6 +380,26 @@ def evaluate_entry_intent(
         entry_cost_r = limits.round_trip_fee_fraction / stop_fraction
         if entry_cost_r > limits.max_entry_cost_r:
             return _deny("entry_cost_over_fee_floor")
+    # REWARD-TO-RISK FLOOR (2026-09-05, 2 렌즈 독립 감사 동일 지목 S1). Both fee floors above are
+    # ONE-SIDED — each prices the fee against a single leg of the geometry — so until now nothing
+    # compared the two legs to EACH OTHER. A target worth the bare 0.303% cost floor against the
+    # 1.00% stop this engine arms cleared both and was still a structural loser (RR 0.30), and the
+    # calibration gate that would normally price it (``economically_selectable``) is skipped for
+    # ungraduated cells, i.e. for the whole bootstrap phase. See
+    # ``RiskLimits.min_reward_to_risk`` for the prior's derivation.
+    #
+    # Measured HERE, after the stop resolves, because the risk really taken is the ARMED stop
+    # (``max(policy floor, thesis invalidation)``) — not the blueprint's own invalidation, which is
+    # what BM1's per-weapon ``reward < risk`` check tests. Both legs stay on their conservative
+    # anchors: the reward keeps the adverse entry it was priced from above, and the stop keeps the
+    # REFERENCE-anchored ``stop_fraction`` the fee floor reads (the E-1/E-4 sizing coordinate
+    # deliberately does not propagate into gates — see the fee floor's note). ``stop_fraction`` is
+    # already proven finite and inside ``(0, 1)``, so the ratio is well defined.
+    # A targetless signal-exit intent has no reward to divide and passes untouched, exactly as it
+    # does at the target fee floor.
+    if target_reward is not None:
+        if target_reward / stop_fraction < limits.min_reward_to_risk:
+            return _deny("reward_to_risk_below_floor")
     resolved = resolve_leg_sizing(
         geometry=geometry,
         symbol=intent.symbol,

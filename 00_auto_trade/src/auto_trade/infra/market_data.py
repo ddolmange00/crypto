@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Mapping, Tuple
+from typing import Iterable, Mapping, Tuple
 from urllib.parse import urlencode
 
 from auto_trade.infra.endpoints import PublicMarketDataEndpoint
@@ -36,6 +36,13 @@ _PUBLIC_REST_PATHS = frozenset(
         # unauthenticated GET — same market-data read carve-out as the other
         # /futures/data/* ratio endpoints (no /order, /account, api-key or HMAC).
         "/futures/data/topLongShortPositionRatio",
+        # Top-trader ACCOUNT long/short ratio — the unit-matched counterpart of
+        # ``globalLongShortAccountRatio`` (both count ACCOUNTS, while the position
+        # ratio above weighs NOTIONAL). D-3 adds it so a crowd<->smart-money
+        # divergence can be taken between two ratios of the same unit. Public,
+        # unauthenticated GET — same market-data read carve-out as the other
+        # /futures/data/* ratio endpoints (no /order, /account, api-key or HMAC).
+        "/futures/data/topLongShortAccountRatio",
         "/futures/data/openInterestHist",
         "/futures/data/takerlongshortRatio",
     }
@@ -122,6 +129,30 @@ class PublicMarketDataRequestBuilder:
         return PublicWebSocketRequest(
             url=f"{self.endpoint.websocket_base_url}/ws/{stream_name}",
             stream_name=stream_name,
+        )
+
+    def combined_websocket(
+        self, streams: Iterable[Tuple[str, str]]
+    ) -> PublicWebSocketRequest:
+        """The ``/stream?streams=a/b/c`` multiplexed form — ONE socket for many pairs.
+
+        Every ``(symbol, stream)`` entry is normalized and validated by :meth:`websocket`
+        above, so this adds a MULTIPLEXING SHAPE and never a second allowlist (안전 S2-6:
+        the single validated assembly site is the whole point of this builder). A duplicate
+        entry is refused rather than silently deduplicated — a caller that subscribes the
+        same stream twice has a wiring bug, not a preference.
+        """
+        names: Tuple[str, ...] = tuple(
+            self.websocket(symbol, stream).stream_name for symbol, stream in streams
+        )
+        if not names:
+            raise ValueError("combined stream requires at least one stream")
+        if len(set(names)) != len(names):
+            raise ValueError("combined stream names must be unique")
+        joined = "/".join(names)
+        return PublicWebSocketRequest(
+            url=f"{self.endpoint.websocket_base_url}/stream?streams={joined}",
+            stream_name=joined,
         )
 
 

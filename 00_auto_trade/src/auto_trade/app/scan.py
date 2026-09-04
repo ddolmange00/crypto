@@ -120,6 +120,15 @@ from auto_trade.observe.macro_relation import (
 )
 from auto_trade.observe.health import describe_data_health
 from auto_trade.observe.latest_context import LatestMarketContextHolder
+from auto_trade.observe.market_view import (
+    ANCHOR_SYMBOL,
+    SHARED_MARKET_VIEW_HOLDER,
+    MarketView,
+    MarketViewHolder,
+    MarketViewInput,
+    build_market_view,
+    build_market_view_input,
+)
 from auto_trade.observe.cascade import CASCADE_ATR15_WINDOW_BARS
 from auto_trade.observe.sources.binance_ws import ForceOrderCollector
 from auto_trade.observe.models import SymbolSnapshot, Timeframe, timeframe_seconds
@@ -233,6 +242,12 @@ class _SymbolScanResult:
     disqualifiers: Tuple[str, ...]
     materialization_codes: Counter
     dispositions: Tuple[ScanDispositionRecord, ...] = ()
+    # V-2: this symbol's contribution to the tick's cross-symbol market view, extracted from the
+    # coherent frame right after capture. Travels OUT with the result (rather than being written
+    # from inside the executor) for the same reason the disposition records do: the view can only
+    # be assembled once EVERY symbol of the tick has been seen, so the assembly belongs to the
+    # tick, not to any one symbol. ``None`` = no frame existed, or the extraction failed.
+    market_view_input: Optional[MarketViewInput] = None
 
 
 class _FrameFailed(Exception):
@@ -245,11 +260,19 @@ class _FrameFailed(Exception):
     """
 
     def __init__(
-        self, cause: BaseException, dispositions: Tuple[ScanDispositionRecord, ...]
+        self,
+        cause: BaseException,
+        dispositions: Tuple[ScanDispositionRecord, ...],
+        market_view_input: Optional[MarketViewInput] = None,
     ) -> None:
         super().__init__(str(cause))
         self.cause = cause
         self.dispositions = dispositions
+        # A frame that died DOWNSTREAM still observed the market: its market-view extract was taken
+        # right after capture and is just as valid as the denominator this exception already
+        # carries. Dropping it would silently shrink the tick's cross-symbol coverage (and could
+        # deselect a symbol) because a weapon or level-book fault happened later.
+        self.market_view_input = market_view_input
 
 
 def _valid_field(
@@ -585,6 +608,7 @@ class ScanPipeline:
         macro_relation_reader: Optional[
             Callable[[str, datetime], MacroRelationFact]
         ] = None,
+        market_view_holder: Optional[MarketViewHolder] = SHARED_MARKET_VIEW_HOLDER,
     ) -> None:
         if not isinstance(assembly, WeaponAssembly):
             raise TypeError("assembly must be a validated WeaponAssembly")
@@ -626,6 +650,11 @@ class ScanPipeline:
         # observe/conditions.py ``no_feed(collector_unwired)``).
         self._gamma_pin_reader = gamma_pin_reader
         self._macro_relation_reader = macro_relation_reader
+        # V-2 cross-symbol lane. The scan tick is the ONLY place in the runtime that sees every
+        # configured symbol's coherent frame in one pass, so it is the only place a relative-strength
+        # reading can be assembled; the holder publishes it to the 04 admission gate. ``None``
+        # disables the lane entirely (the gate then applies no selection and records why).
+        self._market_view_holder = market_view_holder
         self._flow_observation_config = flow_observation_config or FlowObservationConfig()
         scan_interval = float(
             config.numeric_tuning.get(APP_SCAN_INTERVAL_KEY, DEFAULT_SCAN_INTERVAL_SECONDS)
@@ -817,6 +846,23 @@ class ScanPipeline:
     async def run_scan(self, tick: TickContext) -> ScanReport:
         capture_expectations = self._open_capture_expectations(tick)
         semaphore = asyncio.Semaphore(self._max_concurrency)
+        # V-1 SHARED TICK COORDINATE. Every other clock in this lane is per-symbol: capture reads
+        # ``self._clock()`` again inside ``build_symbol_frame`` for each symbol, so a 6-symbol tick
+        # at concurrency 2 stamps ``captured_at`` values seconds-to-tens-of-seconds apart. That is
+        # correct for point-in-time accounting and USELESS for any cross-symbol statement — "ETH is
+        # stronger than BTC" is only meaningful if both readings belong to the same instant. This one
+        # reading is that instant: it is recorded on every observation row of the tick and stamped on
+        # the view assembled from them. It is NOT substituted for any per-symbol clock (the frames
+        # keep their own capture/watermark coordinates untouched).
+        try:
+            tick_as_of: Optional[datetime] = self._clock()[0]
+        except Exception:  # noqa: BLE001 — a coordinate read must never abort a scan tick
+            logger.warning("scan tick clock unreadable — tick coordinate unrecorded", exc_info=True)
+            tick_as_of = None
+        # The view the 04 gate is selecting on WHILE this tick captures (normally the previous
+        # tick's, since this tick's can only exist once every frame does). Read once so every symbol
+        # of the tick records the same revision.
+        market_view_in_effect = self._latest_market_view()
         event_window = self._refresh_event_window()
         # Graded at TICK START, like the event-window axis: the store read is ceilinged by
         # ``observed_at <= now``, so grading before capture is strictly conservative (it can only
@@ -843,11 +889,27 @@ class ScanPipeline:
                     gamma_pin=self._symbol_gamma_pin(symbol, gamma_pins),
                     macro_alignment=macro_alignment,
                     macro_relation=macro_relations.get(symbol),
+                    tick_as_of=tick_as_of,
+                    market_view=market_view_in_effect,
                 )
 
-        results = await asyncio.gather(
-            *(scan_one(symbol) for symbol in self._config.symbols)
-        )
+        # V-1 ANCHOR-FIRST ORDER. The anchor is scanned ALONE and awaited before any peer starts,
+        # so BTC's frame is the OLDEST-BOUNDED, not one of six racing under a semaphore that could
+        # leave it last. Everything the view says about a peer is stated RELATIVE to the anchor, so
+        # an anchor captured after its peers would have the benchmark reading the market later than
+        # the things it benchmarks — a small but systematic bias in one direction. Peers keep the
+        # existing bounded concurrency; the per-tick GET total is unchanged (only the ordering is).
+        ordered_symbols = self._tick_symbol_order()
+        results: list = []
+        if ordered_symbols:
+            results.append(await scan_one(ordered_symbols[0]))
+            if len(ordered_symbols) > 1:
+                results.extend(
+                    await asyncio.gather(
+                        *(scan_one(symbol) for symbol in ordered_symbols[1:])
+                    )
+                )
+        market_view_inputs: dict = {}
         outcomes = []
         deadline_skipped = []
         disqualifiers: Counter = Counter()
@@ -864,6 +926,10 @@ class ScanPipeline:
             disqualifiers.update(result.disqualifiers)
             materialization_codes.update(result.materialization_codes)
             frames.append((symbol, result.dispositions))
+            if result.market_view_input is not None:
+                market_view_inputs[result.market_view_input.symbol] = (
+                    result.market_view_input
+                )
             if not result.dispositions:
                 self._fail_capture_expectation(
                     capture_expectations.get(symbol), "frame_unavailable"
@@ -880,6 +946,7 @@ class ScanPipeline:
                 capture_expectations,
             )
             outcomes = [self._with_capture_counts(outcome, written) for outcome in outcomes]
+        self._publish_market_view(tick_as_of, market_view_inputs)
         report = ScanReport(
             tick_id=tick.tick_id,
             outcomes=tuple(outcomes),
@@ -888,6 +955,68 @@ class ScanPipeline:
         )
         self._log_scan_summary(report, materialization_codes)
         return report
+
+    def _tick_symbol_order(self) -> Tuple[str, ...]:
+        """This tick's capture order: the market-view anchor first, then config order.
+
+        Pure and total. When the anchor is not in the configured universe the order is the
+        configured one unchanged — the view then reports ``anchor_frame_missing`` and applies no
+        selection, rather than the scan lane inventing a substitute benchmark.
+        """
+        symbols = tuple(self._config.symbols)
+        if ANCHOR_SYMBOL not in symbols:
+            return symbols
+        return (ANCHOR_SYMBOL,) + tuple(
+            symbol for symbol in symbols if symbol != ANCHOR_SYMBOL
+        )
+
+    def _latest_market_view(self) -> Optional[MarketView]:
+        """The currently published cross-symbol view, or None (never raises)."""
+        if self._market_view_holder is None:
+            return None
+        try:
+            return self._market_view_holder.latest()
+        except Exception:  # noqa: BLE001 — an observation read never aborts a scan tick
+            logger.warning("market view read failed", exc_info=True)
+            return None
+
+    def _publish_market_view(
+        self,
+        tick_as_of: Optional[datetime],
+        inputs: Mapping[str, MarketViewInput],
+    ) -> None:
+        """Assemble and publish this tick's cross-symbol view (fail-soft, end of tick).
+
+        Runs AFTER every symbol has been judged — the view is a statement about the whole book, so
+        it cannot exist earlier. It is deliberately published even when it could not select
+        (``selection_active=False`` plus its reasons): the consumer must be able to tell "the rule
+        admitted nothing" from "the rule was never evaluated", and a silently absent view collapses
+        the two (§3-O②). A missing tick coordinate is the one case that skips publication, because a
+        view with no instant cannot be aged by its reader.
+        """
+        holder = self._market_view_holder
+        if holder is None:
+            return
+        if tick_as_of is None:
+            logger.warning("market view skipped — the tick coordinate was unreadable")
+            return
+        try:
+            view = build_market_view(
+                inputs, tick_as_of=tick_as_of, revision=holder.next_revision()
+            )
+            holder.publish(view)
+            logger.info(
+                "market view[%d]: bias=%s active=%s long=%s short=%s ranks=%s reasons=%s",
+                view.revision,
+                view.btc_bias,
+                view.selection_active,
+                list(view.long_symbols),
+                list(view.short_symbols),
+                dict(sorted(view.rs_rank.items(), key=lambda item: item[1])),
+                list(view.reasons),
+            )
+        except Exception:  # noqa: BLE001 — an observation lane never aborts a scan tick
+            logger.warning("market view assembly failed", exc_info=True)
 
     @staticmethod
     def _symbol_gamma_pin(
@@ -954,6 +1083,8 @@ class ScanPipeline:
         gamma_pin: Optional[GammaPinFact] = None,
         macro_alignment: Optional[MacroAlignmentFact] = None,
         macro_relation: Optional[MacroRelationFact] = None,
+        tick_as_of: Optional[datetime] = None,
+        market_view: Optional[MarketView] = None,
     ) -> _SymbolScanResult:
         loop = asyncio.get_running_loop()
         attempt = 1
@@ -967,6 +1098,8 @@ class ScanPipeline:
                     gamma_pin,
                     macro_alignment,
                     macro_relation,
+                    tick_as_of,
+                    market_view,
                 )
             except _FrameFailed as failed:
                 # A captured frame that died downstream: same error outcome the bare exception
@@ -978,6 +1111,7 @@ class ScanPipeline:
                     (),
                     Counter(),
                     failed.dispositions,
+                    failed.market_view_input,
                 )
             except CooldownRequired as cooldown:
                 plan = self._retry_policy.plan(cooldown, attempt=attempt)
@@ -1028,6 +1162,8 @@ class ScanPipeline:
         gamma_pin: Optional[GammaPinFact] = None,
         macro_alignment: Optional[MacroAlignmentFact] = None,
         macro_relation: Optional[MacroRelationFact] = None,
+        tick_as_of: Optional[datetime] = None,
+        market_view: Optional[MarketView] = None,
     ) -> _SymbolScanResult:
         snapshot = build_symbol_frame(
             self._source,
@@ -1051,25 +1187,41 @@ class ScanPipeline:
             self._snapshot_registry.publish(snapshot)
         if self._flow_observation_store is not None:
             self._record_flow_observation(snapshot)
+        # V-2 extract, taken the moment a coherent frame exists and BEFORE any downstream lane can
+        # fail: the cross-symbol reading belongs to the CAPTURE, not to whether the weapons managed
+        # to judge it. Fail-soft — a broken extract costs this symbol its place in the view, never
+        # the tick.
+        market_view_input: Optional[MarketViewInput] = None
+        try:
+            market_view_input = build_market_view_input(snapshot)
+        except Exception:  # noqa: BLE001 — an observation extract never aborts a scan tick
+            logger.warning(
+                "market view extract failed for %s", snapshot.symbol, exc_info=True
+            )
         evaluated_at = snapshot.captured_at
         # From here on a COHERENT FRAME EXISTS, so its denominator is owed even if the rest of the
         # lane dies: any downstream failure is re-raised as ``_FrameFailed`` carrying one ERROR cell
         # per strategy x side, and the caller turns it into the identical error outcome.
         try:
-            return self._judge_frame(
+            judged = self._judge_frame(
                 symbol,
                 snapshot,
                 evaluated_at,
                 gamma_pin,
                 macro_alignment,
                 macro_relation,
+                tick_as_of=tick_as_of,
+                market_view=market_view,
             )
+            return replace(judged, market_view_input=market_view_input)
         except (CooldownRequired, TransportNetworkError):
             raise  # transport verdicts keep their own retry semantics untouched
         except _FrameFailed:
             raise
         except Exception as exc:
-            raise _FrameFailed(exc, self._frame_error_records(snapshot, exc)) from exc
+            raise _FrameFailed(
+                exc, self._frame_error_records(snapshot, exc), market_view_input
+            ) from exc
 
     def _judge_frame(
         self,
@@ -1079,16 +1231,30 @@ class ScanPipeline:
         gamma_pin: Optional[GammaPinFact] = None,
         macro_alignment: Optional[MacroAlignmentFact] = None,
         macro_relation: Optional[MacroRelationFact] = None,
+        *,
+        tick_as_of: Optional[datetime] = None,
+        market_view: Optional[MarketView] = None,
     ) -> _SymbolScanResult:
         """Levels + weapon loop + this frame's denominator records (no durable disposition write)."""
         try:
             level_book = build_level_book(snapshot, self._level_config)
         except Exception as exc:
             if self._observation_snapshot_store is not None:
-                self._record_observation_snapshot(snapshot, None, level_error=exc)
+                self._record_observation_snapshot(
+                    snapshot,
+                    None,
+                    level_error=exc,
+                    tick_as_of=tick_as_of,
+                    market_view=market_view,
+                )
             raise
         if self._observation_snapshot_store is not None:
-            self._record_observation_snapshot(snapshot, level_book)
+            self._record_observation_snapshot(
+                snapshot,
+                level_book,
+                tick_as_of=tick_as_of,
+                market_view=market_view,
+            )
 
         candidates = abstained = materialized = deferred = rejected = stored = 0
         disqualifiers: list = []
@@ -1138,6 +1304,10 @@ class ScanPipeline:
                         snapshot,
                         self._assembly.blueprint_registry,
                         target_policy=self._target_policy,
+                        # R-1: a PASSIVE_OBSERVE weapon's opinion is recorded but never becomes a
+                        # scenario (``REJECT:passive_observe``). This keyword is the only thing that
+                        # keeps the demotion from being fail-open — do not drop it.
+                        strategy_state=spec.state,
                     )
                     material_codes[f"{result.action.value}:{result.code}"] += 1
                     cell_outcomes.append(
@@ -1668,6 +1838,8 @@ class ScanPipeline:
         level_book: Optional[LevelBook],
         *,
         level_error: Optional[BaseException] = None,
+        tick_as_of: Optional[datetime] = None,
+        market_view: Optional[MarketView] = None,
     ) -> None:
         """Append this snapshot's observation summary to the durable plane (fail-soft, off crit path).
 
@@ -1734,6 +1906,14 @@ class ScanPipeline:
                 trend_json=None if trend is None else json.dumps(trend),
                 index_price=index_value,
                 obi_json=None if obi is None else json.dumps(obi),
+                # V-1/V-2: the tick this row belongs to, and the cross-symbol view that was in
+                # effect while it was captured. Both are pure coordinates — nothing in this lane
+                # judges on them; they exist so a later reader can group a tick's rows and see
+                # which universe rule (or which reasoned absence of one) the book was under.
+                tick_as_of=tick_as_of,
+                market_view_json=(
+                    None if market_view is None else json.dumps(market_view.payload())
+                ),
             )
             config = self._observation_snapshot_config
             store.maybe_prune(

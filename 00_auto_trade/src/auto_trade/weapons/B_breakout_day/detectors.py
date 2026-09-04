@@ -27,6 +27,99 @@ _STRATEGY = "B_breakout_day"
 #: (grok S1, 2026-07-26 — kind-blind 계약이 VPVR 기하 유출을 허용했다). 후보 순회를 kind 로 묶는다.
 _LEVEL_KIND = LevelKind.SWING
 
+#: 돌파봉 뒤에서 **최초 수용봉**을 찾는 스캔 폭(확정봉 단위).
+#:
+#: 종전 구현은 ``before, broken, retest = series[-3:]`` 로 3봉이 고정이라 "돌파 **바로 다음 봉**이
+#: 곧 수용봉"인 한 가지 배열에서만 발화했다(2026-09-05 무기 감사 accepted). 실제 수용 리테스트는
+#: 돌파 후 2~8봉 뒤에 오는 것이 정상이므로, 고정 3봉은 이 무기의 셋업 대부분을 구조적으로 못 본다.
+#: 6 = 그 구간의 보수적 하단(M15 기준 90분)이다. **다이얼로 열지 않는다**: 스캔 폭을 튜닝 축으로
+#: 만들면 과최적화 표면만 넓어지고(0-A), 이 값은 시장 사실이지 취향이 아니다.
+_RETEST_SCAN_BARS = 6
+
+#: 판정에 필요한 최소 확정봉 = 볼륨 baseline 20 + 판정 3 + 돌파봉이 뒤로 밀릴 수 있는 폭.
+_MINIMUM_BARS = 23 + _RETEST_SCAN_BARS
+
+#: 볼륨 baseline 창(돌파 직전 봉 앞의 20봉). ``median_volume(series[b-21:b-1])`` 로 쓰인다.
+_VOLUME_BASELINE_BARS = 20
+
+
+def _accepted_break(
+    series,
+    level,
+    side: Side,
+    *,
+    lowest_before,
+    highest_before,
+    tolerance: float,
+    max_extension: float,
+) -> tuple[int, int] | None:
+    """``(돌파봉 index, 최초 수용봉 index)`` — 최신 돌파부터 뒤로 훑고, 없으면 ``None``.
+
+    확정봉만 본다(``SymbolSnapshot.candles`` 는 watermark 로 잘린 closed-bar 열이다) — 어떤
+    인덱스도 미래를 참조하지 않으므로 룩어헤드 0이다. 돌파봉은 최신 확정봉 기준
+    ``_RETEST_SCAN_BARS`` 봉 이내여야 하고, 수용봉은 그 돌파봉 뒤 같은 폭 안에서 **가장 이른**
+    것을 택한다(하나의 돌파에 여러 수용봉이 걸려도 판정이 하나로 고정된다).
+    """
+    last = len(series) - 1
+    boundary = level.hi if side is Side.LONG else level.lo
+    for break_index in range(last - 1, max(1, last - _RETEST_SCAN_BARS) - 1, -1):
+        before = series[break_index - 1]
+        broken = series[break_index]
+        # ROLE 이 아니라 사실로 "former resistance / former support" 를 세운다(2026-08-10 주석):
+        # 돌파봉 이전에 가격이 레벨의 먼 쪽 경계를 지났어야 한다. 돌파봉 자신은 그 이력에서 뺀다.
+        if side is Side.LONG:
+            crossed = (
+                lowest_before[break_index] < level.lo
+                and before.close <= boundary
+                and broken.close > boundary
+            )
+        else:
+            crossed = (
+                highest_before[break_index] > level.hi
+                and before.close >= boundary
+                and broken.close < boundary
+            )
+        if not crossed:
+            continue
+        window_end = min(break_index + _RETEST_SCAN_BARS, last)
+        for retest_index in range(break_index + 1, window_end + 1):
+            retest = series[retest_index]
+            if side is Side.LONG:
+                extension = (retest.close - boundary) / boundary
+                accepted = (
+                    retest.low <= boundary * (1.0 + tolerance)
+                    and retest.close > boundary
+                    and extension <= max_extension
+                )
+            else:
+                extension = (boundary - retest.close) / boundary
+                accepted = (
+                    retest.high >= boundary * (1.0 - tolerance)
+                    and retest.close < boundary
+                    and extension <= max_extension
+                )
+            if accepted:
+                return break_index, retest_index
+    return None
+
+
+def _prefix_extremes(series) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """``index`` 이전(배타) 전 구간의 최저 low / 최고 high 누적표.
+
+    레벨마다 6번씩 135봉을 다시 훑지 않기 위한 O(n) 선계산일 뿐, 판정 의미는 종전
+    ``min(bar.low for bar in series[:break_index])`` 과 동일하다.
+    """
+    lows = []
+    highs = []
+    lowest = float("inf")
+    highest = float("-inf")
+    for bar in series:
+        lows.append(lowest)
+        highs.append(highest)
+        lowest = min(lowest, bar.low)
+        highest = max(highest, bar.high)
+    return tuple(lows), tuple(highs)
+
 
 def _detection_ttl(context: DetectionContext) -> int:
     return integer_parameter(
@@ -46,10 +139,9 @@ def _setup(context: DetectionContext):
         max_age_seconds=max_age,
     ):
         return None
-    series = candles(context, Timeframe.M15, 23)
+    series = candles(context, Timeframe.M15, _MINIMUM_BARS)
     if series is None:
         return None
-    before, broken, retest = series[-3:]
     tolerance = parameter(
         context, "breakout_retest_tolerance_fraction", 0.003, lower=0.0, upper=0.03
     )
@@ -79,40 +171,44 @@ def _setup(context: DetectionContext):
     # symmetrically: before the break bar, price must have traded past the level's FAR edge (below
     # ``lo`` for a LONG, above ``hi`` for a SHORT). The break bar itself is excluded from that
     # lookback — one wick through the band is an event, not a history of the level being overhead.
-    prior = series[:-2]
-    lowest_before_break = min(bar.low for bar in prior)
-    highest_before_break = max(bar.high for bar in prior)
+    #
+    # 2026-09-05: 판정 3봉 고정이 ``_accepted_break`` 의 (돌파봉, 최초 수용봉) 스캔으로 바뀌었다.
+    # 두 인덱스를 그대로 돌려주므로 볼륨 detector 도 **같은 돌파봉**을 본다(두 detector 가 서로
+    # 다른 봉을 근거로 같은 의견에 실리는 이원화 방지).
+    lowest_before, highest_before = _prefix_extremes(series)
     candidates = []
-    for level in context.level_book.supports:
+    for level, side in [
+        *((level, Side.LONG) for level in context.level_book.supports),
+        *((level, Side.SHORT) for level in context.level_book.resistances),
+    ]:
         if level.kind is not _LEVEL_KIND:
             continue
-        was_overhead = lowest_before_break < level.lo
-        crossed = was_overhead and before.close <= level.hi and broken.close > level.hi
-        extension = (retest.close - level.hi) / level.hi
-        accepted = (
-            retest.low <= level.hi * (1.0 + tolerance)
-            and retest.close > level.hi
-            and extension <= max_extension
+        found = _accepted_break(
+            series,
+            level,
+            side,
+            lowest_before=lowest_before,
+            highest_before=highest_before,
+            tolerance=tolerance,
+            max_extension=max_extension,
         )
-        if crossed and accepted:
-            candidates.append((abs(broken.close - level.hi), level, Side.LONG))
-    for level in context.level_book.resistances:
-        if level.kind is not _LEVEL_KIND:
+        if found is None:
             continue
-        was_underfoot = highest_before_break > level.hi
-        crossed = was_underfoot and before.close >= level.lo and broken.close < level.lo
-        extension = (level.lo - retest.close) / level.lo
-        accepted = (
-            retest.high >= level.lo * (1.0 - tolerance)
-            and retest.close < level.lo
-            and extension <= max_extension
+        break_index, retest_index = found
+        boundary = level.hi if side is Side.LONG else level.lo
+        candidates.append(
+            (
+                abs(series[break_index].close - boundary),
+                level,
+                side,
+                break_index,
+                retest_index,
+            )
         )
-        if crossed and accepted:
-            candidates.append((abs(broken.close - level.lo), level, Side.SHORT))
     if not candidates:
         return None
-    _, level, side = min(candidates, key=lambda item: item[0])
-    return series, level, side
+    _, level, side, break_index, retest_index = min(candidates, key=lambda item: item[0])
+    return series, level, side, break_index, retest_index
 
 
 @dataclass(frozen=True)
@@ -128,8 +224,8 @@ class BreakoutAcceptanceDetector:
         setup = _setup(context)
         if setup is None:
             return None
-        series, level, side = setup
-        retest = series[-1]
+        series, level, side, _break_index, retest_index = setup
+        retest = series[retest_index]
         boundary = level.hi if side is Side.LONG else level.lo
         touch_price = retest.low if side is Side.LONG else retest.high
         tolerance = parameter(
@@ -185,11 +281,16 @@ class BreakoutFlowQualityDetector:
         setup = _setup(context)
         if setup is None:
             return None
-        series, level, side = setup
-        baseline = median_volume(series[-23:-3])
+        series, level, side, break_index, _retest_index = setup
+        # 돌파봉 **직전 봉 앞**의 20봉이 baseline, 분자는 돌파봉 자신의 거래량 — 인덱스가
+        # 절대 위치로 바뀌었을 뿐 종전 ``series[-23:-3]`` / ``series[-2]`` 와 같은 관계다.
+        baseline_start = break_index - (_VOLUME_BASELINE_BARS + 1)
+        if baseline_start < 0:
+            return None
+        baseline = median_volume(series[baseline_start : break_index - 1])
         if baseline <= 0:
             return None
-        ratio = series[-2].volume / baseline
+        ratio = series[break_index].volume / baseline
         minimum_ratio = parameter(
             context, "breakout_volume_ratio", 1.5, lower=1.0, upper=10.0
         )

@@ -2,14 +2,23 @@
 
 The STRUCTURE detector owns the dead-cat breakdown leg (trigger close -> rejected
 15m EMA20, the full break leg per the BM2/A5 IMPULSE_LEG convention — not the BM3
-upper-half truncation) and the re-anchored breakdown stop (rejected 15m EMA20 +
-1.50·ATR, a single hard price — the legacy trigger-close anchor translated onto the
-V3 retest-limit entry reference line, so ATR > 0 keeps the stop above entry.high
-even for deep breakdowns). This blueprint places one retest-limit entry leg on that
-break leg, invalidation at that ATR stop, and one target at the nearest LevelBook
+upper-half truncation) and the breakdown stop. That stop is the FARTHER of two
+prices (2026-09-05 게이트 감사): the re-anchored ATR buffer (rejected 15m EMA20 +
+1.50·ATR — the legacy trigger-close anchor translated onto the V3 retest-limit entry
+reference line, so ATR > 0 keeps the stop above entry.high even for deep breakdowns)
+and the structural coordinate that actually invalidates the thesis (the rejected
+dead-cat extreme + 0.25·ATR). This blueprint places one retest-limit entry leg on the
+break leg, invalidation at the hard boundary, and one target at the nearest LevelBook
 support below the entry (the legacy fixed-R:R target is replaced by the LevelBook,
-per the slice brief). The stop is degenerate (no separate cushion), so the
-invalidation noise buffer is zero. Geometry is fail-closed (04 contract).
+per the slice brief).
+
+The PRIOR_STOP band therefore carries BOTH prices (the A5/RF3/RF4 shape): the far
+edge is the hard boundary and the mid is the structural line, so the invalidation
+noise buffer is the gap between them — i.e. 08 begins judging the thesis when price
+reclaims the rejected bounce extreme, before the hard stop. The buffer is 0 exactly
+when the structure IS the boundary (it sits beyond the ATR buffer), which is the
+strongest case, so a zero buffer is admitted here rather than fail-closed as in A5.
+Geometry is otherwise fail-closed (04 contract).
 """
 
 from __future__ import annotations
@@ -124,11 +133,16 @@ class BreakdownShortSwingBlueprint(ScenarioBlueprint):
             raise BlueprintCannotMaterialize("a6_micro_anchor_owner_mismatch")
 
         entry = PriceBand(leg.band.low, leg.band.high, leg.band.mid)
-        boundary = stop.band.mid  # degenerate PRIOR_STOP band carries the SL price
+        # PRIOR_STOP band: far edge = hard boundary, mid = structural judgment line.
+        boundary = stop.band.high if is_short else stop.band.low
+        structural_line = stop.band.mid
         if is_short and boundary <= entry.high:
             raise BlueprintCannotMaterialize("a6_short_stop_invalid")
         if not is_short and (boundary >= entry.low or boundary <= 0):
             raise BlueprintCannotMaterialize("a6_long_stop_invalid")
+        # Zero is legitimate (the structure IS the boundary) — not fail-closed, unlike A5,
+        # whose stop cushion is a separate ATR pad that must exist.
+        noise_buffer = abs(boundary - structural_line)
 
         target = self._select_target(
             entry,
@@ -235,7 +249,7 @@ class BreakdownShortSwingBlueprint(ScenarioBlueprint):
                 anchor_id=stop.anchor_id,
                 boundary=boundary,
                 observation_rule=invalidation_rule,
-                noise_buffer=0.0,
+                noise_buffer=noise_buffer,
             ),
             payoff=PayoffPlan(
                 (TargetSpec("tp1", target_anchor_id, target_band, 1.0),),

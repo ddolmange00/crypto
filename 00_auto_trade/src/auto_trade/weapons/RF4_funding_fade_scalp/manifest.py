@@ -1,4 +1,4 @@
-"""Manifest for the active RF4_funding_fade_scalp weapon (first field-based spec).
+"""Manifest for the observe-only RF4_funding_fade_scalp weapon (PASSIVE_OBSERVE, field-based spec).
 
 ``field_requirements`` is consumed for the first time in the arsenal here: the
 ``funding_rate`` Observed field must pass the strategy requirement gate
@@ -50,7 +50,9 @@ SPEC = StrategySpec(
     detector_ids=("rf4_funding_contrarian_fade",),
     blueprint_id="RF4_FUNDING_FADE_SCALP_V1",
     required_evidence=frozenset({EvidenceGroup.POSITIONING_SENTIMENT}),
-    state=StrategyState.ACTIVE,
+    # 관측 전용 강등(2026-09-05 2렌즈 무기 감사): 활성 유지 근거 미확보 — 표본 축적 후 재판정.
+    # 탐지·원장은 계속 남긴다(C8).
+    state=StrategyState.PASSIVE_OBSERVE,
     # Legacy gate = 1h ADX(14) < 25 only (no primary-regime concept); mapped to
     # the non-trending V3 regimes, UNKNOWN excluded fail-closed.
     allowed_regimes=frozenset({MarketRegime.RANGE, MarketRegime.TRANSITION}),

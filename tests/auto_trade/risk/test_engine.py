@@ -252,8 +252,12 @@ def test_target_fee_floor_consumes_the_feasibility_tail_not_only_the_birth_band(
     intent = replace(base, payoff=replace(base.payoff, targets=(target,)))
     intent = replace(intent, payload_digest=expected_entry_intent_payload_digest(intent))
 
+    # 이 픽스처가 잠그는 계약은 **수수료 하한과 집행 tail** 이지 보상/리스크 비가 아니다. 목표를
+    # 하한 근처(101.32)에 두는 것이 이 테스트의 요건이라 RR 은 0.063(보상 0.317% / 스톱 5.00%)이
+    # 되므로, 목표를 옮기는 대신 RR 하한만 명시적으로 낮춰 이 축을 비활성화한다(2026-09-05).
+    limits = RiskLimits(min_reward_to_risk=0.05)
     allowed = evaluate_entry_intent(
-        intent, _edge(), _feasibility(), _portfolio(), _bracket(), RiskLimits(), NOW
+        intent, _edge(), _feasibility(), _portfolio(), _bracket(), limits, NOW
     )
     denied = evaluate_entry_intent(
         intent,
@@ -261,7 +265,7 @@ def test_target_fee_floor_consumes_the_feasibility_tail_not_only_the_birth_band(
         _feasibility(gap_through_r=0.13),  # total tail 0.21R -> adverse entry 101.05
         _portfolio(),
         _bracket(),
-        RiskLimits(),
+        limits,
         NOW,
     )
 
@@ -284,6 +288,102 @@ def test_targetless_signal_exit_intent_is_not_rejected_by_the_target_floor():
         _portfolio(),
         _bracket(),
         RiskLimits(),
+        NOW,
+    )
+
+    assert decision.allowed
+
+
+# ── 보상/리스크 비 하한 (2026-09-05, 2 렌즈 독립 감사 S1) ──────────────────────────────
+#
+# 기존 경제 게이트 2종은 각각 한쪽만 본다: ``entry_cost_over_fee_floor`` 는 수수료 대 스톱,
+# ``target_reward_under_fee_floor`` 는 수수료 대 목표. 목표와 스톱을 **서로** 비교하는 게이트가
+# 없어서, 비용 하한(0.303%)만 겨우 넘는 목표가 1.00%(정책)·5.00%(이 픽스처) 스톱과 짝지어져도
+# 통과했다. 미졸업 셀에선 ``economically_selectable`` 이 건너뛰어지므로 부트스트랩 전 구간에
+# 경제 게이트가 사실상 부재였다.
+
+
+def _intent_with_target(low: float, high: float):
+    """TP1 밴드만 옮긴 기본 LONG 진입 (진입/스톱 기하는 그대로).
+
+    기본 기하: 진입 밴드 [99, 101] ref 100 · 논지 무효화 95 → 무장되는 스톱은 정책 하한(0.90%)이
+    아니라 무효화(5.00%)이고 불리한 진입가는 101.00 이므로, 06 이 재는 보상/리스크 비는
+    ``((low - 101) / 101) / 0.05`` 다.
+    """
+    base = _intent()
+    moved = replace(
+        base.payoff.targets[0],
+        band=replace(base.payoff.targets[0].band, low=low, high=high, reference=low),
+    )
+    intent = replace(base, payoff=replace(base.payoff, targets=(moved,)))
+    return replace(intent, payload_digest=expected_entry_intent_payload_digest(intent))
+
+
+def test_reward_to_risk_floor_denies_a_target_that_cannot_pay_for_the_stop_it_arms():
+    """보상 2.475% vs 스톱 5.00% = RR 0.495. 수수료 하한(0.303%)은 여유롭게 넘으므로 이 거부는
+    오직 새 게이트의 것이어야 한다(사유 단독)."""
+    decision = evaluate_entry_intent(
+        _intent_with_target(103.5, 104.0),
+        _edge(),
+        _feasibility(),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+    assert not decision.allowed
+    assert decision.reasons == ("reward_to_risk_below_floor",)
+
+
+def test_reward_to_risk_floor_admits_a_target_worth_more_than_the_stop():
+    """보상 7.525% vs 스톱 5.00% = RR 1.505 → 기본 하한 1.2 통과."""
+    decision = evaluate_entry_intent(
+        _intent_with_target(108.6, 109.0),
+        _edge(),
+        _feasibility(),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+    assert decision.allowed
+
+
+def test_reward_to_risk_floor_moves_with_its_dial():
+    """RR 1.051 은 기본 하한 1.2 에선 거부, 하한을 1.0 으로 낮추면 같은 기하가 통과한다."""
+    intent = _intent_with_target(106.31, 106.8)
+    strict = evaluate_entry_intent(
+        intent, _edge(), _feasibility(), _portfolio(), _bracket(), RiskLimits(), NOW
+    )
+    relaxed = evaluate_entry_intent(
+        intent,
+        _edge(),
+        _feasibility(),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(min_reward_to_risk=1.0),
+        NOW,
+    )
+    assert not strict.allowed
+    assert strict.reasons == ("reward_to_risk_below_floor",)
+    assert relaxed.allowed
+
+
+def test_targetless_intent_is_not_rejected_by_the_reward_to_risk_floor():
+    """목표가 없으면 나눌 보상이 없다 — 수수료 목표 하한과 똑같이 이 축은 참여하지 않는다."""
+    base = _intent()
+    targetless = replace(base, payoff=replace(base.payoff, targets=()))
+    targetless = replace(
+        targetless, payload_digest=expected_entry_intent_payload_digest(targetless)
+    )
+
+    decision = evaluate_entry_intent(
+        targetless,
+        _edge(),
+        _feasibility(),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(min_reward_to_risk=10.0),  # 참여했다면 어떤 목표로도 통과 불가한 하한
         NOW,
     )
 

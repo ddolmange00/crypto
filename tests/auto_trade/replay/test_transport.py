@@ -8,6 +8,7 @@ from __future__ import annotations
 import ast
 import inspect
 import json
+import math
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -32,10 +33,13 @@ from auto_trade.observe.sources.binance_rest import (
     OPEN_INTEREST_PATH,
     PREMIUM_INDEX_PATH,
     TAKER_RATIO_PATH,
+    TOP_ACCOUNT_LSR_PATH,
     TOP_LSR_PATH,
     BinancePublicRestSource,
 )
 from auto_trade.observe.source_fields import (
+    CROWD_TOP_ACCOUNT_DIVERGENCE_FIELD,
+    CROWD_TOP_ACCOUNT_DIVERGENCE_Z_FIELD,
     CROWD_TOP_DIVERGENCE_FIELD,
     CROWD_TOP_DIVERGENCE_Z_FIELD,
     TOP_LONG_SHORT_RATIO_FIELD,
@@ -646,6 +650,61 @@ def test_production_parser_reads_every_metrics_backed_field() -> None:
     assert divergence[CROWD_TOP_DIVERGENCE_Z_FIELD].meta.quality is FieldQuality.VALID
 
 
+def test_top_account_column_round_trips_into_the_unit_matched_pair() -> None:
+    """D-3: ``count_toptrader_long_short_ratio`` 열 → topLongShortAccountRatio 경로 → 파생쌍.
+
+    열↔경로 매핑을 '눈으로 맞춘다'가 아니라 **프로덕션 생산자에 물려서** 잠근다: 리플레이가
+    서빙한 행으로 계산된 divergence 가 그 두 열의 ln 비와 같아야 매핑이 맞는 것이다.
+    """
+    _, transport = _wired()
+    source = BinancePublicRestSource(transport)
+    newest = _metrics_index(0)  # now=00:05 → 닫힌 마지막 버킷 = create_time 00:00
+
+    fields = source.positioning_fields(SYMBOL)
+    divergence = fields[CROWD_TOP_ACCOUNT_DIVERGENCE_FIELD]
+    z_score = fields[CROWD_TOP_ACCOUNT_DIVERGENCE_Z_FIELD]
+
+    # ln(count_long_short_ratio / count_toptrader_long_short_ratio) — 둘 다 '계정 수' 단위.
+    assert divergence.value == pytest.approx(
+        math.log(1.40 + newest / 1000.0) - math.log(1.60 + newest / 1000.0)
+    )
+    for observed in (divergence, z_score):
+        assert observed.meta.quality is FieldQuality.VALID
+        assert observed.meta.event_time == START + timedelta(minutes=5)
+    # 기존 pair(= sum_toptrader 열)는 다른 값을 읽는다 — 두 pair 가 섞이지 않는다.
+    assert fields[CROWD_TOP_DIVERGENCE_FIELD].value == pytest.approx(
+        math.log(1.40 + newest / 1000.0) - math.log(1.50 + newest / 1000.0)
+    )
+
+
+def test_dataset_without_the_top_account_column_is_absent_not_synthesized() -> None:
+    """구 데이터셋(그 열 없음) = 404 정직한 부재. 런을 죽이지도, 값을 만들지도 않는다."""
+    rows = dataset()
+    rows[SeriesKey(METRICS_SERIES, SYMBOL)] = [
+        {
+            column: value
+            for column, value in row.items()
+            if column != "count_toptrader_long_short_ratio"
+        }
+        for row in rows[SeriesKey(METRICS_SERIES, SYMBOL)]
+    ]
+    _, transport = _wired(dataset_rows=rows)
+
+    response = transport.fetch(
+        _request(TOP_ACCOUNT_LSR_PATH, {"symbol": SYMBOL, "period": "5m", "limit": 1})
+    )
+    assert response.status_code == 404
+    assert "count_toptrader_long_short_ratio" in json.loads(response.body)["replayAbsent"]
+
+    # 등급판정은 프로덕션 소유: 새 pair 만 UNAVAILABLE, 나머지 필드는 그대로 VALID.
+    fields = BinancePublicRestSource(transport).positioning_fields(SYMBOL)
+    for name in (CROWD_TOP_ACCOUNT_DIVERGENCE_FIELD, CROWD_TOP_ACCOUNT_DIVERGENCE_Z_FIELD):
+        assert fields[name].value is None
+        assert fields[name].meta.quality is FieldQuality.UNAVAILABLE
+    assert fields["long_short_ratio"].meta.quality is FieldQuality.VALID
+    assert fields[CROWD_TOP_DIVERGENCE_FIELD].meta.quality is FieldQuality.VALID
+
+
 def test_metrics_row_is_withheld_until_its_five_minute_window_closes() -> None:
     """행 create_time=T 는 구간 [T, T+5m) 을 서술한다 → 가용시각은 T+5m (PIT, S0)."""
     clock, transport = _wired(minutes=0.0)
@@ -673,6 +732,8 @@ def test_ratio_rows_use_each_endpoints_live_timestamp_convention() -> None:
     for path, value_key in (
         (GLOBAL_LSR_PATH, "longShortRatio"),
         (TOP_LSR_PATH, "longShortRatio"),
+        # D-3: 같은 '구간 끝 스냅샷' 규약(T+5m)·같은 와이어 키 집합.
+        (TOP_ACCOUNT_LSR_PATH, "longShortRatio"),
     ):
         rows = json.loads(
             transport.fetch(

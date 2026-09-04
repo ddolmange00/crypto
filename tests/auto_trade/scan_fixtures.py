@@ -31,6 +31,7 @@ from auto_trade.observe.sources.binance_rest import (
     OPEN_INTEREST_PATH,
     PREMIUM_INDEX_PATH,
     TAKER_RATIO_PATH,
+    TOP_ACCOUNT_LSR_PATH,
     TOP_LSR_PATH,
 )
 from auto_trade.scenario.blueprint import (
@@ -167,6 +168,10 @@ class FakeScanTransport:
             GLOBAL_LSR_PATH: _ratio_body(1.6, "longShortRatio"),
             TAKER_RATIO_PATH: _ratio_body(1.05, "buySellRatio"),
             TOP_LSR_PATH: _ratio_body(1.48, "longShortRatio"),
+            # D-3: capture 의 positioning_fields 가 매 틱 부르는 세 번째 ratio 경로
+            # (top-trader ACCOUNT 비율). 한 행짜리 창이라 파생쌍은 baseline 부족으로
+            # 결측이 되고, 그 결과 기존 필드 판정은 그대로다.
+            TOP_ACCOUNT_LSR_PATH: _ratio_body(1.52, "longShortRatio"),
             DEPTH_PATH: json.dumps(
                 {
                     "lastUpdateId": 42,

@@ -36,11 +36,13 @@ binance_rest.py:105-111). 즉 아직 형성 중인 봉은 노출하지 않는다
 | ``bookTicker``    | 선택 | ``{"time": ms, "bidPrice"/"bidQty"/"askPrice"/"askQty": …}``   |
 | ``bookDepth``     | 선택 | (계약만 개방 — 소비 배선 없음, 아래 '미서빙 경로' 참조)         |
 
-**metrics 시리즈 = 파생 4경로의 유일한 역사 소스** (REST ``/futures/data/*`` 는 30일 보존이라
+**metrics 시리즈 = 파생 경로(OI·crowd LSR·taker·top position LSR·top account LSR)의 유일한
+역사 소스** (REST ``/futures/data/*`` 는 30일 보존이라
 장기 리플레이의 소스가 못 된다 — research.md:22). capture 는 매 프레임 openInterest·crowd LSR·
 taker 비율·top LSR 를 **무조건** 부른다(capture.py:219-222). 행은 아카이브 CSV 원형:
 ``create_time``(``"YYYY-MM-DD HH:MM:SS"`` naive-UTC 문자열 또는 ms epoch)·``sum_open_interest``·
 ``count_long_short_ratio``·``sum_toptrader_long_short_ratio``·``sum_taker_long_short_vol_ratio``
+(+ D-3 이후 ``count_toptrader_long_short_ratio`` — 선택 열, 아래 표 마지막 행)
 (그 외 열은 소비자가 읽지 않으므로 그대로 무시).
 
 열↔경로 대응과 타임스탬프 규약은 **실측**이다(2026-08-01, 아카이브 2026-07-30 zip ↔ 라이브
@@ -52,6 +54,14 @@ taker 비율·top LSR 를 **무조건** 부른다(capture.py:219-222). 행은 �
 | ``count_long_short_ratio``         | ``…/globalLongShortAccountRatio``          | ``longShortRatio``| ``T+5m``        | 라이브 @T+5m 과 반올림 일치(1.56147→1.5615) |
 | ``sum_toptrader_long_short_ratio`` | ``…/topLongShortPositionRatio``            | ``longShortRatio``| ``T+5m``        | 라이브 @T+5m 과 **완전일치**(1.5836·1.5850) |
 | ``sum_taker_long_short_vol_ratio`` | ``…/takerlongshortRatio``                  | ``buySellRatio`` | ``T``            | 라이브 @T 와 **완전일치**(1.0424·0.9396·1.1857) |
+| ``count_toptrader_long_short_ratio``| ``…/topLongShortAccountRatio``            | ``longShortRatio``| ``T+5m``        | **미대조**(D-3, 2026-09-05 추가 — 아래 주석) |
+
+마지막 행만 라이브 대조를 하지 않았다(0-A 정직 표기). 근거는 아카이브 헤더의 접두 규약이다:
+``count_`` = 계정 수 비율, ``sum_`` = 포지션 명목 비율 — 위 4행 중 ``count_long_short_ratio``
+(=account 경로)와 ``sum_toptrader_long_short_ratio``(=position 경로)가 그 규약을 실측으로
+확정하므로, ``count_toptrader_…`` 는 top-trader **계정** 비율 = ``topLongShortAccountRatio`` 다.
+같은 '구간 끝 스냅샷'이라 라벨도 자매 열과 같은 ``T+5m`` 으로 둔다. 이 열은 로더의 필수 열이
+아니어서 없는 데이터셋도 있고, 그 경우는 합성 없이 404(정직한 부재)로 비운다.
 
 즉 OI·LSR 은 구간 *끝*의 스냅샷이라 라이브가 ``T+5m`` 으로 라벨하고, taker 는 구간의 *유량*이라
 ``T`` 로 라벨한다 — 경로별로 라이브 규약을 그대로 따른다(와이어 패리티). 행 전체의 **가용시각은
@@ -131,6 +141,7 @@ from auto_trade.observe.sources.binance_rest import (
     OPEN_INTEREST_PATH,
     PREMIUM_INDEX_PATH,
     TAKER_RATIO_PATH,
+    TOP_ACCOUNT_LSR_PATH,
     TOP_LSR_PATH,
     _FUNDING_INFO_SOURCE_HEADER,
 )
@@ -218,6 +229,11 @@ class _RatioServing:
     # 아카이브 행 create_time(T) 대비 라이브가 붙이는 라벨 오프셋(모듈 docstring 대조표).
     timestamp_offset_ms: int
     carries_symbol: bool
+    #: 이 열이 데이터셋에 없을 수 있는가. 필수 열(기존 4경로)이 비면 그것은 데이터셋 결함이라
+    #: 크게 실패하지만(``_metrics_value`` 의 ValueError), 나중에 추가된 열은 예전에 만든
+    #: 데이터셋에는 없을 수 있다 — 그 경우 런을 죽이는 대신 라이브의 '데이터 없음'과 같은
+    #: 404 로 비운다(그 경로를 읽는 파생쌍만 결측, 나머지 필드 무영향).
+    optional_column: bool = False
 
 
 _RATIO_SERVINGS: Mapping[str, _RatioServing] = {
@@ -232,6 +248,21 @@ _RATIO_SERVINGS: Mapping[str, _RatioServing] = {
         value_key="longShortRatio",
         timestamp_offset_ms=_METRICS_BUCKET_MS,
         carries_symbol=True,
+    ),
+    TOP_ACCOUNT_LSR_PATH: _RatioServing(
+        # 같은 아카이브 행의 자매 열이다: ``count_`` 접두 = 계정 수 비율, ``sum_`` 접두 =
+        # 포지션 명목 비율(``count_long_short_ratio``↔globalLongShortAccountRatio 와
+        # ``sum_toptrader_…``↔topLongShortPositionRatio 의 대조가 실측으로 그 규약을
+        # 확정한다 — 위 대조표). 라벨 오프셋도 자매 열과 같은 '구간 끝 스냅샷'이라 T+5m.
+        # ⚠️ 이 열↔경로 대응만은 아직 라이브 GET 대조를 하지 않았다(열 이름 규약에서
+        # 유추) — 위 4행처럼 '완전일치' 라고 적지 않는다.
+        column="count_toptrader_long_short_ratio",
+        value_key="longShortRatio",
+        timestamp_offset_ms=_METRICS_BUCKET_MS,
+        carries_symbol=True,
+        # 이 열은 로더의 필수 열 목록(loader.METRICS_REQUIRED_COLUMNS)에 없다 — 예전에
+        # 만든 데이터셋도 그대로 돌아야 하므로 부재는 404(정직한 부재)로 표현한다.
+        optional_column=True,
     ),
     TAKER_RATIO_PATH: _RatioServing(
         column="sum_taker_long_short_vol_ratio",
@@ -899,6 +930,14 @@ class HistoricalTransport:
             row = cached[position]
             if row is None:
                 bucket_ms, bucket = buckets[position]
+                if serving.optional_column and serving.column not in bucket:
+                    # 나중에 추가된 열을 안 실은 (구) 데이터셋 — 지어내지도, 런을 죽이지도
+                    # 않고 라이브의 '데이터 없음'과 같은 404 로 비운다. 사유에 now/버킷을
+                    # 넣지 않는다(`_warned_absences` 무한 증가 방지 — 위 OI 경로와 같은 규율).
+                    raise HistoricalDatasetGap(
+                        f"{METRICS_SERIES} series for {symbol} has no "
+                        f"{serving.column} column (dataset predates it)"
+                    )
                 row = _ratio_row(serving, bucket, bucket_ms=bucket_ms, symbol=symbol)
                 cached[position] = row
             # 얕은 사본 — 캐시된 행이 호출자에게 새어 나가 수정되면 다음 요청이 오염된다.

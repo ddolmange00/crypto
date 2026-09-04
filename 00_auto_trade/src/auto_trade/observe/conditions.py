@@ -111,6 +111,16 @@ are what keeps the re-derived facts replay-deterministic and lookahead-free):
      ``models.OBSERVE_ONLY_OVERLAYS``, so it cannot veto a detector or a materialization — and the
      evidence line carries the status/revision/digest. Absent (None) = "no reading published",
      reported as coverage, never as a measured "no event".
+
+  5. ``h1_observed_at`` (D-4, optional) = the ADMISSION BOUND of the very window passed as
+     ``candles_1h`` (``models.candle_admission_bound(watermark, klines_received[H1])``) — the
+     instant that window was observable, which is also what decided which bars it carries. Pass
+     the same value the truncation used; passing ``captured_at`` instead would charge the frame's
+     own assembly latency to the feed. It changes NO label and NO overlay: its only effect is a
+     ``stale_h1`` evidence line when the newest closed bar is older than one H1 cadence, so a
+     regime held over a frozen tape is auditable as held rather than read as a fresh measurement.
+     Omitting it falls back to ``captured_at`` and is byte-identical to the pre-D-4 output on any
+     fresh window.
 """
 
 from __future__ import annotations
@@ -135,6 +145,8 @@ from auto_trade.observe.models import (
     MarketConditionSet,
     MarketOverlay,
     MarketRegime,
+    Timeframe,
+    timeframe_seconds,
 )
 from auto_trade.observe.quality import FieldQuality, Observed
 
@@ -196,6 +208,16 @@ _HURST_RANGE = 0.5 - _HURST_BAND_Z * _HURST_NULL_SIGMA  # 0.4241
 # ── VOL_SHOCK overlay thresholds (ATR%/price percentile hysteresis) ──
 _VOL_SHOCK_ENTER_PCT = 85.0  # vol_state.py:31 _P_ELEVATED — PANIC boundary (enter)
 _VOL_SHOCK_EXIT_PCT = 70.0   # vol_state.py:30 _P_NORMAL — NORMAL boundary (exit; asymmetric)
+
+# ── Regime-input freshness (D-4) ──
+# NOT a new dial. It is the SAME rule ``strategy/requirements.py`` already applies to every
+# weapon's candle window, instantiated for H1: the bound is ONE CADENCE and the reference is the
+# window's own admission bound (``models.candle_admission_bound``), never the capture clock. That
+# pairing is what makes the bound satisfiable — measured from the admission bound a live series'
+# newest close is always < 1 cadence old, while a dead feed ages past it because the reference
+# keeps advancing with each window RECEIPT while ``close_time`` does not (the identical derivation
+# is written out at strategy/requirements.py:172-186 for the 15m manifests' 900.0s).
+_H1_MAX_CLOSE_AGE_SECONDS = float(timeframe_seconds(Timeframe.H1))
 
 # ── DERIVATIVE_DISLOCATION overlay threshold (funding magnitude) ──
 _DERIV_ENTER = 0.003  # legacy CRYPTO_EXTREME_FUNDING_THRESHOLD — |funding| >= 0.3% extreme
@@ -584,6 +606,37 @@ def _event_window_facts(
     return fact.active, _event_window_evidence(fact)
 
 
+def _stale_h1_evidence(
+    candles: Sequence[CandleBar],
+    captured_at: datetime,
+    h1_observed_at: Optional[datetime],
+) -> Optional[str]:
+    """``stale_h1 ...`` when the supplied H1 window is older than one cadence, else ``None``.
+
+    Age is measured from the window's own admission bound (``h1_observed_at``) — the instant it
+    was observable — never from ``captured_at``, which is read after every later field GET and
+    would report the frame's own assembly latency as a data fault (``models.py``:234-245). When
+    the caller supplies no bound the capture clock is the only reference available; the fallback
+    is stated here rather than silently assumed, and it can only make the window look STALER
+    (``captured_at >= admission bound``), which is the safe direction for a report.
+
+    An empty window is not stale — it is absent, and the regime line's ``bars=0`` plus the axes'
+    own ``abstain`` verdicts already carry that. Reporting "stale" for "nothing" would invent a
+    fault that the data does not support.
+    """
+    if not candles:
+        return None
+    reference = captured_at if h1_observed_at is None else h1_observed_at
+    age_seconds = (reference - candles[-1].close_time).total_seconds()
+    if age_seconds <= _H1_MAX_CLOSE_AGE_SECONDS:
+        return None
+    basis = "captured_at" if h1_observed_at is None else "admission_bound"
+    return (
+        f"stale_h1 age={age_seconds:.0f}s>max{_H1_MAX_CLOSE_AGE_SECONDS:.0f}s basis={basis} "
+        f"newest_close={candles[-1].close_time.isoformat()} regime_label=held"
+    )
+
+
 def classify_market_conditions(
     *,
     candles_1h: Sequence[CandleBar],
@@ -592,6 +645,7 @@ def classify_market_conditions(
     dials: Optional[Mapping[str, float]] = None,
     event_window: Optional[EventWindowFact] = None,
     liquidation_cascade: Optional["LiquidationCascadeFact"] = None,
+    h1_observed_at: Optional[datetime] = None,
 ) -> MarketConditionSet:
     """Re-derive market-condition facts from a closed 1h window + point-in-time funding.
 
@@ -600,9 +654,28 @@ def classify_market_conditions(
     ``dials`` optionally injects ``conditions.*`` threshold overrides — module defaults
     are used for any key not supplied (see ``_resolve_dials`` and the Wiring contract in
     the module docstring). Pure and deterministic: same input, same ``MarketConditionSet``.
+
+    ``h1_observed_at`` (D-4, optional) is the instant the supplied H1 window was OBSERVABLE —
+    its admission bound (``models.candle_admission_bound``), which the capture seam already
+    computes to decide which bars this window carries. Supplied, it lets the regime say whether
+    it is reading a LIVE tape or a frozen one; omitted, the reference falls back to
+    ``captured_at`` and the output is byte-identical to the pre-D-4 behaviour.
+
+    What a stale window does NOT do is change the label. This function is pure over the window,
+    so a frozen feed re-derives the SAME regime from the SAME bars — the previous label is held by
+    construction, with no state and no new branch. Emitting UNKNOWN instead would silence every
+    weapon on a feed hiccup, which is the trade-0 regression the consensus rules above are
+    explicitly written to avoid. The ONLY change is that the frame now SAYS so: a ``stale_h1``
+    evidence line names the age and the bound, so a held label is auditable as held rather than
+    read as a fresh measurement. It is emitted only when the window is actually stale — a fresh
+    frame's evidence is unchanged.
     """
     if captured_at.tzinfo is None or captured_at.utcoffset() is None:
         raise ValueError("captured_at must be timezone-aware")
+    if h1_observed_at is not None and (
+        h1_observed_at.tzinfo is None or h1_observed_at.utcoffset() is None
+    ):
+        raise ValueError("h1_observed_at must be timezone-aware")
     candles = tuple(candles_1h)
 
     # Guard 1 (defense-in-depth lookahead): the capture call-site truncates to the coherent
@@ -716,6 +789,14 @@ def classify_market_conditions(
         f"regime={regime.value} adx={adx_text} adx_axis={regime_read.adx_axis} "
         f"hurst={hurst_text} hurst_axis={regime_read.hurst_axis} bars={len(candles)}"
     )
+    # D-4: a frozen H1 feed still produces a confident-looking regime, because the same old bars
+    # keep re-deriving the same label. The label is CORRECT to hold (see the docstring) but it is
+    # no longer a fresh measurement, and nothing said so. Say it — after the regime line, so the
+    # qualifier reads next to what it qualifies. Absent when the window is fresh, so this adds no
+    # per-frame noise and no evidence churn to a healthy tape.
+    h1_stale_evidence = _stale_h1_evidence(candles, captured_at, h1_observed_at)
+    if h1_stale_evidence is not None:
+        evidence.append(h1_stale_evidence)
     evidence.extend(_UNIMPLEMENTED_COVERAGE)
 
     entered_at, revision = _entered_at_and_revision(

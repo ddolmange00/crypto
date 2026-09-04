@@ -35,6 +35,16 @@ CORE_FIELD_NAMES = (
 TOP_LONG_SHORT_RATIO_FIELD = "top_long_short_ratio"
 CROWD_TOP_DIVERGENCE_FIELD = "crowd_top_divergence"
 CROWD_TOP_DIVERGENCE_Z_FIELD = "crowd_top_divergence_z"
+# Unit-matched divergence pair (D-3, 2026-09-05). The pair above compares the global
+# ACCOUNT ratio (globalLongShortAccountRatio — how many accounts are long) against the
+# top-trader POSITION ratio (topLongShortPositionRatio — how much notional is long), so
+# its logarithm mixes two different units. Binance also publishes the top-trader ACCOUNT
+# ratio (topLongShortAccountRatio), which is the same unit as the crowd leg; this pair is
+# ln(crowd account ratio / top account ratio). Both pairs are produced: the original one
+# keeps its consumers (weapons/RF3) and its rolling z baseline continuous, and this one is
+# the unit-coherent reading beside it.
+CROWD_TOP_ACCOUNT_DIVERGENCE_FIELD = "crowd_top_account_divergence"
+CROWD_TOP_ACCOUNT_DIVERGENCE_Z_FIELD = "crowd_top_account_divergence_z"
 # basis 축(2026-08-02): premiumIndex 응답의 현물 지수가 — CORE 계약 밖 additive 필드
 # (요건 미선언 = 부재/실패가 어떤 게이트도 흔들지 않는다). basis = (mark-index)/index.
 INDEX_PRICE_FIELD = "index_price"
@@ -88,6 +98,8 @@ PRODUCED_SOURCE_FIELD_NAMES: Tuple[str, ...] = (
     TOP_LONG_SHORT_RATIO_FIELD,
     CROWD_TOP_DIVERGENCE_FIELD,
     CROWD_TOP_DIVERGENCE_Z_FIELD,
+    CROWD_TOP_ACCOUNT_DIVERGENCE_FIELD,
+    CROWD_TOP_ACCOUNT_DIVERGENCE_Z_FIELD,
     INDEX_PRICE_FIELD,
 )
 
@@ -120,6 +132,23 @@ _FIELD_POLICIES = (
     SourceFieldFreshnessPolicy(
         CROWD_TOP_DIVERGENCE_Z_FIELD,
         CROWD_TOP_DIVERGENCE_Z_FIELD,
+        "consumer",
+        660.0,
+        180.0,
+    ),
+    # The unit-matched pair rides the SAME two /futures/data 5m buckets (crowd account +
+    # top account), so it inherits the identical ceilings — a different number here would
+    # make one of two readings of the same instant expire before the other.
+    SourceFieldFreshnessPolicy(
+        CROWD_TOP_ACCOUNT_DIVERGENCE_FIELD,
+        CROWD_TOP_ACCOUNT_DIVERGENCE_FIELD,
+        "consumer",
+        660.0,
+        180.0,
+    ),
+    SourceFieldFreshnessPolicy(
+        CROWD_TOP_ACCOUNT_DIVERGENCE_Z_FIELD,
+        CROWD_TOP_ACCOUNT_DIVERGENCE_Z_FIELD,
         "consumer",
         660.0,
         180.0,
@@ -179,6 +208,8 @@ __all__ = [
     "SOURCE_FIELD_POLICIES",
     "SourceFieldFreshnessPolicy",
     "INDEX_PRICE_FIELD",
+    "CROWD_TOP_ACCOUNT_DIVERGENCE_FIELD",
+    "CROWD_TOP_ACCOUNT_DIVERGENCE_Z_FIELD",
     "CROWD_TOP_DIVERGENCE_FIELD",
     "CROWD_TOP_DIVERGENCE_Z_FIELD",
     "SOURCE_NAME",

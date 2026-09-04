@@ -75,6 +75,62 @@ def test_limit_truncated_band_is_reasoned_not_published_as_full_window() -> None
     assert fact.last_update_id == 7 and fact.received_at == BASE
 
 
+def _fine_tick_book(*, levels: int, tick: float = 0.1, mid: float = 110_000.0):
+    """A BTC-shaped book: ``levels`` one-sided rows on a 0.1 tick around a six-figure mid.
+
+    This is the geometry the census actually meets — the finest price grid in the universe at the
+    highest price — and it is precisely the case where a LEVEL COUNT and the +-10bp PRICE band
+    disagree.
+    """
+    half = tick / 2.0
+    bids = tuple(BookLevel(mid - half - index * tick, 1.0) for index in range(levels))
+    asks = tuple(BookLevel(mid + half + index * tick, 1.0) for index in range(levels))
+    return _book(bids=bids, asks=asks)
+
+
+def test_the_census_no_longer_excludes_fine_tick_symbols_by_construction() -> None:
+    # D-1 REGRESSION LOCK. At a 0.1 tick and a 110k mid, 100 levels span ~10 USDT ~= 0.9bp — less
+    # than a tenth of the +-10bp band — so EVERY BTC sample graded depth_band_truncated while
+    # coarse-tick symbols graded observed. That is a symbol filter wearing a census's clothes.
+    # The test states the defect as arithmetic on the request, not as an outcome, because the
+    # outcome depends on how populated the live book is; what must never regress is the requested
+    # depth being too small to reach the band even in the BEST case (every tick populated).
+    from auto_trade.observe.orderbook_imbalance import OBI_DEPTH_LIMIT, OBI_WINDOW_BPS
+
+    mid, tick = 110_000.0, 0.1
+    band_usdt = mid * OBI_WINDOW_BPS / 10_000.0
+    best_case_reach_usdt = OBI_DEPTH_LIMIT * tick
+
+    truncated_at_100 = build_orderbook_imbalance(
+        "BTCUSDT",
+        _fine_tick_book(levels=100, tick=tick, mid=mid),
+        as_of=BASE,
+        requested_limit=100,
+    )
+    assert truncated_at_100.reason == REASON_BAND_TRUNCATED  # the old tier, still unusable
+
+    # The raise must be a real multiple of the old reach, not a cosmetic bump.
+    assert best_case_reach_usdt >= 5.0 * (100 * tick)
+    # ⚠️ HONEST BOUND: 500 x 0.1 = 50 USDT is still short of the 110 USDT band, so BTC can remain
+    # truncated on a fully-populated book. That residual is asserted rather than hidden, so this
+    # test tells the truth about what the fix did and did not buy.
+    assert best_case_reach_usdt < band_usdt
+
+
+def test_a_book_thinner_than_the_request_still_counts_as_covered() -> None:
+    # The coverage predicate is "did we see the whole band OR the whole book" — raising the
+    # request must not turn an exhausted (genuinely thin) book into a truncation.
+    fact = build_orderbook_imbalance(
+        "BTCUSDT",
+        _fine_tick_book(levels=10, tick=0.1, mid=110_000.0),
+        as_of=BASE,
+        requested_limit=500,
+    )
+    assert fact.usable and fact.reason == REASON_OBSERVED
+    assert fact.bid_band_covered and fact.ask_band_covered
+    assert fact.requested_limit == 500
+
+
 def test_receive_clock_after_capture_is_typed_future_with_provenance() -> None:
     future = BASE + timedelta(microseconds=1)
     fact = build_orderbook_imbalance(

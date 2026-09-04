@@ -50,7 +50,7 @@ import math
 
 from auto_trade.observe.indicators import warmed_wilder_atr
 from auto_trade.observe.sources.binance_ws import ForceOrderRead
-from auto_trade.observe.health import FieldRequirement
+from auto_trade.observe.health import FieldRequirement, describe_field_fault
 from auto_trade.observe.models import (
     CandleBar,
     SymbolSnapshot,
@@ -190,6 +190,34 @@ def _include_field(name: str, observed: Observed[object]) -> bool:
     )
 
 
+def dropped_field_reasons(
+    produced: Mapping[str, Observed[object]], *, captured_at: datetime
+) -> Tuple[Tuple[str, str], ...]:
+    """``(field, why)`` for every produced field :func:`_include_field` will drop (D-5).
+
+    The drop itself is correct (see :func:`_include_field`), but it was also SILENT: a
+    positioning endpoint could fail on every tick for days and the only trace was the field's
+    absence, which reads downstream as "this weapon has no opinion" rather than "we never saw
+    the data". Absence and failure are different facts and a census cannot tell them apart after
+    the fact, so the reason is captured HERE, before the value is discarded.
+
+    Reasons come from :func:`observe.health.describe_field_fault` — the same vocabulary the
+    health-report path already uses, so a drop reads identically to a graded fault (no second
+    private dialect). Sorted for a stable log line.
+
+    Deliberately NOT a health input: the returned tuple is pure evidence. The snapshot's health
+    grade, the requirement gate, the watermark and every entry decision are byte-identical with
+    or without this call — instrumenting a failure must not become a new way to fail.
+    """
+    return tuple(
+        sorted(
+            (name, describe_field_fault(observed, now=captured_at))
+            for name, observed in produced.items()
+            if not _include_field(name, observed)
+        )
+    )
+
+
 def build_symbol_frame(
     source: BinancePublicRestSource,
     symbol: str,
@@ -245,9 +273,14 @@ def build_symbol_frame(
     for name, observed in source.premium_index_fields(symbol).items():
         produced[MARK_FIELD if name == _PRODUCER_MARK_FIELD else name] = observed
     produced.update(source.open_interest_field(symbol))
-    produced.update(source.long_short_ratio_field(symbol))
     produced.update(source.taker_buy_sell_ratio_field(symbol))
-    produced.update(source.positioning_divergence_fields(symbol))
+    # D-2 (2026-09-05): ONE GET per ratio endpoint. ``long_short_ratio`` and the
+    # ``crowd_top_divergence`` pair both read /globalLongShortAccountRatio, and calling
+    # ``long_short_ratio_field`` (limit=1) beside ``positioning_divergence_fields`` (limit=288)
+    # requested that endpoint TWICE per symbol per tick for the same bucket — the limit=1 row is
+    # by construction ``rows[-1]`` of the 288 window. ``positioning_fields`` derives both from one
+    # fetch with byte-identical grading (see its docstring for the single pathological difference).
+    produced.update(source.positioning_fields(symbol))
 
     # Exact funding-charge facts are optional accounting evidence.  They never pull
     # the coherent market watermark backwards and a transport/parser failure degrades
@@ -280,13 +313,32 @@ def build_symbol_frame(
     # D6 samples every configured symbol independently of opportunity/position state. Reusing
     # entry/manage depth would select only fired setups and bias the census. This optional public
     # snapshot never invalidates the coherent mark frame: failure becomes a typed unavailable fact.
-    try:
-        depth_snapshot = source.depth(symbol, OBI_DEPTH_LIMIT)
-    except CooldownRequired:
-        raise
-    except Exception:  # noqa: BLE001 — optional observation plane, fail closed
-        logger.warning("depth census fetch failed symbol=%s", symbol, exc_info=True)
-        depth_snapshot = None
+    #
+    # WS-FIRST CENSUS (2026-09-05 관측 밀도 슬라이스). The band this census measures is a PRICE
+    # distance (+-10bp), but a REST ``depth`` request buys a LEVEL COUNT, and on a fine-tick symbol
+    # 500 levels span ~4.5bp — so BTC graded ``depth_band_truncated`` structurally
+    # (orderbook_imbalance.py:17-32). When the public depth-diff plane holds a SYNCHRONIZED local
+    # book for this symbol it is a FULL book, so the band is measurable instead of truncated. The
+    # seam is a duck-typed reader on the source (``observe/sources/binance_streams.py``
+    # ``StreamBackedPublicSource.local_book_census``): a source without it, or a book that is not
+    # synced, returns nothing and the REST GET below runs exactly as before — the census keeps ONE
+    # band definition and ONE fact shape, only the book it measures gets deeper.
+    depth_snapshot = None
+    local_book_census = getattr(source, "local_book_census", None)
+    if callable(local_book_census):
+        try:
+            depth_snapshot = local_book_census(symbol)
+        except Exception:  # noqa: BLE001 — the observation plane never pre-empts the REST path
+            logger.warning("local book census failed symbol=%s", symbol, exc_info=True)
+            depth_snapshot = None
+    if depth_snapshot is None:
+        try:
+            depth_snapshot = source.depth(symbol, OBI_DEPTH_LIMIT)
+        except CooldownRequired:
+            raise
+        except Exception:  # noqa: BLE001 — optional observation plane, fail closed
+            logger.warning("depth census fetch failed symbol=%s", symbol, exc_info=True)
+            depth_snapshot = None
 
     # Funding for O5: pass the raw observation regardless of grade (classify_market_
     # conditions handles a non-VALID sample by not firing DERIVATIVE_DISLOCATION), so the
@@ -323,6 +375,17 @@ def build_symbol_frame(
         raise RuntimeError(
             "produced snapshot fields have no freshness policy: "
             + ", ".join(sorted(undeclared))
+        )
+    # D-5: name the drops BEFORE discarding them — a silently absent field is
+    # indistinguishable downstream from a field nobody asked for. Evidence only; the
+    # ``fields`` mapping and therefore every health/requirement/watermark outcome below is
+    # unchanged by this block.
+    dropped = dropped_field_reasons(produced, captured_at=captured_at)
+    if dropped:
+        logger.warning(
+            "snapshot fields dropped symbol=%s %s",
+            symbol,
+            "; ".join(f"{name}={reason}" for name, reason in dropped),
         )
     fields = {
         name: observed
@@ -380,6 +443,11 @@ def build_symbol_frame(
     # O5 wiring contract: (1) closed H1 truncated to the coherent watermark only,
     # (2) the injected fixed-length window fetched every frame (fetch_limits), and
     # (3) funding passed as the per-interval fraction (lastFundingRate, unscaled).
+    # (4) D-4: the H1 admission bound travels WITH the window it bounds. The classifier judges
+    # its own input's staleness against the instant that window was observable — the same bound
+    # that decided which bars it carries (models.candle_admission_bound) — never against
+    # captured_at, which is read after every later GET and would charge the frame's own assembly
+    # latency to the feed (models.py:234-245).
     market_conditions = classify_market_conditions(
         candles_1h=truncated_h1,
         funding=funding_observed,
@@ -387,6 +455,7 @@ def build_symbol_frame(
         dials=conditions_dials,
         event_window=event_window,
         liquidation_cascade=liquidation_cascade,
+        h1_observed_at=h1_bound,
     )
 
     return build_symbol_snapshot(
@@ -412,4 +481,5 @@ __all__ = [
     "assert_no_weapon_owned_freshness_requirements",
     "build_symbol_frame",
     "builder_requirements",
+    "dropped_field_reasons",
 ]

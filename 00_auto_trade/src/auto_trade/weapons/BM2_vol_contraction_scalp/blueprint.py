@@ -1,13 +1,14 @@
 """S6 geometry for BM2_vol_contraction_scalp squeeze-break entries.
 
 The STRUCTURE detector owns the band envelope, the break-leg entry (broken band
-edge -> trigger close), and the legacy volatility_contraction structural stop
-(max/min of recent swing, ATR, and the band mid). This blueprint places one entry
-leg on that break leg, invalidation at that structural stop, and one target at the
-nearest structural level in the break direction (the legacy fixed-R:R target is
-replaced by the LevelBook, per the slice brief). The structural stop is a hard
-price with no
-separate ATR cushion (the buffer is embedded in the sl-ATR candidate), so the
+edge -> trigger close), and the structural stop — the FARTHER of the recent 5-bar
+swing and the ATR buffer (2026-09-05 게이트 감사 dropped the band mid from the stop
+candidates; it is a target/trail coordinate, and being the centre of a squeeze it
+always won the legacy tightest-of-three pick). This blueprint places one entry leg on
+that break leg, invalidation at that structural stop, and one target at the nearest
+structural level in the break direction (the legacy fixed-R:R target is replaced by
+the LevelBook, per the slice brief). The structural stop is a single hard price with
+no separate cushion (the buffer is embedded in the sl-ATR candidate), so the
 invalidation noise buffer is zero. Geometry is fail-closed (04 contract).
 """
 

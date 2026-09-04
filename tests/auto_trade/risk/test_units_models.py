@@ -117,6 +117,16 @@ def test_limits_bound_max_fill_risk_drift_on_both_sides():
     assert RiskLimits(max_fill_risk_drift=2.0).max_fill_risk_drift == pytest.approx(2.0)
 
 
+def test_limits_require_a_positive_finite_reward_to_risk_floor():
+    # 0 이하는 게이트를 조용히 끄는 값(모든 비가 0 이상)이고, 비유한은 모든 목표형 진입을 영구
+    # 거부한다 — 둘 다 표현 가능해서는 안 된다. 기본 1.2 = BM1 의 reward>=risk 승격 + 집행비용 여유.
+    for bad in (0.0, -1.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="min_reward_to_risk"):
+            RiskLimits(min_reward_to_risk=bad)
+    assert RiskLimits().min_reward_to_risk == pytest.approx(1.2)
+    assert RiskLimits(min_reward_to_risk=2.5).min_reward_to_risk == pytest.approx(2.5)
+
+
 def test_limits_reject_nonfinite_out_of_range_and_margin_above_equity():
     with pytest.raises(ValueError):
         RiskLimits(max_total_margin_fraction=2.0)

@@ -1,4 +1,4 @@
-"""Manifest for the active A_pullback_swing weapon."""
+"""Manifest for the observe-only A_pullback_swing weapon (PASSIVE_OBSERVE)."""
 
 from auto_trade.observe.models import TREND_FACT_VERSION, MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
@@ -35,7 +35,9 @@ SPEC = StrategySpec(
     required_evidence=frozenset(
         {EvidenceGroup.STRUCTURE, EvidenceGroup.TREND_MOMENTUM}
     ),
-    state=StrategyState.ACTIVE,
+    # 관측 전용 강등 근거(2026-09-05 2렌즈 무기 감사): 풀백 정의 부재 · 강도식 역방향 ·
+    # 밴드 두께를 스톱으로 씀 — 09-04 실거래 표본 6/6 손실. 탐지·원장은 계속 남긴다(C8).
+    state=StrategyState.PASSIVE_OBSERVE,
     allowed_regimes=frozenset({MarketRegime.TREND}),
     candle_requirements=(
         CandleRequirement(Timeframe.M15, 3, 900.0, GapPolicy.REJECT),

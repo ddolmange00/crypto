@@ -13,8 +13,33 @@ from auto_trade.strategy.models import EvidenceGroup, Side
 
 
 class StrategyState(str, Enum):
+    """무기의 로스터 상태 — **관측 권한**과 **진입(materialize) 권한**을 분리해 가진다.
+
+    * ``ACTIVE`` — detector 를 돌리고 04 시나리오까지 만든다(진입 후보 생산).
+    * ``PASSIVE_OBSERVE`` — detector 실행 · 의견 생산 · scan disposition 원장 기록까지는 ACTIVE
+      와 **동일하게** 하되 04 materialize 만 막는다. 이 상태가 필요한 이유는 하나다: 감사에서
+      성적이 나쁜 무기를 ``DISABLED_MAINTENANCE`` 로 내리면 그 무기의 셀이 스캔 분모에서
+      사라져 표본이 끊기고, 캘리브레이션 졸업(``learn/calibration.py``)이 **영구 불가**가 된다
+      (C8). "끄는 것"과 "돈은 안 걸고 계속 재보는 것"은 다른 결정이므로 상태를 따로 둔다.
+    * ``DISABLED_MAINTENANCE`` — 조립에서 완전히 빠진다(detector 도 돌지 않는다 = 표본 0).
+
+    권한 질의는 항상 아래 두 프로퍼티로 한다. ``state is StrategyState.ACTIVE`` 를 직접 쓰면
+    PASSIVE 가 조용히 DISABLED 쪽으로 떨어져(관측 소실) 이 상태의 존재 이유가 무너진다.
+    """
+
     ACTIVE = "active"
+    PASSIVE_OBSERVE = "passive_observe"
     DISABLED_MAINTENANCE = "disabled_maintenance"
+
+    @property
+    def runs_detectors(self) -> bool:
+        """매 스캔에서 detector 를 돌리고 원장 셀을 남기는 상태인가 (ACTIVE + PASSIVE_OBSERVE)."""
+        return self in (StrategyState.ACTIVE, StrategyState.PASSIVE_OBSERVE)
+
+    @property
+    def may_materialize(self) -> bool:
+        """04 시나리오(=진입 후보)를 만들 수 있는 상태인가 (ACTIVE 만)."""
+        return self is StrategyState.ACTIVE
 
 
 class GapPolicy(str, Enum):
@@ -314,8 +339,11 @@ class StrategySpec:
         if not isinstance(self.disabled_reason, str):
             raise ValueError("disabled_reason must be a string")
         disabled_reason = self.disabled_reason.strip()
-        if self.state is StrategyState.ACTIVE and disabled_reason:
-            raise ValueError("active strategy cannot carry a disabled_reason")
+        # ``disabled_reason`` 은 DISABLED_MAINTENANCE 전용이다. PASSIVE_OBSERVE 는 "비활성"이
+        # 아니라 관측 중이므로 이 칸을 쓰지 않는다 — 강등 근거는 각 manifest 의 ``state`` 선언
+        # 옆 주석이 진다(사람이 읽는 감사 근거이지 런타임이 소비하는 값이 아니다).
+        if self.state is not StrategyState.DISABLED_MAINTENANCE and disabled_reason:
+            raise ValueError("only a disabled strategy can carry a disabled_reason")
         if self.state is StrategyState.DISABLED_MAINTENANCE and not disabled_reason:
             raise ValueError("disabled strategy requires a disabled_reason")
 

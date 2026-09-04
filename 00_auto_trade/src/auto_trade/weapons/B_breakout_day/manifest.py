@@ -7,7 +7,11 @@ from auto_trade.strategy.models import EvidenceGroup
 from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
 
 from .blueprint import _ATR_PERIOD, BreakoutDayBlueprint
-from .detectors import BreakoutAcceptanceDetector, BreakoutFlowQualityDetector
+from .detectors import (
+    _MINIMUM_BARS as _DETECTOR_MINIMUM_BARS,
+    BreakoutAcceptanceDetector,
+    BreakoutFlowQualityDetector,
+)
 from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
 
@@ -24,14 +28,16 @@ SPEC = StrategySpec(
     state=StrategyState.ACTIVE,
     allowed_regimes=frozenset({MarketRegime.TREND, MarketRegime.TRANSITION}),
     candle_requirements=(
-        # 23 = detector 의 3봉 패턴 + 20봉 볼륨 baseline. blueprint 의 수용 존은 그 위에
-        # warmed ATR(14) 을 요구하고, warm-up 창은 ``wilder_lookback(14)+1 = 141`` 이다
-        # (A6 가 같은 이유로 같은 식을 쓴다 — manifest.py:77-86). 창이 모자라면
-        # ``warmed_wilder_atr`` 가 None 을 돌려 수용 경로가 조용히 영구 미성립이 되므로,
-        # 다이얼이 아니라 요구 봉수가 이 계약을 진다.
+        # detector 최소창 = 판정 3봉 + 20봉 볼륨 baseline + 리테스트 스캔 폭(``_MINIMUM_BARS``,
+        # 2026-09-05 3봉 고정 해제). 리터럴을 복제하지 않고 detector 상수를 그대로 읽는다 —
+        # 스캔 폭이 바뀌면 요구 봉수가 같이 움직여야 하고, 두 숫자가 어긋나면 돌파봉이 창 밖으로
+        # 밀린 프레임에서 조용히 미발화한다. blueprint 의 수용 존은 그 위에 warmed ATR(14) 을
+        # 요구하고 warm-up 창은 ``wilder_lookback(14)+1 = 141`` 이다(A6 가 같은 이유로 같은 식을
+        # 쓴다 — manifest.py:77-86). 창이 모자라면 ``warmed_wilder_atr`` 가 None 을 돌려 수용
+        # 경로가 조용히 영구 미성립이 되므로, 다이얼이 아니라 요구 봉수가 이 계약을 진다.
         CandleRequirement(
             Timeframe.M15,
-            max(23, wilder_lookback(_ATR_PERIOD) + 1),
+            max(_DETECTOR_MINIMUM_BARS, wilder_lookback(_ATR_PERIOD) + 1),
             900.0,
             GapPolicy.REJECT,
         ),

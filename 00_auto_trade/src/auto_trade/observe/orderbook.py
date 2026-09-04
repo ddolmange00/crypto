@@ -11,6 +11,15 @@ from typing import Iterable, List, Optional, Tuple, Union
 from auto_trade.observe.models import BookLevel, OrderBookSnapshot
 
 
+#: Pre-sync buffer bound (events). While the book is not SYNCED every diff frame is retained so
+#: the REST snapshot can be spliced onto an overlapping event; at ``depth@100ms`` that is 10
+#: events/second/symbol, so an unbounded buffer grows without limit whenever the snapshot fetch
+#: keeps failing (no consumer ever drains it). 2000 = ~200s of frames, far more than the splice
+#: needs, and trimming the OLDEST is safe: ``apply_snapshot`` only ever splices onto an event that
+#: brackets a JUST-FETCHED ``lastUpdateId``, which is always at the young end of the buffer.
+MAX_BUFFERED_DEPTH_EVENTS = 2000
+
+
 class SequenceGapError(RuntimeError):
     pass
 
@@ -94,7 +103,14 @@ class LocalOrderBook:
             self.apply(event)
             return
         self._buffer.append(event)
+        if len(self._buffer) > MAX_BUFFERED_DEPTH_EVENTS:
+            del self._buffer[: len(self._buffer) - MAX_BUFFERED_DEPTH_EVENTS]
         self.state = BookSyncState.BUFFERING
+
+    @property
+    def buffered_events(self) -> int:
+        """How many pre-sync diff events are retained (0 once SYNCED drains them)."""
+        return len(self._buffer)
 
     def apply_snapshot(self, snapshot: DepthSnapshot) -> None:
         self.state = BookSyncState.RESYNCING
@@ -142,10 +158,20 @@ class LocalOrderBook:
             self.state = BookSyncState.GAPPED
             raise
 
-    def view(self, depth: Optional[int] = None) -> OrderBookSnapshot:
+    def view(
+        self, depth: Optional[int] = None, *, received_at: Optional[datetime] = None
+    ) -> OrderBookSnapshot:
+        """Point-in-time view of the synchronized book.
+
+        ``received_at`` is the LOCAL wall-clock instant the last applied diff frame was received
+        (never a venue event time) — the exact meaning ``OrderBookSnapshot.received_at`` carries
+        for the REST fetcher. It stays optional/``None`` for the pre-existing callers that only
+        need the levels; a consumer that grades staleness (the D6 depth census) must pass it, or
+        the fact grades ``receive_time_missing``.
+        """
         if self.state is not BookSyncState.SYNCED or self.last_update_id is None:
             raise RuntimeError("order book is not synchronized")
-        return self._make_view(depth)
+        return self._make_view(depth, received_at=received_at)
 
     def _apply_levels(self, event: DepthEvent) -> None:
         self._apply_side(self._bids, event.bids)
@@ -159,7 +185,9 @@ class LocalOrderBook:
             else:
                 side[update.price] = update.quantity
 
-    def _make_view(self, depth: Optional[int]) -> OrderBookSnapshot:
+    def _make_view(
+        self, depth: Optional[int], *, received_at: Optional[datetime] = None
+    ) -> OrderBookSnapshot:
         bid_items = sorted(self._bids.items(), reverse=True)
         ask_items = sorted(self._asks.items())
         if depth is not None:
@@ -171,6 +199,7 @@ class LocalOrderBook:
             last_update_id=int(self.last_update_id or 0),
             bids=tuple(BookLevel(price, quantity) for price, quantity in bid_items),
             asks=tuple(BookLevel(price, quantity) for price, quantity in ask_items),
+            received_at=received_at,
         )
 
     def _validate_current(self) -> None:

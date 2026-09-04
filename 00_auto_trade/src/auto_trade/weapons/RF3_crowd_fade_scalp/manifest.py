@@ -1,19 +1,31 @@
 """Manifest for the active RF3_crowd_fade_scalp weapon (derived-field spec).
 
-Declares three :class:`StrategyFieldRequirement` entries — the derived
-``crowd_top_divergence`` and ``crowd_top_divergence_z`` scalars and the
-``taker_buy_sell_ratio`` field — all of which must pass the strategy requirement
-gate (``strategy/requirements.py``) before any RF3 detector runs.
+Declares two :class:`StrategyFieldRequirement` entries — the derived
+``crowd_top_divergence`` and ``crowd_top_divergence_z`` scalars — plus one
+:class:`OrganRequirement` on the bar-aligned BAR_FLOW organ, all of which must pass
+the strategy requirement gate (``strategy/requirements.py``) before any RF3 detector
+runs.
 
-Freshness dials (cadence facts, not profit constants): all three fields are
-5m-bucket derivatives of the /futures/data ratio endpoints, so they inherit the
-RF6 positioning cadence — a fresh fetch can carry a bucket up to ~300s old, so
-the event dial is two bucket cadences = 600s and the receive dial stays at the
-180s scalp frame tolerance (verdict 5; RF6 manifest pattern).
+Freshness dials (cadence facts, not profit constants): both fields are 5m-bucket
+derivatives of the /futures/data ratio endpoints, so they inherit the RF6 positioning
+cadence — a fresh fetch can carry a bucket up to ~300s old, so the event dial is two
+bucket cadences = 600s and the receive dial stays at the 180s scalp frame tolerance
+(verdict 5; RF6 manifest pattern).
+
+2026-09-05 (게이트 감사, S1) moved the aggressor-flip confirmation off the
+``taker_buy_sell_ratio`` FIELD and onto the BAR_FLOW organ. The field is a 5m bucket
+that publishes one full bucket late: its freshest reading ages through [~596s, ~896s],
+so a "confirmation" of a 15m closed bar was routinely built on flow up to ~16 minutes
+old — for a scalp fade that is not confirmation of the trigger at all, and the 960s
+ceiling the last slice had to grant it is the measure of the problem, not its fix. The
+BAR_FLOW organ answers the same question (net aggressor imbalance) from the taker
+aggregates carried in the SAME kline response the trigger bar comes from: bar-aligned,
+zero extra requests, no publication lag. The field is retained as a recorded fact only
+(no requirement, no gate) so the two reads stay comparable in the ledger.
 """
 
 from auto_trade.observe.indicators import wilder_lookback
-from auto_trade.observe.models import MarketRegime, Timeframe
+from auto_trade.observe.models import BAR_FLOW_FACT_VERSION, MarketRegime, Timeframe
 from auto_trade.observe.source_fields import (
     CROWD_TOP_DIVERGENCE_FIELD,
     CROWD_TOP_DIVERGENCE_Z_FIELD,
@@ -23,8 +35,10 @@ from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
 from auto_trade.strategy.spec import (
     CandleRequirement,
+    DerivedOrgan,
     FieldValueKind,
     GapPolicy,
+    OrganRequirement,
     StrategyFieldRequirement,
     StrategySpec,
     StrategyState,
@@ -43,19 +57,16 @@ from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 # publishes ONE FULL BUCKET LATER (observed freshest age 596s at the same instant the LSR
 # series read 296s → taker freshest cycles [~596s, ~896s]). Result at HEAD: RF3 self-starved
 # on `required_field_event_stale:taker_buy_sell_ratio` for 52,948 of 126,306 observations
-# (41.9%). Ceilings below = cycle(300s) × (buckets the freshest point can lag) + 60s
+# (41.9%). The ceiling below = cycle(300s) × (buckets the freshest point can lag) + 60s
 # scan/transfer margin; the producer always takes the newest row, so the ceiling only ever
 # REJECTS during a genuine outage — it never selects older data.
+# The taker series is no longer declared at all (2026-09-05): raising a ceiling to admit
+# ~16-minute-old flow was treating the symptom. The confirmation now reads the bar-aligned
+# BAR_FLOW organ instead (see the module docstring), and this dial pair covers only the
+# LSR-derived divergence scalars, whose 5m-bucket cadence is intrinsic to the signal itself.
 _POSITIONING_FRESHNESS = dict(
     allowed_sources=frozenset({SOURCE_NAME}),
     max_event_age_seconds=660.0,  # LSR-derived pair: freshest ≤ ~596s + margin
-    max_receive_age_seconds=180.0,
-    value_kind=FieldValueKind.NUMBER,
-)
-
-_TAKER_FRESHNESS = dict(
-    allowed_sources=frozenset({SOURCE_NAME}),
-    max_event_age_seconds=960.0,  # taker publishes one bucket late: freshest ≤ ~896s + margin
     max_receive_age_seconds=180.0,
     value_kind=FieldValueKind.NUMBER,
 )
@@ -76,7 +87,6 @@ SPEC = StrategySpec(
     field_requirements=(
         StrategyFieldRequirement(name=CROWD_TOP_DIVERGENCE_FIELD, **_POSITIONING_FRESHNESS),
         StrategyFieldRequirement(name=CROWD_TOP_DIVERGENCE_Z_FIELD, **_POSITIONING_FRESHNESS),
-        StrategyFieldRequirement(name="taker_buy_sell_ratio", **_TAKER_FRESHNESS),
     ),
     candle_requirements=(
         # Legacy minimum bars (crowd_fade_signal.py:44 _MIN_CANDLES); freshness =
@@ -91,10 +101,38 @@ SPEC = StrategySpec(
             lookback_parameter="rf3_lookback_15m",
         ),
     ),
+    # Bar-aligned aggressor flow of the SAME 15m window the trigger bar closes in — the
+    # replacement for the 5m-bucket taker field (2026-09-05, module docstring). Only the
+    # two members the detector reads are declared, so the gate fails closed on exactly the
+    # readings it consumes: ``delta_ratio`` (this bar's taker imbalance, the like-for-like
+    # re-expression of "taker ratio ≷ 1") and ``delta_z`` (that imbalance standardised
+    # against the window's earlier bars). ``cvd_slope``/``divergence`` are deliberately NOT
+    # declared — they are window-drift reads this detector does not consume, and declaring
+    # them would fail the frame closed for facts nobody uses. INCLUDE_LATEST_CLOSED is the
+    # right cutoff here (and the organ's own default): the confirmation is ABOUT the trigger
+    # bar, so excluding it would answer a different question. It is not lookahead — the bar
+    # is closed, and the z's baseline is the strictly-earlier bars by construction
+    # (``bar_delta_robust_z``: the newest bar is never part of its own baseline).
+    organ_requirements=(
+        OrganRequirement(
+            DerivedOrgan.BAR_FLOW,
+            Timeframe.M15,
+            frozenset({"delta_ratio", "delta_z"}),
+            BAR_FLOW_FACT_VERSION,
+        ),
+    ),
     parameters={
         # Legacy-inherited dials — trade/strategy/engines/crowd_fade_signal.py
         "rf3_lookback_15m": 30.0,  # :44 _MIN_CANDLES
         "rf3_z_threshold": 2.0,  # :48-56 _z_threshold default (CRYPTO_CROWD_FADE_Z)
+        # Aggressor-flip boundary on the BAR_FLOW delta z (2026-09-05). 0.0 = a pure SIGN
+        # test, which is the honest port of what the legacy field gate asked ("taker ratio
+        # ≷ 1", also a sign test) onto the standardised reading — the flip must be present,
+        # and no magnitude is claimed. A magnitude here would be an invented dial (0-A): the
+        # live distribution of this z per symbol/timeframe is unmeasured, and
+        # ``delta_z_baseline_bars`` is being recorded for exactly that measurement. Raise it
+        # only against that distribution.
+        "rf3_flow_flip_z": 0.0,
         "rf3_atr_period": 14.0,  # :43 _ATR_PERIOD
         "rf3_stop_atr_mult": 1.30,  # fade_sl_tp sl_mult default (setup_primitives.py:468)
         "rf3_wick_buffer_mult": 0.10,  # fade_sl_tp wick floor term (setup_primitives.py:482,491)

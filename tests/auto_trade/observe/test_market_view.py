@@ -1,0 +1,462 @@
+"""V-2 cross-symbol market view: bias state, relative strength, universe rule, R budget.
+
+The behaviours locked here are the ones a later change could silently break while every other
+test still passes:
+
+  * a bias that is a STRUCTURAL STATE (H1 = H4, regime not RANGE, flow not contradicting) rather
+    than a majority vote — so one agreeing timeframe cannot manufacture a direction;
+  * relative strength normalized by the symbol's OWN volatility — so the loudest symbol does not
+    win the ranking by amplitude alone (this is the whole point of dividing by ``gk_vol``);
+  * bar-close ALIGNMENT as a precondition for comparison — the fix for the per-symbol capture
+    clock drift that made "BTC vs ETH" physically meaningless before this slice;
+  * NO-SELECTION as a first-class, reasoned outcome that admits everything — the supply-to-zero
+    regression 대표님 forbade;
+  * the directional R budget as a membership verdict with the candidate's own R included.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from auto_trade.observe.health import DataHealth, DataHealthState
+from auto_trade.observe.market_view import (
+    ANCHOR_SYMBOL,
+    BIAS_DOWN,
+    BIAS_NEUTRAL,
+    BIAS_UP,
+    SIDE_LONG,
+    SIDE_SHORT,
+    STRUCTURE_EMA_FAST,
+    STRUCTURE_EMA_SLOW,
+    MarketView,
+    MarketViewHolder,
+    MarketViewInput,
+    SideExposure,
+    build_market_view,
+    build_market_view_input,
+    exposure_budget_breach,
+    relative_strength,
+    resolve_bias,
+    side_exposure,
+    structure_direction,
+)
+from auto_trade.observe.models import (
+    BarFlowFacts,
+    CandleBar,
+    MarketConditionSet,
+    MarketRegime,
+    RangeVolFacts,
+    SymbolSnapshot,
+    Timeframe,
+    TrendFacts,
+)
+
+
+NOW = datetime(2026, 9, 5, 12, 0, tzinfo=timezone.utc)
+BAR_CLOSE = datetime(2026, 9, 5, 11, 0, tzinfo=timezone.utc)
+
+
+# ── fixtures ────────────────────────────────────────────────────────────────────────────
+
+
+def _trend(fast: float, slow: float, slope: float | None) -> TrendFacts:
+    return TrendFacts(
+        ema_periods=(STRUCTURE_EMA_FAST, STRUCTURE_EMA_SLOW),
+        ema_values=(fast, slow),
+        slope_lookback=20,
+        slope_atr_per_bar=slope,
+    )
+
+
+def _input(
+    symbol: str,
+    *,
+    returns=None,
+    gk_vol: float | None = 0.01,
+    h1: str | None = BIAS_UP,
+    h4: str | None = BIAS_UP,
+    regime: MarketRegime = MarketRegime.TREND,
+    delta_z: float | None = None,
+    close_time: datetime = BAR_CLOSE,
+) -> MarketViewInput:
+    return MarketViewInput(
+        symbol=symbol,
+        observed_at=NOW,
+        regime=regime,
+        h1_close_time=close_time,
+        h1_returns=dict(returns or {1: 0.0, 4: 0.0}),
+        gk_vol=gk_vol,
+        h1_structure=h1,
+        h4_structure=h4,
+        h1_delta_z=delta_z,
+    )
+
+
+# ── structure_direction ─────────────────────────────────────────────────────────────────
+
+
+def test_structure_direction_needs_ema_order_and_slope_to_agree():
+    assert structure_direction(_trend(110.0, 100.0, 0.4)) == BIAS_UP
+    assert structure_direction(_trend(90.0, 100.0, -0.4)) == BIAS_DOWN
+    # EMA stack says up, slope says down -> genuinely ambiguous, NOT resolved to either side.
+    assert structure_direction(_trend(110.0, 100.0, -0.4)) is None
+    # An ABSTAINING slope cannot contradict — the EMA order speaks alone.
+    assert structure_direction(_trend(110.0, 100.0, None)) == BIAS_UP
+
+
+def test_structure_direction_abstains_without_the_declared_ema_pair():
+    assert structure_direction(None) is None
+    # A window too short for the slow EMA leaves its value absent.
+    assert structure_direction(_trend(110.0, None, 0.4)) is None
+    # A fact that never declared the structural pair must not be forced to answer.
+    other = TrendFacts(
+        ema_periods=(9, 21),
+        ema_values=(110.0, 100.0),
+        slope_lookback=20,
+        slope_atr_per_bar=0.4,
+    )
+    assert structure_direction(other) is None
+
+
+# ── resolve_bias (3 states) ─────────────────────────────────────────────────────────────
+
+
+def test_bias_up_when_both_horizons_agree_outside_a_range_regime():
+    bias, reasons = resolve_bias(_input(ANCHOR_SYMBOL, h1=BIAS_UP, h4=BIAS_UP))
+    assert bias == BIAS_UP
+    assert reasons == ("anchor_structure_up",)
+
+
+def test_bias_down_mirrors_up():
+    bias, _ = resolve_bias(
+        _input(ANCHOR_SYMBOL, h1=BIAS_DOWN, h4=BIAS_DOWN, delta_z=-2.0)
+    )
+    assert bias == BIAS_DOWN
+
+
+@pytest.mark.parametrize(
+    "kwargs,expected_reason",
+    [
+        ({"h1": BIAS_UP, "h4": BIAS_DOWN}, "anchor_structure_disagrees"),
+        ({"h4": None}, "anchor_h4_structure_absent"),
+        ({"regime": MarketRegime.RANGE}, "anchor_regime_range"),
+        ({"delta_z": -3.0}, "anchor_flow_contradicts_structure"),
+    ],
+)
+def test_bias_falls_back_to_neutral_with_a_named_reason(kwargs, expected_reason):
+    bias, reasons = resolve_bias(_input(ANCHOR_SYMBOL, **kwargs))
+    assert bias == BIAS_NEUTRAL
+    assert expected_reason in reasons
+
+
+def test_bias_without_an_anchor_frame_is_neutral_not_a_raise():
+    assert resolve_bias(None) == (BIAS_NEUTRAL, ("anchor_frame_missing",))
+
+
+# ── relative strength ───────────────────────────────────────────────────────────────────
+
+
+def test_rank_is_volatility_normalized_not_raw_return():
+    """The louder symbol has the bigger raw excess return and STILL ranks second.
+
+    ETH: +2% over BTC's 0%, but its own bar volatility is 4% -> 0.5 sigma of its own noise.
+    SOL: +1% over BTC's 0%, own bar volatility 0.5% -> 2.0 sigma. SOL is the stronger signal.
+    Without the ``/ gk_vol`` division this assertion inverts, which is exactly the failure the
+    normalization exists to prevent.
+    """
+    inputs = {
+        ANCHOR_SYMBOL: _input(ANCHOR_SYMBOL, returns={1: 0.0, 4: 0.0}, gk_vol=0.01),
+        "ETHUSDT": _input("ETHUSDT", returns={1: 0.02, 4: 0.02}, gk_vol=0.04),
+        "SOLUSDT": _input("SOLUSDT", returns={1: 0.01, 4: 0.01}, gk_vol=0.005),
+    }
+    ranks, _ = relative_strength(inputs)
+    assert ranks["SOLUSDT"] == 1
+    assert ranks["ETHUSDT"] == 2
+    assert ANCHOR_SYMBOL not in ranks  # the benchmark is not ranked against itself
+
+
+def test_rank_sign_follows_excess_return_over_the_anchor():
+    inputs = {
+        ANCHOR_SYMBOL: _input(ANCHOR_SYMBOL, returns={1: 0.01, 4: 0.01}),
+        "ETHUSDT": _input("ETHUSDT", returns={1: 0.03, 4: 0.03}),
+        "XRPUSDT": _input("XRPUSDT", returns={1: -0.02, 4: -0.02}),
+    }
+    ranks, _ = relative_strength(inputs)
+    assert ranks["ETHUSDT"] == 1
+    assert ranks["XRPUSDT"] == 2
+
+
+def test_a_symbol_whose_bar_does_not_align_with_the_anchor_is_excluded_with_a_reason():
+    inputs = {
+        ANCHOR_SYMBOL: _input(ANCHOR_SYMBOL, returns={1: 0.0, 4: 0.0}),
+        "ETHUSDT": _input(
+            "ETHUSDT",
+            returns={1: 0.05, 4: 0.05},
+            close_time=BAR_CLOSE - timedelta(hours=1),
+        ),
+        "SOLUSDT": _input("SOLUSDT", returns={1: 0.01, 4: 0.01}),
+    }
+    ranks, reasons = relative_strength(inputs)
+    assert "ETHUSDT" not in ranks
+    assert "bar_misaligned:ETHUSDT" in reasons
+    assert ranks["SOLUSDT"] == 1
+
+
+def test_a_symbol_without_a_usable_volatility_is_excluded_not_divided_by_zero():
+    inputs = {
+        ANCHOR_SYMBOL: _input(ANCHOR_SYMBOL, returns={1: 0.0, 4: 0.0}),
+        "ETHUSDT": _input("ETHUSDT", returns={1: 0.01, 4: 0.01}, gk_vol=None),
+    }
+    ranks, reasons = relative_strength(inputs)
+    assert ranks == {}
+    assert any(reason.startswith("reading_absent:ETHUSDT") for reason in reasons)
+
+
+# ── the selection table ─────────────────────────────────────────────────────────────────
+
+
+def _three_symbol_book(**anchor_kwargs) -> dict:
+    return {
+        ANCHOR_SYMBOL: _input(ANCHOR_SYMBOL, returns={1: 0.0, 4: 0.0}, **anchor_kwargs),
+        "ETHUSDT": _input("ETHUSDT", returns={1: 0.03, 4: 0.03}),
+        "XRPUSDT": _input("XRPUSDT", returns={1: -0.03, 4: -0.03}),
+    }
+
+
+def test_neutral_bias_opens_both_directions_anchor_plus_extreme():
+    view = build_market_view(
+        _three_symbol_book(regime=MarketRegime.RANGE), tick_as_of=NOW, revision=1
+    )
+    assert view.btc_bias == BIAS_NEUTRAL
+    assert view.long_symbols == tuple(sorted((ANCHOR_SYMBOL, "ETHUSDT")))
+    assert view.short_symbols == tuple(sorted((ANCHOR_SYMBOL, "XRPUSDT")))
+    # Three symbols, both directions — 대표님 "위아래로 전부 발라먹기".
+    assert set(view.long_symbols) | set(view.short_symbols) == {
+        ANCHOR_SYMBOL,
+        "ETHUSDT",
+        "XRPUSDT",
+    }
+
+
+def test_up_bias_admits_longs_only():
+    view = build_market_view(_three_symbol_book(), tick_as_of=NOW, revision=2)
+    assert view.btc_bias == BIAS_UP
+    assert view.long_symbols == tuple(sorted((ANCHOR_SYMBOL, "ETHUSDT")))
+    assert view.short_symbols == ()
+    assert view.allows("ETHUSDT", SIDE_LONG) is True
+    assert view.allows("ETHUSDT", SIDE_SHORT) is False
+    assert view.allows("XRPUSDT", SIDE_LONG) is False
+
+
+def test_down_bias_admits_shorts_only_and_picks_the_weakest():
+    view = build_market_view(
+        _three_symbol_book(h1=BIAS_DOWN, h4=BIAS_DOWN), tick_as_of=NOW, revision=3
+    )
+    assert view.btc_bias == BIAS_DOWN
+    assert view.long_symbols == ()
+    assert view.short_symbols == tuple(sorted((ANCHOR_SYMBOL, "XRPUSDT")))
+    assert view.allows("XRPUSDT", SIDE_SHORT) is True
+    assert view.allows("ETHUSDT", SIDE_SHORT) is False
+
+
+def test_a_view_that_could_not_select_admits_everything_and_says_why():
+    """No supply regression: a blind observation lane must not close the entry lane."""
+    view = build_market_view({}, tick_as_of=NOW, revision=4)
+    assert view.selection_active is False
+    assert "anchor_frame_missing" in view.reasons
+    assert "selection_inactive" in view.reasons
+    for symbol in ("BTCUSDT", "ETHUSDT", "XRPUSDT"):
+        assert view.allows(symbol, SIDE_LONG) is True
+        assert view.allows(symbol, SIDE_SHORT) is True
+
+
+def test_selection_is_inactive_when_no_peer_could_be_ranked():
+    view = build_market_view(
+        {ANCHOR_SYMBOL: _input(ANCHOR_SYMBOL)}, tick_as_of=NOW, revision=5
+    )
+    assert view.selection_active is False
+    assert view.allows("ETHUSDT", SIDE_LONG) is True
+
+
+def test_allows_rejects_an_unknown_side_rather_than_silently_permitting():
+    view = build_market_view(_three_symbol_book(), tick_as_of=NOW, revision=6)
+    with pytest.raises(ValueError):
+        view.allows("ETHUSDT", "flat")
+
+
+def test_digest_tracks_content_and_payload_round_trips():
+    first = build_market_view(_three_symbol_book(), tick_as_of=NOW, revision=7)
+    same = build_market_view(_three_symbol_book(), tick_as_of=NOW, revision=7)
+    other = build_market_view(
+        _three_symbol_book(h1=BIAS_DOWN, h4=BIAS_DOWN), tick_as_of=NOW, revision=7
+    )
+    assert first.digest == same.digest
+    assert first.digest != other.digest
+    payload = first.payload()
+    assert payload["btc_bias"] == BIAS_UP
+    assert payload["selection_active"] is True
+    assert payload["revision"] == 7
+
+
+def test_holder_publishes_monotonic_revisions():
+    holder = MarketViewHolder()
+    assert holder.latest() is None
+    first, second = holder.next_revision(), holder.next_revision()
+    assert (first, second) == (1, 2)
+    view = build_market_view(_three_symbol_book(), tick_as_of=NOW, revision=second)
+    holder.publish(view)
+    assert holder.latest() is view
+    with pytest.raises(TypeError):
+        holder.publish("not a view")
+
+
+# ── snapshot extraction ─────────────────────────────────────────────────────────────────
+
+
+def _snapshot(symbol: str, closes) -> SymbolSnapshot:
+    bars = []
+    for index, close in enumerate(closes):
+        open_time = BAR_CLOSE - timedelta(hours=len(closes) - index)
+        bars.append(
+            CandleBar(
+                open_time=open_time,
+                close_time=open_time + timedelta(hours=1),
+                open=close,
+                high=close * 1.01,
+                low=close * 0.99,
+                close=close,
+                volume=100.0,
+            )
+        )
+    return SymbolSnapshot(
+        frame_id=f"frame-{symbol}",
+        symbol=symbol,
+        captured_at=NOW,
+        coherent_watermark=BAR_CLOSE,
+        fields={},
+        candles={Timeframe.H1: tuple(bars)},
+        data_health=DataHealth(state=DataHealthState.HEALTHY),
+        market_conditions=MarketConditionSet(
+            primary_regime=MarketRegime.TREND,
+            overlays=frozenset(),
+            evidence=("adx=30",),
+            entered_at=BAR_CLOSE,
+            revision=1,
+        ),
+        trend_facts={Timeframe.H1: _trend(110.0, 100.0, 0.5)},
+        bar_flow_facts={
+            Timeframe.H1: BarFlowFacts(
+                lookback=20,
+                delta_ratio=0.1,
+                delta_z=1.5,
+                delta_z_baseline_bars=19,
+                cvd_slope=0.2,
+                divergence=0.0,
+            )
+        },
+        range_vol_facts={
+            Timeframe.H1: RangeVolFacts(
+                gk_vol=0.02, rs_vol=0.02, gk_pct=50.0, samples=20, baseline_bars=100
+            )
+        },
+    )
+
+
+def test_extract_reads_closed_bar_returns_and_the_snapshot_own_organs():
+    snapshot = _snapshot("ETHUSDT", [100.0, 101.0, 102.0, 103.0, 104.0, 110.0])
+    extracted = build_market_view_input(snapshot)
+    assert extracted.symbol == "ETHUSDT"
+    # 1h = the newest closed bar; 4h = the newest four. Both from CLOSED bars only.
+    assert extracted.h1_returns[1] == pytest.approx((110.0 - 104.0) / 104.0)
+    assert extracted.h1_returns[4] == pytest.approx((110.0 - 101.0) / 101.0)
+    assert extracted.h1_close_time == BAR_CLOSE
+    assert extracted.gk_vol == pytest.approx(0.02)
+    assert extracted.h1_structure == BIAS_UP
+    assert extracted.h4_structure is None  # no H4 window on this frame — absent, not guessed
+    assert extracted.h1_delta_z == pytest.approx(1.5)
+    assert extracted.regime is MarketRegime.TREND
+
+
+def test_extract_abstains_on_a_window_too_short_for_a_horizon():
+    snapshot = _snapshot("SOLUSDT", [100.0, 105.0])
+    extracted = build_market_view_input(snapshot)
+    assert 1 in extracted.h1_returns
+    assert 4 not in extracted.h1_returns
+
+
+# ── directional exposure budget (V-4) ───────────────────────────────────────────────────
+
+
+def test_side_exposure_folds_claims_into_r_per_direction():
+    exposure = side_exposure(
+        [(SIDE_LONG, 100.0), (SIDE_LONG, 50.0), (SIDE_SHORT, 30.0)], equity=1000.0
+    )
+    assert exposure.long_r == pytest.approx(0.15)
+    assert exposure.short_r == pytest.approx(0.03)
+    assert exposure.net_r == pytest.approx(0.12)
+
+
+def test_side_exposure_rejects_a_non_positive_equity_rather_than_dividing():
+    with pytest.raises(ValueError):
+        side_exposure([(SIDE_LONG, 10.0)], equity=0.0)
+
+
+def test_budget_admits_a_candidate_that_fits_and_blocks_the_one_that_overflows():
+    exposure = SideExposure(long_r=1.5, short_r=0.0)
+    assert (
+        exposure_budget_breach(
+            exposure, SIDE_LONG, 0.4, max_side_r=2.0, max_net_r=2.0
+        )
+        is None
+    )
+    breach = exposure_budget_breach(
+        exposure, SIDE_LONG, 0.9, max_side_r=2.0, max_net_r=2.0
+    )
+    assert breach is not None and breach.startswith("long_r:")
+
+
+def test_budget_blocks_a_net_imbalance_even_when_each_side_fits():
+    # Long 1.9R + short 0.0R: the side ceiling (2R) is intact but the book is 1.9R net long,
+    # and adding 0.2R more long would put it 2.1R net — the directional cap 대표님 set.
+    exposure = SideExposure(long_r=1.9, short_r=0.0)
+    breach = exposure_budget_breach(
+        exposure, SIDE_LONG, 0.2, max_side_r=5.0, max_net_r=2.0
+    )
+    assert breach is not None and breach.startswith("net_r:")
+
+
+def test_budget_treats_an_unreadable_candidate_r_as_a_breach():
+    exposure = SideExposure(long_r=0.0, short_r=0.0)
+    assert (
+        exposure_budget_breach(exposure, SIDE_LONG, float("nan"))
+        == "candidate_r_unreadable"
+    )
+    assert exposure_budget_breach(exposure, SIDE_LONG, -1.0) == "candidate_r_unreadable"
+
+
+def test_a_short_candidate_offsets_a_long_book_instead_of_being_blocked():
+    """The net rule is symmetric: hedging DOWN the imbalance must never be the thing it stops."""
+    exposure = SideExposure(long_r=1.9, short_r=0.0)
+    assert (
+        exposure_budget_breach(
+            exposure, SIDE_SHORT, 0.5, max_side_r=2.0, max_net_r=2.0
+        )
+        is None
+    )
+
+
+def test_market_view_rejects_a_naive_timestamp():
+    with pytest.raises(ValueError):
+        MarketView(
+            tick_as_of=datetime(2026, 9, 5, 12, 0),
+            anchor_symbol=ANCHOR_SYMBOL,
+            btc_bias=BIAS_NEUTRAL,
+            rs_rank={},
+            long_symbols=(),
+            short_symbols=(),
+            selection_active=False,
+            reasons=(),
+            revision=0,
+        )

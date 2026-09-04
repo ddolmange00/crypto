@@ -21,6 +21,14 @@ _TRIGGER_PATIENCE_SECONDS = 4500
 #: ``anchor_contract`` 가 선언한 계보 — 목표 후보도 진입과 같은 kind 에서 고른다 (grok S1).
 _LEVEL_KIND = LevelKind.SWING
 
+#: 레짐 계약의 SSOT 는 SPEC 이다 — ``manifest.SPEC.allowed_regimes`` 와 detector 의
+#: ``usable(regimes=...)`` 는 둘 다 {RANGE, TRANSITION} 인데 이 도면만 RANGE 단독이었다
+#: (2026-09-05 무기 감사 accepted). 3표 중 2표가 TRANSITION 허용이고, 무엇보다 detector 가
+#: TRANSITION 에서 의견을 **내는데** 도면이 그것을 전량 ``defer`` 로 버리는 구조라 그 레짐의
+#: 후보는 전부 사표였다. 남는 한 표를 SPEC 쪽으로 정합화한다. (이 집합과 SPEC 의 일치는
+#: ``tests/auto_trade/strategy/test_revived_swing_weapons.py`` 가 잠근다.)
+_ALLOWED_REGIMES = frozenset({MarketRegime.RANGE, MarketRegime.TRANSITION})
+
 
 class SweepReversalSwingBlueprint(ScenarioBlueprint):
     declared_trigger_keys = frozenset(
@@ -48,8 +56,10 @@ class SweepReversalSwingBlueprint(ScenarioBlueprint):
         *,
         target_policy=DEFAULT_STRUCTURAL_TARGET_POLICY,
     ):
-        if snapshot.market_conditions.primary_regime is not MarketRegime.RANGE:
-            raise BlueprintCannotMaterialize("sweep_reversal_requires_range", defer=True)
+        if snapshot.market_conditions.primary_regime not in _ALLOWED_REGIMES:
+            raise BlueprintCannotMaterialize(
+                "sweep_reversal_regime_unsupported", defer=True
+            )
         mark_field = snapshot.fields.get("mark")
         if mark_field is None or not isinstance(mark_field.value, (int, float)):
             raise BlueprintCannotMaterialize("mark_unavailable", defer=True)
@@ -100,7 +110,7 @@ class SweepReversalSwingBlueprint(ScenarioBlueprint):
             trigger_not_before=source_boundary,
             claim=claim,
             expected_path=path,
-            eligibility=("data_healthy", "range_regime", "sweep_observed"),
+            eligibility=("data_healthy", "range_or_transition_regime", "sweep_observed"),
             max_holding_seconds=14400,
         )
 

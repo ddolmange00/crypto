@@ -26,6 +26,7 @@ _SCALARS = (
     "max_leverage",
     "max_daily_loss_fraction",
     "max_fill_risk_drift",
+    "min_reward_to_risk",
 )
 
 
@@ -109,6 +110,10 @@ def test_style_base_r_overrides_only_the_named_style():
         ("risk.max_fill_risk_drift", 1.0),
         ("risk.max_fill_risk_drift", 0.9),
         ("risk.max_fill_risk_drift", 2.5),
+        # 보상/리스크 하한도 lower-EXCLUSIVE (0, 10]: 0 은 파일로 게이트를 끄는 것이고, 10 초과는
+        # 사실상 진입 레인 폐쇄라 둘 다 다이얼로 표현 가능해서는 안 된다.
+        ("risk.min_reward_to_risk", 0.0),
+        ("risk.min_reward_to_risk", 20.0),
     ),
 )
 def test_out_of_range_dial_is_rejected_at_config_load(key, bad):
@@ -167,6 +172,7 @@ def test_current_live_defaults_sit_inside_registered_bounds():
         "risk.style_base_r_swing": d.style_base_r["swing"],
         "risk.min_add_fraction_of_open": d.min_add_fraction_of_open,
         "risk.max_fill_risk_drift": d.max_fill_risk_drift,
+        "risk.min_reward_to_risk": d.min_reward_to_risk,
     }
     for key, value in pairs.items():
         low, high = NUMERIC_TUNING_BOUNDS[key]
@@ -258,6 +264,21 @@ def test_per_position_margin_footprint_dial_is_injected_and_defaults_to_the_whol
         )
     with pytest.raises(ValueError):
         _cfg(**{"risk.per_leg_margin_fraction": 1.5})
+
+
+def test_reward_to_risk_floor_dial_is_injected_and_cannot_be_switched_off_from_the_file():
+    # 2026-09-05 게이트 감사: 목표와 스톱을 서로 비교하는 게이트가 없어 RR 0.3 트레이드가 무제한
+    # 승인됐다. 같은 규약으로 노출한다 — 미주입이면 consumer 기본값(1.2), 주입하면 그 값이 06 의
+    # 하한이 되고, 파일로 0(=끄기)을 넣는 것은 정책 변경이라 부팅에서 거부된다.
+    assert _risk_limits_from_tuning(
+        _cfg(), round_trip_fee_fraction=_FEE
+    ).min_reward_to_risk == pytest.approx(1.2)
+    got = _risk_limits_from_tuning(
+        _cfg(**{"risk.min_reward_to_risk": 1.5}), round_trip_fee_fraction=_FEE
+    )
+    assert got.min_reward_to_risk == pytest.approx(1.5)
+    with pytest.raises(ValueError):
+        _cfg(**{"risk.min_reward_to_risk": 0.0})
 
 
 def test_economic_size_floor_dial_is_injected_and_cannot_be_switched_off_from_the_file():

@@ -105,6 +105,7 @@ from auto_trade.infra.ownership import SqliteOwnershipStore
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.infra.sqlite_conn import SqliteConnectionPool
 from auto_trade.learn.calibration import SqliteCalibrationStore
+from auto_trade.learn.excursion_stats import SqlitePositionExcursionStore
 from auto_trade.learn.exit_review import LedgerKillEpisodeReader, SqliteExitReviewStore
 from auto_trade.learn.counterfactual import SqliteCounterfactualOutcomeStore
 from auto_trade.learn.graduation_proposals import SqliteGraduationProposalStore
@@ -139,12 +140,22 @@ from auto_trade.observe.macro_collector import (
     build_macro_collector,
 )
 from auto_trade.observe.macro_relation import MacroRelationReader
+from auto_trade.observe.market_view import (
+    DEFAULT_MAX_NET_R,
+    DEFAULT_MAX_SIDE_R,
+    MarketViewHolder,
+)
 from auto_trade.observe.models import CandleBar, Timeframe, timeframe_seconds
 from auto_trade.observe.quality import FreshnessPolicy
 from auto_trade.observe.source_fields import mark_max_age_for_scan_cadence
 from auto_trade.observe.risk_score import RiskScoreConfig
 from auto_trade.observe.sources.base import PublicRestTransport
 from auto_trade.observe.sources.binance_rest import BinancePublicRestSource
+from auto_trade.observe.sources.binance_streams import (
+    MarketStreamCache,
+    MarketStreamCollector,
+    StreamBackedPublicSource,
+)
 from auto_trade.observe.sources.binance_ws import ForceOrderCollector
 from auto_trade.observe.sources.exchange_clock import ExchangeClock
 from auto_trade.observe.sources.urllib_transport import UrllibPublicRestTransport
@@ -336,6 +347,7 @@ def _risk_limits_from_tuning(
         ("min_add_fraction_of_open", "risk.min_add_fraction_of_open"),
         ("min_size_fraction_of_intent", "risk.min_size_fraction_of_intent"),
         ("max_fill_risk_drift", "risk.max_fill_risk_drift"),
+        ("min_reward_to_risk", "risk.min_reward_to_risk"),
     ):
         value = tuning.get(key)
         if value is not None:
@@ -676,8 +688,15 @@ def build_runtime(
         else UrllibPublicRestTransport(clock=lambda: exchange_clock.now_with_monotonic())
     )
     exchange_clock = clock if clock is not None else ExchangeClock(rest_transport)
-    source = BinancePublicRestSource(
+    # 관측 밀도 슬라이스 (2026-09-05): the public stream plane's fold target. Created BEFORE the
+    # source because the source reads it and the collector writes it — one cache, two owners, no
+    # second copy of the market state. Constructing it opens nothing (no thread, no socket), so an
+    # injected replay/test transport keeps a permanently EMPTY cache and therefore byte-identical
+    # REST behaviour: every preferring override in the source falls through to its ``super()``.
+    stream_cache = MarketStreamCache()
+    source = StreamBackedPublicSource(
         rest_transport,
+        cache=stream_cache,
         monotonic=lambda: exchange_clock.now_with_monotonic()[1],
     )
     # One mark-freshness SSOT object drives BOTH the registry's coherent ``current`` filter (frame-age
@@ -871,11 +890,19 @@ def build_runtime(
         learning_db,
         capture_manifest=capture_manifest,
     )
+    # M-A/M-B (2026-09-05 유동 관리): the excursion census (MFE/MAE/give-back/time-to-peak per closed
+    # position) and the per-cell coefficient estimates live on the learning db and are fed by the
+    # exit-review lane; the entry lane reads them PIT at charter assembly (below). Empty store ⇒
+    # n=0 ⇒ book values = pre-slice behaviour (data-only rollback).
+    excursion_store = SqlitePositionExcursionStore(
+        learning_db, knowledge_clock=exchange_clock.now
+    )
     exit_review_store = SqliteExitReviewStore(
         learning_db,
         capture_manifest=capture_manifest,
         counterfactual_store=counterfactual_outcome_store,
         knowledge_clock=exchange_clock.now,
+        excursion_store=excursion_store,
     )
     if capture_manifest is not None:
         capture_manifest.reconcile_source(
@@ -947,6 +974,33 @@ def build_runtime(
     # go blind WITH a coverage reason), never a runtime failure. Started here so every scan tick
     # after boot reads a warming/live bucket plane.
     force_order_collector = ForceOrderCollector(tuple(config.symbols))
+    # 관측 밀도 슬라이스 (2026-09-05): the SECOND public websocket — one combined socket carrying
+    # markPrice@1s / kline_1m / kline_15m / bookTicker / depth@100ms for the core symbols. Public,
+    # credential-free, read-only (정책 §2), and structurally fail-soft: it owns no decision, and
+    # every consumer of ``stream_cache`` falls back to the REST producer it wraps.
+    #
+    # Built ONLY on the live path (``transport is None``) — the same structural fingerprint the
+    # macro lane already uses. A replay/test assembly serves PAST market data, so opening a LIVE
+    # stream there would mix present ticks into a historical timeline; leaving the collector unbuilt
+    # keeps that harness on pure REST/replay data with an empty cache.
+    market_stream_collector: Optional[MarketStreamCollector] = None
+    if transport is None:
+        try:
+            market_stream_collector = MarketStreamCollector(
+                tuple(config.symbols),
+                cache=stream_cache,
+                clock=exchange_clock.now_with_monotonic,
+                # The collector must seed its local books from the REST door, never from the
+                # preferring override — asking ``depth`` would hand it the very book it is
+                # supposed to synchronize.
+                depth_snapshot_fetcher=source.rest_depth,
+            )
+        except Exception:  # noqa: BLE001 — an observation plane must never block boot
+            logger.warning(
+                "market stream collector unavailable — observation stays REST-only",
+                exc_info=True,
+            )
+            market_stream_collector = None
     # INN-1b-safe consumer of the dealer-gamma plane: a READ handle on the macro worker's journal,
     # graded into sign-free pin facts. Opening it is fail-soft — if the file cannot be opened the
     # scan lane runs with no reader and every option-chain symbol sees a reasoned abstain, which is
@@ -959,11 +1013,16 @@ def build_runtime(
         logger.warning("gamma pin store unavailable — pin facts stay unwired", exc_info=True)
         gex_observation_store = None
         gamma_pin_reader = None
+    # V-2/V-3 (2026-09-05): ONE market-view holder per runtime, injected into the producer (scan)
+    # and the consumer (04 admission gate). The module-level ``SHARED_MARKET_VIEW_HOLDER`` default
+    # is a process global kept only as a no-injection fallback — production never relies on it.
+    market_view_holder = MarketViewHolder()
     scan_pipeline = ScanPipeline(
         source=source,
         clock=exchange_clock.now_with_monotonic,
         assembly=weapons,
         config=config,
+        market_view_holder=market_view_holder,
         scenario_store=scenario_store,
         snapshot_registry=registry,
         flow_observation_store=flow_observation_store,
@@ -1046,6 +1105,8 @@ def build_runtime(
         bracket_port=bracket_port,
         lease_store=ownership_store,
         limits=limits,
+        # M-C: measured per-cell give-back coefficient + credibility k, read PIT at charter assembly.
+        management_coefficient_source=excursion_store,
         lease_owner_id=_ENTRY_LEASE_OWNER_ID,
         taker_fee_rate=fee_stores.taker_fee_rate,
         latency_adverse_move_bps=resolve_latency_adverse_move_bps(config),
@@ -1232,6 +1293,12 @@ def build_runtime(
         # entry tick 과 동일한 hazard-scaled limits 로 heat 청구(정적 limits 청구는
         # hazard 구간에서 최대 2배 과청구 = 정상 후보 기아).
         limits_resolver=entry_pipeline.scaled_limits,
+        # V-3/V-4: the cross-symbol universe (BTC anchor + RS long/short picks) and the directional
+        # R budget (대표님 승인 2026-09-05: 롱 ≤ 2R · 숏 ≤ 2R · 넷 ≤ 2R). Dials override the code
+        # defaults; unset keys keep ``observe/market_view.DEFAULT_MAX_*_R``.
+        market_view_reader=market_view_holder.latest,
+        max_side_r=float(config.numeric_tuning.get("market_view.max_side_r", DEFAULT_MAX_SIDE_R)),
+        max_net_r=float(config.numeric_tuning.get("market_view.max_net_r", DEFAULT_MAX_NET_R)),
     )
 
     ticks = RuntimeTicks(
@@ -1318,6 +1385,10 @@ def build_runtime(
 
     workers = AppWorkerGroup(
         force_order_collector=force_order_collector,
+        # Second public stream (observation density). Same lifecycle contract as the force-order
+        # collector: constructed at build, started only when the runtime actually starts, stopped
+        # inside the group's one bounded shutdown deadline. None on an injected-transport assembly.
+        market_stream_collector=market_stream_collector,
         ticks=ticks,
         config=config,
         authority_store=authority_store,

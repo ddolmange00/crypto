@@ -35,7 +35,9 @@ SPEC = StrategySpec(
     ),
     blueprint_id="C1_TOPPING_REVERSAL_SWING_V1",
     required_evidence=frozenset({EvidenceGroup.STRUCTURE}),
-    state=StrategyState.ACTIVE,
+    # 관측 전용 강등(2026-09-05 2렌즈 무기 감사): 활성 유지 근거 미확보 — 표본 축적 후 재판정.
+    # 탐지·원장은 계속 남긴다(C8).
+    state=StrategyState.PASSIVE_OBSERVE,
     supported_sides=frozenset({Side.LONG, Side.SHORT}),
     allowed_regimes=frozenset({MarketRegime.TREND, MarketRegime.TRANSITION}),
     field_requirements=(),

@@ -14,7 +14,13 @@ bounce must exist and be rejected at the mean (the legacy chain fired with no bo
 all and with an undirected abs() proximity), the proximity is ATR-normalised, the 4h
 gate is a downtrend requirement rather than a strong-uptrend block, and the volume
 half of the setup gate reads the organ's measured decay instead of a verdict that was
-vacuously true. The funding gate keeps its legacy direction on purpose (see inline).
+vacuously true.
+
+2026-09-05 (게이트 감사, 2 렌즈 독립 지목) removes the two defects WPN-1 left standing:
+the funding gate is DEMOTED from a block to recorded evidence (it blocked the short in
+exactly the crowd state the thesis wants, and only on the SHORT side), and the stop is
+no longer a bare ATR distance — it now also carries the structural coordinate that
+actually invalidates the thesis, the rejected dead-cat extreme. Both are argued inline.
 
 Inherited thresholds are the live YAML cells (config/profiles/tier_thresholds.yaml),
 *not* the engine fallback constants, which are a dead resolver-failure path: RSI short
@@ -143,6 +149,9 @@ class _DirectionalA6StructureDetector:
         rsi_short_min = parameter(context, "a6_rsi_short_min", 30.0, lower=0.0, upper=100.0)
         rsi_long_max = parameter(context, "a6_rsi_long_max", 70.0, lower=0.0, upper=100.0)
         sl_mult = parameter(context, "a6_atr_sl_mult", 1.50, lower=0.0, upper=10.0)
+        structure_stop_buffer_atr = parameter(
+            context, "a6_structure_stop_buffer_atr", 0.25, lower=0.0, upper=5.0
+        )
         if ema_fast_4h >= ema_slow_4h:
             raise DetectorConfigurationError("a6 4h EMA periods must be ordered fast < slow")
         # EMA warm-up contract (2026-08-01): ``ema`` computes over EXACTLY the last
@@ -181,22 +190,41 @@ class _DirectionalA6StructureDetector:
         bars_1h = available_1h[-lookback_1h:]
         bars_4h = available_4h[-lookback_4h:]
 
-        # Funding gate — legacy :102-105 "current" mode: block when funding is a
-        # positive-overheated long crowd. This is *doctrine-reversed* (a crowded long
-        # side is bearish fuel for a short, and a positive funding rate pays the short
-        # to hold), preserved byte-for-byte until evidence proves a flip (memory
-        # project_breakdown_funding_gate; no blanket flip — feedback_short_edge_unproven).
-        # WPN-1 deliberately keeps the DIRECTION and only leaves the boundary tunable:
-        # the literature does not establish either sign, so the flip decision belongs to a
-        # measurement, not to this slice. The measurement that settles it already has its
-        # data source wired — ``shadow_account_fills.allocated_funding_quote`` carries the
-        # realised funding cash per A6 fill, so realised R can be split by funding sign.
+        # Funding = EVIDENCE, never a block (2026-09-05 게이트 감사 — 2 렌즈 독립 지목, S1).
+        # The ported legacy gate (:102-105) killed a SHORT whenever funding rose above
+        # ``a6_max_funding_rate``, and WPN-1 kept that direction on the argument that a
+        # flip is a measurement, not a code reading. That argument justified not FLIPPING
+        # it; it never justified keeping it BLOCKING. What the gate did is not neutral:
+        #   * a positive funding rate IS a crowded long side (longs pay shorts), i.e. the
+        #     precise fuel a dead-cat breakdown short is built on — the gate switched the
+        #     weapon off in the state its own thesis calls for, and
+        #   * it paid this position to be held, so the block also declined the carry, and
+        #   * only SHORT carried it (the LONG mirror never had a funding gate at all), an
+        #     asymmetry with no premise behind it.
+        # So it is DEMOTED rather than reversed: inventing the opposite block would be the
+        # same unmeasured decision with the sign turned round (0-A), and 구조확정 5 forbids
+        # blocking on a soft score in the first place. Blocking is now 0 on both sides; the
+        # crowd read, the carry direction and the reference boundary are recorded in the
+        # detection facts so realised R can be split by funding sign later — the data source
+        # for that measurement is already wired
+        # (``shadow_account_fills.allocated_funding_quote`` = realised funding cash per fill).
         funding = _gated_field_value(context, "funding_rate")
-        max_funding = parameter(context, "a6_max_funding_rate", 0.0005, lower=0.0, upper=0.05)
-        if (
-            self.side is Side.SHORT and funding > max_funding
-        ):  # legacy :105 strict '>' — exactly the threshold passes
-            return None
+        # Boundary of the "crowded" read (was the block threshold; same number, now a label
+        # cut, applied symmetrically to both signs).
+        funding_crowded_rate = parameter(
+            context, "a6_funding_crowded_rate", 0.0005, lower=0.0, upper=0.05
+        )
+        if funding > funding_crowded_rate:
+            funding_crowd = "long_crowded"
+        elif funding < -funding_crowded_rate:
+            funding_crowd = "short_crowded"
+        else:
+            funding_crowd = "balanced"
+        # Does the funding cash flow pay THIS side to hold? Positive funding = longs pay
+        # shorts. A recorded fact, not a filter.
+        funding_carry_favors_side = (
+            funding > 0.0 if self.side is Side.SHORT else funding < 0.0
+        )
 
         # 1h downtrend (legacy :121-124): last 1h close must not be above the 1h EMA20.
         closes_1h = tuple(bar.close for bar in bars_1h)
@@ -363,21 +391,53 @@ class _DirectionalA6StructureDetector:
             if self.side is Side.SHORT
             else AnchorBand(broken_level, (trigger.close + broken_level) / 2.0, trigger.close)
         )
-        # Re-anchor the legacy 1.50*ATR stop buffer onto the broken level (EMA20),
-        # not the trigger close. Legacy entry is the trigger close (a market fill,
-        # breakdown_signal.py:250), so its stop sits 1.50*ATR above that fill; the V3
-        # entry is the broken-level retest-limit, so the same 1.50*ATR buffer must be
-        # measured from the entry reference line (EMA20) to preserve the legacy
-        # "1.50*ATR from entry" invariant. Unlike BM2, this A6 stop is a pure
-        # entry-relative ATR buffer (not a structural level), so re-anchoring keeps
-        # the legacy meaning intact. It also guarantees stop > entry.high (the broken
-        # level) whenever ATR > 0, so a deep breakdown (depth_atr >= 1.50) no longer
-        # sits below entry.high and is no longer silently rejected by the blueprint's
-        # a6_short_stop_invalid check.
-        stop_price = broken_level + (
+        # ── Stop = the ATR buffer OR the structure, whichever is FARTHER ────────────
+        # (a) the ATR buffer, re-anchored onto the broken level (EMA20) rather than the
+        #     trigger close. Legacy entry is the trigger close (a market fill,
+        #     breakdown_signal.py:250) so its stop sits 1.50*ATR above that fill; the V3
+        #     entry is the broken-level retest-limit, so the same buffer is measured from
+        #     the entry reference line to preserve the legacy "1.50*ATR from entry"
+        #     invariant. It also keeps stop > entry.high for any ATR > 0, so a deep
+        #     breakdown (depth_atr >= 1.50) is not silently rejected by the blueprint's
+        #     ``a6_short_stop_invalid`` check.
+        # (b) the STRUCTURE (2026-09-05 게이트 감사, S1): (a) alone is a pure distance and
+        #     says nothing about WHERE this thesis dies. The thesis is "the dead-cat bounce
+        #     was rejected at the mean", so what actually invalidates it is price taking
+        #     back that bounce's extreme — ``previous.high`` for a short, the very bar the
+        #     rejection premise is measured on, already computed here and already reported
+        #     as ``prior_bar_high``, and until now ignored by the stop. A stop that sits
+        #     inside the rejected bounce arms the position to be knocked out by a move that
+        #     has not yet contradicted anything.
+        #     ``a6_structure_stop_buffer_atr`` (0.25) is INHERITED, not invented: it is the
+        #     same touch tolerance the rejection test applies to the same line
+        #     (``a6_ema_touch_atr``), so a wick that merely grazes the bounce extreme does
+        #     not read as a reclaim.
+        # Combining by DISTANCE (max for short, min for long) means the legacy ATR buffer is
+        # a FLOOR — no stop is ever moved closer to entry than it was — and the structure
+        # only ever widens it. The two prices are both carried on the anchor band: the
+        # near edge/mid is the structural line (04 turns the gap into the invalidation
+        # noise buffer, i.e. the judgment line 08 watches BEFORE the hard boundary) and the
+        # far edge is the hard boundary. Same PRIOR_STOP shape A5/RF3/RF4 already use.
+        atr_stop = broken_level + (
             sl_mult * atr if self.side is Side.SHORT else -sl_mult * atr
         )
-        stop_band = AnchorBand(stop_price, stop_price, stop_price)
+        structural_stop = previous.high + structure_stop_buffer_atr * atr
+        if self.side is Side.LONG:
+            structural_stop = previous.low - structure_stop_buffer_atr * atr
+        stop_price = (
+            max(atr_stop, structural_stop)
+            if self.side is Side.SHORT
+            else min(atr_stop, structural_stop)
+        )
+        # A LONG stop can be pushed under zero by a wide ATR on a low-priced instrument.
+        # Fail closed here rather than letting AnchorBand raise inside the detector.
+        if stop_price <= 0 or structural_stop <= 0:
+            return None
+        stop_band = (
+            AnchorBand(structural_stop, structural_stop, stop_price)
+            if self.side is Side.SHORT
+            else AnchorBand(stop_price, structural_stop, structural_stop)
+        )
         breakout_depth_atr = abs(trigger.close - broken_level) / atr
 
         tf_seconds = int((trigger.close_time - trigger.open_time).total_seconds())
@@ -403,8 +463,14 @@ class _DirectionalA6StructureDetector:
             "bounce_vol_decay_pct": bounce_vol_decay_pct,
             "rsi_short_min": rsi_short_min,
             "rsi_long_max": rsi_long_max,
-            "max_funding_rate": max_funding,
+            # Renamed with the demotion (2026-09-05): this is the "crowded funding" label
+            # boundary, no longer a maximum admissible funding rate. The name is part of
+            # the anchor-identity fingerprint on purpose — detections produced under the
+            # blocking gate must not share an identity with detections produced under the
+            # evidence-only read.
+            "funding_crowded_rate": funding_crowded_rate,
             "atr_sl_mult": sl_mult,
+            "structure_stop_buffer_atr": structure_stop_buffer_atr,
             "ttl_bars": ttl_bars,
             "side": self.side.value,
         }
@@ -437,9 +503,13 @@ class _DirectionalA6StructureDetector:
             role=(LevelRole.RESISTANCE if self.side is Side.SHORT else LevelRole.SUPPORT),
             band=stop_band,
             source=(
-                f"legacy_breakdown_swing_stop:broken_ema20_plus_atr_mult={sl_mult:.12g}"
+                "breakdown_swing_stop:farther_of_broken_ema20_atr_mult="
+                f"{sl_mult:.12g}_and_rejected_bounce_high_buffer="
+                f"{structure_stop_buffer_atr:.12g}"
                 if self.side is Side.SHORT
-                else f"breakout_swing_stop:broken_ema20_minus_atr_mult={sl_mult:.12g}"
+                else "breakout_swing_stop:farther_of_broken_ema20_atr_mult="
+                f"{sl_mult:.12g}_and_rejected_pullback_low_buffer="
+                f"{structure_stop_buffer_atr:.12g}"
             ),
             owner_strategy_id=_STRATEGY,
             frame_id=context.snapshot.frame_id,
@@ -456,11 +526,19 @@ class _DirectionalA6StructureDetector:
             "prior_window_excludes_trigger": True,
             "timeframe": Timeframe.M15.value,
             "config_fingerprint": fingerprint,
+            # Funding evidence (never a gate — see the demotion note above). Three reads:
+            # the raw rate, which crowd it labels, and whether the carry pays this side.
             "funding_rate": funding,
+            "funding_crowded_rate": funding_crowded_rate,
+            "funding_crowd": funding_crowd,
+            "funding_carry_favors_side": funding_carry_favors_side,
             "ema20_1h": ema20_1h,
             "ema20_15m": ema20_15m,
             "prior_bar_close": previous.close,
             "prior_bar_high": previous.high,
+            # The LONG mirror's structural coordinate (the rejected pullback low), so both
+            # sides report the extreme their stop is measured from.
+            "prior_bar_low": previous.low,
             "pullback_proximity": abs(previous.close - ema20_15m) / ema20_15m,
             "pullback_proximity_atr": (ema20_15m - previous.close) / atr,
             "bounce_leg_atr": bounce_leg_atr,
@@ -471,6 +549,11 @@ class _DirectionalA6StructureDetector:
             "ema50_4h": ema50_4h,
             "atr_15m": atr,
             "break_depth_atr": breakout_depth_atr,
+            # Both stop candidates, so which one bound is recoverable after the frame.
+            "atr_stop": atr_stop,
+            "structural_stop": structural_stop,
+            "stop_price": stop_price,
+            "stop_is_structural": stop_price == structural_stop,
             "bounce_vol_pct": vol_state.vol_pct,
             "setup_volume_decayed": volume_decayed,
             (
@@ -509,9 +592,11 @@ class _DirectionalA6StructureDetector:
             anchor_id=None,
             micro_anchors=(leg_anchor, stop_anchor),
             invalidation_hint=(
-                "a closed 15m bar recovers above the breakdown ATR stop"
+                "a closed 15m bar recovers above the breakdown stop "
+                "(the farther of the ATR buffer and the rejected bounce high)"
                 if self.side is Side.SHORT
-                else "a closed 15m bar loses the breakout ATR stop"
+                else "a closed 15m bar loses the breakout stop "
+                "(the farther of the ATR buffer and the rejected pullback low)"
             ),
             expires_at=expires_at,
         )

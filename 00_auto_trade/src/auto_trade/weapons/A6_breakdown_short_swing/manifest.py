@@ -127,11 +127,16 @@ SPEC = StrategySpec(
         ),
     ),
     parameters={
-        # breakdown_signal.py:88 max_funding_rate (current mode). WPN-1 keeps both the
-        # value and the gate DIRECTION; only the boundary is a dial. Flipping the sign is
-        # a measurement decision (split realised R by funding sign using
-        # shadow_account_fills.allocated_funding_quote), not a code-reading decision.
-        "a6_max_funding_rate": 0.0005,
+        # Was ``a6_max_funding_rate`` (breakdown_signal.py:88, "current" mode) — a SHORT
+        # block above this rate. 2026-09-05 게이트 감사 demoted it to evidence: the block
+        # fired in exactly the crowd state the short thesis wants (positive funding = a
+        # crowded long side, which also pays the short to hold) and existed on one side
+        # only. Same number, new job — it is now the boundary of the "crowded" LABEL that
+        # goes into the detection facts, applied symmetrically to both signs, and it
+        # blocks nothing. The sign question is still open and still belongs to a
+        # measurement (split realised R by funding sign using
+        # shadow_account_fills.allocated_funding_quote), which the evidence facts now feed.
+        "a6_funding_crowded_rate": 0.0005,
         "a6_ema_period_15m": float(_EMA_PERIOD_15M),  # :146 ema_series(closes_15m, 20)
         "a6_ema_period_1h": float(_EMA_PERIOD_1H),  # :121 ema_series(closes_1h, 20)
         # :165-166 ema20_4h/ema50_4h. WPN-1 turns the legacy strong-uptrend BLOCK into a
@@ -173,8 +178,8 @@ SPEC = StrategySpec(
         "a6_bounce_vol_decay_pct": 10.0,
         # tier_thresholds.yaml:56 btc.scalp.neutral.rsi_short[0] = 30 (live cell).
         "a6_rsi_short_min": 30.0,
-        # LONG mirror: overbought breakout exhaustion ceiling. Funding remains advisory-only
-        # for LONG until realised-R evidence supports a directional gate.
+        # LONG mirror: overbought breakout exhaustion ceiling. (Funding is advisory-only on
+        # BOTH sides since 2026-09-05 — the asymmetry that made this note necessary is gone.)
         "a6_rsi_long_max": 70.0,
         # tier_thresholds.yaml:59,105 btc.{scalp,swing}.neutral.atr_sl_mult = 1.50 (both
         # neutral cells; only the "off" regime is 1.80). The slice brief cited "1.80",
@@ -183,6 +188,13 @@ SPEC = StrategySpec(
         # brief's doctrine forbids, so the live neutral cell (1.50) is used. Flagged to
         # the lead for confirmation.
         "a6_atr_sl_mult": 1.50,
+        # Buffer past the rejected dead-cat extreme before that extreme counts as reclaimed
+        # (2026-09-05 게이트 감사 — the stop is now the farther of this structural line and
+        # the ATR buffer above). NOT a new invented magnitude: it is the same touch
+        # tolerance the rejection premise already applies to the same geometry
+        # (``a6_ema_touch_atr`` = 0.25, whose evidence is the replay note above), so a wick
+        # that merely grazes the bounce extreme does not read as a reclaim.
+        "a6_structure_stop_buffer_atr": 0.25,
         # 15m = the calibrated ATR/RSI/bounce analysis window (unchanged by the EMA
         # warm-up contract); 1h/4h = the warm-up windows their EMAs oblige.
         "a6_lookback_bars_15m": float(_LOOKBACK_15M),

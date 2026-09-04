@@ -375,7 +375,9 @@ from tests.auto_trade.risk.test_engine import (  # noqa: E402
 _ENGINE_NOW = datetime(2026, 7, 16, 12, 2, tzinfo=timezone.utc)
 # risk_fraction(=style_base_r day 0.01) / target 0.02 = 0.5 → 평시 stop 50%, 정상 통과.
 # 이전 형태(명목가만 ×0.5)면 0.01/0.01 = 1.0 → (0,1) 이탈 → notional_policy_unusable.
-_DENY_BOUND_LIMITS = RiskLimits(target_notional_fraction=0.02)
+# 2026-09-05: 06 에 RR 하한(기본 1.2)이 생겼다. 이 픽스처는 명목가 2% (스톱 50%) 대 보상 7.9% =
+# RR 0.158 로 hazard 배수 계약만 잠그므로, RR 축은 명시적으로 그 아래로 낮춰 둔다(기하 불변).
+_DENY_BOUND_LIMITS = RiskLimits(target_notional_fraction=0.02, min_reward_to_risk=0.15)
 
 
 def _decide(limits: RiskLimits):

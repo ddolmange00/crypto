@@ -13,7 +13,6 @@ from auto_trade.strategy.detector import (
 )
 from auto_trade.strategy.models import Side, SignalDetection, StrategyOpinion
 from auto_trade.strategy.requirements import requirement_disqualifiers
-from auto_trade.strategy.spec import StrategyState
 
 
 #: 무기 다이얼이 detector 의 런타임 도메인 밖일 때(예: 하한이 배타인데 그 값을 줬을 때) 이
@@ -40,7 +39,11 @@ class StrategyEvaluator:
         situation_hint: str,
     ) -> Tuple[StrategyOpinion, ...]:
         spec = context.strategy
-        if spec.state is not StrategyState.ACTIVE:
+        # PASSIVE_OBSERVE 는 여기서 ACTIVE 와 **구분되지 않는다**: 탐지·의견·원장 셀을 그대로
+        # 생산한다(관측이 이 상태의 존재 이유다). 차단은 04 경계 한 곳에서만 일어난다
+        # (``scenario/materializer.py`` — ``StrategyState.may_materialize``). 여기서 빈 튜플을
+        # 돌려주면 그 무기의 셀이 분모에서 사라져 강등 = 표본 소실이 되어버린다(C8).
+        if not spec.state.runs_detectors:
             return ()
         requirement_failures = requirement_disqualifiers(context)
         # A declared observation requirement failed -> the whole roster is skipped (fail-closed: a
