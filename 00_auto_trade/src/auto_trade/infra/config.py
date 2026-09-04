@@ -286,10 +286,12 @@ NUMERIC_TUNING_KEYS = frozenset(
         "macro.risk_neutral_band",
         "macro.hold_floor_r",
         # V-4 방향별 노출 예산 (대표님 2026-09-05 채택 설계): 롱 R 합 / 숏 R 합의 상한과
-        # 넷(|롱−숏|) 상한. 기본 *값*은 consumer 소유(``observe/market_view.py``
-        # ``DEFAULT_MAX_SIDE_R`` / ``DEFAULT_MAX_NET_R`` = 2.0) — 다른 다이얼과 동일 규약.
+        # gross(롱+숏) 상한. R = 기준 트레이드 1건의 리스크 배수(``max(style_base_r)``).
+        # 기본 *값*은 consumer 소유(``observe/market_view.py`` ``DEFAULT_MAX_SIDE_R`` = 2.0 /
+        # ``DEFAULT_MAX_GROSS_R`` = 3.0) — 다른 다이얼과 동일 규약. (구 ``max_net_r`` 은 양측 상한
+        # 아래서 항진명제라 폐기 — 등록 안 된 키는 부팅 실패이므로 옛 파일은 여기서 잡힌다.)
         "market_view.max_side_r",
-        "market_view.max_net_r",
+        "market_view.max_gross_r",
     }
 )
 NUMERIC_TUNING_BOUNDS = MappingProxyType(
@@ -500,7 +502,7 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         # 봉쇄"라 다이얼이 아니라 정책 변경이다. 상한 10R = 3심볼 북에서 그 값이면 예산이
         # 무의미해지는 선(현재 2R 의 5배)이라 오타 차단선으로만 쓴다. 조이는 방향은 항상 허용.
         "market_view.max_side_r": (0.0, 10.0),
-        "market_view.max_net_r": (0.0, 10.0),
+        "market_view.max_gross_r": (0.0, 10.0),
     }
 )
 

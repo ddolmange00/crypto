@@ -39,7 +39,7 @@ from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Tuple
 from auto_trade.app.types import DEFAULT_SCAN_INTERVAL_SECONDS
 from auto_trade.entry.execution_policy import entry_region_verdict
 from auto_trade.observe.market_view import (
-    DEFAULT_MAX_NET_R,
+    DEFAULT_MAX_GROSS_R,
     DEFAULT_MAX_SIDE_R,
     SHARED_MARKET_VIEW_HOLDER,
     SIDE_LONG,
@@ -72,6 +72,12 @@ DEFER_OUTBOX_CONFLICT = "outbox_conflict"
 DEFER_MARKET_VIEW_NOT_SELECTED = "market_view:not_selected"
 #: V-4: admitting this candidate would push the directional R budget past its ceiling.
 DEFER_MARKET_VIEW_EXPOSURE = "market_view:exposure_budget"
+#: Roster defence-in-depth: the intent's weapon no longer holds ENTERING rights (demoted to
+#: ``PASSIVE_OBSERVE`` or disabled after the scenario was written). ``scenario/materializer``
+#: guards NEW candidates only; a durable scenario that predates the demotion would otherwise keep
+#: entering through its READY intents until its TTL. Held, never admitted — the scenario expires
+#: on its own clock.
+DEFER_STRATEGY_NOT_ENTERING = "strategy:not_entering"
 
 #: Reservation states that still hold risk, mirroring ``risk/heat._ACTIVE_RESERVATIONS`` — one
 #: definition of "a live claim" for heat and for the directional budget (a second, drifting copy is
@@ -85,11 +91,14 @@ _ACTIVE_RESERVATIONS = frozenset(
     }
 )
 
-#: How stale a published :class:`MarketView` may be before the gate stops selecting on it. Two scan
-#: ticks: the view is republished every scan tick, so one missed tick is a blip while two mean the
-#: producer is down and the "strongest alt" it names may no longer be strongest at all. Expiry does
-#: NOT tighten anything — it releases the rule (see ``_resolve_market_view``).
-DEFAULT_MARKET_VIEW_MAX_AGE = timedelta(seconds=2 * DEFAULT_SCAN_INTERVAL_SECONDS)
+#: How stale a published :class:`MarketView` may be before the gate stops selecting on it, measured
+#: from the view's ``tick_as_of`` (the scan tick's START). The view is republished at every tick's
+#: END, so from the stamp "two missed publications" is two cadences plus the tick's own duration —
+#: three cadences. One missed tick is a blip; two mean the producer is down and the "strongest
+#: alt" it names may no longer be strongest at all. Expiry does NOT tighten anything — it releases
+#: the rule (see ``_resolve_market_view``). Bootstrap derives the live value from the CONFIGURED
+#: ``app.scan_interval_seconds``; this constant only serves callers that inject nothing.
+DEFAULT_MARKET_VIEW_MAX_AGE = timedelta(seconds=3 * DEFAULT_SCAN_INTERVAL_SECONDS)
 
 
 @dataclass(frozen=True)
@@ -149,8 +158,10 @@ class ArbiterOpportunityGate:
         arbiter: Optional[OpportunityArbiter] = None,
         market_view_reader=SHARED_MARKET_VIEW_HOLDER.latest,
         market_view_max_age: timedelta = DEFAULT_MARKET_VIEW_MAX_AGE,
+        exposure_unit_r_fraction: Optional[float] = None,
         max_side_r: float = DEFAULT_MAX_SIDE_R,
-        max_net_r: float = DEFAULT_MAX_NET_R,
+        max_gross_r: float = DEFAULT_MAX_GROSS_R,
+        demoted_strategy_ids: Optional[frozenset] = None,
     ) -> None:
         if depth_limit < 1:
             raise ValueError("depth_limit must be positive")
@@ -174,9 +185,17 @@ class ArbiterOpportunityGate:
         self._arbiter = arbiter or OpportunityArbiter()
         # V-3/V-4 (2026-09-05 대표님 채택 설계). The cross-symbol universe rule: BTC 고정 + 롱/숏
         # 각각 상대강도 1위/최하위 = 세 심볼, plus the per-direction R budget (롱 ≤ 2R, 숏 ≤ 2R,
-        # 넷 ≤ 2R). Both are PRE-SELECTION membership rules applied before arbitration; neither
-        # scales a size (06 keeps sole ownership of that) and neither can approve anything 06 would
-        # not. ``market_view_reader=None`` disables the rule outright.
+        # gross ≤ 3R; R = one unit trade's risk fraction, see ``exposure_unit_r_fraction``). Both
+        # are PRE-SELECTION membership rules applied before arbitration; neither scales a size (06
+        # keeps sole ownership of that) and neither can approve anything 06 would not.
+        # ``market_view_reader=None`` disables the rule outright.
+        #
+        # THE UNIT (safety + quant REFUTE S1, 2026-09-05). ``exposure_unit_r_fraction`` is what one
+        # R means as a fraction of equity. ``None`` derives it from ``limits.style_base_r`` (the
+        # largest base — so "2R" is never tighter than two full-size trades of any style); a
+        # caller whose limits carry no ``style_base_r`` must pass it explicitly. Dividing risk cash
+        # by bare equity (the first cut) can never exceed the 6% heat cap, so the 2.0 ceiling was
+        # unreachable and the approved guard was inert.
         #
         # The default reader is the process-wide holder the scan lane publishes to
         # (``observe/market_view.SHARED_MARKET_VIEW_HOLDER``) — see that module's note on why the
@@ -185,13 +204,33 @@ class ArbiterOpportunityGate:
             raise ValueError("market_view_reader must be callable or None")
         if market_view_max_age <= timedelta(0):
             raise ValueError("market_view_max_age must be positive")
-        for name, value in (("max_side_r", max_side_r), ("max_net_r", max_net_r)):
+        for name, value in (("max_side_r", max_side_r), ("max_gross_r", max_gross_r)):
             if not math.isfinite(value) or value <= 0:
                 raise ValueError(f"{name} must be finite and positive")
+        if exposure_unit_r_fraction is None:
+            style_base_r = getattr(limits, "style_base_r", None)
+            if not style_base_r:
+                raise ValueError(
+                    "exposure_unit_r_fraction is required when limits carry no style_base_r"
+                )
+            exposure_unit_r_fraction = max(float(v) for v in style_base_r.values())
+        if not math.isfinite(exposure_unit_r_fraction) or exposure_unit_r_fraction <= 0:
+            raise ValueError("exposure_unit_r_fraction must be finite and positive")
+        # A DENY-list of weapons the arsenal knows but that hold no entering rights (PASSIVE /
+        # disabled), not an allow-list of entering ones: an id the arsenal has never heard of is
+        # not the failure class this guards (the arsenal is the only scenario producer), and an
+        # allow-list would fail CLOSED the moment a harness pins a fixture arsenal different from
+        # the runtime's — the "cannot see, therefore trade nothing" regression this gate forbids.
+        if demoted_strategy_ids is not None and not isinstance(
+            demoted_strategy_ids, frozenset
+        ):
+            raise ValueError("demoted_strategy_ids must be a frozenset or None")
         self._market_view_reader = market_view_reader
         self._market_view_max_age = market_view_max_age
+        self._exposure_unit_r_fraction = float(exposure_unit_r_fraction)
         self._max_side_r = float(max_side_r)
-        self._max_net_r = float(max_net_r)
+        self._max_gross_r = float(max_gross_r)
+        self._demoted_strategy_ids = demoted_strategy_ids or frozenset()
         # E-5 로그 래치 — 마지막으로 기록한 outbox 점유 상태(심볼·점유 intent·밀린 시나리오).
         # 관측 전용이라 판정에 닿지 않고, 프로세스 로컬이라 재기동 시 한 줄 더 나올 뿐이다.
         self._logged_outbox_conflicts: frozenset = frozenset()
@@ -308,6 +347,15 @@ class ArbiterOpportunityGate:
                     deferred[item.key] = DEFER_OUTBOX_CONFLICT
                 outbox_conflicts.append((symbol, occupancy[symbol], scenario_id))
                 continue
+            # Roster defence-in-depth (see DEFER_STRATEGY_NOT_ENTERING). Checked first: a demoted
+            # weapon's leftover scenario must not even be priced.
+            if (
+                self._demoted_strategy_ids
+                and items[0].intent.strategy_id in self._demoted_strategy_ids
+            ):
+                for item in items:
+                    deferred[item.key] = DEFER_STRATEGY_NOT_ENTERING
+                continue
             side_value = self._intent_side(items[0].intent)
             # V-3 universe membership. Checked BEFORE assembly: a symbol that is not in this tick's
             # book should not be costing the gate two live public GETs to price.
@@ -342,9 +390,11 @@ class ArbiterOpportunityGate:
                     breach = exposure_budget_breach(
                         base_exposure,
                         side_value,
-                        candidate.provisional_risk_cash / portfolio.equity,
+                        # Same unit as ``base_exposure``: R = risk cash / (equity x unit fraction).
+                        candidate.provisional_risk_cash
+                        / (portfolio.equity * self._exposure_unit_r_fraction),
                         max_side_r=self._max_side_r,
-                        max_net_r=self._max_net_r,
+                        max_gross_r=self._max_gross_r,
                     )
                     if breach is not None:
                         for item in items:
@@ -541,7 +591,11 @@ class ArbiterOpportunityGate:
                 for reservation in portfolio.reservations
                 if reservation.state in _ACTIVE_RESERVATIONS
             )
-            return side_exposure(claims, portfolio.equity)
+            return side_exposure(
+                claims,
+                portfolio.equity,
+                unit_risk_fraction=self._exposure_unit_r_fraction,
+            )
         except Exception as exc:  # noqa: BLE001 — see _resolve_market_view on fail-open
             logger.warning(
                 "opportunity gate: directional exposure unreadable — budget not applied "
@@ -752,5 +806,6 @@ __all__ = [
     "DEFER_MARKET_VIEW_EXPOSURE",
     "DEFER_MARKET_VIEW_NOT_SELECTED",
     "DEFER_OUTBOX_CONFLICT",
+    "DEFER_STRATEGY_NOT_ENTERING",
     "PendingEntryIntent",
 ]

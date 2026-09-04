@@ -117,3 +117,43 @@ def test_a_break_older_than_the_scan_window_no_longer_fires() -> None:
     volumes = volumes + [100.0] * filler
 
     assert BreakoutAcceptanceDetector().evaluate(_context(closes, lows, highs, volumes)) is None
+
+
+def _after_acceptance(latest_close: float, latest_low: float, latest_high: float):
+    """종전 3봉 배열 뒤에 레벨과 무관한 2봉을 붙인다 — 수용봉은 과거에 박제되고 최신봉만 달라진다.
+
+    두 봉 모두 경계 위에서 마감하므로 그 봉들 자신은 돌파봉이 될 수 없고(돌파 = 아래→위 전환),
+    돌파봉은 여전히 ``_RETEST_SCAN_BARS`` 창 안이다.
+    """
+    closes, lows, highs, volumes = _immediate_retest()
+    return (
+        closes + [101.4, latest_close],
+        lows + [101.2, latest_low],
+        highs + [101.7, latest_high],
+        volumes + [100.0, 100.0],
+    )
+
+
+def test_a_setup_whose_latest_bar_has_run_past_the_extension_cap_no_longer_fires() -> None:
+    """수용은 과거 봉이 증명하되 **지금** 쫓을 만한지는 최신봉이 말한다(2026-09-05 quant REFUTE
+    S2-5). 최신 종가 104.0 = 경계 대비 +2.97% > ``breakout_max_close_extension_fraction`` 2%."""
+    assert (
+        BreakoutAcceptanceDetector().evaluate(_context(*_after_acceptance(104.0, 103.5, 104.5)))
+        is None
+    )
+
+
+def test_a_setup_whose_latest_bar_closed_back_through_the_boundary_no_longer_fires() -> None:
+    """수용 뒤 경계 아래로 되돌아 마감 = 수용 실패. 과거 수용봉이 그 사실을 덮지 못한다."""
+    assert (
+        BreakoutAcceptanceDetector().evaluate(_context(*_after_acceptance(100.5, 100.2, 101.3)))
+        is None
+    )
+
+
+def test_a_setup_whose_latest_bar_still_sits_inside_the_extension_cap_fires() -> None:
+    """대조군 — 가드는 과차단이 아니다: 최신 종가 101.8(+0.79%) 이면 그대로 발화한다."""
+    assert (
+        BreakoutAcceptanceDetector().evaluate(_context(*_after_acceptance(101.8, 101.5, 102.0)))
+        is not None
+    )

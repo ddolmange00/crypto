@@ -434,8 +434,18 @@ def resolve_management_charter(
     # itself calls noise (see :data:`_GIVEBACK_LADDER` for the arithmetic that forced it). It is a
     # unit-coherence constraint, not a dial — the multiple is the injected ``noise_floor_atr_mult``.
     giveback_noise_floor_r = book.noise_floor_atr_mult / kappa
+    # PRODUCT CLAMP (2026-09-05 quant S2-4 / safety S2-5, same finding). ``kind_mult`` is formed
+    # from ``q75(peak_giveback_r) / book.giveback_cap_r`` — but every position in that census was
+    # itself capped at ``book x kappa_scale_i``, so the quantile already carries the cohort's
+    # average kappa scaling and multiplying ``kappa_scale`` in again counts it twice. The full
+    # fix is a kappa-normalized denominator in the census (``learn/excursion_stats``); until that
+    # lands the PRODUCT is held to the same ``[_G_MIN, _G_MAX]`` band each factor honours, so the
+    # reachable ceiling stays ``1.6 x book`` — where it was before the coefficient was wired
+    # (``kind_mult`` == 1) — instead of growing to ``1.6 x 1.6 = 2.56 x book``. With ``kind_mult``
+    # == 1 this is byte-identical to the pre-coefficient charter.
     giveback_cap_r = max(
-        book.giveback_cap_r * kind_mult * kappa_scale, giveback_noise_floor_r
+        book.giveback_cap_r * _clamp(kind_mult * kappa_scale, _G_MIN, _G_MAX),
+        giveback_noise_floor_r,
     )
     giveback_ladder = tuple(
         (proof_r * peak_mult, max(giveback_cap_r * cap_mult, giveback_noise_floor_r))

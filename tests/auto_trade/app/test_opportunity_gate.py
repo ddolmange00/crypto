@@ -87,6 +87,8 @@ def _gate(
             max_symbol_notional_fraction=0.3,
             max_trade_risk_fraction=0.02,
             max_fill_risk_drift=1.8,
+            # the exposure budget's R unit is derived from here when not injected
+            style_base_r={"scalp": 0.005, "day": 0.01},
         ),
         depth_limit=100,
         feasibility_ttl=timedelta(seconds=30),

@@ -243,6 +243,10 @@ from auto_trade.observe.models import (
     timeframe_seconds,
 )
 from auto_trade.observe.sources.binance_rest import CROWD_TOP_DIVERGENCE_Z_FIELD
+from auto_trade.observe.sources.binance_streams import (
+    QUOTE_MID_BASIS,
+    SNAPSHOT_MARK_BASIS,
+)
 from auto_trade.observe.quality import FieldQuality, FreshnessPolicy
 from auto_trade.risk.hazard_sizing_policy import hazard_size_multiplier
 from auto_trade.risk.liquidation import projected_liquidation_price
@@ -3669,6 +3673,14 @@ class ManageExecutionPipeline:
             "reason": reason,
             "kill_epoch": kill_epoch,
             "mark": mark,
+            # WHICH DEFINITION THIS NUMBER IS (WS 2차, 2026-09-05). The runtime now holds two
+            # current-price definitions (``_live_price``), so a bare ``mark`` column in a durable
+            # ledger is ambiguous to any later reader. It is stamped ``snapshot_mark`` and NOT
+            # substituted with the live quote mid on purpose: ``drift_r`` below is defined as the
+            # move between THE FRAME MARK and the executing book, and swapping in a quote mid would
+            # silently collapse that measurement toward zero — the number would still be computable
+            # and would no longer mean what its name says.
+            "mark_basis": SNAPSHOT_MARK_BASIS,
             "favorable_r": favorable_r,
             "open_quantity": position.open_quantity,
             "disposition": disposition,
@@ -3860,6 +3872,54 @@ class ManageExecutionPipeline:
         ):
             return None
         return float(value)
+
+    def _live_price(self, symbol: str):
+        """The stream plane's freshest TRADEABLE mid for ``symbol``, or ``None`` to keep the mark.
+
+        WHY A SECOND PRICE EXISTS AT ALL (2026-09-05, WS 2차). ``_mark`` reads the coherent
+        snapshot's premiumIndex MARK, and the scan publishes that snapshot on a ~45s cadence while
+        this tick runs every ~5s — so roughly nine manage ticks re-answer every question against one
+        frozen price (the same arithmetic ``_record_decision``'s intra-frame suppression documents).
+        The public quote stream is <=1s old and is the same book ``execute/shadow`` walks, so for the
+        subset of questions that are genuinely about "right now" it is the better reading.
+
+        WHAT IT IS NOT. A mid is not a mark: they are different definitions (:data:`QUOTE_MID_BASIS`
+        vs :data:`SNAPSHOT_MARK_BASIS`) separated by the basis. So this returns a LABELLED reading
+        rather than a bare float, and every consumer below states which label it judged on. It is
+        deliberately NOT substituted into ``ManageFrame.mark_price``: the frame's mark anchors the
+        decision journal's point-in-time ``available_at`` at the frame watermark, and a price
+        received AFTER that watermark would backdate post-watermark knowledge into a digested record
+        (a lookahead) while making crash-retry availability wall-clock-varying — the exact conflict
+        the ``pending_since`` note at ``_record_decision`` records as a measured regression.
+
+        Duck-typed seam (``getattr``), exactly like the D6 census's ``local_book_census``: a REST
+        source, a replay source, or a reduce/protect-only test source has no such method and every
+        consumer then keeps the snapshot mark byte-identically.
+        """
+        reader = getattr(self._book_source, "live_quote_mid", None)
+        if not callable(reader):
+            return None
+        try:
+            reading = reader(symbol)
+        except Exception:  # noqa: BLE001 — an observation plane never aborts a protective tick
+            logger.warning("live quote mid unavailable symbol=%s", symbol, exc_info=True)
+            return None
+        if reading is None:
+            return None
+        mid = getattr(reading, "mid", None)
+        # The LABEL is validated, not assumed: an unlabelled (or differently-labelled) reading would
+        # let a consumer below record "quote_mid" over a number that is not one — the silent
+        # substitution this whole seam exists to prevent.
+        if (
+            getattr(reading, "basis", None) != QUOTE_MID_BASIS
+            or isinstance(mid, bool)
+            or not isinstance(mid, (int, float))
+            or not math.isfinite(mid)
+            or mid <= 0
+        ):
+            logger.debug("live quote mid rejected (unusable reading) symbol=%s", symbol)
+            return None
+        return reading
 
     def _valid_field_value(self, snapshot: SymbolSnapshot, name: str) -> Optional[float]:
         """A finite VALID positioning field value (any sign), or ``None`` to abstain (42i-e).
@@ -4957,17 +5017,49 @@ class ManageExecutionPipeline:
         if stop_price is None or quantity <= 0:
             return frozenset()
         if enforce_loss_side:
+            # WHICH PRICE THIS PREDICATE MEANS (WS 2차, 2026-09-05). "Would this stop fire the
+            # instant it is armed" is a question about the market RIGHT NOW — not about the frame the
+            # decision was taken on. ``mark`` is the coherent snapshot's premiumIndex mark, published
+            # on a ~45s cadence, so on a 5s tick this guard re-answered a stale question up to nine
+            # times per frame. The stream plane's top-of-book mid is <=1s old and is the SAME book
+            # ``execute/shadow`` resolves a stop against, so it answers the question actually asked.
+            #
+            # THE SUBSTITUTION IS CONFINED TO THIS PREDICATE, on purpose (§3-J). This is a pure
+            # defense-in-depth liveness check: it feeds no journal clock, no decision digest, no
+            # durable measurement and no fill economics. The ELECTED tighten LEVEL is still validated
+            # against the frame mark by ``build_tighten_directive`` (08) exactly as before — the
+            # judgment stays a pure function of its frame, which is what the 09 lane's point-in-time
+            # availability rests on.
+            #
+            # DIRECTION — it corrects BOTH ways, and both are the guard doing its job. A stop that
+            # the stale mark admitted but the live price has already crossed is now blocked (arming
+            # it would fire on arrival). A stop the stale mark refused because the price had since
+            # moved away is now admitted (that refusal was staleness, not protection). Definitions
+            # are named in the log so a post-hoc reader never has to guess which one decided.
+            live = self._live_price(position.symbol)
+            guard_price = float(live.mid) if live is not None else mark
+            guard_basis = live.basis if live is not None else SNAPSHOT_MARK_BASIS
             loss_side = (
-                stop_price < mark
+                stop_price < guard_price
                 if position.position_side is Side.LONG
-                else stop_price > mark
+                else stop_price > guard_price
             )
-            if not (math.isfinite(mark) and mark > 0 and loss_side):
+            if not (math.isfinite(guard_price) and guard_price > 0 and loss_side):
                 logger.info(
-                    "manage tighten skipped (stop not loss-side of mark) position=%s stop=%s mark=%s",
-                    position.entry_client_order_id, stop_price, mark,
+                    "manage tighten skipped (stop not loss-side of the current price) position=%s "
+                    "stop=%s price=%s basis=%s frame_mark=%s",
+                    position.entry_client_order_id, stop_price, guard_price, guard_basis, mark,
                 )
                 return frozenset()
+            if guard_basis != SNAPSHOT_MARK_BASIS:
+                # §3-O② — the substitution is never silent. One line per ARMED tighten (a rare event,
+                # not a per-tick log) stating the definition, its age, and the mark it displaced.
+                logger.info(
+                    "manage tighten loss-side verified on the live book position=%s stop=%s "
+                    "price=%s basis=%s age=%.2fs frame_mark=%s",
+                    position.entry_client_order_id, stop_price, guard_price, guard_basis,
+                    getattr(live, "age_seconds", float("nan")), mark,
+                )
         parents = self._funded_stop_parents(position)
         try:
             current_topology = plan_protection_topology(

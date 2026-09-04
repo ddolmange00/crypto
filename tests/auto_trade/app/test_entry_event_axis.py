@@ -375,14 +375,25 @@ from tests.auto_trade.risk.test_engine import (  # noqa: E402
 _ENGINE_NOW = datetime(2026, 7, 16, 12, 2, tzinfo=timezone.utc)
 # risk_fraction(=style_base_r day 0.01) / target 0.02 = 0.5 → 평시 stop 50%, 정상 통과.
 # 이전 형태(명목가만 ×0.5)면 0.01/0.01 = 1.0 → (0,1) 이탈 → notional_policy_unusable.
-# 2026-09-05: 06 에 RR 하한(기본 1.2)이 생겼다. 이 픽스처는 명목가 2% (스톱 50%) 대 보상 7.9% =
-# RR 0.158 로 hazard 배수 계약만 잠그므로, RR 축은 명시적으로 그 아래로 낮춰 둔다(기하 불변).
-_DENY_BOUND_LIMITS = RiskLimits(target_notional_fraction=0.02, min_reward_to_risk=0.15)
+# 2026-09-05: 06 에 RR 하한(기본 1.2)이 생겼다. 이 픽스처는 명목가 2% (스톱 50% = 50.0) 대 보상
+# 8.0(불리한 진입가 101 → 목표 109) = RR 8/51 = 0.157 로 hazard 배수 계약만 잠그므로, RR 축은
+# 명시적으로 그 아래로 낮춰 둔다(기하 불변). 같은 날 quant S1-2 로 집행 tail 이 **무장 스톱**(50.0)
+# 기준으로 환산되면서 픽스처 tail 0.18R = 9.0 이 불리한 진입가를 목표 위(109)로 밀어 보상이 0 이
+# 된다 — hazard 배수와 무관한 픽스처 잡음이므로 tail 은 0 으로 고정한다(밴드 상단 101 이 좌표).
+_DENY_BOUND_LIMITS = RiskLimits(target_notional_fraction=0.02, min_reward_to_risk=0.1)
 
 
 def _decide(limits: RiskLimits):
     return evaluate_entry_intent(
-        _intent(), _edge(), _feasibility(), _portfolio(), _bracket(), limits, _ENGINE_NOW
+        _intent(),
+        _edge(),
+        _feasibility(
+            spread_r=0.0, impact_tail_r=0.0, adverse_selection_r=0.0, gap_through_r=0.0
+        ),
+        _portfolio(),
+        _bracket(),
+        limits,
+        _ENGINE_NOW,
     )
 
 

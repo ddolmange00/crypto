@@ -20,6 +20,7 @@ from auto_trade.app.opportunity_gate import (
     DEFER_ARBITER,
     DEFER_MARKET_VIEW_EXPOSURE,
     DEFER_MARKET_VIEW_NOT_SELECTED,
+    DEFER_STRATEGY_NOT_ENTERING,
     ArbiterOpportunityGate,
     PendingEntryIntent,
 )
@@ -42,12 +43,27 @@ from tests.auto_trade.scenario.test_edge_arbiter import _edge, _feasibility
 
 NOW = datetime(2026, 9, 5, 12, 0, tzinfo=timezone.utc)
 EQUITY = 10_000.0
+#: One R = one unit trade's risk as a fraction of equity (the book's base day R). The budget
+#: counts unit trades, not equity fractions — see ``observe/market_view.side_exposure``.
+UNIT_R = 0.01
+
+
+def _r(units: float) -> float:
+    """Risk cash worth ``units`` R at this fixture's equity and unit (1R = 100 USDT)."""
+    return units * EQUITY * UNIT_R
 
 
 # ── fixtures ────────────────────────────────────────────────────────────────────────────
 
 
-def _pending(scenario_id, *, symbol="BTCUSDT", side=Side.LONG, leg_id="leg-1"):
+def _pending(
+    scenario_id,
+    *,
+    symbol="BTCUSDT",
+    side=Side.LONG,
+    leg_id="leg-1",
+    strategy_id="B_breakout_day",
+):
     return PendingEntryIntent(
         scenario_id=scenario_id,
         leg_id=leg_id,
@@ -56,6 +72,7 @@ def _pending(scenario_id, *, symbol="BTCUSDT", side=Side.LONG, leg_id="leg-1"):
             symbol=symbol,
             side=side,
             allocation_frac=0.5,
+            strategy_id=strategy_id,
         ),
     )
 
@@ -122,7 +139,17 @@ def _view(
     )
 
 
-def _gate(monkeypatch, *, arbiter, build, view=None, positions=(), reservations=()):
+def _gate(
+    monkeypatch,
+    *,
+    arbiter,
+    build,
+    view=None,
+    positions=(),
+    reservations=(),
+    demoted=None,
+    market_view_max_age=None,
+):
     portfolio = SimpleNamespace(
         equity=EQUITY,
         correlation_clusters={},
@@ -148,6 +175,13 @@ def _gate(monkeypatch, *, arbiter, build, view=None, positions=(), reservations=
         # Explicit holder per gate — never the process-wide default, so one test cannot
         # publish a universe another test then silently selects on.
         market_view_reader=holder.latest,
+        exposure_unit_r_fraction=UNIT_R,
+        demoted_strategy_ids=demoted,
+        **(
+            {}
+            if market_view_max_age is None
+            else {"market_view_max_age": market_view_max_age}
+        ),
     )
     monkeypatch.setattr(
         "auto_trade.app.opportunity_gate.project_heat",
@@ -249,6 +283,34 @@ def test_no_published_view_applies_no_selection(monkeypatch):
     assert DEFER_MARKET_VIEW_NOT_SELECTED not in set(report.deferred.values())
 
 
+def test_a_view_two_cadences_old_is_still_applied_under_the_default_shelf_life(monkeypatch):
+    """The view is stamped at tick START and published at tick END, so two missed publications
+    are ~3 cadences from the stamp (safety REFUTE S2-3): a 100s-old view at the 45s default is
+    still the live universe, not a stale one."""
+    gate = _gate(
+        monkeypatch,
+        arbiter=_SelectAll(),
+        build=_builder(),
+        view=_view(long_symbols=("BTCUSDT",), tick_as_of=NOW - timedelta(seconds=100)),
+    )
+    report = gate.admit([_pending("scn-sol", symbol="SOLUSDT")], now=NOW)
+    assert report.deferred == {("scn-sol", "leg-1"): DEFER_MARKET_VIEW_NOT_SELECTED}
+
+
+def test_the_shelf_life_follows_the_injected_cadence(monkeypatch):
+    """Bootstrap injects 3 x the CONFIGURED scan interval; a slower scan must not switch the rule
+    off by making every view look stale."""
+    gate = _gate(
+        monkeypatch,
+        arbiter=_SelectAll(),
+        build=_builder(),
+        view=_view(long_symbols=("BTCUSDT",), tick_as_of=NOW - timedelta(seconds=500)),
+        market_view_max_age=timedelta(seconds=3 * 200),
+    )
+    report = gate.admit([_pending("scn-sol", symbol="SOLUSDT")], now=NOW)
+    assert report.deferred == {("scn-sol", "leg-1"): DEFER_MARKET_VIEW_NOT_SELECTED}
+
+
 def test_a_stale_view_applies_no_selection(monkeypatch):
     """A dead scan lane must not keep a frozen universe alive past its shelf life."""
     gate = _gate(
@@ -306,17 +368,56 @@ def test_selection_never_overrides_the_arbiter(monkeypatch):
     assert report.deferred == {("scn-eth", "leg-1"): DEFER_ARBITER}
 
 
+# ── roster defence-in-depth: a demoted weapon's leftover scenario never enters ───────────
+
+
+def test_a_scenario_from_a_weapon_that_lost_entering_rights_is_held_not_priced(monkeypatch):
+    """The materializer guards NEW candidates only; a durable scenario written before a weapon was
+    demoted to PASSIVE_OBSERVE would otherwise enter through its READY intents until its TTL
+    (safety REFUTE S2-7). Held before assembly — it costs no live GET either.
+
+    The rule is a DENY-list of demoted ids (fail-open for anything the arsenal never named): an
+    id outside the runtime's arsenal — a harness's pinned fixture weapon — still enters."""
+    assembled: list = []
+    gate = _gate(
+        monkeypatch,
+        arbiter=_SelectAll(),
+        build=_builder(assembled),
+        view=None,
+        demoted=frozenset({"L2_orderblock_retest_day", "C1_range_fade_swing"}),
+    )
+    report = gate.admit(
+        [
+            _pending("scn-b", strategy_id="B_breakout_day"),
+            _pending("scn-l2", symbol="ETHUSDT", strategy_id="L2_orderblock_retest_day"),
+            _pending("scn-fx", symbol="XRPUSDT", strategy_id="fixture_only_strat"),
+        ],
+        now=NOW,
+    )
+    assert report.admitted == {("scn-b", "leg-1"), ("scn-fx", "leg-1")}
+    assert report.deferred == {("scn-l2", "leg-1"): DEFER_STRATEGY_NOT_ENTERING}
+    assert sorted(item[0] for item in assembled) == ["scn-b", "scn-fx"]
+
+
+def test_without_an_injected_roster_the_gate_applies_no_roster_rule(monkeypatch):
+    gate = _gate(monkeypatch, arbiter=_SelectAll(), build=_builder(), view=None, demoted=None)
+    report = gate.admit(
+        [_pending("scn-l2", strategy_id="L2_orderblock_retest_day")], now=NOW
+    )
+    assert report.admitted == {("scn-l2", "leg-1")}
+
+
 # ── V-4 directional exposure budget ─────────────────────────────────────────────────────
 
 
 def test_a_candidate_that_fits_the_budget_is_admitted(monkeypatch):
-    """Book at 1.9R long + a 0.01R candidate = 1.91R — inside both the side and net ceilings."""
+    """Book at 0.9R long + a 1R candidate = 1.9R — inside both the side and gross ceilings."""
     gate = _gate(
         monkeypatch,
         arbiter=_SelectAll(),
-        build=_builder(),  # risk_cash = 100.0 = 0.01R of the 10,000 equity
+        build=_builder(),  # risk_cash = 100.0 = exactly 1R at 10,000 equity x 1% unit
         view=None,
-        positions=(_position("BTCUSDT", Side.LONG, 1.9 * EQUITY),),
+        positions=(_position("BTCUSDT", Side.LONG, _r(0.9)),),
     )
     report = gate.admit([_pending("scn-btc")], now=NOW)
     assert report.admitted == {("scn-btc", "leg-1")}
@@ -330,11 +431,11 @@ def test_the_side_ceiling_defers_the_candidate_that_would_cross_it(monkeypatch):
         arbiter=_SelectAll(),
         build=lambda intent, portfolio, now, **kw: (
             _candidate(intent.scenario_id, symbol=intent.symbol, side=intent.side,
-                       risk_cash=0.2 * EQUITY),
+                       risk_cash=_r(0.2)),
             now,
         ),
         view=None,
-        positions=(_position("BTCUSDT", Side.LONG, 1.9 * EQUITY),),
+        positions=(_position("BTCUSDT", Side.LONG, _r(1.9)),),
     )
     report = gate.admit([_pending("scn-btc")], now=NOW)
     assert report.admitted == frozenset()
@@ -348,11 +449,11 @@ def test_the_opposite_side_is_admitted_against_the_same_lopsided_book(monkeypatc
         arbiter=_SelectAll(),
         build=lambda intent, portfolio, now, **kw: (
             _candidate(intent.scenario_id, symbol=intent.symbol, side=intent.side,
-                       risk_cash=0.2 * EQUITY),
+                       risk_cash=_r(0.2)),
             now,
         ),
         view=None,
-        positions=(_position("BTCUSDT", Side.LONG, 1.9 * EQUITY),),
+        positions=(_position("BTCUSDT", Side.LONG, _r(1.9)),),
     )
     report = gate.admit(
         [_pending("scn-eth", symbol="ETHUSDT", side=Side.SHORT)], now=NOW
@@ -364,7 +465,7 @@ def test_active_reservations_are_charged_and_released_ones_are_not(monkeypatch):
     """One definition of "a live claim" — the same population ``project_heat`` sums."""
     build = lambda intent, portfolio, now, **kw: (  # noqa: E731 — table-style stub
         _candidate(intent.scenario_id, symbol=intent.symbol, side=intent.side,
-                   risk_cash=0.2 * EQUITY),
+                   risk_cash=_r(0.2)),
         now,
     )
     charged = _gate(
@@ -372,7 +473,7 @@ def test_active_reservations_are_charged_and_released_ones_are_not(monkeypatch):
         arbiter=_SelectAll(),
         build=build,
         view=None,
-        reservations=(_reservation("BTCUSDT", Side.LONG, 1.9 * EQUITY),),
+        reservations=(_reservation("BTCUSDT", Side.LONG, _r(1.9)),),
     )
     assert charged.admit([_pending("scn-a")], now=NOW).deferred == {
         ("scn-a", "leg-1"): DEFER_MARKET_VIEW_EXPOSURE
@@ -385,7 +486,7 @@ def test_active_reservations_are_charged_and_released_ones_are_not(monkeypatch):
         view=None,
         reservations=(
             _reservation(
-                "BTCUSDT", Side.LONG, 1.9 * EQUITY, state=ReservationState.RELEASED
+                "BTCUSDT", Side.LONG, _r(1.9), state=ReservationState.RELEASED
             ),
         ),
     )
@@ -420,11 +521,11 @@ def test_both_rules_compose_selection_first_then_budget(monkeypatch):
         arbiter=_SelectAll(),
         build=lambda intent, portfolio, now, **kw: (
             _candidate(intent.scenario_id, symbol=intent.symbol, side=intent.side,
-                       risk_cash=0.2 * EQUITY),
+                       risk_cash=_r(0.2)),
             now,
         ),
         view=_view(long_symbols=("BTCUSDT", "ETHUSDT")),
-        positions=(_position("BTCUSDT", Side.LONG, 1.9 * EQUITY),),
+        positions=(_position("BTCUSDT", Side.LONG, _r(1.9)),),
     )
     report = gate.admit(
         [

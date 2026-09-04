@@ -40,16 +40,26 @@ from auto_trade.observe.orderbook_imbalance import (
 )
 from auto_trade.observe.quality import FieldQuality
 from auto_trade.observe.source_fields import INDEX_PRICE_FIELD, PRODUCER_MARK_FIELD
-from auto_trade.observe.sources.base import TransportResponse
+from auto_trade.observe.sources.base import CooldownRequired, TransportResponse
 from auto_trade.observe.sources.binance_rest import BinancePublicRestSource
 from auto_trade.observe.sources.binance_streams import (
     BOOK_TICKER_PREFER_MAX_AGE_SECONDS,
+    BOOK_TICKER_STREAM,
+    DEPTH_STREAM,
     KLINE_STREAMS,
+    LIVE_MID_PREFER_MAX_AGE_SECONDS,
     MARK_PREFER_MAX_AGE_SECONDS,
+    MARK_STREAM,
+    QUOTE_MID_BASIS,
+    SILENT_STREAM_OBSERVATION_FLOOR_SECONDS,
+    SNAPSHOT_MARK_BASIS,
     STREAM_SOURCE_NAME,
+    SUBSCRIBED_STREAMS,
+    LiveQuoteMid,
     MarketStreamCache,
     MarketStreamCollector,
     StreamBackedPublicSource,
+    silence_window_seconds,
 )
 
 NOW = datetime(2026, 9, 5, 12, 0, 0, tzinfo=timezone.utc)
@@ -211,10 +221,40 @@ def _book_ticker_frame(bid: str = "110001.0", ask: str = "110001.1") -> str:
     )
 
 
+def _depth_frame() -> str:
+    return json.dumps(
+        {
+            "stream": "btcusdt@depth@100ms",
+            "data": {
+                "e": "depthUpdate",
+                "E": _ms(EVENT_AT),
+                "s": "BTCUSDT",
+                "U": 100,
+                "u": 110,
+                "pu": 99,
+                "b": [["110000.0", "1.0"]],
+                "a": [["110000.1", "1.0"]],
+            },
+        }
+    )
+
+
 def _collector(cache: MarketStreamCache) -> MarketStreamCollector:
     return MarketStreamCollector(
         ("BTCUSDT",), cache=cache, clock=lambda: (NOW, MONOTONIC)
     )
+
+
+def _connected_collector(cache: MarketStreamCache) -> MarketStreamCollector:
+    """A collector in the state ``_loop`` leaves it in right after a successful connect.
+
+    ``_connected_monotonic`` / ``_subscribed`` are the two facts the silence judgment reads; the
+    socket itself is never opened in a unit test.
+    """
+    collector = _collector(cache)
+    collector._connected_monotonic = MONOTONIC
+    collector._subscribed = SUBSCRIBED_STREAMS
+    return collector
 
 
 # ── (a) lookahead 0: only a venue-CONFIRMED bar may enter the cache ─────────────────────────────
@@ -344,6 +384,7 @@ def test_dead_collector_leaves_every_read_byte_identical_to_the_rest_source() ->
         "BTCUSDT", Timeframe.M1, 2
     ) == rest.klines_with_received_time("BTCUSDT", Timeframe.M1, 2)
     assert streamed.local_book_census("BTCUSDT") is None
+    assert streamed.live_quote_mid("BTCUSDT") is None
     assert streamed_transport.paths == rest_transport.paths
 
 
@@ -422,6 +463,56 @@ def test_sequence_gap_unsyncs_the_book_and_schedules_a_resnapshot() -> None:
         "BTCUSDT", _snapshot(last_update_id=305, levels=10)
     )
     assert cache.local_book_census("BTCUSDT") is not None
+
+
+def test_a_venue_cooldown_parks_every_resnapshot_until_retry_after_has_elapsed(
+    monkeypatch,
+) -> None:
+    """429/418 on the weight-20 snapshot GET must back the WHOLE loop off (safety REFUTE S2-6),
+    not be swallowed and re-fired on the 5s cadence per symbol."""
+    import asyncio
+
+    import auto_trade.observe.sources.binance_streams as streams
+
+    monkeypatch.setattr(streams, "_WATCH_INTERVAL_SECONDS", 0.0)
+    cache = _live_cache()
+    clock = {"monotonic": MONOTONIC}
+    fetches: list[str] = []
+
+    def fetcher(symbol: str, limit: int):
+        fetches.append(symbol)
+        raise CooldownRequired(
+            status_code=429,
+            retry_after_seconds=30.0,
+            path="/fapi/v1/depth",
+            received_time=NOW,
+        )
+
+    collector = MarketStreamCollector(
+        ("BTCUSDT", "ETHUSDT"),
+        cache=cache,
+        clock=lambda: (NOW, clock["monotonic"]),
+        depth_snapshot_fetcher=fetcher,
+    )
+    for symbol in ("BTCUSDT", "ETHUSDT"):
+        cache.record_depth_event(symbol, _depth_event(100, 110, 99), received_at=NOW)
+        cache.record_depth_event(symbol, _depth_event(111, 120, 110), received_at=NOW)
+    assert cache.depth_snapshot_due("BTCUSDT", MONOTONIC)
+    assert cache.depth_snapshot_due("ETHUSDT", MONOTONIC)
+
+    async def drive() -> None:
+        task = asyncio.ensure_future(collector._resync_loop())
+        await asyncio.sleep(0.05)
+        # One fetch hit the cooldown; the second symbol was NOT tried and nothing re-fires while
+        # the venue's wait is running, however many loop passes elapse.
+        assert fetches == ["BTCUSDT"]
+        clock["monotonic"] = MONOTONIC + 31.0  # Retry-After (30s) elapsed
+        await asyncio.sleep(0.05)
+        assert len(fetches) >= 2  # resumed on its own once the wait was over
+        collector.request_stop()
+        await asyncio.wait_for(task, timeout=1.0)
+
+    asyncio.run(drive())
 
 
 def test_resnapshot_attempts_are_rate_limited_per_symbol() -> None:
@@ -535,6 +626,193 @@ def test_foreign_symbol_frames_are_ignored() -> None:
     assert cache.read_mark(
         "DOGEUSDT", monotonic_now=MONOTONIC, max_age_seconds=MARK_PREFER_MAX_AGE_SECONDS
     ) is None
+    # ... and it is not delivery evidence either: the census counts OUR subscriptions only.
+    assert cache.stream_deliveries() == {}
+
+
+# ── (e) subscribed != delivered: silent-stream isolation (WS 2차, 2026-09-05) ────────────────────
+
+
+def test_silence_window_is_derived_from_each_streams_own_cadence() -> None:
+    """The property that stops a healthy 15m lane being unsubscribed on its way to the dead one."""
+    assert silence_window_seconds(MARK_STREAM) == SILENT_STREAM_OBSERVATION_FLOOR_SECONDS
+    assert silence_window_seconds(DEPTH_STREAM) == SILENT_STREAM_OBSERVATION_FLOOR_SECONDS
+    # a 15m bar cannot be published more often than every 900s, so 300s of quiet proves nothing
+    assert silence_window_seconds(KLINE_STREAMS[Timeframe.M15]) == 1800.0
+    # an unrecognised name is never judged FASTER than a known event-driven one
+    assert silence_window_seconds("someFutureStream") >= 300.0
+
+
+def test_a_stream_that_delivers_nothing_is_judged_silent_after_its_own_window() -> None:
+    cache = _live_cache()
+    collector = _connected_collector(cache)
+    # the measured shape on this host: the quote/depth lanes answer, mark/kline never do
+    collector._ingest(_book_ticker_frame())
+    collector._ingest(_depth_frame())
+
+    assert collector.evaluate_silence(MONOTONIC + 1.0) == ()  # no window has elapsed yet
+
+    newly = collector.evaluate_silence(
+        MONOTONIC + silence_window_seconds(MARK_STREAM)
+    )
+
+    assert MARK_STREAM in newly
+    assert KLINE_STREAMS[Timeframe.M1] in newly
+    assert BOOK_TICKER_STREAM not in newly  # it delivered
+    assert DEPTH_STREAM not in newly  # it delivered
+    assert KLINE_STREAMS[Timeframe.M15] not in newly  # its own window is 30 minutes
+    # one report per kind per run — the WARN must not repeat every census tick
+    assert collector.evaluate_silence(MONOTONIC + 301.0) == ()
+
+
+def test_a_slow_lane_is_judged_only_after_its_own_longer_window() -> None:
+    cache = _live_cache()
+    collector = _connected_collector(cache)
+
+    ten_minutes = collector.evaluate_silence(MONOTONIC + 600.0)
+    assert MARK_STREAM in ten_minutes
+    assert KLINE_STREAMS[Timeframe.M15] not in ten_minutes
+
+    assert KLINE_STREAMS[Timeframe.M15] in collector.evaluate_silence(MONOTONIC + 1800.0)
+
+
+def test_the_next_connection_drops_the_silent_streams_from_the_url() -> None:
+    cache = _live_cache()
+    collector = _connected_collector(cache)
+    collector._ingest(_book_ticker_frame())
+    collector._ingest(_depth_frame())
+    collector.evaluate_silence(MONOTONIC + 1800.0)
+
+    active = collector._active_streams()
+    assert BOOK_TICKER_STREAM in active and DEPTH_STREAM in active
+    assert MARK_STREAM not in active
+    assert KLINE_STREAMS[Timeframe.M1] not in active
+
+    url = collector._build_url(active)
+    assert "@bookTicker" in url and "@depth@100ms" in url
+    assert "@markPrice@1s" not in url and "@kline_1m" not in url and "@kline_15m" not in url
+
+
+def test_silence_can_never_empty_the_subscription() -> None:
+    """A host that answers NOTHING is not helped by asking for nothing — re-ask for the full set."""
+    cache = _live_cache()
+    collector = _connected_collector(cache)
+    collector.evaluate_silence(MONOTONIC + 1800.0)
+    assert set(collector.silent_streams) == set(SUBSCRIBED_STREAMS)
+
+    active = collector._active_streams()
+
+    assert active == SUBSCRIBED_STREAMS
+    assert collector.silent_streams == ()  # the judgment is dropped with the re-ask
+    assert collector._build_url(active) == collector.url
+
+
+def test_restarting_the_collector_re_asks_for_every_stream(monkeypatch) -> None:
+    """The exclusion is a run-local judgment about a host/link, never a durable disable."""
+    cache = _live_cache()
+    collector = _connected_collector(cache)
+    collector._ingest(_book_ticker_frame())
+    collector.evaluate_silence(MONOTONIC + 600.0)
+    assert MARK_STREAM in collector.silent_streams
+
+    monkeypatch.setattr(collector, "_run", lambda: None)  # never open a socket in a unit test
+    collector.start()
+    collector.stop()
+
+    assert collector.silent_streams == ()
+    assert collector._active_streams() == SUBSCRIBED_STREAMS
+
+
+def test_a_forming_kline_still_proves_its_subscription_is_alive() -> None:
+    """Delivery is counted at INGEST: a frame refused by an admission rule still answered the ask."""
+    cache = _live_cache()
+    collector = _connected_collector(cache)
+
+    collector._ingest(_kline_frame(closed=False, open_time=NOW - timedelta(minutes=1)))
+
+    assert cache.closed_bars("BTCUSDT", Timeframe.M1) == ()  # refused by the closed-bar contract
+    assert cache.stream_deliveries()[KLINE_STREAMS[Timeframe.M1]] == 1  # yet the lane is alive
+    assert KLINE_STREAMS[Timeframe.M1] not in collector.evaluate_silence(MONOTONIC + 1800.0)
+
+
+def test_a_reconnect_restarts_the_delivery_census() -> None:
+    cache = _live_cache()
+    collector = _connected_collector(cache)
+    collector._ingest(_book_ticker_frame())
+    assert cache.stream_deliveries() == {BOOK_TICKER_STREAM: 1}
+
+    cache.mark_disconnected()
+    cache.mark_connected(NOW)
+
+    # one lucky earlier link must not make a permanently silent stream look alive forever
+    assert cache.stream_deliveries() == {}
+
+
+# ── (f) live quote mid: a sub-second TRADEABLE price, labelled, with no REST fallback ────────────
+
+
+def test_live_quote_mid_serves_the_fresh_streamed_touch_without_spending_a_get() -> None:
+    cache = _live_cache()
+    collector = _collector(cache)
+    collector._ingest(_book_ticker_frame())
+    source, transport = _source(
+        cache, monotonic=MONOTONIC + LIVE_MID_PREFER_MAX_AGE_SECONDS / 2.0
+    )
+
+    reading = source.live_quote_mid("BTCUSDT")
+
+    assert reading is not None
+    assert reading.mid == pytest.approx((110001.0 + 110001.1) / 2.0)
+    assert reading.basis == QUOTE_MID_BASIS != SNAPSHOT_MARK_BASIS
+    assert reading.received_time == NOW  # the honest availability instant of this knowledge
+    assert reading.age_seconds == pytest.approx(LIVE_MID_PREFER_MAX_AGE_SECONDS / 2.0)
+    assert transport.paths == []
+
+
+def test_live_quote_mid_is_none_past_the_ceiling_and_never_falls_back_to_rest() -> None:
+    cache = _live_cache()
+    collector = _collector(cache)
+    collector._ingest(_book_ticker_frame())
+    source, transport = _source(
+        cache, monotonic=MONOTONIC + LIVE_MID_PREFER_MAX_AGE_SECONDS + 1.0
+    )
+
+    assert source.live_quote_mid("BTCUSDT") is None
+    # ``None`` means "nothing fresher than what you already hold", never "go fetch": a REST fallback
+    # here would cost one GET per position per manage tick for a number the caller already has.
+    assert transport.paths == []
+
+
+def test_live_quote_mid_is_blind_on_a_disconnected_plane() -> None:
+    cache = _live_cache()
+    collector = _collector(cache)
+    collector._ingest(_book_ticker_frame())
+    cache.mark_disconnected()
+    source, _transport = _source(cache)
+
+    assert source.live_quote_mid("BTCUSDT") is None
+
+
+def test_a_live_quote_mid_cannot_be_built_without_its_definition_label() -> None:
+    """The label is the type's reason to exist — a mark-labelled mid would be the silent swap."""
+    with pytest.raises(ValueError):
+        LiveQuoteMid(
+            symbol="BTCUSDT",
+            mid=110_000.0,
+            basis=SNAPSHOT_MARK_BASIS,
+            event_time=EVENT_AT,
+            received_time=NOW,
+            age_seconds=0.1,
+        )
+    with pytest.raises(ValueError):
+        LiveQuoteMid(
+            symbol="BTCUSDT",
+            mid=0.0,
+            basis=QUOTE_MID_BASIS,
+            event_time=EVENT_AT,
+            received_time=NOW,
+            age_seconds=0.1,
+        )
 
 
 def test_malformed_frames_never_raise() -> None:

@@ -453,6 +453,12 @@ def test_a_tampered_cushion_bound_fails_the_payload_digest():
     assert "manage_intent_payload_digest_mismatch" in decision.reasons
 
 
+#: These two fee-floor tests price a target 0.33% above the band against an 11-point stop — an RR
+#: of 0.03 that the reward-to-risk floor (added 2026-09-05) would deny on its own. The floor is
+#: parked at a token positive value so the assertions still isolate the FEE floor's verdict.
+_FEE_FLOOR_ONLY = RiskLimits(min_reward_to_risk=0.001)
+
+
 def test_add_target_fee_floor_uses_the_current_execution_tail():
     intent = _intent(
         add_band=(90.0, 91.0),
@@ -462,6 +468,7 @@ def test_add_target_fee_floor_uses_the_current_execution_tail():
     allowed = _evaluate(
         intent=intent,
         position=position,
+        limits=_FEE_FLOOR_ONLY,
         feasibility=_feasibility(
             spread_r=0.0, impact_tail_r=0.0, adverse_selection_r=0.0, gap_through_r=0.0
         ),
@@ -469,6 +476,7 @@ def test_add_target_fee_floor_uses_the_current_execution_tail():
     denied = _evaluate(
         intent=intent,
         position=position,
+        limits=_FEE_FLOOR_ONLY,
         feasibility=_feasibility(
             spread_r=0.0,
             impact_tail_r=0.0,
@@ -480,6 +488,68 @@ def test_add_target_fee_floor_uses_the_current_execution_tail():
     assert allowed.allowed
     assert not denied.allowed
     assert "target_reward_under_fee_floor" in denied.reasons
+
+
+def test_add_reward_to_risk_floor_prices_the_rung_against_the_armed_stop():
+    """ADD 레인도 06 이다 (2026-09-05 safety REFUTE S2-2 — 진입 레인만 RR 하한을 받고 "universal"
+    이라 적혀 있었다). 밴드 (90, 91)·스톱 80·tail 0 → 불리한 체결 91, 리스크 11. 목표 103.0 은
+    12/11 = 1.09 → 거부(사유 단독), 105.0 은 14/11 = 1.27 → 통과."""
+    zero_tail = _feasibility(
+        spread_r=0.0, impact_tail_r=0.0, adverse_selection_r=0.0, gap_through_r=0.0
+    )
+    position = _position(current_stop=80.0)
+    denied = _evaluate(
+        intent=_intent(add_band=(90.0, 91.0), target_near_edge=103.0),
+        position=position,
+        feasibility=zero_tail,
+    )
+    admitted = _evaluate(
+        intent=_intent(add_band=(90.0, 91.0), target_near_edge=105.0),
+        position=position,
+        feasibility=zero_tail,
+    )
+    assert not denied.allowed
+    assert denied.reasons == ("reward_to_risk_below_floor",)
+    assert admitted.allowed
+
+
+def test_add_reward_to_risk_floor_mirrors_for_a_short():
+    """숏: 밴드 (109, 110)·스톱 120·tail 0 → 불리한 체결 109, 리스크 11. 목표 97.0 은 12/11 → 거부,
+    95.0 은 14/11 → 통과."""
+    zero_tail = _feasibility(
+        spread_r=0.0, impact_tail_r=0.0, adverse_selection_r=0.0, gap_through_r=0.0
+    )
+    position = _position(side=Side.SHORT, entry_price=100.0, current_stop=120.0)
+    position_risk = _position_risk(
+        side=Side.SHORT, entry_price=100.0, mark_price=100.0, stop_price=120.0
+    )
+    common = dict(
+        position=position,
+        edge=_edge(side=Side.SHORT),
+        feasibility=zero_tail,
+        portfolio=_portfolio(positions=(position_risk,)),
+    )
+    denied = _evaluate(
+        intent=_intent(
+            side=Side.SHORT,
+            cell_key=_cell_key(side=Side.SHORT),
+            add_band=(109.0, 110.0),
+            target_near_edge=97.0,
+        ),
+        **common,
+    )
+    admitted = _evaluate(
+        intent=_intent(
+            side=Side.SHORT,
+            cell_key=_cell_key(side=Side.SHORT),
+            add_band=(109.0, 110.0),
+            target_near_edge=95.0,
+        ),
+        **common,
+    )
+    assert not denied.allowed
+    assert denied.reasons == ("reward_to_risk_below_floor",)
+    assert admitted.allowed
 
 
 def test_short_add_target_fee_floor_uses_the_current_execution_tail_symmetrically():
@@ -509,6 +579,7 @@ def test_short_add_target_fee_floor_uses_the_current_execution_tail_symmetricall
         intent=intent,
         position=position,
         edge=edge,
+        limits=_FEE_FLOOR_ONLY,
         feasibility=zero_tail,
         portfolio=_portfolio(positions=(position_risk,)),
     )
@@ -516,6 +587,7 @@ def test_short_add_target_fee_floor_uses_the_current_execution_tail_symmetricall
         intent=intent,
         position=position,
         edge=edge,
+        limits=_FEE_FLOOR_ONLY,
         feasibility=replace(zero_tail, gap_through_r=0.01),
         portfolio=_portfolio(positions=(position_risk,)),
     )

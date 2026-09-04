@@ -310,11 +310,20 @@ class ManagementCoefficient:
     ratio against it in the learning plane would fork that ownership. The consumer forms the
     multiplier with :func:`giveback_mult_raw`, one place, at the moment it holds the book.
 
-    ``shrinkage_k`` is the MEASURED Bühlmann-Straub credibility constant
-    (:func:`~auto_trade.learn.calibration.derive_shrinkage_k`) — ``None`` when the ledger cannot yet
+    ``shrinkage_k`` is a Bühlmann-Straub credibility constant measured by
+    :func:`~auto_trade.learn.calibration.derive_shrinkage_k` — ``None`` when the ledger cannot yet
     measure it (fewer than two cells with >= 2 observations, or an indistinguishable spread). A
     ``None`` k means the consumer has no basis to weight the evidence and must fall back to the book
     value; it is never replaced by a chosen number.
+
+    HONEST LABEL (2026-09-05 quant + safety REFUTE, same finding): k is measured on the cells'
+    realized ``net_r`` samples, not on ``peak_giveback_r`` — Bühlmann's ``EPV/VHM`` is the
+    credibility of THE QUANTITY WHOSE VARIANCE COMPONENTS WERE MEASURED, so this k is a PROXY for
+    the giveback coefficient's credibility, not its measured value. With net-R spread ~1.2R and
+    small between-cell variance the proxy k lands high (~150), i.e. it over-shrinks toward the book
+    prior — the conservative side, which is why the proxy ships. Measuring k on the giveback
+    quantile itself is the pending correction; until then the coefficient must not be promoted
+    to a dominant weight.
     """
 
     strategy_id: str

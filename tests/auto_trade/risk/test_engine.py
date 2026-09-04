@@ -307,8 +307,10 @@ def _intent_with_target(low: float, high: float):
     """TP1 밴드만 옮긴 기본 LONG 진입 (진입/스톱 기하는 그대로).
 
     기본 기하: 진입 밴드 [99, 101] ref 100 · 논지 무효화 95 → 무장되는 스톱은 정책 하한(0.90%)이
-    아니라 무효화(5.00%)이고 불리한 진입가는 101.00 이므로, 06 이 재는 보상/리스크 비는
-    ``((low - 101) / 101) / 0.05`` 다.
+    아니라 무효화(5.00%) = 95.00 이고 불리한 진입가는 101.00(밴드 상단; 픽스처 tail 0.18R × 5.00
+    = 0.90 < 1.00)이므로, 06 이 재는 보상/리스크 비는 **두 다리 모두 불리한 진입가 기준**
+    ``(low - 101) / (101 - 95)`` 다 (2026-09-05 quant REFUTE S1-1 — 보상은 불리한 진입가, 리스크는
+    reference 기준으로 재던 첫 판은 비를 ~30% 과대평가했다).
     """
     base = _intent()
     moved = replace(
@@ -320,7 +322,7 @@ def _intent_with_target(low: float, high: float):
 
 
 def test_reward_to_risk_floor_denies_a_target_that_cannot_pay_for_the_stop_it_arms():
-    """보상 2.475% vs 스톱 5.00% = RR 0.495. 수수료 하한(0.303%)은 여유롭게 넘으므로 이 거부는
+    """보상 2.50 vs 리스크 6.00 = RR 0.417. 수수료 하한(0.303%)은 여유롭게 넘으므로 이 거부는
     오직 새 게이트의 것이어야 한다(사유 단독)."""
     decision = evaluate_entry_intent(
         _intent_with_target(103.5, 104.0),
@@ -336,7 +338,7 @@ def test_reward_to_risk_floor_denies_a_target_that_cannot_pay_for_the_stop_it_ar
 
 
 def test_reward_to_risk_floor_admits_a_target_worth_more_than_the_stop():
-    """보상 7.525% vs 스톱 5.00% = RR 1.505 → 기본 하한 1.2 통과."""
+    """보상 7.60 vs 리스크 6.00 = RR 1.267 → 기본 하한 1.2 통과."""
     decision = evaluate_entry_intent(
         _intent_with_target(108.6, 109.0),
         _edge(),
@@ -350,8 +352,8 @@ def test_reward_to_risk_floor_admits_a_target_worth_more_than_the_stop():
 
 
 def test_reward_to_risk_floor_moves_with_its_dial():
-    """RR 1.051 은 기본 하한 1.2 에선 거부, 하한을 1.0 으로 낮추면 같은 기하가 통과한다."""
-    intent = _intent_with_target(106.31, 106.8)
+    """RR 1.10 (6.60 / 6.00) 은 기본 하한 1.2 에선 거부, 하한을 1.0 으로 낮추면 같은 기하가 통과한다."""
+    intent = _intent_with_target(107.6, 108.0)
     strict = evaluate_entry_intent(
         intent, _edge(), _feasibility(), _portfolio(), _bracket(), RiskLimits(), NOW
     )
@@ -367,6 +369,43 @@ def test_reward_to_risk_floor_moves_with_its_dial():
     assert not strict.allowed
     assert strict.reasons == ("reward_to_risk_below_floor",)
     assert relaxed.allowed
+
+
+def test_reward_to_risk_uses_the_armed_stop_to_price_the_execution_tail():
+    """S1-2: R->가격 환산은 무장되는 스톱 기준이다.
+
+    무효화를 진입에 바짝 붙여(99.5, 0.5%) 정책 하한 1.00% 이 스톱(99.0, R = 1.00)을 무장하게
+    하고, 진입 밴드를 [99.9, 100.1] 로 좁힌다(픽스처 tail 0.18R). 첫 판은 tail 을 **무효화 거리
+    0.5** 로 환산해 0.09 — 밴드 상단 100.1 이 이겨 불리한 진입가 100.10. 지금은 **무장 스톱 거리
+    1.00** 으로 환산해 0.18 → 불리한 진입가 100.18. 그래서 RR = (low - 100.18) / (100.18 - 99.0)
+    = (low - 100.18) / 1.18: 목표 101.5 는 1.12 → 거부(첫 판 좌표라면 (101.5 - 100.1) / 1.1 = 1.27
+    로 통과했을 기하), 101.7 은 1.29 → 통과.
+    """
+    base = _intent()
+    tight = replace(
+        base,
+        invalidation=replace(base.invalidation, boundary=99.5),
+        entry_band=replace(base.entry_band, low=99.9, high=100.1),
+    )
+    tight = replace(tight, payload_digest=expected_entry_intent_payload_digest(tight))
+
+    def with_target(low: float) -> object:
+        moved = replace(
+            tight.payoff.targets[0],
+            band=replace(tight.payoff.targets[0].band, low=low, high=low + 0.4, reference=low),
+        )
+        intent = replace(tight, payoff=replace(tight.payoff, targets=(moved,)))
+        return replace(intent, payload_digest=expected_entry_intent_payload_digest(intent))
+
+    denied = evaluate_entry_intent(
+        with_target(101.5), _edge(), _feasibility(), _portfolio(), _bracket(), RiskLimits(), NOW
+    )
+    admitted = evaluate_entry_intent(
+        with_target(101.7), _edge(), _feasibility(), _portfolio(), _bracket(), RiskLimits(), NOW
+    )
+    assert not denied.allowed
+    assert denied.reasons == ("reward_to_risk_below_floor",)
+    assert admitted.allowed
 
 
 def test_targetless_intent_is_not_rejected_by_the_reward_to_risk_floor():

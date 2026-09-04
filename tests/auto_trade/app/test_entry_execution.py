@@ -598,9 +598,10 @@ def test_execution_fill_that_falls_under_the_target_fee_floor_is_abandoned(tmp_p
         tmp_path,
         intent=intent,
         depth_books=[_deep_book(), _adverse_execution_book(NOW + timedelta(seconds=5))],
-        # 2026-09-05: 06 RR 하한(기본 1.2) 도입 — 이 픽스처(목표 101.35, RR 0.069)는 체결시점
-        # 수수료 재검사 계약만 잠그므로 RR 축은 명시적으로 그 아래로 낮춘다(기하 불변).
-        limits=RiskLimits(min_reward_to_risk=0.06),
+        # 2026-09-05: 06 RR 하한(기본 1.2) 도입 — 이 픽스처(목표 101.35: 보상 0.35 / 리스크 6.0 =
+        # RR 0.058, 두 다리 모두 불리한 진입가 101 기준)는 체결시점 수수료 재검사 계약만 잠그므로
+        # RR 축은 명시적으로 그 아래로 낮춘다(기하 불변).
+        limits=RiskLimits(min_reward_to_risk=0.05),
     )
 
     report = harness.pipeline.run_once(NOW)
@@ -1071,9 +1072,10 @@ def test_crash_after_fill_economics_deny_resumes_at_durable_deny(tmp_path) -> No
         intent=intent,
         scenario_store=flaky,
         depth_books=[_deep_book(), _adverse_execution_book()],
-        # 2026-09-05: 06 RR 하한(기본 1.2) 도입 — 이 픽스처(목표 101.35, RR 0.069)는 체결시점
-        # 수수료 재검사 계약만 잠그므로 RR 축은 명시적으로 그 아래로 낮춘다(기하 불변).
-        limits=RiskLimits(min_reward_to_risk=0.06),
+        # 2026-09-05: 06 RR 하한(기본 1.2) 도입 — 이 픽스처(목표 101.35: 보상 0.35 / 리스크 6.0 =
+        # RR 0.058, 두 다리 모두 불리한 진입가 101 기준)는 체결시점 수수료 재검사 계약만 잠그므로
+        # RR 축은 명시적으로 그 아래로 낮춘다(기하 불변).
+        limits=RiskLimits(min_reward_to_risk=0.05),
     )
 
     first = harness.pipeline.run_once(NOW)
@@ -2317,8 +2319,13 @@ def test_the_entry_lane_sizes_on_the_best_ask_it_would_actually_pay(tmp_path):
     06 사이징 좌표로 흘러야 한다. 배선이 없으면 다이얼이 아니라 죽은 인자가 된다(§3-O).
 
     호가 99.9/101.1 은 mid 100.5 라 밴드 [99,101] 안(=보류 없음)이지만, LONG 이 실제로
-    지불할 가격은 101.1 로 밴드 상단(E-1 좌표 101.0)보다 손실측이다."""
-    harness = _quoted(_build(tmp_path), bid=99.9, ask=101.1)
+    지불할 가격은 101.1 로 밴드 상단(E-1 좌표 101.0)보다 손실측이다.
+
+    RR 축은 낮춰 둔다(2026-09-05): 이 120bp 스프레드 호가에서 조립되는 집행 tail 이 불리한 진입가를
+    밴드 위로 밀어 RR 이 1.2 아래로 내려간다 — 이 테스트는 사이징 좌표 배선 계약이지 RR 정책이 아니다."""
+    harness = _quoted(
+        _build(tmp_path, limits=RiskLimits(min_reward_to_risk=0.5)), bid=99.9, ask=101.1
+    )
 
     report = harness.pipeline.run_once(NOW)
 
@@ -2348,7 +2355,12 @@ def test_a_top_of_book_inside_the_band_keeps_the_e1_edge(tmp_path):
 def test_a_short_entry_lane_sizes_on_the_best_bid(tmp_path):
     """SHORT 대칭 배선: adverse 는 아래이므로 best bid 가 밴드 하단보다 낮으면 그것이 예산."""
     harness = _quoted(
-        _build(tmp_path, intent=_short_intent(), edge=_edge(side=Side.SHORT)),
+        _build(
+            tmp_path,
+            intent=_short_intent(),
+            edge=_edge(side=Side.SHORT),
+            limits=RiskLimits(min_reward_to_risk=0.5),  # LONG 판과 같은 이유 — 배선 계약
+        ),
         bid=98.7,
         ask=100.1,  # mid 99.4 — 밴드 [99,101] 안이지만 지불가는 98.7
     )

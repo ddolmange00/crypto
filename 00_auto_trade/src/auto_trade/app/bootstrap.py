@@ -141,7 +141,7 @@ from auto_trade.observe.macro_collector import (
 )
 from auto_trade.observe.macro_relation import MacroRelationReader
 from auto_trade.observe.market_view import (
-    DEFAULT_MAX_NET_R,
+    DEFAULT_MAX_GROSS_R,
     DEFAULT_MAX_SIDE_R,
     MarketViewHolder,
 )
@@ -990,8 +990,10 @@ def build_runtime(
                 tuple(config.symbols),
                 cache=stream_cache,
                 clock=exchange_clock.now_with_monotonic,
-                # The collector must seed its local books from the REST door, never from the
-                # preferring override — asking ``depth`` would hand it the very book it is
+                # The collector seeds its local books through the pinned REST door. Today
+                # ``StreamBackedPublicSource`` does not override ``depth`` (so ``rest_depth`` is
+                # an alias of it — safety REFUTE S3-11); the pin exists so that a FUTURE
+                # book-preferring ``depth`` override cannot hand the collector the very book it is
                 # supposed to synchronize.
                 depth_snapshot_fetcher=source.rest_depth,
             )
@@ -1294,11 +1296,30 @@ def build_runtime(
         # hazard 구간에서 최대 2배 과청구 = 정상 후보 기아).
         limits_resolver=entry_pipeline.scaled_limits,
         # V-3/V-4: the cross-symbol universe (BTC anchor + RS long/short picks) and the directional
-        # R budget (대표님 승인 2026-09-05: 롱 ≤ 2R · 숏 ≤ 2R · 넷 ≤ 2R). Dials override the code
-        # defaults; unset keys keep ``observe/market_view.DEFAULT_MAX_*_R``.
+        # R budget (대표님 승인 2026-09-05: 롱 ≤ 2R · 숏 ≤ 2R · gross ≤ 3R, R = one unit trade's
+        # risk = ``max(style_base_r)`` — the same number 06's fixed-fractional sizing calls one
+        # trade). Dials override the code defaults; unset keys keep
+        # ``observe/market_view.DEFAULT_MAX_*_R``.
         market_view_reader=market_view_holder.latest,
+        # Staleness follows the CONFIGURED scan cadence, not the code default (safety REFUTE
+        # S2-3): the view is stamped at tick START and published at tick END, so "two missed
+        # publications" from the stamp is two cadences plus one tick's duration = three cadences.
+        # A dial that slows the scan past the code default must not silently switch selection off.
+        market_view_max_age=timedelta(seconds=3.0 * scan_interval_seconds),
+        exposure_unit_r_fraction=max(limits.style_base_r.values()),
         max_side_r=float(config.numeric_tuning.get("market_view.max_side_r", DEFAULT_MAX_SIDE_R)),
-        max_net_r=float(config.numeric_tuning.get("market_view.max_net_r", DEFAULT_MAX_NET_R)),
+        max_gross_r=float(
+            config.numeric_tuning.get("market_view.max_gross_r", DEFAULT_MAX_GROSS_R)
+        ),
+        # Durable scenarios written by a weapon that has since been demoted to PASSIVE_OBSERVE
+        # (or disabled) must not keep entering through their READY intents — the materializer
+        # only guards NEW candidates (safety REFUTE S2-7; same defence-in-depth 06 applies to
+        # pre-policy fee floors). Demoted = every weapon the arsenal knows MINUS the entering
+        # roster (the roster property's first consumer, S3-12); see the gate on why a deny-list.
+        demoted_strategy_ids=frozenset(
+            spec.strategy_id for spec in weapons.strategy_registry.specs
+        )
+        - frozenset(spec.strategy_id for spec in weapons.strategy_registry.entering_specs),
     )
 
     ticks = RuntimeTicks(

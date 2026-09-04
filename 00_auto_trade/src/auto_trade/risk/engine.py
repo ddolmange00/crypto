@@ -202,50 +202,6 @@ def evaluate_entry_intent(
     if reasons:
         return _deny(*reasons)
 
-    # FINAL TARGET FEE FLOOR (defence in depth). Materialization protects newly-created
-    # candidates, but durable scenarios/intents may predate that policy and are intentionally
-    # deserialized without rewriting their evidence. 06 is the last universal risk-increase gate,
-    # and already owns the resolved runtime fee through ``limits``. Re-check here so a restart can
-    # never revive an old sub-fee target.
-    #
-    # The entry estimate is adverse in two independent ways: the worst edge of the declared band,
-    # and the current feasibility tail converted back from R into quote-price distance. Taking the
-    # worse of those two covers a fresh book that has moved past the birth-frame band without
-    # pretending the eventual fill is known. Targetless signal-exit policies have no price target
-    # to test and continue through the existing hard-stop/edge gates.
-    #
-    # The reward fraction computed here is REUSED by the reward-to-risk floor below (it is the same
-    # adverse-anchored reward, so the two gates cannot price the same target differently); ``None``
-    # means "this intent has no target", which both gates skip identically.
-    target_reward: Optional[float] = None
-    if intent.payoff.targets:
-        entry_reference = intent.entry_band.reference
-        risk_per_unit = abs(entry_reference - intent.invalidation.boundary)
-        execution_tail_price = feasibility.conservative_cost_tail_r * risk_per_unit
-        if intent.side is Side.LONG:
-            adverse_entry = max(
-                intent.entry_band.high,
-                entry_reference + execution_tail_price,
-            )
-            target_near_edge = intent.payoff.targets[0].band.low
-        else:
-            adverse_entry = min(
-                intent.entry_band.low,
-                entry_reference - execution_tail_price,
-            )
-            target_near_edge = intent.payoff.targets[0].band.high
-        target_policy = StructuralTargetPolicy(
-            round_trip_fee_fraction=limits.round_trip_fee_fraction,
-            max_cost_to_reward=limits.max_entry_cost_r,
-        )
-        target_reward = target_reward_fraction(
-            entry_price=adverse_entry,
-            target_near_edge=target_near_edge,
-            side=intent.side,
-        )
-        if target_reward < target_policy.min_target_reward_fraction:
-            return _deny("target_reward_under_fee_floor")
-
     # PROTECTIVE STOP FROM THE SIZE POLICY (대표님 2026-07-21 — sizing direction inverted).
     # The thesis invalidation stays on the intent (it governs THESIS death in 08 manage) but it is no
     # longer the mechanical stop: driving the stop from it let a tight invalidation buy an enormous
@@ -281,6 +237,85 @@ def evaluate_entry_intent(
         if intent.side is Side.LONG
         else entry_reference * (1.0 + stop_fraction)
     )
+
+    # FINAL TARGET FEE FLOOR (defence in depth). Materialization protects newly-created
+    # candidates, but durable scenarios/intents may predate that policy and are intentionally
+    # deserialized without rewriting their evidence. 06 is the last universal risk-increase gate,
+    # and already owns the resolved runtime fee through ``limits``. Re-check here so a restart can
+    # never revive an old sub-fee target.
+    #
+    # The entry estimate is adverse in two independent ways: the worst edge of the declared band,
+    # and the current feasibility tail converted back from R into quote-price distance. Taking the
+    # worse of those two covers a fresh book that has moved past the birth-frame band without
+    # pretending the eventual fill is known. Targetless signal-exit policies have no price target
+    # to test and continue through the existing hard-stop/edge gates.
+    #
+    # ONE R FOR THE WHOLE GATE (2026-09-05 quant REFUTE S1-2). The tail's R->price conversion uses
+    # the stop this engine ARMS (``|reference - protective_stop|`` = ``stop_fraction x reference``),
+    # not the blueprint's thesis invalidation. Whenever the policy floor is the binding stop (the
+    # common thin-invalidation case) the invalidation distance UNDERSTATES R, which shrank the
+    # tail in price and let a too-close target look far enough. The ADD lane
+    # (``risk/management.py``) already converts against the armed ``position.current_stop``; the
+    # two 06 lanes now measure R the same way. Because ``stop_fraction >= invalidation_fraction``
+    # this only ever moves ``adverse_entry`` further from the target — the gates below tighten or
+    # stay, never loosen.
+    if intent.payoff.targets:
+        risk_per_unit = abs(entry_reference - protective_stop)
+        execution_tail_price = feasibility.conservative_cost_tail_r * risk_per_unit
+        if intent.side is Side.LONG:
+            adverse_entry = max(
+                intent.entry_band.high,
+                entry_reference + execution_tail_price,
+            )
+            target_near_edge = intent.payoff.targets[0].band.low
+        else:
+            adverse_entry = min(
+                intent.entry_band.low,
+                entry_reference - execution_tail_price,
+            )
+            target_near_edge = intent.payoff.targets[0].band.high
+        target_policy = StructuralTargetPolicy(
+            round_trip_fee_fraction=limits.round_trip_fee_fraction,
+            max_cost_to_reward=limits.max_entry_cost_r,
+        )
+        target_reward = target_reward_fraction(
+            entry_price=adverse_entry,
+            target_near_edge=target_near_edge,
+            side=intent.side,
+        )
+        if target_reward < target_policy.min_target_reward_fraction:
+            return _deny("target_reward_under_fee_floor")
+        # REWARD-TO-RISK FLOOR (2026-09-05, 2 렌즈 독립 감사 동일 지목 S1). Both fee floors in this
+        # engine are ONE-SIDED — each prices the fee against a single leg of the geometry — so until
+        # now nothing compared the two legs to EACH OTHER. A target worth the bare 0.303% cost floor
+        # against the 1.00% stop this engine arms cleared both and was still a structural loser
+        # (RR 0.30), and the calibration gate that would normally price it
+        # (``economically_selectable``) is skipped for ungraduated cells, i.e. for the whole
+        # bootstrap phase. See ``RiskLimits.min_reward_to_risk`` for the prior's derivation.
+        #
+        # BOTH LEGS ON THE SAME ANCHOR (quant REFUTE S1-1, same day). The first cut divided a reward
+        # measured from the ADVERSE entry by a stop measured from the REFERENCE; with
+        # ``d = (adverse - reference) / adverse`` that ratio overstates the true RR by
+        # ``d / stop_fraction - d`` — ~30% at a 30 bps execution tail against a 1% stop, so the
+        # declared 1.2 floor was really ~0.93. Reward and risk are now both distances from the
+        # adverse entry: ``(target - adverse) / (adverse - protective_stop)``. An adverse entry that
+        # has already reached (or crossed) the stop has no risk leg to divide by and is denied under
+        # the same reason — a trade whose expected worst fill is at its own stop is not a trade.
+        # Mirrored for SHORT via the signed distances below.
+        # A targetless signal-exit intent has no reward to divide and passes untouched, exactly as it
+        # does at the target fee floor.
+        if intent.side is Side.LONG:
+            reward_distance = target_near_edge - adverse_entry
+            risk_distance = adverse_entry - protective_stop
+        else:
+            reward_distance = adverse_entry - target_near_edge
+            risk_distance = protective_stop - adverse_entry
+        if (
+            not math.isfinite(risk_distance)
+            or risk_distance <= 0.0
+            or reward_distance / risk_distance < limits.min_reward_to_risk
+        ):
+            return _deny("reward_to_risk_below_floor")
     # WORST-FILL SIZING COORDINATE (E-1, 2026-09-03 라이브 부검). 06 은 승인 뒤 수량을 다시
     # 계산하지 않고, 보호주문은 위에서 정한 ``protective_stop`` 그 가격에 무장된다 — 그러니
     # 밴드 한가운데(reference)로 사이징하면 "가장 운 좋은 체결"의 리스크를 예산으로 삼는 셈이다.
@@ -380,26 +415,6 @@ def evaluate_entry_intent(
         entry_cost_r = limits.round_trip_fee_fraction / stop_fraction
         if entry_cost_r > limits.max_entry_cost_r:
             return _deny("entry_cost_over_fee_floor")
-    # REWARD-TO-RISK FLOOR (2026-09-05, 2 렌즈 독립 감사 동일 지목 S1). Both fee floors above are
-    # ONE-SIDED — each prices the fee against a single leg of the geometry — so until now nothing
-    # compared the two legs to EACH OTHER. A target worth the bare 0.303% cost floor against the
-    # 1.00% stop this engine arms cleared both and was still a structural loser (RR 0.30), and the
-    # calibration gate that would normally price it (``economically_selectable``) is skipped for
-    # ungraduated cells, i.e. for the whole bootstrap phase. See
-    # ``RiskLimits.min_reward_to_risk`` for the prior's derivation.
-    #
-    # Measured HERE, after the stop resolves, because the risk really taken is the ARMED stop
-    # (``max(policy floor, thesis invalidation)``) — not the blueprint's own invalidation, which is
-    # what BM1's per-weapon ``reward < risk`` check tests. Both legs stay on their conservative
-    # anchors: the reward keeps the adverse entry it was priced from above, and the stop keeps the
-    # REFERENCE-anchored ``stop_fraction`` the fee floor reads (the E-1/E-4 sizing coordinate
-    # deliberately does not propagate into gates — see the fee floor's note). ``stop_fraction`` is
-    # already proven finite and inside ``(0, 1)``, so the ratio is well defined.
-    # A targetless signal-exit intent has no reward to divide and passes untouched, exactly as it
-    # does at the target fee floor.
-    if target_reward is not None:
-        if target_reward / stop_fraction < limits.min_reward_to_risk:
-            return _deny("reward_to_risk_below_floor")
     resolved = resolve_leg_sizing(
         geometry=geometry,
         symbol=intent.symbol,

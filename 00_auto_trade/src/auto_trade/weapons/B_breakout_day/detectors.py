@@ -99,6 +99,26 @@ def _accepted_break(
                     and extension <= max_extension
                 )
             if accepted:
+                # 최신 확정봉 재판정 (2026-09-05 quant REFUTE S2-5). 수용봉이 과거(최대 6봉 전)에
+                # 고정되면 그 뒤 가격이 ``max_extension`` 을 훨씬 넘어 달아나도 같은 셋업이 매
+                # 스캔틱마다 발화한다 — "너무 멀리 간 돌파는 안 쫓는다"는 가드가 90분 낡은
+                # 가격으로 판정되는 셈이다. 수용은 과거 봉이 증명하되, **지금** 쫓을 만한지는
+                # 최신 확정봉이 말한다: 경계 반대편으로 되돌아 마감했으면 수용이 실패한 것이고,
+                # 이격이 상한을 넘었으면 추격이다. 수용봉 == 최신봉이면 위 술어와 같아 종전과
+                # byte-identical 이다.
+                latest = series[last]
+                if side is Side.LONG:
+                    still_tradable = (
+                        latest.close > boundary
+                        and (latest.close - boundary) / boundary <= max_extension
+                    )
+                else:
+                    still_tradable = (
+                        latest.close < boundary
+                        and (boundary - latest.close) / boundary <= max_extension
+                    )
+                if not still_tradable:
+                    return None
                 return break_index, retest_index
     return None
 

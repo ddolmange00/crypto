@@ -37,6 +37,21 @@ fallback IS the REST value, not a fabricated one).
 that silence means "nothing changed", not "we went blind". Preference is therefore gated on a
 SHORT age ceiling per stream (a push-based feed that is silent past its own cadence is the
 honest signal that the subscription died) — never on treating stale as fresh.
+
+**SUBSCRIBED != DELIVERED (2026-09-05 WS 2차, measured on this host).** The combined socket
+connects and ``bookTicker`` / ``depth@100ms`` flow normally, while ``markPrice@1s`` and both
+``kline_*`` names deliver ZERO frames — reproduced by single-stream probes (``@markPrice``,
+``@markPrice@1s``, ``!markPrice@arr@1s``, ``@kline_1m``, ``@aggTrade``, ``@miniTicker``,
+``continuousKline`` all connect and stay mute; ``fstream-mm`` answers 403) and disproved as a
+parser fault by replaying canned frames offline through all three folds. So it is a
+venue/region/host restriction, not a defect here — and the honest response is neither to keep
+asking for a name this host will never answer nor to pretend the cache is merely quiet. Each
+stream KIND is therefore judged against ITS OWN publication cadence
+(:func:`silence_window_seconds`): a kind that has delivered nothing for longer than that is named
+in ONE warning, dropped from the NEXT reconnect's subscription, and reported in the census as
+``silent=``. The dropped lane's data keeps coming from REST, which stays its SSOT. The judgment
+is per collector run, never durable — :meth:`MarketStreamCollector.start` clears it, so a restart
+(or a move to a host without the restriction) re-asks for everything.
 """
 
 from __future__ import annotations
@@ -72,7 +87,7 @@ from auto_trade.observe.orderbook import (
 )
 from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
 from auto_trade.observe.source_fields import INDEX_PRICE_FIELD, PRODUCER_MARK_FIELD
-from auto_trade.observe.sources.base import PublicRestTransport
+from auto_trade.observe.sources.base import CooldownRequired, PublicRestTransport
 from auto_trade.observe.sources.binance_rest import (
     BinancePublicRestSource,
     BookTickerQuote,
@@ -97,6 +112,62 @@ _KLINE_INTERVAL_TO_TIMEFRAME: Mapping[str, Timeframe] = {
     timeframe.value: timeframe for timeframe in KLINE_STREAMS
 }
 
+#: Every stream KIND this plane asks for, in URL order. ONE list so the URL builder, the delivery
+#: census and the silence judgment can never disagree about what was subscribed.
+SUBSCRIBED_STREAMS: Tuple[str, ...] = (
+    MARK_STREAM,
+    BOOK_TICKER_STREAM,
+    DEPTH_STREAM,
+) + tuple(KLINE_STREAMS.values())
+
+#: The venue's own MAXIMUM publication interval per stream kind — the number that separates "quiet"
+#: from "dead". It has to be per-kind: a ``kline_15m`` subscription that printed nothing for five
+#: minutes is a lane whose bar simply has not closed yet, while a ``markPrice@1s`` silent for five
+#: minutes is a lane that will never answer. One global window would unsubscribe the healthy 15m
+#: lane on its way to catching the dead mark lane.
+#: ``bookTicker`` is event-driven with no guaranteed cadence, so its entry is a conservative
+#: "a core symbol's touch cannot go a full minute without moving" bound, not a venue promise.
+_STREAM_MAX_PUBLICATION_INTERVAL_SECONDS: Mapping[str, float] = {
+    MARK_STREAM: 1.0,
+    BOOK_TICKER_STREAM: 60.0,
+    DEPTH_STREAM: 1.0,
+    KLINE_STREAMS[Timeframe.M1]: 60.0,
+    KLINE_STREAMS[Timeframe.M15]: 900.0,
+}
+#: Floor on the silence window regardless of cadence. Probe evidence (2026-09-05, this host): the
+#: single-stream mark/kline probes received 0 frames in 8 seconds while the quote/depth lanes flowed,
+#: so 8s already separates the two populations — 300s is that with a very wide margin, chosen so a
+#: transient venue hiccup or a slow start can never be mistaken for a restriction.
+SILENT_STREAM_OBSERVATION_FLOOR_SECONDS = 300.0
+#: How many publication intervals of silence make a kind dead. TWO, not one: a lane that missed a
+#: single scheduled publication is late, and only a lane that missed the NEXT one too is mute.
+_SILENT_STREAM_INTERVAL_MULTIPLE = 2.0
+
+
+def silence_window_seconds(stream: str) -> float:
+    """How long ``stream`` may deliver NOTHING before this host is judged not to serve it.
+
+    An unknown name falls back to the ``bookTicker`` cadence (60s) rather than to the floor alone —
+    an unrecognised kind must never be judged FASTER than a known event-driven one.
+    """
+    interval = _STREAM_MAX_PUBLICATION_INTERVAL_SECONDS.get(stream, 60.0)
+    return max(
+        SILENT_STREAM_OBSERVATION_FLOOR_SECONDS,
+        _SILENT_STREAM_INTERVAL_MULTIPLE * interval,
+    )
+
+
+def _stream_kind(label: object) -> Optional[str]:
+    """``"btcusdt@markPrice@1s"`` -> ``"markPrice@1s"``: the venue's OWN label of which subscription
+    delivered this frame. Unknown/malformed labels return ``None`` and are never guessed — the
+    silence judgment must be driven by what the venue said, not by our inference from the payload.
+    """
+    if not isinstance(label, str) or "@" not in label:
+        return None
+    kind = label.split("@", 1)[1]
+    return kind if kind in SUBSCRIBED_STREAMS else None
+
+
 #: Preference ceiling for the streamed mark. ``markPrice@1s`` pushes once per second by
 #: construction, so a read older than this is not "a quiet market" — it is a dead subscription,
 #: and the REST premiumIndex GET (which the scan makes anyway in this slice) takes over.
@@ -105,6 +176,22 @@ MARK_PREFER_MAX_AGE_SECONDS = 2.0
 #: ``bookTicker`` GET is itself a live read, so a cached quote may only pre-empt it while it is
 #: at least as fresh as that round trip would be. Past this the GET is the better reading.
 BOOK_TICKER_PREFER_MAX_AGE_SECONDS = 1.0
+#: Definition labels for "which price did this consumer actually judge on". The two are NOT the
+#: same number and must never be silently swapped (§3-O② 조용한 대체 금지):
+#:   * ``snapshot_mark`` — the venue's premiumIndex MARK, an INDEX-anchored fair price. This is the
+#:     field the coherent 45s snapshot carries (``observe/source_fields.MARK_FIELD``).
+#:   * ``quote_mid``     — the midpoint of the last top-of-book QUOTE. A TRADEABLE coordinate off the
+#:     same book ``execute/shadow`` walks, and on this host the only one the stream plane can serve
+#:     at sub-second age (the mark stream delivers nothing here — see the module docstring).
+#: They differ by the basis (mark - mid), which is small for a liquid perp but is NOT zero, so any
+#: consumer that substitutes one for the other records the label it used.
+SNAPSHOT_MARK_BASIS = "snapshot_mark"
+QUOTE_MID_BASIS = "quote_mid"
+#: Preference ceiling for a streamed quote serving as a live "current price" reading. Deliberately
+#: the SAME number as :data:`BOOK_TICKER_PREFER_MAX_AGE_SECONDS`: the age at which a cached quote
+#: stops beating a fresh GET is the same age at which it stops beating anything else. A second dial
+#: would let two lanes hold different definitions of "fresh".
+LIVE_MID_PREFER_MAX_AGE_SECONDS = BOOK_TICKER_PREFER_MAX_AGE_SECONDS
 #: Depth resynchronization snapshot size — the venue's deepest single-request tier. The local
 #: book then GROWS past it: the diff stream carries every price-level change in the whole book,
 #: which is precisely why the local book covers a band a 500/1000-level photograph cannot.
@@ -112,6 +199,10 @@ DEPTH_SNAPSHOT_LIMIT = 1000
 #: Minimum wall-clock spacing between snapshot attempts for one symbol (a failed splice must not
 #: turn into a REST request storm against the shared IP budget).
 DEPTH_RESNAPSHOT_MIN_INTERVAL_SECONDS = 5.0
+#: Wait applied to EVERY symbol's resnapshot when the venue answers 429/418 without a parseable
+#: ``Retry-After`` — the same cap ``observe/sources/base.CooldownRetryPolicy`` bounds its own
+#: backoff with (one venue budget, one ceiling; not a new number).
+DEPTH_RESNAPSHOT_COOLDOWN_FALLBACK_SECONDS = 60.0
 #: A splice needs at least this many buffered diff frames, else the snapshot's ``lastUpdateId``
 #: has nothing to overlap and the fetch is wasted.
 _DEPTH_MIN_BUFFERED_EVENTS = 2
@@ -212,6 +303,35 @@ class BookTickerStreamRead:
 
 
 @dataclass(frozen=True)
+class LiveQuoteMid:
+    """A sub-second TRADEABLE current-price reading — explicitly NOT a mark.
+
+    Carries its own definition label and its own age so a consumer cannot record the number without
+    recording what it is. ``received_time`` is the honest availability instant of this knowledge: a
+    consumer that stamps a point-in-time record with an earlier clock would be backdating it.
+    """
+
+    symbol: str
+    mid: float
+    basis: str
+    event_time: datetime
+    received_time: datetime
+    age_seconds: float
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.mid) or self.mid <= 0.0:
+            raise ValueError("live quote mid must be finite and positive")
+        if self.basis != QUOTE_MID_BASIS:
+            # The label is the whole point of the type; a reading that could carry any label would
+            # let a consumer record "quote_mid" over a number that is not one.
+            raise ValueError("live quote mid must carry the quote_mid basis label")
+        _aware(self.event_time, "event_time")
+        _aware(self.received_time, "received_time")
+        if not math.isfinite(self.age_seconds) or self.age_seconds < 0.0:
+            raise ValueError("age_seconds must be finite and non-negative")
+
+
+@dataclass(frozen=True)
 class ClosedBarRead:
     """A venue-CONFIRMED closed bar (``k.x is True``) and how late the confirmation landed.
 
@@ -268,12 +388,17 @@ class MarketStreamCache:
         self._books: Dict[str, _BookState] = {}
         self._connected_since: Optional[datetime] = None
         self._frames = 0
+        #: Frames delivered per stream KIND on the CURRENT connection (the silence census input).
+        self._deliveries: Dict[str, int] = {}
 
     # ── connection state ─────────────────────────────────────────────────────────────────────
     def mark_connected(self, at: datetime) -> None:
         _aware(at, "at")
         with self._lock:
             self._connected_since = at
+            # A new link is a NEW census. Carrying a dead link's counts forward would let one lucky
+            # earlier connection make a permanently silent stream look alive forever.
+            self._deliveries = {}
 
     def mark_disconnected(self) -> None:
         """Drop liveness AND every book: a gap in the diff sequence invalidates the local book,
@@ -287,6 +412,21 @@ class MarketStreamCache:
             return self._connected_since is not None
 
     # ── folds (collector thread) ─────────────────────────────────────────────────────────────
+    def record_stream_delivery(self, stream: str) -> None:
+        """Count ONE frame against its stream KIND — the ONLY input to the silence judgment.
+
+        Deliberately counted at INGEST, before any admission rule: a FORMING kline is refused by the
+        closed-bar contract yet it is still proof the ``kline_1m`` subscription is alive. Counting
+        only admitted frames would grade a working lane as silent whenever its content was filtered.
+        """
+        with self._lock:
+            self._deliveries[stream] = self._deliveries.get(stream, 0) + 1
+
+    def stream_deliveries(self) -> Dict[str, int]:
+        """Frames-per-stream-kind on the current connection (a copy — callers never mutate state)."""
+        with self._lock:
+            return dict(self._deliveries)
+
     def record_mark(self, read: MarkStreamRead) -> None:
         with self._lock:
             self._frames += 1
@@ -487,9 +627,11 @@ class MarketStreamCollector:
     Structurally the sibling of :class:`~auto_trade.observe.sources.binance_ws.ForceOrderCollector`
     — same restartable daemon thread, same capped reconnect backoff, same in-loop stop watcher
     (``async for`` blocks on the next frame, so a quiet market must not defer ``stop()``) — and
-    the same lifecycle owner (``AppWorkerGroup``). It differs in exactly two ways: the URL is the
-    multiplexed ``/stream?streams=`` form, and the depth lane needs a REST snapshot, which is
-    fetched off the event loop through the injected ``depth_snapshot_fetcher``.
+    the same lifecycle owner (``AppWorkerGroup``). It differs in three ways: the URL is the
+    multiplexed ``/stream?streams=`` form, the depth lane needs a REST snapshot (fetched off the
+    event loop through the injected ``depth_snapshot_fetcher``), and the subscription is resolved
+    PER CONNECTION so a stream kind this host has proven mute is dropped from the next reconnect
+    (:meth:`evaluate_silence` — see the module docstring's SUBSCRIBED != DELIVERED note).
     """
 
     def __init__(
@@ -511,23 +653,77 @@ class MarketStreamCollector:
         self._cache = cache
         self._clock = clock
         self._depth_fetcher = depth_snapshot_fetcher
-        builder = PublicMarketDataRequestBuilder(PublicMarketDataEndpoint.binance_usdm())
-        pairs = []
-        for symbol in self._symbols:
-            pairs.append((symbol, MARK_STREAM))
-            pairs.append((symbol, BOOK_TICKER_STREAM))
-            pairs.append((symbol, DEPTH_STREAM))
-            for stream in KLINE_STREAMS.values():
-                pairs.append((symbol, stream))
-        # 안전 S2-6: ONE validated assembly site. Every name here passes the same symbol shape
-        # and stream allowlist the single-stream form enforces.
-        self._url = builder.combined_websocket(pairs).url
+        self._builder = PublicMarketDataRequestBuilder(
+            PublicMarketDataEndpoint.binance_usdm()
+        )
+        #: Stream kinds this HOST has proven it will not serve (see the module docstring). Populated
+        #: by :meth:`evaluate_silence`, consumed by the NEXT reconnect's subscription, and cleared by
+        #: :meth:`start` — a run-local judgment, never a durable disable.
+        self._silent_streams: set[str] = set()
+        #: What the CURRENT connection actually subscribed (the silence judgment's denominator).
+        self._subscribed: Tuple[str, ...] = SUBSCRIBED_STREAMS
+        self._connected_monotonic: Optional[float] = None
+        self._url = self._build_url(SUBSCRIBED_STREAMS)
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
+
+    def _build_url(self, streams: Tuple[str, ...]) -> str:
+        """One combined-stream URL over ``streams`` for every symbol.
+
+        안전 S2-6: ONE validated assembly site. Every name here passes the same symbol shape and
+        stream allowlist the single-stream form enforces.
+        """
+        pairs = [(symbol, stream) for symbol in self._symbols for stream in streams]
+        return self._builder.combined_websocket(pairs).url
+
+    def _active_streams(self) -> Tuple[str, ...]:
+        """The kinds the next connection subscribes = everything this host has not proven mute."""
+        active = tuple(
+            stream for stream in SUBSCRIBED_STREAMS if stream not in self._silent_streams
+        )
+        if not active:
+            # Everything went silent. Dropping names cannot help a host that delivers nothing at all
+            # (and an empty subscription is not even a buildable URL), so re-ask for the full set and
+            # let the census keep saying so rather than fail the socket into permanent silence.
+            logger.warning(
+                "every public stream is silent from this host — resubscribing to the full set"
+            )
+            self._silent_streams.clear()
+            return SUBSCRIBED_STREAMS
+        return active
+
+    def evaluate_silence(self, monotonic_now: float) -> Tuple[str, ...]:
+        """Judge which SUBSCRIBED kinds have now delivered nothing for longer than their own window.
+
+        Returns only the kinds judged silent by THIS call, so the caller's warning fires exactly once
+        per kind per run. A kind that has delivered even one frame, or whose window has not elapsed
+        on this connection, is never judged — silence is measured against the CURRENT link only
+        (:meth:`MarketStreamCache.mark_connected` resets the counts).
+        """
+        connected_at = self._connected_monotonic
+        if connected_at is None or not math.isfinite(monotonic_now):
+            return ()
+        elapsed = monotonic_now - connected_at
+        if elapsed < 0.0:
+            return ()
+        deliveries = self._cache.stream_deliveries()
+        newly = tuple(
+            stream
+            for stream in self._subscribed
+            if stream not in self._silent_streams
+            and deliveries.get(stream, 0) == 0
+            and elapsed >= silence_window_seconds(stream)
+        )
+        self._silent_streams.update(newly)
+        return newly
 
     @property
     def url(self) -> str:
         return self._url
+
+    @property
+    def silent_streams(self) -> Tuple[str, ...]:
+        return tuple(sorted(self._silent_streams))
 
     # ── lifecycle ────────────────────────────────────────────────────────────────────────────
     def start(self) -> None:
@@ -535,6 +731,10 @@ class MarketStreamCollector:
         permanently blind (the force-order collector's grok S2 lesson, same shape)."""
         if self._thread is not None and self._thread.is_alive():
             return
+        # A restart RE-ASKS for everything. The silence judgment is evidence about a host/link, not a
+        # verdict about a stream name — a deploy, a network change, or simply a different venue mood
+        # must get a fresh chance, so the exclusion can never outlive the run that measured it.
+        self._silent_streams.clear()
         self._stop = threading.Event()
         self._thread = threading.Thread(
             target=self._run, name="market-stream-collector", daemon=True
@@ -567,6 +767,10 @@ class MarketStreamCollector:
         backoff = _RECONNECT_BACKOFF_START
         while not self._stop.is_set():
             try:
+                # Resolve the subscription PER CONNECTION: a kind judged silent on the previous link
+                # is dropped from this one (its data keeps coming from REST, which stays its SSOT).
+                self._subscribed = self._active_streams()
+                self._url = self._build_url(self._subscribed)
                 async with websockets.connect(
                     self._url,
                     ping_interval=20,
@@ -575,12 +779,14 @@ class MarketStreamCollector:
                     ping_timeout=60,
                     close_timeout=5,
                 ) as connection:
-                    now, _monotonic = self._clock()
+                    now, connected_monotonic = self._clock()
                     self._cache.mark_connected(now)
+                    self._connected_monotonic = connected_monotonic
                     logger.info(
-                        "market stream connected symbols=%d streams=%d",
+                        "market stream connected symbols=%d streams=%d subscribed=%s",
                         len(self._symbols),
-                        len(self._symbols) * (3 + len(KLINE_STREAMS)),
+                        len(self._symbols) * len(self._subscribed),
+                        ",".join(self._subscribed),
                     )
                     backoff = _RECONNECT_BACKOFF_START
 
@@ -613,6 +819,9 @@ class MarketStreamCollector:
                 backoff = min(_RECONNECT_BACKOFF_CAP, backoff * 2)
             finally:
                 self._cache.mark_disconnected()
+                # The silence clock belongs to a LINK. Clearing it here means the next connection
+                # starts its window from zero instead of charging a reconnect gap to a stream.
+                self._connected_monotonic = None
 
     async def _resync_loop(self) -> None:
         """Re-snapshot every book that is not SYNCED, off the event loop.
@@ -624,12 +833,24 @@ class MarketStreamCollector:
         if self._depth_fetcher is None:
             return
         loop = asyncio.get_running_loop()
+        # VENUE COOLDOWN IS A FIRST-CLASS SIGNAL HERE TOO (2026-09-05 safety REFUTE S2-6). A bare
+        # ``except Exception`` swallowed ``CooldownRequired`` and re-fired the weight-20 snapshot
+        # GET on the 5s cadence — six persistently unsynced books would grind ~1,440 weight/min
+        # into a 429/418 that the SCAN lane then pays for. Every other lane honours the parsed
+        # ``Retry-After`` (``observe/capture.py`` re-raises it); this loop now parks ALL snapshot
+        # fetches until the venue's own wait has elapsed, falling back to the same conservative
+        # wait the scan lane uses when the header is absent.
+        cooldown_until: Optional[float] = None
         while not self._stop.is_set():
             await asyncio.sleep(_WATCH_INTERVAL_SECONDS)
             for symbol in self._symbols:
                 if self._stop.is_set():
                     return
                 monotonic_now = self._clock()[1]
+                if cooldown_until is not None:
+                    if monotonic_now < cooldown_until:
+                        break  # one venue, one cooldown — skip every symbol this pass
+                    cooldown_until = None
                 if not self._cache.depth_snapshot_due(symbol, monotonic_now):
                     continue
                 self._cache.note_depth_snapshot_attempt(symbol, monotonic_now)
@@ -639,6 +860,17 @@ class MarketStreamCollector:
                     )
                 except asyncio.CancelledError:
                     raise
+                except CooldownRequired as cooldown:
+                    wait = cooldown.retry_after_seconds
+                    if wait is None or not math.isfinite(wait) or wait <= 0:
+                        wait = DEPTH_RESNAPSHOT_COOLDOWN_FALLBACK_SECONDS
+                    cooldown_until = monotonic_now + float(wait)
+                    logger.warning(
+                        "depth snapshot fetch hit venue cooldown http=%s symbol=%s — "
+                        "parking all resnapshots for %.0fs",
+                        cooldown.status_code, symbol, wait,
+                    )
+                    break
                 except Exception:  # noqa: BLE001 — a failed snapshot retries on cadence
                     logger.warning(
                         "depth snapshot fetch failed symbol=%s — book stays unsynced",
@@ -660,16 +892,26 @@ class MarketStreamCollector:
         """One periodic evidence line — the plane must be measurable, not merely running."""
         while not self._stop.is_set():
             await asyncio.sleep(_CENSUS_LOG_INTERVAL_SECONDS)
+            newly_silent = self.evaluate_silence(self._clock()[1])
+            if newly_silent:
+                # ONE warning per kind per run — the census line below carries the standing state, so
+                # repeating this every minute would only bury it.
+                logger.warning(
+                    "venue silent from this host: %s — REST remains SSOT for these; unsubscribed "
+                    "from the next reconnect (re-asked on collector restart)",
+                    ",".join(newly_silent),
+                )
             health = self._cache.health()
             logger.info(
                 "market stream census frames=%d mark=%d book_ticker=%d bars=%d "
-                "synced=%s unsynced=%s max_bar_confirm_lag=%s",
+                "synced=%s unsynced=%s silent=%s max_bar_confirm_lag=%s",
                 health.frames,
                 health.mark_symbols,
                 health.book_ticker_symbols,
                 health.confirmed_bars,
                 ",".join(health.synced_books) or "-",
                 ",".join(health.unsynced_books) or "-",
+                ",".join(self.silent_streams) or "-",
                 (
                     "n/a"
                     if health.max_confirmation_lag_seconds is None
@@ -687,6 +929,11 @@ class MarketStreamCollector:
             symbol = str(data.get("s", "")).upper()
             if symbol not in self._symbols:
                 return
+            # Delivery census BEFORE any admission rule (see record_stream_delivery): the question it
+            # answers is "did this subscription answer at all", not "was the content usable".
+            kind = _stream_kind(frame.get("stream"))
+            if kind is not None:
+                self._cache.record_stream_delivery(kind)
             received_time, received_monotonic = self._clock()
             event_type = str(data.get("e", ""))
             if event_type == "markPriceUpdate":
@@ -887,9 +1134,14 @@ class StreamBackedPublicSource(BinancePublicRestSource):
     stale entry falls through to ``super()`` and the runtime behaves byte-identically to the
     pre-stream build. Nothing here fabricates a value.
 
-    Stage 1 deliberately spends the SAME REST requests it did before — the streamed values
-    pre-empt the parsed result, they do not skip the GET. That keeps the kline cross-check honest
-    and makes the request-budget cut a separate, measurable slice.
+    Request budget, stated per override (2026-09-05 safety REFUTE S3-10 corrected the blanket
+    "same REST requests" claim): ``premium_index_fields`` and ``klines_with_received_time`` still
+    spend their GET every time (the streamed values pre-empt / cross-check the parsed result, so
+    the kline cross-check stays honest); ``book_ticker`` SKIPS its GET when the streamed quote is
+    within ``BOOK_TICKER_PREFER_MAX_AGE_SECONDS`` — a pushed top-of-book that young is at least as
+    fresh as a GET's response would be, and the E-4 sizing coordinate and the passive-invalidation
+    fence both read it (a ≤1s quote versus a ~100-300ms REST round trip is not a staleness
+    regression, and the live mid seam below is gated on the same age).
     """
 
     def __init__(
@@ -907,6 +1159,51 @@ class StreamBackedPublicSource(BinancePublicRestSource):
     #    would ask the local book for the snapshot that is supposed to seed it) --------------
     def rest_depth(self, symbol: str, limit: int) -> OrderBookSnapshot:
         return BinancePublicRestSource.depth(self, symbol, limit)
+
+    def live_quote_mid(self, symbol: str) -> Optional[LiveQuoteMid]:
+        """The freshest streamed top-of-book MID, or ``None`` — deliberately WITHOUT a REST fallback.
+
+        This is the seam a PER-TICK consumer uses to ask "where is the price right now" against a
+        coherent snapshot whose mark is a scan window (~45s) old. ``None`` means exactly "the stream
+        plane holds nothing fresher than what you already have", and the caller then keeps its own
+        reading byte-identically — it does NOT mean "go fetch". A REST fallback here would spend one
+        GET per position per manage tick against the shared IP budget to buy a number the caller can
+        already read off its snapshot, so the absence of one is the design, not an omission.
+
+        The value is a QUOTE MID, not the premiumIndex mark (:data:`QUOTE_MID_BASIS` rides with it):
+        the two are different definitions, and on this host the mark stream delivers nothing at all,
+        so the quote is the ONLY sub-second price this plane can honestly serve.
+        """
+        try:
+            monotonic_now = self._monotonic()
+            read = self._cache.read_book_ticker(
+                symbol.upper(),
+                monotonic_now=monotonic_now,
+                max_age_seconds=LIVE_MID_PREFER_MAX_AGE_SECONDS,
+            )
+        except Exception:  # noqa: BLE001 — an observation plane never breaks a consumer
+            logger.warning("live quote mid read failed symbol=%s", symbol, exc_info=True)
+            return None
+        if read is None:
+            return None
+        quote = read.quote
+        # The quote already passed BookTickerQuote's domain checks (finite, positive, uncrossed) at
+        # fold time, so the midpoint of a VALID touch is itself valid; the guard below only catches
+        # arithmetic degeneracy, never a relaxation of that contract.
+        mid = (float(quote.bid_price) + float(quote.ask_price)) / 2.0
+        try:
+            return LiveQuoteMid(
+                symbol=quote.symbol,
+                mid=mid,
+                basis=QUOTE_MID_BASIS,
+                event_time=read.receipt.event_time,
+                received_time=read.receipt.received_time,
+                # One monotonic sample for BOTH the freshness gate above and this age, so the number
+                # a consumer records can never exceed the ceiling that admitted it.
+                age_seconds=max(0.0, monotonic_now - read.receipt.received_monotonic),
+            )
+        except ValueError:
+            return None
 
     def local_book_census(self, symbol: str) -> Optional[OrderBookSnapshot]:
         """Full synchronized local book for the D6 depth census, or ``None`` to use REST."""
@@ -1028,13 +1325,20 @@ __all__ = [
     "DEPTH_SNAPSHOT_LIMIT",
     "DEPTH_STREAM",
     "KLINE_STREAMS",
+    "LIVE_MID_PREFER_MAX_AGE_SECONDS",
+    "LiveQuoteMid",
     "MARK_PREFER_MAX_AGE_SECONDS",
     "MARK_STREAM",
     "MarkStreamRead",
     "MarketStreamCache",
     "MarketStreamCollector",
+    "QUOTE_MID_BASIS",
+    "SILENT_STREAM_OBSERVATION_FLOOR_SECONDS",
+    "SNAPSHOT_MARK_BASIS",
     "STREAM_SOURCE_NAME",
+    "SUBSCRIBED_STREAMS",
     "StreamBackedPublicSource",
     "StreamHealth",
     "StreamReceipt",
+    "silence_window_seconds",
 ]

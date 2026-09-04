@@ -92,13 +92,24 @@ BIAS_NEUTRAL = "neutral"
 SIDE_LONG = "long"
 SIDE_SHORT = "short"
 
-#: Per-side and net R ceilings 대표님 fixed for the three-symbol book (2026-09-05): the long
-#: book may risk at most 2R, the short book at most 2R, and the two may not be more than 2R
-#: apart. These are the module's ONLY declared magnitudes; both are registered as numeric
-#: dials (``infra/config`` ``market_view.max_side_r`` / ``market_view.max_net_r``) so an
-#: operator can tighten them without a code change.
+#: Per-side and gross R ceilings for the three-symbol book (대표님 2026-09-05 "노출 예산 상한
+#: 승인"): the long book may risk at most 2R, the short book at most 2R, and the whole book at
+#: most 3R. "R" here is a COUNT OF UNIT TRADES — one R is the book's base per-trade risk
+#: fraction (``max(RiskLimits.style_base_r)`` = 1% of equity today), so 2R = two full-size day
+#: trades' worth of risk on one side. The first cut compared a bare equity FRACTION against
+#: 2.0 (safety + quant REFUTE S1, same day): with ``max_portfolio_heat_fraction`` = 6% the
+#: fraction could never exceed 0.06, so the approved guard was inert; the unit is now explicit
+#: (``side_exposure(..., unit_risk_fraction=...)``) and the ceilings are reachable.
+#:
+#: The third ceiling is GROSS (``long_r + short_r``), not the net imbalance the first cut wrote:
+#: with both sides already capped at 2R, ``|long_r - short_r| <= 2R`` was a tautology (quant
+#: REFUTE S2-2) while a 2R-long + 2R-short book — four correlated majors that can all lose on
+#: one whipsaw — passed as "0R net". 3R gross means a full 2R lean plus at most 1R the other
+#: way, or 1.5R/1.5R balanced. These are the module's ONLY declared magnitudes; both are
+#: registered as numeric dials (``infra/config`` ``market_view.max_side_r`` /
+#: ``market_view.max_gross_r``) so an operator can tighten them without a code change.
 DEFAULT_MAX_SIDE_R = 2.0
-DEFAULT_MAX_NET_R = 2.0
+DEFAULT_MAX_GROSS_R = 3.0
 
 
 def _finite(value: object) -> Optional[float]:
@@ -370,7 +381,17 @@ def relative_strength(
     Each horizon is ranked independently and the ranks are averaged as FRACTIONAL positions
     in ``[0, 1]`` (0 = strongest) so two horizons with different participant counts stay
     comparable; the returned ranks are the ordering of that average, 1 = strongest. Ties
-    break on symbol name so the ranking is deterministic across ticks and processes.
+    break on symbol name so the ranking is deterministic across ticks and processes. A symbol
+    that could be ranked on only SOME of the horizons that produced a ranking is dropped from
+    the final ordering (``rank_partial_horizons:<symbol>``) — a one-horizon average is not
+    comparable to a two-horizon one.
+
+    KNOWN LIMIT (quant REFUTE S2-1, 2026-09-05 — not yet changed, measurement first): the
+    denominator is the symbol's OWN total volatility, not the volatility of its excess return
+    over the anchor. When every alt merely tracks BTC, the reading collapses to
+    ``-r_btc / gk_vol`` and the ordering degenerates to a volatility sort. Replacing the
+    denominator with the excess-return volatility needs the two orderings compared on the
+    observation ledger (``market_view_json`` rows) before the selection rule is moved.
 
     A symbol is EXCLUDED from a horizon (never guessed) when it lacks that return, lacks a
     usable ``gk_vol``, or its newest closed H1 bar does not end at the anchor's
@@ -412,6 +433,18 @@ def relative_strength(
         for position, (_, symbol) in enumerate(readings):
             fractional.setdefault(symbol, []).append(position / denominator)
 
+    # FULL PARTICIPATION ONLY (quant REFUTE S2-7). A symbol ranked on one horizon while its peers
+    # were ranked on two would average a single position against two-position averages — a
+    # missing 4h return could hand it the top slot on a 1h reading alone. Every symbol in the
+    # final ordering must have been rankable on every horizon that produced a ranking; the
+    # others are excluded with a reason, exactly like a misaligned bar.
+    horizons_ranked = max((len(values) for values in fractional.values()), default=0)
+    partial = sorted(
+        symbol for symbol, values in fractional.items() if len(values) < horizons_ranked
+    )
+    for symbol in partial:
+        del fractional[symbol]
+        reasons.append(f"rank_partial_horizons:{symbol}")
     if not fractional:
         return MappingProxyType({}), tuple(dict.fromkeys(reasons)) or ("no_rankable_peer",)
     averaged = sorted(
@@ -484,18 +517,33 @@ def build_market_view(
 
 @dataclass(frozen=True)
 class SideExposure:
-    """Live risk already committed per direction, in R (risk cash / equity)."""
+    """Live risk already committed per direction, in R = multiples of one unit trade's risk.
+
+    ``long_r = long risk cash / (equity x unit_risk_fraction)``: a book carrying two full-size
+    day trades long reads ``long_r = 2.0``. See :func:`side_exposure` for the unit.
+    """
 
     long_r: float
     short_r: float
 
     @property
-    def net_r(self) -> float:
-        return abs(self.long_r - self.short_r)
+    def gross_r(self) -> float:
+        return self.long_r + self.short_r
 
 
-def side_exposure(claims: Iterable[Tuple[str, float]], equity: float) -> SideExposure:
+def side_exposure(
+    claims: Iterable[Tuple[str, float]],
+    equity: float,
+    *,
+    unit_risk_fraction: float,
+) -> SideExposure:
     """Fold ``(side, risk_cash)`` claims into per-direction R (pure).
+
+    ``unit_risk_fraction`` is what ONE R means as a fraction of equity — the caller passes the
+    book's base per-trade risk (``max(RiskLimits.style_base_r.values())``; 06 owns that number,
+    this module only consumes it). Dividing by ``equity`` alone (the first cut) yields an equity
+    fraction that a 6% heat cap bounds at 0.06, so a 2.0 ceiling could never fire — the unit is
+    REQUIRED, not defaulted, so no caller can silently fall back to the inert reading.
 
     Deliberately takes PRIMITIVES, not ``risk.models`` objects: 01 must not import 06
     (``tests/auto_trade/observe/test_architecture.py``), and the caller — which already holds
@@ -504,6 +552,9 @@ def side_exposure(claims: Iterable[Tuple[str, float]], equity: float) -> SideExp
     """
     if not math.isfinite(equity) or equity <= 0:
         raise ValueError("equity must be finite and positive")
+    unit = _finite(unit_risk_fraction)
+    if unit is None or unit <= 0:
+        raise ValueError("unit_risk_fraction must be finite and positive")
     long_cash = 0.0
     short_cash = 0.0
     for side, risk_cash in claims:
@@ -517,7 +568,8 @@ def side_exposure(claims: Iterable[Tuple[str, float]], equity: float) -> SideExp
             short_cash += amount
         else:
             raise ValueError(f"unknown side in exposure claim: {side}")
-    return SideExposure(long_r=long_cash / equity, short_r=short_cash / equity)
+    unit_cash = equity * unit
+    return SideExposure(long_r=long_cash / unit_cash, short_r=short_cash / unit_cash)
 
 
 def exposure_budget_breach(
@@ -526,15 +578,21 @@ def exposure_budget_breach(
     candidate_r: float,
     *,
     max_side_r: float = DEFAULT_MAX_SIDE_R,
-    max_net_r: float = DEFAULT_MAX_NET_R,
+    max_gross_r: float = DEFAULT_MAX_GROSS_R,
 ) -> Optional[str]:
     """``None`` when the candidate fits the directional budget, else the breached limit.
 
-    Checks the three ceilings 대표님 set for the three-symbol book: ``long_r <= max_side_r``,
-    ``short_r <= max_side_r`` and ``|long_r - short_r| <= max_net_r``, evaluated with the
-    candidate's own R ALREADY ADDED to its side. This is a PRE-SELECTION membership rule
-    (the candidate is either inside the budget or it waits), never a size reduction — 06's
-    heat/reducer keep sole ownership of shrinking anything.
+    Checks the three ceilings for the three-symbol book: ``long_r <= max_side_r``,
+    ``short_r <= max_side_r`` and ``long_r + short_r <= max_gross_r``, evaluated with the
+    candidate's own R ALREADY ADDED to its side (``candidate_r`` in the SAME unit as
+    ``exposure`` — the caller divides by the same ``unit_risk_fraction``). This is a
+    PRE-SELECTION membership rule (the candidate is either inside the budget or it waits),
+    never a size reduction — 06's heat/reducer keep sole ownership of shrinking anything.
+
+    The gross ceiling is what bounds a hedged-looking book: two correlated majors long and two
+    short is not "flat", it is four legs that all lose on the same whipsaw, so the budget counts
+    every leg. Reducing the imbalance is still never what this blocks — a short against a
+    lopsided long book fits as long as the book as a whole stays under ``max_gross_r``.
 
     A non-finite or negative candidate R is treated as a breach: an unreadable claim must
     not buy admission.
@@ -555,9 +613,9 @@ def exposure_budget_breach(
         return f"long_r:{long_r:.3f}>{max_side_r:.3f}"
     if short_r > max_side_r:
         return f"short_r:{short_r:.3f}>{max_side_r:.3f}"
-    net_r = abs(long_r - short_r)
-    if net_r > max_net_r:
-        return f"net_r:{net_r:.3f}>{max_net_r:.3f}"
+    gross_r = long_r + short_r
+    if gross_r > max_gross_r:
+        return f"gross_r:{gross_r:.3f}>{max_gross_r:.3f}"
     return None
 
 
@@ -613,7 +671,7 @@ __all__ = [
     "BIAS_DOWN",
     "BIAS_NEUTRAL",
     "BIAS_UP",
-    "DEFAULT_MAX_NET_R",
+    "DEFAULT_MAX_GROSS_R",
     "DEFAULT_MAX_SIDE_R",
     "MarketView",
     "MarketViewHolder",

@@ -226,6 +226,13 @@ _ADD_LIMITS = RiskLimits(
     # A higher style base-R so the add's per-trade risk target exceeds the fixture position's already
     # -open risk (F4 nets it out) — otherwise the swing position alone fills the default 0.01 budget.
     style_base_r={"scalp": 0.05, "day": 0.05, "swing": 0.05},
+    # 2026-09-05: the ADD lane got the reward-to-risk floor too (safety REFUTE S2-2). This
+    # fixture's rung (band 63000-64500, stop 62000, target 65100) is RR 0.24 at a zero tail and
+    # lower still once the harness book's execution tail pushes the adverse fill toward the
+    # target (the fee-floor-at-fill fixture sits just above the 0.303% reward floor, i.e. RR ~0.07).
+    # The tests here lock fill / blend / re-arm MECHANICS, so the floor is parked below all of
+    # that. The ADD RR gate itself is locked in tests/auto_trade/risk/test_management_intent.py.
+    min_reward_to_risk=0.02,
 )
 
 

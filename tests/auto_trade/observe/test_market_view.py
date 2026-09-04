@@ -204,6 +204,24 @@ def test_a_symbol_whose_bar_does_not_align_with_the_anchor_is_excluded_with_a_re
     assert ranks["SOLUSDT"] == 1
 
 
+def test_a_symbol_rankable_on_only_some_horizons_is_dropped_from_the_final_order():
+    """A one-horizon average is not comparable to a two-horizon one (quant REFUTE S2-7).
+
+    ETH is the loudest on 1h but has no 4h return; averaging its single position against SOL's
+    two would let a missing bar hand it the top slot. It is excluded with a reason instead.
+    """
+    inputs = {
+        ANCHOR_SYMBOL: _input(ANCHOR_SYMBOL, returns={1: 0.0, 4: 0.0}),
+        "ETHUSDT": _input("ETHUSDT", returns={1: 0.05}),
+        "SOLUSDT": _input("SOLUSDT", returns={1: 0.01, 4: 0.01}),
+        "XRPUSDT": _input("XRPUSDT", returns={1: -0.01, 4: -0.01}),
+    }
+    ranks, reasons = relative_strength(inputs)
+    assert "ETHUSDT" not in ranks
+    assert "rank_partial_horizons:ETHUSDT" in reasons
+    assert ranks == {"SOLUSDT": 1, "XRPUSDT": 2}
+
+
 def test_a_symbol_without_a_usable_volatility_is_excluded_not_divided_by_zero():
     inputs = {
         ANCHOR_SYMBOL: _input(ANCHOR_SYMBOL, returns={1: 0.0, 4: 0.0}),
@@ -389,42 +407,67 @@ def test_extract_abstains_on_a_window_too_short_for_a_horizon():
 # ── directional exposure budget (V-4) ───────────────────────────────────────────────────
 
 
-def test_side_exposure_folds_claims_into_r_per_direction():
+def test_side_exposure_counts_unit_trades_not_equity_fractions():
+    """R = risk cash / (equity x unit fraction): 10,000 equity at a 1% unit makes 100 USDT one R.
+
+    The first cut divided by bare equity (0.15 here) against a 2.0 ceiling — a reading the 6%
+    heat cap bounds at 0.06, so the approved budget could never fire (safety + quant REFUTE S1).
+    """
     exposure = side_exposure(
-        [(SIDE_LONG, 100.0), (SIDE_LONG, 50.0), (SIDE_SHORT, 30.0)], equity=1000.0
+        [(SIDE_LONG, 100.0), (SIDE_LONG, 50.0), (SIDE_SHORT, 30.0)],
+        equity=10_000.0,
+        unit_risk_fraction=0.01,
     )
-    assert exposure.long_r == pytest.approx(0.15)
-    assert exposure.short_r == pytest.approx(0.03)
-    assert exposure.net_r == pytest.approx(0.12)
+    assert exposure.long_r == pytest.approx(1.5)
+    assert exposure.short_r == pytest.approx(0.3)
+    assert exposure.gross_r == pytest.approx(1.8)
+
+
+def test_three_unit_trades_on_one_side_breach_the_two_r_ceiling():
+    """The regression the inert first cut could not fail: 3 x 1R long against a 2R side cap."""
+    exposure = side_exposure(
+        [(SIDE_LONG, 100.0)] * 3, equity=10_000.0, unit_risk_fraction=0.01
+    )
+    assert exposure.long_r == pytest.approx(3.0)
+    breach = exposure_budget_breach(exposure, SIDE_LONG, 0.0)
+    assert breach is not None and breach.startswith("long_r:")
 
 
 def test_side_exposure_rejects_a_non_positive_equity_rather_than_dividing():
     with pytest.raises(ValueError):
-        side_exposure([(SIDE_LONG, 10.0)], equity=0.0)
+        side_exposure([(SIDE_LONG, 10.0)], equity=0.0, unit_risk_fraction=0.01)
+
+
+def test_side_exposure_rejects_a_non_positive_unit_rather_than_going_inert():
+    for unit in (0.0, -0.01, float("nan")):
+        with pytest.raises(ValueError):
+            side_exposure([(SIDE_LONG, 10.0)], equity=1_000.0, unit_risk_fraction=unit)
 
 
 def test_budget_admits_a_candidate_that_fits_and_blocks_the_one_that_overflows():
     exposure = SideExposure(long_r=1.5, short_r=0.0)
     assert (
         exposure_budget_breach(
-            exposure, SIDE_LONG, 0.4, max_side_r=2.0, max_net_r=2.0
+            exposure, SIDE_LONG, 0.4, max_side_r=2.0, max_gross_r=3.0
         )
         is None
     )
     breach = exposure_budget_breach(
-        exposure, SIDE_LONG, 0.9, max_side_r=2.0, max_net_r=2.0
+        exposure, SIDE_LONG, 0.9, max_side_r=2.0, max_gross_r=3.0
     )
     assert breach is not None and breach.startswith("long_r:")
 
 
-def test_budget_blocks_a_net_imbalance_even_when_each_side_fits():
-    # Long 1.9R + short 0.0R: the side ceiling (2R) is intact but the book is 1.9R net long,
-    # and adding 0.2R more long would put it 2.1R net — the directional cap 대표님 set.
-    exposure = SideExposure(long_r=1.9, short_r=0.0)
+def test_budget_blocks_a_gross_overflow_even_when_each_side_fits():
+    # Long 1.5R + short 1.4R: both sides are inside the 2R side ceiling, but the book already
+    # carries 2.9R of legs that can all lose on one whipsaw; 0.2R more long = 3.1R > the 3R
+    # gross ceiling. (The first cut's ``|long - short| <= 2R`` could never fire under two 2R side
+    # caps — quant REFUTE S2-2.)
+    exposure = SideExposure(long_r=1.5, short_r=1.4)
     breach = exposure_budget_breach(
-        exposure, SIDE_LONG, 0.2, max_side_r=5.0, max_net_r=2.0
+        exposure, SIDE_LONG, 0.2, max_side_r=2.0, max_gross_r=3.0
     )
-    assert breach is not None and breach.startswith("net_r:")
+    assert breach is not None and breach.startswith("gross_r:")
 
 
 def test_budget_treats_an_unreadable_candidate_r_as_a_breach():
@@ -437,11 +480,11 @@ def test_budget_treats_an_unreadable_candidate_r_as_a_breach():
 
 
 def test_a_short_candidate_offsets_a_long_book_instead_of_being_blocked():
-    """The net rule is symmetric: hedging DOWN the imbalance must never be the thing it stops."""
+    """A short against a lopsided long book fits while the whole book stays under the gross cap."""
     exposure = SideExposure(long_r=1.9, short_r=0.0)
     assert (
         exposure_budget_breach(
-            exposure, SIDE_SHORT, 0.5, max_side_r=2.0, max_net_r=2.0
+            exposure, SIDE_SHORT, 0.5, max_side_r=2.0, max_gross_r=3.0
         )
         is None
     )

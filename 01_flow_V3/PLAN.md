@@ -149,6 +149,25 @@ V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 
 >    `max_daily_loss_fraction`(대표님 판정) · maker/passive 실행·depth 분할 · 셀 졸업 coarse 재정의 ·
 >    watch 레인 reducer 시계 순서 결함 · per-tier venue bracket. 증거 =
 >    [세션 결과](../pipeline/results/session_20260903_thirty_percent_campaign.md).
+> 14. [~] **C-1 2차·3차 — 뉴욕 세션 공급 봉합(09-04) → "매매 개판" 부검·갈아엎기(09-05) → 2렌즈 검수 교정(09-05):**
+>    09-04 = regime 합의 교정(중립/기권 축 defer·Hurst 실질 침묵)·B 돌파 종가-수용 진입·기권 계측 정직화·
+>    6심볼 관측 집중(`93f4c0a3`). 09-05 부검(09-04 재기동 후 equity −6.0%, 12포지션 중 이익 1) 근본 = 시장관 층
+>    부재·regime lag 위 풀백 롱 6/6 손실·진입 추격+레그당 발자국 다이얼 미활성(→ `runtime_tuning.json` 0.10)·
+>    관리 홀드 93%·11.3h 정지. 전수 감사(무기 19·데이터·관리) 횡단 결함 C1~C4 → 배치 1~3 실구현(`31d21e4c`·
+>    `4f99699b`·`dcc70b08`): 06 RR 하드 게이트 · `observe/market_view.py` 시장관(BTC bias·변동성 정규화 RS·
+>    BTC 고정+롱/숏 선별·노출 예산) · `StrategyState.PASSIVE_OBSERVE` ACTIVE 7/PASSIVE 12 · A6/BM2/RF3/B/S/L1
+>    수정 · OBI 500·LSR 중복 제거·tickSize·계정/계정 divergence · 공개 WS 평면(`binance_streams.py`) ·
+>    `learn/excursion_stats.py`+charter shrinkage 점화(정책 v5) · 일일 자가복기 00:05 KST · ctl `bot keepalive`
+>    (수동 stop = 부활 금지) · DOGE 제외. 재기동 07:38 KST(시장관 첫 틱 활성). WS 실측 = 이 호스트에서
+>    markPrice/kline 프레임 0(bookTicker/depth 만) → 무배달 스트림 격리 + `live_quote_mid`(`_arm_stop` 가드만 —
+>    프레임 mark 교체는 09 원장 lookahead 라 보류). **2렌즈 REFUTE(safety+quant) S0 0 · accepted 전건 교정**:
+>    노출 예산 단위(R=기준 트레이드 배수, 첫 판은 자본비율 vs 2.0 으로 발화 불가)+넷→gross 3R · RR 게이트 두 다리
+>    불리한 진입가 앵커+tail 무장 스톱 환산 · ADD 레인 RR · 시장관 stale=설정 주기×3 · B 최신봉 재판정 ·
+>    재동기화 `CooldownRequired` · 04 강등무기 deny-list · RS 전 호라이즌 · charter 곱 클램프.
+>    **[~] 이유 = 효과 미측정(2주 표본 전 단정 금지) + 미완: κ 정규화 분모·giveback 자체 k·RS 초과수익 분모·
+>    공급 축소 census·keepalive 활성(control 레지스트리, 타 세션)·OBI 1000/tickSize 소비·maker resting.**
+>    증거 = [부검](../pipeline/results/session_20260905_trading_postmortem_and_redesign.md) ·
+>    [감사·수술·검수](../pipeline/results/session_20260905_full_audit_and_surgery_plan.md).
 >
 > **현행 큐(2026-08-18):** P2-D0/I10a 증거 결속·복구 → O6 단일 revision → M7 operational
 > proposal → D1 promotion baseline → 보존 Replay/WFA·holdout → promotion-grade paper-shadow 검증.

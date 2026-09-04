@@ -303,6 +303,26 @@ def evaluate_management_intent(
             side=intent.side,
         ) < target_policy.min_target_reward_fraction:
             reasons.append("target_reward_under_fee_floor")
+        # REWARD-TO-RISK FLOOR for the ADD lane (2026-09-05 safety REFUTE S2-2: the entry lane got
+        # ``RiskLimits.min_reward_to_risk`` and documented it as the "universal 06 gate" while this
+        # second risk-increase lane still carried only the one-sided fee floors). Same definition
+        # as ``risk/engine.evaluate_entry_intent``: both legs are distances from the ADVERSE fill
+        # (band extreme + execution tail) and the risk leg is the stop that is actually armed —
+        # here the position's live ``current_stop``, which the band check above already proved
+        # sits on the loss side of the whole band. A rung whose objective is worth less than
+        # ``min_reward_to_risk`` of the risk it adds is a structural loser regardless of the fee.
+        if intent.side is Side.LONG:
+            reward_distance = intent.target_near_edge - adverse_entry
+            risk_distance = adverse_entry - position.current_stop
+        else:
+            reward_distance = adverse_entry - intent.target_near_edge
+            risk_distance = position.current_stop - adverse_entry
+        if (
+            not math.isfinite(risk_distance)
+            or risk_distance <= 0.0
+            or reward_distance / risk_distance < limits.min_reward_to_risk
+        ):
+            reasons.append("reward_to_risk_below_floor")
 
     # A persisted LADDER rung is re-priced against the CURRENT runtime policy, not trusted merely
     # because its birth policy once admitted it. This prevents old active scenario rows from

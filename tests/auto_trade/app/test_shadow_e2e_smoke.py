@@ -141,7 +141,15 @@ def _config():
         # end-to-end proof that the dial routes through ``build_runtime`` into the entry lane;
         # the guard's behaviour itself is covered in ``test_entry_execution`` /
         # ``test_manage_add_execution``.
-        numeric_tuning={"risk.max_fill_risk_drift": 1.5},
+        #
+        # RR FLOOR (2026-09-05): 06 now measures reward AND risk from the adverse fill (quant REFUTE
+        # S1-1). This fixture's coordinates — adverse fill 64000 (band top), armed stop 62000, target
+        # near edge 66000 — are 2000 of reward against 2000 of risk = RR 1.00, which the production
+        # default 1.2 correctly refuses. The lane tests built on this fixture prove
+        # OBSERVE→SCENARIO→TRIGGER→RISK→FILL→MANAGE plumbing, not the RR policy, so the floor is
+        # lowered explicitly here (geometry untouched; same treatment as the replay driver's
+        # ``_SCRIPTED_CONFIG``). The RR gate itself is locked in ``tests/auto_trade/risk/test_engine.py``.
+        numeric_tuning={"risk.max_fill_risk_drift": 1.5, "risk.min_reward_to_risk": 0.5},
     )
 
 

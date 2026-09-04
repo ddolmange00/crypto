@@ -222,8 +222,12 @@ def derive_shrinkage_k(
     two cells carry >= 2 observations, or the corrected VHM is non-positive (the cells are
     indistinguishable at this sample size, i.e. k is effectively unbounded).
 
-    Nothing in the live path calls this; it is the measurement tool for replacing k, and the
-    replacement itself is a separate judgement made on the ledger.
+    LIVE CONSUMER (2026-09-05): ``learn/excursion_stats.SqlitePositionExcursionStore.
+    refresh_coefficients`` calls this once per refresh over the per-cell realized ``net_r``
+    samples and stores the result as ``ManagementCoefficient.shrinkage_k``, which
+    ``manage/charter._shrinkage_weight`` then uses at entry time. NOTE the quantity mismatch that
+    consumer documents: k is measured on net R and applied as the credibility of a GIVEBACK
+    quantile; a k measured on ``peak_giveback_r`` itself is the pending correction.
     """
     groups: list[tuple[float, ...]] = []
     for values in cell_net_r.values():

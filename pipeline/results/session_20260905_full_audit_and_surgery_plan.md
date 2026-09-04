@@ -75,13 +75,13 @@ tags: [crypto, v3, audit, weapons, observe, manage, market-view, surgery]
 
 ## 3. 대표님 판정 사항(잔여)
 - keepalive 활성화 = control 레지스트리 staged 잡 커맨드 `bot start`→`bot keepalive` + jobs 이동(타 세션 작업 중이라 lead 미접촉).
-- `min_reward_to_risk` 1.2 prior 동의(실현 RR 분포로 재산출 예정) · 노출 예산 2R/2R/2R · 활성 7/passive 12.
+- `min_reward_to_risk` 1.2 prior 동의(실현 RR 분포로 재산출 예정) · 노출 예산 롱 2R/숏 2R/**gross 3R**(§6 — 첫 판의 "넷 2R" 은 양측 상한 아래서 항진명제라 gross 로 교체, R = 기준 트레이드 1건 리스크) · 활성 7/passive 12.
 
 ## 4. 실행 결과 (09-05, 배치 1~3 — 코더 8 편집 전용·셸 금지, lead 일괄 검증)
 | 슬라이스 | 결과 |
 |---|---|
 | 06 RR 하드 게이트 | `RiskLimits.min_reward_to_risk` 1.2(prior) · `reward_to_risk_below_floor`(수수료 바닥 직후, 타깃 없는 intent 제외) · 다이얼/예시/라벨 · 기존 RR<1.2 픽스처 4건은 기하 불변·한도만 명시. ADD 레인 RR 게이트는 보고만(no-retreat 로 조여진 스톱에서 비가 발산 — 별도 판정) |
-| 시장관 층 | `observe/market_view.py`(bias UP/DOWN/NEUTRAL = H1·H4 구조 일치 ∧ regime≠RANGE ∧ taker z 비모순 · RS = 변동성 정규화 1h/4h 분수 랭크 평균, 같은 close_time · 선별 · 노출 예산) · scan 틱 공통 시계·BTC 선행·관측행 `tick_as_of`/`market_view_json` · 04 게이트 `market_view:not_selected`/`:exposure_budget`(부재·stale 시 fail-open + 사유) · bootstrap 단일 홀더 주입 + 다이얼 `market_view.max_side_r/max_net_r`. Hurst 롤링 밴드는 측정 후 미채택 유지 |
+| 시장관 층 | `observe/market_view.py`(bias UP/DOWN/NEUTRAL = H1·H4 구조 일치 ∧ regime≠RANGE ∧ taker z 비모순 · RS = 변동성 정규화 1h/4h 분수 랭크 평균, 같은 close_time · 선별 · 노출 예산) · scan 틱 공통 시계·BTC 선행·관측행 `tick_as_of`/`market_view_json` · 04 게이트 `market_view:not_selected`/`:exposure_budget`(부재·stale 시 fail-open + 사유) · bootstrap 단일 홀더 주입 + 다이얼 `market_view.max_side_r/max_gross_r`(§6 에서 단위·gross 교정). Hurst 롤링 밴드는 측정 후 미채택 유지 |
 | 로스터 | `StrategyState.PASSIVE_OBSERVE`(탐지·원장 O, materialize X — `REJECT:passive_observe`) · ACTIVE 7 / PASSIVE 12 · composition `runs_detectors` · scan `strategy_state=spec.state` · 데스크 "관측 전용" 칩 · B 리테스트 6봉 창 · S regime 정합(SPEC 쪽) · L1 갭 관통 판정 |
 | 활성 무기 수정 | A6 펀딩 게이트 → 대칭 evidence(차단 0) · A6 스톱 = max(EMA20+1.5ATR, 반등 고점+0.25ATR) + noise_buffer 선언 · BM2 스톱 min(band.middle 제거) · RF3 taker → `BAR_FLOW.delta_z` organ(5m 버킷은 기록만) · RF3 RR 주석 → 06 게이트 |
 | 데이터 층 | OBI depth 100→500(BTC 밴드는 여전히 부족 — 테스트에 명시) · LSR 중복 fetch 제거(13 GET/심볼) · regime H1 stale 라벨 유지+사유 · 결측 사유 census · PRICE_FILTER tickSize 수집(소비 미배선 — LevelConfig fingerprint 판정 대기) · D-3 계정/계정 divergence 생산 + allowlist + replay 컬럼(소비자 0, z 임계 재보정 필요) |
@@ -94,3 +94,31 @@ tags: [crypto, v3, audit, weapons, observe, manage, market-view, surgery]
 - 부팅 `reconciling → running` 0.02s · 튜닝 `risk.per_leg_margin_fraction=0.1` 로드 · 심볼 5 · 열린 포지션 1 복귀 · Traceback 0.
 - **시장관 층 가동**: `market view[1]: bias=neutral active=True long=[BTC, ETH] short=[BTC, XRP] ranks={ETH:1, SOL:2, BNB:3, XRP:4}` — 첫 틱부터 선별 활성.
 - **WebSocket 실측 — 호스트 제약 발견**: 결합 스트림 연결·`bookTicker`·`depth@100ms` 정상(5심볼 로컬 호가북 60s 내 전부 synced), 그러나 `markPrice@1s`·`kline_*` 프레임은 **0**. 단일 스트림 프로브(`/ws/btcusdt@markPrice`, `@markPrice@1s`, `!markPrice@arr@1s`, `@kline_1m`, `@aggTrade`, `@miniTicker`, `continuousKline`)도 전부 연결은 되지만 **프레임 0**, `fstream-mm` 는 403. 오프라인 캔 프레임으로 파서는 3종 전부 정상 → 코드 결함이 아니라 **이 호스트(한국)에서 바이낸스 선물이 해당 스트림을 배달하지 않는 지역 제약**으로 판정. REST 폴백이 설계대로 mark·klines 를 계속 공급하므로 거동 무영향(census `mark=0 bars=0` 은 정직한 0). 후속: 무배달 스트림은 구독 제외 + "venue silent" WARN 1회, mark 지연 축소는 REST 주기 단축/`bookTicker` mid 활용으로 우회 검토.
+
+## 6. 배치 1~3 적대 검수 (09-05 오전, safety-auditor + quant-reviewer · opus · read-only · diff 56파일 +4,820) → 조치
+
+**S0 = 0 (양 렌즈 일치).** 실거래/서명/listenKey 신설 0 · kill/청산버퍼/no-retreat/06 단일경로 무손상 · WS kline `x==true` 만 admit + REST 우선 · excursion 원장 PIT 이중 봉인 · PASSIVE materialize 차단 단일 호출부 확인.
+
+| # | 렌즈 | 판정 | 내용 | 조치 |
+|---|---|---|---|---|
+| S1 | 양쪽 | **accepted** | **노출 예산이 발화 불가**: `side_exposure` 가 risk_cash/equity(자본 비율)를 2.0 과 비교 — heat 캡 6% 아래서 최대 0.06. 대표님 승인 가드가 무효였고, 테스트도 같은 단위 오해(risk_cash = 1.9×equity)를 박제해 못 잡음 | R = 기준 트레이드 1건 리스크(`max(style_base_r)`=1%) 배수로 정의(`unit_risk_fraction` **필수** 인자) · 게이트 후보도 같은 단위 · 도달 가능성 테스트(3×1R 롱 → 2R 상한 발화) 추가 |
+| S1-1 | quant | accepted | RR 게이트 분자(불리한 진입가 앵커) / 분모(reference 앵커) 불일치 → 비 ~30% 과대(선언 1.2, 실효 ≈0.93) | 두 다리 모두 불리한 진입가 기준 `(target−adverse)/(adverse−armed_stop)` · 진입가가 스톱 도달/관통이면 거부 |
+| S1-2 | quant | accepted | 집행 tail R→가격 환산이 무효화 거리(정책 스톱이 바인딩하면 과소) | 무장 스톱 거리(`stop_fraction×reference`)로 환산 — ADD 레인과 동일 정의 |
+| S2-2 | safety | accepted | RR 하한이 ADD/LEG2 레인(`risk/management.py`)에는 없음 — "universal" 주장 거짓 | ADD 레인에 동일 정의로 `reward_to_risk_below_floor` 추가(리스크 = 무장 `current_stop`) |
+| S2-2 | quant | accepted | 넷 상한 `\|롱−숏\|≤2R` 은 양측 2R 아래서 항진명제(죽은 조항) — 2R+2R 북이 "넷 0" 으로 통과 | **gross** `롱+숏 ≤ 3R` 로 교체(다이얼 `market_view.max_gross_r`, 구 키는 부팅 실패로 잡힘) |
+| S2-3 | safety | accepted | 시장관 stale 한도가 코드 기본 45s×2 상수 + 틱 시작 시각 기준 → 스캔 주기 다이얼 올리면 선별 조용히 영구 해제 | bootstrap 이 **설정된** 주기 × 3(2 cadence + 틱 소요) 주입 · 기본 상수도 3× |
+| S2-5 | quant | accepted | B 무기 `max_extension` 가드가 최대 6봉(90분) 과거 수용봉에서 판정 → 달아난 돌파를 계속 발화 | 최신 확정봉으로 "경계 반대편 마감 아님 ∧ 이격 ≤ 상한" 재판정(수용봉==최신봉이면 byte-identical) |
+| S2-6 | safety | accepted | 로컬북 재동기화 루프가 `CooldownRequired` 를 삼키고 5s 마다 weight-20 GET 재발화 → 429 그라인드 | 루프 전체를 `Retry-After`(없으면 60s) 동안 정지 |
+| S2-7 | safety | accepted | PASSIVE 강등 이전에 쓰인 durable 시나리오의 READY intent 는 05→06→07 로 계속 진입(materializer 는 신규만 방어) | 04 게이트에 강등 무기 **deny-list**(`specs − entering_specs`) → `strategy:not_entering` 보류(TTL 만료). allow-list 는 하니스 픽스처 무기에서 fail-closed 라 기각. `entering_specs` 첫 소비자(S3-12) |
+| S2-7 | quant | accepted | 호라이즌 참여 수 다른 심볼의 분수 랭크 평균(4h 결측 심볼이 1h 만으로 1위 가능) | 전 호라이즌 참여 심볼만 순위(`rank_partial_horizons:<sym>` 사유) |
+| S2-4/5 | 양쪽 | accepted(부분) | charter `kind_mult×kappa_scale` 곱이 κ 이중계상 + 상한 1.6→2.56× 로 확대 · k 가 net_r 로 측정돼 giveback 신용도에 전용("MEASURED" 라벨 거짓) · `derive_shrinkage_k` "live 미호출" 주석 거짓 | 곱을 `[0.6,1.6]` 로 클램프(상한 종전 복귀) · 라벨을 "net_r 프록시 k" 로 정직화 · 주석 교정. **κ 정규화 분모·giveback 자체 k 측정은 미완**(계수 실효 가중 승격 전 필수) |
+| S2-1 | quant | uncertain→기록 | RS 분모가 자기 총변동성이라 알트 전부 BTC 추종 시 변동성 정렬로 붕괴 | 코드 주석에 한계 명시. 교체는 `market_view_json` 원장으로 두 순서 대조 후 |
+| S2-8 | safety | uncertain | 공급 축소 5중 복합(7무기·유니버스·RR·A6/BM2 스톱 확대→RR 하락·예산) | 06 deny 사유·04 defer 사유 census 를 일일 리포트에서 확인(측정 전 단정 금지) |
+| S2-9/S3-10 | safety | accepted(문서) | `book_ticker` 는 신선 시 GET 을 건너뜀 — "same REST requests" 주장 거짓 | 클래스 docstring 을 override 별로 정직화(≤1s 스트림 호가 vs REST RTT 비교 명시) |
+| S3-11 | safety | accepted(문서) | `rest_depth` 는 현재 `depth` 미오버라이드라 alias | bootstrap 주석 정직화(미래 오버라이드 대비 핀) |
+| S3-14 | safety | 기록 | BTC 선행 캡처가 H1 경계에서 BTC 만 새 봉 결측 → 그 틱 `bar_misaligned` 전원 → 선별 off(fail-open, 시간당 1틱) | 미조치 — 관측 후 판정 |
+| S3-13 | safety | 기록 | `crowd_top_account_divergence` 소비자 0 | 잔여 판정(기존) |
+
+기각(실코드 대조): 타깃 없는 intent 우회(무기 15종 전부 tp1 단일) · 다중 TP 과차단 · CellKey 대소문자 조인 · 스트림 kline close_time 관례 · A6 구조선 출생 즉시 무효화 · 소켓 사망 후 stale 북 · MAD 0 inf · PASSIVE 판정 사이트 누락.
+
+**WS 코더(편집 전용) 결과**: `SUBSCRIBED_STREAMS` 단일 목록 · 종류별 침묵 창(`max(300s, 2×발행주기)`, kline_15m 1800s) · 무배달 종류는 다음 재연결부터 구독 제외 + WARN 1회 · 전부 침묵이면 전량 재구독 · `live_quote_mid`(라벨 필수, REST 폴백 없음) · manage `_arm_stop` 손실측 가드만 live mid 로 교체. **프레임 mark 교체는 정직하게 보류** — `ManageFrame.mark_price`/`max_favorable_r` 은 decision record 의 `available_at`(=watermark) 에 digest 되므로 watermark 이후 수신 호가를 넣으면 09 원장 lookahead(S0 클래스). 해제 경로 = manage 틱이 자기 PIT 프레임을 발행하도록 재설계(별도 슬라이스).
