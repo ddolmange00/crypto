@@ -89,3 +89,8 @@ tags: [crypto, v3, audit, weapons, observe, manage, market-view, surgery]
 | 유동 관리 | `learn/excursion_stats.py`(position_excursions·management_coefficients, PIT 봉인) · exit_review 에 mae_r/peak_giveback/time_to_peak · `derive_shrinkage_k` 첫 소비 · charter `_shrinkage_weight(n,k)` 점화 · 정책 v5 · bootstrap 배선(excursion_store → exit_review·entry_pipeline) · 빈 store = book 값(데이터 롤백) |
 | 일일 리포트 | `scripts/analysis/daily_self_review.py` + `daily_retro_notify.py` 전면 교체(죽은 V2 pack 리더) · 00:05 KST `--serve` · once-marker · 조정 후보 규칙(자동 적용 0). 봇 내부 레인 편입은 후속 |
 | **회귀** | `tests/auto_trade` **6,281 passed, 1 skipped**(replay e2e 6건 = 스크립트 데이터셋 A5 기하 RR<1.2 → 테스트 config 로 RR 하한 명시 후 45/45) · `tests/` 514 passed(일일 리포트 반올림 허용오차 1건 정정 후 25/25) |
+
+## 5. 재기동 실측 (09-05 07:38 KST, PID 31476)
+- 부팅 `reconciling → running` 0.02s · 튜닝 `risk.per_leg_margin_fraction=0.1` 로드 · 심볼 5 · 열린 포지션 1 복귀 · Traceback 0.
+- **시장관 층 가동**: `market view[1]: bias=neutral active=True long=[BTC, ETH] short=[BTC, XRP] ranks={ETH:1, SOL:2, BNB:3, XRP:4}` — 첫 틱부터 선별 활성.
+- **WebSocket 실측 — 호스트 제약 발견**: 결합 스트림 연결·`bookTicker`·`depth@100ms` 정상(5심볼 로컬 호가북 60s 내 전부 synced), 그러나 `markPrice@1s`·`kline_*` 프레임은 **0**. 단일 스트림 프로브(`/ws/btcusdt@markPrice`, `@markPrice@1s`, `!markPrice@arr@1s`, `@kline_1m`, `@aggTrade`, `@miniTicker`, `continuousKline`)도 전부 연결은 되지만 **프레임 0**, `fstream-mm` 는 403. 오프라인 캔 프레임으로 파서는 3종 전부 정상 → 코드 결함이 아니라 **이 호스트(한국)에서 바이낸스 선물이 해당 스트림을 배달하지 않는 지역 제약**으로 판정. REST 폴백이 설계대로 mark·klines 를 계속 공급하므로 거동 무영향(census `mark=0 bars=0` 은 정직한 0). 후속: 무배달 스트림은 구독 제외 + "venue silent" WARN 1회, mark 지연 축소는 REST 주기 단축/`bookTicker` mid 활용으로 우회 검토.
