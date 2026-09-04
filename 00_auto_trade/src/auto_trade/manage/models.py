@@ -169,7 +169,16 @@ class SituationFact:
 # its declared target band, so 09 attribution and the replay report can split pre/post cohorts on
 # this stamp instead of mixing them. (INVALIDATION_ZONE_APPROACHED was evaluated in the same slice
 # and deliberately left a P4 observation — see the 판정 note in ``priority._POLICY``.)
-MANAGE_POLICY_VERSION = "manage:resolve:v4"
+# v5 (M-C, 2026-09-05): the per-position giveback cap may now be a CELL-MEASURED shrinkage estimate
+# (``learn/excursion_stats`` q75 realized give-back / book cap, weighted ``n_eff/(n_eff+k)`` with a
+# MEASURED k) instead of the single book constant. Every consumer of the cap — the lifecycle
+# TREND_ALIVE/EXHAUSTION split, the pyramid retrace band, the add cushion — therefore elects
+# genuinely different actions on a cell that has closed samples. The stamp advances at the BUILD
+# boundary rather than per position on purpose: 09 attribution must not pool a book-fixed cohort with
+# a cell-measured one, and a position born before the estimate existed still ran a build whose cap
+# COULD move. (A runtime with no coefficient source resolves identical charters to v4 — the version
+# splits the cohort, it does not claim every decision changed.)
+MANAGE_POLICY_VERSION = "manage:resolve:v5"
 
 
 @dataclass(frozen=True)

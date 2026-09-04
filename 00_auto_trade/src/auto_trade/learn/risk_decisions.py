@@ -16,7 +16,12 @@ So this plane records, per evaluation:
 * the VERDICT — ``allowed`` / ``deny`` / ``no_inputs`` (the third is the lane's own "06 was never
   asked, because an input was missing" state, with the typed cause; without it a lane that stops
   short of 06 vanishes from the denominator exactly like the pre-P2-D0 scan cells did).
-* the FULL reason list, not the first one (06 accumulates its identity/eligibility reasons).
+* the FULL reason list, not the first one (06 accumulates its identity/eligibility reasons). The
+  ECONOMIC GEOMETRY gates are the exception and are recorded ALONE, because each returns the moment
+  it fires: ``target_reward_under_fee_floor`` (fee vs target), ``entry_cost_over_fee_floor`` (fee vs
+  stop) and, since 2026-09-05, ``reward_to_risk_below_floor`` (target vs the ARMED stop —
+  ``RiskLimits.min_reward_to_risk``). A census must therefore not read a single-element reason list
+  as "only one thing was wrong": it means the evaluation stopped at that gate.
 * the min-combine CANDIDATE MAP and its WINNER(s) (``sizing_candidates`` / ``bindings``): every cap's
   remaining notional at judgment time, so "no addable quantity" resolves to "``trade_risk`` was 0
   because the blended position already owned its whole R" versus "``symbol_notional`` was 0" as DATA.

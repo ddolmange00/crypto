@@ -326,6 +326,8 @@ def resolve_management_charter(
     stop_distance: float,
     invalidation_boundary: float,
     kind_sample_count: int = 0,
+    kind_credibility_k: Optional[float] = None,
+    measured_giveback_mult: Optional[float] = None,
 ) -> Optional[PositionManagementCharter]:
     """Resolve ``spec`` against the geometry this position actually opened with (§4.2).
 
@@ -338,14 +340,33 @@ def resolve_management_charter(
     position then simply has no charter, which is the same state as every legacy row and is
     behaviour-identical.
 
-    ``kind_sample_count`` is the number of CLOSED positions of this ``thesis_kind`` known at birth.
-    It exists because the category multiplier must be a shrinkage estimate rather than a fixed
-    coefficient (§7.1: ``h = 1 + (h_raw − 1)·n/(n+k)``, Hodges·Sargent / Gelman partial pooling —
-    the same ``n/(n+k)`` credibility form this project already uses). With no sample source wired
-    (this slice) ``n = 0`` ⇒ ``h ≡ 1.0`` ⇒ the global book value, so the declared ``h_raw`` is
-    RECORDED (``kind_giveback_mult``) without yet moving any threshold. The credibility constant
-    ``k`` is NOT chosen here: at ``n = 0`` it cannot affect the result, and picking it without a
-    sample distribution would be an intuited number.
+    ``kind_sample_count`` is the credibility-adjusted number of CLOSED positions this position's
+    category is judged on at birth. The category multiplier is a shrinkage estimate rather than a
+    fixed coefficient (§7.1: ``h = 1 + (h_raw − 1)·n/(n+k)``, Hodges·Sargent / Gelman partial
+    pooling — the same ``n/(n+k)`` credibility form this project already uses). With no sample
+    source wired ``n = 0`` ⇒ ``h ≡ 1.0`` ⇒ the global book value, so the declared ``h_raw`` is
+    RECORDED (``kind_giveback_mult``) without moving any threshold — byte-identical to a pre-M-C
+    position, and that is the DEGENERATE ARM this slice keeps exercised by construction.
+
+    ``kind_credibility_k`` is the MEASURED credibility constant that goes with that count
+    (``learn/calibration.derive_shrinkage_k``, EPV/VHM off the closed-position ledger). It is never
+    chosen here: a non-zero count without a measured k raises rather than falling back to a number
+    somebody liked.
+
+    ``measured_giveback_mult`` REPLACES the spec's declared ``kind_giveback_mult`` as ``h_raw`` when
+    the cell's own closed positions have measured one (M-C —
+    ``learn/excursion_stats.giveback_mult_raw``: the cell's q75 realized give-back over the book cap,
+    the same quantity in the same unit). The spec value is a forward-reweight PRIOR with no
+    statistics behind it (``scenario/models.ManagementCharterSpec.kind_giveback_mult``), so measured
+    evidence for this exact cell outranks it; with no measurement the prior stands, and with no
+    sample count NEITHER moves the threshold. ``h_raw`` (whichever won) is what gets recorded as
+    ``kind_giveback_mult``, so the durable census always says which coefficient produced the cap.
+
+    The resulting multiplier is clamped into ``[_G_MIN, _G_MAX]`` — the SAME band ``kappa_scale``
+    is saturated to, invented for neither: an evidence-driven re-unitization may re-express the book
+    cap, it may not replace it, and the clamp is what stops a censored/noisy quantile (see the
+    measurement-feedback note in ``learn/excursion_stats``) from walking the cap away. At the
+    degenerate ``h = 1.0`` the clamp is the identity.
     """
     if not isinstance(spec, ManagementCharterSpec):
         raise TypeError("spec must be a ManagementCharterSpec")
@@ -355,6 +376,13 @@ def resolve_management_charter(
         raise TypeError("kind_sample_count must be an int")
     if kind_sample_count < 0:
         raise ValueError("kind_sample_count must be non-negative")
+    if measured_giveback_mult is not None:
+        if isinstance(measured_giveback_mult, bool) or not isinstance(
+            measured_giveback_mult, (int, float)
+        ):
+            raise TypeError("measured_giveback_mult must be a real number or None")
+        if not math.isfinite(measured_giveback_mult) or measured_giveback_mult <= 0:
+            raise ValueError("measured_giveback_mult must be finite and positive")
     for value in (entry_price, stop_distance, invalidation_boundary):
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return None
@@ -384,7 +412,22 @@ def resolve_management_charter(
     floor_r = max(phi * book.noise_floor_fee_mult, book.noise_floor_atr_mult / kappa)
 
     proof_r = _clamp(book.proof_r * kappa_scale, _PROOF_R_MIN, _PROOF_R_MAX)
-    kind_mult = 1.0 + (spec.kind_giveback_mult - 1.0) * _shrinkage_weight(kind_sample_count)
+    # h_raw = the cell's MEASURED coefficient when one exists, else the spec's declared prior. At
+    # ``n = 0`` the measurement carries ZERO weight, so the spec prior is what actually produced this
+    # cap and is what gets recorded — which also makes the degenerate arm byte-identical to a
+    # pre-M-C charter UNCONDITIONALLY, not merely when the caller remembers to pass nothing.
+    kind_giveback_mult = (
+        spec.kind_giveback_mult
+        if measured_giveback_mult is None or kind_sample_count == 0
+        else float(measured_giveback_mult)
+    )
+    kind_mult = _clamp(
+        1.0
+        + (kind_giveback_mult - 1.0)
+        * _shrinkage_weight(kind_sample_count, kind_credibility_k),
+        _G_MIN,
+        _G_MAX,
+    )
     # The ATR noise floor of the giveback cap, in R: the volatility half of ``floor_r`` above, i.e. the
     # trail's own noise buffer measured in this position's R. Applied to the birth cap AND to every
     # ladder rung so NO cap this charter can ever hand a consumer sits inside the band the system
@@ -457,25 +500,36 @@ def resolve_management_charter(
         stall_bars=stall_bars,
         barrier_bank_min_favorable_r=proof_r * _BARRIER_BANK_PROOF_RATIO,
         add_ladder=add_ladder,
-        kind_giveback_mult=spec.kind_giveback_mult,
+        kind_giveback_mult=kind_giveback_mult,
         kind_giveback_sample_count=kind_sample_count,
     )
 
 
-def _shrinkage_weight(sample_count: int) -> float:
-    """Partial-pooling weight for a category coefficient — 0.0 until a sample source is wired.
+def _shrinkage_weight(sample_count: int, credibility_k: Optional[float]) -> float:
+    """Partial-pooling weight ``n/(n+k)`` for a category coefficient.
 
-    ``n/(n+k)`` with ``n = 0`` is 0.0 for every ``k``, so the weight is derivable WITHOUT choosing a
-    credibility constant while no closed-position count reaches this layer. Any non-zero count is a
-    wiring change that must arrive together with its ``k`` (a forward-reweight decision, 09 IC), and
-    it fails loudly here rather than silently defaulting to a fabricated ``k``.
+    ``n = 0`` is 0.0 for every ``k``, so the un-wired case needs no constant at all and collapses to
+    the global book value (byte-identical to every pre-M-C position). A non-zero count REQUIRES its
+    ``k``, and the constant is still not chosen here: it is the MEASURED Bühlmann-Straub credibility
+    (``learn/calibration.derive_shrinkage_k`` — EPV/VHM off the closed-position ledger) that the
+    caller reads together with the sample count. A count without a measurable k fails loudly rather
+    than silently defaulting to a fabricated one, which is exactly the guarantee the S1 version of
+    this function gave; what changed is that the ledger can now measure k, not that one was invented.
     """
     if sample_count == 0:
         return 0.0
-    raise ValueError(
-        "a non-zero thesis-kind sample count needs a credibility constant k, which is not "
-        "yet declared (see DESIGN_POSITION_TEAM.md §7.1 shrinkage)"
-    )
+    if (
+        credibility_k is None
+        or isinstance(credibility_k, bool)
+        or not isinstance(credibility_k, (int, float))
+        or not math.isfinite(float(credibility_k))
+        or float(credibility_k) <= 0.0
+    ):
+        raise ValueError(
+            "a non-zero category sample count needs a MEASURED credibility constant k "
+            "(learn/calibration.derive_shrinkage_k); none was supplied"
+        )
+    return sample_count / (sample_count + float(credibility_k))
 
 
 def charter_payload(charter: PositionManagementCharter) -> dict:

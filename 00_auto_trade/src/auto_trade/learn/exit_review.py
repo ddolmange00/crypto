@@ -81,6 +81,12 @@ from auto_trade.learn.attribution import (
     aggregate_realized_economics,
     attribute_position,
 )
+from auto_trade.learn.excursion_stats import (
+    ExcursionMeasures,
+    PositionExcursion,
+    SqlitePositionExcursionStore,
+    derive_excursion,
+)
 from auto_trade.manage.journal import ManageDecisionRecord, decision_record_digest
 from auto_trade.manage.kill_counterfactual import (
     DISPOSITION_FLATTENED,
@@ -349,6 +355,21 @@ class ExitReviewRecord:
     # 실측 기준선(2026-07-26, 99건): 승자 포획률 **중앙값 39%**, 승자 평균 MFE 1.097R → 실현 0.428R.
     peak_favorable_r: Optional[float] = None
     capture_ratio: Optional[float] = None
+    # 보유-중 여정 계측 (M-A, 2026-09-05 — 대표님 "R 을 미리 정하지 말고 유동적으로"의 데이터 반쪽).
+    # 셋 다 청산 *이전*, 봇이 그 순간 실제로 본 값(결정 저널 ``favorable_r`` / ``max_favorable_r``)
+    # 에서만 접는다 — markout(청산 이후)은 여기 섞이지 않는다.
+    #   ``mae_r``            = 진입가 대비 최대 불리 이동의 크기(>= 0)
+    #   ``peak_giveback_r``  = 고점 대비 최대 반납. ``giveback_cap_r`` 이 판정하는 바로 그 양·단위다
+    #                          (manage/lifecycle.py:79 와 동일한 ``peak - favorable_r``).
+    #   ``time_to_peak_seconds`` = 진입 → MFE 최초 도달까지의 경과 초
+    #   ``excursion_sample_count`` = 두 읽기를 모두 담은 결정 틱 수(극값이 측정된 밀도)
+    # ``None`` = 정직한 결측(결정 기록 전무 / 두 읽기 결측). 0 으로 위장하지 않는다 — 결측을 값으로
+    # 바꾸면 셀 분위수가 조용히 오염된다. 결측 시 키 자체가 payload 에서 빠져 구버전 row 와
+    # byte-identical 하다.
+    mae_r: Optional[float] = None
+    peak_giveback_r: Optional[float] = None
+    time_to_peak_seconds: Optional[float] = None
+    excursion_sample_count: Optional[int] = None
     # 손익 귀속 사슬 (P2-D0-c, 2026-07-26) — WHOSE trade this verdict judges. The four
     # :class:`~auto_trade.scenario.edge.CellKey` axes of the position's BIRTH cell, flattened one
     # scalar per axis, read from the ENTRY fills at verdict time (:func:`birth_cell_key`).
@@ -744,6 +765,15 @@ _KILL_KEYS: Tuple[str, ...] = (
     "kill_episode_source_digest",
 )
 
+# The M-A in-trade excursion axes, serialized under the SAME sparse discipline (absent when nothing
+# was measurable) so a pre-slice payload stays byte-identical.
+_EXCURSION_KEYS: Tuple[str, ...] = (
+    "mae_r",
+    "peak_giveback_r",
+    "time_to_peak_seconds",
+    "excursion_sample_count",
+)
+
 _SOURCE_KEYS: Tuple[str, ...] = (
     "source_fill_digest",
     "source_fill_economics_digest",
@@ -817,7 +847,7 @@ def _payload_json(record: ExitReviewRecord) -> str:
     # P2-D0-c cell axes are SPARSE: present only when the birth cell resolved. An unresolvable cell
     # therefore serializes to the EXACT pre-slice bytes, so a re-presented legacy payload is an
     # idempotent no-op rather than a false :class:`ExitReviewConflict`.
-    for key in _CELL_KEYS + _KILL_KEYS + _SOURCE_KEYS:
+    for key in _CELL_KEYS + _EXCURSION_KEYS + _KILL_KEYS + _SOURCE_KEYS:
         value = getattr(record, key)
         if value is not None:
             payload[key] = value
@@ -860,6 +890,9 @@ class SqliteExitReviewStore:
         capture_manifest: SqliteCaptureCompletenessManifest | None = None,
         capture_runtime_id: str | None = None,
         counterfactual_store: SqliteCounterfactualOutcomeStore | None = None,
+        # M-A/M-B 유동 관리 계수 평면. ``None`` (기본) = 계측 자체가 없고 이 클래스의 거동은
+        # 슬라이스 이전과 byte-identical 하다 — dormant 플래그가 아니라 "미배선" 상태다.
+        excursion_store: SqlitePositionExcursionStore | None = None,
         knowledge_clock=None,
     ) -> None:
         if horizon_bars <= 0:
@@ -881,6 +914,7 @@ class SqliteExitReviewStore:
             self._wait_deadline_seconds,
         ))
         self._counterfactual_store = counterfactual_store
+        self._excursion_store = excursion_store
         self._knowledge_clock = knowledge_clock or (lambda: datetime.now(timezone.utc))
         self._capture_coordinator = (
             None
@@ -1152,6 +1186,16 @@ class SqliteExitReviewStore:
                 logger.debug(
                     "exit-review skipped position %s (fail-soft)", position_id, exc_info=True
                 )
+        # M-B: the per-cell coefficients are re-estimated exactly when the census actually GREW, so
+        # the estimator needs no lane of its own (a second tick would only re-derive the same
+        # deterministic digest). Fail-soft like every other subordinate write here: an estimate that
+        # cannot be produced leaves the previous one standing, and a consumer that finds none keeps
+        # the global book value.
+        if written and self._excursion_store is not None:
+            try:
+                self._excursion_store.estimate_coefficients(as_of=now)
+            except Exception:  # noqa: BLE001 — measurement must never disturb the verdict batch
+                logger.warning("management-coefficient estimate failed", exc_info=True)
         return written
 
     def _review_one(
@@ -1219,6 +1263,16 @@ class SqliteExitReviewStore:
         )
         regret = attribution.regret
         markout = attribution.markout
+        # M-A: the in-trade journey, folded from the SAME point-in-time record set the attribution
+        # used (``as_of = min(now, closed_at)``) — so nothing observed after the close can reach it.
+        excursion = derive_excursion(
+            tuple(
+                (record.observed_at, record.favorable_r, record.max_favorable_r)
+                for record in records
+            ),
+            opened_at=attribution.opened_at,
+            peak_favorable_r=attribution.peak_favorable_r,
+        )
         kill = _join_kill_episodes(
             kill_episodes,
             fills=fills,
@@ -1256,6 +1310,12 @@ class SqliteExitReviewStore:
             peak_favorable_r=attribution.peak_favorable_r,
             capture_ratio=capture_ratio(
                 attribution.economics.realized_net_r, attribution.peak_favorable_r
+            ),
+            mae_r=excursion.mae_r,
+            peak_giveback_r=excursion.peak_giveback_r,
+            time_to_peak_seconds=excursion.time_to_peak_seconds,
+            excursion_sample_count=(
+                excursion.sample_count if excursion.sample_count else None
             ),
             cell_strategy_id=None if cell is None else cell.strategy_id,
             cell_regime=None if cell is None else cell.regime,
@@ -1299,7 +1359,83 @@ class SqliteExitReviewStore:
                 episodes=kill_episodes,
                 now=now,
             )
+        self._record_excursion(
+            review=review,
+            attribution=attribution,
+            excursion=excursion,
+            cell=cell,
+            fills=fills,
+            now=now,
+        )
         return self.record(review)
+
+    def _record_excursion(
+        self,
+        *,
+        review: ExitReviewRecord,
+        attribution,
+        excursion: ExcursionMeasures,
+        cell,
+        fills: Sequence[ShadowFillRecord],
+        now: datetime,
+    ) -> None:
+        """Fold this position's in-trade excursion into the census plane (M-A), or skip honestly.
+
+        SKIPPED — never guessed — whenever the row would not be a usable learning observation:
+        no census plane wired, no birth cell (the same completeness rule the calibration store
+        applies), no realized net R, no measurable excursion, or entry fills that disagree on the
+        correlation cluster (the dependence coordinate ``n_eff`` needs).
+
+        Fail-soft: this is measurement subordinate to the verdict. A census fault is logged and the
+        verdict is still written — losing a coefficient sample is cheap, losing a verdict is not.
+        """
+        store = self._excursion_store
+        if store is None or cell is None:
+            return
+        net_r = attribution.economics.realized_net_r
+        if (
+            net_r is None
+            or not math.isfinite(float(net_r))
+            or excursion.mfe_r is None
+            or excursion.mae_r is None
+            or excursion.peak_giveback_r is None
+            or attribution.opened_at is None
+        ):
+            return
+        clusters = {
+            fill.correlation_cluster
+            for fill in fills
+            if fill.action is OrderAction.ENTRY
+        }
+        if len(clusters) != 1 or None in clusters:
+            return
+        try:
+            store.record(
+                PositionExcursion(
+                    position_id=review.position_id,
+                    strategy_id=cell.strategy_id,
+                    regime=cell.regime,
+                    side=cell.side.value,
+                    style=cell.style,
+                    correlation_cluster=next(iter(clusters)),
+                    net_r=float(net_r),
+                    mfe_r=excursion.mfe_r,
+                    mae_r=excursion.mae_r,
+                    peak_giveback_r=excursion.peak_giveback_r,
+                    time_to_peak_seconds=excursion.time_to_peak_seconds,
+                    holding_seconds=attribution.holding_seconds,
+                    sample_count=excursion.sample_count,
+                    opened_at=attribution.opened_at,
+                    closed_at=review.closed_at,
+                    available_at=now,
+                )
+            )
+        except Exception:  # noqa: BLE001 — census must never cost a verdict
+            logger.warning(
+                "excursion census skipped position %s (fail-soft)",
+                review.position_id,
+                exc_info=True,
+            )
 
     def _record_kill_counterfactuals(
         self,
@@ -1576,6 +1712,12 @@ def _record_from_row(row: sqlite3.Row) -> ExitReviewRecord:
         cell_regime=payload.get("cell_regime"),
         cell_side=payload.get("cell_side"),
         cell_style=payload.get("cell_style"),
+        # Sparse M-A excursion axes: absent -> None (a pre-slice row, or a position whose decision
+        # records carried neither excursion read). Never reconstructed on read.
+        mae_r=payload.get("mae_r"),
+        peak_giveback_r=payload.get("peak_giveback_r"),
+        time_to_peak_seconds=payload.get("time_to_peak_seconds"),
+        excursion_sample_count=payload.get("excursion_sample_count"),
         # Sparse P2-KX kill-join axes: absent -> None (a pre-slice row, or a position that never met
         # a kill while open).
         kill_epoch=payload.get("kill_epoch"),
