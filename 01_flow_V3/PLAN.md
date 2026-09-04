@@ -163,7 +163,9 @@ V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 
 >    프레임 mark 교체는 09 원장 lookahead 라 보류). **2렌즈 REFUTE(safety+quant) S0 0 · accepted 전건 교정**:
 >    노출 예산 단위(R=기준 트레이드 배수, 첫 판은 자본비율 vs 2.0 으로 발화 불가)+넷→gross 3R · RR 게이트 두 다리
 >    불리한 진입가 앵커+tail 무장 스톱 환산 · ADD 레인 RR · 시장관 stale=설정 주기×3 · B 최신봉 재판정 ·
->    재동기화 `CooldownRequired` · 04 강등무기 deny-list · RS 전 호라이즌 · charter 곱 클램프.
+>    재동기화 `CooldownRequired` · 04 강등무기 deny-list · RS 전 호라이즌 · charter 곱 클램프. **라이브 사고 1건
+>    (09-05 08:19~08:43)**: 로컬 호가북이 diff 프레임마다 전체 북을 정렬·객체화해 수집 스레드 CPU 91% → manage
+>    워커 사망 → kill 래치. py-spy 로 확정, 교차 검사 O(1) 로 수정(`ad4f210e`), 재기동 후 최고 스레드 8%.
 >    **[~] 이유 = 효과 미측정(2주 표본 전 단정 금지) + 미완: κ 정규화 분모·giveback 자체 k·RS 초과수익 분모·
 >    공급 축소 census·keepalive 활성(control 레지스트리, 타 세션)·OBI 1000/tickSize 소비·maker resting.**
 >    증거 = [부검](../pipeline/results/session_20260905_trading_postmortem_and_redesign.md) ·

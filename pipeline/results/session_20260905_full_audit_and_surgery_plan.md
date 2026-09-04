@@ -121,4 +121,14 @@ tags: [crypto, v3, audit, weapons, observe, manage, market-view, surgery]
 
 기각(실코드 대조): 타깃 없는 intent 우회(무기 15종 전부 tp1 단일) · 다중 TP 과차단 · CellKey 대소문자 조인 · 스트림 kline close_time 관례 · A6 구조선 출생 즉시 무효화 · 소켓 사망 후 stale 북 · MAD 0 inf · PASSIVE 판정 사이트 누락.
 
+## 7. 라이브 사고 — 로컬 호가북 hot path 가 manage 워커를 죽임 (09-05 08:19~08:43 KST, PID 31476)
+
+**증상**(`ctl bot status` 실측 08:44): 하트비트 5.9분 정지 · kill 래치 ON `worker_critical:manage`(epoch 26) · scan `deadline_skipped` 5심볼 전부 · `MarkUnavailable` · 시장관 `anchor_frame_missing`. 로그: 08:19 부터 manage/exit 틱 `TimeoutError` 5연속(manage 틱 4.6~5.0s, `flow_reads` 2.6s·`lease_acquire` 1.3s — cpu 0.02s 인데 wall 초 단위 = 대기) → 08:24 manage/exit 워커 사망 → 08:38 재시작 예산 소진 → kill 트립 → 08:43 scan 워커도 사망. slow op 히스토그램: 어제 ≤31/h → 재기동 후 75·221/h.
+
+**근본원인**(py-spy dump, 추정 아님): 스레드 `market-stream-collector` 가 프로세스 CPU **2,791s/3,061s(91%)** 를 점유하며 `LocalOrderBook.apply → _validate_current → _make_view(None)` 에서 실행 중 — **diff 프레임마다 양측 전체 정렬 + BookLevel 전량 생성**. 1000-레벨 시드가 diff 로 수천 레벨로 자라고(설계상 의도), 실측 depth 28 프레임/s(+bookTicker 132/s) 에서 O(N log N)/프레임 → GIL 독점 → 전 레인 sqlite 대기 → 틱 타임아웃. 전날엔 WS 평면이 없어 미발현(배치 2 가 도입한 회귀).
+
+**수정**(`ad4f210e`): 프레임당 검증을 교차 여부(`max(bids) >= min(asks)`)로 축소 — 정렬·유일성은 dict 구조상 보장, 뷰는 읽기 시 1회(scan 틱당 심볼 1회). 테스트: apply 200회에 `_make_view` 호출 0 + 교차 계약 유지. **재기동 08:50 KST(PID 46972)** 후 실측: 부팅 0.005s → running · 첫 틱 5심볼 healthy·시장관 활성(long BTC/SOL, short BTC/XRP) · 하트비트 4s · slow op 0 · 114s 시점 프로세스 CPU 21.3s(부팅 포함) / 최고 스레드 9s(**8%**, 종전 91%). 잔존 래치는 조작자 CLI `kill-clear --metric worker_critical:` 로 해제(08:51, 원인 제거 후) → `kill_entries=0`.
+
+**잔여**: ① 구 프로세스 graceful 종료 시 `RuntimeCleanupError: telegram command desk did not stop before the shutdown deadline` 1회(종료 경로, 거동 무영향 — 별도 판정) ② 북 크기 상한 없음(거래소 실제 잔량 수준으로 유계, 메모리 104MB — 관측 유지) ③ 이 사고는 정적 검수 2렌즈가 못 잡은 **환경·시간 개입 계열**(§3-O⑥) — 실가동 30분 내 발현. 재발 감사 = `ctl bot status` 의 하트비트·slow op 카운트를 일일 리포트에 편입(후속).
+
 **WS 코더(편집 전용) 결과**: `SUBSCRIBED_STREAMS` 단일 목록 · 종류별 침묵 창(`max(300s, 2×발행주기)`, kline_15m 1800s) · 무배달 종류는 다음 재연결부터 구독 제외 + WARN 1회 · 전부 침묵이면 전량 재구독 · `live_quote_mid`(라벨 필수, REST 폴백 없음) · manage `_arm_stop` 손실측 가드만 live mid 로 교체. **프레임 mark 교체는 정직하게 보류** — `ManageFrame.mark_price`/`max_favorable_r` 은 decision record 의 `available_at`(=watermark) 에 digest 되므로 watermark 이후 수신 호가를 넣으면 09 원장 lookahead(S0 클래스). 해제 경로 = manage 틱이 자기 PIT 프레임을 발행하도록 재설계(별도 슬라이스).
