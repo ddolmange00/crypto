@@ -1450,7 +1450,9 @@ async function loadRoster() {
       <td${x.expectancy_note ? ` title="${esc(x.expectancy_note)}"` : ''}>${isNum(x.expectancy_r) ? fmtR(x.expectancy_r)
               : `<span class="why" title="${esc(x.perf_reason || '표본 0건')}">동일 사유</span>`}</td>
       <td>${x.queued ? x.queued + '건' : '—'}</td>
-      <td>${x.active ? '<span class="chip good">가동</span>' : `<span class="chip dim" title="${esc(x.disabled_reason || '')}">비활성</span>`}</td></tr>` + briefRow(x)).join('');
+      <td>${x.active ? '<span class="chip good">가동</span>'
+          : x.observe_only ? '<span class="chip" title="PASSIVE_OBSERVE — 탐지·원장 기록은 계속, 진입만 하지 않음(2026-09-05 로스터)">관측 전용</span>'
+          : `<span class="chip dim" title="${esc(x.disabled_reason || '')}">비활성</span>`}</td></tr>` + briefRow(x)).join('');
     // 자동 새로고침(페이지 폴링) 재렌더에도 열어둔 해설 유지(2026-08-01 대표님 실지적)
     const openIds = new Set([...$('roster-body').querySelectorAll('tr.strat-detail')]
       .filter(d => d.style.display !== 'none').map(d => d.getAttribute('data-for')));

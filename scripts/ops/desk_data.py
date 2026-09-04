@@ -170,6 +170,7 @@ GATE_REASON_KR = {
     "edge_not_selectable_after_current_cost": "비용 반영 후 기대값 미달",
     "entry_cost_over_fee_floor": "진입 비용이 수수료 하한 초과",
     "target_reward_under_fee_floor": "목표 보상이 수수료 하한 미만",
+    "reward_to_risk_below_floor": "보상/리스크 비 하한 미달",
     "execution_not_feasible": "집행 불가(호가 여건)",
     "venue_bracket_unusable": "거래소 한도 정보 불가",
     "notional_policy_unusable": "명목가 정책 불가",
@@ -4288,6 +4289,10 @@ def strategy_roster(reader) -> dict:
             "sides": "·".join(sorted(("롱" if s.value == "long" else "숏") for s in spec.supported_sides)),
             "regimes": "·".join(REGIME_KR.get(r.value, r.value) for r in sorted(spec.allowed_regimes, key=lambda x: x.value)),
             "active": spec.state.value == "active",
+            # 2026-09-05: "passive_observe" = 탐지·원장은 계속, 진입만 안 함(관측 전용) — 데스크는
+            # 이 값을 "비활성" 이 아니라 "관측 전용" 칩으로 그려야 한다(숨김·사유 없는 비활성 금지).
+            "state": spec.state.value,
+            "observe_only": spec.state.value == "passive_observe",
             "disabled_reason": spec.disabled_reason or None,
             "n": p["n"] if p else 0,
             "win_pct": round(p["wins"] / p["n"] * 100, 1) if p and p["n"] else None,

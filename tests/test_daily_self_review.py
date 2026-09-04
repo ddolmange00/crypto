@@ -1,0 +1,647 @@
+"""매일 00:05 KST 자가발전 리포트 — 집계기 + 발신기 테스트.
+
+검증하는 계약(전부 §0-A/§3-N 계열):
+
+* 집계는 **결정론적**이고 봇 원장의 값을 인용만 한다(재판정 0).
+* 빈 원장은 **0 이 아니라 미확인/표본 부족**으로 나온다(거짓 정상 금지).
+* KST 달력일 경계(UTC 15:00)에서 하루가 갈린다.
+* 텔레그램 본문은 4096 UTF-16 상한을 넘지 않고, 넘칠 때 **절 단위**로 줄이며 생략을 고지한다.
+* 발신은 KST일당 **한 번**이고, 그 once-marker 는 런타임과 같은 durable 원장을 쓴다.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import sys
+import zlib
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+for _path in (
+    PROJECT_ROOT / "scripts" / "analysis",
+    PROJECT_ROOT / "scripts" / "ops",
+    PROJECT_ROOT / "00_auto_trade" / "src",
+):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
+
+import daily_self_review as review  # noqa: E402
+
+KST = review.KST
+FIXED_NOW = datetime(2026, 9, 5, 0, 5, tzinfo=KST).astimezone(timezone.utc)
+
+
+# ── 픽스처 원장 (실 스키마의 **사용 컬럼**만 재현) ─────────────────────────────────
+
+
+def _connect(path: Path) -> sqlite3.Connection:
+    connection = sqlite3.connect(str(path))
+    connection.row_factory = sqlite3.Row
+    return connection
+
+
+def _make_runtime(data_dir: Path, fills=()) -> Path:
+    path = data_dir / "runtime.sqlite3"
+    connection = _connect(path)
+    with connection:
+        connection.execute(
+            "CREATE TABLE shadow_account_fills ("
+            " event_id TEXT PRIMARY KEY, action TEXT, observed_at TEXT,"
+            " fill_risk_drift REAL, slippage_bps REAL)"
+        )
+        connection.executemany(
+            "INSERT INTO shadow_account_fills VALUES (?,?,?,?,?)",
+            [
+                (f"f{index}", action, observed_at, drift, slippage)
+                for index, (action, observed_at, drift, slippage) in enumerate(fills)
+            ],
+        )
+    connection.close()
+    return path
+
+
+def _make_learning(data_dir: Path, *, exits=(), decisions=(), contexts=()) -> Path:
+    path = data_dir / "learning.sqlite3"
+    connection = _connect(path)
+    with connection:
+        connection.execute(
+            "CREATE TABLE exit_reviews ("
+            " position_id TEXT PRIMARY KEY, symbol TEXT, closed_at TEXT, reviewed_at TEXT,"
+            " verdict TEXT, regret_kind TEXT, realized_net_r REAL, markout_final_r REAL,"
+            " payload_json TEXT, visible_at TEXT)"
+        )
+        connection.execute(
+            "CREATE TABLE manage_decisions ("
+            " decision_id TEXT PRIMARY KEY, position_id TEXT, observed_at TEXT,"
+            " available_at TEXT, payload_digest TEXT, record_json TEXT, seq INTEGER)"
+        )
+        connection.execute(
+            "CREATE TABLE decision_contexts ("
+            " decision_id TEXT PRIMARY KEY, schema_version INTEGER, available_at TEXT,"
+            " context_digest TEXT, context_json TEXT, context_encoding TEXT,"
+            " context_skeleton BLOB)"
+        )
+        for index, (closed_at, net_r, payload) in enumerate(exits):
+            connection.execute(
+                "INSERT INTO exit_reviews VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (
+                    f"p{index}", "BTCUSDT", closed_at, closed_at,
+                    payload.get("verdict", "acceptable"),
+                    payload.get("regret_kind", "none"),
+                    net_r, None, json.dumps(payload, ensure_ascii=False), None,
+                ),
+            )
+        for index, (observed_at, situation, action) in enumerate(decisions):
+            connection.execute(
+                "INSERT INTO manage_decisions VALUES (?,?,?,?,?,?,?)",
+                (
+                    f"d{index}", f"p{index}", observed_at, observed_at, "digest",
+                    json.dumps({"situation": situation, "action": action}), index,
+                ),
+            )
+        for decision_id, policy_version, compress in contexts:
+            payload = json.dumps(
+                {"decision_id": decision_id, "policy_version": policy_version},
+                sort_keys=True, separators=(",", ":"),
+            )
+            if compress:
+                connection.execute(
+                    "INSERT INTO decision_contexts VALUES (?,?,?,?,?,?,?)",
+                    (decision_id, 1, "", "d", "", "blob-zlib-v1",
+                     zlib.compress(payload.encode("utf-8"), 6)),
+                )
+            else:
+                connection.execute(
+                    "INSERT INTO decision_contexts VALUES (?,?,?,?,?,?,?)",
+                    (decision_id, 1, "", "d", payload, None, None),
+                )
+    connection.close()
+    return path
+
+
+def _make_risk(data_dir: Path, rows=()) -> Path:
+    path = data_dir / "risk_decisions.sqlite3"
+    connection = _connect(path)
+    with connection:
+        connection.execute(
+            "CREATE TABLE risk_decisions ("
+            " seq INTEGER PRIMARY KEY AUTOINCREMENT, lane TEXT, verdict TEXT, strategy_id TEXT,"
+            " evaluated_at REAL, reasons_json TEXT, sizing_outcome TEXT)"
+        )
+        connection.executemany(
+            "INSERT INTO risk_decisions (lane, verdict, strategy_id, evaluated_at, "
+            "reasons_json, sizing_outcome) VALUES (?,?,?,?,?,?)",
+            [
+                (lane, verdict, strategy, moment.timestamp(),
+                 json.dumps(list(reasons)), sizing)
+                for lane, verdict, strategy, moment, reasons, sizing in rows
+            ],
+        )
+    connection.close()
+    return path
+
+
+def _make_snapshots(data_dir: Path, rows=()) -> Path:
+    path = data_dir / "observation_snapshots.sqlite3"
+    connection = _connect(path)
+    with connection:
+        connection.execute(
+            "CREATE TABLE observation_snapshots ("
+            " seq INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT, observed_at REAL,"
+            " captured_at REAL, frame_id TEXT, mark_price REAL, data_health TEXT,"
+            " regime TEXT, overlays TEXT, condition_evidence TEXT, condition_revision INTEGER,"
+            " level_book_quality TEXT, levels_json TEXT, index_price REAL, obi_json TEXT,"
+            " tick_as_of REAL, market_view_json TEXT)"
+        )
+        connection.executemany(
+            "INSERT INTO observation_snapshots (symbol, observed_at, captured_at, frame_id,"
+            " mark_price, data_health, regime, overlays, condition_evidence,"
+            " condition_revision, level_book_quality, levels_json, index_price, obi_json,"
+            " tick_as_of, market_view_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            [
+                (symbol, moment.timestamp(), moment.timestamp(), "frame", 100.0, health,
+                 "TREND", "[]", "{}", 1, "usable", "{}", None, None, None,
+                 None if view is None else json.dumps(view))
+                for symbol, moment, health, view in rows
+            ],
+        )
+    connection.close()
+    return path
+
+
+def _make_scans(data_dir: Path, rows=()) -> Path:
+    path = data_dir / "scan_dispositions.sqlite3"
+    connection = _connect(path)
+    with connection:
+        connection.execute(
+            "CREATE TABLE scan_dispositions ("
+            " seq INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT, strategy_id TEXT, side TEXT,"
+            " disposition TEXT, reason TEXT, opinion_fired INTEGER,"
+            " first_event_time REAL, last_event_time REAL)"
+        )
+        connection.executemany(
+            "INSERT INTO scan_dispositions (symbol, strategy_id, side, disposition, reason,"
+            " opinion_fired, first_event_time, last_event_time) VALUES (?,?,?,?,?,?,?,?)",
+            [
+                ("BTCUSDT", strategy, "long", disposition, "r", int(fired),
+                 moment.timestamp(), moment.timestamp())
+                for strategy, disposition, fired, moment in rows
+            ],
+        )
+    connection.close()
+    return path
+
+
+def _make_observations(data_dir: Path, stamps=()) -> Path:
+    path = data_dir / "observations.sqlite3"
+    connection = _connect(path)
+    with connection:
+        connection.execute(
+            "CREATE TABLE flow_observations ("
+            " seq INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT, observed_at REAL)"
+        )
+        connection.executemany(
+            "INSERT INTO flow_observations (symbol, observed_at) VALUES (?,?)",
+            [("BTCUSDT", moment.timestamp()) for moment in stamps],
+        )
+    connection.close()
+    return path
+
+
+def _utc(text: str) -> datetime:
+    return datetime.fromisoformat(text)
+
+
+@pytest.fixture()
+def populated(tmp_path: Path) -> Path:
+    """2026-09-04(KST) 하루치를 담은 원장 묶음."""
+    data_dir = tmp_path / "auto_trade_runtime"
+    data_dir.mkdir()
+    # KST 09-04 = UTC 09-03T15:00 ~ 09-04T15:00
+    _make_runtime(data_dir, fills=[
+        ("entry", "2026-09-04T01:00:00+00:00", 1.05, 2.0),
+        ("entry", "2026-09-04T02:00:00+00:00", 1.25, 6.0),
+        ("add", "2026-09-04T03:00:00+00:00", 1.15, 4.0),
+        ("reduce", "2026-09-04T04:00:00+00:00", None, 3.0),
+        ("protect", "2026-09-04T05:00:00+00:00", None, 5.0),
+        # 창 밖(KST 09-05) — 세어지면 안 된다
+        ("entry", "2026-09-04T16:00:00+00:00", 9.0, 99.0),
+    ])
+    _make_learning(
+        data_dir,
+        exits=[
+            ("2026-09-04T01:30:00+00:00", 2.0,
+             {"exit_channel": "take_profit", "cell_strategy_id": "B_breakout_day",
+              "capture_ratio": 0.8, "holding_seconds": 3600.0}),
+            ("2026-09-04T02:30:00+00:00", -1.0,
+             {"exit_channel": "stop", "cell_strategy_id": "B_breakout_day",
+              "capture_ratio": 0.0, "holding_seconds": 1200.0}),
+            ("2026-09-04T03:30:00+00:00", -0.5,
+             {"exit_channel": "stop", "cell_strategy_id": "A5_htf_day_pullback",
+              "capture_ratio": 0.1, "holding_seconds": 900.0}),
+            # 창 밖
+            ("2026-09-04T16:30:00+00:00", 5.0, {"exit_channel": "take_profit"}),
+        ],
+        decisions=[
+            ("2026-09-04T01:00:00+00:00", "trend_alive", "hold"),
+            ("2026-09-04T01:00:05+00:00", "trend_alive", "hold"),
+            ("2026-09-04T01:00:10+00:00", "trend_alive", "hold"),
+            ("2026-09-04T02:00:00+00:00", "tp1_reached", "partial_exit"),
+        ],
+        contexts=[
+            ("d0", "manage:resolve:v4", False),
+            ("d1", "manage:resolve:v5", True),
+            ("d2", "manage:resolve:v5", True),
+            ("d3", "manage:resolve:v5", False),
+        ],
+    )
+    _make_risk(data_dir, rows=[
+        ("entry", "allowed", "B_breakout_day", _utc("2026-09-04T01:00:00+00:00"), (), "resolved"),
+        ("entry", "deny", "B_breakout_day", _utc("2026-09-04T01:10:00+00:00"),
+         ("reward_to_risk_below_floor",), None),
+        ("entry", "deny", "A5_htf_day_pullback", _utc("2026-09-04T01:20:00+00:00"),
+         ("margin_capacity_exhausted",), "margin_capacity_exhausted"),
+        ("entry", "deny", "A5_htf_day_pullback", _utc("2026-09-04T01:30:00+00:00"),
+         ("size_below_economic_floor",), "size_below_economic_floor"),
+        ("add", "deny", "B_breakout_day", _utc("2026-09-04T02:00:00+00:00"),
+         ("no_addable_quantity", "risk_capacity_exhausted"), "no_addable_quantity"),
+        # 창 밖
+        ("entry", "deny", "B_breakout_day", _utc("2026-09-04T16:00:00+00:00"),
+         ("reward_to_risk_below_floor",), None),
+    ])
+    _make_snapshots(data_dir, rows=[
+        ("BTCUSDT", _utc("2026-09-04T01:00:00+00:00"), "healthy",
+         {"btc_bias": "up", "selection_active": True, "long_symbols": ["ETHUSDT"],
+          "short_symbols": [], "reasons": []}),
+        ("BTCUSDT", _utc("2026-09-04T01:00:30+00:00"), "healthy",
+         {"btc_bias": "neutral", "selection_active": False, "long_symbols": [],
+          "short_symbols": [], "reasons": ["anchor_regime_range"]}),
+        ("ETHUSDT", _utc("2026-09-04T01:01:00+00:00"), "degraded", None),
+    ])
+    _make_scans(data_dir, rows=[
+        ("B_breakout_day", "candidate", True, _utc("2026-09-04T01:00:00+00:00")),
+        ("B_breakout_day", "abstain", False, _utc("2026-09-04T01:05:00+00:00")),
+        ("L4_scalp3m_mr_scalp", "candidate", True, _utc("2026-09-04T01:10:00+00:00")),
+        ("L4_scalp3m_mr_scalp", "candidate", True, _utc("2026-09-04T01:15:00+00:00")),
+    ])
+    _make_observations(data_dir, stamps=[
+        _utc("2026-09-03T15:00:00+00:00"),
+        _utc("2026-09-03T15:00:30+00:00"),
+        _utc("2026-09-03T15:01:00+00:00"),
+        # 1시간 공백 = 중앙값(30s)의 5배 초과 → 갭 1회
+        _utc("2026-09-03T16:01:00+00:00"),
+        _utc("2026-09-03T16:01:30+00:00"),
+    ])
+    return data_dir
+
+
+def _report(data_dir: Path, day: str = "2026-09-04") -> dict:
+    return review.build_report(
+        kst_day=date.fromisoformat(day), data_dir=data_dir, generated_at=FIXED_NOW
+    )
+
+
+# ── 집계 계약 ────────────────────────────────────────────────────────────────────
+
+
+def test_report_is_deterministic_for_the_same_ledger(populated: Path) -> None:
+    """같은 원장 → 같은 리포트. 시각만 주입하면 바이트 동일이어야 한다."""
+    assert _report(populated) == _report(populated)
+
+
+def test_outcomes_quote_the_ledger_and_define_payoff_honestly(populated: Path) -> None:
+    outcomes = _report(populated)["outcomes"]
+    assert outcomes["available"] is True
+    assert outcomes["closes"] == 3          # 창 밖 1건은 빠진다
+    assert outcomes["wins"] == 1 and outcomes["losses"] == 2
+    assert outcomes["win_rate"] == pytest.approx(1 / 3)
+    # 집계기는 표시용으로 소수 6자리에 반올림한다 — 상대 허용오차 대신 그 자릿수의 절대 허용오차로 비교.
+    assert outcomes["expected_r"] == pytest.approx(0.5 / 3, abs=1e-6)
+    assert outcomes["sum_net_r"] == pytest.approx(0.5)
+    # payoff = 평균이익 2.0 / |평균손실 -0.75|
+    assert outcomes["payoff"] == pytest.approx(2.0 / 0.75)
+    assert outcomes["payoff_reason"] is None
+    # 반개구간 버킷: -1.0 은 [-1,-0.5) 에 들어간다(<-1 이 아니다)
+    assert outcomes["r_distribution"]["[-1,-0.5)"] == 1
+    assert outcomes["r_distribution"]["[-0.5,0)"] == 1
+    assert outcomes["r_distribution"][">=2"] == 1
+    assert outcomes["r_distribution"]["<-1"] == 0
+
+
+def test_payoff_is_none_with_a_reason_when_there_is_no_loss(tmp_path: Path) -> None:
+    """분모가 없으면 0 이 아니라 **미정의**다."""
+    data_dir = tmp_path / "runtime"
+    data_dir.mkdir()
+    _make_learning(data_dir, exits=[("2026-09-04T01:00:00+00:00", 1.0, {})])
+    outcomes = _report(data_dir)["outcomes"]
+    assert outcomes["payoff"] is None
+    assert "손실 표본 0" in outcomes["payoff_reason"]
+
+
+def test_fill_drift_median_covers_only_entry_and_add(populated: Path) -> None:
+    drift = _report(populated)["fills"]["fill_risk_drift"]
+    assert drift["n"] == 3                       # entry 2 + add 1 (창 밖 제외)
+    assert drift["median"] == pytest.approx(1.15)
+    assert drift["max"] == pytest.approx(1.25)
+
+
+def test_kst_day_boundary_splits_at_utc_1500(tmp_path: Path) -> None:
+    """UTC 15:00 이 KST 달력일의 경계다 — 같은 UTC 날짜가 두 KST 일로 갈린다."""
+    data_dir = tmp_path / "runtime"
+    data_dir.mkdir()
+    _make_learning(data_dir, exits=[
+        ("2026-09-04T14:59:59+00:00", 1.0, {}),   # KST 09-04 23:59:59
+        ("2026-09-04T15:00:00+00:00", -1.0, {}),  # KST 09-05 00:00:00
+    ])
+    assert _report(data_dir, "2026-09-04")["outcomes"]["closes"] == 1
+    assert _report(data_dir, "2026-09-05")["outcomes"]["closes"] == 1
+    start, end = review.kst_day_bounds(date(2026, 9, 4))
+    assert start == _utc("2026-09-03T15:00:00+00:00")
+    assert end == _utc("2026-09-04T15:00:00+00:00")
+
+
+def test_deny_census_carries_the_new_reason_codes(populated: Path) -> None:
+    risk = _report(populated)["risk_census"]
+    codes = {item["code"]: item["count"] for item in risk["deny_reasons"]}
+    assert codes["reward_to_risk_below_floor"] == 1
+    assert codes["margin_capacity_exhausted"] == 1
+    assert codes["size_below_economic_floor"] == 1
+    assert risk["entry_allowed"] == 1 and risk["entry_deny"] == 3
+    assert risk["add_deny"] == 1
+    # 다중 사유 행은 사유마다 센다 — 그래서 사유 합 > deny 행 수일 수 있다
+    assert risk["deny_reason_total"] == 5
+    assert "margin_capacity_exhausted" in risk["census_note"]
+
+
+def test_market_view_defers_are_reported_as_unrecorded_not_zero(populated: Path) -> None:
+    """05 watch 의 market_view:* 후보별 건수는 원장에 없다 — 0 이라고 쓰면 거짓말이다."""
+    view = _report(populated)["market_view"]
+    assert view["with_market_view"] == 2 and view["without_market_view"] == 1
+    assert view["selection_active"] == 1
+    assert view["selection_active_rate"] == pytest.approx(0.5)
+    defers = view["candidate_defer_counts"]
+    assert defers["available"] is False
+    assert "미기록" in defers["reason"] and "0건이 아니라" in defers["reason"]
+
+
+def test_manage_hold_ratio_and_policy_version_cohort(populated: Path) -> None:
+    manage = _report(populated)["manage"]
+    assert manage["decisions"] == 4
+    assert manage["holds"] == 3 and manage["acted"] == 1
+    assert manage["hold_ratio"] == pytest.approx(0.75)
+    cohorts = {item["code"]: item["count"] for item in manage["policy_versions"]["cohorts"]}
+    # plain 1건 + zlib skeleton 2건 + plain 1건 — 압축 여부와 무관하게 읽힌다
+    assert cohorts == {"manage:resolve:v4": 1, "manage:resolve:v5": 3}
+
+
+def test_weapons_split_active_from_passive(populated: Path) -> None:
+    """PASSIVE 무기를 ACTIVE 와 같은 표에 섞으면 거짓 열위로 읽힌다 — 분리 확인."""
+    weapons = _report(populated)["weapons"]
+    assert weapons["available"] is True
+    buckets = {
+        item["strategy_id"]: item["state"]
+        for item in weapons["active"] + weapons["passive"] + weapons["other"]
+    }
+    assert set(buckets) == {"B_breakout_day", "L4_scalp3m_mr_scalp"}
+    # 상태 축이 붙지 않는 환경(매니페스트 임포트 실패)에서는 'other' 로 모이며 미확인이 된다
+    if buckets["B_breakout_day"] != "미확인":
+        assert buckets["B_breakout_day"] == "ACTIVE"
+        assert buckets["L4_scalp3m_mr_scalp"] == "PASSIVE_OBSERVE"
+        assert [item["strategy_id"] for item in weapons["passive"]] == ["L4_scalp3m_mr_scalp"]
+
+
+def test_uptime_gap_threshold_is_derived_from_the_median_interval(populated: Path) -> None:
+    """갭 임계는 고정 상수가 아니라 그 날 간격 중앙값의 배수다(직관 하드코딩 금지)."""
+    uptime = _report(populated)["uptime"]
+    assert uptime["interval_median_seconds"] == pytest.approx(30.0)
+    assert uptime["gap_threshold_seconds"] == pytest.approx(150.0)
+    assert uptime["gap_count"] == 1
+    assert uptime["gap_max_seconds"] == pytest.approx(3600.0)
+    # 마지막 관측 이후 창 끝까지의 침묵도 정지 시간에 들어간다
+    assert uptime["trailing_silence_seconds"] > 0
+    assert 0.0 < uptime["coverage"] < 1.0
+
+
+# ── 빈/부재 원장 = 미확인 (0 으로 위장하지 않는다) ────────────────────────────────
+
+
+def test_missing_ledgers_name_the_file_instead_of_faking_zero(tmp_path: Path) -> None:
+    empty = tmp_path / "nothing"
+    empty.mkdir()
+    report = _report(empty)
+    assert report["outcomes"]["available"] is False
+    assert "learning.sqlite3" in report["outcomes"]["reason"]
+    assert report["risk_census"]["available"] is False
+    assert "risk_decisions.sqlite3" in report["risk_census"]["reason"]
+    assert set(report["unavailable_sections"]) >= {
+        "fills", "outcomes", "risk_census", "manage", "weapons", "uptime"
+    }
+
+
+def test_empty_ledger_reports_sample_shortage_not_a_verdict(tmp_path: Path) -> None:
+    data_dir = tmp_path / "runtime"
+    data_dir.mkdir()
+    _make_learning(data_dir)
+    report = _report(data_dir)
+    sufficiency = report["sample_sufficiency"]
+    assert sufficiency["available"] is True
+    assert sufficiency["insufficient"] is True
+    assert sufficiency["label"] == "표본 부족"
+    assert sufficiency["days_with_closes"] == 0
+    # 승률은 0% 가 아니라 **미정의**여야 한다
+    assert report["outcomes"]["win_rate"] is None
+    assert report["outcomes"]["expected_r"] is None
+    assert "표본 부족" in review.render_korean(report)
+
+
+def test_sample_sufficiency_needs_two_full_weeks(tmp_path: Path) -> None:
+    data_dir = tmp_path / "runtime"
+    data_dir.mkdir()
+    exits = [
+        ((datetime(2026, 9, 4, 1, tzinfo=timezone.utc) - timedelta(days=offset)).isoformat(),
+         0.5, {})
+        for offset in range(review.SAMPLE_SUFFICIENCY_DAYS)
+    ]
+    _make_learning(data_dir, exits=exits)
+    sufficiency = _report(data_dir)["sample_sufficiency"]
+    assert sufficiency["days_with_closes"] == review.SAMPLE_SUFFICIENCY_DAYS
+    assert sufficiency["insufficient"] is False
+    assert sufficiency["label"] == "표본 충족"
+
+
+# ── 조정 후보 = 제안일 뿐 (자동 적용 없음) ───────────────────────────────────────
+
+
+def test_next_adjustments_propose_but_never_apply(populated: Path) -> None:
+    adjustments = _report(populated)["next_adjustments"]
+    assert adjustments["auto_applied"] is False
+    rules = " ".join(item["rule"] for item in adjustments["items"])
+    assert "drift" in rules or "RR" in rules or "deny" in rules
+    for item in adjustments["items"]:
+        assert item["measured"]           # 규칙은 언제나 실측 숫자를 동반한다
+        assert item["sample_insufficient"] is True   # 하루치 = 2주 미만
+
+
+def test_drift_rule_fires_only_above_the_threshold(populated: Path) -> None:
+    hot = review.build_report(
+        kst_day=date(2026, 9, 4), data_dir=populated,
+        thresholds={"drift_median": 1.0}, generated_at=FIXED_NOW,
+    )
+    cold = review.build_report(
+        kst_day=date(2026, 9, 4), data_dir=populated,
+        thresholds={"drift_median": 5.0}, generated_at=FIXED_NOW,
+    )
+
+    def drift_rules(report: dict) -> list[dict]:
+        return [
+            item for item in report["next_adjustments"]["items"]
+            if "drift" in item["rule"]
+        ]
+
+    assert len(drift_rules(hot)) == 1
+    assert drift_rules(cold) == []
+
+
+# ── 텔레그램 요약 ───────────────────────────────────────────────────────────────
+
+
+def test_summary_fits_the_telegram_ceiling(populated: Path) -> None:
+    text = review.render_korean(_report(populated))
+    assert review.utf16_units(text) <= review.TELEGRAM_MAX_UTF16
+    assert "자가발전 리포트" in text
+    assert "생략" not in text  # 정상 하루치는 통째로 들어간다
+
+
+def test_summary_drops_whole_sections_and_announces_the_omission(populated: Path) -> None:
+    """상한을 넘으면 **문자열 중간을 자르지 않고** 절을 통째로 빼고 몇 개인지 고지한다."""
+    report = _report(populated)
+    text = review.render_korean(report, limit=320)
+    assert review.utf16_units(text) <= 320
+    assert "생략 — 전문은 JSON" in text
+    # 가장 중요한 머리 절(날짜 + 표본 라벨)은 살아남는다
+    assert "자가발전 리포트" in text
+    # 잘린 표가 남지 않는다 — 살아남은 절은 전부 온전하다
+    assert "…(" in text
+
+
+def test_summary_says_unknown_instead_of_a_number_it_does_not_have(tmp_path: Path) -> None:
+    empty = tmp_path / "nothing"
+    empty.mkdir()
+    text = review.render_korean(_report(empty))
+    assert "미확인" in text
+
+
+# ── 발신기 (once-marker · HTML 이스케이프 · 스케줄) ─────────────────────────────
+
+
+@pytest.fixture()
+def notifier(monkeypatch):
+    import daily_retro_notify as notify
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "token-not-real")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "12345")
+    sent: list[str] = []
+    monkeypatch.setattr(
+        notify, "_send", lambda text, *, token, chat_id: (sent.append(text), (True, None))[1]
+    )
+    return notify, sent
+
+
+def test_report_is_sent_once_per_kst_day(populated: Path, tmp_path: Path, notifier) -> None:
+    """같은 KST 일은 두 번 보내지 않는다 — 마커는 **성공한 뒤에만** 기록된다."""
+    notify, sent = notifier
+    ledger = tmp_path / "notify_sent_once.sqlite3"
+    first = notify.deliver(
+        date(2026, 9, 4), data_dir=populated, send=True, ledger_path=ledger
+    )
+    second = notify.deliver(
+        date(2026, 9, 4), data_dir=populated, send=True, ledger_path=ledger
+    )
+    assert first["sent"] is True
+    assert second["sent"] is False and "이미 발신됨" in second["reason"]
+    assert len(sent) == 1
+    # --again 은 마커를 무시한다(수동 재발송)
+    again = notify.deliver(
+        date(2026, 9, 4), data_dir=populated, send=True, again=True, ledger_path=ledger
+    )
+    assert again["sent"] is True and len(sent) == 2
+
+
+def test_a_failed_send_is_not_marked_so_it_retries(populated: Path, tmp_path: Path, monkeypatch) -> None:
+    import daily_retro_notify as notify
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "token-not-real")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "12345")
+    ledger = tmp_path / "notify_sent_once.sqlite3"
+    monkeypatch.setattr(notify, "_send", lambda text, **kw: (False, "Telegram HTTP 500"))
+    failed = notify.deliver(date(2026, 9, 4), data_dir=populated, send=True, ledger_path=ledger)
+    assert failed["sent"] is False and "발신 실패" in failed["reason"]
+
+    calls: list[str] = []
+    monkeypatch.setattr(
+        notify, "_send", lambda text, **kw: (calls.append(text), (True, None))[1]
+    )
+    retried = notify.deliver(date(2026, 9, 4), data_dir=populated, send=True, ledger_path=ledger)
+    assert retried["sent"] is True and len(calls) == 1
+
+
+def test_dry_run_never_sends(populated: Path, tmp_path: Path, notifier) -> None:
+    notify, sent = notifier
+    result = notify.deliver(
+        date(2026, 9, 4), data_dir=populated, send=False,
+        ledger_path=tmp_path / "notify_sent_once.sqlite3",
+    )
+    assert result["sent"] is False and "dry-run" in result["reason"]
+    assert sent == []
+    assert result["preview"]
+
+
+def test_missing_credentials_are_a_silent_no_op(populated: Path, tmp_path: Path, monkeypatch) -> None:
+    import daily_retro_notify as notify
+
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+    monkeypatch.setattr(notify, "_env", lambda key: None)
+    result = notify.deliver(
+        date(2026, 9, 4), data_dir=populated, send=True,
+        ledger_path=tmp_path / "notify_sent_once.sqlite3",
+    )
+    assert result["sent"] is False
+    assert "silent no-op" in result["reason"]
+
+
+def test_body_is_html_escaped_and_within_the_ceiling(tmp_path: Path) -> None:
+    """전송은 parse_mode=HTML — ``<-1`` 버킷 이름이 태그로 읽히면 400(조용한 미발신)이다."""
+    import daily_retro_notify as notify
+
+    data_dir = tmp_path / "runtime"
+    data_dir.mkdir()
+    # -1.5R = 손절보다 나쁜 체결 → ``<-1`` 버킷이 실제로 렌더된다
+    _make_learning(data_dir, exits=[("2026-09-04T01:00:00+00:00", -1.5, {})])
+    text, report = notify.compose(date(2026, 9, 4), data_dir=data_dir)
+    assert report["outcomes"]["r_distribution"]["<-1"] == 1
+    assert "&lt;-1" in text
+    assert "<" not in text and ">" not in text  # 원문 꺾쇠는 하나도 남지 않는다
+    assert review.utf16_units(text) <= review.TELEGRAM_MAX_UTF16
+
+
+def test_next_report_moment_is_the_next_0005_kst() -> None:
+    import daily_retro_notify as notify
+
+    before = datetime(2026, 9, 5, 0, 4, tzinfo=KST).astimezone(timezone.utc)
+    after = datetime(2026, 9, 5, 0, 6, tzinfo=KST).astimezone(timezone.utc)
+    assert notify.next_report_moment(before).astimezone(KST) == datetime(
+        2026, 9, 5, 0, 5, tzinfo=KST
+    )
+    assert notify.next_report_moment(after).astimezone(KST) == datetime(
+        2026, 9, 6, 0, 5, tzinfo=KST
+    )
+
+
+def test_default_target_day_is_yesterday_kst() -> None:
+    """00:05 KST 실행이 '방금 끝난 하루'를 집계해야 한다."""
+    now = datetime(2026, 9, 5, 0, 5, tzinfo=KST).astimezone(timezone.utc)
+    assert review.previous_kst_day(now) == date(2026, 9, 4)
