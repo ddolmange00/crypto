@@ -800,8 +800,60 @@ def python_bin() -> str:
     return sys.executable or ("python" if _IS_WINDOWS else "python3")
 
 
-def start_bot(dry_run: bool) -> int:
+# ──────────────────────────────────────────────────────────────────────
+# 자동매매 의사(desired state) — keepalive 가 존중하는 단 하나의 진실
+# ──────────────────────────────────────────────────────────────────────
+# 대표님 계약(2026-09-05): "keepalive 로 하는데, 내가 수동으로 봇을 종료시키면 다시 안 켜지고, 내가
+# 다시 켰을 때부터 keepalive 로." 데스크의 자동매매 토글과 같은 파일(존재 = ON)을 공유한다
+# (`scripts/ops/crypto_desk.py:_AUTOTRADE_FLAG` — 형식 동일). 규칙:
+#   * `bot start`   = 사람의 기동 의사 → 플래그 ON 을 durable 기록 후 기동
+#   * `bot stop`    = 사람의 종료 의사 → 플래그 OFF(파일 제거) 후 종료 — 이후 keepalive 는 부활시키지 않는다
+#   * `bot restart` = 종료 의사가 아니라 재기동 → 플래그를 건드리지 않는다
+#   * `bot keepalive` = 스케줄러용. 플래그 ON 일 때만 `start` 와 동일(이미 살아 있으면 no-op),
+#                       OFF 면 아무것도 하지 않고 rc=0 (관제 잡이 "failed" 거짓 신호를 내지 않게)
+AUTOTRADE_FLAG = ROOT / "data" / "auto_trade_runtime" / "autotrade_enabled"
+
+
+def autotrade_desired() -> bool:
+    """자동매매 의사. 파일 존재 = ON. 판정 불가(OSError)는 ON 으로 읽어 봇을 남긴다(데스크와 같은 방향)."""
+    try:
+        return AUTOTRADE_FLAG.is_file()
+    except OSError:
+        return True
+
+
+def set_autotrade_desired(enabled: bool, dry_run: bool) -> None:
+    stamp = datetime.now().astimezone().isoformat(timespec="seconds")
+    if dry_run:
+        say(f"  [dry-run] 자동매매 의사 → {'ON' if enabled else 'OFF'} ({AUTOTRADE_FLAG})")
+        return
+    if enabled:
+        AUTOTRADE_FLAG.parent.mkdir(parents=True, exist_ok=True)
+        AUTOTRADE_FLAG.write_text(
+            f"on\n# 자동매매 ON — ctl bot start ({stamp}). keepalive 가 이 의사를 존중해 사망 시 재기동합니다.\n",
+            encoding="utf-8",
+        )
+        say("  자동매매 의사: ON 기록 (keepalive 활성)")
+        return
+    try:
+        AUTOTRADE_FLAG.unlink()
+        say("  자동매매 의사: OFF 기록 — keepalive 는 다시 켜지 않습니다 (`bot start` 로 재개)")
+    except FileNotFoundError:
+        say("  자동매매 의사: 이미 OFF")
+
+
+def keepalive_bot(dry_run: bool) -> int:
+    say("── 자동매매 봇 keepalive ──")
+    if not autotrade_desired():
+        say("  자동매매 의사 OFF (수동 종료 상태) — 기동하지 않습니다.")
+        return 0
+    return start_bot(dry_run, record_desire=False)
+
+
+def start_bot(dry_run: bool, *, record_desire: bool = True) -> int:
     say("── 자동매매 봇 기동 ──")
+    if record_desire:
+        set_autotrade_desired(True, dry_run)
     procs = find_processes("bot")
     if procs:
         say(f"  이미 실행중 (PID {', '.join(str(p.pid) for p in procs)}) — 중복 기동하지 않습니다.")
@@ -897,8 +949,11 @@ def _stop_procs(
     return 0
 
 
-def stop_bot(grace: float, dry_run: bool) -> int:
+def stop_bot(grace: float, dry_run: bool, *, record_desire: bool = True) -> int:
     say("── 자동매매 봇 종료 ──")
+    if record_desire:
+        # 사람의 종료 의사 — keepalive 가 되살리지 않도록 먼저 durable 기록한다(종료 도중 크래시해도 유지).
+        set_autotrade_desired(False, dry_run)
     # 종료 전 상태 공시 — 대표님이 판단할 수 있게.
     pos = open_positions()
     ks = kill_state()
@@ -933,15 +988,19 @@ def dispatch(target: str, action: str, args: argparse.Namespace) -> int:
     if action == "status":
         return status_bot(lines)
 
+    if action == "keepalive":
+        return keepalive_bot(dry)
+
     if action in ("stop", "restart"):
-        rc |= stop_bot(grace, dry)
+        # restart 는 종료 의사가 아니다 — 플래그를 건드리지 않는다(keepalive 계약 참조).
+        rc |= stop_bot(grace, dry, record_desire=(action == "stop"))
 
     if action == "stop":
         return rc
 
     if action == "restart":
         say("")
-    rc |= start_bot(dry)
+    rc |= start_bot(dry, record_desire=(action == "start"))
     return rc
 
 
@@ -951,7 +1010,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         description="CRYPTO_PROJECT V3 운영 제어 — 봇 기동·종료·상태",
     )
     parser.add_argument("target", choices=["bot"])
-    parser.add_argument("action", choices=["start", "stop", "restart", "status"])
+    parser.add_argument("action", choices=["start", "stop", "restart", "status", "keepalive"])
     parser.add_argument("--dry-run", action="store_true",
                         help="실제로 기동·종료하지 않고 수행할 절차만 출력")
     parser.add_argument("--grace", type=float, default=DEFAULT_GRACE_SEC,

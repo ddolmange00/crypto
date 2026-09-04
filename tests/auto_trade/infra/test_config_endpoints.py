@@ -17,7 +17,6 @@ def test_runtime_schema_has_only_the_shadow_mode_and_exact_core_universe() -> No
         "SOLUSDT",
         "XRPUSDT",
         "BNBUSDT",
-        "DOGEUSDT",
     )
 
 

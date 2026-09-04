@@ -620,8 +620,9 @@ def test_add_rate_default_tracks_pyramid_unit_cap() -> None:
         symbol_count=len(CORE_SYMBOLS),
         pyramid_max_adds=AddConfig().pyramid_max_adds,
     )
-    # 6 core symbols x (3 Turtle units + 1 scenario-planned ladder rung).
-    assert kill_module.DEFAULT_ADD_RATE_COUNT == 24
+    # core symbols x (3 Turtle units + 1 scenario-planned ladder rung) — 5 symbols since 2026-09-05
+    # (DOGE retired), so 5 x 4 = 20; the literal tracks ``CORE_SYMBOLS`` on purpose.
+    assert kill_module.DEFAULT_ADD_RATE_COUNT == len(CORE_SYMBOLS) * 4 == 20
 
 
 def test_derive_add_rate_count_follows_its_structural_inputs() -> None:
@@ -679,9 +680,10 @@ def test_entry_rate_default_is_derived_above_the_structural_normal_maximum() -> 
     assert kill_module.DEFAULT_ENTRY_RATE_COUNT == kill_module.derive_entry_rate_count(
         symbol_count=len(CORE_SYMBOLS)
     )
-    # 6 core symbols x (1 concurrent position + 1 legitimate turnover per 10m window).
+    # core symbols x (1 concurrent position + 1 legitimate turnover per 10m window) — 5 symbols
+    # since 2026-09-05 (DOGE retired), so 5 x 2 = 10; the literal tracks ``CORE_SYMBOLS`` on purpose.
     assert kill_module._MAX_REENTRIES_PER_WINDOW == 1
-    assert kill_module.DEFAULT_ENTRY_RATE_COUNT == 12
+    assert kill_module.DEFAULT_ENTRY_RATE_COUNT == len(CORE_SYMBOLS) * 2 == 10
     # No self-block: strictly above a fully-populated book...
     assert kill_module.DEFAULT_ENTRY_RATE_COUNT > len(CORE_SYMBOLS)
     # ...and still a real bound: 4x the measured busiest window (3), far under the runaway profile a

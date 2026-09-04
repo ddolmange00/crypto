@@ -244,3 +244,80 @@ def test_windows_bot_stop_uses_named_event_before_taskkill(monkeypatch) -> None:
         windows_graceful_request=lambda: True,
     ) == 0
     assert terminated == []
+
+
+# ───────────── keepalive 의사(desired state) 계약 — 대표님 2026-09-05 ─────────────
+# "keepalive 로 하는데, 내가 수동으로 봇을 종료시키면 다시 안 켜지고, 내가 다시 켰을 때부터 keepalive."
+
+
+def _isolate_flag(monkeypatch, tmp_path: Path):
+    import scripts.ops.crypto_ctl as crypto_ctl
+
+    flag = tmp_path / "auto_trade_runtime" / "autotrade_enabled"
+    monkeypatch.setattr(crypto_ctl, "AUTOTRADE_FLAG", flag)
+    monkeypatch.setattr(crypto_ctl, "say", lambda *_a, **_k: None)
+    return crypto_ctl, flag
+
+
+def test_manual_stop_clears_the_desire_and_keepalive_stays_down(monkeypatch, tmp_path: Path) -> None:
+    crypto_ctl, flag = _isolate_flag(monkeypatch, tmp_path)
+    started: list[bool] = []
+    monkeypatch.setattr(crypto_ctl, "find_processes", lambda _k: [])
+    monkeypatch.setattr(crypto_ctl, "open_positions", lambda: 0)
+    monkeypatch.setattr(crypto_ctl, "kill_state", lambda: None)
+    monkeypatch.setattr(crypto_ctl, "_stop_procs", lambda *a, **k: 0)
+    monkeypatch.setattr(
+        crypto_ctl, "start_bot",
+        lambda dry_run, record_desire=True: started.append(record_desire) or 0,
+    )
+
+    flag.parent.mkdir(parents=True)
+    flag.write_text("on\n", encoding="utf-8")
+    assert crypto_ctl.stop_bot(1.0, False) == 0          # 사람의 종료 의사
+    assert not flag.exists()                              # OFF 가 durable 로 기록됐다
+    assert crypto_ctl.keepalive_bot(False) == 0           # 스케줄러 잡은 …
+    assert started == []                                  # … 부활시키지 않는다(rc=0, 거짓 failed 없음)
+
+
+def test_manual_start_records_the_desire_and_keepalive_resumes(monkeypatch, tmp_path: Path) -> None:
+    crypto_ctl, flag = _isolate_flag(monkeypatch, tmp_path)
+    spawned: list[list[str]] = []
+    monkeypatch.setattr(crypto_ctl, "find_processes", lambda _k: [])
+    monkeypatch.setattr(crypto_ctl, "lock_pid", lambda: None)
+    monkeypatch.setattr(crypto_ctl, "lock_is_held", lambda *_a: False)
+    monkeypatch.setattr(crypto_ctl, "load_env_file", lambda: {})
+    monkeypatch.setattr(crypto_ctl, "env_report", lambda _m: "")
+    monkeypatch.setattr(crypto_ctl, "child_env", lambda **_k: {})
+    monkeypatch.setattr(crypto_ctl, "_spawn", lambda cmd, *_a, **_k: spawned.append(cmd) or 4242)
+
+    assert not flag.exists()
+    assert crypto_ctl.keepalive_bot(False) == 0
+    assert spawned == []                                  # OFF 면 keepalive 는 아무것도 안 한다
+    assert crypto_ctl.start_bot(False) == 0               # 사람이 다시 켬
+    assert flag.exists() and flag.read_text(encoding="utf-8").startswith("on")
+    assert len(spawned) == 1
+    assert crypto_ctl.keepalive_bot(False) == 0           # 이제부터 keepalive 가 살린다
+    assert len(spawned) == 2
+    assert flag.read_text(encoding="utf-8").startswith("on")   # keepalive 는 의사를 다시 쓰지 않는다
+
+
+def test_restart_does_not_touch_the_desire(monkeypatch, tmp_path: Path) -> None:
+    import argparse
+
+    crypto_ctl, flag = _isolate_flag(monkeypatch, tmp_path)
+    calls: list[tuple[str, bool]] = []
+    monkeypatch.setattr(
+        crypto_ctl, "stop_bot",
+        lambda grace, dry_run, record_desire=True: calls.append(("stop", record_desire)) or 0,
+    )
+    monkeypatch.setattr(
+        crypto_ctl, "start_bot",
+        lambda dry_run, record_desire=True: calls.append(("start", record_desire)) or 0,
+    )
+    args = argparse.Namespace(grace=1.0, dry_run=False, log_lines=5)
+    assert crypto_ctl.dispatch("bot", "restart", args) == 0
+    assert calls == [("stop", False), ("start", False)]
+    assert crypto_ctl.dispatch("bot", "stop", args) == 0
+    assert calls[-1] == ("stop", True)
+    assert crypto_ctl.dispatch("bot", "start", args) == 0
+    assert calls[-1] == ("start", True)

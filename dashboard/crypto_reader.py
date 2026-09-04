@@ -4231,14 +4231,14 @@ def _offline_system() -> dict[str, Any]:
         "data_source_available": False,
         # UI focus board fallback (matches Settings.symbols default)
         "focus_symbols": [
-            "BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT", "DOGEUSDT",
+            "BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT",
         ],
     }
 
 
 def _default_focus() -> list[str]:
     return [
-        "BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT", "DOGEUSDT",
+        "BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT",
     ]
 
 

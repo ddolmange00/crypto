@@ -17,7 +17,7 @@ CORE_SYMBOLS: Tuple[str, ...] = (
     "SOLUSDT",
     "XRPUSDT",
     "BNBUSDT",
-    "DOGEUSDT",
+    # DOGEUSDT 제외 (대표님 2026-09-05: "너무 밈이야") — BTC 앵커 + 메이저 알트 4 로 관찰·매매 집중.
 )
 
 

@@ -75,7 +75,7 @@ def _tf_seconds(tf) -> int | None:
         return None
 
 
-SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT", "DOGEUSDT")
+SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT")  # DOGE 제외 2026-09-05 (infra/config.CORE_SYMBOLS 와 동일)
 
 # ── 한글 번역 사전 (영어 변수명을 표시층에 내보내지 않는다 — 대표님 지시) ──────────
 LEVEL_KIND_KR = {
