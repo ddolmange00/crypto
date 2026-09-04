@@ -686,9 +686,10 @@ def test_entry_rate_default_is_derived_above_the_structural_normal_maximum() -> 
     assert kill_module.DEFAULT_ENTRY_RATE_COUNT == len(CORE_SYMBOLS) * 2 == 10
     # No self-block: strictly above a fully-populated book...
     assert kill_module.DEFAULT_ENTRY_RATE_COUNT > len(CORE_SYMBOLS)
-    # ...and still a real bound: 4x the measured busiest window (3), far under the runaway profile a
-    # scan-cadence turnover term would have produced.
-    assert kill_module.DEFAULT_ENTRY_RATE_COUNT == 4 * 3
+    # ...and still a real bound: >= 3x the measured busiest window (3 entries per 10m over 5 live
+    # days; 4x at 6 symbols, 3.3x at 5), far under the runaway profile a scan-cadence turnover term
+    # would have produced.
+    assert kill_module.DEFAULT_ENTRY_RATE_COUNT >= 3 * 3
     assert kill_module.DEFAULT_ENTRY_RATE_COUNT < len(CORE_SYMBOLS) * (1 + 20)
 
 
