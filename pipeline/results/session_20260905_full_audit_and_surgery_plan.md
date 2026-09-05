@@ -160,6 +160,6 @@ tags: [crypto, v3, audit, weapons, observe, manage, market-view, surgery]
 - 오탐: `redirect_request(..., newurl)`·`log_message(fmt)` 시그니처 인자 — 유지.
 - 회귀: **6,458 passed**(데스크 브리핑 검증 계약 갱신분 포함) · 봇 재기동(PID 28980, 하트비트 정상, kill 0) · 데스크 재기동.
 
-**정직**: 한국어 브리핑은 재시도 3회가 "80,000" 라운드 숫자로 전부 거부돼 **아직 저장본은 01:59Z 영어 gemma 브리핑**(한국어 검증 이전 통과분) — 숫자 verbatim 규칙 추가 후 재생성 결과는 아래 갱신. 스케줄러(30분)가 이후 자동 갱신.
+**LLM 수렴 과정(정직 기록)**: 재생성 6회 — ①임의 키 3종 → 스키마 ②근거 id 에 전략명 → enum ③영어 → 한국어 검증+피드백 ④80,000(뉴스 "80K" 축약) → k/m/b 확장 ⑤79,000·⑥79,600(반올림 단위만 바뀜) → 규칙 문장으로는 수렴 안 함 → **검증기의 관측 숫자 집합(164개)을 CITABLE_NUMBERS 로 프롬프트에 직접 제시** + …000/…500 반올림 인정. 결과: 7회차 실행에서 3회차 시도 통과 → **gemma4:12b 한국어 브리핑 저장(02:24Z)**, 데스크 `/api/briefing.ai` = model gemma4:12b · stale False · last_error None. 다른 생산자: manage_shadow 1건 생성 OK · trade_review 대상 없음(정상). `ollama_client` 의 `num_ctx 20,480` 은 aibrain/control 세션의 공유 계약(다른 num_ctx 호출이 모델을 재적재시키는 실측)을 그대로 커밋에 포함.
 
 **WS 코더(편집 전용) 결과**: `SUBSCRIBED_STREAMS` 단일 목록 · 종류별 침묵 창(`max(300s, 2×발행주기)`, kline_15m 1800s) · 무배달 종류는 다음 재연결부터 구독 제외 + WARN 1회 · 전부 침묵이면 전량 재구독 · `live_quote_mid`(라벨 필수, REST 폴백 없음) · manage `_arm_stop` 손실측 가드만 live mid 로 교체. **프레임 mark 교체는 정직하게 보류** — `ManageFrame.mark_price`/`max_favorable_r` 은 decision record 의 `available_at`(=watermark) 에 digest 되므로 watermark 이후 수신 호가를 넣으면 09 원장 lookahead(S0 클래스). 해제 경로 = manage 틱이 자기 PIT 프레임을 발행하도록 재설계(별도 슬라이스).
