@@ -227,6 +227,11 @@ V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 
 >    만 담아 대안 서열(초과수익 변동성 분모)을 오프라인에서 계산할 수 없었음(실측) → `MarketView.rs_inputs`(앵커·심볼별 수익률·gk_vol·
 >    `h1_close_time`, 제외 심볼 포함, 추출만) 를 payload 에 내구 기록. 규칙·선별 불변, 소비자(데스크·리포트) `.get` 기반 무영향. 테스트 +2 ·
 >    표적 180 passed. **[~] 이유 = 데이터 축적 후 두 서열 비교(순서 상관·상/하위 일치율) → 교체 판정.** 증거 = 세션 결과 §10.
+> 20. [x] **검수 보류분 ③ 무효화 mark-폴백 census (09-06 04:22~, `/loop` 1회차):** 라이브 프레임 뒤 `closed_confirmed:None`(확정봉 미가용 →
+>    mark 폴백) 판정은 5s mid 표본이라 민감도 9× — `decision_contexts.firing_facts[].evidence_refs` 가 그 기저를 내구 보유(라이브 400행 실측).
+>    일일 리포트 `_policy_version_cohort` 같은 패스에서 `manage.policy_versions.invalidation_basis`(발화 사실 수·기저별·mark_fallback_rate, 0/0=None)
+>    산출. 봇 코드 무변경(리포트만) · 테스트 +2 · report+desk 124 passed. 나머지 보류분(MFE peak 출처 컬럼·excursion 밀도 층화)은 effect store
+>    스키마/임계 판정이 필요해 후속. 증거 = 세션 결과 §11.
 >
 > **현행 큐(2026-08-18):** P2-D0/I10a 증거 결속·복구 → O6 단일 revision → M7 operational
 > proposal → D1 promotion baseline → 보존 Replay/WFA·holdout → promotion-grade paper-shadow 검증.

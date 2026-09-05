@@ -755,6 +755,11 @@ def _policy_version_cohort(connection: sqlite3.Connection, kst_day: str) -> dict
         out["reason"] = f"decision_contexts 읽기 실패: {exc}"
         return out
     versions: dict[str, int] = {}
+    # 무효화 판정 기저 census(2026-09-06 검수 보류분): STRUCTURAL_INVALIDATION 발화 사실의
+    # ``closed_confirmed:<True|False|None>`` — None = 닫힌봉 미가용으로 **mark 폴백**(라이브 프레임
+    # 뒤로는 5s 호가 mid 표본이라 민감도 9×). 같은 컨텍스트를 이미 펼치므로 추가 I/O 0.
+    invalidation_basis: dict[str, int] = {}
+    invalidation_facts = 0
     for row in rows:
         encoding = row["context_encoding"] if compacted else None
         if encoding in (None, "plain"):
@@ -771,11 +776,36 @@ def _policy_version_cohort(connection: sqlite3.Connection, kst_day: str) -> dict
             _bump(versions, "unreadable")
             continue
         _bump(versions, str(payload.get("policy_version") or "unversioned"))
+        for fact in payload.get("firing_facts") or []:
+            if not isinstance(fact, dict) or fact.get("situation") != "structural_invalidation":
+                continue
+            invalidation_facts += 1
+            refs = [str(ref) for ref in (fact.get("evidence_refs") or [])]
+            basis = next(
+                (ref.split(":", 1)[1] for ref in refs if ref.startswith("closed_confirmed:")),
+                None,
+            )
+            _bump(
+                invalidation_basis,
+                {"None": "mark_fallback", "True": "closed_bar_confirmed",
+                 "False": "closed_bar_inside"}.get(basis, f"unlabeled:{basis}"),
+            )
     out.update({
         "available": True,
         "reason": None if rows else "이 날 결정 컨텍스트 없음",
         "contexts": len(rows),
         "cohorts": _census(versions),
+        "invalidation_basis": {
+            "structural_invalidation_facts": invalidation_facts,
+            "by_basis": _census(invalidation_basis),
+            "mark_fallback_rate": _ratio(
+                invalidation_basis.get("mark_fallback", 0), invalidation_facts
+            ),
+            "note": (
+                "mark_fallback = 닫힌봉 미가용 상태에서 mark 로 판정한 구조 무효화 발화(폴백은 fail-safe "
+                "설계·라이브 프레임 뒤 5s mid 표본으로 민감도↑). 발화 사실 수이며 포지션 수가 아니다."
+            ),
+        },
         "note": (
             "코호트 성적 비교(버전별 승률·R)는 결정→포지션 귀속이 필요하고, 그 조인은 "
             "여기서 만들지 않았다 — 이 절은 '어느 버전이 몇 번 판정했는가'까지다."

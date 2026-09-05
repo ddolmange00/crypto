@@ -314,3 +314,14 @@ test_executor_quiescence` → **`47 passed`** · ruff clean. 전체 회귀 → �
 
 **§10-b 전체 회귀(04:22 KST 완료)**: `pytest -p no:cacheprovider tests/auto_trade tests/test_daily_self_review.py tests/test_crypto_ctl_lock.py tests/test_crypto_desk.py`
 → **`6598 passed, 2 skipped in 342.45s (0:05:42)`**, EXIT 0, `FAILED|ERROR` 0건.
+
+## 11. /loop 1회차(계속) — 검수 보류분 ③ 무효화 mark-폴백 census (09-06 04:22~04:28 KST)
+
+**근거(§3-b 보류 항목)**: 라이브 프레임 뒤 무효화의 mark 폴백(확정봉 미가용 시 `closed_confirmed:None`)은 5s 호가 mid 표본이라 민감도가 9배 — "재기동 후
+census 로 확인" 이 처방이었다. 실코드: classifier 가 STRUCTURAL_INVALIDATION 발화 시 `closed_confirmed:<True|False|None>` 을 evidence 로 `_emit` 하고, 그 사실은
+`decision_contexts.context_json` 의 `firing_facts[].evidence_refs` 에 내구 저장된다(라이브 400행 실측으로 키·형태 확인; 최근 400행에 구조 무효화 발화 0).
+
+**구현**: `daily_self_review._policy_version_cohort` 가 이미 그 날의 컨텍스트를 전부 펼치므로 같은 패스에서 `structural_invalidation` 발화 사실의 기저를 셈 →
+`manage.policy_versions.invalidation_basis = {structural_invalidation_facts, by_basis[mark_fallback|closed_bar_confirmed|closed_bar_inside], mark_fallback_rate(0/0=None)}`.
+추가 I/O 0. 테스트 +2(폴백 2·확정 1·타 상황 미집계 · 발화 0 = 빈 census, None 비율). `test_daily_self_review + test_crypto_desk` 전부 통과 · ruff clean.
+봇 코드 무변경(리포트만) — 재기동 불필요, 다음 00:05 KST 리포트부터 반영.

@@ -102,9 +102,17 @@ def _make_learning(data_dir: Path, *, exits=(), decisions=(), contexts=()) -> Pa
                     json.dumps({"situation": situation, "action": action}), index,
                 ),
             )
-        for decision_id, policy_version, compress in contexts:
+        for entry in contexts:
+            decision_id, policy_version, compress = entry[:3]
+            # optional 4th element: firing_facts (situation + evidence_refs) — the census the
+            # invalidation-basis section reads
+            firing_facts = entry[3] if len(entry) > 3 else []
             payload = json.dumps(
-                {"decision_id": decision_id, "policy_version": policy_version},
+                {
+                    "decision_id": decision_id,
+                    "policy_version": policy_version,
+                    "firing_facts": list(firing_facts),
+                },
                 sort_keys=True, separators=(",", ":"),
             )
             if compress:
@@ -279,9 +287,23 @@ def populated(tmp_path: Path) -> Path:
         ],
         contexts=[
             ("d0", "manage:resolve:v4", False),
-            ("d1", "manage:resolve:v5", True),
-            ("d2", "manage:resolve:v5", True),
-            ("d3", "manage:resolve:v5", False),
+            # 무효화 판정 기저 census: mark 폴백 2 · 닫힌봉 확정 1 (발화 사실 단위)
+            ("d1", "manage:resolve:v5", True, [
+                {"situation": "structural_invalidation", "observed_at": "2026-09-04T01:00:05+00:00",
+                 "evidence_refs": ["mark:100.0", "invalidation:99.0", "closed_confirmed:None",
+                                   "decisive:None", "held:None"]},
+            ]),
+            ("d2", "manage:resolve:v5", True, [
+                {"situation": "structural_invalidation", "observed_at": "2026-09-04T01:00:10+00:00",
+                 "evidence_refs": ["mark:100.0", "invalidation:99.0", "closed_confirmed:True",
+                                   "decisive:True", "held:True"]},
+                {"situation": "trend_alive", "observed_at": "2026-09-04T01:00:10+00:00",
+                 "evidence_refs": ["frame:x"]},
+            ]),
+            ("d3", "manage:resolve:v5", False, [
+                {"situation": "structural_invalidation", "observed_at": "2026-09-04T02:00:00+00:00",
+                 "evidence_refs": ["closed_confirmed:None"]},
+            ]),
         ],
     )
     _make_risk(data_dir, rows=[
@@ -730,3 +752,34 @@ def test_default_target_day_is_yesterday_kst() -> None:
     """00:05 KST 실행이 '방금 끝난 하루'를 집계해야 한다."""
     now = datetime(2026, 9, 5, 0, 5, tzinfo=KST).astimezone(timezone.utc)
     assert review.previous_kst_day(now) == date(2026, 9, 4)
+
+
+def test_invalidation_basis_census_counts_mark_fallback_firings(populated: Path) -> None:
+    """검수 보류분(2026-09-06): STRUCTURAL_INVALIDATION 발화 사실의 판정 기저 — closed_confirmed None
+    = 닫힌봉 미가용 mark 폴백(라이브 프레임 뒤 5s mid 표본으로 민감도↑). 발화 사실 단위이고
+    포지션 수가 아니다. 다른 상황(trend_alive)은 세지 않는다."""
+    basis = _report(populated)["manage"]["policy_versions"]["invalidation_basis"]
+    assert basis["structural_invalidation_facts"] == 3
+    assert basis["by_basis"] == [
+        {"code": "mark_fallback", "count": 2},
+        {"code": "closed_bar_confirmed", "count": 1},
+    ]
+    assert basis["mark_fallback_rate"] == pytest.approx(2 / 3)
+    assert "fail-safe" in basis["note"]
+
+
+def test_invalidation_basis_is_empty_not_missing_when_no_invalidation_fired(tmp_path: Path) -> None:
+    data_dir = tmp_path / "auto_trade_runtime"
+    data_dir.mkdir()
+    _make_learning(
+        data_dir,
+        decisions=[("2026-09-04T01:00:00+00:00", "trend_alive", "hold")],
+        contexts=[("d0", "manage:resolve:v5", False, [
+            {"situation": "trend_alive", "observed_at": "2026-09-04T01:00:00+00:00",
+             "evidence_refs": ["frame:x"]},
+        ])],
+    )
+    basis = _report(data_dir)["manage"]["policy_versions"]["invalidation_basis"]
+    assert basis["structural_invalidation_facts"] == 0
+    assert basis["by_basis"] == []
+    assert basis["mark_fallback_rate"] is None  # 0/0 은 0 이 아니라 미정의
