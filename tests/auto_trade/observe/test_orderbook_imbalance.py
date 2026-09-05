@@ -131,6 +131,26 @@ def test_a_book_thinner_than_the_request_still_counts_as_covered() -> None:
     assert fact.requested_limit == 500
 
 
+def test_the_fact_records_which_book_it_measured() -> None:
+    """Provenance (2026-09-05 quant S3-3): ``source`` says REST photograph vs local diff-stream book vs
+    no book — a consumer must never have to infer it from ``bid_levels > requested_limit``."""
+    book = _fine_tick_book(levels=10, tick=0.1, mid=110_000.0)
+    default = build_orderbook_imbalance("BTCUSDT", book, as_of=BASE, requested_limit=500)
+    assert default.source == "rest_depth"
+    local = build_orderbook_imbalance(
+        "BTCUSDT", book, as_of=BASE, requested_limit=500, source="local_book"
+    )
+    assert local.source == "local_book" and local.usable
+    # unavailable facts carry the same provenance (the truncated/stale reason is about the book
+    # that WAS measured), and "none" is the only source a bookless fact may declare.
+    from auto_trade.observe.orderbook_imbalance import unavailable
+
+    assert unavailable("BTCUSDT", BASE, "depth_fetch_failed", source="none").source == "none"
+    assert unavailable("BTCUSDT", BASE, "depth_stale", book=book, source="local_book").source == "local_book"
+    with pytest.raises(ValueError, match="source"):
+        replace(default, source="websocket")
+
+
 def test_receive_clock_after_capture_is_typed_future_with_provenance() -> None:
     future = BASE + timedelta(microseconds=1)
     fact = build_orderbook_imbalance(

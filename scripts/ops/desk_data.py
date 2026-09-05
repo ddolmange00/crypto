@@ -6206,16 +6206,26 @@ def order_book_payload(symbol: str, snapshot: dict | None = None, *, now: float 
         "age_s": age_s,
         "fresh": age_s is not None and age_s <= 15.0 * 4,  # 스캔 틱(≤45s) 안이면 최신 틱의 값
     }
-    # 출처 추정은 사실로만: REST depth 는 요청 한도(500)를 넘는 레벨을 돌려줄 수 없으므로 한쪽이라도
-    # 한도를 넘으면 로컬 호가북(WS diff 전량)이다. 그 아래면 둘 중 무엇인지 원장이 말하지 않는다.
+    # 출처: 2026-09-05 부터 생산자가 ``source`` 를 기록한다(models.OBI_SOURCES). 그 이전 행(필드 없음)만
+    # 사실 기반 추정으로 보완한다 — REST depth 는 요청 한도를 넘는 레벨을 돌려줄 수 없으므로 한쪽이라도
+    # 한도를 넘으면 로컬 호가북, 아니면 미구분이라고 정직하게 적는다.
     limit = obi.get("requested_limit")
-    levels = [v for v in (obi.get("bid_levels"), obi.get("ask_levels")) if isinstance(v, (int, float))]
-    if isinstance(limit, (int, float)) and levels and max(levels) > limit:
-        payload["source"] = "로컬 호가북(WS diff 전량 — 레벨 수가 REST 한도 초과)"
-        payload["source_kind"] = "local_book"
+    recorded = obi.get("source")
+    if recorded in ("local_book", "rest_depth", "none"):
+        payload["source_kind"] = recorded
+        payload["source"] = {
+            "local_book": "로컬 호가북(WS diff 전량 · 원장 기록)",
+            "rest_depth": f"REST depth {limit} 스냅샷(원장 기록)",
+            "none": "호가 조회 실패 — 측정 북 없음(원장 기록)",
+        }[recorded]
     else:
-        payload["source"] = f"REST depth {limit} 또는 로컬 호가북 — 원장 미구분(provenance 후속)"
-        payload["source_kind"] = "unknown"
+        levels = [v for v in (obi.get("bid_levels"), obi.get("ask_levels")) if isinstance(v, (int, float))]
+        if isinstance(limit, (int, float)) and levels and max(levels) > limit:
+            payload["source"] = "로컬 호가북(WS diff 전량 — 구 원장 행, 레벨 수 > REST 한도로 추정)"
+            payload["source_kind"] = "local_book"
+        else:
+            payload["source"] = f"REST depth {limit} 또는 로컬 호가북 — 구 원장 행(출처 미기록)"
+            payload["source_kind"] = "unknown"
     bid = obi.get("bid_notional")
     ask = obi.get("ask_notional")
     if isinstance(bid, (int, float)) and isinstance(ask, (int, float)) and (bid + ask) > 0:

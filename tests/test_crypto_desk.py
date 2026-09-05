@@ -2499,8 +2499,17 @@ def test_market_view_and_order_book_are_quoted_from_the_observation_ledger(tmp_p
 
     book = desk_data.order_book_payload("BTCUSDT", now=now.timestamp())
     assert book["available"] is True and book["bid_share_pct"] == 75.0
-    # 레벨 수가 REST 요청 한도(500)를 넘으면 로컬 호가북(WS 전량)임이 사실로 증명된다.
-    assert book["source_kind"] == "local_book"
+    # 구 원장 행(source 필드 없음): 레벨 수가 REST 요청 한도(500)를 넘으면 로컬 호가북임이 사실로 증명된다.
+    assert book["source_kind"] == "local_book" and "추정" in book["source"]
+    # 신 원장 행(2026-09-05~): 생산자가 기록한 source 를 그대로 쓴다 — 레벨 수와 무관하게.
+    recorded = desk_data.order_book_payload(
+        "BTCUSDT",
+        snapshot={"obi_json": json.dumps({"usable": True, "reason": "observed", "bid_notional": 1.0,
+                                          "ask_notional": 1.0, "bid_levels": 20, "ask_levels": 20,
+                                          "requested_limit": 500, "source": "rest_depth"})},
+        now=now.timestamp(),
+    )
+    assert recorded["source_kind"] == "rest_depth" and "원장 기록" in recorded["source"]
     truncated = desk_data.order_book_payload("ETHUSDT", now=now.timestamp())
     assert truncated["available"] is False
     assert truncated["reason_kr"] == "호가 깊이가 ±밴드를 다 덮지 못함"

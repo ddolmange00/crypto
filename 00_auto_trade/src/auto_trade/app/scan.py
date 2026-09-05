@@ -482,6 +482,7 @@ def _summarize_obi(snapshot: SymbolSnapshot) -> Optional[dict]:
         "available_at": fact.available_at.isoformat(),
         "fresh_until": None if fact.fresh_until is None else fact.fresh_until.isoformat(),
         "requested_limit": fact.requested_limit,
+        "source": fact.source,
         "bid_band_covered": fact.bid_band_covered,
         "ask_band_covered": fact.ask_band_covered,
     }

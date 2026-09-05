@@ -568,6 +568,10 @@ class OrderBookSnapshot:
             _aware(self.received_at, "received_at")
 
 
+#: Which book an OBI census measured — see ``OrderBookImbalanceFact.source``.
+OBI_SOURCES = frozenset({"rest_depth", "local_book", "none"})
+
+
 @dataclass(frozen=True)
 class OrderBookImbalanceFact:
     """Sign-free D6 depth census fact over one symmetric mid-price band."""
@@ -590,6 +594,12 @@ class OrderBookImbalanceFact:
     requested_limit: int = 100
     bid_band_covered: bool = False
     ask_band_covered: bool = False
+    # PROVENANCE (2026-09-05 quant REFUTE S3-3 → 대표님 지시로 생산자에 추가): which book this
+    # census measured. ``rest_depth`` = the REST ``depth`` photograph (``requested_limit`` levels),
+    # ``local_book`` = the synchronized public diff-stream book (full depth; ``requested_limit`` is
+    # then only the REST fallback size, not what was measured), ``none`` = no book at all (fetch
+    # failed). Before this field a consumer could only GUESS from ``bid_levels > requested_limit``.
+    source: str = "rest_depth"
 
     def __post_init__(self) -> None:
         symbol = self.symbol.strip().upper()
@@ -597,6 +607,8 @@ class OrderBookImbalanceFact:
         version = self.formula_version.strip()
         if not symbol or not reason or not version:
             raise ValueError("OBI symbol, reason and formula_version must be non-empty")
+        if self.source not in OBI_SOURCES:
+            raise ValueError(f"OBI source must be one of {sorted(OBI_SOURCES)}")
         if not math.isfinite(self.window_bps) or self.window_bps <= 0:
             raise ValueError("OBI window_bps must be finite and positive")
         for name in ("bid_levels", "ask_levels", "requested_limit"):

@@ -147,6 +147,8 @@ def test_capture_samples_depth_once_for_unbiased_obi_census() -> None:
     assert snapshot.orderbook_imbalance is not None
     assert snapshot.orderbook_imbalance.usable
     assert snapshot.orderbook_imbalance.requested_limit == OBI_DEPTH_LIMIT
+    # 출처 기록(2026-09-05): REST 경로로 측정했으면 그렇게 적힌다 — 소비자가 레벨 수로 추정하지 않는다.
+    assert snapshot.orderbook_imbalance.source == "rest_depth"
 
 
 def test_optional_obi_derivation_failure_does_not_abort_mark_frame(monkeypatch) -> None:

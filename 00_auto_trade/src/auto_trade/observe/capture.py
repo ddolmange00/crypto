@@ -324,16 +324,20 @@ def build_symbol_frame(
     # synced, returns nothing and the REST GET below runs exactly as before — the census keeps ONE
     # band definition and ONE fact shape, only the book it measures gets deeper.
     depth_snapshot = None
+    depth_source = "none"   # provenance recorded on the fact (models.OBI_SOURCES)
     local_book_census = getattr(source, "local_book_census", None)
     if callable(local_book_census):
         try:
             depth_snapshot = local_book_census(symbol)
+            if depth_snapshot is not None:
+                depth_source = "local_book"
         except Exception:  # noqa: BLE001 — the observation plane never pre-empts the REST path
             logger.warning("local book census failed symbol=%s", symbol, exc_info=True)
             depth_snapshot = None
     if depth_snapshot is None:
         try:
             depth_snapshot = source.depth(symbol, OBI_DEPTH_LIMIT)
+            depth_source = "rest_depth"
         except CooldownRequired:
             raise
         except Exception:  # noqa: BLE001 — optional observation plane, fail closed
@@ -350,7 +354,8 @@ def build_symbol_frame(
         raise ValueError("clock captured_at must be timezone-aware")
     if depth_snapshot is None:
         orderbook_imbalance = obi_unavailable(
-            symbol, captured_at, OBI_REASON_FETCH_FAILED, requested_limit=OBI_DEPTH_LIMIT
+            symbol, captured_at, OBI_REASON_FETCH_FAILED, requested_limit=OBI_DEPTH_LIMIT,
+            source="none",
         )
     else:
         try:
@@ -359,6 +364,7 @@ def build_symbol_frame(
                 depth_snapshot,
                 as_of=captured_at,
                 requested_limit=OBI_DEPTH_LIMIT,
+                source=depth_source,
             )
         except (ArithmeticError, ValueError):
             logger.warning("depth census derivation failed symbol=%s", symbol, exc_info=True)
@@ -368,6 +374,7 @@ def build_symbol_frame(
                 OBI_REASON_DERIVATION_FAILED,
                 book=depth_snapshot,
                 requested_limit=OBI_DEPTH_LIMIT,
+                source=depth_source,
             )
 
     undeclared = set(produced) - set(SOURCE_FIELD_POLICIES)

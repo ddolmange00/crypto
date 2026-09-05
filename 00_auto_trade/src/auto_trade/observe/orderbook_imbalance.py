@@ -53,6 +53,7 @@ def unavailable(
     requested_limit: int = OBI_DEPTH_LIMIT,
     bid_band_covered: bool = False,
     ask_band_covered: bool = False,
+    source: str = "rest_depth",
 ) -> OrderBookImbalanceFact:
     received_at = None if book is None else book.received_at
     return OrderBookImbalanceFact(
@@ -75,7 +76,7 @@ def unavailable(
             if received_at is None
             else received_at + timedelta(seconds=max_age_seconds)
         ),
-        requested_limit=requested_limit,
+        requested_limit=requested_limit, source=source,
         bid_band_covered=bid_band_covered,
         ask_band_covered=ask_band_covered,
     )
@@ -89,6 +90,7 @@ def build_orderbook_imbalance(
     window_bps: float = OBI_WINDOW_BPS,
     max_age_seconds: float = OBI_MAX_AGE_SECONDS,
     requested_limit: int = OBI_DEPTH_LIMIT,
+    source: str = "rest_depth",
 ) -> OrderBookImbalanceFact:
     """Measure bid-vs-ask notional in equal bps bands around the quoted mid."""
     if as_of.tzinfo is None or as_of.utcoffset() is None:
@@ -105,22 +107,22 @@ def build_orderbook_imbalance(
         raise ValueError("requested_limit must be a positive integer")
     if book.received_at is None:
         return unavailable(
-            symbol, as_of, REASON_RECEIVE_TIME_MISSING, book=book, requested_limit=requested_limit
+            symbol, as_of, REASON_RECEIVE_TIME_MISSING, book=book, requested_limit=requested_limit, source=source
         )
     if book.received_at > as_of:
         return unavailable(
             symbol, as_of, REASON_FUTURE, book=book, max_age_seconds=max_age_seconds,
-            requested_limit=requested_limit
+            requested_limit=requested_limit, source=source
         )
     if (as_of - book.received_at).total_seconds() > max_age_seconds:
         return unavailable(
             symbol, book.received_at, REASON_STALE, book=book,
-            max_age_seconds=max_age_seconds, requested_limit=requested_limit
+            max_age_seconds=max_age_seconds, requested_limit=requested_limit, source=source
         )
     if not book.bids or not book.asks:
         return unavailable(
             symbol, book.received_at, REASON_EMPTY_BOOK, book=book,
-            max_age_seconds=max_age_seconds, requested_limit=requested_limit
+            max_age_seconds=max_age_seconds, requested_limit=requested_limit, source=source
         )
     best_bid = book.bids[0].price
     best_ask = book.asks[0].price
@@ -137,7 +139,7 @@ def build_orderbook_imbalance(
             REASON_BAND_TRUNCATED,
             book=book,
             max_age_seconds=max_age_seconds,
-            requested_limit=requested_limit,
+            requested_limit=requested_limit, source=source,
             bid_band_covered=bid_band_covered,
             ask_band_covered=ask_band_covered,
         )
@@ -153,7 +155,7 @@ def build_orderbook_imbalance(
             REASON_EMPTY_WINDOW,
             book=book,
             max_age_seconds=max_age_seconds,
-            requested_limit=requested_limit,
+            requested_limit=requested_limit, source=source,
             bid_band_covered=bid_band_covered,
             ask_band_covered=ask_band_covered,
         )
@@ -173,7 +175,7 @@ def build_orderbook_imbalance(
         received_at=book.received_at,
         available_at=book.received_at,
         fresh_until=book.received_at + timedelta(seconds=max_age_seconds),
-        requested_limit=requested_limit,
+        requested_limit=requested_limit, source=source,
         bid_band_covered=bid_band_covered,
         ask_band_covered=ask_band_covered,
     )
