@@ -106,6 +106,10 @@ _DEFAULT_RESTART_POLICY = RestartPolicy(
 # admission, then tracks the callable's real Future lifetime inside RuntimeTicks. Store teardown is
 # denied if this one deadline expires. 15s comfortably exceeds the non-calibration tick timeouts.
 _SHUTDOWN_DEADLINE_SECONDS = 15.0
+# Public name for the composition root: the telegram desk derives its long-poll hold and HTTP
+# timeout from THIS budget (infra/telegram_desk.poll_timeouts_for_shutdown_budget), because the
+# desk is joined with whatever of this deadline remains and raises when it cannot unwind.
+SHUTDOWN_DEADLINE_SECONDS = _SHUTDOWN_DEADLINE_SECONDS
 
 
 class AppWorkerGroup:

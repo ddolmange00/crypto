@@ -70,7 +70,7 @@ from auto_trade.app.venue_bracket import (
     config_bracket_version,
     fetch_venue_quantity_filters,
 )
-from auto_trade.app.worker_group import AppWorkerGroup
+from auto_trade.app.worker_group import SHUTDOWN_DEADLINE_SECONDS, AppWorkerGroup
 from auto_trade.app.types import DEFAULT_SCAN_INTERVAL_SECONDS
 from auto_trade.entry.execution_policy import (
     DEFAULT_PASSIVE_MAX_WAIT_SECONDS,
@@ -1463,6 +1463,10 @@ def build_runtime(
         data_dir=base,
         authority_store=authority_store,
         symbols=config.symbols,
+        # The desk's long-poll hold / HTTP timeout are derived from the SAME shutdown budget the
+        # worker group joins it with — a poll in flight must unwind before ``stop()`` raises
+        # (2026-09-06 root cause: 25s hold vs 15s budget = RuntimeCleanupError on every restart).
+        shutdown_deadline_seconds=SHUTDOWN_DEADLINE_SECONDS,
     )
 
     workers = AppWorkerGroup(

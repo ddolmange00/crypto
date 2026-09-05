@@ -20,6 +20,7 @@ from __future__ import annotations
 import html
 import json
 import logging
+import math
 import os
 import sqlite3
 import threading
@@ -49,6 +50,48 @@ _KST = timezone(timedelta(hours=9))
 _ENV_TOKEN = "TELEGRAM_BOT_TOKEN"
 _ENV_CHAT_ID = "TELEGRAM_CHAT_ID"
 _TELEGRAM_API_BASE_URL = "https://api.telegram.org"
+# ── long-poll vs graceful-shutdown budget (2026-09-06 root cause) ──────────────────────
+# The desk thread blocks inside ``getUpdates`` for up to the long-poll hold (server side) and
+# the HTTP timeout (client side). ``app/worker_group.AppWorkerGroup.stop`` hands the desk the
+# REMAINDER of one bounded shutdown deadline (15s) and ``stop()`` raises when the thread is
+# still alive — so a 25s hold / 35s HTTP timeout could NEVER unwind in time and every graceful
+# restart ended in ``RuntimeCleanupError: telegram command desk did not stop`` (실측 09-05
+# 23:51: stopping → failed in exactly 15.0s). Both timeouts are therefore DERIVED from the
+# shutdown budget: the HTTP timeout ends before the budget, the hold ends before the HTTP timeout
+# (Telegram: the HTTP timeout must exceed the long-poll hold or the client cuts a valid poll).
+DEFAULT_SHUTDOWN_BUDGET_SECONDS = 15.0  # drift-locked to worker_group._SHUTDOWN_DEADLINE_SECONDS
+_STOP_BUDGET_MARGIN_SECONDS = 3.0  # HTTP timeout ends this long before the shutdown budget
+_POLL_HOLD_MARGIN_SECONDS = 4.0  # long-poll hold ends this long before the HTTP timeout
+_MIN_POLL_TIMEOUT_SECONDS = 1.0
+_MIN_REQUEST_TIMEOUT_SECONDS = 2.0
+
+
+def poll_timeouts_for_shutdown_budget(shutdown_budget_seconds: float) -> Tuple[float, float]:
+    """``(poll_timeout_seconds, request_timeout_seconds)`` that unwind inside one shutdown budget.
+
+    ``budget=15`` → ``(8.0, 12.0)``: a poll in flight when ``request_stop()`` fires returns within
+    12s (client timeout) and the thread observes the stop flag with 3s of the budget to spare.
+    """
+    budget = float(shutdown_budget_seconds)
+    if not math.isfinite(budget) or budget <= 0.0:
+        raise ValueError("shutdown_budget_seconds must be finite and positive")
+    request_timeout = max(_MIN_REQUEST_TIMEOUT_SECONDS, budget - _STOP_BUDGET_MARGIN_SECONDS)
+    poll_timeout = max(_MIN_POLL_TIMEOUT_SECONDS, request_timeout - _POLL_HOLD_MARGIN_SECONDS)
+    # The floors keep poll < request by construction; what a tiny budget CAN break is the outer
+    # contract — an HTTP timeout that does not end inside the budget re-creates the very failure
+    # this derivation exists to remove, so refuse it loudly instead of shipping a desk that can
+    # never stop in time.
+    if request_timeout >= budget:
+        raise ValueError(
+            f"shutdown budget {budget:.1f}s is too small for a long-poll desk "
+            f"(HTTP timeout floor {request_timeout:.1f}s must end before the budget)"
+        )
+    return poll_timeout, request_timeout
+
+
+_DEFAULT_POLL_TIMEOUT_SECONDS, _DEFAULT_REQUEST_TIMEOUT_SECONDS = poll_timeouts_for_shutdown_budget(
+    DEFAULT_SHUTDOWN_BUDGET_SECONDS
+)
 _OFFSET_FILENAME = "telegram_desk_offset.json"
 _MAIN_DB = "runtime.sqlite3"
 _OBS_DB = "observations.sqlite3"
@@ -930,11 +973,20 @@ class TelegramCommandDesk:
         authority_store: Optional[AuthorityVersionStore],
         transport: Optional[Transport] = None,
         base_url: str = _TELEGRAM_API_BASE_URL,
-        poll_timeout_seconds: float = 25.0,
-        request_timeout_seconds: float = 35.0,
+        poll_timeout_seconds: float = _DEFAULT_POLL_TIMEOUT_SECONDS,
+        request_timeout_seconds: float = _DEFAULT_REQUEST_TIMEOUT_SECONDS,
         min_command_interval_seconds: float = 1.0,
         offset_path: Optional[Path] = None,
     ) -> None:
+        # The HTTP timeout must exceed the long-poll hold (Telegram contract) — a hold that outlives
+        # its own request is cut by the client on every quiet poll and looks like a dead feed.
+        if not (math.isfinite(float(poll_timeout_seconds)) and float(poll_timeout_seconds) > 0.0):
+            raise ValueError("poll_timeout_seconds must be finite and positive")
+        if not float(request_timeout_seconds) > float(poll_timeout_seconds):
+            raise ValueError(
+                "request_timeout_seconds must exceed poll_timeout_seconds "
+                f"({request_timeout_seconds!r} <= {poll_timeout_seconds!r})"
+            )
         self._token = (token or "").strip()
         self._chat_id = (chat_id or "").strip()
         self._formatter = formatter
@@ -1291,23 +1343,34 @@ def build_telegram_desk_from_env(
     authority_store: Optional[AuthorityVersionStore],
     symbols: Sequence[str] = (),
     transport: Optional[Transport] = None,
+    shutdown_deadline_seconds: float = DEFAULT_SHUTDOWN_BUDGET_SECONDS,
 ) -> TelegramCommandDesk:
-    """Build desk from TELEGRAM_* env. Inert (configured=False) when credentials missing."""
+    """Build desk from TELEGRAM_* env. Inert (configured=False) when credentials missing.
+
+    ``shutdown_deadline_seconds`` is the worker group's ONE bounded graceful-shutdown budget; the
+    desk's long-poll hold and HTTP timeout are derived from it so a poll in flight always unwinds
+    before ``stop()`` is asked to join (see ``poll_timeouts_for_shutdown_budget``).
+    """
     paths = DeskPaths(Path(data_dir))
     formatter = RuntimeStatusFormatter(paths, symbols=symbols)
+    poll_timeout, request_timeout = poll_timeouts_for_shutdown_budget(shutdown_deadline_seconds)
     return TelegramCommandDesk(
         token=os.getenv(_ENV_TOKEN, "") or "",
         chat_id=os.getenv(_ENV_CHAT_ID, "") or "",
         formatter=formatter,
         authority_store=authority_store,
         transport=transport,
+        poll_timeout_seconds=poll_timeout,
+        request_timeout_seconds=request_timeout,
         offset_path=paths.offset_path,
     )
 
 
 __all__ = [
+    "DEFAULT_SHUTDOWN_BUDGET_SECONDS",
     "DeskPaths",
     "RuntimeStatusFormatter",
     "TelegramCommandDesk",
     "build_telegram_desk_from_env",
+    "poll_timeouts_for_shutdown_budget",
 ]

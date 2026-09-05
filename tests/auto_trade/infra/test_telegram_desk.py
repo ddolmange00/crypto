@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qs
@@ -13,10 +14,12 @@ import pytest
 
 from auto_trade.infra.kill import AuthorityVersionStore, clear_manual, trip_manual
 from auto_trade.infra.telegram_desk import (
+    DEFAULT_SHUTDOWN_BUDGET_SECONDS,
     DeskPaths,
     RuntimeStatusFormatter,
     TelegramCommandDesk,
     build_telegram_desk_from_env,
+    poll_timeouts_for_shutdown_budget,
 )
 
 _NOW = datetime(2026, 7, 25, 12, 0, tzinfo=timezone.utc)
@@ -341,3 +344,99 @@ def test_build_from_env_inert_without_credentials(tmp_path: Path, monkeypatch) -
         authority_store=None,
     )
     assert desk.configured is False
+
+
+# ── long-poll vs graceful-shutdown budget (2026-09-06 root cause) ───────────────────────
+
+
+class _HoldingTransport:
+    """getUpdates blocks for the CLIENT timeout it is handed (a quiet Telegram long-poll that the
+    HTTP layer cuts), every other API call answers ok immediately — the production shape."""
+
+    def __init__(self) -> None:
+        self.polling = threading.Event()
+        self.poll_timeouts: list = []
+
+    def __call__(self, request, timeout):
+        if request.full_url.endswith("/getUpdates"):
+            self.poll_timeouts.append(timeout)
+            self.polling.set()
+            time.sleep(timeout)
+            raise TimeoutError("timed out")
+        return b'{"ok": true, "result": []}'
+
+
+def _polling_desk(tmp_path: Path, *, poll: float, request: float):
+    transport = _HoldingTransport()
+    desk = TelegramCommandDesk(
+        token="t",
+        chat_id="1",
+        formatter=RuntimeStatusFormatter(DeskPaths(tmp_path)),
+        authority_store=None,
+        transport=transport,
+        poll_timeout_seconds=poll,
+        request_timeout_seconds=request,
+    )
+    return desk, transport
+
+
+def test_poll_timeouts_are_derived_below_the_shutdown_budget() -> None:
+    """budget 15s → poll 8s / HTTP 12s: the poll ends before the request, the request before the
+    budget the worker group joins the desk with."""
+    from auto_trade.app.worker_group import SHUTDOWN_DEADLINE_SECONDS
+
+    assert poll_timeouts_for_shutdown_budget(15.0) == (8.0, 12.0)
+    # drift lock: the desk's default budget IS the worker group's one bounded deadline
+    assert DEFAULT_SHUTDOWN_BUDGET_SECONDS == SHUTDOWN_DEADLINE_SECONDS
+    poll, request = poll_timeouts_for_shutdown_budget(SHUTDOWN_DEADLINE_SECONDS)
+    assert poll < request < SHUTDOWN_DEADLINE_SECONDS
+    with pytest.raises(ValueError, match="too small"):
+        poll_timeouts_for_shutdown_budget(1.0)
+
+
+def test_env_built_desk_inherits_the_shutdown_budget(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "t")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "1")
+    desk = build_telegram_desk_from_env(
+        data_dir=tmp_path, authority_store=None, transport=RecordingTransport(),
+        shutdown_deadline_seconds=15.0,
+    )
+    assert desk.configured
+    assert (desk._poll_timeout, desk._request_timeout) == (8.0, 12.0)
+
+
+def test_request_timeout_must_exceed_the_poll_hold(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="must exceed"):
+        TelegramCommandDesk(
+            token="t", chat_id="1", formatter=RuntimeStatusFormatter(DeskPaths(tmp_path)),
+            authority_store=None, transport=RecordingTransport(),
+            poll_timeout_seconds=10.0, request_timeout_seconds=8.0,
+        )
+
+
+def test_stop_unwinds_an_in_flight_poll_inside_the_budget(tmp_path: Path) -> None:
+    """The fixed shape: HTTP timeout (0.3s) < join budget (1.5s) → stop() returns, thread gone."""
+    desk, transport = _polling_desk(tmp_path, poll=0.1, request=0.3)
+    desk.start()
+    try:
+        assert transport.polling.wait(timeout=2.0)
+        assert transport.poll_timeouts[0] == 0.3
+        started = time.monotonic()
+        desk.stop(join_timeout=1.5)
+        assert time.monotonic() - started < 1.5
+        assert desk._thread is None
+    finally:
+        desk.request_stop()
+
+
+def test_a_poll_longer_than_the_join_budget_reproduces_the_shutdown_failure(tmp_path: Path) -> None:
+    """The 09-05 failure in one assertion: a hold that outlives the join budget cannot unwind."""
+    desk, transport = _polling_desk(tmp_path, poll=2.0, request=3.0)
+    desk.start()
+    try:
+        assert transport.polling.wait(timeout=2.0)
+        with pytest.raises(TimeoutError, match="shutdown deadline"):
+            desk.stop(join_timeout=0.2)
+    finally:
+        desk.request_stop()
+        desk._thread.join(timeout=5.0) if desk._thread is not None else None

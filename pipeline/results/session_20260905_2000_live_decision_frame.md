@@ -227,3 +227,35 @@ gate 래치 2 · ticks census 5(프로덕션 호출 지점 포함) · bootstrap 
 
 **§7-b 전체 회귀(02:44 KST 완료, 라이브 봇과 격리된 `.venv-win`)**: `pytest -p no:cacheprovider tests/auto_trade tests/test_daily_self_review.py tests/test_crypto_ctl_lock.py`
 → **`6481 passed, 2 skipped in 342.03s (0:05:42)`**, EXIT 0, `FAILED|ERROR` 0건(skip 2 = 기존 1 + ctl POSIX fcntl 테스트 Windows skip).
+
+## 8. /loop 1회차(계속) — 종료 경로 잔여(텔레그램 데스크 stop 타임아웃) 근본원인 → 수정 · 로그 위생 2건 판정 (09-06 02:45~03:00 KST)
+
+**증상**: graceful 종료마다 `RuntimeCleanupError: … TimeoutError: telegram command desk did not stop before the shutdown deadline`
+traceback + `runtime phase -> failed`(09-05 23:51 재기동 실측: `stopping` 14:51:33.295Z → `failed` 14:51:48.309Z = **정확히 15.0s**).
+
+**Root cause(코드)**: `app/worker_group.AppWorkerGroup.stop` 은 하나의 종료 예산 `_SHUTDOWN_DEADLINE_SECONDS = 15.0` 을 supervisor →
+executor quiescence → 스트림 수집기 → force-order 수집기 → **데스크 순으로 잔여분**을 넘기고, `TelegramCommandDesk.stop(join_timeout)` 은
+스레드가 살아 있으면 raise 한다(의도된 loud failure). 그런데 데스크 스레드는 `getUpdates` 롱폴 안에서 **서버 보류 25s(`poll_timeout_seconds`) ·
+클라이언트 상한 35s(`request_timeout_seconds`)** 로 블록되고 `request_stop()` 은 진행 중 요청을 끊지 못한다 → 조용한 채팅에서는 진행 중 폴이
+15s 예산 안에 돌아올 수 없어 **재기동마다 구조적으로 실패**. 데스크 종료 자체가 아니라 롱폴 창과 종료 예산의 계약 불일치.
+
+**영구 해결**: `infra/telegram_desk.poll_timeouts_for_shutdown_budget(budget)` — HTTP 타임아웃 = budget − 3s(12s), 롱폴 보류 = HTTP − 4s(8s;
+Telegram 계약: HTTP 타임아웃 > 보류). 클래스 기본값도 이 유도값(25/35 → 8/12) · `build_telegram_desk_from_env(shutdown_deadline_seconds=…)` 가
+`worker_group.SHUTDOWN_DEADLINE_SECONDS`(공개 별칭 신설)를 bootstrap 에서 받아 유도 → **한 예산, 한 출처**. `__init__` 이 `request > poll` 을
+검증(보류가 요청보다 길면 매 조용한 폴이 잘려 죽은 피드처럼 보임). 예산이 너무 작아 HTTP 상한이 예산 안에 못 들면 loud ValueError.
+데스크의 `stop()` loud-failure 계약은 유지(진짜 hang 은 여전히 드러남).
+
+**재발 방지 가드(`tests/auto_trade/infra/test_telegram_desk.py` +5)**: 유도값 (8, 12) · 드리프트락 `DEFAULT_SHUTDOWN_BUDGET_SECONDS ==
+worker_group.SHUTDOWN_DEADLINE_SECONDS` · env 빌더가 예산을 상속 · `request <= poll` 거부 · **진행 중 폴이 예산 안에 풀리는 실행 테스트**(HTTP
+0.3s < join 1.5s → stop 성공) · **09-05 실패 재현**(보류 2s > join 0.2s → TimeoutError). 표적 `test_telegram_desk + test_bootstrap_runtime +
+test_executor_quiescence` → **`47 passed`** · ruff clean. 전체 회귀 → §8-b.
+
+**로그 위생 판정(코드·로그 대조, 변경 없음)**:
+- `macro feeds DEAD … DGS10` 시간당 ERROR: `_fred_field` 가 `MacroFetchError` 에만 DEAD 를 매기고 실제 원인은 **FRED API `HTTP 500`**(15:00·16:00·
+  17:00Z 3회; 전 로그 DGS10 DEAD 22회 · VIXCLS DEAD 15회 = 두 시리즈 모두 간헐 → 시리즈별 요청 결함 아닌 **외부 피드 장애**). "feed down, not
+  market closed" 분류는 정확 — 코드 변경 0(via-negativa). 잔여 위험 = 외부.
+- `portfolio_reducer` watermark 역행 WARNING 20건(0.016~0.204s): 같은 risk day 안의 lane/clock 순서 artifact 를 **의도적으로 허용**하고 경고만
+  남기는 코드(주석: "수치 2차 한계는 추측이라 두지 않는다"). 설계된 관측 — 변경 0.
+
+**§8-b 전체 회귀(03:05 KST 완료)**: `pytest -p no:cacheprovider tests/auto_trade tests/test_daily_self_review.py tests/test_crypto_ctl_lock.py` →
+**`6486 passed, 2 skipped in 312.23s (0:05:12)`**, EXIT 0, `FAILED|ERROR` 0건.

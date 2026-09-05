@@ -209,6 +209,12 @@ V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 
 >    일일 리포트 `candidate_defer_counts` 실건수 + "not_selected>0 ∧ 06 진입 0 → 대표님 판정" 규칙. 표적 109 passed · ruff clean.
 >    **[~] 이유 = 재기동 전(census 는 신 코드 가동 후 쌓임) + 유니버스 규칙 ⓐ유지/ⓑ확대/ⓒ소프트 = 대표님 판정 대기(추천 ⓐ + 다음 수술
 >    = 선별 심볼 위 03/04 공급: abstain `missing_required_evidence`·`regime_not_allowed`).** 증거 = 세션 결과 §7.
+> 17. [x] **종료 경로 잔여 해소 — 텔레그램 데스크 stop 타임아웃 (09-06 02:45~, `/loop` 1회차):** 원인 = 데스크 `getUpdates` 롱폴
+>    보류 25s/HTTP 35s vs 워커 그룹 종료 예산 15s(잔여분 상속, `stop()` 은 loud raise) → 조용한 채팅에서 재기동마다 구조적으로
+>    `RuntimeCleanupError`(09-05 23:51 실측 stopping→failed 15.0s). 해결 = `telegram_desk.poll_timeouts_for_shutdown_budget`(HTTP =
+>    예산−3s, 보류 = HTTP−4s → 8/12s) · 기본값 교체 · bootstrap 이 `worker_group.SHUTDOWN_DEADLINE_SECONDS`(공개 별칭)를 빌더에 주입 ·
+>    `request > poll` 검증. 테스트 +5(유도·드리프트락·env 상속·거부·진행 중 폴 풀림 실행 + 09-05 실패 재현) → 표적 47 passed. 로그 위생
+>    판정: DGS10 DEAD = FRED `HTTP 500` 외부 장애(VIXCLS 도 간헐) 변경 0 · portfolio_reducer 역행 WARNING = 설계된 허용 변경 0. 증거 = 세션 결과 §8.
 >
 > **현행 큐(2026-08-18):** P2-D0/I10a 증거 결속·복구 → O6 단일 revision → M7 operational
 > proposal → D1 promotion baseline → 보존 Replay/WFA·holdout → promotion-grade paper-shadow 검증.
