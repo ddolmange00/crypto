@@ -223,6 +223,10 @@ V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 
 >    잔차 정직화: 노이즈 하한 지배 코호트(κ<0.625, 71%)는 1/κ 잔차(정확 분모 = 포지션 자신의 `giveback_cap_r/book` — 저널 미탑재, 후속). 표적
 >    384 passed. **[~] 이유 = ⓐ 정확 분모(저널 `charter_giveback_cap_r`)·절단 보정 후속 ⓑ 하한 해제(승격) = 대표님 판정 ⓒ 라이브 census 1행·계수
 >    0행이라 실측 k 미확정.** 증거 = 세션 결과 §9.
+> 19. [~] **3차 이월 ③ RS 초과수익 분모 — 측정 먼저 (09-06 04:10~, `/loop` 1회차):** 원장 `market_view_json` 8,062행은 `rs_rank`
+>    만 담아 대안 서열(초과수익 변동성 분모)을 오프라인에서 계산할 수 없었음(실측) → `MarketView.rs_inputs`(앵커·심볼별 수익률·gk_vol·
+>    `h1_close_time`, 제외 심볼 포함, 추출만) 를 payload 에 내구 기록. 규칙·선별 불변, 소비자(데스크·리포트) `.get` 기반 무영향. 테스트 +2 ·
+>    표적 180 passed. **[~] 이유 = 데이터 축적 후 두 서열 비교(순서 상관·상/하위 일치율) → 교체 판정.** 증거 = 세션 결과 §10.
 >
 > **현행 큐(2026-08-18):** P2-D0/I10a 증거 결속·복구 → O6 단일 revision → M7 operational
 > proposal → D1 promotion baseline → 보존 Replay/WFA·holdout → promotion-grade paper-shadow 검증.

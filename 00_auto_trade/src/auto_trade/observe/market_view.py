@@ -54,7 +54,7 @@ import hashlib
 import json
 import math
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
 from typing import Iterable, Mapping, Optional, Sequence, Tuple
@@ -320,6 +320,13 @@ class MarketView:
     selection_active: bool
     reasons: Tuple[str, ...]
     revision: int
+    #: The per-symbol readings the ranking was computed FROM (2026-09-06, quant S2-1 "measurement
+    #: first"): ``{"anchor": {"returns": {"<bars>": r}}, "symbols": {sym: {"returns": {...},
+    #: "gk_vol": v | None, "h1_close_time": iso | None}}}``. Extracted from ``MarketViewInput`` —
+    #: never re-derived — so the durable ``market_view_json`` rows let an offline study compute the
+    #: alternative ordering (excess-return volatility denominator) against the stored ``rs_rank``
+    #: before the selection rule is touched. Empty when the view was built without inputs.
+    rs_inputs: Mapping[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.btc_bias not in (BIAS_UP, BIAS_DOWN, BIAS_NEUTRAL):
@@ -337,6 +344,7 @@ class MarketView:
             self, "short_symbols", tuple(sorted(set(self.short_symbols)))
         )
         object.__setattr__(self, "reasons", tuple(self.reasons))
+        object.__setattr__(self, "rs_inputs", MappingProxyType(dict(self.rs_inputs)))
 
     def allows(self, symbol: str, side: str) -> bool:
         """Is ``(symbol, side)`` inside this tick's universe? Binary — never a score.
@@ -366,6 +374,10 @@ class MarketView:
             "selection_active": self.selection_active,
             "reasons": list(self.reasons),
             "revision": int(self.revision),
+            # The readings behind ``rs_rank`` (quant S2-1 measurement-first): lets the ledger answer
+            # "would the excess-return-volatility denominator have ordered these symbols differently?"
+            # without re-deriving anything from candles.
+            "rs_inputs": json.loads(json.dumps(dict(self.rs_inputs), sort_keys=True)),
         }
 
     @property
@@ -520,6 +532,38 @@ def relative_strength(
     return MappingProxyType(ranks), tuple(dict.fromkeys(reasons))
 
 
+def _rs_inputs_payload(
+    inputs: Mapping[str, MarketViewInput], anchor_symbol: str
+) -> dict:
+    """The per-symbol readings :func:`relative_strength` ranks FROM, as a JSON-ready mapping.
+
+    Pure extraction of ``MarketViewInput`` members (returns per horizon, ``gk_vol``, the H1 close
+    coordinate) — nothing is re-derived and nothing is dropped: EXCLUDED symbols are recorded too
+    (their misalignment / absence is exactly what an offline study must be able to see). Keys are
+    strings so the payload survives ``json.dumps``/``loads`` byte-for-byte.
+    """
+    symbols: dict = {}
+    anchor_returns: dict = {}
+    for symbol in sorted(inputs):
+        item = inputs[symbol]
+        returns = {
+            str(bars): float(value)
+            for bars, value in sorted(item.h1_returns.items())
+            if value is not None and math.isfinite(float(value))
+        }
+        if symbol == anchor_symbol:
+            anchor_returns = returns
+            continue
+        symbols[symbol] = {
+            "returns": returns,
+            "gk_vol": None if item.gk_vol is None else float(item.gk_vol),
+            "h1_close_time": None if item.h1_close_time is None else item.h1_close_time.isoformat(),
+        }
+    if not symbols and not anchor_returns:
+        return {}
+    return {"anchor": {"returns": anchor_returns}, "symbols": symbols}
+
+
 def build_market_view(
     inputs: Mapping[str, MarketViewInput],
     *,
@@ -574,6 +618,7 @@ def build_market_view(
         selection_active=selection_active,
         reasons=tuple(dict.fromkeys(reasons)),
         revision=revision,
+        rs_inputs=_rs_inputs_payload(inputs, normalized_anchor),
     )
 
 

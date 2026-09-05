@@ -564,3 +564,49 @@ def test_held_structure_direction_requires_the_prior_bar_to_agree():
     # the unconfirmed reading is still available where a single bar suffices (the bias organ)
     assert structure_direction(_held(99.0, 101.0, -0.3, (101.0, 99.0))) == BIAS_DOWN
     assert held_structure_direction(None) is None
+
+
+# ── rs_inputs: the readings behind the ranking are recorded (quant S2-1 measurement-first) ──
+
+
+def test_the_payload_records_the_readings_the_ranking_was_computed_from():
+    """The stored ``market_view_json`` must let an offline study recompute the ordering under a
+    different denominator: every symbol's per-horizon return, its gk_vol, and its H1 close coordinate
+    — extracted from the inputs, never re-derived, excluded symbols included."""
+    import json as _json
+
+    book = _three_symbol_book()
+    view = build_market_view(book, tick_as_of=NOW, revision=9)
+    payload = view.payload()
+    inputs = payload["rs_inputs"]
+    assert inputs["anchor"]["returns"] == {"1": 0.0, "4": 0.0}
+    assert set(inputs["symbols"]) == {"ETHUSDT", "XRPUSDT"}
+    for symbol, item in book.items():
+        if symbol == ANCHOR_SYMBOL:
+            continue
+        recorded = inputs["symbols"][symbol]
+        assert recorded["returns"] == {str(k): v for k, v in item.h1_returns.items()}
+        assert recorded["gk_vol"] == item.gk_vol
+        assert recorded["h1_close_time"] == item.h1_close_time.isoformat()
+    # JSON round trip is byte-stable (the durable row is exactly this)
+    assert _json.loads(_json.dumps(payload))["rs_inputs"] == inputs
+    # and the digest tracks the inputs, not only the ordering: a changed reading with the SAME
+    # rank ordering is a different view.
+    louder = dict(book)
+    louder["ETHUSDT"] = _input("ETHUSDT", returns={1: 0.05, 4: 0.05})
+    assert build_market_view(louder, tick_as_of=NOW, revision=9).rs_rank == view.rs_rank
+    assert build_market_view(louder, tick_as_of=NOW, revision=9).digest != view.digest
+
+
+def test_excluded_and_absent_readings_are_recorded_as_such_not_dropped():
+    book = _three_symbol_book()
+    book["SOLUSDT"] = _input("SOLUSDT", returns={1: 0.01, 4: 0.01}, gk_vol=None)  # excluded
+    book["BNBUSDT"] = _input(
+        "BNBUSDT", returns={1: 0.02, 4: 0.02}, close_time=BAR_CLOSE - timedelta(hours=1)
+    )  # misaligned -> excluded
+    view = build_market_view(book, tick_as_of=NOW, revision=10)
+    assert "SOLUSDT" not in view.rs_rank and "BNBUSDT" not in view.rs_rank
+    inputs = view.payload()["rs_inputs"]["symbols"]
+    assert inputs["SOLUSDT"]["gk_vol"] is None
+    assert inputs["BNBUSDT"]["h1_close_time"] == (BAR_CLOSE - timedelta(hours=1)).isoformat()
+    assert build_market_view({}, tick_as_of=NOW, revision=11).payload()["rs_inputs"] == {}

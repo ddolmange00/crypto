@@ -296,3 +296,21 @@ test_executor_quiescence` → **`47 passed`** · ruff clean. 전체 회귀 → �
 
 **§9-b 전체 회귀(04:08 KST 완료)**: `pytest -p no:cacheprovider tests/auto_trade tests/test_daily_self_review.py tests/test_crypto_ctl_lock.py tests/test_crypto_desk.py`
 → **`6596 passed, 2 skipped in 314.53s (0:05:14)`**, EXIT 0, `FAILED|ERROR` 0건(데스크 테스트 포함으로 §8-b 보다 분모 증가).
+
+## 10. /loop 1회차(계속) — 3차 이월 ③ RS 초과수익 분모: "원장 두 서열 비교" 를 가능하게 하는 측정-먼저 (09-06 04:10~04:16 KST)
+
+**판정**: 감사 S2-1(RS 분모 = 자기 총변동성 → 알트 전부 BTC 추종 시 변동성 정렬로 붕괴)의 처방은 "`market_view_json` 원장으로 두 서열을 비교한 뒤 교체".
+실측: 원장 8,062행의 `market_view_json` 은 **`rs_rank`(최종 서열)만** 담고 심볼별 입력(수익률·gk_vol)이 없어 대안 서열을 오프라인에서 계산할 수 없다 →
+비교는 지금 불가(가설을 판정할 데이터 부재). 규칙 교체 없이 **입력을 내구 기록**하는 것이 이 항목의 정직한 다음 단계다.
+
+**구현**: `observe/market_view.MarketView.rs_inputs`(기본 빈 매핑) — `build_market_view` 가 `MarketViewInput` 에서 **추출만**(재유도 0): 앵커 수익률(호라이즌별),
+심볼별 `returns`·`gk_vol`·`h1_close_time`(정렬 좌표) — **제외된 심볼도 기록**(정렬 불일치·결측이 연구의 관심). `payload()` 에 `rs_inputs` 키 추가 → `observation_snapshots
+.market_view_json` 에 틱마다 저장(스캔 45s, ~300B/행). `digest` 는 payload 전체라 서열이 같아도 입력이 다르면 다른 view. 소비자(데스크 `market_view_payload` ·
+일일 리포트 `market_view_section`)는 `.get()` 기반이라 새 키 무영향(실코드 확인). 테스트 +2(추출 정합·JSON 왕복·제외 심볼 기록·빈 입력).
+표적 `test_market_view + test_arbiter_universe + daily_self_review + crypto_desk` **180 passed** · ruff clean.
+
+**후속(데이터 축적 후)**: 저장된 `rs_inputs` 의 초과수익 시계열로 초과수익 변동성 분모 서열을 계산해 `rs_rank` 와 대조(순서 상관·상위/최하 일치율) → 교체 판정.
+규칙·선별은 불변(대표님 유니버스 판정 ⓐ/ⓑ/ⓒ 와 별개).
+
+**§10-b 전체 회귀(04:22 KST 완료)**: `pytest -p no:cacheprovider tests/auto_trade tests/test_daily_self_review.py tests/test_crypto_ctl_lock.py tests/test_crypto_desk.py`
+→ **`6598 passed, 2 skipped in 342.45s (0:05:42)`**, EXIT 0, `FAILED|ERROR` 0건.
