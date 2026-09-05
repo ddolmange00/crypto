@@ -778,6 +778,15 @@ def run_manage_tick(
     funding_rate: Optional[float] = None,
     long_short_ratio: Optional[float] = None,
     crowd_divergence_z: Optional[float] = None,
+    # 2026-09-05: the symbol's own HTF structural directions (``observe/market_view.
+    # structure_direction`` over the frame's H1 / H4 trend facts — "up" / "down" / None). Consumed by
+    # the HTF-structure-flipped thesis disqualifiers (A5 / A6 / BM1 declared labels). None = the family
+    # stays UNEVALUABLE = byte-identical to the pre-slice tick.
+    h1_structure: Optional[str] = None,
+    h4_structure: Optional[str] = None,
+    # ``|EMA20-EMA50| / ATR14(1h)`` at the frame — the A5-label separation floor input. None = that
+    # label stays UNEVALUABLE.
+    h1_separation_atr: Optional[float] = None,
     disqualifier_config: Optional[DisqualifierConfig] = None,
     htf_candles: Sequence[CandleBar] = (),
     flow_reads: Optional[FlowReads] = None,
@@ -898,6 +907,9 @@ def run_manage_tick(
             "funding_rate": funding_rate,
             "long_short_ratio": long_short_ratio,
             "crowd_divergence_z": crowd_divergence_z,
+            "h1_structure": h1_structure,
+            "h4_structure": h4_structure,
+            "h1_separation_atr": h1_separation_atr,
             "disqualifier_config": resolved_disqualifier_config,
             "htf_candles": tuple(htf_candles),
             "flow_reads": resolved_flow_reads,
@@ -1023,6 +1035,9 @@ def run_manage_tick(
         crowd_divergence_z=crowd_divergence_z,
         bars_held=bars_held,
         config=resolved_disqualifier_config,
+        h1_structure=h1_structure,
+        h4_structure=h4_structure,
+        h1_separation_atr=h1_separation_atr,
     )
     disqualifier_facts = disqualifier_evaluation.facts
     # 42i-h: the two P2 forced-reduce detector facts (ADVERSE_LIQUIDITY_SHIFT PARTIAL_EXIT /

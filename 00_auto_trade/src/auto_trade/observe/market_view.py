@@ -223,6 +223,32 @@ def structure_direction(facts: Optional[TrendFacts]) -> Optional[str]:
     return direction if slope_direction == direction else None
 
 
+def held_structure_direction(facts: Optional[TrendFacts]) -> Optional[str]:
+    """:func:`structure_direction` that ALSO held on the PRIOR closed bar, else ``None``.
+
+    The persistence confirmation the P1 thesis disqualifiers need (2026-09-05, both REFUTE lenses):
+    a structural flip is a slow event, but the FIRST closed bar carrying a flipped EMA order is
+    still a single-bar reading — the same class the manage lane already refuses to full-exit on
+    (``invalidation_held``: "a fresh single-bar break is provisional, HOLD one bar"). The prior-bar
+    EMA stack is the organ's own ``prior_ema_values`` (computed over ``closes[:-1]`` — no
+    re-derivation, no new constant). ``None`` when the current direction is ambiguous, when the
+    prior stack is absent (an older producer / a window too short to seed it), or when the prior
+    bar's EMA order disagrees — an unconfirmed flip cannot state a direction.
+    """
+    direction = structure_direction(facts)
+    if direction is None or facts is None:
+        return None
+    try:
+        prior_fast = _finite(facts.ema(STRUCTURE_EMA_FAST, cutoff_policy="prior_prefix"))
+        prior_slow = _finite(facts.ema(STRUCTURE_EMA_SLOW, cutoff_policy="prior_prefix"))
+    except ValueError:
+        return None
+    if prior_fast is None or prior_slow is None or prior_fast == prior_slow:
+        return None
+    prior_direction = BIAS_UP if prior_fast > prior_slow else BIAS_DOWN
+    return direction if prior_direction == direction else None
+
+
 def _closed_return(closes: Sequence[float], bars: int) -> Optional[float]:
     """Fractional return across ``bars`` closed bars, or ``None`` when the window is short."""
     if bars < 1 or len(closes) < bars + 1:
@@ -726,6 +752,7 @@ __all__ = [
     "build_market_view",
     "build_market_view_input",
     "exposure_budget_breach",
+    "held_structure_direction",
     "relative_strength",
     "resolve_bias",
     "side_exposure",

@@ -84,6 +84,9 @@ def _classify(frame: ManageFrame, declared, **inputs):
         crowd_divergence_z=None,
         bars_held=5,  # >= min_dwell_bars(3) so positioning tests pass the dwell gate by default
         config=_CFG,
+        h1_structure=None,
+        h4_structure=None,
+        h1_separation_atr=None,
     )
     base.update(inputs)
     return classify_disqualifier_situations(frame, tuple(declared), **base)
@@ -227,6 +230,121 @@ def test_positioning_disqualifier_abstains_before_dwell() -> None:
     ) == {Situation.THESIS_DISQUALIFIER_FIRED}
 
 
+# ------------------------------------------------ HTF-structure flipped (2026-09-05)
+# The weapons' HTF premise (A5/BM1: 1h EMA20/50 order; A6: 4h EMA20/50 order) read off the frame's
+# own trend facts via the market-view structure organ ("up" / "down" / None). Fires ONLY on the exact
+# opposite of the side after the dwell gate; ambiguous/absent structure abstains (결측=발화 없음).
+
+
+def test_h1_structure_flip_against_a_long_fires_the_a5_and_bm1_labels() -> None:
+    for label in ("htf_trend_bias_flipped", "trend_alignment_ended"):
+        facts = _classify(
+            _frame(side=Side.LONG), (label,), h1_structure="down", h1_separation_atr=1.5
+        )
+        assert _situations(facts) == {Situation.THESIS_DISQUALIFIER_FIRED}, label
+        assert any(f"disqualifier:{label}:h1_structure=down,side=long" in ref for ref in _refs(facts))
+
+
+def test_a5_label_requires_its_own_separation_floor_but_bm1_does_not() -> None:
+    """A5 ENTERED only with |EMA20-EMA50| >= 1.0 ATR(1h); its inverse needs the same magnitude
+    (quant/safety REFUTE S1-2 / S2-3). BM1 entered on bare ordering, so its inverse is bare ordering."""
+    from auto_trade.manage.disqualifiers import evaluate_disqualifier_situations
+    from auto_trade.manage.evaluations import PredicateState
+
+    # inside A5's own noise band -> no fire; at/above the floor -> fires
+    assert _classify(_frame(), ("htf_trend_bias_flipped",), h1_structure="down", h1_separation_atr=0.5) == ()
+    assert _situations(
+        _classify(_frame(), ("htf_trend_bias_flipped",), h1_structure="down", h1_separation_atr=1.0)
+    ) == {Situation.THESIS_DISQUALIFIER_FIRED}
+    # BM1's label fires on the bare flipped order with no separation input at all
+    assert _situations(
+        _classify(_frame(), ("trend_alignment_ended",), h1_structure="down", h1_separation_atr=None)
+    ) == {Situation.THESIS_DISQUALIFIER_FIRED}
+    # A5 with the structure present but the separation unknown is UNEVALUABLE, never false
+    batch = evaluate_disqualifier_situations(
+        _frame(), ("htf_trend_bias_flipped",),
+        current_regime=None, birth_regime=None, bars_held=5, config=_CFG, h1_structure="down",
+    )
+    row = {r.predicate_id: r for r in batch.evaluations}["label:htf_trend_bias_flipped"]
+    assert row.state is PredicateState.UNEVALUABLE and row.reason == "h1_separation_unavailable"
+
+
+def test_htf_disqualifier_inputs_stay_locked_to_the_weapons_entry_dials() -> None:
+    """Drift lock (quant REFUTE S2-5): the exit judges EMA 20/50 (the market-view structure pair);
+    every weapon whose label it evaluates must ENTER on the same pair, and A5's separation floor
+    must equal A5's own dial — a re-tune of any of these must fail here, not silently fork."""
+    from auto_trade.observe.market_view import STRUCTURE_EMA_FAST, STRUCTURE_EMA_SLOW
+    from auto_trade.weapons.A5_htf_day_pullback.manifest import SPEC as A5
+    from auto_trade.weapons.A6_breakdown_short_swing.manifest import SPEC as A6
+    from auto_trade.weapons.BM1_momentum_burst_scalp.manifest import SPEC as BM1
+
+    assert (A5.parameters["a5_ema_fast_1h"], A5.parameters["a5_ema_slow_1h"]) == (
+        STRUCTURE_EMA_FAST, STRUCTURE_EMA_SLOW,
+    )
+    assert (BM1.parameters["bm1_h1_ema_fast"], BM1.parameters["bm1_h1_ema_slow"]) == (
+        STRUCTURE_EMA_FAST, STRUCTURE_EMA_SLOW,
+    )
+    assert (A6.parameters["a6_ema_fast_4h"], A6.parameters["a6_ema_slow_4h"]) == (
+        STRUCTURE_EMA_FAST, STRUCTURE_EMA_SLOW,
+    )
+    assert A5.parameters["a5_htf_min_separation_atr"] == DisqualifierConfig().htf_flip_min_separation_atr
+
+
+def test_h4_structure_flip_fires_the_a6_labels_side_symmetrically() -> None:
+    # SHORT dies when the 4h stack turns UP; LONG dies when it turns DOWN. The label a weapon declares
+    # for one side is judged by SIDE, so the mirrored pair cannot fire on the wrong side.
+    short_fires = _classify(_frame(side=Side.SHORT), ("downtrend_bias_flipped",), h4_structure="up")
+    assert _situations(short_fires) == {Situation.THESIS_DISQUALIFIER_FIRED}
+    long_fires = _classify(_frame(side=Side.LONG), ("uptrend_bias_flipped",), h4_structure="down")
+    assert _situations(long_fires) == {Situation.THESIS_DISQUALIFIER_FIRED}
+    # aligned structure (the premise still holds) -> nothing
+    assert _classify(_frame(side=Side.SHORT), ("downtrend_bias_flipped",), h4_structure="down") == ()
+    assert _classify(_frame(side=Side.LONG), ("uptrend_bias_flipped",), h4_structure="up") == ()
+
+
+def test_htf_flip_abstains_on_absent_or_ambiguous_structure_and_before_dwell() -> None:
+    # absent organ / ambiguous stack (structure_direction returned None) -> abstain, never a P1
+    assert _classify(_frame(), ("htf_trend_bias_flipped",), h1_structure=None) == ()
+    # the H1 label never reads the H4 input (and vice versa)
+    assert _classify(_frame(), ("htf_trend_bias_flipped",), h4_structure="down") == ()
+    assert _classify(_frame(), ("uptrend_bias_flipped",), h1_structure="down") == ()
+    # post-entry flutter guard — the same dwell the positioning family uses (A5's separation floor
+    # is satisfied here so the dwell is the only thing under test)
+    flipped = dict(h1_structure="down", h1_separation_atr=1.5)
+    assert _classify(_frame(), ("htf_trend_bias_flipped",), bars_held=2, **flipped) == ()
+    assert _classify(_frame(), ("htf_trend_bias_flipped",), bars_held=None, **flipped) == ()
+    assert _situations(
+        _classify(_frame(), ("htf_trend_bias_flipped",), bars_held=3, **flipped)
+    ) == {Situation.THESIS_DISQUALIFIER_FIRED}
+
+
+def test_htf_flip_missing_inputs_are_reported_as_unevaluable_not_false() -> None:
+    from auto_trade.manage.disqualifiers import evaluate_disqualifier_situations
+    from auto_trade.manage.evaluations import PredicateState
+
+    batch = evaluate_disqualifier_situations(
+        _frame(), ("htf_trend_bias_flipped", "downtrend_bias_flipped"),
+        current_regime=None, birth_regime=None, bars_held=None, config=_CFG,
+    )
+    rows = {row.predicate_id: row for row in batch.evaluations}
+    assert rows["label:htf_trend_bias_flipped"].state is PredicateState.UNEVALUABLE
+    assert rows["label:htf_trend_bias_flipped"].reason == "h1_structure_unavailable"
+    assert rows["label:downtrend_bias_flipped"].reason == "h4_structure_unavailable"
+    # structure present but bars unknown -> the dwell input is what is missing
+    batch = evaluate_disqualifier_situations(
+        _frame(side=Side.SHORT), ("downtrend_bias_flipped",),
+        current_regime=None, birth_regime=None, bars_held=None, config=_CFG, h4_structure="up",
+    )
+    rows = {row.predicate_id: row for row in batch.evaluations}
+    assert rows["label:downtrend_bias_flipped"].reason == "bars_held_unavailable"
+
+
+def test_the_a6_conditional_labels_are_now_visible_to_the_drift_lock() -> None:
+    declared = _declared_labels_in_source()
+    assert {"uptrend_bias_flipped", "pullback_lost_ema20"} <= declared
+    assert {"uptrend_bias_flipped", "pullback_lost_ema20"} <= known_disqualifier_labels()
+
+
 # ---------------------------------------------------- execution-cost consumed (deferred)
 
 
@@ -328,9 +446,14 @@ def _declared_labels_in_source() -> set[str]:
         for node in ast.walk(tree):
             if isinstance(node, ast.keyword) and node.arg == "disqualifiers":
                 if isinstance(node.value, (ast.Tuple, ast.List)):
+                    # Walk INTO each element: a label declared through a conditional expression
+                    # (``"x" if is_short else "y"`` — A6's side-mirrored pair) is a declaration too.
+                    # The pre-2026-09-05 collector only saw top-level constants, so those two labels
+                    # ran live as ``unknown_disqualifier`` annotations without the lock ever firing.
                     for elt in node.value.elts:
-                        if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
-                            labels.add(elt.value)
+                        for inner in ast.walk(elt):
+                            if isinstance(inner, ast.Constant) and isinstance(inner.value, str):
+                                labels.add(inner.value)
     return labels
 
 

@@ -213,6 +213,23 @@ rg -n "os\.getenv|submit_order|broker|quantity|notional|leverage|risk_cash" \
 ### E4c 구간 진입 관측 (record-only)
 - [ ] TriggerAssessment에 band_quality(밴드 내 상대위치·마찰) record-only — 06 참조용, EV 소스 전제 금지. 05는 발화 판정만.
 
+### E8 라이브 결정 프레임 — 트리거를 "지금 시장이 있는 곳"에서 판정 (2026-09-05, 대표님 "실시간으로 진입")
+- [x] 실측 근본원인: `mark_inside_band_evaluator` 가 45s 스캔 스냅샷의 mark 로 확정 → 5s 뒤 entry 틱의 live mid 는
+  밴드 밖 → `band_drifted` ×3 → `band_drift_expired` 은퇴(2026-09-05 인텐트 2건 전부). 트리거 판정과 집행 재확인이
+  **서로 다른 시계의 가격**을 봤다.
+- [x] `app/ticks.watch_tick` → `_live_frames`: 심볼별 코히런트 스냅샷을 스트림 호가 mid 로 재앵커한 파생 프레임
+  (`observe/live_frame.overlay_live_quote` — 캔들 불변, watermark 전진, `~live:<ms>`)으로 `run_scenario_watch_tick`
+  실행. clause-(a) lookahead 가드(`coherent_watermark <= now`) 동일 적용 · **기저 스캔 프레임이 mark 신선도 한도
+  (`mark_freshness_policy`) 안일 때만 오버레이**(quant REFUTE S1-1: watch 의 유일한 신선도 게이트가 mark 필드 재판정이라
+  stale 스냅샷 위의 신선한 호가는 수 분 전 봉·레짐 위에서 레그를 무장시킬 수 있었다 — manage 레인과 같은 순서로 봉합) ·
+  파생 mark 의 `received_monotonic` 은 주입 페어 시계 타임라인(F7 규율, `LiveQuoteMid.received_monotonic`). 소스에 seam
+  없음/스트림 빈 캐시/비수치 한도 = byte-identical(무오버레이 시 원본 매핑 객체 그대로). 60s 마다 INFO census
+  `watch live frames: k/n symbol-ticks … quote-vs-mark median X bps`(basis 실측). 잠금 =
+  `tests/auto_trade/app/test_ticks_clock_seam.py`(live 5건) · `tests/auto_trade/observe/test_live_frame.py`. 증거 =
+  [세션 결과](../../pipeline/results/session_20260905_2000_live_decision_frame.md).
+- [ ] 후속: `entry/trigger.py` 의 band 트리거가 quote mid 대신 **테이커가 실제로 넘는 터치**(LONG=ask) 를 봐야 하는지는
+  집행 재확인(`entry_execution._prepare_and_claim` crossing_price) 과의 이중 판정 정합을 표본으로 판정.
+
 ## E-TC 트리거 계약 확장 (2026-07-17 lead 설계 — R1b-2 blocker 봉합, Stage2 슬라이스9) — ✅ 구현·검수 완료 07-17 (e10dc6a: B/S/L3/L1 승격 7/8 ACTIVE. 판정 1~9 전부 코드화. 검수 S0=0·기존 3종 회귀 없음. 증거 = session_20260717_1531)
 
 > 근거 = R1b-2 0-A STOP(`pipeline/results/session_20260717_1426_stage2_slice8_r1b2_0a_blocked.md`): 죽은 5종의 근본 = 트리거/워처 계약이 전략 의미론을 표현 불가. 원칙 = **트리거 타이밍 의미론은 전략(weapon)이 소유**(구조확정 1) — 공용 빌더 하드코딩 금지.

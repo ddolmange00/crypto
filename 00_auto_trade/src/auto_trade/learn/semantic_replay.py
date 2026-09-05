@@ -46,7 +46,7 @@ EXPECTED_PRODUCER_VERSIONS = {
     "manage.hard": "hard.v1",
     "manage.soft": "soft.v1",
     "manage.signal_exit": "signal_exit.v2",
-    "manage.disqualifier": "disqualifier.v2",
+    "manage.disqualifier": "disqualifier.v3",
     "manage.adverse_flow": "adverse_flow.v2",
     "manage.reversal_categories": "reversal_categories.v1",
     "manage.reversal": "reversal.v2",

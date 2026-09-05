@@ -45,6 +45,7 @@ from auto_trade.infra.capture_receipts import (
     record_capture_receipt,
 )
 
+from auto_trade.observe.source_fields import base_frame_id
 from auto_trade.manage.journal import (
     DecisionContextSnapshotV1,
     ManageDecisionRecord,
@@ -1060,7 +1061,12 @@ class SqliteDecisionJournal:
             rows = connection.execute(sql, tuple(params)).fetchall()
         for row in rows:
             record = self._row_to_record(row)
-            if exclude_frame_id is not None and record.frame_id == exclude_frame_id:
+            # SCAN-WINDOW identity (2026-09-05 live decision frame): a quote-anchored re-tick carries
+            # ``~live:<ms>`` inside its frame id, so two ticks of ONE scan window differ literally while
+            # being the SAME observation window this filter exists to exclude. Compare the base ids.
+            if exclude_frame_id is not None and base_frame_id(record.frame_id) == base_frame_id(
+                exclude_frame_id
+            ):
                 continue
             return record
         return None

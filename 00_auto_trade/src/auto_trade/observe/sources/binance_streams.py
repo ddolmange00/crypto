@@ -86,7 +86,13 @@ from auto_trade.observe.orderbook import (
     SequenceGapError,
 )
 from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
-from auto_trade.observe.source_fields import INDEX_PRICE_FIELD, PRODUCER_MARK_FIELD
+from auto_trade.observe.source_fields import (
+    INDEX_PRICE_FIELD,
+    PRODUCER_MARK_FIELD,
+    QUOTE_MID_BASIS,
+    SNAPSHOT_MARK_BASIS,
+    STREAM_SOURCE_NAME,
+)
 from auto_trade.observe.sources.base import CooldownRequired, PublicRestTransport
 from auto_trade.observe.sources.binance_rest import (
     BinancePublicRestSource,
@@ -95,10 +101,10 @@ from auto_trade.observe.sources.binance_rest import (
 
 logger = logging.getLogger(__name__)
 
-#: Provenance stamped on every field this plane produces. Distinct from
-#: ``source_fields.SOURCE_NAME`` (the REST producer) so a snapshot field's ORIGIN is readable
-#: after the fact — "which transport actually carried this mark" is evidence, not a detail.
-STREAM_SOURCE_NAME = "binance_usdm_public_ws"
+#: Provenance stamped on every field this plane produces (``STREAM_SOURCE_NAME``, re-exported from
+#: the leaf ``observe/source_fields``). Distinct from ``source_fields.SOURCE_NAME`` (the REST
+#: producer) so a snapshot field's ORIGIN is readable after the fact — "which transport actually
+#: carried this mark" is evidence, not a detail.
 
 MARK_STREAM = "markPrice@1s"
 BOOK_TICKER_STREAM = "bookTicker"
@@ -176,17 +182,10 @@ MARK_PREFER_MAX_AGE_SECONDS = 2.0
 #: ``bookTicker`` GET is itself a live read, so a cached quote may only pre-empt it while it is
 #: at least as fresh as that round trip would be. Past this the GET is the better reading.
 BOOK_TICKER_PREFER_MAX_AGE_SECONDS = 1.0
-#: Definition labels for "which price did this consumer actually judge on". The two are NOT the
-#: same number and must never be silently swapped (§3-O② 조용한 대체 금지):
-#:   * ``snapshot_mark`` — the venue's premiumIndex MARK, an INDEX-anchored fair price. This is the
-#:     field the coherent 45s snapshot carries (``observe/source_fields.MARK_FIELD``).
-#:   * ``quote_mid``     — the midpoint of the last top-of-book QUOTE. A TRADEABLE coordinate off the
-#:     same book ``execute/shadow`` walks, and on this host the only one the stream plane can serve
-#:     at sub-second age (the mark stream delivers nothing here — see the module docstring).
-#: They differ by the basis (mark - mid), which is small for a liquid perp but is NOT zero, so any
-#: consumer that substitutes one for the other records the label it used.
-SNAPSHOT_MARK_BASIS = "snapshot_mark"
-QUOTE_MID_BASIS = "quote_mid"
+#: Definition labels for "which price did this consumer actually judge on" — ``snapshot_mark``
+#: (premiumIndex MARK) vs ``quote_mid`` (top-of-book mid). Defined in the leaf
+#: ``observe/source_fields`` (so the manage layer can name them without importing this
+#: network-capable module) and re-exported here for the stream plane's own consumers.
 #: Preference ceiling for a streamed quote serving as a live "current price" reading. Deliberately
 #: the SAME number as :data:`BOOK_TICKER_PREFER_MAX_AGE_SECONDS`: the age at which a cached quote
 #: stops beating a fresh GET is the same age at which it stops beating anything else. A second dial
@@ -317,6 +316,13 @@ class LiveQuoteMid:
     event_time: datetime
     received_time: datetime
     age_seconds: float
+    #: The receipt's coordinate on the collector's monotonic clock (the SAME ``monotonic`` the
+    #: source was constructed with — the exchange-clock pair in production). Carried so a consumer
+    #: that re-anchors a coherent frame on this quote (``observe/live_frame.overlay_live_quote``)
+    #: can stamp the derived ``mark`` field's ``received_monotonic`` on the timeline the watch
+    #: lane's cache-age re-grade reads, instead of deriving it from ``age_seconds`` against a clock
+    #: of its own. ``None`` = a hand-built reading (tests / adapters) — the consumer then derives.
+    received_monotonic: Optional[float] = None
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.mid) or self.mid <= 0.0:
@@ -329,6 +335,15 @@ class LiveQuoteMid:
         _aware(self.received_time, "received_time")
         if not math.isfinite(self.age_seconds) or self.age_seconds < 0.0:
             raise ValueError("age_seconds must be finite and non-negative")
+        if self.received_time < self.event_time:
+            # A receipt that precedes the venue's own stamp is a clock fault, not a reading.
+            raise ValueError("live quote mid received_time cannot precede event_time")
+        if self.received_monotonic is not None and (
+            isinstance(self.received_monotonic, bool)
+            or not math.isfinite(self.received_monotonic)
+            or self.received_monotonic < 0.0
+        ):
+            raise ValueError("received_monotonic must be finite and non-negative when present")
 
 
 @dataclass(frozen=True)
@@ -1201,6 +1216,9 @@ class StreamBackedPublicSource(BinancePublicRestSource):
                 # One monotonic sample for BOTH the freshness gate above and this age, so the number
                 # a consumer records can never exceed the ceiling that admitted it.
                 age_seconds=max(0.0, monotonic_now - read.receipt.received_monotonic),
+                # The receipt's own coordinate on the collector's monotonic clock (the source's
+                # injected ``monotonic``) — the live-frame overlay stamps the derived mark with it.
+                received_monotonic=read.receipt.received_monotonic,
             )
         except ValueError:
             return None

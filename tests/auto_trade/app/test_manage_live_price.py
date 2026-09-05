@@ -11,10 +11,19 @@ becoming a silent substitution:
   "would this stop fire on arrival" liveness predicate — and there it corrects BOTH directions;
 * with no live reading the guard is byte-identical to the pre-slice lane.
 
-NOT locked here because it is deliberately NOT done: the live mid is never substituted into
-``ManageFrame.mark_price``. That frame's watermark anchors the 09 decision record's point-in-time
-``available_at``, so a post-watermark price would backdate knowledge into a digested record and make
-crash-retry availability wall-clock-varying (see the ``pending_since`` note in ``_record_decision``).
+LIVE DECISION FRAME (2026-09-05, ``observe/live_frame`` — the second half of this file). The mid now
+DOES reach ``ManageFrame.mark_price``, but never by patching the frame: the manage tick derives a NEW
+coherent snapshot whose ``mark`` is the quote AND whose ``coherent_watermark`` / ``captured_at`` are the
+quote's own clocks, so ``observed_at`` (= the record's ``available_at``) moves WITH the price and a
+post-watermark price can never be backdated into a digested record (the exact objection the previous
+version of this docstring raised, resolved the way its ``pending_since`` note prescribed). What that
+half locks:
+
+* a fresher quote re-anchors the frame (mark / basis label / ``~live:`` frame id / observed_at) and the
+  decision acts on it (a breach seen only by the live mid flattens);
+* the frame-age gate still runs on the BASE snapshot first — a fresh quote cannot rescue a dead REST feed;
+* a quote that is not fresher, or that leads the decision clock (lookahead), keeps the snapshot;
+* the ADD-permission latch and the decision journal's ``mark_basis`` stay honest across live frames.
 """
 
 from __future__ import annotations
@@ -24,6 +33,7 @@ from datetime import timedelta
 import pytest
 
 from auto_trade.app.bootstrap import _ENTRY_LEASE_OWNER_ID
+from auto_trade.observe.live_frame import LIVE_FRAME_MARKER, is_live_frame
 from auto_trade.observe.sources.binance_streams import (
     QUOTE_MID_BASIS,
     SNAPSHOT_MARK_BASIS,
@@ -31,7 +41,13 @@ from auto_trade.observe.sources.binance_streams import (
 )
 
 from tests.auto_trade.app.test_exit_execution import _open_bracketed_position
-from tests.auto_trade.app.test_manage_execution import _WATERMARK, _manage_pipeline
+from tests.auto_trade.app.test_manage_execution import (
+    _WATERMARK,
+    _manage_pipeline,
+    _mark_snapshot,
+    _recording_pipeline,
+    _stored_no_add_leg,
+)
 
 #: The LONG fixture's protective coordinates (same numbers the existing ``_arm_stop`` test uses).
 _STOP = 62_000.0
@@ -230,3 +246,363 @@ def test_the_two_price_definitions_are_never_the_same_label() -> None:
     assert QUOTE_MID_BASIS != SNAPSHOT_MARK_BASIS
     with pytest.raises(ValueError):
         _reading("BTCUSDT", 0.0)
+
+
+# ── live decision frame: the quote re-anchors the frame the tick judges (2026-09-05) ─────────────
+
+_LIVE_EVENT_AT = _WATERMARK + timedelta(seconds=2)  # fresher than the scan mark's event (_WATERMARK)
+_LIVE_NOW = _WATERMARK + timedelta(seconds=3)  # the decision clock: after the quote, not before
+
+
+def _live(symbol: str, mid: float, *, event_at=_LIVE_EVENT_AT) -> LiveQuoteMid:
+    return LiveQuoteMid(
+        symbol=symbol,
+        mid=mid,
+        basis=QUOTE_MID_BASIS,
+        event_time=event_at,
+        received_time=event_at,
+        age_seconds=0.2,
+        received_monotonic=3.0,
+    )
+
+
+def _spy_frames(monkeypatch):
+    """Capture every ManageFrame the pipeline hands to the pure tick (without changing the tick)."""
+    import auto_trade.app.manage_execution as me
+
+    captured = []
+    real = me.run_manage_tick
+
+    def _spy(frame, **kwargs):
+        captured.append((frame, kwargs))
+        return real(frame, **kwargs)
+
+    monkeypatch.setattr(me, "run_manage_tick", _spy)
+    return captured
+
+
+def test_a_fresher_live_quote_re_anchors_the_manage_frame(tmp_path, monkeypatch) -> None:
+    """The frame the tick judges carries the quote mid, its basis label, and the quote's own clock."""
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63_000.0))
+    _install(monkeypatch, assembled, lambda symbol: _live(symbol, 65_000.0))
+    frames = _spy_frames(monkeypatch)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    peak_before = position.peak_favorable_price or 0.0
+    assert peak_before < 65_000.0  # so the peak assertion below can only be satisfied by the live mid
+
+    report = _manage_pipeline(assembled).run_once(_LIVE_NOW)
+
+    assert report.position_errors == () and report.open_positions == 1
+    frame, kwargs = frames[-1]
+    assert frame.mark_price == 65_000.0
+    assert frame.mark_basis == QUOTE_MID_BASIS
+    assert is_live_frame(frame.frame_id) and LIVE_FRAME_MARKER in frame.frame_id
+    # PIT-honest: the frame's observation instant IS the quote's venue event, not the scan capture.
+    assert frame.observed_at == _LIVE_EVENT_AT
+    # R is judged on the live price (the same denominator as before — the original entry risk).
+    stop_distance = position.initial_risk_cash / position.initial_quantity
+    assert kwargs["favorable_r"] == pytest.approx(
+        (65_000.0 - position.average_entry_price) / stop_distance
+    )
+    # The MFE ledger sampled the live price (a 5s sample instead of a 45s point sample).
+    refreshed = assembled.effect_store.read_open_protective_positions()[0]
+    assert refreshed.peak_favorable_price == pytest.approx(65_000.0)
+
+
+def test_without_a_fresher_quote_the_frame_is_the_scan_snapshot_byte_for_byte(
+    tmp_path, monkeypatch
+) -> None:
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63_000.0))
+    frames = _spy_frames(monkeypatch)
+
+    # (a) no stream reading at all
+    _install(monkeypatch, assembled, lambda symbol: None)
+    _manage_pipeline(assembled).run_once(_LIVE_NOW)
+    frame, _ = frames[-1]
+    assert frame.mark_price == 63_000.0 and frame.mark_basis == SNAPSHOT_MARK_BASIS
+    assert not is_live_frame(frame.frame_id) and frame.observed_at == _WATERMARK
+
+    # (b) a reading no fresher than the scan mark's own event
+    _install(monkeypatch, assembled, lambda symbol: _live(symbol, 64_000.0, event_at=_WATERMARK))
+    _manage_pipeline(assembled).run_once(_LIVE_NOW)
+    frame, _ = frames[-1]
+    assert frame.mark_price == 63_000.0 and frame.mark_basis == SNAPSHOT_MARK_BASIS
+
+
+def test_a_quote_that_leads_the_decision_clock_is_never_used(tmp_path, monkeypatch) -> None:
+    """Lookahead guard: a venue stamp in the decision clock's future keeps the coherent snapshot."""
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63_000.0))
+    _install(
+        monkeypatch,
+        assembled,
+        lambda symbol: _live(symbol, 64_000.0, event_at=_LIVE_NOW + timedelta(seconds=1)),
+    )
+    frames = _spy_frames(monkeypatch)
+
+    _manage_pipeline(assembled).run_once(_LIVE_NOW)
+
+    frame, _ = frames[-1]
+    assert frame.mark_price == 63_000.0
+    assert frame.mark_basis == SNAPSHOT_MARK_BASIS
+    assert not is_live_frame(frame.frame_id)
+
+
+def test_a_breach_seen_only_by_the_live_quote_flattens_and_is_journaled_on_that_basis(
+    tmp_path, monkeypatch
+) -> None:
+    """The decision ACTS on the live price, and the record says which price it judged on."""
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    # The scan mark (63000) is safely above the 62000 invalidation; only the live mid breaches it.
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63_000.0))
+    _install(monkeypatch, assembled, lambda symbol: _live(symbol, 61_000.0))
+
+    report = _recording_pipeline(assembled).run_once(_LIVE_NOW)
+
+    assert report.flattened == 1
+    records = assembled.decision_journal.records()
+    assert len(records) == 1
+    record = records[0]
+    assert record.situation == "structural_invalidation" and record.action == "full_exit"
+    assert record.mark_basis == QUOTE_MID_BASIS
+    assert is_live_frame(record.frame_id)
+    # PIT: the record is observed/available at the quote's event, never before it.
+    assert record.observed_at == _LIVE_EVENT_AT
+    assert record.available_at >= record.observed_at
+
+
+def test_a_stale_base_frame_still_holds_even_with_a_fresh_live_quote(tmp_path, monkeypatch) -> None:
+    """The frame-age gate runs on the BASE snapshot first: a fresh quote cannot rescue a dead REST feed."""
+    from auto_trade.app.bootstrap import _mark_freshness_policy
+    from auto_trade.app.manage_execution import ManageExecutionPipeline
+    from auto_trade.manage.payoff import PayoffConfig
+    from auto_trade.risk.models import RiskLimits
+
+    policy = _mark_freshness_policy()
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 61_000.0))  # a breach mark
+    stale_now = _WATERMARK + timedelta(seconds=policy.max_transport_age_seconds + 60.0)
+    # A perfectly fresh live quote that ALSO breaches — still not acted on.
+    _install(
+        monkeypatch,
+        assembled,
+        lambda symbol: _live(symbol, 61_000.0, event_at=stale_now - timedelta(seconds=1)),
+    )
+    pipeline = ManageExecutionPipeline(
+        effect_store=assembled.effect_store,
+        scenario_store=assembled.scenario_store,
+        snapshot_source=assembled.snapshot_registry,
+        mark_freshness_policy=policy,
+        book_source=assembled.source,
+        bracket_source=assembled.bracket_port,
+        lease_store=assembled.ownership_store,
+        lease_owner_id=_ENTRY_LEASE_OWNER_ID,
+        limits=RiskLimits(),
+        payoff_config=PayoffConfig(),
+        taker_fee_rate=0.0,
+        latency_adverse_move_bps=0.0,
+    )
+
+    report = pipeline.run_once(stale_now)
+
+    assert report.flattened == 0 and report.held == 1
+    assert assembled.effect_store.read_shadow_account().open_positions != ()
+
+
+def test_add_permission_latch_is_per_scan_frame_across_live_frames(tmp_path) -> None:
+    """One permission per OBSERVATION WINDOW: live re-judgments of one scan frame share the latch."""
+    from auto_trade.scenario.models import ThesisKind
+
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _manage_pipeline(assembled)
+    stored = _stored_no_add_leg(ThesisKind.MOMENTUM)
+
+    # PRODUCTION SHAPE: the manage frame id wraps the scan id — ``manage:<scan>~live:<ms>:<position>``.
+    # A live tick and a non-live tick (the stream went quiet for >1s) of ONE scan window must agree
+    # about their identity, or the latch re-opens inside the window (safety REFUTE S1-1).
+    suffix = ":scn-1:leg-1:BTCUSDT:long"
+    live_a = f"manage:frame-A{LIVE_FRAME_MARKER}1000{suffix}"
+    assert pipeline._planned_add_leg(stored, position, live_a) is not None
+    # a fresher quote on the SAME scan frame is the same window — no second permission
+    assert pipeline._planned_add_leg(stored, position, f"manage:frame-A{LIVE_FRAME_MARKER}6000{suffix}") is None
+    # …and neither is the NON-live tick of that window (the stream fell silent for a tick)
+    assert pipeline._planned_add_leg(stored, position, f"manage:frame-A{suffix}") is None
+    # a NEW scan frame re-opens exactly one, in either shape
+    assert pipeline._planned_add_leg(stored, position, f"manage:frame-B{suffix}") is not None
+    assert pipeline._planned_add_leg(stored, position, f"manage:frame-B{LIVE_FRAME_MARKER}9000{suffix}") is None
+
+
+def test_measurements_defined_against_the_frame_mark_keep_the_scan_mark(tmp_path, monkeypatch) -> None:
+    """The kill-exit valuation's ``drift_r`` is "the frame mark vs the executing book". On a live
+    frame the JUDGED price is the quote mid, but the measurement keeps the scan mark (and its own
+    favorable-R), so the durable series keeps one meaning and its ``mark_basis`` label stays true
+    (safety REFUTE S1-2)."""
+    from auto_trade.app.manage_execution import _favorable_r
+
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63_000.0))
+    _install(monkeypatch, assembled, lambda symbol: _live(symbol, 65_000.0))
+    pipeline = _manage_pipeline(assembled)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    seen = {}
+
+    def _spy(position_arg, frame, mark, favorable_r, kill_exit, now, outcome):
+        seen["mark"] = mark
+        seen["favorable_r"] = favorable_r
+        seen["frame_mark"] = frame.mark_price
+
+    monkeypatch.setattr(pipeline, "_record_kill_exit_estimate", _spy)
+    pipeline.run_once(_LIVE_NOW)
+
+    assert seen["frame_mark"] == 65_000.0  # judged on the live quote …
+    assert seen["mark"] == 63_000.0  # … measured against the scan mark
+    assert seen["favorable_r"] == pytest.approx(
+        _favorable_r(
+            position.position_side,
+            63_000.0,
+            position.average_entry_price,
+            position.initial_risk_cash,
+            position.initial_quantity,
+        )
+    )
+
+
+def test_every_position_on_a_symbol_judges_one_quote_event_per_tick(tmp_path, monkeypatch) -> None:
+    """Intra-tick price coherence: the overlay is resolved once per symbol per tick (quant S3-3)."""
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63_000.0))
+    quotes = iter([_live(intent.symbol, 64_000.0), _live(intent.symbol, 64_500.0, event_at=_LIVE_EVENT_AT + timedelta(milliseconds=500))])
+    _install(monkeypatch, assembled, lambda symbol: next(quotes))
+    pipeline = _manage_pipeline(assembled)
+    base = assembled.snapshot_registry.latest()[intent.symbol]
+
+    pipeline._live_tick_cache = {}
+    first = pipeline._live_snapshot(base, _LIVE_NOW)
+    second = pipeline._live_snapshot(base, _LIVE_NOW)
+    assert first is second and first.fields["mark"].value == 64_000.0  # the second quote never read
+    # a new tick clears the cache (``_run_once`` owns the reset)
+    pipeline.run_once(_LIVE_NOW)
+    assert intent.symbol in pipeline._live_tick_cache
+
+
+def test_identical_hold_judgments_of_one_scan_window_are_journaled_once(tmp_path, monkeypatch) -> None:
+    """Live frames give every ~5s tick its own decision_id; identical no-directive re-judgments of
+    ONE scan window collapse into the first journaled record (the pre-live decision_id collision,
+    restored), while a NEW scan window journals again (safety REFUTE S2-4)."""
+    from dataclasses import replace as _replace
+
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63_000.0))  # a plain HOLD
+    pipeline = _recording_pipeline(assembled)
+    reading = {"value": _live(intent.symbol, 63_100.0)}
+    _install(monkeypatch, assembled, lambda symbol: reading["value"])
+
+    pipeline.run_once(_LIVE_NOW)
+    reading["value"] = _live(intent.symbol, 63_150.0, event_at=_LIVE_EVENT_AT + timedelta(seconds=5))
+    pipeline.run_once(_LIVE_NOW + timedelta(seconds=5))
+    records = assembled.decision_journal.records()
+    assert len(records) == 1
+    assert records[0].directive_action is None and is_live_frame(records[0].frame_id)
+
+    # a NEW scan frame (a fresh capture with its own id) is a new observation window
+    later_capture = _WATERMARK + timedelta(seconds=20)
+    fresh = _replace(
+        _mark_snapshot(intent.symbol, 63_000.0, captured_at=later_capture),
+        frame_id=f"manage-frame-2:{intent.symbol}",
+    )
+    assembled.snapshot_registry.publish(fresh)
+    reading["value"] = _live(intent.symbol, 63_200.0, event_at=later_capture + timedelta(seconds=2))
+    pipeline.run_once(later_capture + timedelta(seconds=3))
+    assert len(assembled.decision_journal.records()) == 2
+
+
+def test_no_effect_census_dedups_durably_after_the_memo_is_evicted(tmp_path) -> None:
+    """On live frames the census event's source_sequence is the SAME window key as the memo, so a
+    memo eviction cannot re-append the same (window, reason) row (safety REFUTE S2-5)."""
+    from types import SimpleNamespace
+
+    from auto_trade.manage.models import DownstreamRoute, ManageAction, Situation
+
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    pipeline = _recording_pipeline(assembled)
+
+    def _plan(decision_id):
+        return SimpleNamespace(
+            directive=None,
+            reason="no_stop_candidate:below_proof",
+            decision=SimpleNamespace(
+                decision_id=decision_id,
+                position_id="pos-live-2",
+                position_version=1,
+                situation=Situation.BREAKEVEN_EARNED,
+                action=ManageAction.TIGHTEN_STOP,
+                required_downstream_route=DownstreamRoute.RISK_REDUCE,
+                policy_version="",
+            ),
+        )
+
+    frame = SimpleNamespace(frame_id=f"frame-C{LIVE_FRAME_MARKER}1000", observed_at=_WATERMARK)
+    pipeline._record_decision(_plan("dec-a"), frame, 0.2, 0.3, None, evaluated_at=_WATERMARK)
+    pipeline._no_effect_memo.clear()  # a cap eviction / restart
+    later = SimpleNamespace(frame_id=f"frame-C{LIVE_FRAME_MARKER}6000", observed_at=_WATERMARK)
+    pipeline._record_decision(_plan("dec-b"), later, 0.2, 0.3, None, evaluated_at=_WATERMARK)
+    events = [e for e in assembled.event_ledger.events() if e.event_type == "manage.stop_no_effect"]
+    assert len(events) == 1  # the durable layer refused the duplicate window row
+
+
+def test_stop_no_effect_census_is_throttled_per_scan_frame_on_live_frames(tmp_path) -> None:
+    """The stop-stall census records once per scan window per reason, not once per 5s live tick."""
+    from types import SimpleNamespace
+
+    from auto_trade.manage.models import DownstreamRoute, ManageAction, Situation
+
+    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    pipeline = _recording_pipeline(assembled)
+
+    def _plan(decision_id):
+        return SimpleNamespace(
+            directive=None,
+            reason="no_stop_candidate:below_proof",
+            decision=SimpleNamespace(
+                decision_id=decision_id,
+                position_id="pos-live",
+                position_version=1,
+                situation=Situation.BREAKEVEN_EARNED,
+                action=ManageAction.TIGHTEN_STOP,
+                required_downstream_route=DownstreamRoute.RISK_REDUCE,
+                policy_version="",
+            ),
+        )
+
+    def _frame(frame_id):
+        return SimpleNamespace(frame_id=frame_id, observed_at=_WATERMARK)
+
+    def _events():
+        return [
+            e for e in assembled.event_ledger.events() if e.event_type == "manage.stop_no_effect"
+        ]
+
+    # three live ticks of ONE scan frame -> one census event
+    for index in range(3):
+        pipeline._record_decision(
+            _plan(f"dec-live-{index}"),
+            _frame(f"frame-A{LIVE_FRAME_MARKER}{1000 + index}"),
+            0.2,
+            0.3,
+            None,
+            evaluated_at=_WATERMARK,
+        )
+    assert len(_events()) == 1
+    # a NEW scan frame records again
+    pipeline._record_decision(
+        _plan("dec-live-9"),
+        _frame(f"frame-B{LIVE_FRAME_MARKER}9000"),
+        0.2,
+        0.3,
+        None,
+        evaluated_at=_WATERMARK,
+    )
+    assert len(_events()) == 2

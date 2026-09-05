@@ -3795,6 +3795,7 @@ def _no_effect_plan(*, reason, decision_id="dec-noeffect-1", action=None):
         decision=SimpleNamespace(
             decision_id=decision_id,
             position_id="pos-noeffect",
+            position_version=1,
             situation=Situation.BREAKEVEN_EARNED,
             action=action or ManageAction.TIGHTEN_STOP,
             required_downstream_route=DownstreamRoute.RISK_REDUCE,
@@ -4470,3 +4471,110 @@ def test_a_favorable_excursion_from_before_the_entry_fill_is_not_this_positions_
     assert peak == pytest.approx(mark), (
         f"진입 전 이탈 {stale_high} 이 MFE 로 새어 들어왔다 (peak={peak})"
     )
+
+
+def test_declared_htf_flip_disqualifier_reads_the_frames_own_trend_facts(
+    tmp_path, monkeypatch, caplog
+) -> None:
+    """2026-09-05: the BM1-declared ``trend_alignment_ended`` (1h EMA20/50 order) is judged on the
+    coherent frame's own H1 trend facts — the manage tick now consumes the structure organ the market
+    view already reads, in its HELD form (the flipped order must also stand on the prior closed bar).
+    A LONG whose 1h stack has turned DOWN full-exits; the same position with an UP stack (the premise
+    still holds), an ambiguous stack (order and slope disagree) or an unconfirmed flip holds. A5's
+    ``htf_trend_bias_flipped`` additionally needs A5's separation floor, which a one-bar H1 window
+    cannot supply an ATR for — so it stays UNEVALUABLE here (locked in test_disqualifiers.py).
+    """
+    from dataclasses import replace as _replace
+
+    from auto_trade.manage.disqualifiers import DisqualifierConfig
+    from auto_trade.observe.models import TrendFacts
+
+    def _h1_snapshot(symbol, *, fast, slow, slope, prior=None):
+        h1 = CandleBar(
+            open_time=BASE - timedelta(hours=1),
+            close_time=BASE,
+            open=64000.0,
+            high=64100.0,
+            low=63900.0,
+            close=64000.0,
+            volume=10.0,
+        )
+        base = _mark_snapshot(symbol, 64500.0, extra_candles={Timeframe.H1: (h1,)})
+        facts = TrendFacts(
+            ema_periods=(20, 50),
+            ema_values=(fast, slow),
+            prior_ema_values=(fast, slow) if prior is None else prior,
+            slope_lookback=14,
+            slope_atr_per_bar=slope,
+        )
+        return _replace(base, trend_facts={Timeframe.H1: facts})
+
+    def _run(snapshot, subdir, label="trend_alignment_ended"):
+        # Each case composes its OWN runtime directory: the first case flattens its position, and a
+        # second composition over the same durable stores would inherit that history.
+        assembled, intent, _coid, _ = _open_bracketed_position(tmp_path / subdir)
+        stored = assembled.scenario_store.active_scenarios(BASE)[0]
+        tweaked = _replace(
+            stored,
+            candidate=_replace(
+                stored.candidate,
+                thesis_plan=_replace(stored.candidate.thesis_plan, disqualifiers=(label,)),
+            ),
+        )
+        assembled.snapshot_registry.publish(snapshot(intent.symbol))
+        pipeline = _manage_pipeline(
+            assembled, disqualifier_config=DisqualifierConfig(min_dwell_bars=0)
+        )
+        monkeypatch.setattr(
+            pipeline._scenario_store,
+            "active_scenarios",
+            lambda now, include_scenario_ids=None: (tweaked,),
+        )
+        with caplog.at_level("INFO", logger="auto_trade.app.manage_execution"):
+            report = pipeline.run_once(_WATERMARK)
+        assert report.position_errors == ()
+        return report, assembled
+
+    # (1) the 1h stack turned DOWN (fast < slow, negative slope) against the LONG -> P1 full exit
+    report, assembled = _run(
+        lambda s: _h1_snapshot(s, fast=63800.0, slow=64200.0, slope=-0.4), "flipped"
+    )
+    assert report.flattened == 1
+    assert "thesis_disqualifier_fired" in caplog.text
+    assert assembled.effect_store.read_shadow_account().open_positions == ()
+    assembled.close()
+    caplog.clear()
+
+    # (2) the premise still holds (UP stack) -> no flatten
+    report, assembled = _run(
+        lambda s: _h1_snapshot(s, fast=64200.0, slow=63800.0, slope=0.4), "aligned"
+    )
+    assert report.flattened == 0 and report.open_positions == 1
+    assembled.close()
+
+    # (3) an ambiguous stack (order DOWN, slope UP) -> structure None -> abstain, no flatten
+    report, assembled = _run(
+        lambda s: _h1_snapshot(s, fast=63800.0, slow=64200.0, slope=0.4), "ambiguous"
+    )
+    assert report.flattened == 0 and report.open_positions == 1
+    assembled.close()
+
+    # (4) the flip is FRESH (prior closed bar still UP) -> not held -> abstain, no flatten
+    report, assembled = _run(
+        lambda s: _h1_snapshot(
+            s, fast=63800.0, slow=64200.0, slope=-0.4, prior=(64200.0, 63800.0)
+        ),
+        "unheld",
+    )
+    assert report.flattened == 0 and report.open_positions == 1
+    assembled.close()
+
+    # (5) A5's label on the same held flip: a one-bar H1 window yields no ATR -> separation unknown
+    #     -> UNEVALUABLE -> no flatten (the floor is part of A5's inverse, not decoration)
+    report, assembled = _run(
+        lambda s: _h1_snapshot(s, fast=63800.0, slow=64200.0, slope=-0.4),
+        "a5_no_atr",
+        label="htf_trend_bias_flipped",
+    )
+    assert report.flattened == 0 and report.open_positions == 1
+    assembled.close()

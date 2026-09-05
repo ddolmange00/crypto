@@ -47,10 +47,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from types import MappingProxyType
 from typing import Any, Callable, Mapping, Optional
 
 from auto_trade.app.scan import ScanPipeline
@@ -75,7 +77,9 @@ from auto_trade.infra.recovery import RecoveryAction, RecoveryState, decide_reco
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.learn.calibration import SqliteCalibrationStore
 from auto_trade.observe.health import DataHealthState
+from auto_trade.observe.live_frame import overlay_live_quote
 from auto_trade.observe.quality import FreshnessPolicy
+from auto_trade.observe.source_fields import MARK_FIELD
 from auto_trade.risk.models import RiskLimits
 from auto_trade.risk.portfolio_reducer import (
     DEFAULT_MARK_HOLD_MAX_AGE_SECONDS,
@@ -89,6 +93,10 @@ def _local_wall_now() -> datetime:
     return datetime.now(timezone.utc)
 
 logger = logging.getLogger(__name__)
+
+#: How often (seconds, monotonic) the watch lane summarizes its live-frame census — one INFO line
+#: instead of one per 5s tick. A measurement cadence, not a policy dial.
+_LIVE_FRAME_CENSUS_INTERVAL_SECONDS = 60.0
 
 
 class RuntimeQuiescenceTimeout(TimeoutError):
@@ -218,6 +226,12 @@ class RuntimeTicks:
         # no-op (exit_review/graduation 과 동일한 미배선 계약) — 직접 조립 하니스·기존
         # 테스트가 byte-identical 하게 남는다. 프로덕션 bootstrap 은 항상 주입한다.
         passive_tape_collector=None,
+        # Live decision frame (2026-09-05, ``observe/live_frame``): a duck-typed source with a
+        # ``live_quote_mid(symbol)`` seam (``StreamBackedPublicSource``). When present the watch tick
+        # re-anchors each coherent snapshot on the stream plane's <=1s quote mid BEFORE judging the
+        # trigger, so a leg arms/fires on where the market IS. None, a source without the seam, or an
+        # empty stream cache = the snapshot is judged as before (byte-identical — replay/tests).
+        live_quote_source=None,
     ) -> None:
         self._scan_pipeline = scan_pipeline
         self._scenario_store = scenario_store
@@ -259,6 +273,13 @@ class RuntimeTicks:
         # on a decision path reads (lookahead / promotion firewall — the store never feeds a judgment).
         self._graduation_proposal_store = graduation_proposal_store
         self._passive_tape_collector = passive_tape_collector
+        self._live_quote_source = live_quote_source
+        # Live-frame census for the watch lane (observation only): how many symbol-ticks judged a
+        # stream quote vs the scan mark since the last INFO line. One line per minute at most — the
+        # evidence that the seam is live in production without a log line per 5s tick.
+        self._live_frame_census = [0, 0]  # [symbol-ticks on a live frame, symbol-ticks judged]
+        self._live_frame_basis_bps: list[float] = []  # |quote mid / scan mark - 1| samples (bps)
+        self._live_frame_census_logged_monotonic: Optional[float] = None
         # ONE TIMELINE: the decision clock must sit on the same timeline as the
         # exchange-sourced ``coherent_watermark`` it is compared against
         # (``_coherent_watermark`` clamps to it; ``portfolio_reducer._read_marks``
@@ -628,7 +649,93 @@ class RuntimeTicks:
                 "of decision clock %s (lookahead guard; frame retried next tick)",
                 len(dropped), dropped, now.isoformat(),
             )
+        # LIVE DECISION FRAME (2026-09-05): judge the trigger on where the market IS. Each coherent
+        # snapshot is re-anchored on the stream plane's fresh quote mid when one is fresher than the
+        # snapshot's own mark (``observe/live_frame.overlay_live_quote`` — closed bars untouched, the
+        # frame clock advanced WITH the price so the derived frame is point-in-time honest). The same
+        # clause-(a) lookahead guard as above applies to the derived frame. No seam / no fresher
+        # quote = the snapshot is judged exactly as before.
+        coherent = self._live_frames(coherent, now, monotonic_now)
         await self.run_background("watch", self._run_watch_sync, coherent, now, monotonic_now)
+
+    def _live_frames(
+        self,
+        snapshots: Mapping[str, Any],
+        now: datetime,
+        monotonic_now: float,
+    ) -> Mapping[str, Any]:
+        """Re-anchor each snapshot on its live quote when fresher (fail-soft, observation-censused).
+
+        BASE-FRAME FRESHNESS FIRST (2026-09-05 quant REFUTE S1-1 — the same ordering the manage lane
+        uses): the watch lane's only staleness gate downstream is ``watch_leg``'s re-grade of the
+        ``mark`` field, and the overlay replaces exactly that field with a <=1s quote. Re-anchoring a
+        STALE scan frame would therefore let a leg arm on minutes-old closed bars / regime / level
+        anchors behind a fresh price — the "stale-but-VALID mark can never arm new risk" invariant
+        (``app/watch.py``) voided through the back door. So a snapshot whose own watermark is older
+        than the mark-freshness bound is left as it is (its stale mark then defers in ``watch_leg``
+        exactly as before); a fresh quote cannot make a dead REST feed acceptable. A bound that cannot
+        be read as a number is treated as "cannot judge" = no overlay (fail-closed, never fail-open).
+        """
+        source = self._live_quote_source
+        reader = None if source is None else getattr(source, "live_quote_mid", None)
+        if not callable(reader):
+            return snapshots
+        bound = getattr(self._mark_freshness_policy, "max_transport_age_seconds", None)
+        if (
+            isinstance(bound, bool)
+            or not isinstance(bound, (int, float))
+            or not math.isfinite(bound)
+            or bound <= 0.0
+        ):
+            return snapshots
+        overlaid = dict(snapshots)
+        live_count = 0
+        basis_bps: list[float] = []
+        for symbol, snapshot in snapshots.items():
+            if (now - snapshot.coherent_watermark).total_seconds() > bound:
+                continue  # stale scan frame: judged (and deferred) on its own stale mark, as before
+            try:
+                reading = reader(symbol)
+                live = overlay_live_quote(snapshot, reading, monotonic_now=monotonic_now)
+            except Exception:  # noqa: BLE001 — an observation plane never aborts the watch tick
+                logger.warning("live frame overlay failed symbol=%s", symbol, exc_info=True)
+                continue
+            if live is None or live.coherent_watermark > now:
+                continue
+            overlaid[symbol] = live
+            live_count += 1
+            # Basis census (measurement, never an input): |quote mid / scan mark - 1| in bps. The two
+            # price definitions' actual distance on this venue was asserted, not measured, before this
+            # line existed (quant REFUTE U-1) — this is the cheapest honest measurement of it.
+            base_mark = snapshot.fields.get(MARK_FIELD)
+            try:
+                scan_mark = float(base_mark.value) if base_mark is not None else 0.0
+                live_mark = float(live.fields[MARK_FIELD].value)
+                if scan_mark > 0.0 and math.isfinite(live_mark):
+                    basis_bps.append(abs(live_mark / scan_mark - 1.0) * 10_000.0)
+            except (TypeError, ValueError, KeyError):
+                pass
+        census = self._live_frame_census
+        census[0] += live_count
+        census[1] += len(snapshots)
+        self._live_frame_basis_bps.extend(basis_bps)
+        last = self._live_frame_census_logged_monotonic
+        if last is None:
+            self._live_frame_census_logged_monotonic = monotonic_now
+        elif monotonic_now - last >= _LIVE_FRAME_CENSUS_INTERVAL_SECONDS:
+            samples = sorted(self._live_frame_basis_bps)
+            median_bps = samples[len(samples) // 2] if samples else float("nan")
+            logger.info(
+                "watch live frames: %d/%d symbol-ticks judged on the stream quote "
+                "(last %.0fs; the rest on the scan mark) | quote-vs-mark median %.2f bps over %d",
+                census[0], census[1], monotonic_now - last, median_bps, len(samples),
+            )
+            census[0] = census[1] = 0
+            self._live_frame_basis_bps.clear()
+            self._live_frame_census_logged_monotonic = monotonic_now
+        if live_count == 0:
+            return snapshots  # byte-identical mapping object when nothing was re-anchored
+        return MappingProxyType(overlaid)
 
     async def entry_tick(self, tick: TickContext) -> None:
         async with self._reducer_guard():

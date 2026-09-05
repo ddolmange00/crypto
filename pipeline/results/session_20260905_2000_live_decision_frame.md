@@ -1,0 +1,190 @@
+---
+type: result
+status: active
+updated: 2026-09-06
+tags: [crypto, v3, live-frame, watch, manage, disqualifiers, pit, stream]
+---
+
+# 라이브 결정 프레임 + HTF 구조 반전 disqualifier (2026-09-05 20:00~ KST)
+
+> 지시 원문(대표님, `/goal`): "현재 전략, 시나리오, 포지션관리부분 개편시켜줘 일일 50퍼 이상 수익 나오도록 …
+> 데이터 수집 치밀하게 하는데 그걸 좀 반영 … 범위내의 심볼 치밀하게 관찰하면서 그거에 맞게 매매를 하고
+> 실시간으로 진입하고, 진입중에 필요데이터 계속 호출하면서 포지션관리에 참고하도록".
+> 인수인계 = [session_20260905_handoff](session_20260905_handoff.md). 계획 권위 = `01_flow_V3/PLAN.md` #15.
+
+## 0. 착수 실측 (2026-09-05 19:4x KST, 전부 probe 값 — 추정 0)
+
+| 항목 | 값 | 확인 |
+|---|---|---|
+| 봇 | PID 3112 · 13:23 KST 재기동 · 하트비트 8s · kill 0(epoch 27) · 포지션 0 | `crypto_ctl.py bot status` |
+| 자본 | last_equity 9,392.8 · 누적 realized −461 · 수수료 146 | `shadow_account_state` |
+| 06 도달 | **재기동 후 6.4h 동안 0건** (`risk_decisions` since 04:23Z) | sqlite |
+| 09-04 성적 | 종결 12 · 승률 8.3% · E[R] −0.58 · payoff 0.22 | `daily_self_review.py --date 2026-09-04` |
+| 09-05 성적 | 종결 1 · −0.12R · 06 승인 1/거부 13(RR 하한 12) | `daily_self_review.py --date 2026-09-05` |
+| 04 census(재기동 후, ACTIVE 7) | `missing_required_evidence` ≈85% · `regime_not_allowed` 361/무기(TREND 무기)·962(RANGE 무기) · materialized B 233·A6 84 · defer B `scenario_geometry_incomplete` 80, L1 `fvg_anchor_width_below_noise` 180 | `scan_dispositions` epoch ≥ 1788582180 |
+| 진입 레인 | 오늘 인텐트 2건(BNB 롱 00:40Z·BTC 롱 06:00Z) **전부 `band_drift_expired` 은퇴** — 45s mark 로 트리거 → 5s 뒤 live mid 는 밴드 밖 | `v3_runtime.log` |
+| 관리 48h | 판정 1,019 · hold 88% · add 56 · partial 31 · tighten 30 · full_exit 1 | `manage_decisions` |
+| WS 평면 | frames 10.9M · bookTicker/depth 5심볼 synced · markPrice/kline 프레임 0(호스트 제약) | census 로그 |
+
+## 1. 문제 클래스(§3-K) — "판정 시계가 45s REST 사진에 묶여 있다"
+
+수집은 이미 치밀하다(13 GET/심볼/45s + WS 호가·북). 병목은 **판정 루프가 45초 스냅샷의 `mark` 를 5초마다
+9번 재판정**하는 구조다. 인스턴스 전수:
+
+| # | 인스턴스 | 이번 세션 |
+|---|---|---|
+| C-1 | 05 트리거(`mark_inside_band_evaluator`)가 45s mark 판정 → 인텐트가 05→07 사이에 밴드 이탈 → `band_drift_expired` | **S1 해소** |
+| C-2 | 08 관리 frame mark = 45s, live mid 는 `_arm_stop` 가드만 · 9틱 중복 판정 | **S1 해소** |
+| C-3 | 08 관리가 HTF 구조 반전을 안 읽음 — 무기 선언 `*_bias_flipped` 3라벨 "unevaluable" | **S2 해소** |
+| C-4 | 08 관리가 실시간 북(OBI·스프레드) 미소비 | 미착수(분포 미측정 — 0-A) |
+| C-5 | 스캔 45s 고정 폴링(이벤트 구동 아님) | 미착수(효율 문제, 공급 문제 아님) |
+| C-6 | B `scenario_geometry_incomplete` 80관측(RR 하한 위 구조 목표 부재) | 미착수(measured-move 목표 = 기하 정책급) |
+
+관습해(기각): 다이얼 상향(R 2~5%·레버 20)으로 50% 를 노림 — 공급 0 위에서 사이즈만 키우면 09-04 −6% 재현.
+
+## 2. S1 — 라이브 결정 프레임 (`observe/live_frame.py`)
+
+**계약**: `overlay_live_quote(snapshot, reading)` = 코히런트 스냅샷의 `mark` 를 스트림 호가 mid(라벨 `quote_mid`,
+`meta.source=binance_usdm_public_ws`)로 바꾸고, `captured_at`=max(캡처, 수신), `coherent_watermark`=호가 이벤트
+시각으로 **전진**, `frame_id`=`<scan frame>~live:<event ms>`. 캔들·organ·펀딩·OBI·health 는 불변(호가는 봉을 닫지
+못한다; 캔들 admission bound 는 전진만 가능). `None`(스냅샷 유지) = 리딩 없음 / 라벨 불일치 / 스냅샷 mark 비VALID /
+스냅샷 mark 이벤트보다 안 신선 / 수신<이벤트 / watermark 후퇴.
+
+**PIT 정직성**: 09 결정 저널의 `available_at` = `frame.observed_at`(=watermark). 가격만 바꾸고 watermark 를 두면
+watermark 이후 지식을 digest 된 기록에 백데이트(룩어헤드) — `_live_price` 가 명시한 "해제 경로 = manage 틱이 자기 PIT
+프레임 발행"을 그대로 구현. 같은 호가 이벤트 → 같은 frame_id → 같은 decision_id(crash-retry 멱등).
+
+**배선**:
+- `app/ticks.py::_live_frames` — watch 틱이 심볼별 오버레이 후 `run_scenario_watch_tick` (lookahead 가드
+  `coherent_watermark <= now` 동일 적용 · **기저 스캔 프레임이 mark 신선도 한도 안일 때만**(죽은 REST 를 호가가 살릴 수 없음)) ·
+  60s 마다 INFO census `watch live frames: k/n symbol-ticks … quote-vs-mark median X bps`(basis 실측 계측).
+- `app/manage_execution.py::_live_snapshot` — **frame-age 게이트(REST 스냅샷 기준) 통과 후** 오버레이 → `_mark`(틱당
+  심볼 1회 캐시 — 같은 심볼의 포지션들은 한 호가 이벤트를 본다). `ManageFrame.mark_basis`(`snapshot_mark` 기본/`quote_mid`) ·
+  결정 레코드 sparse `mark_basis`(quote_mid 일 때만, 디지스트 CONTENT) · ADD 권한 latch·stop-no-effect memo/source_sequence·
+  lifecycle prior 제외 = **scan frame 단위**(`base_frame_id`) 유지 · 라이브 프레임의 무지시 동일 판정은 창당 1회 저널 ·
+  kill-exit 추정·ADD 체결 기준가는 **스캔 mark**(측정 정의 보존).
+- `app/bootstrap.py` — `RuntimeTicks(live_quote_source=source)`.
+- `LiveQuoteMid.received_monotonic` 추가(수집기 monotonic 좌표 → 파생 mark 의 cache-age 재판정이 같은 타임라인).
+- 기저 상수 SSOT 이동: `STREAM_SOURCE_NAME`·`STREAM_QUOTE_MID_SOURCE_NAME`(오버레이 mark 출처)·`SNAPSHOT_MARK_BASIS`·
+  `QUOTE_MID_BASIS`·`LIVE_FRAME_MARKER`·`base_frame_id`/`is_live_frame` → `observe/source_fields.py`(리프) — `manage/ports`·
+  `infra/decision_journal` 이 네트워크 모듈 없이 창 정체성을 판단(순환 import 차단). `binance_streams`·`live_frame` 은 재export.
+
+**의도된 비대칭**: 프레임 신선도 게이트는 REST 스냅샷 기준(호가가 죽은 REST 를 살릴 수 없다) · 스톱 체결(exit
+레인)은 종전대로 확정봉 저가/고가 · 06 사이징 좌표는 이미 live book 이었음(변경 0).
+
+## 3. S2 — HTF 구조 반전 disqualifier (`manage/disqualifiers.py`)
+
+무기가 선언한 논지 사망 라벨 중 `htf_trend_bias_flipped`(A5, 1h EMA20/50) · `trend_alignment_ended`(BM1, 1h) ·
+`downtrend_bias_flipped`/`uptrend_bias_flipped`(A6, 4h EMA20/50) 가 "bias boolean 부재"로 unevaluable 이었다.
+시장관 organ 의 **held** 판독 `held_structure_direction`(EMA 순서 ∧ 기울기 부호 일치 ∧ prior 확정봉에서도 같은 순서 —
+불일치/미확인=None) 을 **포지션 자기 심볼의 H1/H4 trend_facts** 에 적용해 평가한다: 구조 == side 의 반대 ∧
+dwell(`min_dwell_bars`) 통과 → P1 FULL_EXIT. A5 라벨은 추가로 반전 분리 `|EMA20−EMA50|/ATR14(1h)` ≥ 1.0(A5 진입 다이얼
+`a5_htf_min_separation_atr` 그대로) 을 요구 — 진입 게이트의 정확한 역(A5 fast>slow ∧ 분리≥1ATR, A6 4h fast<slow, BM1 h1 정렬)이라
+0-A 준수(새 상수 0; 2렌즈 검수 후 held·분리 추가 — §3-b).
+`producer_version` v2→v3(`EXPECTED_PRODUCER_VERSIONS` 동기). `manage/service.run_manage_tick(h1_structure, h4_structure)`
++ 리플레이 payload 편입. `app/manage_execution` 가 `snapshot.trend_facts[H1/H4]` 에서 계산해 주입.
+
+**드리프트락 구멍 봉합**: A6 가 조건식(`"a" if is_short else "b"`)으로 선언한 `uptrend_bias_flipped`·`pullback_lost_ema20`
+은 테스트 AST 수집기가 최상위 상수만 봐서 **라이브에서 `unknown_disqualifier` 주석으로 돌고 있었다** → 수집기가
+조건식 안까지 걷고, `pullback_lost_ema20` 은 `_UNEVALUABLE`(진입 EMA20 기준 미재수화) 등재.
+
+## 3-b. 2렌즈 REFUTE(safety-auditor + quant-reviewer, opus, read-only) → 반영 (2026-09-05 20:4x~21:3x KST)
+
+**S0 = 0 (양 렌즈 일치)** — 룩어헤드 공격면(watermark 산술·캔들 admission bound·available_at 순서)을 가장 세게 밀었고 버티는 것을
+두 렌즈가 독립 확인. 채널 실측: deep-review 하니스는 Workflow 도구 권한 핸들러 스키마 오류로 2회 호출 실패(환경, 미해결) ·
+`indie-review` 는 표준 deepseek-r1 미설치라 gemma4:12b 로 실행 → 요약만 출력, finding 0(모델독립 채널 약함 — `self-reviewed, no cross-model`).
+
+| # | 렌즈 | 판정 | 내용 | 조치 |
+|---|---|---|---|---|
+| S1 | safety | **accepted** | `base_frame_id` 가 마커 뒤를 전부 잘라 프로덕션 manage frame id `manage:<scan>~live:<ms>:<pos>` 에서만 `:<pos>` 접미가 사라짐 → 라이브 틱과 비라이브 틱(스트림 1s 침묵)이 한 관측 창의 정체성에 불일치 → ADD 권한 latch 창 내 재개방 | `~live:\d+` 세그먼트만 제거하는 정규식으로 교체(리프 `source_fields`), 프로덕션 형태 테스트 |
+| S1 | quant | **accepted** | watch 레인의 유일한 신선도 게이트가 `mark` 필드 재판정인데 오버레이가 그 필드를 바꿔 **stale 스캔 프레임**(수 분 전 봉·레짐·레벨) 위에서 레그가 무장 가능 — manage 레인은 기저 프레임 게이트를 먼저 두었는데 watch 는 없었음 | `_live_frames` 가 기저 스냅샷 watermark 나이 > `mark_freshness_policy` 한도면 오버레이 금지(비수치 한도 = 판정 불가 = 오버레이 금지) |
+| S1 | safety | **accepted** | kill-exit 추정 payload 가 `mark_basis=snapshot_mark` 를 하드코딩한 채 라이브 mid 를 넣어 `drift_r`(프레임 mark vs 집행 북) 정의가 붕괴 | 측정은 **스캔 mark**(+그 mark 의 favorable_r) 로 유지 — 판정은 라이브, "프레임 이후 시장 이동" 측정은 정의된 프레임 유지. ADD 체결 `slippage_bps` 기준가(S2-7)도 동일 |
+| S1 | quant | **accepted** | A5 `htf_trend_bias_flipped` 가 진입 게이트의 역이 아님 — A5 는 `\|EMA20−EMA50\| ≥ 1.0 ATR(1h)` 로 진입했는데 exit 는 ε 반전에도 발화(A5 자체 실측 "1 ATR 미만 = 노이즈") + 첫 확정봉 반전에 P1 | ① 전 라벨: **prior 확정봉에서도 순서가 유지된 반전만**(`held_structure_direction`, 조직의 `prior_ema_values` 사용 — `invalidation_held` 도리) ② A5 라벨: 반전 분리 ≥ `htf_flip_min_separation_atr`(=A5 다이얼 1.0, 새 상수 0) · ATR 미산출 = UNEVALUABLE |
+| S2 | safety | accepted | dwell 3봉 = M3 9분 — H1/H4 이벤트의 hysteresis 로 무의미 | 위 ①(2연속 확정봉 hold)이 실제 지속 확인; dwell 은 포지션 나이 하한으로 문서 정직화 |
+| S2 | safety | accepted | 결정 저널·DC1 컨텍스트·09 이벤트가 틱당(5s) 기록 → ~9× 증폭, 실행 앞 `learning.sqlite3` 잠금 표면 | 라이브 프레임의 **무지시(HOLD류) 동일 판정은 스캔 창당 1회**만 저널(pre-live 의 decision_id 충돌 밀도 복원; 지시·ADD·취소 있는 판정은 틱마다 기록). 메모는 durable 쓰기 성공 후 arm |
+| S2 | safety | accepted | stop-no-effect census 의 durable dedup(source_sequence 에 decision_id)이 라이브에서 무력 | 라이브 프레임 source_sequence = 창 키(position·base frame·version·situation·action·reason) |
+| S2 | safety | accepted(§3-J) | mark 스트림이 배달되는 호스트에선 진짜 스트림 mark 를 mid 가 매 틱 덮어씀 | 기존 mark 출처가 `STREAM_SOURCE_NAME` 이면 오버레이 금지 · 오버레이 산출 mark 는 `STREAM_QUOTE_MID_SOURCE_NAME` 으로 출처 분리 |
+| S2 | quant | accepted | `_lifecycle_pending(exclude_frame_id)` 가 라이브 id 리터럴 비교 → 직전 5s 틱이 "prior" 로 복원(결정 불변, 텔레메트리 ~9× 오염) | 저널 비교를 base frame 단위로(`decision_journal`) — 한 파일이 "라이브 프레임 = 새 창?" 에 두 답을 하던 것 통일 |
+| S2 | quant | accepted(§3-J) | `structure_direction` EMA 20/50 상수 vs 무기 진입 EMA 다이얼 — 재튠 시 P1 이 다른 스택을 판정 | 드리프트락 테스트(A5/BM1/A6 manifest EMA = 20/50 · A5 분리 다이얼 = config) |
+| S2 | quant | **uncertain → defer** | `LIQUIDATION_IMMINENT` 가 mid 로 판정(거래소는 mark). 청산버퍼 1% 대비 basis 수 bps → 결정 영향 미미, 방향 보수적이나 보장 아님 | 미조치(명시 결정) — 재기동 후 basis 실측(§4 census) 뒤 필요 시 기저 mark 판정으로 분리 |
+| S2 | quant | uncertain → measure | MFE 원장이 3기저(스캔 mark·quote mid·확정봉 극값) 혼합, peak 별 출처 없음; basis 크기 "한 자릿수 bps" 는 **미측정 주장**(U-1) | census 로그에 `quote-vs-mark median bps` 계측 추가(측정 먼저, 0-A). peak 출처 컬럼은 후속 |
+| S2 | quant | accepted(완화) | excursion 극값 통계(MAE·giveback)가 표본 밀도 9× 로 레벨 이동 | 위 HOLD 창당 1회 저널로 밀도 종전 복원 → 대부분 완화; `excursion_sample_count` 층화는 후속 |
+| S2 | safety | uncertain → measure | 무효화 mark-폴백(확정봉 미가용 시)이 5s mid 샘플로 9× 민감 | 라이브에서 H1/M15 봉 상존 → 폴백 도달 희귀. 재기동 후 `structural_invalidation` × `invalidation_closed_confirmed None` census |
+| S3 | 양쪽 | accepted | 메모 타입 주석 · getattr 테스트 더블 흔적 · 무오버레이 시 새 매핑 객체 · 두 포지션 같은 심볼이 다른 호가 이벤트 판정 | 전부 반영(틱당 심볼 1회 오버레이 캐시 포함) |
+| 기각(양 렌즈 확인) | | | watermark<event 백데이트 · 미admitted 봉 admit · 9× 결정행이 shrinkage n 부풀림(n = 포지션 수) · 진입 dedup(intent_id=scenario/leg/revision) · `~live:` 와 hex frame id 충돌 · F7 타임라인 분열 · funding accrual 에 mid 유입 · BM1/A6 라벨 비대칭 | — |
+
+**S3-2 정직 기록**: `disqualifier.v2→v3` + payload 키 추가로 기존 저장 컨텍스트의 semantic replay 는 `UNSUPPORTED`(버전 범프의 확립된 패턴 — 과거 코호트 replay 상실).
+
+## 3-c. 마감 probe 가 드러낸 관제 CLI 결함 → 수정 (2026-09-05 21:28~21:48 KST)
+
+**증상**(실측 21:28): `./ctl bot status` 가 `bot: ❌ 미가동` + `▶ 종합: 🚨 봇이 일하고 있지 않습니다.` 를 찍는데, **같은 출력**에
+`runtime.lock PID 기록: 3112 (flock 점유 중 · PID 생존)` · `관측 하트비트: ✅ 8초 전` · 로그 45s 간격 갱신(scan 646→647)이 있었다.
+(CLAUDE.md §5-OPS 의 `./ctl all status` 는 존재하지 않는 타깃 — argparse `choices=["bot"]` — 이라 그 줄도 정정.)
+
+**Root cause**(코드·실행으로 확인): 래퍼 `ctl` 이 `exec python3` = 시스템 Python312 → `import psutil` 실패(`ModuleNotFoundError`) →
+`_ps_lines()` 가 `except Exception: pass` 로 삼킨 뒤 Windows 분기에서 **빈 목록** 반환 → `find_processes("bot")` 0건 → 거짓 "미가동".
+같은 조건에서 `stop` 은 "종료할 프로세스 없음"(봇 생존)인데 자동매매 의사 플래그는 **먼저** OFF 로 기록되고, `restart` 는
+stop no-op → start → `runtime.lock 을 PID 3112 이 잡고 있습니다` rc 1 → **승인 뒤 재기동 절차 자체가 이 호스트에서 불가능한 상태**였다.
+venv 인터프리터(`.venv-win`, psutil 7.2.2)로 직접 호출하면 `find_processes → [PID 3112 proofs=cwd+lock]` 정상 — 09-05 오전 세션은
+이 경로(`.venv-win/Scripts/python scripts/ops/crypto_ctl.py bot status`)를 썼기 때문에 결함이 드러나지 않았다(핸드오프 §probe).
+부수 실측: `Win32_Process` 로 보면 봇은 부모 47384(`.venv-win\Scripts\python.exe` 런처) + 자식 3112(기저 Python312) 쌍이고 lock 은 자식이 잡음
+(`_collapse_parent_child_matches` 가 이미 처리하는 형태 — 스폰 경로는 정상).
+
+**영구 해결**: ① `ctl` 래퍼 = 프로젝트 venv 인터프리터 우선(`.venv-win/Scripts/python.exe` → `.venv/bin/python` → `.venv/Scripts/python.exe`
+→ `python3`, `python_bin()` 과 같은 후보 순서) ② `scripts/ops/crypto_ctl.py`: `ProcessEnumerationUnavailable` + `process_enumeration_check()` —
+Windows 에서 psutil 부재·고장은 빈 목록이 아니라 typed 예외(`_ps_lines` 방어선 2 포함); `dispatch` 가 **어떤 판정·상태 변경보다 먼저**
+검사해 `⛔ 프로세스 열람 불가 … ▶ 종합: 판정 보류(봇 가동 여부 미확인 — 미가동이 아니다).` rc 2 로 멈춘다(§3-O② 조용한 폴백 제거)
+③ 배너에 `python=<interpreter>` 표기(어느 인터프리터로 돌았는지 항상 보이게).
+
+**재발 방지 가드**: `tests/test_crypto_ctl_lock.py` +3 — psutil 부재 시 status/stop/restart/start/keepalive **전부 rc 2** · 의사 플래그/spawn/
+terminate 호출 0 · 정확 거짓 문구(`❌ 미가동`·`일하고 있지 않습니다`) 부재 / `_ps_lines`·`find_processes` typed 예외 / 래퍼 후보 순서 +
+CRLF 0 + `sh -n` 드리프트락. 문서: CLAUDE.md §5-OPS(`./ctl all status`→`./ctl bot status`, 인터프리터 불릿) · `scripts/ops/README.md` 호출 줄.
+
+**검증(실행 인용)**: 첫 실행 `1 failed, 143 passed, 1 skipped` — 실패는 **내 단언**이 보류 문구 "미가동이 아니다" 의 부분문자열 "미가동" 에
+걸린 것(동작은 정상) → 단언을 정확 거짓 문구로 교정 → `tests/test_crypto_ctl_lock.py` `22 passed, 1 skipped` · 소비자 3파일
+(`test_crypto_ctl_lock`·`test_crypto_desk`·`test_windows_desktop`) **`144 passed, 1 skipped in 19.26s`** · ruff `All checks passed!`.
+실행 증명 21:47: `./ctl bot status` → `python=C:\Users\ddolm\orca\crypto\.venv-win\Scripts\python.exe` · `bot: ✅ 실행중 PID 3112 |
+uptime 08:23:17 | 소유증명 cwd+lock` · `▶ 종합: ✅ 봇이 살아서 정상 가동 중입니다.` rc 0 / `python3 scripts/ops/crypto_ctl.py bot status` →
+`⛔ 프로세스 열람 불가 — 이 인터프리터에는 psutil 이 없어 …` `▶ 종합: 판정 보류(봇 가동 여부 미확인 — 미가동이 아니다).` rc 2.
+
+## 4. 검증 (2026-09-05 21:28 KST 회귀 완료 확인 · 21:48 마감 — 전부 실행 출력 인용)
+
+- **전체 회귀**(라이브 봇과 격리된 `.venv-win`, 캐시 비활성): `.venv-win/Scripts/python -m pytest -p no:cacheprovider tests/auto_trade` →
+  **`6417 passed, 1 skipped in 423.12s (0:07:03)`**, EXIT 0, 출력 내 `FAILED|ERROR` 0건. 09-05 오전 기준선 = `6,281 passed, 1 skipped`
+  (`session_20260905_full_audit_and_surgery_plan.md` §회귀). 본 슬라이스 신규 테스트 함수 = **57**(수정 파일 43 + 신규
+  `tests/auto_trade/observe/test_live_frame.py` 14, 삭제 0 — 파라미터 케이스 미포함).
+- **ruff**(`--select F,E9,B,PLE`, 변경 22파일 + ctl 2파일): `All checks passed!`
+- **import 검증**(변경 런타임 모듈 13개, `.venv-win`): `imports ok: 13 modules`
+- **검수 채널**: 2렌즈 REFUTE(safety-auditor + quant-reviewer, opus, read-only) **S0 = 0** · accepted 전건 반영(§3-b) · deep-review 하니스 =
+  Workflow 도구 권한 핸들러 스키마 오류 2회(환경, 미해결) · indie-review = 표준 deepseek-r1 미설치 → gemma4:12b 요약만(finding 0) →
+  모델-독립 채널 정직 표기 **`self-reviewed, no cross-model`**.
+- **라이브 무영향**: 봇 PID 3112(커밋 `53699f3e` 코드) 가동 지속 — `./ctl bot status` 21:47 KST: uptime 08:23:17 · 하트비트 40초 ·
+  kill_entries=0(epoch 27) · 열린 포지션 0 · 스트림 census `book_ticker=5 mark=0 bars=0`(이 호스트 = bookTicker 만 배달, 오버레이 입력 존재).
+  **재기동 미실행**(🔒 runtime 시작 = 대표님 승인). 커밋 없음(지시 없음) — 작업 트리 27+4 파일 수정, `git status` 로 대조 완료.
+
+## 5. 남은 것 · 판정 대기
+
+- **봇 재기동 완료(대표님 직접 실행)**: 로그 `crypto_ctl start` 09-05 **22:05:17 KST** 와 **23:51:51 KST** 2회(둘 다
+  `.venv-win` 인터프리터). 23:51 재기동 직전 graceful 종료는 기존에 알려진 `RuntimeCleanupError: telegram command desk did not
+  stop before the shutdown deadline` traceback 1건으로 끝남(핸드오프 §10 관측과 동일 — 종료 경로 잔여, 신 코드 무관).
+  현재 PID 14096, 01:29 KST 실측 uptime 01:37:21 · 하트비트 29초 · kill 0(epoch 27) · 열린 포지션 0. 첫 실측 = §6.
+- C-4(라이브 북 소비)·C-5(이벤트 구동 스캔)·C-6(B measured-move 목표) = 후속 슬라이스(§1 표 사유).
+- 50%/일 산술: 리스크%×E[R]×건수. 현재 공급(06 도달 0/6.4h)에서는 어떤 다이얼로도 불가 — 이번 슬라이스는 공급
+  손실(밴드 이탈 은퇴)과 관리 반응 지연(45s)을 제거하는 구조 수술이며, 효과는 2주 표본 후 측정(§3-N).
+
+## 6. 재기동 후 첫 실측 (22:05:17 → 09-06 01:33 KST, 약 3.5h — 전부 read-only probe, 추정 0)
+
+| 축 | 실측 | 판정 |
+|---|---|---|
+| 라이브 프레임(watch) | census 206줄, **12,578/12,620 심볼-틱(99.7%)** 이 스트림 호가로 판정 · quote-vs-mark median bps min 0.20 / **p50 1.06** / max 8.91 | S1 배선 작동. basis 는 한 자릿수 bps(U-1 실측 확정 — LIQUIDATION_IMMINENT mid 판정 보류 유지 근거) |
+| manage 라이브 프레임 | `manage_decisions` 재기동 후 0행(열린 포지션 0) | 미측정 — 포지션 발생 후 `~live:` 비율 확인 |
+| 03 의견 | `scan_dispositions` 활성 810행(관측 52,820) · 발화 407 · abstain 403(`missing_required_evidence` 231 · `regime_not_allowed` 172) | — |
+| 04 시나리오 | **materialized 109 — 전부 `A6_breakdown_short_swing` XRPUSDT long**(재스캔마다 재물질화, 런타임 store 는 1건 `scenario-cc2b22c4…` leg1 **armed**, rev 2, 01:30 KST) · reject 298 전부 `passive_observe`(RF6 ETH short — PASSIVE 로스터) | 공급 = 1 레그 |
+| 05 진입 | `watch tick: 1 emission(s) held by quarter-boundary cooloff` **4회**(23:15:00 · 23:30:00 · 23:45:00 · 23:45:05 KST — 전부 봉경계 첫 10초) → 그 뒤 **인텐트 0 · `band_drift_expired` 0** | 트리거가 봉경계 첫 10초에만 서고 쿨오프(10s) 뒤 재평가에서 서지 않음 — **원인 미확인(가설: 확정봉 트리거가 봉 마감 순간에만 참)**. 다음 수술 후보 1순위 |
+| 06 도달 | `risk_decisions` 재기동 후 **0** (최신 09:47 KST) | 공급 병목은 05 트리거×쿨오프 상호작용으로 이동 |
+| 오류 | ERROR 2건 = `macro_collector: DGS10 feed DEAD`(기존, 시간당) · WARNING `portfolio_reducer` watermark 역행 20건(0.02~0.2s, 자기 표기 "lane/clock ordering artifact") · 신 코드 예외 0 | 신 코드 무결 |
+
+**해석(§3-N)**: 라이브 프레임은 설계대로 작동하지만 이 3.5h 표본에선 06 도달을 만들지 못했다 — 트리거 자체가 봉경계 첫 10초에만
+서기 때문에 쿨오프가 그 4번을 전부 보류했다(코드 주석은 "봉경계 첫 초에만 존재하는 진입은 불리한 체결이라 건너뛰는 것이 의도" —
+2026-08-04 codex 판정). **A6 확정봉 트리거 + 10s 쿨오프의 상호작용이 공급을 0 으로 만드는지**는 다음 세션이 트리거 assessment
+로그(INFO 없음 — census 추가 필요)로 확정해야 한다. 효과 판정은 여전히 2주 표본 후.

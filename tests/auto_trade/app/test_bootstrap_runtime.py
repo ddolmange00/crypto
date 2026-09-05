@@ -121,6 +121,10 @@ def test_build_runtime_assembles_every_port(tmp_path) -> None:
     assert assembled.weapons.weapon_ids  # discovered arsenal wired in
     # Manual and scheduled scans share RuntimeTicks' tracked single-flight port.
     assert assembled.controller._scan_runner == assembled.ticks.scan_tick
+    # Live decision frame (2026-09-05): the watch tick re-anchors snapshots on the SAME stream-backed
+    # source the entry/manage lanes read — one quote seam, no second source.
+    assert assembled.ticks._live_quote_source is assembled.source
+    assert callable(getattr(assembled.source, "live_quote_mid", None))
 
 
 def test_fee_co_injection_is_the_real_path(tmp_path) -> None:

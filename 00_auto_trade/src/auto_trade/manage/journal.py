@@ -74,7 +74,8 @@ from auto_trade.manage.models import (
     Situation,
     SituationFact,
 )
-from auto_trade.manage.ports import ManageFrame
+from auto_trade.manage.ports import MARK_BASES, ManageFrame
+from auto_trade.observe.source_fields import SNAPSHOT_MARK_BASIS
 from auto_trade.manage.signal_flow import SignalFlowCensus, SignalFlowExcess
 from auto_trade.manage.outlook import PositionOutlook
 from auto_trade.scenario.edge import CellKey
@@ -419,6 +420,13 @@ class ManageDecisionRecord:
     charter_rho: Optional[float] = None
     charter_phi: Optional[float] = None
     charter_floor_r: Optional[float] = None
+    # ---- Live decision frame (2026-09-05, ``observe/live_frame``) ---------------------------------
+    # WHICH price definition the frame's ``mark_price`` (hence ``favorable_r`` / the directive
+    # geometry) was judged on. Recorded ONLY when the frame was re-anchored on the stream quote
+    # (``quote_mid``); absent = the coherent snapshot's premiumIndex mark — the only value before
+    # this slice, so every pre-slice row and every snapshot-mark decision keep the exact byte shape.
+    # CONTENT (inside the digest): a pure function of the frame's own identity, never re-read state.
+    mark_basis: Optional[str] = None
     # ---- S7 SignalFlow census (2026-07-27) -------------------------------------------------------
     # WHAT the strategy layer was saying about THIS symbol while this decision was taken: how many
     # distinct scenario evidences arrived in the position's signal window agreeing with it
@@ -632,6 +640,13 @@ class ManageDecisionRecord:
         self._normalize_expected_protection_topology()
         self._normalize_cell_axes()
         self._normalize_charter_census()
+        if self.mark_basis is not None:
+            if self.mark_basis not in MARK_BASES:
+                raise ValueError(f"mark_basis must be one of {sorted(MARK_BASES)}")
+            if self.mark_basis == SNAPSHOT_MARK_BASIS:
+                # The snapshot mark is the implicit default; storing it explicitly would fork two byte
+                # shapes for one meaning (a digest of the same decision would differ by presence).
+                object.__setattr__(self, "mark_basis", None)
         self._normalize_signal_census()
         self._validate_signal_excess()
         self._validate_conviction_pair()
@@ -1004,6 +1019,9 @@ def build_decision_record(
         charter_rho=None if charter is None else charter.rho,
         charter_phi=None if charter is None else charter.phi,
         charter_floor_r=None if charter is None else charter.floor_r,
+        # Live decision frame: the price definition this tick judged on (the record's own
+        # ``__post_init__`` folds the implicit snapshot-mark default back to absent).
+        mark_basis=frame.mark_basis,
         signal_same_count=None if signal_flow is None else signal_flow.same_count,
         signal_same_weapons=None if signal_flow is None else signal_flow.same_weapons,
         signal_opposite_count=(
@@ -1497,6 +1515,8 @@ _SPARSE_KEYS: Tuple[str, ...] = (
     "charter_rho",
     "charter_phi",
     "charter_floor_r",
+    # Live decision frame basis — CONTENT (inside the digest): a pure function of the frame identity.
+    "mark_basis",
     # S7 signal census — sparse like the rest, but PROVENANCE (see ``_PROVENANCE_KEYS`` above): it is
     # durable state that legitimately advances between two ticks of one frame.
     "signal_same_count",
@@ -1661,6 +1681,8 @@ def deserialize_decision_record(encoded: str) -> ManageDecisionRecord:
         charter_rho=payload.get("charter_rho"),
         charter_phi=payload.get("charter_phi"),
         charter_floor_r=payload.get("charter_floor_r"),
+        # Live decision frame basis: absent -> None (= the coherent snapshot's mark).
+        mark_basis=payload.get("mark_basis"),
         # S7 signal census: absent -> None (a pre-slice row, or a tick with no measurable flow).
         signal_same_count=payload.get("signal_same_count"),
         signal_same_weapons=payload.get("signal_same_weapons"),

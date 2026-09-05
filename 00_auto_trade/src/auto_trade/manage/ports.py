@@ -27,8 +27,12 @@ from datetime import datetime
 from typing import Optional
 
 from auto_trade.manage.charter import PositionManagementCharter
+from auto_trade.observe.source_fields import QUOTE_MID_BASIS, SNAPSHOT_MARK_BASIS
 from auto_trade.scenario.models import ExitPolicy
 from auto_trade.strategy.models import Side
+
+#: The two price definitions a frame's ``mark_price`` may be on (``observe/live_frame`` labels).
+MARK_BASES = frozenset({SNAPSHOT_MARK_BASIS, QUOTE_MID_BASIS})
 
 
 def _require_aware(value: datetime, name: str) -> None:
@@ -258,6 +262,13 @@ class ManageFrame:
     # conservative protect-or-exit. Defaults False (no manual flatten), so a frame that never sets it
     # is byte-identical to the pre-Slice-9 contract.
     kill_exit_manual_origin: bool = False
+    # Live decision frame (2026-09-05, ``observe/live_frame``): WHICH price definition
+    # ``mark_price`` is on. ``snapshot_mark`` = the coherent scan snapshot's premiumIndex mark (the
+    # only value before this slice — the default, so every existing construction is byte-identical);
+    # ``quote_mid`` = the stream plane's <=1s top-of-book mid the manage tick re-anchored the frame
+    # on. A consumer that records the price records this beside it (decision journal) — a mid is not
+    # a mark and the two must never be conflated silently.
+    mark_basis: str = SNAPSHOT_MARK_BASIS
 
     def __post_init__(self) -> None:
         frame_id = self.frame_id.strip()
@@ -276,7 +287,9 @@ class ManageFrame:
         _require_non_negative(self.protected_quantity, "protected_quantity")
         if not isinstance(self.position, PositionSnapshot):
             raise ValueError("position must be a PositionSnapshot")
+        if self.mark_basis not in MARK_BASES:
+            raise ValueError(f"mark_basis must be one of {sorted(MARK_BASES)}")
         object.__setattr__(self, "frame_id", frame_id)
 
 
-__all__ = ["ManageFrame", "PositionSnapshot"]
+__all__ = ["MARK_BASES", "ManageFrame", "PositionSnapshot"]

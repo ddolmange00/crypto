@@ -1,7 +1,7 @@
 ---
 type: board
 status: active
-updated: 2026-09-03
+updated: 2026-09-06
 tags: [crypto, phase, roadmap, ssot]
 ---
 
@@ -17,7 +17,7 @@ tags: [crypto, phase, roadmap, ssot]
 | Field | Value |
 |---|---|
 | Active Phase | **Phase 2-G0 — promotion-grade evidence closure.** F축은 2026-08-18 완료했고, 중단한 5년 Replay 캠페인의 런·데이터셋·Replay Lab은 보존한다. **2026-09-03 현재 실행선은 실가동 관제·라이브 결함 수술로 옮겨가 있다**(봇 paper-shadow 실가동 중) — 아래 promotion-grade 큐는 그대로 열린 이월이다. |
-| Immediate next task | **(09-05 오전) +30%/일 캠페인 3차 = 부검·갈아엎기 배치 1~3 가동(07:38 KST) + 2렌즈 검수 교정 반영(회귀 → 커밋 → 재기동):** 시장관 층(BTC bias·RS 선별·노출 예산 R 단위/gross 3R)·06 RR 게이트(불리한 진입가 앵커, 진입+ADD 레인)·로스터 ACTIVE 7/PASSIVE 12(+04 강등무기 deny-list)·공개 WS 평면(이 호스트 = bookTicker/depth 만)·excursion 기반 유동 관리·일일 자가복기 00:05 KST. 다음 = 일일 리포트로 06 deny/04 defer census·E[R] **2주 표본 실측**(공급 축소 5중 복합 감시) → κ 정규화 분모·giveback 자체 k·RS 초과수익 분모 교정 → keepalive 활성(control 레지스트리, 타 세션) → 공격 티어 다이얼·`max_daily_loss_fraction`(대표님 판정) → 결함 B 수술 → P2-D0/I10a → O6 → M7 → D1. 증거 = `pipeline/results/session_20260905_full_audit_and_surgery_plan.md` |
+| Immediate next task | **(09-05 저녁) 캠페인 4차 = 라이브 결정 프레임(watch/manage 가 45s 스냅샷 mark 대신 ≤1s 스트림 호가 mid 를 PIT-정직하게 판정) + HTF 구조 반전 disqualifier — 코드·회귀·2렌즈 검수 반영 완료, 봇 재기동 완료(대표님 직접, 09-05 22:05·23:51 KST) — 첫 3.5h 실측: watch 심볼-틱 99.7% 스트림 호가 판정(median 1.06 bps) · 04 물질화 109(전부 A6 XRP long) · 05 봉경계 쿨오프 hold 4 → 인텐트 0 · 06 도달 0 → 다음 수술 1순위 = 05 트리거×쿨오프 상호작용(원인 미확인)**(`01_flow_V3/PLAN.md` #15 · 증거 `pipeline/results/session_20260905_2000_live_decision_frame.md` §6; 대표님 북극성 = **일일 +50% 이상**). 그 앞 3차 = **(09-05 오전) +30%/일 캠페인 3차 = 부검·갈아엎기 배치 1~3 가동(07:38 KST) + 2렌즈 검수 교정 반영(회귀 → 커밋 → 재기동):** 시장관 층(BTC bias·RS 선별·노출 예산 R 단위/gross 3R)·06 RR 게이트(불리한 진입가 앵커, 진입+ADD 레인)·로스터 ACTIVE 7/PASSIVE 12(+04 강등무기 deny-list)·공개 WS 평면(이 호스트 = bookTicker/depth 만)·excursion 기반 유동 관리·일일 자가복기 00:05 KST. 다음 = 일일 리포트로 06 deny/04 defer census·E[R] **2주 표본 실측**(공급 축소 5중 복합 감시) → κ 정규화 분모·giveback 자체 k·RS 초과수익 분모 교정 → keepalive 활성(control 레지스트리, 타 세션) → 공격 티어 다이얼·`max_daily_loss_fraction`(대표님 판정) → 결함 B 수술 → P2-D0/I10a → O6 → M7 → D1. 증거 = `pipeline/results/session_20260905_full_audit_and_surgery_plan.md` |
 | V3 target runtime | `paper-shadow @ mainnet public data` (주문·서명 코드 0) |
 | V2 cutover state | 운영 cutover 완료(07-20 05:04) — V2 봇 중단 · V2 코드는 `5dbc104`로 전면 purge(대표님 지시 선집행) |
 | Mainnet/live trading | 영구 차단 — 공개 시장데이터 읽기만 허용 |
@@ -27,7 +27,8 @@ Phase 1(V3 이론적 완성)은 2026-07-20 완료됐고(§4 게이트 7/7), 같�
 운영 cutover가 이뤄졌다(V2 봇 중단). 이후 07-20 대표님 지시로 V2 코드·데이터·테스트가 `5dbc104`로 전면
 purge됐다. 최신 증거 = 슬라이스 42 전체(a~j)·M9-a/b/c 학습 귀인(`1bb4e22`·`87d3df6`)과
 슬라이스 43 TP/SL 판단구역·구조 목표 비용 하한·ADD retry 원자성 봉합이다. 최신 저장된 전체 회귀 증거는
-F축 완료 세션의 **`5935 passed, 1 skipped`**(2026-08-18)이며, 이후 변경은 각 슬라이스의 표적 검증과
+캠페인 4차 세션의 **`6417 passed, 1 skipped`**(2026-09-05, `tests/auto_trade`,
+`pipeline/results/session_20260905_2000_live_decision_frame.md` §4)이며, 이후 변경은 각 슬라이스의 표적 검증과
 최종 전체 회귀로 다시 증명한다.
 
 **2026-09-03 실행선 실측.** 봇이 paper-shadow 로 실가동 중이고(하트비트 정상·kill_entries=0·열린 포지션 2),

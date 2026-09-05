@@ -534,3 +534,33 @@ def test_market_view_rejects_a_naive_timestamp():
             reasons=(),
             revision=0,
         )
+
+
+# ── held structure direction (2026-09-05): the P1 disqualifiers' persistence-confirmed reading ─
+
+
+def _held(fast, slow, slope, prior):
+    return TrendFacts(
+        ema_periods=(STRUCTURE_EMA_FAST, STRUCTURE_EMA_SLOW),
+        ema_values=(fast, slow),
+        prior_ema_values=prior,
+        slope_lookback=20,
+        slope_atr_per_bar=slope,
+    )
+
+
+def test_held_structure_direction_requires_the_prior_bar_to_agree():
+    from auto_trade.observe.market_view import held_structure_direction
+
+    # flipped DOWN on the newest bar AND already DOWN on the prior bar -> a held reading
+    assert held_structure_direction(_held(99.0, 101.0, -0.3, (99.5, 100.5))) == BIAS_DOWN
+    # a FRESH flip (prior bar still UP) is provisional -> None (single-bar reading, never a P1)
+    assert held_structure_direction(_held(99.0, 101.0, -0.3, (101.0, 99.0))) is None
+    # an ambiguous newest bar (order DOWN, slope UP) is None regardless of the prior bar
+    assert held_structure_direction(_held(99.0, 101.0, +0.3, (99.5, 100.5))) is None
+    # no prior stack (older producer / short window) cannot confirm -> None
+    assert held_structure_direction(_held(99.0, 101.0, -0.3, ())) is None
+    assert held_structure_direction(_held(99.0, 101.0, -0.3, (None, 100.5))) is None
+    # the unconfirmed reading is still available where a single bar suffices (the bias organ)
+    assert structure_direction(_held(99.0, 101.0, -0.3, (101.0, 99.0))) == BIAS_DOWN
+    assert held_structure_direction(None) is None

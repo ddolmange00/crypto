@@ -25,7 +25,7 @@ Discipline (mirrors the hard/soft classifiers, `#`ordered by priority):
    (:func:`known_disqualifier_labels`) makes a *new* weapon's unmapped label fail at dev time. It is
    never turned into a P1 fact on its own — that would be a fabricated hard exit.
 
-## Evaluable subset (this slice) — 5 labels, 2 families
+## Evaluable subset — 9 labels, 3 families
 
 * regime (2): ``trend_regime_started`` (current primary_regime == TREND with a RESOLVABLE non-trend
   birth), ``range_regime_ended`` (born RANGE, current DEFINITIVELY == TREND — a reversible TRANSITION
@@ -35,14 +35,32 @@ Discipline (mirrors the hard/soft classifiers, `#`ordered by priority):
   inside the normal band. Two P1-hair-trigger guards (grok S1): a HYSTERESIS margin shrinks the fire
   band toward neutral (fire only on a confirmed deep normalization, not a boundary flutter), and a
   min-dwell-bars gate blocks a fire in the first bars after entry (missing bar count -> abstain).
+* HTF-structure flipped (4, 2026-09-05 — 대표님 "진입중에 필요데이터 계속 호출하면서 포지션관리에
+  참고"): ``htf_trend_bias_flipped`` (A5: 1h EMA20/50 premise) / ``trend_alignment_ended`` (BM1: 1h
+  EMA20/50 premise) read the H1 structure; ``downtrend_bias_flipped`` / ``uptrend_bias_flipped`` (A6:
+  4h EMA20/50 premise) read the H4 structure. The input is the snapshot's OWN DC-4 ``TrendFacts``
+  reduced by ``observe/market_view.held_structure_direction`` — the EMA ORDER (20 vs 50) AND the SIGN
+  of the ATR-normalized slope must AGREE on the newest closed bar AND the order must already have
+  HELD on the prior closed bar (the organ's ``prior_ema_values``), else the reading is ``None``
+  (ambiguous or unconfirmed ⇒ abstain). Fires only when that direction is the OPPOSITE of the position
+  side: the exact inversion of the entry gate these weapons required (A5 ``a5_htf_trend_alignment``
+  fast>slow for LONG **with** ``|EMA20-EMA50| >= 1.0 ATR(1h)``; A6 4h fast<slow for SHORT; BM1
+  ``h1_ema_fast``/``h1_ema_slow`` alignment). A5's label therefore ALSO requires the inverted
+  separation to clear A5's own floor (``htf_flip_min_separation_atr`` = A5's dial, no new constant);
+  BM1/A6 entered on bare ordering, so their inverse is bare ordering. The former "needs a dedicated
+  bias boolean" deferral is resolved by that boolean now existing as an observation (the market-view
+  organ), NOT by the soft-momentum conflation the deferral warned against. Hair-trigger guards, in
+  order of weight: two consecutive closed HTF bars with the inverted order (the ``invalidation_held``
+  doctrine — a single-bar flip is provisional), slope-sign agreement, A5's separation floor, and the
+  SAME ``min_dwell_bars`` post-entry gate the positioning family uses (3 manage bars ≈ 9 min — a
+  position-age floor, NOT the persistence confirmation; that is the two-bar hold).
 
-## Unevaluable (this slice) — 26 labels, deferred honestly
+## Unevaluable (this slice) — 24 labels, deferred honestly
 
-See ``_UNEVALUABLE``: HTF-bias flips (need a dedicated bias boolean; soft-momentum conflation would
-dualize + hair-trigger P1), two positioning hair-triggers (flat-pocket / taker fade-side), the whole
+See ``_UNEVALUABLE``: two positioning hair-triggers (flat-pocket / taker fade-side), the whole
 structure/geometry/volume family whose entry-time anchors (FVG far edge, projected trendline, session
-POC, pattern boundary, impulse origin, RVOL baseline, …) are not rehydrated into the manage frame,
-AND the four execution-cost-consumed aliases. The cost family is deferred (not approximated) because
+POC, pattern boundary, impulse origin, RVOL baseline, the entry EMA20 reference, …) are not
+rehydrated into the manage frame, AND the four execution-cost-consumed aliases. The cost family is deferred (not approximated) because
 a manage-time "remaining distance to ``targets[0]`` < round-trip fee" check preempts the DESIGNED
 partial-then-runner flow (SIGNAL_DECAY / structure partials since S3; the runtime always banks only
 a partial at the first target — ``tp1_scaleout ∈ [0.3, 0.7]``, payoff.py), so ``targets[0]`` is a
@@ -70,6 +88,7 @@ from auto_trade.manage.evaluations import (
 )
 from auto_trade.manage.ports import ManageFrame
 from auto_trade.manage.soft_facts import _finite
+from auto_trade.observe.market_view import BIAS_DOWN, BIAS_UP
 from auto_trade.observe.models import MarketRegime
 from auto_trade.strategy.models import Side
 
@@ -113,6 +132,14 @@ class DisqualifierConfig:
     # The exact 0.5 is a conservative safety margin whose precise value is a 09-IC forward-tuning
     # dial, not an intuited threshold.
     hysteresis_factor: float = 0.5
+    # HTF-structure-flipped, A5 label only (2026-09-05 quant/safety REFUTE): A5 ENTERED only when
+    # ``|EMA20-EMA50| / ATR14(1h) >= a5_htf_min_separation_atr`` (weapons/A5_htf_day_pullback/
+    # detectors.py — the WPN-1 floor, with an in-repo cross-symbol measurement that separation below
+    # ~1 ATR is "indistinguishable from noise"). The faithful INVERSE is therefore "opposed by at
+    # least that separation", not "opposed by epsilon". Same value as A5's own dial (1.0) — the
+    # weapon's entry-gate value, never a new constant; a re-tune of A5's dial must re-tune this one
+    # (drift-lock test in tests/auto_trade/manage/test_disqualifiers.py).
+    htf_flip_min_separation_atr: float = 1.0
     # Minimum confirmed bars held before a positioning P1 may fire (post-entry flutter guard). A
     # position that just opened has not had time to prove the normalization is durable, so a
     # positioning disqualifier waits ``min_dwell_bars`` confirmed bars. Missing bar count (legacy /
@@ -151,6 +178,14 @@ class DisqualifierConfig:
             raise ValueError("hysteresis_factor must be in (0, 1] (it may only shrink the fire band)")
         if isinstance(self.min_dwell_bars, bool) or not isinstance(self.min_dwell_bars, int) or self.min_dwell_bars < 0:
             raise ValueError("min_dwell_bars must be a non-negative integer")
+        sep = self.htf_flip_min_separation_atr
+        if (
+            isinstance(sep, bool)
+            or not isinstance(sep, (int, float))
+            or not math.isfinite(sep)
+            or sep < 0.0
+        ):
+            raise ValueError("htf_flip_min_separation_atr must be finite and non-negative")
 
 
 @dataclass(frozen=True)
@@ -167,6 +202,13 @@ class _DisqInput:
     crowd_divergence_z: Optional[float]
     bars_held: Optional[int]
     config: DisqualifierConfig
+    # HTF structural direction of the position's OWN symbol — ``observe/market_view.structure_direction``
+    # over the snapshot's H1 / H4 ``TrendFacts`` (``"up"`` / ``"down"`` / None = ambiguous or absent).
+    h1_structure: Optional[str] = None
+    h4_structure: Optional[str] = None
+    # ``|EMA20-EMA50| / ATR14(1h)`` at the frame — the magnitude A5's entry gate floors; None = the
+    # H1 stack or ATR was unavailable (the A5 label then stays UNEVALUABLE, never fires).
+    h1_separation_atr: Optional[float] = None
 
 
 def _fmt(value: float) -> str:
@@ -260,6 +302,48 @@ def _crowd_divergence_normalized(ctx: _DisqInput) -> Optional[str]:
     return None
 
 
+# --------------------------------------------------------- HTF-structure flipped (2026-09-05)
+# The premise every trend-continuation weapon entered on — "the higher timeframe's EMA20/50 stack is
+# ordered in my direction" — has INVERTED on the symbol's own closed bars. The reading is the
+# market-view organ's ``structure_direction`` (EMA order AND slope sign must agree; disagreement =
+# None = abstain), so a flip is a slow, unambiguous structural event, not a tick flutter. Fires only
+# on the exact opposite of the side (LONG dies on "down", SHORT dies on "up"); the dwell gate is the
+# same post-entry flutter guard the positioning family uses (missing bars -> abstain).
+
+
+def _opposite_of(side: Side) -> str:
+    return BIAS_DOWN if side is Side.LONG else BIAS_UP
+
+
+def _htf_structure_flipped(
+    ctx: _DisqInput, structure: Optional[str], timeframe_label: str
+) -> Optional[str]:
+    if structure not in (BIAS_UP, BIAS_DOWN) or not _dwell_ok(ctx):
+        return None
+    if structure != _opposite_of(ctx.side):
+        return None
+    return f"{timeframe_label}_structure={structure},side={ctx.side.value},bars={ctx.bars_held}"
+
+
+def _h1_structure_flipped(ctx: _DisqInput) -> Optional[str]:
+    return _htf_structure_flipped(ctx, ctx.h1_structure, "h1")
+
+
+def _h4_structure_flipped(ctx: _DisqInput) -> Optional[str]:
+    return _htf_structure_flipped(ctx, ctx.h4_structure, "h4")
+
+
+def _a5_htf_bias_flipped(ctx: _DisqInput) -> Optional[str]:
+    """A5's label: the H1 flip must ALSO clear A5's own separation floor (see the config field)."""
+    base = _h1_structure_flipped(ctx)
+    if base is None:
+        return None
+    separation = _finite(ctx.h1_separation_atr)
+    if separation is None or separation < ctx.config.htf_flip_min_separation_atr:
+        return None
+    return f"{base},sep_atr={_fmt(separation)}"
+
+
 # ----------------------------------------------------------------- registry
 
 _REGISTERED: Mapping[str, Callable[[_DisqInput], Optional[str]]] = {
@@ -268,18 +352,30 @@ _REGISTERED: Mapping[str, Callable[[_DisqInput], Optional[str]]] = {
     "funding_extreme_normalized": _funding_extreme_normalized,
     "lsr_extreme_normalized": _lsr_extreme_normalized,
     "crowd_divergence_normalized": _crowd_divergence_normalized,
+    # HTF-structure flipped — label -> the timeframe of the premise the declaring weapon entered on
+    # (A5 / BM1 = 1h EMA20/50; A6 = 4h EMA20/50; see the module docstring). A5's label additionally
+    # carries A5's own separation floor (``htf_flip_min_separation_atr``).
+    "htf_trend_bias_flipped": _a5_htf_bias_flipped,
+    "trend_alignment_ended": _h1_structure_flipped,
+    "downtrend_bias_flipped": _h4_structure_flipped,
+    "uptrend_bias_flipped": _h4_structure_flipped,
+}
+
+#: Which structure input each HTF label reads — the single table the missing-reason report and the
+#: registry above share, so a label can never be registered on one timeframe and reported on another.
+_HTF_LABEL_TIMEFRAME: Mapping[str, str] = {
+    "htf_trend_bias_flipped": "h1",
+    "trend_alignment_ended": "h1",
+    "downtrend_bias_flipped": "h4",
+    "uptrend_bias_flipped": "h4",
 }
 
 # Declared labels that are intentionally NOT evaluated this slice, each with the honest reason. They
 # are known (so the drift-lock test passes) but never fire — the P1 lane is a visible paper tiger for
 # the weapons that declare only these, until a follow-up slice rehydrates the missing anchors.
 _UNEVALUABLE: Mapping[str, str] = {
-    # HTF-bias flips — need a dedicated bias boolean; the only manage-time proxy is the continuous
-    # soft-momentum evidence (a P3 conviction read), and driving a P1 hard exit from it would both
-    # dualize that soft signal and hair-trigger P1 on a healthy pullback.
-    "htf_trend_bias_flipped": "needs an HTF trend-bias boolean (soft-momentum conflation = P1 misfire)",
-    "downtrend_bias_flipped": "needs an HTF trend-bias boolean (soft-momentum conflation = P1 misfire)",
-    "trend_alignment_ended": "needs an HTF trend-alignment boolean (soft-momentum conflation = P1 misfire)",
+    # (HTF-bias flips moved to ``_REGISTERED`` 2026-09-05 — the "dedicated bias boolean" they waited
+    # for now exists as the market-view structure organ; see the module docstring.)
     # Positioning hair-triggers — cross a near-neutral band of a mean-oscillating field with no
     # weapon-provided noise margin; a bare crossing would hair-trigger a P1 full-exit.
     "funding_left_flat_pocket": "crossing a near-zero funding flat band is a P1 hair-trigger (no hysteresis)",
@@ -307,6 +403,9 @@ _UNEVALUABLE: Mapping[str, str] = {
     "level_target_became_unavailable": "needs the pattern-retest level anchors (not rehydrated)",
     "impulse_origin_failed": "needs the entry impulse-origin anchor (not rehydrated)",
     "dead_cat_bounce_reclaimed_ema20": "needs the entry EMA20 reference (not rehydrated)",
+    # A6 LONG mirror of the line above (declared through a conditional expression the drift lock
+    # could not see until 2026-09-05 — it ran as an ``unknown_disqualifier`` annotation before).
+    "pullback_lost_ema20": "needs the entry EMA20 reference (not rehydrated)",
     # Volume — need the entry relative-volume baseline (the RVOL reference at detection).
     "relative_volume_faded": "needs the entry relative-volume baseline (not rehydrated)",
     "flip_relative_volume_faded": "needs the entry relative-volume baseline (not rehydrated)",
@@ -374,6 +473,18 @@ def _registered_missing_reason(label: str, ctx: _DisqInput) -> Optional[str]:
             return "crowd_divergence_unavailable"
         if ctx.bars_held is None:
             return "bars_held_unavailable"
+    elif label in _HTF_LABEL_TIMEFRAME:
+        timeframe = _HTF_LABEL_TIMEFRAME[label]
+        structure = ctx.h1_structure if timeframe == "h1" else ctx.h4_structure
+        if structure not in (BIAS_UP, BIAS_DOWN):
+            # absent organ (no H1/H4 trend facts on the frame), an ambiguous stack (EMA order and
+            # slope sign disagree) or a flip not yet HELD on the prior closed bar — all are "cannot
+            # state a confirmed direction", never a fire.
+            return f"{timeframe}_structure_unavailable"
+        if label == "htf_trend_bias_flipped" and _finite(ctx.h1_separation_atr) is None:
+            return "h1_separation_unavailable"
+        if ctx.bars_held is None:
+            return "bars_held_unavailable"
     return None
 
 
@@ -388,8 +499,18 @@ def evaluate_disqualifier_situations(
     crowd_divergence_z: Optional[float] = None,
     bars_held: Optional[int] = None,
     config: Optional[DisqualifierConfig] = None,
+    h1_structure: Optional[str] = None,
+    h4_structure: Optional[str] = None,
+    h1_separation_atr: Optional[float] = None,
 ) -> ProducerEvaluationBatchV1:
     """Evaluate every declared disqualifier and its aggregate without collapsing missing to false.
+
+    ``h1_structure`` / ``h4_structure`` (2026-09-05) are the symbol's own HTF structural directions
+    (``observe/market_view.held_structure_direction`` over the frame's H1 / H4 trend facts — ``"up"`` /
+    ``"down"`` / ``None``; the caller passes the HELD reading so a flip has persisted on the prior
+    closed bar too) and ``h1_separation_atr`` is ``|EMA20-EMA50| / ATR14(1h)`` at the frame (A5's
+    separation floor input). They feed the HTF-structure-flipped family only; a caller that supplies
+    none of them (every pre-slice caller) leaves that family UNEVALUABLE and is otherwise byte-identical.
 
     Returns a single-element tuple (the P1 fact) when at least one *registered, evaluable* predicate
     fires, else an empty tuple. The fact's ``evidence_refs`` list every fired label with its input
@@ -412,6 +533,9 @@ def evaluate_disqualifier_situations(
         crowd_divergence_z=crowd_divergence_z,
         bars_held=bars_held,
         config=resolved_config,
+        h1_structure=h1_structure,
+        h4_structure=h4_structure,
+        h1_separation_atr=h1_separation_atr,
     )
 
     fired_refs: List[str] = []
@@ -469,7 +593,8 @@ def evaluate_disqualifier_situations(
     ))
     return build_producer_batch(
         producer_id="manage.disqualifier",
-        producer_version="disqualifier.v2",
+        # v3 (2026-09-05): the HTF-structure inputs joined the payload (input shape change = version).
+        producer_version="disqualifier.v3",
         observed_at=frame.observed_at,
         input_payload={
             "frame": frame,
@@ -481,6 +606,9 @@ def evaluate_disqualifier_situations(
             "crowd_divergence_z": crowd_divergence_z,
             "bars_held": bars_held,
             "config": resolved_config,
+            "h1_structure": h1_structure,
+            "h4_structure": h4_structure,
+            "h1_separation_atr": h1_separation_atr,
         },
         rows=rows,
     )

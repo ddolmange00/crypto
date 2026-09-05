@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 import pytest
 
@@ -494,3 +494,91 @@ def test_record_validation_rejects_malformed_fields(kwargs, match):
     base.update(kwargs)
     with pytest.raises(ValueError, match=match):
         ManageDecisionRecord(**base)
+
+
+# ── live decision frame (2026-09-05): the record says which price definition it judged on ────────
+
+
+def test_mark_basis_quote_mid_round_trips_and_is_decision_content() -> None:
+    from auto_trade.observe.source_fields import QUOTE_MID_BASIS
+
+    base = dict(
+        decision_id="manage-live-1",
+        position_id="scn-1:leg-1:BTCUSDT:long",
+        frame_id="manage:frame-1~live:1757073600000:scn-1:leg-1:BTCUSDT:long",
+        observed_at=T0,
+        available_at=T0,
+        position_version=3,
+        situation="structural_invalidation",
+        action="full_exit",
+        route="risk_reduce",
+        reason="accepted",
+        suppressed_situations=(),
+        favorable_r=-1.0,
+        max_favorable_r=0.2,
+    )
+    live = ManageDecisionRecord(mark_basis=QUOTE_MID_BASIS, **base)
+    plain = ManageDecisionRecord(**base)
+    encoded = serialize_decision_record(live)
+    assert deserialize_decision_record(encoded) == live
+    assert deserialize_decision_record(encoded).mark_basis == QUOTE_MID_BASIS
+    # CONTENT: judging the same decision on a different price definition is a different record.
+    assert decision_record_digest(live) != decision_record_digest(plain)
+    assert "mark_basis" in json.loads(encoded)
+
+
+def test_mark_basis_snapshot_mark_folds_to_absent_so_legacy_bytes_are_unchanged() -> None:
+    from auto_trade.observe.source_fields import SNAPSHOT_MARK_BASIS
+
+    kwargs = dict(
+        decision_id="manage-plain-1",
+        position_id="scn-1:leg-1:BTCUSDT:long",
+        frame_id="manage:frame-1:scn-1:leg-1:BTCUSDT:long",
+        observed_at=T0,
+        available_at=T0,
+        position_version=3,
+        situation="hold",
+        action="hold",
+        route="none",
+        reason="hold",
+        suppressed_situations=(),
+        favorable_r=None,
+        max_favorable_r=None,
+    )
+    explicit = ManageDecisionRecord(mark_basis=SNAPSHOT_MARK_BASIS, **kwargs)
+    implicit = ManageDecisionRecord(**kwargs)
+    assert explicit.mark_basis is None
+    assert serialize_decision_record(explicit) == serialize_decision_record(implicit)
+    assert "mark_basis" not in json.loads(serialize_decision_record(explicit))
+    with pytest.raises(ValueError, match="mark_basis"):
+        ManageDecisionRecord(mark_basis="last_trade", **kwargs)
+
+
+def test_build_decision_record_carries_the_frame_mark_basis() -> None:
+    from dataclasses import replace as _replace
+
+    from auto_trade.observe.source_fields import QUOTE_MID_BASIS
+
+    frame = _replace(
+        _frame(), frame_id="manage:frame-1~live:1757073600000:scn-1", mark_basis=QUOTE_MID_BASIS
+    )
+    record = build_decision_record(
+        decision=_decision(),
+        frame=frame,
+        directive=None,
+        add_intent=None,
+        reason="accepted",
+        favorable_r=None,
+        max_favorable_r=None,
+    )
+    assert record.mark_basis == QUOTE_MID_BASIS
+    plain = build_decision_record(
+        decision=_decision(),
+        frame=_frame(),
+        directive=None,
+        add_intent=None,
+        reason="accepted",
+        favorable_r=None,
+        max_favorable_r=None,
+    )
+    assert plain.mark_basis is None

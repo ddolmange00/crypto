@@ -236,7 +236,19 @@ from auto_trade.scenario.geometry_primitives.structural_target import (
 from auto_trade.scenario.models import LegRole, ThesisKind
 from auto_trade.observe.capture import FUNDING_FIELD, MARK_FIELD
 from auto_trade.observe.latest_context import LatestMarketContextHolder
+from auto_trade.observe.live_frame import (
+    base_frame_id,
+    is_live_frame,
+    mark_basis_for_frame,
+    overlay_live_quote,
+)
+from auto_trade.observe.indicators import TREND_ATR_PERIOD, warmed_wilder_atr
 from auto_trade.observe.market_context import MarketContext
+from auto_trade.observe.market_view import (
+    STRUCTURE_EMA_FAST,
+    STRUCTURE_EMA_SLOW,
+    held_structure_direction,
+)
 from auto_trade.observe.risk_score import RiskScoreConfig
 from auto_trade.observe.models import (
     FundingScheduleFact,
@@ -1076,7 +1088,20 @@ class ManageExecutionPipeline:
         self._event_ledger = event_ledger
         # F7: position_id -> the last (decision_id, reason) emitted as no-effect stop telemetry.
         # See ``_record_stop_no_effect`` for the dedup contract.
-        self._no_effect_memo: dict[str, Tuple[str, str]] = {}
+        self._no_effect_memo: dict[str, tuple] = {}
+        # Live decision frame (2026-09-05): position_id -> the (scan window, version, situation, action,
+        # reason) of the last JOURNALED no-directive judgment. A live frame gives every ~5s tick its own
+        # decision_id, so identical HOLD-class re-judgments of ONE scan window would otherwise be
+        # journaled ~9x (decision record + DC1 context + 09 event, on learning.sqlite3, in FRONT of the
+        # risk-reducing execution — a measured lock-contention surface). Pre-live, those re-ticks
+        # collided into one decision_id and were idempotent no-ops; this memo restores that density
+        # while every EFFECTFUL decision (directive / add / cancel) is still journaled per tick.
+        # Pruned with the open-position set (see ``_prune_add_frame_latch``).
+        self._live_hold_memo: dict[str, tuple] = {}
+        # Per-tick cache: symbol -> the (possibly quote-anchored) snapshot every position on that symbol
+        # is judged on THIS tick, so two positions on one symbol never read two different quote events
+        # (intra-tick cross-position price coherence). Reset at the top of every ``_run_once``.
+        self._live_tick_cache: dict[str, SymbolSnapshot] = {}
         # P2-KX: kill-exit evidence source_sequences this process already wrote (or found durable).
         # An in-process short-circuit BEFORE the depth fetch — see ``_record_kill_exit_estimate``.
         self._kill_estimate_keys: set[str] = set()
@@ -1153,7 +1178,11 @@ class ManageExecutionPipeline:
         """
         if frame_id is None:
             return False
-        return self._add_frame_latch.get((position_id, family)) == frame_id
+        # SCAN-FRAME granularity, deliberately: the latch bounds one permission per OBSERVATION
+        # WINDOW. A live decision frame (``observe/live_frame`` — same scan frame, a fresher quote
+        # every ~5s) is a re-judgment inside that window, not a new window; keying on the derived id
+        # would re-open the permission every tick and re-create the chained-units defect (ADD-1 S1).
+        return self._add_frame_latch.get((position_id, family)) == base_frame_id(frame_id)
 
     def _prune_add_frame_latch(self, active_position_ids: frozenset[str]) -> None:
         """Drop latch entries whose position is no longer open, and publish the active set (FIX-A).
@@ -1167,6 +1196,8 @@ class ManageExecutionPipeline:
         stale = [key for key in self._add_frame_latch if key[0] not in active_position_ids]
         for key in stale:
             del self._add_frame_latch[key]
+        for position_id in [p for p in self._live_hold_memo if p not in active_position_ids]:
+            del self._live_hold_memo[position_id]
 
     def _latch_add_frame(self, position_id: str, family: str, frame_id: Optional[str]) -> None:
         """Record that this (position, family) issued its add permission on ``frame_id``.
@@ -1195,7 +1226,62 @@ class ManageExecutionPipeline:
                     len(self._add_frame_latch),
                 )
                 del self._add_frame_latch[oldest]
-        self._add_frame_latch[(position_id, family)] = frame_id
+        # Stored at SCAN-FRAME granularity (see ``_add_frame_latched``).
+        self._add_frame_latch[(position_id, family)] = base_frame_id(frame_id)
+
+    def _live_snapshot(self, snapshot: SymbolSnapshot, now: datetime) -> SymbolSnapshot:
+        """``snapshot`` re-anchored on the stream plane's fresher quote mid, or ``snapshot`` itself.
+
+        The re-anchoring is :func:`~auto_trade.observe.live_frame.overlay_live_quote` (pure): the
+        ``mark`` field becomes the labelled quote mid, ``captured_at`` / ``coherent_watermark`` advance
+        to the quote's clocks, every closed-bar organ stays byte-identical. The reading comes from the
+        SAME duck-typed ``live_quote_mid`` seam ``_live_price`` already validates (label, finiteness,
+        fail-soft). The clause-(a) lookahead guard the registry applies to a scan frame is applied to
+        the derived frame too: a quote whose venue stamp leads the decision clock is not used.
+        """
+        cached = self._live_tick_cache.get(snapshot.symbol)
+        if cached is not None and base_frame_id(cached.frame_id) == snapshot.frame_id:
+            return cached  # every position on this symbol judges ONE quote event this tick
+        reading = self._live_price(snapshot.symbol)
+        resolved = snapshot
+        if reading is not None:
+            try:
+                live = overlay_live_quote(snapshot, reading)
+            except Exception:  # noqa: BLE001 — an observation plane never aborts a protective tick
+                logger.warning(
+                    "live frame overlay failed symbol=%s", snapshot.symbol, exc_info=True
+                )
+                live = None
+            if live is not None and live.coherent_watermark <= now:
+                resolved = live
+        self._live_tick_cache[snapshot.symbol] = resolved
+        return resolved
+
+    @staticmethod
+    def _h1_separation_atr(snapshot: SymbolSnapshot) -> Optional[float]:
+        """``|EMA20 - EMA50| / ATR14(1h)`` on the frame's closed H1 bars, or ``None`` (abstain).
+
+        The A5 entry gate's own magnitude (``weapons/A5_htf_day_pullback/detectors.py``: EMA pair =
+        the market-view structure pair, ATR period = ``TREND_ATR_PERIOD`` = A5's ``a5_atr_period_1h``
+        = 14), recomputed from the SAME closed-bar organs the structure direction is read from — never
+        a forming bar. ``None`` when the H1 trend facts / EMAs / ATR are unavailable, so the A5
+        disqualifier stays UNEVALUABLE rather than guessing a magnitude.
+        """
+        facts = snapshot.trend_facts.get(Timeframe.H1)
+        if facts is None:
+            return None
+        try:
+            fast = facts.ema(STRUCTURE_EMA_FAST)
+            slow = facts.ema(STRUCTURE_EMA_SLOW)
+        except ValueError:
+            return None
+        if fast is None or slow is None:
+            return None
+        atr = warmed_wilder_atr(snapshot.candles.get(Timeframe.H1, ()), TREND_ATR_PERIOD)
+        if atr is None or not math.isfinite(atr) or atr <= 0.0:
+            return None
+        separation = abs(float(fast) - float(slow)) / atr
+        return separation if math.isfinite(separation) else None
 
     def _latest_macro_context(self, as_of: datetime) -> Optional[MarketContext]:
         """The freshest PIT-safe MarketContext as-of ``as_of``, or None (holder absent/stale/future).
@@ -1337,6 +1423,8 @@ class ManageExecutionPipeline:
             raise ValueError("now must be timezone-aware")
         positions = self._effect_store.read_open_protective_positions()
         snapshots = self._snapshot_source.latest()
+        # One quote event per symbol per tick (see ``_live_tick_cache``).
+        self._live_tick_cache = {}
         phases.mark("funding_reconcile")
         # Exact funding facts can be published after a protective close has already retired the
         # position row.  Reconcile the cached public snapshots before the no-position early return,
@@ -1555,9 +1643,28 @@ class ManageExecutionPipeline:
                     self._position_id(position),
                     frame_age,
                 )
+        # LIVE DECISION FRAME (2026-09-05, ``observe/live_frame``) — applied AFTER the frame-age gate
+        # above, deliberately: the gate judges whether the REST evidence this frame carries (closed
+        # bars, regime, flow, funding) is fresh enough to act on; a fresh quote cannot make a dead
+        # REST feed acceptable, so it must not be able to pass that gate. Once the base frame is
+        # admitted, the price the position is judged on becomes the stream plane's <=1s mid when it
+        # is fresher than the snapshot mark, with the frame clock advanced to the quote's own event
+        # (PIT-honest: ``observed_at`` moves WITH the price, so the decision record's ``available_at``
+        # never backdates post-watermark knowledge — the release path ``_live_price`` names).
+        # No seam / no fresher quote = the snapshot is judged exactly as before.
+        # The scan snapshot's OWN mark is kept beside the judged price: the two MEASUREMENTS whose
+        # definition is "the frame mark vs the executing book" — the kill-exit valuation's ``drift_r``
+        # (``manage/kill_counterfactual``) and the shadow ADD fill's ``slippage_bps`` reference — stay
+        # on the premiumIndex mark, so their durable series keep one meaning across live and non-live
+        # ticks (2026-09-05 safety REFUTE S1-2 / S2-7). Judgment uses the live frame; measurement of
+        # "how far did the market move since the frame" keeps the frame it was defined against.
+        base_mark = self._mark(snapshot)
+        snapshot = self._live_snapshot(snapshot, now)
         mark = self._mark(snapshot)
         if mark is None:
             return _HOLD  # mark not valid — cannot classify safely
+        if base_mark is None:
+            base_mark = mark
         # Persist the coherent mark into THIS position's durable favorable high-water mark (42i-a
         # MFE ledger), scoped by position_id, BEFORE frame assembly so a peak reached this tick
         # survives a later lower mark (and never bleeds into a co-symbol position). Skipped on an
@@ -1762,6 +1869,13 @@ class ManageExecutionPipeline:
             crowd_divergence_z=self._valid_field_value(
                 snapshot, CROWD_TOP_DIVERGENCE_Z_FIELD
             ),
+            # 2026-09-05: the symbol's own HTF structure (the SAME organ the market view reads for the
+            # BTC anchor), reduced from the coherent frame's closed-bar trend facts — never a forming
+            # bar, never re-derived here. None when the frame carries no H1/H4 trend facts or the stack
+            # is ambiguous, so the HTF-flipped disqualifiers abstain rather than guess.
+            h1_structure=held_structure_direction(snapshot.trend_facts.get(Timeframe.H1)),
+            h4_structure=held_structure_direction(snapshot.trend_facts.get(Timeframe.H4)),
+            h1_separation_atr=self._h1_separation_atr(snapshot),
             disqualifier_config=self._disqualifier_config,
             # 42i-h P2 detectors. ``htf_candles`` (REVERSAL category (1) pattern+volume) is the live
             # HTF series; ``momentum_value`` above is reused for category (2). ``flow_reads`` now comes
@@ -1956,8 +2070,22 @@ class ManageExecutionPipeline:
         # ``outcome`` decides whether a flatten demand actually became a flatten — see
         # ``_kill_exit_estimate_case``.
         phases.mark("kill_estimate")
+        # Measured against the SCAN mark (the definition ``drift_r`` states — see ``base_mark`` above),
+        # with the favorable-R re-read at that same mark so the payload's ``mark`` / ``favorable_r`` /
+        # ``mark_only_net_r`` stay one quantity.
+        base_favorable_r = (
+            favorable_r
+            if base_mark == mark
+            else _favorable_r(
+                position.position_side,
+                base_mark,
+                position.average_entry_price,
+                position.initial_risk_cash,
+                position.initial_quantity,
+            )
+        )
         self._record_kill_exit_estimate(
-            position, frame, mark, favorable_r, kill_exit, now, outcome
+            position, frame, base_mark, base_favorable_r, kill_exit, now, outcome
         )
         # Then the AUGMENTATION ADD lane (42i-g), if the plan assembled one. It is orthogonal to the
         # protective directive (a Turtle tighten+add tick carries both): a *risk increase* through the
@@ -1974,7 +2102,11 @@ class ManageExecutionPipeline:
                 self._latch_add_frame(
                     self._position_id(position), SECONDARY_LEG_PREFIX, frame.frame_id
                 )
-            if self._execute_add(plan.add_intent, mark, lease, now):
+            # ``base_mark``: the shadow fill's ``slippage_bps`` reference keeps its pre-live definition
+            # (fill vs the scan mark) — a same-book quote mid would collapse it toward the half-spread
+            # with no basis marker on the fill row (safety REFUTE S2-7). The ADD's GEOMETRY and
+            # permission were already judged on the live frame inside ``run_manage_tick``.
+            if self._execute_add(plan.add_intent, base_mark, lease, now):
                 outcome = replace(outcome, added=True)
         # 42j-b COMPANION CANCEL_RESTING: retire the planned add rung durably when its thesis was
         # invalidated this tick (the position is NOT being fully flattened — a flatten reaps the
@@ -2065,6 +2197,15 @@ class ManageExecutionPipeline:
         # typed reason is the discriminator.
         if plan.directive is None and plan.reason == REASON_EXIT_ALREADY_IN_FLIGHT:
             self._record_stop_no_effect(plan, frame, evaluated_at=evaluated_at)
+            return
+        # Live decision frame: collapse identical no-directive re-judgments of ONE scan window into the
+        # first journaled record (the pre-live decision_id collision, restored — see
+        # ``_live_hold_memo``). Effectful decisions never take this exit.
+        live_hold_key = self._live_hold_key(plan, frame)
+        if (
+            live_hold_key is not None
+            and self._live_hold_memo.get(decision.position_id) == live_hold_key
+        ):
             return
         # A (honest kill provenance): a KILL_EXIT_REQUIRED flatten is a risk-reducing safety path that
         # fires even on an UNFRESH frame (구조확정 2). The 09 event's event_time/observed_at/ingested_at
@@ -2278,6 +2419,9 @@ class ManageExecutionPipeline:
                             capture_expectation=capture_expectation.receipt_intent,
                         )
                 self._reconcile_decision_capture(capture_expectation)
+                if live_hold_key is not None:
+                    # Armed only AFTER the durable write: a transient lock retries next tick.
+                    self._live_hold_memo[decision.position_id] = live_hold_key
             except DecisionContextConflict:
                 self._fail_decision_capture(capture_expectation, "context_conflict")
                 # The parent decision is already the content SSOT, but its DC1 child is absent or
@@ -2475,7 +2619,7 @@ class ManageExecutionPipeline:
         """
         decision = plan.decision
         reason = plan.reason
-        memo_value = (decision.decision_id, reason)
+        memo_value = self._no_effect_memo_key(decision, frame, reason)
         if self._no_effect_memo.get(decision.position_id) == memo_value:
             return
         logger.info(
@@ -2499,7 +2643,7 @@ class ManageExecutionPipeline:
             event = build_event(
                 event_type=_MANAGE_STOP_NO_EFFECT_EVENT,
                 source="manage",
-                source_sequence=f"stop_no_effect:{decision.decision_id}:{reason}",
+                source_sequence=self._no_effect_source_sequence(decision, frame, reason),
                 payload={
                     "situation": decision.situation.value,
                     "action": decision.action.value,
@@ -2535,6 +2679,65 @@ class ManageExecutionPipeline:
                 decision.decision_id,
                 exc_info=True,
             )
+
+    @staticmethod
+    def _live_hold_key(plan: ManageTickPlan, frame: ManageFrame) -> Optional[tuple]:
+        """The scan-window identity of a no-directive live-frame judgment, or ``None`` (always journal).
+
+        ``None`` for: a scan (non-live) frame — its decision_id already collapses re-ticks; any plan that
+        carries an effect (protective directive, ADD intent, rung cancel) — an effect is journaled per
+        tick, exactly as before.
+        """
+        if not is_live_frame(frame.frame_id):
+            return None
+        if plan.directive is not None or plan.add_intent is not None or plan.cancel_resting is not None:
+            return None
+        decision = plan.decision
+        return (
+            base_frame_id(frame.frame_id),
+            decision.position_version,
+            decision.situation.value,
+            decision.action.value,
+            plan.reason,
+        )
+
+    @staticmethod
+    def _no_effect_memo_key(decision, frame: ManageFrame, reason: str) -> tuple:
+        """The dedup unit of the stop-no-effect census: one record per OBSERVATION WINDOW per reason.
+
+        On a scan frame the ``decision_id`` already IS the window (frame + version + facts + action),
+        so the memo stays ``(decision_id, reason)`` — byte-identical to the pre-live contract. On a
+        live decision frame (``observe/live_frame`` — the same scan frame re-anchored on a fresher
+        quote every ~5s) every tick carries its own ``decision_id``, and keying on it would append one
+        census event per tick while a stop stalls (~9x the pre-live volume) without adding one bit of
+        information; the window those ticks re-judge is the SCAN frame, so that is the key, with the
+        same facts identity ``decision_id`` folds (version / situation / action).
+        """
+        if not is_live_frame(frame.frame_id):
+            return (decision.decision_id, reason)
+        return (
+            base_frame_id(frame.frame_id),
+            decision.position_version,
+            decision.situation.value,
+            decision.action.value,
+            reason,
+        )
+
+    @staticmethod
+    def _no_effect_source_sequence(decision, frame: ManageFrame, reason: str) -> str:
+        """The census event's durable dedup key — the SAME window identity as the memo.
+
+        On a live frame the ``decision_id`` changes every tick, so a sequence built on it would let the
+        ``EventConflict`` layer dedup nothing once the single-slot memo is evicted or two reasons
+        alternate tick to tick (safety REFUTE S2-5). The window key makes the durable layer and the
+        memo agree; on a scan frame the pre-live sequence is kept byte-for-byte.
+        """
+        if not is_live_frame(frame.frame_id):
+            return f"stop_no_effect:{decision.decision_id}:{reason}"
+        return (
+            f"stop_no_effect:{decision.position_id}:{base_frame_id(frame.frame_id)}:"
+            f"{decision.position_version}:{decision.situation.value}:{decision.action.value}:{reason}"
+        )
 
     @staticmethod
     def _availability_with_stored(
@@ -3473,6 +3676,10 @@ class ManageExecutionPipeline:
             frame_id=f"manage:{snapshot.frame_id}:{position_id}",
             observed_at=snapshot.coherent_watermark,
             mark_price=mark,
+            # Which price definition ``mark`` is on — a quote-anchored derived frame carries the
+            # stream mid (``observe/live_frame``); the plain scan snapshot carries the premiumIndex
+            # mark. Recorded beside the price in the decision journal (a mid is not a mark).
+            mark_basis=mark_basis_for_frame(snapshot.frame_id),
             kill_exit_required=resolved_kill_exit_required,
             # Slice-9 (S2 carve-out origin): True only when the flattening reason is on the operator
             # MANUAL axis — the ONLY origin whose flatten out-ranks EXCHANGE_DEGRADED (a metric-origin
@@ -3889,12 +4096,17 @@ class ManageExecutionPipeline:
 
         WHAT IT IS NOT. A mid is not a mark: they are different definitions (:data:`QUOTE_MID_BASIS`
         vs :data:`SNAPSHOT_MARK_BASIS`) separated by the basis. So this returns a LABELLED reading
-        rather than a bare float, and every consumer below states which label it judged on. It is
-        deliberately NOT substituted into ``ManageFrame.mark_price``: the frame's mark anchors the
-        decision journal's point-in-time ``available_at`` at the frame watermark, and a price
-        received AFTER that watermark would backdate post-watermark knowledge into a digested record
-        (a lookahead) while making crash-retry availability wall-clock-varying — the exact conflict
-        the ``pending_since`` note at ``_record_decision`` records as a measured regression.
+        rather than a bare float, and every consumer below states which label it judged on.
+
+        HOW IT REACHES ``ManageFrame.mark_price`` (2026-09-05, live decision frame). Substituting the
+        mid into a frame whose watermark stayed at the scan capture would backdate post-watermark
+        knowledge into a digested record (a lookahead) and make crash-retry availability wall-clock-
+        varying — the ``pending_since`` note at ``_record_decision`` measured exactly that. So the
+        frame is NOT patched: ``_live_snapshot`` derives a NEW coherent snapshot whose ``mark`` is the
+        quote AND whose ``captured_at`` / ``coherent_watermark`` are the quote's own clocks
+        (``observe/live_frame.overlay_live_quote``), so ``observed_at`` = ``available_at`` moves WITH
+        the price and the same quote event reproduces the same ``frame_id`` / ``decision_id`` on a
+        retry. The frame records which basis it judged on (``ManageFrame.mark_basis``).
 
         Duck-typed seam (``getattr``), exactly like the D6 census's ``local_book_census``: a REST
         source, a replay source, or a reduce/protect-only test source has no such method and every

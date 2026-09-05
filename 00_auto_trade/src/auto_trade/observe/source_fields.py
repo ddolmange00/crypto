@@ -12,11 +12,61 @@ re-imports these names, so every existing producer-side reference stays byte-ide
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Mapping, Optional, Tuple
 
 SOURCE_NAME = "binance_usdm_public_rest"
+#: Provenance stamped on every field the PUBLIC STREAM plane produces
+#: (``observe/sources/binance_streams.py``). Distinct from :data:`SOURCE_NAME` (the REST producer)
+#: so a snapshot field's ORIGIN — "which transport actually carried this mark" — is readable after
+#: the fact. Defined HERE (a leaf module) so the manage layer can name it without importing the
+#: network-capable stream module (the same reason this file exists at all — see the docstring).
+STREAM_SOURCE_NAME = "binance_usdm_public_ws"
+#: Provenance of a ``mark`` field the live decision frame (``observe/live_frame``) re-anchored on the
+#: stream plane's bookTicker QUOTE MID. Distinct from :data:`STREAM_SOURCE_NAME` on purpose: that
+#: label means "a genuine premiumIndex mark carried by the stream", this one means "a quote mid
+#: standing in for the mark" — the overlay must never treat its own output as a streamed mark
+#: (and must never replace a genuine streamed mark with a mid), so the two are told apart by source.
+STREAM_QUOTE_MID_SOURCE_NAME = "binance_usdm_public_ws:quote_mid"
+#: Definition labels for "which price did this consumer actually judge on". The two are NOT the
+#: same number and must never be silently swapped (§3-O② 조용한 대체 금지):
+#:   * ``snapshot_mark`` — the venue's premiumIndex MARK, an INDEX-anchored fair price. This is the
+#:     field the coherent 45s scan snapshot carries (:data:`MARK_FIELD`).
+#:   * ``quote_mid``     — the midpoint of the last top-of-book QUOTE. A TRADEABLE coordinate off the
+#:     same book ``execute/shadow`` walks, and on this host the only one the stream plane can serve
+#:     at sub-second age (the mark stream delivers nothing here — ``binance_streams`` docstring).
+#: They differ by the basis (mark - mid), which is small for a liquid perp but is NOT zero, so any
+#: consumer that substitutes one for the other records the label it used
+#: (``manage/ports.ManageFrame.mark_basis``). Leaf-defined for the same import-graph reason as
+#: :data:`STREAM_SOURCE_NAME`; the stream module re-exports them.
+SNAPSHOT_MARK_BASIS = "snapshot_mark"
+QUOTE_MID_BASIS = "quote_mid"
+
+#: Live decision frame identity (``observe/live_frame``). A scan frame re-anchored on the stream
+#: quote carries ``~live:<quote event ms>`` INSIDE its id; the manage lane further wraps the whole
+#: thing as ``manage:<scan frame>~live:<ms>:<position_id>``. Every consumer that must think in SCAN
+#: OBSERVATION WINDOWS (the ADD-permission latch, the stop-no-effect census, the lifecycle-prior
+#: restore in ``infra/decision_journal``) strips exactly that segment and nothing else — splitting
+#: on the marker would swallow the ``:<position_id>`` suffix on live frames only and make a live and
+#: a non-live tick of ONE window disagree about their identity (2026-09-05 safety REFUTE S1-1).
+#: Leaf-defined so ``infra``/``manage`` can name it without importing the observation modules.
+LIVE_FRAME_MARKER = "~live:"
+_LIVE_FRAME_SEGMENT = re.compile(r"~live:\d+")
+
+
+def base_frame_id(frame_id: str) -> str:
+    """``frame_id`` with any ``~live:<ms>`` segment removed — the SCAN observation window's id.
+
+    Idempotent on a base id, and position-suffix preserving on the manage lane's composite id.
+    """
+    return _LIVE_FRAME_SEGMENT.sub("", frame_id)
+
+
+def is_live_frame(frame_id: str) -> bool:
+    """True when ``frame_id`` names a quote-anchored derived frame (its ``mark`` is a quote mid)."""
+    return _LIVE_FRAME_SEGMENT.search(frame_id) is not None
 
 # Producer -> snapshot naming has one intentional reconciliation: Binance names the
 # premium-index value ``mark_price`` while every V3 consumer reads ``mark``.
@@ -201,7 +251,14 @@ if tuple(policy.snapshot_name for policy in _FIELD_POLICIES if policy.coherent_r
 
 __all__ = [
     "CORE_FIELD_NAMES",
+    "LIVE_FRAME_MARKER",
     "MARK_FIELD",
+    "QUOTE_MID_BASIS",
+    "SNAPSHOT_MARK_BASIS",
+    "STREAM_QUOTE_MID_SOURCE_NAME",
+    "STREAM_SOURCE_NAME",
+    "base_frame_id",
+    "is_live_frame",
     "PRODUCED_SOURCE_FIELD_NAMES",
     "PRODUCER_MARK_FIELD",
     "PRODUCER_TO_SNAPSHOT_FIELD",

@@ -214,6 +214,25 @@ code_target: 00_auto_trade/src/auto_trade/manage/
   5쌍 실 CAS, restart property·NaN/inf·대칭·statement-boundary crash injection까지 아래 P2-M10 증거로 완료.
   **P2-M10 상위 umbrella가 열려 있는 이유는 manage core가 아니라 10_infra I10a의 evidence-plane 전 장애
   복구/완전성 증명 잔여다.**
+- [x] **라이브 결정 프레임 (2026-09-05, 대표님 "진입중에 필요데이터 계속 호출하면서 포지션관리에 참고")** —
+  manage 틱이 45s 스캔 스냅샷의 mark 를 9번 재판정하던 구조를 끊었다. `observe/live_frame.overlay_live_quote` 가
+  스트림 호가 mid(`quote_mid` 라벨)를 `mark` 로 덧씌운 **파생 코히런트 스냅샷**을 만들고 `captured_at`/`coherent_watermark`
+  를 호가 시각으로 **전진**시켜(`frame_id~live:<ms>`) 09 저널 `available_at`=`observed_at` 계약이 lookahead 없이 유지된다
+  (`_live_price` 가 명시한 "manage 틱이 자기 PIT 프레임 발행" 해제 경로). `app/manage_execution._live_snapshot` 은
+  **frame-age 게이트(REST 스냅샷 기준) 뒤**에 적용 — 호가가 죽은 REST 피드를 살릴 수 없다. `ManageFrame.mark_basis`
+  + 저널 sparse `mark_basis`(quote_mid 일 때만, CONTENT). ADD 권한 latch·stop-no-effect memo 는 **scan frame 단위**
+  (`base_frame_id`) 유지 — 관측 창당 1권한/1census 불변. REST-only/리플레이 조립 = byte-identical. 증거 =
+  [세션 결과](../../pipeline/results/session_20260905_2000_live_decision_frame.md).
+- [x] **HTF 구조 반전 disqualifier 평가 가능화 (2026-09-05)** — 42i-e 가 "bias boolean 부재"로 미평가로 둔
+  `htf_trend_bias_flipped`(A5, 1h)·`trend_alignment_ended`(BM1, 1h)·`downtrend_bias_flipped`/`uptrend_bias_flipped`(A6, 4h)
+  를 `observe/market_view.held_structure_direction`(EMA20/50 순서 ∧ 기울기 부호 일치 ∧ **prior 확정봉에서도 같은 순서** —
+  `invalidation_held` 도리, 불일치/미확인=None)으로 **포지션 자기 심볼의 H1/H4 trend_facts** 에서 평가 — side 의 반대 ∧
+  `min_dwell_bars` → P1 FULL_EXIT. A5 라벨은 반전 분리 `|EMA20−EMA50|/ATR14(1h)` ≥ `htf_flip_min_separation_atr`(=A5 진입
+  다이얼 1.0) 추가 요구(2렌즈 검수 S1 반영). 진입 게이트의 정확한 역(새 상수 0) · 드리프트락 = 무기 EMA 다이얼 20/50 잠금.
+  `producer_version` v3(`EXPECTED_PRODUCER_VERSIONS` 동기) · `run_manage_tick(h1_structure, h4_structure)` 리플레이 payload
+  편입. 드리프트락 구멍: A6 조건식 선언 `uptrend_bias_flipped`·`pullback_lost_ema20` 이 라이브에서 `unknown_disqualifier`
+  로 돌던 것 → 테스트 AST 수집기 확장 + `pullback_lost_ema20` `_UNEVALUABLE` 등재. **잔여(unevaluable 24)** 는 진입 앵커
+  재수화 슬라이스 소유(변동 없음).
 
 ### Phase 2 이월 계약 실행 슬라이스 (2026-07-26)
 

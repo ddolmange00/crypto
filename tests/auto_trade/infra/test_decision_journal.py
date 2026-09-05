@@ -632,3 +632,41 @@ def test_a_malformed_blob_row_cannot_break_store_construction(tmp_path):
             "GROUP BY 1"
         ).fetchall()
     assert rows == [(None, 1)]  # 손상은 NULL(판독 불가)로 세어질 뿐 집계를 죽이지 않는다
+
+
+def test_latest_record_for_position_excludes_every_live_re_tick_of_the_current_scan_frame(tmp_path):
+    # Live decision frame (2026-09-05): a quote-anchored re-tick carries ``~live:<ms>`` inside its
+    # frame id, so the literal ids of two ticks of ONE scan window differ. "Previous observation" is
+    # the previous SCAN window, so the exclusion compares base ids — otherwise tick N would become
+    # tick N+1's lifecycle prior (quant REFUTE S2-3).
+    journal = SqliteDecisionJournal(tmp_path / "runtime.sqlite3")
+    previous_window = _record(
+        decision_id="manage-w0",
+        position_id="pos-1",
+        frame_id="manage:frame-0:pos-1",
+        observed_at=T0,
+        available_at=T0,
+    )
+    tick_a = _record(
+        decision_id="manage-w1a",
+        position_id="pos-1",
+        frame_id="manage:frame-1~live:1000:pos-1",
+        observed_at=T1,
+        available_at=T1,
+    )
+    tick_b = _record(
+        decision_id="manage-w1b",
+        position_id="pos-1",
+        frame_id="manage:frame-1~live:6000:pos-1",
+        observed_at=T1 + timedelta(seconds=5),
+        available_at=T1 + timedelta(seconds=5),
+    )
+    journal.record(previous_window)
+    journal.record(tick_a)
+    journal.record(tick_b)
+    restored = journal.latest_record_for_position(
+        "pos-1",
+        exclude_frame_id="manage:frame-1~live:6000:pos-1",
+        not_after_observed_at=T1 + timedelta(seconds=5),
+    )
+    assert restored.decision_id == "manage-w0"  # tick_a is the SAME window, not prior evidence

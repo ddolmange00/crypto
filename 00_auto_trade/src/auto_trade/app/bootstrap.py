@@ -1393,6 +1393,12 @@ def build_runtime(
         passive_tape_collector=PassiveTapeCollector(
             effect_store=effect_store, source=source
         ),
+        # Live decision frame (2026-09-05, ``observe/live_frame``): the SAME stream-backed public
+        # source the entry lane's band re-check and the manage lane's stop guard already read. The
+        # watch tick re-anchors each symbol's coherent snapshot on its <=1s quote mid before the
+        # trigger is judged, so an intent is emitted when the market IS in the band — not where it
+        # was 45s ago. A REST-only / replay source has no ``live_quote_mid`` seam → byte-identical.
+        live_quote_source=source,
         # Kill-transition alerts (trip/clear) are observed at the kill tick — the notifier
         # dedups on the authority snapshot and skips worker_critical (that is the worker-death
         # alert). Inert when the notifier is unconfigured.

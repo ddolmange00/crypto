@@ -144,3 +144,159 @@ def test_watch_tick_drops_future_watermark_snapshots() -> None:
     asyncio.run(ticks.watch_tick(MagicMock()))
 
     assert set(captured["snapshots"]) == {"BTCUSDT", "ETHUSDT"}  # 미래 프레임만 배제
+
+
+# ── live decision frame (2026-09-05): the watch tick judges the stream quote when fresher ─────────
+
+
+def _real_snapshot(at):
+    from tests.auto_trade.entry.test_watcher import _snapshot
+
+    return _snapshot(at=at)
+
+
+class _QuoteSource:
+    """A duck-typed stream source: ``live_quote_mid(symbol)`` returns the canned reading."""
+
+    def __init__(self, reading) -> None:
+        self._reading = reading
+        self.asked: list[str] = []
+
+    def live_quote_mid(self, symbol):
+        self.asked.append(symbol)
+        return self._reading
+
+
+def _quote(mid, event_at):
+    from auto_trade.observe.sources.binance_streams import QUOTE_MID_BASIS, LiveQuoteMid
+
+    return LiveQuoteMid(
+        symbol="BTCUSDT",
+        mid=mid,
+        basis=QUOTE_MID_BASIS,
+        event_time=event_at,
+        received_time=event_at,
+        age_seconds=0.3,
+    )
+
+
+def _watch_with(snapshot, source):
+    from auto_trade.observe.quality import FreshnessPolicy
+
+    pair = _PairClock()
+    registry = MagicMock()
+    registry.latest.return_value = MappingProxyType({"BTCUSDT": snapshot})
+    ticks = _build_ticks(
+        exchange_clock=pair,
+        snapshot_registry=registry,
+        live_quote_source=source,
+        # a REAL freshness bound: the overlay refuses to judge freshness on a non-numeric bound
+        mark_freshness_policy=FreshnessPolicy(90.0, 90.0),
+    )
+    captured = {}
+
+    def _spy_run_watch_sync(snapshots, now_arg, monotonic_now):
+        captured["snapshot"] = snapshots["BTCUSDT"]
+        captured["monotonic_now"] = monotonic_now
+
+    ticks._run_watch_sync = _spy_run_watch_sync  # type: ignore[method-assign]
+    asyncio.run(ticks.watch_tick(MagicMock()))
+    return pair, captured
+
+
+def test_watch_tick_judges_the_fresher_stream_quote_as_the_mark() -> None:
+    from datetime import timedelta
+
+    from auto_trade.observe.live_frame import is_live_frame
+
+    now = _PairClock().now()
+    snapshot = _real_snapshot(now - timedelta(seconds=30))  # a 30s-old scan frame, mark 100.5
+    source = _QuoteSource(_quote(100.9, now - timedelta(seconds=1)))
+
+    _pair, captured = _watch_with(snapshot, source)
+
+    judged = captured["snapshot"]
+    assert source.asked == ["BTCUSDT"]
+    assert judged.fields["mark"].value == 100.9
+    assert is_live_frame(judged.frame_id)
+    assert judged.coherent_watermark == now - timedelta(seconds=1)  # the frame clock moved WITH the price
+    assert judged.candles == snapshot.candles  # closed bars untouched
+    # the derived mark's cache-age coordinate is on the injected pair's monotonic timeline (F7 discipline)
+    assert judged.fields["mark"].meta.received_monotonic == pytest.approx(
+        captured["monotonic_now"] - 0.3
+    )
+
+
+def test_watch_tick_keeps_the_scan_frame_when_the_quote_is_not_usable() -> None:
+    from datetime import timedelta
+
+    now = _PairClock().now()
+    snapshot = _real_snapshot(now - timedelta(seconds=30))
+
+    # (a) a quote that leads the decision clock (lookahead) — not used
+    _pair, captured = _watch_with(snapshot, _QuoteSource(_quote(100.9, now + timedelta(seconds=1))))
+    assert captured["snapshot"] is snapshot
+    # (b) a quote no fresher than the scan mark — not used
+    _pair, captured = _watch_with(snapshot, _QuoteSource(_quote(100.9, now - timedelta(seconds=30))))
+    assert captured["snapshot"] is snapshot
+    # (c) no reading — not used
+    _pair, captured = _watch_with(snapshot, _QuoteSource(None))
+    assert captured["snapshot"] is snapshot
+    # (d) a source without the seam (REST-only / replay) — byte-identical path, never asked
+    _pair, captured = _watch_with(snapshot, object())
+    assert captured["snapshot"] is snapshot
+
+
+def test_watch_tick_never_re_anchors_a_stale_scan_frame() -> None:
+    """A fresh quote cannot rescue a dead REST feed (quant REFUTE S1-1): the watch lane's only
+    downstream staleness gate re-grades the ``mark`` field, and the overlay replaces exactly that
+    field — so a scan frame older than the mark-freshness bound is left on its own stale mark
+    (which then defers in ``watch_leg`` as before) instead of arming a leg on minutes-old bars."""
+    from datetime import timedelta
+
+    now = _PairClock().now()
+    stale = _real_snapshot(now - timedelta(seconds=200))  # past the 90s bound
+    _pair, captured = _watch_with(stale, _QuoteSource(_quote(100.9, now - timedelta(seconds=1))))
+    assert captured["snapshot"] is stale
+    # the same quote on a fresh scan frame IS used — the gate is about the base frame, not the quote
+    fresh = _real_snapshot(now - timedelta(seconds=30))
+    _pair, captured = _watch_with(fresh, _QuoteSource(_quote(100.9, now - timedelta(seconds=1))))
+    assert captured["snapshot"] is not fresh and captured["snapshot"].fields["mark"].value == 100.9
+
+
+def test_watch_tick_refuses_to_overlay_when_the_freshness_bound_is_unreadable() -> None:
+    """Fail-closed: no numeric bound = cannot judge the base frame's freshness = no re-anchoring."""
+    from datetime import timedelta
+
+    pair = _PairClock()
+    now = pair.now()
+    snapshot = _real_snapshot(now - timedelta(seconds=30))
+    registry = MagicMock()
+    registry.latest.return_value = MappingProxyType({"BTCUSDT": snapshot})
+    ticks = _build_ticks(
+        exchange_clock=pair,
+        snapshot_registry=registry,
+        live_quote_source=_QuoteSource(_quote(100.9, now - timedelta(seconds=1))),
+        mark_freshness_policy=MagicMock(),  # a bound that is not a number
+    )
+    captured = {}
+
+    def _spy_run_watch_sync(snapshots, now_arg, monotonic_now):
+        captured["snapshot"] = snapshots["BTCUSDT"]
+
+    ticks._run_watch_sync = _spy_run_watch_sync  # type: ignore[method-assign]
+    asyncio.run(ticks.watch_tick(MagicMock()))
+    assert captured["snapshot"] is snapshot
+
+
+def test_watch_tick_live_overlay_is_fail_soft() -> None:
+    from datetime import timedelta
+
+    class _Boom:
+        def live_quote_mid(self, symbol):
+            raise RuntimeError("stream plane fault")
+
+    now = _PairClock().now()
+    snapshot = _real_snapshot(now - timedelta(seconds=30))
+    _pair, captured = _watch_with(snapshot, _Boom())
+    assert captured["snapshot"] is snapshot  # the watch tick ran on the scan frame, not aborted

@@ -1,7 +1,7 @@
 ---
 type: board
 status: active
-updated: 2026-09-03
+updated: 2026-09-06
 tags: [crypto, flow_v3, plan, checklist, rebuild, aggressive, selectivity]
 ---
 # 01_flow_V3 — V3 세부 실행 계획 (PLAN)
@@ -176,6 +176,30 @@ V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 
 >    bootstrap_mult·monotonicity 히스테리시스. 신설 측정기 = `scripts/analysis/regime_axis_census.py`·`score_calibration.py`.
 >    증거 = [부검](../pipeline/results/session_20260905_trading_postmortem_and_redesign.md) ·
 >    [감사·수술·검수](../pipeline/results/session_20260905_full_audit_and_surgery_plan.md).
+> 15. [~] **C-1 4차 — 라이브 결정 프레임 + HTF 구조 반전 disqualifier (09-05 저녁, 대표님 `/goal` "일일 50% 이상 ·
+>    데이터 수집 반영 · 실시간 진입 · 진입 중 필요 데이터 계속 호출해 포지션관리에 참고"):** 착수 실측 = 재기동(13:23) 후
+>    6.4h 06 도달 0건 · 당일 인텐트 2건 전부 `band_drift_expired`(45s mark 트리거 → 5s 뒤 live mid 밴드 밖). 문제 클래스 =
+>    **판정 시계가 45s REST 스냅샷에 묶임**(watch·manage 가 같은 mark 를 9번 재판정). 반영: (S1) `observe/live_frame.py`
+>    `overlay_live_quote` — 스트림 호가 mid 를 `mark` 로 덧씌운 **파생 코히런트 스냅샷**(captured_at/coherent_watermark 를 호가
+>    시각으로 전진, `frame_id~live:<ms>`, 캔들 불변) → 09 저널 `available_at`=`observed_at` 계약이 lookahead 없이 유지;
+>    `app/ticks._live_frames`(watch, 기저 프레임 신선도 게이트 뒤) · `app/manage_execution._live_snapshot`(frame-age 게이트 뒤,
+>    틱당 심볼 1회) · `ManageFrame.mark_basis` + 저널 sparse `mark_basis` · ADD latch/stop-no-effect/lifecycle prior = scan
+>    frame 단위(`base_frame_id`) · 라이브 무지시 판정 창당 1회 저널 · kill-exit 추정/ADD 체결 기준가 = 스캔 mark(측정 정의 보존)
+>    · 기저 라벨·frame id 헬퍼 SSOT = `observe/source_fields.py`(리프). (S2) `manage/disqualifiers` — A5/BM1(H1)·A6(H4) 선언
+>    `*_bias_flipped`/`trend_alignment_ended` 를 `market_view.held_structure_direction`(EMA20/50 순서∧기울기∧prior 봉 hold)으로
+>    평가, A5 는 분리 ≥ `htf_flip_min_separation_atr`(=A5 다이얼 1.0) 추가 → P1 FULL_EXIT · `disqualifier.v3` ·
+>    `pullback_lost_ema20` 드리프트락 구멍 봉합. **2렌즈 REFUTE(safety+quant, opus) S0 0 · accepted 전건 반영**(§3-b) ·
+>    deep-review 하니스는 Workflow 권한 핸들러 스키마 오류로 호출 불가(환경) · indie-review(gemma4:12b) finding 0.
+>    **전체 회귀 `tests/auto_trade` = 6417 passed, 1 skipped(EXIT 0)** · ruff 22파일 clean · 신규 테스트 함수 57(삭제 0).
+>    마감 probe 가 드러낸 **관제 CLI 결함 수정**: `./ctl` 래퍼가 psutil 없는 시스템 python3 로 실행돼 가동 중인 봇을
+>    "❌ 미가동"으로 찍고 `restart` 가 lock 충돌로 불가능했음 → 래퍼 venv 우선 + `ProcessEnumerationUnavailable`
+>    (열람 불가 = 판정 보류 rc 2, 상태 변경 전 검사) + 테스트 3 · `tests/test_crypto_ctl_lock.py` 등 3파일 144 passed.
+>    **재기동 완료(대표님 직접, 09-05 22:05·23:51 KST) — 첫 3.5h 실측**: watch 심볼-틱 **99.7%**(12,578/12,620) 가 스트림 호가로
+>    판정, quote-vs-mark median 1.06 bps · 04 물질화 109(전부 A6 XRP long, 런타임 레그 1 armed) · 05 `quarter-boundary cooloff`
+>    hold 4회(봉경계 첫 10초) → **인텐트 0 · 06 도달 0**(세션 결과 §6). **[~] 이유 = 효과 미측정(2주 표본) + 공급 병목이 05 트리거×
+>    쿨오프 상호작용으로 이동(원인 미확인 — 다음 수술 1순위, 트리거 assessment census 먼저).** 미착수 = C-4 라이브 북 소비(분포
+>    측정 먼저) · C-5 이벤트 구동 스캔 · C-6 B measured-move 목표(기하 정책급) · MFE peak 출처 컬럼 · excursion 밀도 층화.
+>    증거 = [세션 결과](../pipeline/results/session_20260905_2000_live_decision_frame.md).
 >
 > **현행 큐(2026-08-18):** P2-D0/I10a 증거 결속·복구 → O6 단일 revision → M7 operational
 > proposal → D1 promotion baseline → 보존 Replay/WFA·holdout → promotion-grade paper-shadow 검증.
