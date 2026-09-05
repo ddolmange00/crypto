@@ -296,9 +296,43 @@ def _fmt_etime(create_time: Optional[float]) -> str:
     return f"{hours:02d}:{mins:02d}:{secs:02d}"
 
 
+class ProcessEnumerationUnavailable(RuntimeError):
+    """이 인터프리터로는 프로세스 목록을 열람할 수 없다(Windows 에서 psutil 부재·고장).
+
+    "열람 불가"를 빈 목록으로 돌려주면 status 는 "미가동", stop 은 "종료할 프로세스 없음"
+    이라는 **거짓 정상**을 만든다(2026-09-05 실사고: 봇 PID 3112 가 하트비트 8초로 가동 중인데
+    `./ctl bot status` 가 🚨 미가동을 찍음 — 래퍼가 psutil 없는 시스템 python3 로 실행됨).
+    실패는 실패로 보이게 한다.
+    """
+
+
+def process_enumeration_check() -> None:
+    """프로세스 열람 수단이 있는지 **어떤 상태 변경보다 먼저** 확인한다.
+
+    POSIX 는 ``ps`` 폴백이 있어 항상 가능하다. Windows 는 psutil 이 유일한 수단이므로
+    없으면 :class:`ProcessEnumerationUnavailable` 를 던진다(빈 목록 반환 금지).
+    """
+    if not _IS_WINDOWS:
+        return
+    try:
+        import psutil  # noqa: F401
+    except ImportError as exc:
+        raise ProcessEnumerationUnavailable(
+            "이 인터프리터에는 psutil 이 없어 프로세스 목록을 열람할 수 없습니다 "
+            f"(python={sys.executable}). 봇 가동 여부를 판정하지 않습니다 — "
+            "`./ctl bot <action>`(프로젝트 venv 우선) 또는 "
+            "`.venv-win\\Scripts\\python scripts/ops/crypto_ctl.py bot <action>` 으로 실행하십시오."
+        ) from exc
+
+
 def _ps_lines() -> List[tuple]:
-    """[(pid, etime, command), ...] — psutil 우선, POSIX ``ps`` 폴백."""
+    """[(pid, etime, command), ...] — psutil 우선, POSIX ``ps`` 폴백.
+
+    Windows 에서 psutil 열람이 불가하면 빈 목록이 아니라
+    :class:`ProcessEnumerationUnavailable` 를 던진다(조용한 폴백 = 거짓 "미가동").
+    """
     rows: List[tuple] = []
+    process_enumeration_check()
     try:
         import psutil
 
@@ -315,10 +349,12 @@ def _ps_lines() -> List[tuple]:
             except (psutil.Error, TypeError, ValueError, KeyError):
                 continue
         return rows
-    except Exception:
-        pass
-    if _IS_WINDOWS:
-        return rows
+    except Exception as exc:
+        if _IS_WINDOWS:
+            raise ProcessEnumerationUnavailable(
+                f"psutil 프로세스 열람이 실패했습니다 ({type(exc).__name__}: {exc}). "
+                "봇 가동 여부를 판정하지 않습니다."
+            ) from exc
     out = _run(["ps", "-axww", "-o", "pid=,etime=,command="])
     for line in out.splitlines():
         parts = line.strip().split(None, 2)
@@ -984,6 +1020,16 @@ def dispatch(target: str, action: str, args: argparse.Namespace) -> int:
     grace, dry, lines = args.grace, args.dry_run, args.log_lines
     rc = 0
 
+    # 프로세스 열람이 불가하면 어떤 판정·상태 변경(자동매매 의사 플래그 포함)보다 먼저 멈춘다.
+    # 빈 목록으로 진행하면 status="미가동"·stop="종료할 프로세스 없음"·restart=lock 충돌이라는
+    # 거짓 결과가 나온다(2026-09-05 실사고 — 라이브 봇은 정상 가동 중이었다).
+    try:
+        process_enumeration_check()
+    except ProcessEnumerationUnavailable as exc:
+        say(f"  ⛔ 프로세스 열람 불가 — {exc}")
+        say("  ▶ 종합: 판정 보류(봇 가동 여부 미확인 — 미가동이 아니다).")
+        return 2
+
     if action == "status":
         return status_bot(lines)
 
@@ -1019,7 +1065,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     say(f"CRYPTO_PROJECT ops :: {args.target} {args.action}"
-        f"{' [dry-run]' if args.dry_run else ''}  (root={ROOT})")
+        f"{' [dry-run]' if args.dry_run else ''}  (root={ROOT} | python={sys.executable})")
     say("")
     return dispatch(args.target, args.action, args)
 

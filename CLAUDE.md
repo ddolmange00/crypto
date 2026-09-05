@@ -302,7 +302,7 @@ cp config/runtime_tuning.example.json config/runtime_tuning.json   # 예시엔 �
 (로직 SSOT = `scripts/ops/crypto_ctl.py`, `./ctl` 은 얇은 래퍼 — 어느 cwd 에서나 동작):
 
 ```bash
-./ctl all status      # 봇 상태 (프로세스 생존만이 아니라 하트비트·kill래치·열린포지션까지)
+./ctl bot status      # 봇 상태 (프로세스 생존만이 아니라 하트비트·kill래치·열린포지션까지)
 ./ctl bot restart     # 봇 재시작 (SIGTERM → 유예 폴링 → 필요시 SIGKILL 자동 escalate)
 ./ctl bot start|stop  # 기동 / 종료
 # 구 대시보드(:9102)는 2026-08-17 완전 은퇴(dashboard/app.py 삭제, LLM 복기 패널은 데스크 자가발전
@@ -318,6 +318,9 @@ cp config/runtime_tuning.example.json config/runtime_tuning.json   # 예시엔 �
   떠 있을 수 있다(우리 :9102 앱은 2026-08-17 삭제됐지만 저쪽 모듈명은 남아 있음). CLI 는 cwd/lock 으로
   소유를 증명하고 남의 것은 hard-exclude 한다 — 수동 `pkill -f` 는 **타 프로젝트를 죽인다**(scope red line 위반).
 - **중복 기동 방지** — 이미 살아 있으면 재사용하고 두 번 띄우지 않는다.
+- **인터프리터 = 프로젝트 venv 우선** — 래퍼가 `.venv-win\Scripts\python.exe`(→ `.venv`) 를 먼저 고른다. 시스템
+  `python3` 엔 psutil 이 없어 Windows 프로세스 열람이 불가하고, 그 경우 CLI 는 "미가동"이 아니라 **판정 보류(rc 2)**
+  로 멈춘다(2026-09-05 실사고: 하트비트 정상인 봇을 🚨 미가동으로 찍고 `stop` 은 종료 없이 자동매매 의사만 OFF 할 뻔).
 - **스토어 파일을 교체·복원했으면 반드시 `./ctl bot restart`** — `runtime.sqlite3` 등 store 파일은 스레드당
   연결 1개로 **풀링**된다(`infra/sqlite_conn.py`). 가동 중 파일을 바꿔치기하면 봇은 **교체 전 파일을 계속
   읽는다**(kill authority `infra/kill.py` 만 비풀링이라 파일 소실을 감지해 fail-closed). 백업 복원·수동 편집

@@ -3,7 +3,8 @@
 ## crypto_ctl.py — 봇 단일 진입점 (V3)
 
 ```bash
-python3 scripts/ops/crypto_ctl.py bot <action> [옵션]
+./ctl bot <action> [옵션]                       # 래퍼 = 프로젝트 venv 인터프리터 우선(Windows .venv-win)
+python3 scripts/ops/crypto_ctl.py bot <action>   # 직접 실행 — psutil 없는 인터프리터면 Windows 에서 판정 보류(rc 2)
 ```
 
 > **:9102 대시보드는 삭제됐습니다 (2026-08-17, U-i 은퇴 집행 완료).** 라이브 UI 는 데스크

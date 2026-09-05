@@ -321,3 +321,75 @@ def test_restart_does_not_touch_the_desire(monkeypatch, tmp_path: Path) -> None:
     assert calls[-1] == ("stop", True)
     assert crypto_ctl.dispatch("bot", "start", args) == 0
     assert calls[-1] == ("start", True)
+
+
+def test_windows_without_psutil_holds_judgment_instead_of_reporting_not_running(
+    monkeypatch, capsys
+) -> None:
+    """2026-09-05 실사고 잠금: psutil 없는 인터프리터(시스템 python3)로 실행된 CLI 가 하트비트
+    8초로 가동 중인 봇(PID 3112)을 "❌ 미가동 / 🚨 봇이 일하고 있지 않습니다" 로 찍었다.
+
+    열람 불가는 **판정 보류(rc 2)** 여야 하고, stop/restart/start 는 자동매매 의사 플래그·
+    spawn·terminate 어느 것도 건드리기 전에 멈춰야 한다(빈 목록 = 거짓 정상 금지).
+    """
+    import scripts.ops.crypto_ctl as crypto_ctl
+
+    monkeypatch.setattr(crypto_ctl, "_IS_WINDOWS", True)
+    monkeypatch.setitem(sys.modules, "psutil", None)  # `import psutil` → ImportError
+    desire_writes: list = []
+    monkeypatch.setattr(
+        crypto_ctl, "set_autotrade_desired", lambda *args, **kwargs: desire_writes.append(args)
+    )
+    spawned: list = []
+    monkeypatch.setattr(crypto_ctl, "_spawn", lambda *args, **kwargs: spawned.append(args) or 1)
+    terminated: list = []
+    monkeypatch.setattr(
+        crypto_ctl, "_terminate_pid", lambda pid, **kwargs: terminated.append(pid)
+    )
+
+    for action in ("status", "stop", "restart", "start", "keepalive"):
+        capsys.readouterr()
+        rc = crypto_ctl.main(["bot", action])
+        captured = capsys.readouterr()
+        text = captured.out + captured.err
+        assert rc == 2, (action, text)
+        assert "프로세스 열람 불가" in text, (action, text)
+        assert "판정 보류" in text, (action, text)
+        assert "❌ 미가동" not in text and "일하고 있지 않습니다" not in text, (action, text)
+    assert desire_writes == [] and spawned == [] and terminated == []
+
+
+def test_ps_lines_never_returns_an_empty_table_when_windows_enumeration_is_impossible(
+    monkeypatch,
+) -> None:
+    """방어선 2: dispatch 를 거치지 않는 호출자도 빈 목록이 아니라 typed 예외를 받는다."""
+    import scripts.ops.crypto_ctl as crypto_ctl
+
+    monkeypatch.setattr(crypto_ctl, "_IS_WINDOWS", True)
+    monkeypatch.setitem(sys.modules, "psutil", None)
+    with pytest.raises(crypto_ctl.ProcessEnumerationUnavailable):
+        crypto_ctl._ps_lines()
+    with pytest.raises(crypto_ctl.ProcessEnumerationUnavailable):
+        crypto_ctl.find_processes("bot")
+
+
+def test_ctl_wrapper_prefers_the_project_venv_interpreter_over_system_python3() -> None:
+    """드리프트락: `./ctl` 이 시스템 python3 보다 프로젝트 venv 를 먼저 고른다(실사고의 뿌리).
+
+    sh 스크립트라 파이썬 단위 테스트로 실행 결과를 잠글 수 없어 텍스트 순서 + `sh -n` 문법으로
+    잠근다. 실행 증명은 세션 결과 문서의 `./ctl bot status` 인용이다.
+    """
+    import shutil
+    import subprocess
+
+    wrapper = Path(__file__).resolve().parents[1] / "ctl"
+    text = wrapper.read_text(encoding="utf-8")
+    assert "\r" not in text, "sh 래퍼에 CRLF 가 들어가면 셸이 해석하지 못한다"
+    venv_win_at = text.index(".venv-win/Scripts/python.exe")
+    venv_posix_at = text.index(".venv/bin/python")
+    fallback_at = text.index("exec python3")
+    assert venv_win_at < fallback_at and venv_posix_at < fallback_at
+    sh = shutil.which("sh")
+    if sh is None:
+        pytest.skip("sh 없음 — 문법 검사 생략")
+    assert subprocess.run([sh, "-n", str(wrapper)], capture_output=True).returncode == 0
