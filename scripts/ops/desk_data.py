@@ -6477,6 +6477,102 @@ def excursion_census_payload() -> dict:
     }
 
 
+#: 관찰 페이지 호가 사다리 — 공개 depth GET(가중치 2) 한 번으로 양측 상위 N 레벨. 12초 폴링이라
+#: 5초 캐시면 표시마다 새 스냅샷이다. 참고 표면 = 거래소 터미널의 ladder(누적 명목 배경 바 + 벽).
+_DEPTH_LADDER_LEVELS = 10
+_DEPTH_LADDER_REQUEST_LIMIT = 50
+_DEPTH_LADDER_WALL_MULT = 3.0
+_depth_source_lock = threading.Lock()
+_depth_source = None
+
+
+def _public_rest_source():
+    global _depth_source
+    with _depth_source_lock:
+        if _depth_source is None:
+            _depth_source = BinancePublicRestSource(UrllibPublicRestTransport(timeout_seconds=6.0))
+        return _depth_source
+
+
+def ladder_from_book(bids, asks, *, levels: int = _DEPTH_LADDER_LEVELS) -> dict:
+    """(price, qty) 열 → 호가 사다리 행(순수 함수). bids 는 내림차순, asks 는 오름차순으로 온다.
+
+    행마다 명목(가격×수량)·누적 명목·양측 공통 최대 누적 대비 비율(배경 바 폭)·벽 표식(그 쪽 표시
+    행 명목 중앙값의 ``_DEPTH_LADDER_WALL_MULT`` 배 초과)을 붙인다. 벽은 "큰 주문이 있다"는 사실
+    표기이지 방향 해석이 아니다.
+    """
+    def _side(rows):
+        out, cum = [], 0.0
+        for price, qty in rows[:levels]:
+            price, qty = float(price), float(qty)
+            if not (math.isfinite(price) and math.isfinite(qty)) or price <= 0 or qty <= 0:
+                continue
+            notional = price * qty
+            cum += notional
+            out.append({"price": price, "qty": qty, "notional": notional, "cum": cum, "wall": False})
+        if len(out) >= 4:
+            ordered = sorted(r["notional"] for r in out)
+            mid = len(ordered) // 2
+            median = ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2.0
+            for r in out:
+                r["wall"] = median > 0 and r["notional"] > _DEPTH_LADDER_WALL_MULT * median
+        return out
+
+    bid_rows, ask_rows = _side(list(bids)), _side(list(asks))
+    if not bid_rows or not ask_rows:
+        return {"available": False, "reason": "한쪽 호가가 비어 사다리를 만들 수 없음"}
+    best_bid, best_ask = bid_rows[0]["price"], ask_rows[0]["price"]
+    if best_bid >= best_ask:
+        return {"available": False, "reason": "교차 호가(best bid >= best ask) — 스냅샷 불일치"}
+    mid = (best_bid + best_ask) / 2.0
+    max_cum = max(bid_rows[-1]["cum"], ask_rows[-1]["cum"]) or 1.0
+    for r in bid_rows + ask_rows:
+        r["share"] = round(r["cum"] / max_cum, 4)
+    return {
+        "available": True,
+        "levels": levels,
+        "mid": mid,
+        "spread_bps": round((best_ask - best_bid) / mid * 10_000.0, 3),
+        "best_bid": best_bid,
+        "best_ask": best_ask,
+        "bids": bid_rows,
+        "asks": ask_rows,
+        "bid_cum": bid_rows[-1]["cum"],
+        "ask_cum": ask_rows[-1]["cum"],
+        "wall_mult": _DEPTH_LADDER_WALL_MULT,
+    }
+
+
+def depth_ladder_payload(symbol: str, *, source=None, now: float | None = None) -> dict:
+    """심볼의 현재 공개 호가 사다리(REST depth 50 → 상위 10 레벨) — 관찰 페이지 호가북 카드용.
+
+    OBI census(obi_json)는 봇 원장 인용이고, 이 사다리는 데스크가 지금 직접 본 공개 호가다 —
+    둘의 출처와 시각을 각각 표기한다(섞지 않는다). 실패는 사유로.
+    """
+    symbol = symbol if symbol in SYMBOLS else "BTCUSDT"
+
+    def _fetch():
+        producer = source or _public_rest_source()
+        book = producer.depth(symbol, _DEPTH_LADDER_REQUEST_LIMIT)
+        ladder = ladder_from_book(
+            [(lvl.price, lvl.quantity) for lvl in book.bids],
+            [(lvl.price, lvl.quantity) for lvl in book.asks],
+        )
+        received = getattr(book, "received_at", None)
+        ladder["received_at"] = received.isoformat() if received is not None else None
+        ladder["age_s"] = _iso_age_seconds(ladder["received_at"], now=now)
+        ladder["symbol"] = symbol
+        ladder["short"] = _short_symbol(symbol)
+        ladder["source"] = f"공개 REST depth {_DEPTH_LADDER_REQUEST_LIMIT} (데스크 직접 조회 · 봇 원장 아님)"
+        return ladder
+
+    try:
+        return _cached(f"depth_ladder:{symbol}", 5.0, _fetch)
+    except Exception as exc:  # noqa: BLE001 — 표면 실패는 사유와 함께
+        return {"available": False, "symbol": symbol, "short": _short_symbol(symbol),
+                "reason": f"호가 조회 실패: {type(exc).__name__}: {exc}"}
+
+
 def build_reader():
     """CryptoReader 인스턴스 팩토리 — 데스크·LLM 스크립트 공통(리더 생성 이원화 금지)."""
     from config.settings import Settings

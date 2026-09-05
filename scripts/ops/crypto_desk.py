@@ -1482,6 +1482,11 @@ class DeskHandler(BaseHTTPRequestHandler):
                 f"market_view_symbol:{payload['symbol']}",
                 lambda: desk_data.market_view_for_symbol(payload["symbol"]),
             )
+            # 호가 사다리(데스크 직접 공개 GET, 5초 캐시는 desk_data 소유) — 실패도 사유로 도달.
+            try:
+                payload["depth_ladder"] = desk_data.depth_ladder_payload(payload["symbol"])
+            except Exception as exc:  # noqa: BLE001
+                payload["depth_ladder"] = {"available": False, "reason": f"{type(exc).__name__}: {exc}"}
             self._json(200, payload)
             return
         if self.path == "/api/replay/setup":

@@ -2418,7 +2418,8 @@ def test_briefing_is_crypto_first_and_survives_polling_rerender():
     brief_fn = ui[ui.index("async function loadBrief()"):ui.index("/* ══ 자동매매 ══ */")]
     assert brief_fn.count(", true)") == 1, "브리핑 스트립 히어로는 1개만"
     # ② 좌열 = 지금 내 자리 → BTC 도면 → 크립토 → 촉매 → 미국(t3) → AI → 고래
-    assert "const todayLeft = seatCard + btcCard + cryptoCard + catalystCard + usCard + aiCard + cohortCard;" in ui
+    # 2026-09-05: 자리 → 코어 5 테이프(가격·호가 압력·시장관) → BTC 도면 → … (테이프는 매매 표면 인용)
+    assert "const todayLeft = seatCard + tapeCard + btcCard + cryptoCard + catalystCard + usCard + aiCard + cohortCard;" in ui
     assert "지금 내 자리" in ui and "오늘의 촉매" in ui
     for key in ("p.sl_distance_r", "p.tp1_distance_r", "p.mfe_r", "p.hold_min"):
         assert key in brief_fn, f"'지금 내 자리'가 생산된 키를 읽지 않습니다: {key}"
@@ -2588,3 +2589,58 @@ def test_market_band_and_order_book_card_are_wired_for_desktop_and_phone():
     desk_data = _desk_data()
     for code in ("market_view:not_selected", "market_view:exposure_budget", "strategy:not_entering"):
         assert code in desk_data.GATE_REASON_KR
+
+
+def test_depth_ladder_marks_walls_and_cumulative_shares_without_interpreting():
+    """호가 사다리(순수): 누적 명목·양측 공통 최대 대비 비율·중앙값 3배 초과 = 벽. 교차 호가는 거부."""
+    desk_data = _desk_data()
+    bids = [(100.0, 1.0), (99.9, 1.0), (99.8, 1.0), (99.7, 10.0), (99.6, 1.0)]  # 99.7 이 벽
+    asks = [(100.1, 2.0), (100.2, 2.0), (100.3, 2.0), (100.4, 2.0), (100.5, 2.0)]
+    ladder = desk_data.ladder_from_book(bids, asks, levels=5)
+    assert ladder["available"] is True
+    assert ladder["best_bid"] == 100.0 and ladder["best_ask"] == 100.1
+    assert ladder["spread_bps"] == pytest.approx(0.1 / 100.05 * 10_000, rel=1e-4)
+    assert [r["wall"] for r in ladder["bids"]] == [False, False, False, True, False]
+    assert all(r["wall"] is False for r in ladder["asks"])
+    # 누적 비율은 양측 공통 분모(더 큰 쪽 누적) — 가장 먼 행이 1.0 이 되는 쪽은 하나뿐
+    assert ladder["bids"][-1]["share"] == pytest.approx(1.0)
+    assert ladder["asks"][-1]["share"] == pytest.approx(ladder["ask_cum"] / ladder["bid_cum"], rel=1e-4)
+    assert desk_data.ladder_from_book([(101.0, 1.0)] * 4, asks, levels=5)["available"] is False
+
+    class _Book:
+        received_at = datetime(2026, 9, 5, 0, 20, tzinfo=timezone.utc)
+
+        def __init__(self):
+            from auto_trade.observe.models import BookLevel
+            self.bids = tuple(BookLevel(p, q) for p, q in bids)
+            self.asks = tuple(BookLevel(p, q) for p, q in asks)
+
+    class _Source:
+        calls = []
+
+        def depth(self, symbol, limit):
+            self.calls.append((symbol, limit))
+            return _Book()
+
+    desk_data._CACHE.pop("depth_ladder:SOLUSDT", None) if hasattr(desk_data, "_CACHE") else None
+    payload = desk_data.depth_ladder_payload(
+        "SOLUSDT", source=_Source(), now=datetime(2026, 9, 5, 0, 20, 30, tzinfo=timezone.utc).timestamp()
+    )
+    assert payload["available"] is True and payload["short"] == "SOL"
+    assert payload["age_s"] == 30.0 and _Source.calls == [("SOLUSDT", 50)]
+    assert "봇 원장 아님" in payload["source"]
+
+
+def test_briefing_tape_feed_and_watch_ladder_are_wired():
+    ui = _ui_source()
+    for needle in (
+        "const tapeCard = ", "코어 5 테이프", "tradeNow.market_view", "(tradeNow || {}).order_books",
+        "const feedCard = ", "봇 결정 피드", "tradeNow.decisions",
+        "function ladderHtml(lad)", "ladderHtml(j.depth_ladder || {})", 'role="table" aria-label="호가 사다리',
+        ".ladder .lrow.wall .n::after", "lwcWatch.candle.update(b);", "lwcWatch.bars = bars;",
+        '<meta name="theme-color" content="#0B0C10">', "touch-action: manipulation;",
+        "h1, h2, h3 { text-wrap: balance; }", "min-height: 2.75rem;",
+    ):
+        assert needle in ui, f"브리핑 테이프/피드·호가 사다리·터치 타깃 배선 누락: {needle}"
+    server = Path("scripts/ops/crypto_desk.py").read_text(encoding="utf-8")
+    assert 'payload["depth_ladder"] = desk_data.depth_ladder_payload(' in server
