@@ -145,7 +145,9 @@ def _clamp(v) -> float | None:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-dir", default="data/auto_trade_runtime")
-    ap.add_argument("--limit", type=int, default=20)
+    # 최신 N 건 창 안에서 "미채점"만 채점한다. 기본 20 이면 스케줄러(30분)가 그 창 밖의 미채점 건을 영영
+    # 건너뛴다(실측 2026-09-05: 09-02 XRP 롱 1건이 32/33 으로 남음). 비용은 미채점 건에만 들므로 창을 넓힌다.
+    ap.add_argument("--limit", type=int, default=200)
     ap.add_argument("--model", default=ollama_model())
     ap.add_argument("--force", action="store_true", help="이미 채점된 것도 재채점")
     args = ap.parse_args()
