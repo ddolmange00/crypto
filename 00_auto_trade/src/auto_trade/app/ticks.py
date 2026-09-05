@@ -77,6 +77,7 @@ from auto_trade.infra.recovery import RecoveryAction, RecoveryState, decide_reco
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.learn.calibration import SqliteCalibrationStore
 from auto_trade.observe.health import DataHealthState
+from auto_trade.learn.watch_disposition import STAGE_GATE
 from auto_trade.observe.live_frame import overlay_live_quote
 from auto_trade.observe.quality import FreshnessPolicy
 from auto_trade.observe.source_fields import MARK_FIELD
@@ -232,6 +233,10 @@ class RuntimeTicks:
         # trigger, so a leg arms/fires on where the market IS. None, a source without the seam, or an
         # empty stream cache = the snapshot is judged as before (byte-identical — replay/tests).
         live_quote_source=None,
+        # 05 watch-lane DEFER census (2026-09-06, ``learn/watch_disposition``): durable per-leg
+        # counts of every held verdict (watcher defers + opportunity-gate holds). None = replay /
+        # direct harnesses (byte-identical); production bootstrap always injects the store.
+        watch_disposition_store=None,
     ) -> None:
         self._scan_pipeline = scan_pipeline
         self._scenario_store = scenario_store
@@ -280,6 +285,13 @@ class RuntimeTicks:
         self._live_frame_census = [0, 0]  # [symbol-ticks on a live frame, symbol-ticks judged]
         self._live_frame_basis_bps: list[float] = []  # |quote mid / scan mark - 1| samples (bps)
         self._live_frame_census_logged_monotonic: Optional[float] = None
+        # 05 watch-lane DEFER census (2026-09-06): the store above plus a 60s INFO census of the
+        # opportunity-gate holds. Observation only, fail-soft: a store fault is a latched WARNING,
+        # never a skipped watch tick.
+        self._watch_disposition_store = watch_disposition_store
+        self._gate_hold_census: dict[str, int] = {}
+        self._gate_hold_census_logged_monotonic: Optional[float] = None
+        self._warned_watch_disposition_store = False
         # ONE TIMELINE: the decision clock must sit on the same timeline as the
         # exchange-sourced ``coherent_watermark`` it is compared against
         # (``_coherent_watermark`` clamps to it; ``portfolio_reducer._read_marks``
@@ -1010,6 +1022,9 @@ class RuntimeTicks:
             # deep-review S3 (2026-08-04): '쿨오프 때문에 안 들어감'이 로그에 흔적을 남겨야
             # '셋업 없음'과 사후 구분된다. INFO 1줄 — 경계당 최대 2~3회(5s 틱 × 10s 창).
             logger.info("watch tick: %d emission(s) held by quarter-boundary cooloff", cooloff_defers)
+        # 2026-09-06: every OTHER held verdict was invisible here (only the cooloff code was
+        # logged) — the opportunity gate held the book's only armed leg for 3.5h with no trace.
+        self._record_watch_dispositions(report, now, monotonic_now)
         if report.leg_errors:
             logger.warning(
                 "watch tick: %d leg evaluation(s) errored (legs stay armed, retried next "
@@ -1020,6 +1035,49 @@ class RuntimeTicks:
                     for scenario_id, leg_id, err in report.leg_errors[:5]
                 ),
             )
+
+    def _record_watch_dispositions(self, report, now: datetime, monotonic_now: float) -> None:
+        """Persist this tick's held verdicts and log a 60s census of opportunity-gate holds.
+
+        Observation only. The durable write is fail-soft (latched WARNING, retried next tick);
+        the INFO census runs on the same 60s cadence as the live-frame census so a symbol that is
+        starving at the gate is visible in the log within a minute, not only in the daily report.
+        """
+        defers = tuple(getattr(report, "leg_defers", ()) or ())
+        for item in defers:
+            if item.stage == STAGE_GATE:
+                self._gate_hold_census[item.code] = self._gate_hold_census.get(item.code, 0) + 1
+        last = self._gate_hold_census_logged_monotonic
+        if last is None:
+            self._gate_hold_census_logged_monotonic = monotonic_now
+        elif monotonic_now - last >= _LIVE_FRAME_CENSUS_INTERVAL_SECONDS:
+            if self._gate_hold_census:
+                logger.info(
+                    "watch tick: intent verdict(s) held by the opportunity gate (last %.0fs): %s",
+                    monotonic_now - last,
+                    ", ".join(
+                        f"{code}={count}"
+                        for code, count in sorted(self._gate_hold_census.items())
+                    ),
+                )
+                self._gate_hold_census.clear()
+            self._gate_hold_census_logged_monotonic = monotonic_now
+        store = self._watch_disposition_store
+        if store is None or not defers:
+            return
+        try:
+            store.record_tick(now, defers)
+        except Exception as exc:  # noqa: BLE001 — an evidence sink never breaks the watch tick
+            if not self._warned_watch_disposition_store:
+                self._warned_watch_disposition_store = True
+                logger.warning(
+                    "watch disposition census write failed — 05 census degraded until the next "
+                    "successful write (%s: %s)",
+                    type(exc).__name__,
+                    exc,
+                )
+            return
+        self._warned_watch_disposition_store = False
 
     def _run_calibration_sync(self, now: datetime) -> None:
         # Fold completed shadow-fill positions into cell statistics. 졸업 루프 완결(2026-08-05):

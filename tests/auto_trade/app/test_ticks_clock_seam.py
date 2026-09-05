@@ -300,3 +300,116 @@ def test_watch_tick_live_overlay_is_fail_soft() -> None:
     snapshot = _real_snapshot(now - timedelta(seconds=30))
     _pair, captured = _watch_with(snapshot, _Boom())
     assert captured["snapshot"] is snapshot  # the watch tick ran on the scan frame, not aborted
+
+
+# ── 05 watch-lane DEFER census (2026-09-06) ─────────────────────────────────────────────
+
+
+def _report_with(*defers):
+    from auto_trade.app.watch import WatchTickReport
+
+    return WatchTickReport(
+        scenarios_watched=1, active_scenarios=1, legs_evaluated=1, events_applied=0,
+        events_conflicted=0, deferred=len(defers), noop=0, reaped=0, missing_snapshot=0,
+        intents=(), leg_errors=(), defer_codes={d.code: 1 for d in defers}, leg_defers=tuple(defers),
+    )
+
+
+def _held(code="market_view:not_selected", stage="gate"):
+    from auto_trade.learn.watch_disposition import LegDisposition
+
+    return LegDisposition(
+        scenario_id="scn-xrp", leg_id="leg1", symbol="XRPUSDT",
+        strategy_id="A6_breakdown_short_swing", side="long", stage=stage, code=code,
+    )
+
+
+def _census_rows(path):
+    import sqlite3
+
+    connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        return connection.execute(
+            "SELECT stage, code, count FROM watch_dispositions ORDER BY stage, code"
+        ).fetchall()
+    finally:
+        connection.close()
+
+
+def test_watch_tick_persists_every_held_verdict_through_the_production_call_site(
+    tmp_path, monkeypatch
+) -> None:
+    """실사고(2026-09-06): the gate held the book's only armed leg every 5s tick for 3.5h and no
+    surface recorded it. The watch tick must write each held verdict to the durable census."""
+    from auto_trade.learn.watch_disposition import SqliteWatchDispositionStore
+
+    store = SqliteWatchDispositionStore(tmp_path / "watch.sqlite3")
+    ticks = _build_ticks(watch_disposition_store=store)
+    report = _report_with(_held(), _held("quarter_boundary_cooloff", stage="watch"))
+    monkeypatch.setattr("auto_trade.app.ticks.run_scenario_watch_tick", lambda *a, **k: report)
+
+    now = _PairClock().now()
+    ticks._run_watch_sync(MappingProxyType({}), now, 500.0)
+    ticks._run_watch_sync(MappingProxyType({}), now, 505.0)
+
+    assert _census_rows(tmp_path / "watch.sqlite3") == [
+        ("gate", "market_view:not_selected", 2),
+        ("watch", "quarter_boundary_cooloff", 2),
+    ]
+
+
+def test_gate_holds_are_logged_as_a_60s_census_not_per_tick(caplog) -> None:
+    import logging
+
+    ticks = _build_ticks()
+    now = _PairClock().now()
+    report = _report_with(_held(), _held("market_view:exposure_budget"))
+    with caplog.at_level(logging.INFO, logger="auto_trade.app.ticks"):
+        for i in range(12):  # 60s of 5s ticks — arms the window, no line yet
+            ticks._record_watch_dispositions(report, now, 500.0 + 5.0 * i)
+        lines = [r.message for r in caplog.records if "held by the opportunity gate" in r.message]
+        assert lines == []
+        ticks._record_watch_dispositions(report, now, 560.0)  # >= 60s after the first tick
+        lines = [r.message for r in caplog.records if "held by the opportunity gate" in r.message]
+    assert len(lines) == 1
+    assert "market_view:not_selected=13" in lines[0]
+    assert "market_view:exposure_budget=13" in lines[0]
+    assert ticks._gate_hold_census == {}  # window reset after the line
+
+
+def test_watch_stage_defers_do_not_enter_the_gate_census() -> None:
+    ticks = _build_ticks()
+    ticks._record_watch_dispositions(
+        _report_with(_held("mark_stale", stage="watch")), _PairClock().now(), 500.0
+    )
+    assert ticks._gate_hold_census == {}
+
+
+def test_a_census_store_fault_is_one_latched_warning_and_never_breaks_the_tick(caplog) -> None:
+    import logging
+
+    class _Boom:
+        def __init__(self):
+            self.calls = 0
+
+        def record_tick(self, now, defers):
+            self.calls += 1
+            raise RuntimeError("disk full")
+
+    store = _Boom()
+    ticks = _build_ticks(watch_disposition_store=store)
+    now = _PairClock().now()
+    with caplog.at_level(logging.WARNING, logger="auto_trade.app.ticks"):
+        for i in range(3):
+            ticks._record_watch_dispositions(_report_with(_held()), now, 500.0 + 5.0 * i)
+    warnings = [r for r in caplog.records if "census write failed" in r.message]
+    assert store.calls == 3  # retried every tick
+    assert len(warnings) == 1  # latched — not a line per 5s tick
+
+
+def test_no_store_and_no_defers_are_quiet_no_ops() -> None:
+    ticks = _build_ticks()
+    now = _PairClock().now()
+    ticks._record_watch_dispositions(_report_with(), now, 500.0)
+    ticks._record_watch_dispositions(_report_with(_held()), now, 505.0)  # store None → no write
+    assert ticks._gate_hold_census == {"market_view:not_selected": 1}

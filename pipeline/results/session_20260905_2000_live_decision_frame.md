@@ -188,3 +188,42 @@ uptime 08:23:17 | 소유증명 cwd+lock` · `▶ 종합: ✅ 봇이 살아서 �
 서기 때문에 쿨오프가 그 4번을 전부 보류했다(코드 주석은 "봉경계 첫 초에만 존재하는 진입은 불리한 체결이라 건너뛰는 것이 의도" —
 2026-08-04 codex 판정). **A6 확정봉 트리거 + 10s 쿨오프의 상호작용이 공급을 0 으로 만드는지**는 다음 세션이 트리거 assessment
 로그(INFO 없음 — census 추가 필요)로 확정해야 한다. 효과 판정은 여전히 2주 표본 후.
+
+## 7. /loop 1회차 — "05 트리거×쿨오프" 수술: 원인 확정 → 관측 구멍 봉합 (09-06 01:35~02:40 KST)
+
+**원인 확정(코드·데이터, 추정 0)**: 쿨오프가 아니다. 유일한 armed 레그(`scenario-cc2b22c4…` A6 XRPUSDT long, 01:15 생성·01:30 armed)는
+매 5s 틱 트리거가 **확정**되었고, `app/watch.py` 2단계(phase-1 hold → phase-2 `opportunity_gate.admit`)에서 **`market_view:not_selected`**
+로 매 틱 보류되었다. 시장관(대표님 09-05 채택 V-3: bias neutral → long=[BTC, RS 1위], short=[BTC, RS 최하])의 재기동 후 유니버스는
+`long=['BNBUSDT','BTCUSDT']`/`['BTCUSDT','ETHUSDT']` · `short=['BTCUSDT','XRPUSDT']`(로그 92줄 전수) — XRP **long** 은 정의상 밖.
+쿨오프 hold 4회는 같은 레그가 봉경계 첫 10초에 걸린 것일 뿐(그 뒤 틱들은 게이트가 보류). **게이트는 설계대로 동작**했다 — 문제는
+그 보류가 **어느 표면에도 남지 않은 것**: ① gate 의 `not_selected` 분기는 조립 전 `continue` 라 요약 로그(`if not candidates` 뒤)에 닿지
+않음(E-5 outbox 기각과 같은 클래스, 코드만 다름) ② `ticks.py` watch 요약은 `quarter_boundary_cooloff` 만 로그 ③ durable 원장 부재 —
+`daily_self_review.py` 가 이미 "05 후보별 defer 는 인메모리라 미기록"으로 명시해 둔 바로 그 구멍. 3.5h 동안 로그 0줄·원장 0행.
+
+**교정(관측 클래스 전수 — 선별 규칙·쿨오프 정책은 불변)**:
+- `learn/watch_disposition.py`(신규): `LegDisposition`(시나리오·레그·심볼·무기·side·stage∈{watch,gate}·code) +
+  `SqliteWatchDispositionStore` — `watch_dispositions.sqlite3`, (UTC 시간버킷, 시나리오, 레그, 단계, 코드) 키 upsert(count 누적·first/last).
+  시간버킷은 KST 일 경계(15:00Z)에 정렬.
+- `app/watch.py`: `WatchTickReport.leg_defers` — phase-1 DEFER(쿨오프·mark_stale·confirmation_no_longer_valid…)·reverse_snapshot·phase-2
+  게이트 보류를 **레그 단위**로 보고(`defer_codes` 는 유지).
+- `app/ticks.py`: `_record_watch_dispositions` — 틱마다 durable 기록(fail-soft: 예외는 래치된 WARNING 1줄, 다음 성공 시 해제) + **60s
+  census** `watch tick: intent verdict(s) held by the opportunity gate (last 60s): market_view:not_selected=12 …`.
+- `app/opportunity_gate.py`: `not_selected` 집합이 바뀔 때 1줄(E-5 래치) — `opportunity gate: N scenario(s) deferred — outside market
+  view[rev] universe (long=… short=…): XRPUSDT/long A6_… scenario-…`.
+- `app/bootstrap.py`: 스토어 fail-soft 조립 + `RuntimeTicks(watch_disposition_store=…)` + assembly 필드/close.
+- `scripts/analysis/daily_self_review.py`: `candidate_defer_counts` 를 원장에서 읽음(gate_holds·watch_defers·held_candidates top 8;
+  파일 부재 = "없음 — census 코드 이전 가동분, 0건이 아니다") · 요약 줄 · `next_adjustments` 규칙 "not_selected 보류 > 0 ∧ 06 진입 판정 0
+  → 대표님 판정 후보(규칙 자동 변경 없음)".
+
+**검증(실행 인용)**: 표적 6파일 `109 passed` · ruff 12파일 `All checks passed!` · import ok. 신규 테스트: 스토어 8 · watch 리포트 2(확장) ·
+gate 래치 2 · ticks census 5(프로덕션 호출 지점 포함) · bootstrap 배선 1(확장) · 리포트 3. 전체 회귀는 백그라운드 실행 → §7-b.
+
+**대표님 판정 사항(코드로 바꾸지 않음)**: 현재 3.5h 표본에서 03/04 가 만든 셋업은 XRP long 하나뿐이고 시장관은 그것을 정의상 배제한다.
+선택지 = ⓐ 규칙 유지(공급은 선별 심볼 위 무기 발화에 달림 — 추가 수술 = BTC/BNB/ETH 에서 무기가 왜 안 서나: abstain
+`missing_required_evidence` 231·`regime_not_allowed` 172) ⓑ 유니버스 확대(롱 = BTC + RS 상위 2) ⓒ 비선별 심볼은 차단이 아니라 사이즈
+축소(§3-O④ — 이진 게이트 대신 소프트 다이얼). 제 추천 = **ⓐ 유지 + 다음 수술을 03/04 공급(선별 심볼 위)으로** — 09-04 −6% 의 뿌리가
+"RS 최하위 알트 롱" 이었고 규칙은 그 재발을 막고 있다(§3-N: 3.5h 표본으로 규칙을 바꾸지 않는다). 재기동 후 census 가 쌓이면 리포트가 그
+숫자를 낸다.
+
+**§7-b 전체 회귀(02:44 KST 완료, 라이브 봇과 격리된 `.venv-win`)**: `pytest -p no:cacheprovider tests/auto_trade tests/test_daily_self_review.py tests/test_crypto_ctl_lock.py`
+→ **`6481 passed, 2 skipped in 342.03s (0:05:42)`**, EXIT 0, `FAILED|ERROR` 0건(skip 2 = 기존 1 + ctl POSIX fcntl 테스트 Windows skip).

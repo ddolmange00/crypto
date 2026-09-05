@@ -124,6 +124,10 @@ def test_build_runtime_assembles_every_port(tmp_path) -> None:
     # Live decision frame (2026-09-05): the watch tick re-anchors snapshots on the SAME stream-backed
     # source the entry/manage lanes read — one quote seam, no second source.
     assert assembled.ticks._live_quote_source is assembled.source
+    # 05 watch-lane DEFER census (2026-09-06): the durable plane the daily report reads is the
+    # SAME object the watch tick writes — a None here would silence the census in production.
+    assert assembled.watch_disposition_store is not None
+    assert assembled.ticks._watch_disposition_store is assembled.watch_disposition_store
     assert callable(getattr(assembled.source, "live_quote_mid", None))
 
 

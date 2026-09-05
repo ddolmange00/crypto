@@ -237,6 +237,12 @@ class ArbiterOpportunityGate:
         # Same latch discipline for the market-view state: the universe changes on the ~45s scan
         # cadence while this gate runs every 5s, so an unlatched line would repeat one fact ~9x.
         self._logged_market_view: Optional[Tuple] = None
+        # V-3 membership rejections use the E-5 latch too (2026-09-06 실사고): the only armed leg in
+        # the book was ``market_view:not_selected`` on every 5s tick for 3.5h and — because that
+        # branch ``continue``s before assembly and the summary line sits behind ``if not
+        # candidates`` — produced ZERO log lines. State = the set of held (symbol, side, weapon,
+        # scenario); one line when it changes, silence while it holds.
+        self._logged_not_selected: frozenset = frozenset()
 
     def admit(
         self, pending: Sequence[PendingEntryIntent], *, now: datetime
@@ -340,6 +346,7 @@ class ArbiterOpportunityGate:
         candidates = []
         evidence_now = now
         outbox_conflicts: list[Tuple[str, str, str]] = []
+        not_selected: list[Tuple[str, str, str, str]] = []  # (symbol, side, weapon, scenario)
         for scenario_id, items in by_scenario.items():
             symbol = items[0].intent.symbol
             if symbol in outstanding_symbols:
@@ -366,6 +373,9 @@ class ArbiterOpportunityGate:
             ):
                 for item in items:
                     deferred[item.key] = DEFER_MARKET_VIEW_NOT_SELECTED
+                not_selected.append(
+                    (symbol, side_value, str(items[0].intent.strategy_id), scenario_id)
+                )
                 continue
             try:
                 # The scenario's heat claim = the SUM of its pending legs' allocations
@@ -431,6 +441,24 @@ class ArbiterOpportunityGate:
                     "; ".join(
                         f"{symbol} held by {intent_id} -> {scenario_id} waits"
                         for symbol, intent_id, scenario_id in sorted(outbox_conflicts)
+                    ),
+                )
+        # V-3 membership rejections — same latch discipline as the outbox line above (2026-09-06
+        # 실사고: the book's ONLY armed leg was held here every 5s tick for 3.5h with zero trace).
+        selection_state = frozenset(not_selected)
+        if selection_state != self._logged_not_selected:
+            self._logged_not_selected = selection_state
+            if not_selected and market_view is not None:
+                logger.info(
+                    "opportunity gate: %d scenario(s) deferred — outside market view[%d] "
+                    "universe (long=%s short=%s): %s",
+                    len(not_selected),
+                    market_view.revision,
+                    list(market_view.long_symbols),
+                    list(market_view.short_symbols),
+                    "; ".join(
+                        f"{symbol}/{side} {strategy_id} {scenario_id}"
+                        for symbol, side, strategy_id, scenario_id in sorted(not_selected)
                     ),
                 )
         if not candidates:

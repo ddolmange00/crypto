@@ -539,3 +539,59 @@ def test_both_rules_compose_selection_first_then_budget(monkeypatch):
         ("scn-eth", "leg-1"): DEFER_MARKET_VIEW_EXPOSURE,
         ("scn-sol", "leg-1"): DEFER_MARKET_VIEW_NOT_SELECTED,
     }
+
+
+# ── V-3 membership rejections leave a (latched) trace ─────────────────────────────────────
+
+
+def _universe_lines(caplog):
+    return [r.message for r in caplog.records if "outside market view" in r.message]
+
+
+def test_a_not_selected_only_batch_is_logged_once_per_state(monkeypatch, caplog):
+    """2026-09-06 실사고: the book's ONLY armed leg (A6 XRPUSDT long) was ``not_selected`` on every
+    5s tick for 3.5h — the branch ``continue``s before assembly and the summary line sits behind
+    ``if not candidates``, so the hold produced ZERO log lines. Same latch as E-5: one line per
+    state change, silence while the same set stays held."""
+    import logging
+
+    arbiter = _SelectAll()
+    gate = _gate(
+        monkeypatch,
+        arbiter=arbiter,
+        build=_builder(),
+        view=_view(long_symbols=("BTCUSDT", "BNBUSDT"), short_symbols=("BTCUSDT", "XRPUSDT")),
+    )
+    pending = [_pending("scn-xrp", symbol="XRPUSDT", strategy_id="A6_breakdown_short_swing")]
+    with caplog.at_level(logging.INFO, logger="auto_trade.app.opportunity_gate"):
+        first = gate.admit(pending, now=NOW)
+        assert first.deferred == {("scn-xrp", "leg-1"): DEFER_MARKET_VIEW_NOT_SELECTED}
+        assert arbiter.batches == []  # never assembled = the summary line could not have fired
+        lines = _universe_lines(caplog)
+        assert len(lines) == 1
+        assert "XRPUSDT/long" in lines[0] and "A6_breakdown_short_swing" in lines[0]
+        assert "scn-xrp" in lines[0] and "BNBUSDT" in lines[0]
+
+        gate.admit(pending, now=NOW + timedelta(seconds=5))
+        gate.admit(pending, now=NOW + timedelta(seconds=10))
+        assert len(_universe_lines(caplog)) == 1
+
+
+def test_a_changed_not_selected_set_logs_again_and_release_clears_the_latch(monkeypatch, caplog):
+    import logging
+
+    gate = _gate(
+        monkeypatch,
+        arbiter=_SelectAll(),
+        build=_builder(),
+        view=_view(long_symbols=("BTCUSDT", "BNBUSDT")),
+    )
+    with caplog.at_level(logging.INFO, logger="auto_trade.app.opportunity_gate"):
+        gate.admit([_pending("scn-xrp", symbol="XRPUSDT")], now=NOW)
+        gate.admit([_pending("scn-sol", symbol="SOLUSDT")], now=NOW + timedelta(seconds=5))
+        assert len(_universe_lines(caplog)) == 2
+        # An admitted-only tick is quiet and clears the latch; the next hold logs again.
+        gate.admit([_pending("scn-bnb", symbol="BNBUSDT")], now=NOW + timedelta(seconds=10))
+        assert len(_universe_lines(caplog)) == 2
+        gate.admit([_pending("scn-xrp", symbol="XRPUSDT")], now=NOW + timedelta(seconds=15))
+        assert len(_universe_lines(caplog)) == 3

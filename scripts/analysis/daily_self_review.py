@@ -18,6 +18,7 @@
                              ``position_excursions`` (MFE/MAE — 있으면)
 ``risk_decisions.sqlite3``   06 판정 census (allow/deny × 사유 × sizing_outcome)
 ``scan_dispositions.sqlite3``01→03 무기별 셀 처분(활성/passive 발화량)
+``watch_dispositions.sqlite3``05 watch 레인 보류 census(레그×단계×코드×시간버킷, 2026-09-06~)
 ``observation_snapshots``    ``market_view_json`` (노출·선택 상태) · data_health (데이터 품질)
 ``observations.sqlite3``     ``flow_observations`` (하트비트 = 정지 시간)
 ===========================  =========================================================
@@ -30,10 +31,10 @@
   요약 첫 줄에 ``표본 부족`` 라벨이 붙는다. 어떤 절도 "좋아졌다/나빠졌다"를 말하지 않는다.
 * **자동 다이얼 변경 없음**: ``next_adjustments`` 는 규칙이 짚은 *후보*이며 이 스크립트는
   ``config/runtime_tuning.json`` 을 포함해 어떤 설정도 쓰지 않는다(대표님·lead 판정 입력).
-* 원장에 없는 것은 없다고 적는다 — 예: 05 watch 레인의 ``market_view:*`` **후보별** defer
-  카운트는 ``WatchTickReport.defer_codes`` 인메모리라 durable 원장에 없다. 그래서 이 리포트는
-  06 원장의 실제 deny 사유 census 와, ``observation_snapshots`` 에 실제로 남는 market_view
-  선택 상태를 따로 낸다(둘을 한 숫자로 섞지 않는다).
+* 원장에 없는 것은 없다고 적는다 — 예: 05 watch 레인의 **후보별** 보류 카운트는 2026-09-06 부터
+  ``watch_dispositions.sqlite3`` 에 있고(그 전 가동분은 ``WatchTickReport.defer_codes`` 인메모리라
+  "미기록"으로 적는다), 06 원장의 실제 deny 사유 census 와 ``observation_snapshots`` 의 market_view
+  선택 상태는 따로 낸다(셋을 한 숫자로 섞지 않는다).
 
 사용:
 
@@ -542,18 +543,79 @@ def risk_census_section(risk_db: Path, start: datetime, end: datetime) -> dict:
     return _query(risk_db, "06 판정 원장", run)
 
 
-# ── 절 4. market_view (노출 예산 · 선택 상태) ────────────────────────────────────────
+def watch_defer_counts(watch_db: Optional[Path], start: datetime, end: datetime) -> dict:
+    """05 watch 레인이 후보를 보류한 건수 — ``watch_dispositions.sqlite3`` (레그×단계×코드×시간버킷).
+
+    ``stage='gate'`` = opportunity gate 가 INTENT 판정을 미룬 것(``market_view:not_selected`` ·
+    ``market_view:exposure_budget`` · ``arbiter_deferred`` · ``outbox_conflict`` ...),
+    ``stage='watch'`` = watcher 자체 DEFER(``quarter_boundary_cooloff`` · ``mark_stale`` ·
+    ``confirmation_no_longer_valid`` ...). 건수 = 5s 틱 단위 관측 횟수(후보 수가 아니다).
+    시간버킷(UTC 정시)은 KST 일 경계(15:00Z)에 정렬되므로 창 안 버킷을 그대로 합산한다.
+    원장 파일이 없으면 0 이 아니라 부재다(2026-09-06 census 코드 이전 가동분은 인메모리였다).
+    """
+    if watch_db is None:
+        return {"available": False, "reason": "05 watch 보류 원장 경로 미지정"}
+    if not watch_db.exists():
+        return {
+            "available": False,
+            "reason": (
+                f"{watch_db.name} 없음 — 2026-09-06 census 코드 이전 가동분(인메모리, 미기록). "
+                "0건이 아니다."
+            ),
+        }
+
+    def run(connection: sqlite3.Connection) -> dict:
+        rows = connection.execute(
+            "SELECT scenario_id, leg_id, symbol, strategy_id, side, stage, code, count "
+            "FROM watch_dispositions WHERE bucket_start >= ? AND bucket_start < ?",
+            (start.timestamp(), end.timestamp()),
+        ).fetchall()
+        gate: dict[str, int] = {}
+        watch: dict[str, int] = {}
+        candidates: dict[tuple, int] = {}
+        for row in rows:
+            count = int(row["count"])
+            if row["stage"] == "gate":
+                _bump(gate, str(row["code"]), count)
+                key = (
+                    str(row["symbol"]), str(row["side"]), str(row["strategy_id"]),
+                    str(row["code"]),
+                )
+                candidates[key] = candidates.get(key, 0) + count
+            else:
+                _bump(watch, str(row["code"]), count)
+        held = sorted(candidates.items(), key=lambda kv: (-kv[1], kv[0]))[:8]
+        return {
+            "available": True,
+            "reason": None if rows else "이 창에 보류 기록 없음(레그 부재 또는 전부 즉시 발행)",
+            "unit": "5s 틱 관측 횟수",
+            "rows": len(rows),
+            "gate_holds": _census(gate),
+            "watch_defers": _census(watch),
+            "held_candidates": [
+                {"symbol": symbol, "side": side, "strategy_id": strategy_id, "code": code,
+                 "count": count}
+                for (symbol, side, strategy_id, code), count in held
+            ],
+        }
+
+    return _query(watch_db, "05 watch 보류 원장", run)
 
 
-def market_view_section(snapshots_db: Path, start: datetime, end: datetime) -> dict:
-    """관측 스냅샷에 durable 하게 남은 ``market_view`` 상태.
+# ── 절 4. market_view (노출 예산 · 선택 상태 · 05 후보 보류) ─────────────────────────
 
-    🔴 여기서 낼 수 **없는** 것: 05 watch 레인이 후보를 ``market_view:not_selected`` /
-    ``market_view:exposure_budget`` 로 미룬 **건수**. 그 코드는 ``WatchTickReport.defer_codes``
-    (인메모리)에만 존재하고 어떤 sqlite 원장에도 append 되지 않는다 — 실코드 확인(2026-09-05,
-    ``app/opportunity_gate.py`` · ``app/watch.py``). 그래서 "0건"이라고 쓰지 않고 아래
-    ``candidate_defer_counts.reason`` 에 부재를 명시한다. 대신 **선택 규칙이 실제로 적용된
-    비율**(``selection_active``)과 방향 유니버스는 원장에 있으므로 그대로 낸다.
+
+def market_view_section(
+    snapshots_db: Path, start: datetime, end: datetime, *, watch_db: Optional[Path] = None
+) -> dict:
+    """관측 스냅샷에 durable 하게 남은 ``market_view`` 상태 + 05 watch 레인의 후보별 보류 census.
+
+    ``candidate_defer_counts`` 는 2026-09-06 부터 ``watch_dispositions.sqlite3``
+    (``learn/watch_disposition`` — ``app/ticks.py`` 가 watch 틱마다 레그×단계×코드×시간버킷으로
+    upsert) 에서 읽는다. 그 전에는 ``WatchTickReport.defer_codes`` 인메모리에만 있어 "미기록"으로
+    적었고, 실제로 유일한 armed 레그가 ``market_view:not_selected`` 로 3.5h 보류된 것을 어떤
+    표면도 보지 못했다. 원장이 없으면(구 코드로 가동·파일 부재) 여전히 0 이 아니라 부재를 적는다.
+    **선택 규칙이 실제로 적용된 비율**(``selection_active``)과 방향 유니버스는 스냅샷 원장에서 낸다.
     """
 
     def run(connection: sqlite3.Connection) -> dict:
@@ -601,14 +663,7 @@ def market_view_section(snapshots_db: Path, start: datetime, end: datetime) -> d
             "inactive_reasons": _census(reasons),
             "long_universe": _census(long_side, top=8),
             "short_universe": _census(short_side, top=8),
-            "candidate_defer_counts": {
-                "available": False,
-                "reason": (
-                    "market_view:not_selected / market_view:exposure_budget 의 후보별 건수는 "
-                    "WatchTickReport.defer_codes(인메모리)에만 존재 — durable 원장 없음. "
-                    "0건이 아니라 미기록이다."
-                ),
-            },
+            "candidate_defer_counts": watch_defer_counts(watch_db, start, end),
         })
         return out
 
@@ -966,6 +1021,27 @@ def next_adjustments(report: Mapping[str, Any], *, thresholds: Mapping[str, floa
                 },
                 "candidate": "선택이 비활성인 사유(앵커 구조·레짐) 해소 — 규칙이 놀고 있다",
             })
+    defers = view.get("candidate_defer_counts") or {}
+    risk = report.get("risk_census") or {}
+    if defers.get("available") and risk.get("available"):
+        not_selected = sum(
+            item["count"] for item in (defers.get("gate_holds") or [])
+            if item["code"] == "market_view:not_selected"
+        )
+        entry_evaluations = int(risk.get("entry_allowed") or 0) + int(risk.get("entry_deny") or 0)
+        if not_selected > 0 and entry_evaluations == 0:
+            items.append({
+                "rule": "05 gate 가 market_view:not_selected 로 보류한 틱 > 0 인데 06 진입 판정 0",
+                "measured": {
+                    "not_selected_ticks": not_selected,
+                    "entry_evaluations": entry_evaluations,
+                    "held_candidates": (defers.get("held_candidates") or [])[:3],
+                },
+                "candidate": (
+                    "창의 유일 공급이 시장관 유니버스 밖 — 선별 규칙(BTC+RS 1위/최하)×무기 로스터 "
+                    "정합은 대표님 판정 사항(규칙 자동 변경 없음)"
+                ),
+            })
 
     weapons = report.get("weapons") or {}
     if weapons.get("available"):
@@ -1039,7 +1115,10 @@ def build_report(
         "outcomes": outcomes_section(base / "learning.sqlite3", day),
         "sample_sufficiency": sample_sufficiency(base / "learning.sqlite3", day),
         "risk_census": risk_census_section(base / "risk_decisions.sqlite3", start, end),
-        "market_view": market_view_section(base / "observation_snapshots.sqlite3", start, end),
+        "market_view": market_view_section(
+            base / "observation_snapshots.sqlite3", start, end,
+            watch_db=base / "watch_dispositions.sqlite3",
+        ),
         "manage": manage_section(base / "learning.sqlite3", day),
         "weapons": weapons_section(
             base / "scan_dispositions.sqlite3", start, end,
@@ -1224,10 +1303,22 @@ def _blocks(report: Mapping[str, Any]) -> list[str]:
 
     view = report.get("market_view") or {}
     if view.get("available"):
+        defers = view.get("candidate_defer_counts") or {}
+        if defers.get("available"):
+            gate = ", ".join(
+                f"{item['code']} {item['count']}" for item in (defers.get("gate_holds") or [])[:3]
+            ) or "0"
+            held = "; ".join(
+                f"{item['symbol']}/{item['side']} {item['strategy_id']} {item['code']} {item['count']}"
+                for item in (defers.get("held_candidates") or [])[:2]
+            )
+            defer_line = f"05 보류(5s 틱): gate {gate}" + (f" · 후보 {held}" if held else "")
+        else:
+            defer_line = f"05 보류 건수: 미기록 — {defers.get('reason')}"
         out.append(
             f"🧲 market_view — 선택 적용 {_pct(view.get('selection_active_rate'))}"
             f" ({view.get('selection_active')}/{view.get('with_market_view')} 스냅샷)\n"
-            "후보별 노출예산 defer 건수: 미기록(인메모리) — 0건 아님"
+            f"{defer_line}"
         )
 
     quality = report.get("data_quality") or {}

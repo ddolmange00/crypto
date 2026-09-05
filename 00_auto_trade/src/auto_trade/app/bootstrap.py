@@ -113,6 +113,7 @@ from auto_trade.learn.graduation_proposals import SqliteGraduationProposalStore
 from auto_trade.learn.ledger import SqliteEventLedger
 from auto_trade.learn.risk_decisions import SqliteRiskDecisionStore
 from auto_trade.learn.scan_disposition import SqliteScanDispositionStore
+from auto_trade.learn.watch_disposition import SqliteWatchDispositionStore
 from auto_trade.learn.capture_completeness import SqliteCaptureCompletenessManifest
 from auto_trade.levels.config import LevelConfig
 from auto_trade.manage.signal_flow import SIGNAL_BASELINE_WINDOW_HOURS_KEY
@@ -203,6 +204,7 @@ _SCAN_DISPOSITIONS_DB_FILENAME = "scan_dispositions.sqlite3"
 # append against execution truth's critical write lock; ``learning.sqlite3`` would put the ADD lane
 # against the decision journal it writes on the same tick.
 _RISK_DECISIONS_DB_FILENAME = "risk_decisions.sqlite3"
+_WATCH_DISPOSITIONS_DB_FILENAME = "watch_dispositions.sqlite3"
 _CAPTURE_COMPLETENESS_DB_FILENAME = "capture_completeness.sqlite3"
 # Durable sent-once ledger for the Telegram alert layer — a tiny, dedicated file (alert keys only, no
 # credential) so the same fill/kill alert is announced once for the life of the fact, not re-flooded on
@@ -247,6 +249,7 @@ class AssembledRuntime:
     # None when the evidence sink could not be opened: capture degrades, the runtime still boots.
     scan_disposition_store: Optional[SqliteScanDispositionStore] = None
     risk_decision_store: Optional[SqliteRiskDecisionStore] = None
+    watch_disposition_store: Optional[SqliteWatchDispositionStore] = None
     capture_manifest: Optional[SqliteCaptureCompletenessManifest] = None
     telegram_desk: Optional[TelegramCommandDesk] = None
     # Held only so ``close()`` can reach it: the scan lane consumes it through a closure.
@@ -276,6 +279,7 @@ class AssembledRuntime:
             self.flow_observation_store,
             self.observation_snapshot_store,
             self.scan_disposition_store,
+            self.watch_disposition_store,
             self.capture_manifest,
             self.gex_observation_store,
             # The LIVE kill authority owns no handle to close (it connects per call, by design —
@@ -685,6 +689,7 @@ def build_runtime(
     observation_snapshots_db = base / _OBSERVATION_SNAPSHOTS_DB_FILENAME
     scan_dispositions_db = base / _SCAN_DISPOSITIONS_DB_FILENAME
     risk_decisions_db = base / _RISK_DECISIONS_DB_FILENAME
+    watch_dispositions_db = base / _WATCH_DISPOSITIONS_DB_FILENAME
     capture_completeness_db = base / _CAPTURE_COMPLETENESS_DB_FILENAME
     process_lock_path = base / _PROCESS_LOCK_FILENAME
 
@@ -954,6 +959,22 @@ def build_runtime(
         logger.error(
             "risk-decision store unavailable — 06 verdicts will NOT be captured this run (%s)",
             risk_decisions_db,
+            exc_info=True,
+        )
+
+    # 05 watch-lane DEFER census (2026-09-06, ``learn/watch_disposition``) — the plane the daily
+    # report lacked when the book's only armed leg sat in ``market_view:not_selected`` for 3.5h
+    # unrecorded. Fail-soft like every evidence plane: a store fault degrades to "no 05 census
+    # this run", logged at ERROR, and the watch tick keeps judging.
+    watch_disposition_store: Optional[SqliteWatchDispositionStore]
+    try:
+        watch_disposition_store = SqliteWatchDispositionStore(watch_dispositions_db)
+    except Exception:  # noqa: BLE001 — an evidence sink never blocks the runtime from assembling
+        watch_disposition_store = None
+        logger.error(
+            "watch-disposition store unavailable — 05 held verdicts will NOT be captured this "
+            "run (%s)",
+            watch_dispositions_db,
             exc_info=True,
         )
 
@@ -1399,6 +1420,9 @@ def build_runtime(
         # trigger is judged, so an intent is emitted when the market IS in the band — not where it
         # was 45s ago. A REST-only / replay source has no ``live_quote_mid`` seam → byte-identical.
         live_quote_source=source,
+        # 05 watch-lane DEFER census (2026-09-06): durable per-leg held-verdict counts + 60s gate
+        # census log. Observation only — None here would only silence the census, never a judgment.
+        watch_disposition_store=watch_disposition_store,
         # Kill-transition alerts (trip/clear) are observed at the kill tick — the notifier
         # dedups on the authority snapshot and skips worker_critical (that is the worker-death
         # alert). Inert when the notifier is unconfigured.
@@ -1505,6 +1529,7 @@ def build_runtime(
         observation_snapshot_store=observation_snapshot_store,
         scan_disposition_store=scan_disposition_store,
         risk_decision_store=risk_decision_store,
+        watch_disposition_store=watch_disposition_store,
         capture_manifest=capture_manifest,
         exit_review_store=exit_review_store,
         counterfactual_outcome_store=counterfactual_outcome_store,

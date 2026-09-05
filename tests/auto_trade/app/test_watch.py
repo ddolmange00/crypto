@@ -98,6 +98,10 @@ def test_tick_defers_a_stale_mark_because_freshness_is_injected(tmp_path) -> Non
     assert report.deferred == 1
     assert report.events_applied == 0
     assert report.intents == ()
+    # The watcher's own DEFER is reported per leg too (stage=watch) — the census that lets the
+    # daily report tell "stale mark" from "held at the gate" from "no setup".
+    assert [(item.stage, item.code) for item in report.leg_defers] == [("watch", "mark_stale")]
+    assert report.leg_defers[0].scenario_id == scenario.scenario_id
     leg = store.read_leg(scenario.scenario_id, scenario.legs[0].leg_id)
     assert leg.runtime.state is LegState.WAITING
     assert leg.runtime.revision == 0
@@ -470,6 +474,17 @@ def test_gate_deferred_intent_leaves_the_leg_re_evaluable(tmp_path) -> None:
     assert held.intents == ()
     assert held.deferred == 1
     assert held.defer_codes.get("arbiter_deferred") == 1
+    # 2026-09-06: the held verdict is reported per LEG (stage=gate) so the tick owner can
+    # persist WHICH candidate the gate held — defer_codes alone could not say (E-5 class).
+    assert len(held.leg_defers) == 1
+    held_leg = held.leg_defers[0]
+    assert (held_leg.scenario_id, held_leg.leg_id) == (
+        scenario.scenario_id, scenario.legs[0].leg_id
+    )
+    assert (held_leg.symbol, held_leg.strategy_id, held_leg.side) == (
+        scenario.symbol, scenario.strategy_id, scenario.side.value
+    )
+    assert (held_leg.stage, held_leg.code) == ("gate", "arbiter_deferred")
     assert gate.batches and len(gate.batches[0]) == 1
     # Runtime untouched: same state, same revision — and NO durable READY outbox row.
     after = store.read_leg(scenario.scenario_id, scenario.legs[0].leg_id)

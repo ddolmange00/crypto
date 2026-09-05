@@ -200,6 +200,15 @@ V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 
 >    쿨오프 상호작용으로 이동(원인 미확인 — 다음 수술 1순위, 트리거 assessment census 먼저).** 미착수 = C-4 라이브 북 소비(분포
 >    측정 먼저) · C-5 이벤트 구동 스캔 · C-6 B measured-move 목표(기하 정책급) · MFE peak 출처 컬럼 · excursion 밀도 층화.
 >    증거 = [세션 결과](../pipeline/results/session_20260905_2000_live_decision_frame.md).
+> 16. [~] **C-1 4차-b — 05 공급 병목 원인 확정 + watch 레인 보류 census (09-06 01:35~, `/loop` 1회차):** 원인 = 쿨오프가
+>    아니라 opportunity gate 의 **`market_view:not_selected`**(대표님 09-05 채택 V-3 유니버스: neutral → long=[BTC, RS 1위], short=[BTC,
+>    RS 최하]) — 유일한 armed 레그(A6 XRP long)가 3.5h 동안 매 5s 틱 보류됐는데 **로그 0줄·원장 0행**(gate 분기가 조립 전 `continue`,
+>    watch 요약은 쿨오프만 로그, durable 원장 부재 — `daily_self_review` 가 "미기록"으로 명시한 구멍). 교정(관측 클래스 전수, 규칙 불변):
+>    `learn/watch_disposition.py`(신규 원장 `watch_dispositions.sqlite3`, 레그×단계×코드×시간버킷 upsert) · `WatchTickReport.leg_defers` ·
+>    `ticks._record_watch_dispositions`(durable + 60s gate census 로그, fail-soft) · gate `not_selected` E-5 래치 로그 · bootstrap 배선 ·
+>    일일 리포트 `candidate_defer_counts` 실건수 + "not_selected>0 ∧ 06 진입 0 → 대표님 판정" 규칙. 표적 109 passed · ruff clean.
+>    **[~] 이유 = 재기동 전(census 는 신 코드 가동 후 쌓임) + 유니버스 규칙 ⓐ유지/ⓑ확대/ⓒ소프트 = 대표님 판정 대기(추천 ⓐ + 다음 수술
+>    = 선별 심볼 위 03/04 공급: abstain `missing_required_evidence`·`regime_not_allowed`).** 증거 = 세션 결과 §7.
 >
 > **현행 큐(2026-08-18):** P2-D0/I10a 증거 결속·복구 → O6 단일 revision → M7 operational
 > proposal → D1 promotion baseline → 보존 Replay/WFA·holdout → promotion-grade paper-shadow 검증.

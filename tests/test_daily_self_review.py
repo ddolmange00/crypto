@@ -195,6 +195,32 @@ def _make_scans(data_dir: Path, rows=()) -> Path:
     return path
 
 
+def _make_watch(data_dir: Path, rows=()) -> Path:
+    """``watch_dispositions.sqlite3`` — the 05 watch-lane held-verdict census
+    (``learn/watch_disposition``): one row per (hour bucket, scenario, leg, stage, code)."""
+    path = data_dir / "watch_dispositions.sqlite3"
+    connection = _connect(path)
+    with connection:
+        connection.execute(
+            "CREATE TABLE watch_dispositions ("
+            " bucket_start REAL, scenario_id TEXT, leg_id TEXT, symbol TEXT, strategy_id TEXT,"
+            " side TEXT, stage TEXT, code TEXT, count INTEGER, first_at REAL, last_at REAL,"
+            " PRIMARY KEY (bucket_start, scenario_id, leg_id, stage, code))"
+        )
+        connection.executemany(
+            "INSERT INTO watch_dispositions (bucket_start, scenario_id, leg_id, symbol,"
+            " strategy_id, side, stage, code, count, first_at, last_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            [
+                (bucket.timestamp(), scenario, "leg1", symbol, strategy, side, stage, code,
+                 count, bucket.timestamp(), bucket.timestamp() + 3000.0)
+                for bucket, scenario, symbol, strategy, side, stage, code, count in rows
+            ],
+        )
+    connection.close()
+    return path
+
+
 def _make_observations(data_dir: Path, stamps=()) -> Path:
     path = data_dir / "observations.sqlite3"
     connection = _connect(path)
@@ -287,6 +313,20 @@ def populated(tmp_path: Path) -> Path:
         ("L4_scalp3m_mr_scalp", "candidate", True, _utc("2026-09-04T01:10:00+00:00")),
         ("L4_scalp3m_mr_scalp", "candidate", True, _utc("2026-09-04T01:15:00+00:00")),
     ])
+    _make_watch(data_dir, rows=[
+        # 05 watch 레인 보류 census — 창 안 두 시간버킷(09-04 01:00Z·02:00Z = KST 10·11시)
+        (_utc("2026-09-04T01:00:00+00:00"), "scn-xrp", "XRPUSDT", "A6_breakdown_short_swing",
+         "long", "gate", "market_view:not_selected", 720),
+        (_utc("2026-09-04T02:00:00+00:00"), "scn-xrp", "XRPUSDT", "A6_breakdown_short_swing",
+         "long", "gate", "market_view:not_selected", 540),
+        (_utc("2026-09-04T02:00:00+00:00"), "scn-sol", "SOLUSDT", "B_breakout_day",
+         "long", "gate", "market_view:exposure_budget", 12),
+        (_utc("2026-09-04T02:00:00+00:00"), "scn-xrp", "XRPUSDT", "A6_breakdown_short_swing",
+         "long", "watch", "quarter_boundary_cooloff", 4),
+        # 창 밖(KST 09-05) — 세어지면 안 된다
+        (_utc("2026-09-04T16:00:00+00:00"), "scn-xrp", "XRPUSDT", "A6_breakdown_short_swing",
+         "long", "gate", "market_view:not_selected", 999),
+    ])
     _make_observations(data_dir, stamps=[
         _utc("2026-09-03T15:00:00+00:00"),
         _utc("2026-09-03T15:00:30+00:00"),
@@ -376,15 +416,60 @@ def test_deny_census_carries_the_new_reason_codes(populated: Path) -> None:
     assert "margin_capacity_exhausted" in risk["census_note"]
 
 
-def test_market_view_defers_are_reported_as_unrecorded_not_zero(populated: Path) -> None:
-    """05 watch 의 market_view:* 후보별 건수는 원장에 없다 — 0 이라고 쓰면 거짓말이다."""
+def test_market_view_defers_are_read_from_the_watch_census_inside_the_window(populated: Path) -> None:
+    """2026-09-06: 05 watch 의 후보별 보류 건수는 ``watch_dispositions.sqlite3`` 에서 읽는다 —
+    유일한 armed 레그가 3.5h 동안 ``market_view:not_selected`` 로 보류된 것을 어떤 표면도 못 봤던
+    구멍의 소비자 측. 창 밖 버킷(999)은 세지 않고, gate 와 watch 단계를 섞지 않는다."""
     view = _report(populated)["market_view"]
     assert view["with_market_view"] == 2 and view["without_market_view"] == 1
     assert view["selection_active"] == 1
     assert view["selection_active_rate"] == pytest.approx(0.5)
     defers = view["candidate_defer_counts"]
+    assert defers["available"] is True
+    assert defers["rows"] == 4
+    assert defers["gate_holds"] == [
+        {"code": "market_view:not_selected", "count": 1260},
+        {"code": "market_view:exposure_budget", "count": 12},
+    ]
+    assert defers["watch_defers"] == [{"code": "quarter_boundary_cooloff", "count": 4}]
+    assert defers["held_candidates"][0] == {
+        "symbol": "XRPUSDT", "side": "long", "strategy_id": "A6_breakdown_short_swing",
+        "code": "market_view:not_selected", "count": 1260,
+    }
+
+
+def test_missing_watch_census_is_reported_as_unrecorded_not_zero(tmp_path: Path) -> None:
+    """원장 파일이 없으면(census 코드 이전 가동분) 0 이 아니라 부재다."""
+    data_dir = tmp_path / "auto_trade_runtime"
+    data_dir.mkdir()
+    _make_snapshots(data_dir, rows=[
+        ("BTCUSDT", _utc("2026-09-04T01:00:00+00:00"), "healthy",
+         {"btc_bias": "up", "selection_active": True, "long_symbols": ["ETHUSDT"],
+          "short_symbols": [], "reasons": []}),
+    ])
+    defers = _report(data_dir)["market_view"]["candidate_defer_counts"]
     assert defers["available"] is False
-    assert "미기록" in defers["reason"] and "0건이 아니라" in defers["reason"]
+    assert "watch_dispositions.sqlite3 없음" in defers["reason"]
+    assert "0건이 아니다" in defers["reason"]
+
+
+def test_not_selected_holds_with_zero_entry_evaluations_surface_as_an_owner_decision(
+    populated: Path,
+) -> None:
+    """06 진입 판정이 0 인 창에서 gate 가 not_selected 로 보류한 틱이 있으면 규칙 자동 변경이 아니라
+    대표님 판정 후보로만 올린다."""
+    report = _report(populated)
+    # populated 는 06 진입 판정이 있으므로(allowed 1·deny 3) 규칙이 발화하지 않는다.
+    assert not any("market_view:not_selected" in item["rule"] for item in report["next_adjustments"]["items"])
+    fired = review.next_adjustments(
+        {**report, "risk_census": {**report["risk_census"], "entry_allowed": 0, "entry_deny": 0}},
+        thresholds=report["thresholds"],
+    )
+    hit = [item for item in fired["items"] if "market_view:not_selected" in item["rule"]]
+    assert len(hit) == 1
+    assert hit[0]["measured"]["not_selected_ticks"] == 1260
+    assert hit[0]["measured"]["entry_evaluations"] == 0
+    assert "대표님 판정" in hit[0]["candidate"]
 
 
 def test_manage_hold_ratio_and_policy_version_cohort(populated: Path) -> None:
