@@ -179,7 +179,6 @@ class FundingContrarianFadeDetector:
         if available_15m is None or available_1h is None:
             return None
         bars_15m = available_15m[-lookback_15m:]
-        bars_1h = available_1h[-lookback_1h:]
 
         funding = _gated_field_value(context, "funding_rate")
         overheated = parameter(context, "rf4_funding_overheated", 0.0005, lower=0.0, upper=0.05)
@@ -191,13 +190,12 @@ class FundingContrarianFadeDetector:
         if adx_value is None or adx_value >= adx_max:  # legacy :84 — strong trend blocked
             return None
 
-        closes_1h = tuple(bar.close for bar in available_1h[-ema_window_1h:])
         ema_fast_1h = trend_ema(context, Timeframe.H1, ema_fast_period)
         ema_slow_1h = trend_ema(context, Timeframe.H1, ema_slow_period)
         if ema_fast_1h is None or ema_slow_1h is None:
             return None
 
-        prior, trigger = bars_15m[:-1], bars_15m[-1]
+        trigger = bars_15m[-1]
         atr = warmed_wilder_atr(available_15m[:-1], atr_period)
         if atr is None or atr <= 0:
             return None

@@ -157,7 +157,6 @@ class LsrFlatFundingFadeDetector:
         if available_15m is None or available_1h is None:
             return None
         bars_15m = available_15m[-lookback_15m:]
-        bars_1h = available_1h[-lookback_1h:]
 
         funding = _gated_field_value(context, "funding_rate")
         lsr = _gated_field_value(context, "long_short_ratio")
@@ -175,7 +174,7 @@ class LsrFlatFundingFadeDetector:
         if adx_value is None or adx_value >= adx_max:  # legacy :73 — strong trend blocked
             return None
 
-        prior, trigger = bars_15m[:-1], bars_15m[-1]
+        trigger = bars_15m[-1]
         atr = warmed_wilder_atr(available_15m[:-1], atr_period)
         if atr is None or atr <= 0:
             return None

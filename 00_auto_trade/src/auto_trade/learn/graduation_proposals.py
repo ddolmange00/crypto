@@ -35,7 +35,6 @@ from pathlib import Path
 from typing import Iterable, Optional, Tuple
 
 from auto_trade.learn.calibration import GraduationCandidate
-from auto_trade.scenario.edge import CellKey
 from auto_trade.strategy.models import Side
 
 logger = logging.getLogger(__name__)

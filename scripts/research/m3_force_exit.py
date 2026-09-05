@@ -19,7 +19,7 @@ from __future__ import annotations
 import argparse
 import statistics as st
 
-from support_bounce_study import load, ema, rsi
+from support_bounce_study import load, rsi
 from m1_room_vs_mfe import atr, detect_swings
 
 

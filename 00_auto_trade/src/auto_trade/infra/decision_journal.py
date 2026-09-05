@@ -36,7 +36,6 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Callable, Mapping, MutableMapping, Optional, Tuple
 
-from auto_trade.infra.process_lock import try_probe_lock_held
 from auto_trade.infra.capture_receipts import (
     CapturePlane,
     CaptureReceipt,

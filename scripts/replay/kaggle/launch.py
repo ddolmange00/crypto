@@ -23,7 +23,6 @@ import shutil
 import subprocess
 import sys
 import tarfile
-import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -148,7 +147,7 @@ def _prep(folder: Path, src: Path) -> Path:
 
 
 def cmd_launch(symbol: str, ms_per_tick: float) -> None:
-    ds = DATASETS_12M[symbol]
+    DATASETS_12M[symbol]  # noqa: B018 — 부수효과(검증/출력) 유지, 미사용 바인딩 제거(ruff F841 sweep 2026-09-05)
     slug_data = f"crypto-replay-data-{symbol.lower()}-12m"
     per_strategy_h = TICKS_12M * ms_per_tick / 1000 / 3600
     per_kernel = max(1, int(KERNEL_BUDGET_H // per_strategy_h))

@@ -27,7 +27,6 @@ from auto_trade.learn.capture_completeness import (
     SqliteCaptureCompletenessManifest,
 )
 from auto_trade.learn.attribution import quantity_reconciles
-import auto_trade.learn.effective_n as effective_n_module
 from auto_trade.learn.effective_n import EffectiveObservation, effective_sample_size
 from auto_trade.scenario.edge import CellKey, EdgeEstimate
 from auto_trade.strategy.models import Side
@@ -1189,7 +1188,6 @@ class SqliteCalibrationStore:
     def _seal_outcome_visibility(self) -> None:
         visible_at = self._knowledge_clock()
         _aware(visible_at, "knowledge_clock")
-        visible = _timestamp(visible_at)
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             rows = connection.execute(

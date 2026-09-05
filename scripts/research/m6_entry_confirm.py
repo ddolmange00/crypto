@@ -129,10 +129,10 @@ def main():
     for s in syms:
         a1, a2, a3 = study(s, a.tf, a.fee)
         imm += a1; conf += a2; conf_s += a3
-    print(f"\n## net-R (fee 차감)")
+    print("\n## net-R (fee 차감)")
     mi = _report(imm, "immediate(즉시,M1~M5)")
     mc = _report(conf, "confirm(반등확인)")
-    ms = _report(conf_s, "confirm_strong(고점돌파)")
+    _report(conf_s, "confirm_strong(고점돌파)")  # noqa: B018 — 부수효과(검증/출력) 유지, 미사용 바인딩 제거(ruff F841 sweep 2026-09-05)
     if mi is not None and mc is not None:
         keep = 100 * len(conf) / len(imm) if imm else 0
         print(f"\n  진입수: 즉시 {len(imm)} → 확인 {len(conf)} ({keep:.0f}% 유지, falling knife {100-keep:.0f}% 제거)")

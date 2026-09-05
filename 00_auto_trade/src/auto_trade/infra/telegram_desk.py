@@ -27,7 +27,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable, Mapping, Optional, Sequence, Tuple
+from typing import Mapping, Optional, Sequence, Tuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request
@@ -492,7 +492,7 @@ class RuntimeStatusFormatter:
         upnl_total, open_n = self._unrealized_book()
         lines = [
             "━━━━━━━━━━━━━━━━",
-            f"<b>📈 오늘 요약</b>",
+            "<b>📈 오늘 요약</b>",
             f"{_esc(_fmt_ts(now, with_year=True))}",
             f"<i>「오늘」= 한국시간 자정({_esc(day_start.strftime('%m-%d %H:%M'))} KST) 이후</i>",
             "━━━━━━━━━━━━━━━━",
@@ -591,7 +591,7 @@ class RuntimeStatusFormatter:
             return "시장 스냅샷 없음"
         lines = [
             "━━━━━━━━━━━━━━━━",
-            f"<b>🔎 시장 요약</b>",
+            "<b>🔎 시장 요약</b>",
             f"{_esc(_fmt_ts(_now_kst(), with_year=True))}",
             "<i>코어 심볼 최신 관측 · 시각=한국시간</i>",
             "━━━━━━━━━━━━━━━━",

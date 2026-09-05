@@ -117,7 +117,6 @@ def process_file(md_path: Path) -> int:
 
     rendered = 0
     new_blocks = []
-    last_end = 0
 
     for i, m in enumerate(mermaid_pattern.finditer(src), start=1):
         mermaid_src = m.group(1)

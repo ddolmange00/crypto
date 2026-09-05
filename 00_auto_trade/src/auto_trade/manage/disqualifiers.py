@@ -218,7 +218,7 @@ def _range_regime_ended(ctx: _DisqInput) -> Optional[str]:
         return None
     if ctx.current_regime is not MarketRegime.TREND:
         return None
-    return f"birth=range,regime=trend"
+    return "birth=range,regime=trend"
 
 
 # The positioning predicates fire only when the position has DWELLED (min_dwell_bars) AND the value

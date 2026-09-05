@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import timedelta
 
 from auto_trade.levels.models import LevelKind, LevelRole
 from auto_trade.observe.models import MarketRegime
@@ -154,7 +153,6 @@ class PullbackSwingBlueprint(ScenarioBlueprint):
             json.dumps(digest_payload, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
         created_at = snapshot.captured_at
-        detection_expiry = min(item.expires_at for item in opinion.detections)
         # 셋업은 시계가 아니라 가격이 죽인다 (대표님 2026-07-22: "수명을 없애 ... 무효화되면
         # 없애"). expires_at=None = 시간 만료 없음 — 이 시나리오는 invalidation 경계를
         # 가격이 깰 때만 죽는다. 라이브 실측이 근거: scenario_expired 5444 vs

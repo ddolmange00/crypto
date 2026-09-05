@@ -6,7 +6,7 @@ import hashlib
 import math
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Iterable, Optional
+from typing import TYPE_CHECKING, Iterable, Optional
 
 from auto_trade.execute.lifecycle import (
     ExecutionProjection,
@@ -14,6 +14,9 @@ from auto_trade.execute.lifecycle import (
     ProtectionEvent,
     ProtectionEventKind,
 )
+
+if TYPE_CHECKING:  # annotation-only (ruff F821 sweep 2026-09-05)
+    from auto_trade.execute.lifecycle import ExecutionEvent
 
 
 PROTECTION_QUANTITY_TOLERANCE = 1e-9

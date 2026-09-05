@@ -277,7 +277,7 @@ class GexExpiryPinFadeDetector:
         if available_15m is None:
             return None
         bars_15m = available_15m[-lookback_15m:]
-        prior, trigger = bars_15m[:-1], bars_15m[-1]
+        trigger = bars_15m[-1]
         atr = warmed_wilder_atr(
             available_15m[:-1], atr_period
         )  # prior window: the trigger cannot move its own screen

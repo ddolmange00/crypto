@@ -35,12 +35,13 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from typing import Mapping, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Tuple
 
 from auto_trade.execute.models import OrderAction
 from auto_trade.infra.effect_store import ShadowFillRecord
 from auto_trade.manage.disqualifiers import unevaluable_disqualifier_labels
 from auto_trade.manage.journal import (
+    DecisionContextSnapshotV1,
     ManageDecisionRecord,
     decision_record_digest,
     deserialize_decision_record,
@@ -48,6 +49,9 @@ from auto_trade.manage.journal import (
 )
 from auto_trade.observe.models import CandleBar
 from auto_trade.strategy.models import Side
+
+if TYPE_CHECKING:  # annotation-only (ruff F821 sweep 2026-09-05)
+    from auto_trade.learn.semantic_replay import SemanticReplayResult
 
 
 # The favorable post-exit excursion (in R) a closed position's price must exceed for the exit to be

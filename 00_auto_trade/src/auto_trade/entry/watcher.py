@@ -25,7 +25,6 @@ from auto_trade.observe.models import SymbolSnapshot
 from auto_trade.observe.quality import FieldQuality, FreshnessPolicy, assess_quality
 from auto_trade.scenario.edge import CellKey
 from auto_trade.scenario.models import LegSpec, ScenarioCandidate
-from auto_trade.strategy.models import Side
 
 
 # QUARTER-HOUR BOUNDARY COOLOFF (S2a) — the seconds right after :00/:15/:30/:45 are a crowded,
@@ -294,7 +293,6 @@ def watch_leg(
             # cause (mark_<quality>) instead of collapsing everything to "mark_stale",
             # which would hide clock/skew faults behind a benign staleness label.
             return _defer(f"mark_{effective_quality.value}")
-    mark = float(mark_observed.value)
     try:
         assessment = trigger_evaluators.evaluate(leg, scenario.side, snapshot)
     except ValueError:

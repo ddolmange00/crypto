@@ -253,7 +253,7 @@ class CrowdTopDivergenceFadeDetector:
         if not directional_reversal_pattern(bars_15m, side):
             return None
 
-        prior, trigger = bars_15m[:-1], bars_15m[-1]
+        trigger = bars_15m[-1]
         atr = warmed_wilder_atr(available_15m[:-1], atr_period)
         if atr is None or atr <= 0:
             return None

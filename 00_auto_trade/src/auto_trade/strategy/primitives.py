@@ -7,7 +7,7 @@ import statistics
 import hashlib
 import json
 from datetime import datetime, timedelta
-from typing import Iterable, Optional, Sequence
+from typing import Optional, Sequence
 
 from auto_trade.levels.models import LevelBookQuality
 from auto_trade.observe.health import DataHealthState

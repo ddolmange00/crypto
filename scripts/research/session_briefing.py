@@ -119,7 +119,7 @@ def gather_briefing() -> dict:
     if escalations:
         priorities.append(f"🚨 위기 보고 {len(escalations)}건 처리 (escalation)")
     if briefing["autonomy"].get("level") == "L3":
-        priorities.append(f"⚠️ Autonomy L3 보수화 모드 — 자율 정정 자제 + 회복 조건 점검")
+        priorities.append("⚠️ Autonomy L3 보수화 모드 — 자율 정정 자제 + 회복 조건 점검")
     if pitfall_top and pitfall_top[0]["count"] >= 3:
         priorities.append(f"🎯 Pitfall {pitfall_top[0]['id']} ({pitfall_top[0]['count']}회) 회피 우선")
     if accuracy < 95 and today_total > 0:
@@ -153,19 +153,19 @@ def print_briefing(briefing: dict, short: bool = False):
     print(f"📂 프로젝트: {briefing['project']}\n")
 
     inbox = briefing["inbox"]
-    print(f"📬 **inbox (팀장 보고)**")
+    print("📬 **inbox (팀장 보고)**")
     print(f"   총 {inbox['total']}건 / unread {inbox['unread']} / 🚨 위기 {inbox['high_priority']}")
     if inbox["latest_high"]:
-        print(f"   최근 위기 보고:")
+        print("   최근 위기 보고:")
         for m in inbox["latest_high"]:
             print(f"     • [{m.get('id', '?')}] {m.get('from', '?')}: {m.get('subject', '')[:60]}")
     print()
 
     pending = briefing["pending"]
-    print(f"🤖 **pending_actions (봇 자동 감지)**")
+    print("🤖 **pending_actions (봇 자동 감지)**")
     print(f"   총 {pending['total']}건 / unresolved {pending['unresolved']} / 🚨 high {pending['high_severity']}")
     if pending["latest"]:
-        print(f"   최근 미해결:")
+        print("   최근 미해결:")
         for p in pending["latest"]:
             sev = p.get("severity", "?")
             print(f"     • [{sev}] {p.get('source', '?')}: {str(p.get('detail', ''))[:60]}")
@@ -176,12 +176,12 @@ def print_briefing(briefing: dict, short: bool = False):
     print(f"🛡 **Autonomy**: {icon} {auto.get('level', 'L1')} — {str(auto.get('reason', ''))[:80]}")
     print()
 
-    print(f"🎯 **Pitfall Top 3**")
+    print("🎯 **Pitfall Top 3**")
     if briefing["pitfall_top3"]:
         for p in briefing["pitfall_top3"]:
             print(f"   • Pitfall {p['id']}: {p['count']}회")
     else:
-        print(f"   (누적 없음)")
+        print("   (누적 없음)")
     print()
 
     acc = briefing["accuracy"]
@@ -189,7 +189,7 @@ def print_briefing(briefing: dict, short: bool = False):
     print(f"📊 **오늘 자율 정정**: {acc['today_fixes']}건 / 회귀 {acc['today_regressions']} / 정확도 {acc_icon} {acc['pct']}%")
     print()
 
-    print(f"📋 **오늘 처리 우선순위**")
+    print("📋 **오늘 처리 우선순위**")
     for i, p in enumerate(briefing["priorities"], 1):
         print(f"   {i}. {p}")
     print()

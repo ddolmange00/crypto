@@ -11,7 +11,7 @@ import subprocess
 import sys
 import locale
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Union
+from typing import Any, Dict, Optional, Sequence, Union
 
 _IS_WINDOWS = sys.platform == "win32"
 

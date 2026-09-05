@@ -310,7 +310,6 @@ class HtfTrendAlignmentDetector:
         series = candles(context, Timeframe.H1, indicator_bars)
         if series is None:
             return None
-        closes = [bar.close for bar in series]
         fast_value = trend_ema(context, Timeframe.H1, fast)
         slow_value = trend_ema(context, Timeframe.H1, slow)
         if fast_value is None or slow_value is None:

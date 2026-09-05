@@ -8,7 +8,6 @@ the existing P5 augmentation lane may still assemble a separately confirmed/re-a
 
 from __future__ import annotations
 
-from typing import List
 
 from auto_trade.manage.models import Situation, SituationFact
 from auto_trade.manage.evaluations import (

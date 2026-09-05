@@ -17,9 +17,8 @@ from __future__ import annotations
 
 import argparse
 import statistics as st
-from typing import List
 
-from support_bounce_study import Bar, load, ema, rsi
+from support_bounce_study import load, rsi
 from m1_room_vs_mfe import atr, detect_swings
 
 K_LIST = [1, 2, 4, 6, 12, 24]

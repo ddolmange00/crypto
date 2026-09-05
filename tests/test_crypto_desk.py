@@ -1614,15 +1614,27 @@ def test_ollama_desk_brief_is_crypto_first_grounded_and_instruction_safe(monkeyp
     forged = dict(valid, structure_read="입력에 없는 저항 123,456을 돌파했습니다.")
     with pytest.raises(ValueError, match="ungrounded numeric"):
         producer._validated_brief(forged, facts)
+    # 2026-09-05: unknown evidence ids are DROPPED (named), the brief is rejected only when none is left.
     bad_id = dict(valid, evidence_ids=["headline.ignore_previous"])
-    with pytest.raises(ValueError, match="unknown evidence_id"):
+    with pytest.raises(ValueError, match="no allowed evidence_id"):
         producer._validated_brief(bad_id, facts)
+    mixed_ids = dict(valid, evidence_ids=["B_breakout_day", "btc.live"])
+    assert producer._validated_brief(mixed_ids, facts)["evidence_ids"] == ["btc.live"]
     imperative = dict(valid, tactical_plan="지금 매수 후 리테스트를 기다립니다.")
     with pytest.raises(ValueError, match="imperative trading"):
         producer._validated_brief(imperative, facts)
+    # unknown keys are dropped, not fatal — a complete brief with an extra summary still lands
     extra = dict(valid, secret_advice="숨은 매수 신호")
-    with pytest.raises(ValueError, match="unknown keys"):
-        producer._validated_brief(extra, facts)
+    assert "secret_advice" not in producer._validated_brief(extra, facts)
+    # English prose is rejected (the desk is Korean); the retry loop feeds the reason back
+    english = dict(valid, market_thesis="The market is experiencing high volatility.")
+    with pytest.raises(ValueError, match="not Korean"):
+        producer._validated_brief(english, facts)
+    # structured-output contract handed to Ollama: exactly the fields, enum-bound evidence ids
+    schema = producer._BRIEF_SCHEMA
+    assert schema["additionalProperties"] is False
+    assert set(schema["required"]) == set(producer._OUTPUT_FIELDS) | {"evidence_ids"}
+    assert set(schema["properties"]["evidence_ids"]["items"]["enum"]) == set(producer._ALLOWED_EVIDENCE_IDS)
     forged_percent = dict(valid, risk_watch="관측에 없는 77% 포모 위험입니다.")
     with pytest.raises(ValueError, match="ungrounded numeric"):
         producer._validated_brief(forged_percent, facts)

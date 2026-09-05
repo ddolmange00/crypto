@@ -398,7 +398,6 @@ class MomentumBurstTrendDetector:
         if shape is None:
             return None
         side = shape[0]
-        h1_closes = tuple(bar.close for bar in h1)
         # organ seam(3x 고정창 절단)으로 계산 — 공급 깊이 무관 결정론 + warm 보장 (quant S2-1).
         h1_fast = trend_ema(context, Timeframe.H1, config.h1_fast)
         h1_slow = trend_ema(context, Timeframe.H1, config.h1_slow)

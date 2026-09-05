@@ -128,6 +128,7 @@ def generate_text(
     temperature: float = 0.2,
     num_predict: int | None = None,
     json_mode: bool = False,
+    schema: dict[str, Any] | None = None,
 ) -> str:
     chosen = (model or ollama_model()).strip()
     options: dict[str, Any] = {"temperature": float(temperature)}
@@ -142,7 +143,14 @@ def generate_text(
         "think": False,
         "options": options,
     }
-    if json_mode:
+    if schema is not None:
+        # Ollama structured outputs: ``format`` 에 JSON Schema 를 주면 서버가 문법 제약 디코딩으로
+        # 그 키·타입만 내보낸다(0.5+). gemma4 가 자유 JSON 모드에서 analysis/summary_kr 같은 임의 키를
+        # 덧붙여 소비자 검증(unknown keys)에서 브리핑이 통째로 실패하던 사고(2026-09-05)의 원천 차단.
+        if not isinstance(schema, dict) or schema.get("type") != "object":
+            raise ValueError("schema must be a JSON Schema object with type 'object'")
+        body["format"] = schema
+    elif json_mode:
         body["format"] = "json"
     document = _request_json("/api/generate", body=body, timeout=timeout)
     text = document.get("response")
@@ -158,6 +166,7 @@ def generate_json(
     timeout: float = 180.0,
     temperature: float = 0.2,
     num_predict: int | None = None,
+    schema: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     raw = generate_text(
         prompt,
@@ -166,6 +175,7 @@ def generate_json(
         temperature=temperature,
         num_predict=num_predict,
         json_mode=True,
+        schema=schema,
     )
     try:
         document = json.loads(raw)

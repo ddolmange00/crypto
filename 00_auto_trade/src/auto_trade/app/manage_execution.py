@@ -64,16 +64,15 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
-import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
-from typing import Mapping, NamedTuple, Optional, Protocol, Sequence, Tuple
+from typing import TYPE_CHECKING, Mapping, NamedTuple, Optional, Protocol, Sequence, Tuple
 
 from auto_trade.app.entry_service import EdgeCalibrationPort, RiskDecisionSink
 from auto_trade.app.types import PhaseStopwatch
 from auto_trade.app.execution_capture import ExecutionCapture
 from auto_trade.app.ports import PortfolioSnapshotPort, ReconcileReport
-from auto_trade.execute.approval import ApprovalContext
+from auto_trade.execute.approval import ApprovalConflict, ApprovalContext
 from auto_trade.execute.lifecycle import ExecutionEvent, ExecutionStatus
 from auto_trade.execute.models import (
     ManagementApproval,
@@ -98,8 +97,8 @@ from auto_trade.infra.decision_journal import (
     SqliteDecisionJournal,
 )
 from auto_trade.infra.effect_store import (
-    CLAIMED_OR_BEYOND_STATES,
     PENDING_EXIT_CLAIMED_UNFILLED,
+    ReservationCapExceeded,
     PENDING_EXIT_NONE,
     PENDING_EXIT_PREPARED,
     EffectState,
@@ -194,6 +193,11 @@ from auto_trade.manage.journal import (
 )
 from auto_trade.manage.lifecycle import LifecyclePendingFacts, LifecycleState
 from auto_trade.manage.models import ManageAction, ManageMode, Situation
+
+if TYPE_CHECKING:  # annotation-only names (ruff F821 sweep 2026-09-05) — never imported at runtime
+    from auto_trade.manage.conviction import Conviction
+    from auto_trade.manage.journal import DecisionContextSnapshotV1, ManageDecisionRecord
+    from auto_trade.manage.models import ManageDecision
 from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.manage.secondary import SECONDARY_LEG_PREFIX, FreshScenarioRead

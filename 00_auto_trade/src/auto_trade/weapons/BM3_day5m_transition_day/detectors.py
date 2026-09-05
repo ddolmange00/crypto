@@ -210,7 +210,6 @@ def _setup(context: DetectionContext, config: _Config) -> Optional[_Setup]:
     # HTF alignment: side must match the 1h EMA20/50 bias. Legacy None=fail-open,
     # but the 1h>=150 candle requirement makes the flat case (EMA equal) the only
     # None branch here, which V3 treats as fail-closed (session_20260718 slice21).
-    h1_closes = [bar.close for bar in h1]
     ema_fast = trend_ema(context, Timeframe.H1, config.ema_fast_1h)
     ema_slow = trend_ema(context, Timeframe.H1, config.ema_slow_1h)
     if ema_fast is None or ema_slow is None:

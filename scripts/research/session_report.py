@@ -45,7 +45,7 @@ def generate_report(target_date: str) -> str:
 
     # 6종 history 로드
     inspection = _filter_by_date(_load_jsonl(ROOT / "data" / "inspection_history.jsonl"), target_date)
-    docloc = _filter_by_date(_load_jsonl(ROOT / "data" / "doc_location_history.jsonl"), target_date)
+    _filter_by_date(_load_jsonl(ROOT / "data" / "doc_location_history.jsonl"), target_date)  # noqa: B018 — 부수효과(검증/출력) 유지, 미사용 바인딩 제거(ruff F841 sweep 2026-09-05)
     auto_fix = _filter_by_date(_load_jsonl(ROOT / "data" / "auto_fix_history.jsonl"), target_date)
     regression = _filter_by_date(_load_jsonl(ROOT / "data" / "auto_fix_regression_patterns.jsonl"), target_date)
 
@@ -100,35 +100,35 @@ def generate_report(target_date: str) -> str:
     # markdown 빌드
     lines = [
         f"# 세션 자가 진화 보고서 — {target_date}",
-        f"",
+        "",
         f"> 자동 생성: `scripts/session_report.py` · {datetime.now(KST).isoformat()}",
-        f"",
-        f"## 🎯 핵심 KPI",
-        f"",
-        f"| 지표 | 값 |",
-        f"|---|---|",
+        "",
+        "## 🎯 핵심 KPI",
+        "",
+        "| 지표 | 값 |",
+        "|---|---|",
         f"| 자율 정정 | {total_fixes}건 (L1={fix_by_level.get('L1', 0)} / L2={fix_by_level.get('L2', 0)} / L3={fix_by_level.get('L3', 0)}) |",
         f"| 회귀 발생 | {regressions}건 |",
         f"| **정확도** | **{accuracy:.1f}%** {'✅' if accuracy >= 95 else ('🟡' if accuracy >= 80 else '🚨')} |",
         f"| 결정 이력 | {len(decision_today)}건 |",
         f"| 검수 실행 | {len(inspection)}회 |",
         f"| Autonomy 레벨 | {autonomy_state.get('level', 'L1')} |",
-        f"",
-        f"## 🔍 검수 결과 (최신)",
-        f"",
-        f"| 도구 | 결과 |",
-        f"|---|---|",
+        "",
+        "## 🔍 검수 결과 (최신)",
+        "",
+        "| 도구 | 결과 |",
+        "|---|---|",
         f"| AST Critical | {ast_critical}건 |",
         f"| 정책 이슈 | {policy_issues}건 |",
         f"| 문서 위치 위반 | {docloc_issues}건 |",
         f"| Smoke 실패 | {smoke_fail}건 |",
-        f"",
-        f"## 🔧 자율 정정 상세",
-        f"",
+        "",
+        "## 🔧 자율 정정 상세",
+        "",
     ]
 
     if auto_fix:
-        lines.append(f"도구별 정정 분포:")
+        lines.append("도구별 정정 분포:")
         for src, cnt in fix_by_source.most_common():
             lines.append(f"  - `{src}`: {cnt}건")
         lines.append("")
@@ -141,7 +141,7 @@ def generate_report(target_date: str) -> str:
                 f"→ {r.get('fix_action', '?')[:50]} (회귀: {r.get('regression_check', '?')})"
             )
     else:
-        lines.append(f"_정정 0건 — 코드 안정 또는 작업 없음_")
+        lines.append("_정정 0건 — 코드 안정 또는 작업 없음_")
 
     lines.append("")
 
@@ -156,8 +156,8 @@ def generate_report(target_date: str) -> str:
         lines.append(f"## 📊 결정 이력 ({len(decision_today)}건)")
         lines.append("")
         # 결정 표 헤더
-        lines.append(f"| 영역 | 결정 | 비고 |")
-        lines.append(f"|---|---|---|")
+        lines.append("| 영역 | 결정 | 비고 |")
+        lines.append("|---|---|---|")
         for line in decision_today[:20]:   # 최대 20건
             cells = [c.strip() for c in line.strip("|").split("|")]
             if len(cells) >= 8:
@@ -168,7 +168,7 @@ def generate_report(target_date: str) -> str:
         items = [(k, v) for k, v in pitfall_state.items() if k.startswith("pitfall_")]
         items.sort(key=lambda x: -x[1])
         if items:
-            lines.append(f"## 🎯 Pitfall 누적 상태 (Top 3)")
+            lines.append("## 🎯 Pitfall 누적 상태 (Top 3)")
             lines.append("")
             for k, v in items[:3]:
                 num = k.replace("pitfall_", "")
@@ -176,15 +176,15 @@ def generate_report(target_date: str) -> str:
             lines.append("")
 
     if autonomy_state and autonomy_state.get("level") == "L3":
-        lines.append(f"## 🚨 Autonomy 보수화 모드")
+        lines.append("## 🚨 Autonomy 보수화 모드")
         lines.append("")
         lines.append(f"- 사유: {autonomy_state.get('reason', '?')}")
         lines.append(f"- 트리거: {autonomy_state.get('trigger_ts', '?')}")
-        lines.append(f"- **총괄 책임자 액션**: 보수화 발생 자체 방지 필요. 회복 조건(정확도≥95% + 회귀율≤5%) 도달까지 자율 정정 보류.")
+        lines.append("- **총괄 책임자 액션**: 보수화 발생 자체 방지 필요. 회복 조건(정확도≥95% + 회귀율≤5%) 도달까지 자율 정정 보류.")
         lines.append("")
 
     # 자체 평가 섹션 (CEO 자기 객관화)
-    lines.append(f"## 🤖 메인 책임 자체 평가 (CEO 자기 객관화)")
+    lines.append("## 🤖 메인 책임 자체 평가 (CEO 자기 객관화)")
     lines.append("")
 
     eval_items = []
@@ -243,13 +243,13 @@ def generate_report(target_date: str) -> str:
         lines.append(f"- {item}")
 
     lines.append("")
-    lines.append(f"**다음 24h 우선순위**:")
+    lines.append("**다음 24h 우선순위**:")
     for p in next_priorities:
         lines.append(f"  1. {p}")
 
     lines.append("")
 
-    lines.append(f"## 📝 한줄 요약")
+    lines.append("## 📝 한줄 요약")
     lines.append("")
     summary_emoji = "✅" if accuracy >= 95 else ("🟡" if accuracy >= 80 else "🚨")
     lines.append(

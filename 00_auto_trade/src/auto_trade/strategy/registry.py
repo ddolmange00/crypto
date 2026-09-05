@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Mapping, Tuple
+from typing import Tuple
 
 from auto_trade.strategy.spec import StrategySpec, StrategyState
 

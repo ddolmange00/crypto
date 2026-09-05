@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import timedelta
 
 from auto_trade.observe.indicators import warmed_wilder_atr
 from auto_trade.observe.models import MarketRegime, Timeframe

@@ -2092,7 +2092,36 @@ def _ensure(owner_token: str | None = None) -> int:
     return 0
 
 
+def _load_dotenv_into_process() -> None:
+    """Source ``.env`` into this process (values never logged) — same parser as ``crypto_ctl``.
+
+    2026-09-05 실사고: 데스크는 `--ensure` 로 분리 기동되며 `.env` 를 읽지 않아 FINNHUB/FRED 키가
+    .env 에 있어도 브리핑 capability 칩이 "키 없음"으로 떴고 macro 레인은 무키 폴백만 돌았다. 봇은
+    ctl 이 소싱해 주지만 데스크는 그 경로를 안 탄다. 이미 셸이 준 값이 우선(``setdefault``)이고,
+    분리 기동 자식은 ``os.environ`` 을 상속하므로 부모에서 한 번 소싱하면 양쪽 다 덮는다.
+    """
+    try:
+        from crypto_ctl import load_env_file  # 같은 디렉터리(scripts/ops) — 파서 이원화 금지
+    except ImportError:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "crypto_ctl", Path(__file__).resolve().with_name("crypto_ctl.py")
+        )
+        module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+        assert spec and spec.loader
+        spec.loader.exec_module(module)
+        load_env_file = module.load_env_file
+    loaded = 0
+    for key, value in load_env_file().items():
+        if key not in os.environ:
+            os.environ[key] = value
+            loaded += 1
+    _append_boot_log(f".env sourced into desk process: {loaded} new keys (values not logged)")
+
+
 def main() -> None:
+    _load_dotenv_into_process()
     parser = argparse.ArgumentParser(description="CRYPTO desktop control desk")
     parser.add_argument("--ensure", action="store_true",
                         help="already-running이면 0 종료, 아니면 분리 기동(런처 전용)")

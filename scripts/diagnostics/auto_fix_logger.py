@@ -253,12 +253,12 @@ def show_stats() -> int:
     )
     regression_pct = (regression_failed / len(records) * 100) if records else 0
 
-    print(f"\n=== auto_fix 통계 ===")
+    print("\n=== auto_fix 통계 ===")
     print(f"총 정정: {len(records)}건")
-    print(f"\n도구별:")
+    print("\n도구별:")
     for s, c in source_c.most_common():
         print(f"  - {s}: {c}건")
-    print(f"\nAutonomy 레벨별:")
+    print("\nAutonomy 레벨별:")
     for lv, c in sorted(level_c.items()):
         print(f"  - {lv}: {c}건")
     print(f"\n회귀 발생: {regression_failed}건 ({regression_pct:.1f}%)")
@@ -303,13 +303,13 @@ def show_stats() -> int:
                 ["python3", "scripts/pitfall_logger.py", "--occurred", "7"],
                 capture_output=True, check=False, cwd=ROOT, timeout=5,
             )
-            print(f"   [OK] Pitfall 7 (자율 정정 회귀) 카운트 +1")
+            print("   [OK] Pitfall 7 (자율 정정 회귀) 카운트 +1")
         except Exception as e:
             print(f"   [WARN] 자동 Pitfall 등록 실패: {e}")
     elif regression_failed > 0:
-        print(f"   [WARN] 회귀 발생 = 잘못된 정정 가능성 (메인 클로드 학습 기회)")
+        print("   [WARN] 회귀 발생 = 잘못된 정정 가능성 (메인 클로드 학습 기회)")
     else:
-        print(f"   [OK] 회귀 0건 — 정정 정확도 양호")
+        print("   [OK] 회귀 0건 — 정정 정확도 양호")
 
     # 도구별 7일 회귀율 추세 sparkline
     today = datetime.now(KST).date()
@@ -329,7 +329,7 @@ def show_stats() -> int:
             continue
 
     if daily_data:
-        print(f"\n도구별 7일 회귀율 추세:")
+        print("\n도구별 7일 회귀율 추세:")
         for src, by_day in daily_data.items():
             # 오늘=index 6, 6일 전=index 0
             series = []

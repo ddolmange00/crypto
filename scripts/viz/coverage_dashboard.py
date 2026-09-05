@@ -50,23 +50,23 @@ def main():
     lead_cov = [r["coverage"].get("LEAD.md", {}).get("coverage_pct", 0) for r in cov_records]
 
     print(f"\n=== 위치 분리 패턴 coverage 추세 (최근 {len(cov_records)}건) ===\n")
-    print(f"[CLAUDE.md coverage]")
+    print("[CLAUDE.md coverage]")
     print(f"   추세: {sparkline(claude_cov)}")
     if claude_cov:
         print(f"   최근: {claude_cov[-1]:.1f}% (평균 {sum(claude_cov)/len(claude_cov):.1f}%)")
         if claude_cov[-1] < 5:
-            print(f"   [WARN] 패턴 보강 필요 (5% 미만)")
+            print("   [WARN] 패턴 보강 필요 (5% 미만)")
         elif claude_cov[-1] > 50:
-            print(f"   [WARN] 패턴 narrow 필요 (50% 초과)")
+            print("   [WARN] 패턴 narrow 필요 (50% 초과)")
 
-    print(f"\n[LEAD.md coverage]")
+    print("\n[LEAD.md coverage]")
     print(f"   추세: {sparkline(lead_cov)}")
     if lead_cov:
         print(f"   최근: {lead_cov[-1]:.1f}% (평균 {sum(lead_cov)/len(lead_cov):.1f}%)")
         if lead_cov[-1] < 5:
-            print(f"   [WARN] 패턴 보강 필요 (5% 미만)")
+            print("   [WARN] 패턴 보강 필요 (5% 미만)")
         elif lead_cov[-1] > 50:
-            print(f"   [WARN] 패턴 narrow 필요 (50% 초과)")
+            print("   [WARN] 패턴 narrow 필요 (50% 초과)")
 
     return 0
 

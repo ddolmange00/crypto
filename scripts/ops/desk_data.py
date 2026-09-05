@@ -3371,7 +3371,7 @@ def _direction_read(momentum: dict, bar_flow: list, levels: dict, plan: dict | N
     elif res and sup:
         groups.append({"id": "structure", "label": "구조 지형", "role": "context",
                        "side": "중립", "contribution": 0.0, "quality": "unusable",
-                       "text": f"과거 봇 스냅샷의 구조 레벨 — 현재 거리·돌파 여부로 사용하지 않음"})
+                       "text": "과거 봇 스냅샷의 구조 레벨 — 현재 거리·돌파 여부로 사용하지 않음"})
     elif not res or not sup:
         missing_or_stale.append("양쪽 구조 레벨이 모두 확인되지 않음")
 
@@ -3401,7 +3401,7 @@ def _direction_read(momentum: dict, bar_flow: list, levels: dict, plan: dict | N
         and m15.get("event_clock_valid") is True
         and _finite(m15.get("closed_value"))
     )
-    closed_15m, previous_closed_15m = m15.get("closed_value"), m15.get("previous_closed")
+    closed_15m = m15.get("closed_value")
     # 이 화면은 TF마다 고정 120개 공개봉으로 RSI를 계산한다. 각 detector는 서로 다른
     # lookback/seed와 동반조건을 사용하므로 여기서 pass/block을 재현하면 값이 달라질 수 있다.
     # 정식 StrategyEvaluationTrace가 배선되기 전에는 용도만 설명하고 충족 여부는 말하지 않는다.
@@ -5839,7 +5839,7 @@ def _grad_live_transitions() -> dict[tuple, str]:
 def graduation_queue() -> dict:
     """승인 큐 payload — 셀별 최신 제안(현행 계약 digest 로 필터) + 라이브 상태 주석."""
     def produce():
-        from auto_trade.learn.calibration import CalibrationConfig, SqliteCalibrationStore
+        from auto_trade.learn.calibration import SqliteCalibrationStore
         from auto_trade.learn.graduation_proposals import SqliteGraduationProposalStore
 
         if not _GRAD_LEARNING_DB.exists():

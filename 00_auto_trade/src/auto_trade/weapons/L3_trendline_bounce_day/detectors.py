@@ -9,7 +9,7 @@ from datetime import timedelta
 from typing import ClassVar
 
 from auto_trade.levels.models import LevelRole
-from auto_trade.observe.models import CandleBar, MarketRegime, Timeframe
+from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
 from auto_trade.strategy.primitives import (
     candles,

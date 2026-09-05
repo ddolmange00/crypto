@@ -202,7 +202,27 @@ def _shared_context(reader=None) -> dict:
         return {}
 
 
-def _call_ollama(model: str, facts: dict) -> dict:
+#: Structured-output contract handed to Ollama (``format`` = JSON Schema): exactly the output
+#: fields + evidence_ids, no additional keys. The prose prompt below still describes the keys for
+#: the model's benefit, but the SCHEMA is what makes "unknown keys" impossible at the decoder.
+_BRIEF_SCHEMA = {
+    "type": "object",
+    "properties": {
+        **{field: {"type": "string"} for field in _OUTPUT_FIELDS},
+        # enum = the allowlist itself: the decoder cannot emit a strategy id or a made-up lane
+        # (실측 2026-09-05: 자유 문자열이면 gemma4 가 'B_breakout_day' 를 근거 id 로 냈다).
+        "evidence_ids": {
+            "type": "array",
+            "items": {"type": "string", "enum": sorted(_ALLOWED_EVIDENCE_IDS)},
+            "minItems": 1,
+        },
+    },
+    "required": list(_OUTPUT_FIELDS) + ["evidence_ids"],
+    "additionalProperties": False,
+}
+
+
+def _call_ollama(model: str, facts: dict, *, feedback: str | None = None) -> dict:
     prompt = (
         _SYSTEM
         + "\n\nALLOWED_EVIDENCE_IDS:\n"
@@ -210,7 +230,33 @@ def _call_ollama(model: str, facts: dict) -> dict:
         + "\n\nOBSERVATIONS:\n"
         + json.dumps(facts, ensure_ascii=False, separators=(",", ":"))
     )
-    return generate_json(prompt, model=model, timeout=600.0, temperature=0.2)
+    if feedback:
+        # Validation feedback loop (2026-09-05): the previous reply was rejected by the fail-closed
+        # validator (English prose, ungrounded number, imperative phrase ...). Naming the exact
+        # rejection lets the model fix that one thing instead of the desk staying on a stale brief.
+        prompt += (
+            "\n\nPREVIOUS ATTEMPT REJECTED: " + feedback
+            + "\nFix exactly that and answer again. 모든 텍스트 필드는 반드시 한국어 문장으로 작성한다."
+        )
+    return generate_json(
+        prompt, model=model, timeout=600.0, temperature=0.2, schema=_BRIEF_SCHEMA
+    )
+
+
+_HANGUL_RE = re.compile(r"[가-힣]")
+_BRIEF_MAX_ATTEMPTS = 3
+
+
+def _brief_with_retries(model: str, facts: dict) -> dict:
+    """Generate → validate, feeding each rejection back as prompt feedback (bounded)."""
+    last_error: str | None = None
+    for attempt in range(1, _BRIEF_MAX_ATTEMPTS + 1):
+        try:
+            return _validated_brief(_call_ollama(model, facts, feedback=last_error), facts)
+        except ValueError as exc:
+            last_error = str(exc)
+            print(f"데스크 해석 {attempt}/{_BRIEF_MAX_ATTEMPTS} 회 거부: {last_error[:200]}")
+    raise ValueError(f"desk brief rejected {_BRIEF_MAX_ATTEMPTS} times; last: {last_error}")
 
 
 def _fact_numbers(value, *, percent_only: bool = False, key_hint: str = "") -> list[float]:
@@ -242,12 +288,21 @@ def _validated_brief(document: dict, facts: dict | None = None) -> dict:
     allowed_keys = set(_OUTPUT_FIELDS) | {"evidence_ids"}
     unknown_keys = sorted(set(document) - allowed_keys)
     if unknown_keys:
-        raise ValueError(f"Ollama desk brief contained unknown keys: {', '.join(unknown_keys)}")
+        # Extra keys are DROPPED, not fatal (2026-09-05): a model that answered every required field
+        # correctly and added a summary must not leave the desk on a two-week-old brief. The schema
+        # passed to Ollama makes this branch unreachable for schema-capable servers; it stays as the
+        # honest fallback for older servers/models, and the drop is named on the record.
+        print(f"Ollama desk brief dropped unknown keys: {', '.join(unknown_keys)}")
+        document = {key: value for key, value in document.items() if key in allowed_keys}
     normalized: dict = {}
     for field in _OUTPUT_FIELDS:
         value = document.get(field)
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"Ollama desk brief missing non-empty field: {field}")
+        if not _HANGUL_RE.search(value):
+            # The desk is Korean; an English brief is a rejected brief (실측 2026-09-05: gemma4 가
+            # "Korean-only" 지시를 무시하고 영어로 답함 → 피드백 재시도로 교정).
+            raise ValueError(f"Ollama desk brief field is not Korean prose: {field}")
         normalized[field] = value.strip()[:1600]
     combined = "\n".join(normalized.values())
     forbidden_actions = ("지금 매수", "즉시 매수", "지금 매도", "즉시 매도", "지금 진입", "즉시 진입", "매수하라", "매도하라")
@@ -273,12 +328,20 @@ def _validated_brief(document: dict, facts: dict | None = None) -> dict:
     if not isinstance(evidence_ids, list) or not evidence_ids:
         raise ValueError("Ollama desk brief requires evidence_ids")
     cleaned = []
+    dropped = []
     for raw in evidence_ids:
         evidence_id = str(raw).strip()
         if evidence_id not in _ALLOWED_EVIDENCE_IDS:
-            raise ValueError(f"Ollama desk brief cited unknown evidence_id: {evidence_id}")
+            # An unknown id is not a reason to discard an otherwise grounded brief — it is dropped
+            # and named (the schema enum makes this unreachable on schema-capable servers).
+            dropped.append(evidence_id)
+            continue
         if evidence_id not in cleaned:
             cleaned.append(evidence_id)
+    if dropped:
+        print(f"Ollama desk brief dropped unknown evidence_ids: {', '.join(dropped)}")
+    if not cleaned:
+        raise ValueError("Ollama desk brief cited no allowed evidence_id")
     normalized["evidence_ids"] = cleaned
     normalized["schema"] = "crypto_desk_brief.v2"
     return normalized
@@ -353,7 +416,7 @@ def main() -> int:
     digest = _input_digest(facts)
     input_as_of = crypto_evidence.get("as_of") or facts.get("context_as_of")
     try:
-        r = _validated_brief(_call_ollama(args.model, facts), facts)
+        r = _brief_with_retries(args.model, facts)
         generated_at = _now_iso()
         encoded = json.dumps(r, ensure_ascii=False, separators=(",", ":"))
         con.execute(

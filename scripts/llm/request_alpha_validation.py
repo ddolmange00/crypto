@@ -27,7 +27,7 @@ def render(args) -> str:
         if guess.exists():
             data_dir = str(guess)
         else:
-            data_dir = f"(자동 탐지 실패 — `ls pipeline/` 로 찾으세요)"
+            data_dir = "(자동 탐지 실패 — `ls pipeline/` 로 찾으세요)"
     elif not data_dir:
         data_dir = "(--data-dir 명시 필요)"
 

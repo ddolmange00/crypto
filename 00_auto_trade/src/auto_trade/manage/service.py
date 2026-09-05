@@ -65,7 +65,7 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Optional, Tuple
+from typing import Mapping, Optional, Tuple
 
 from auto_trade.levels.models import LevelBook, LevelBookQuality
 from auto_trade.manage.adds import (

@@ -97,7 +97,7 @@ def report(rows: list[dict], cutoff: Optional[datetime], runtime_db: Path) -> No
     chartered = [r for r in rows if r.get("charter_digest") is not None]
     composed = [r for r in chartered if r.get("outlook_conformance") is not None]
     fallback = [r for r in chartered if r.get("outlook_conformance") is None]
-    print(f"\n== 커버리지 ==")
+    print("\n== 커버리지 ==")
     print(f"전체 결정 행: {total}")
     print(f"chartered: {len(chartered)}  ({0 if not total else 100 * len(chartered) // total}%)")
     print(
@@ -107,7 +107,7 @@ def report(rows: list[dict], cutoff: Optional[datetime], runtime_db: Path) -> No
 
     conformances = [float(r["outlook_conformance"]) for r in composed]
     positive = sum(1 for value in conformances if value >= 0.0)
-    print(f"\n== conformance 분포 (quant-A: 컷 0.0 확정 재료) ==")
+    print("\n== conformance 분포 (quant-A: 컷 0.0 확정 재료) ==")
     print(f"P(conformance >= 0) = {0 if not conformances else positive / len(conformances):.3f}")
     print(_quantiles(conformances))
     exactly_zero = sum(1 for value in conformances if value == 0.0)
@@ -147,7 +147,7 @@ def report(rows: list[dict], cutoff: Optional[datetime], runtime_db: Path) -> No
     else:
         print("  (키 동봉 행 0 — S10-측정 배포 이후 표본 축적 대기)")
 
-    print(f"\n== 게이트 클래스별 상황 x action (소프튼율 before/after) ==")
+    print("\n== 게이트 클래스별 상황 x action (소프튼율 before/after) ==")
     def bucket(rows_subset: list[dict], label: str) -> None:
         for gate_class, situations in GATE_CLASSES.items():
             matrix: Counter = Counter()
@@ -160,12 +160,12 @@ def report(rows: list[dict], cutoff: Optional[datetime], runtime_db: Path) -> No
                 print(f"    {situation:>26} -> {action:<16} {count}")
 
     if cutoff is not None:
-        bucket([r for r in rows if r["_observed"] < cutoff], f"cutoff 이전")
-        bucket([r for r in rows if r["_observed"] >= cutoff], f"cutoff 이후")
+        bucket([r for r in rows if r["_observed"] < cutoff], "cutoff 이전")
+        bucket([r for r in rows if r["_observed"] >= cutoff], "cutoff 이후")
     else:
         bucket(rows, "전체 (--cutoff 미지정)")
 
-    print(f"\n== S8 signal excess (REVERSAL 4번째 카테고리 실빈도) ==")
+    print("\n== S8 signal excess (REVERSAL 4번째 카테고리 실빈도) ==")
     judged = [r for r in rows if r.get("signal_opposite_excess") is not None]
     if judged:
         fired = sum(1 for r in judged if r["signal_opposite_excess"] is True)

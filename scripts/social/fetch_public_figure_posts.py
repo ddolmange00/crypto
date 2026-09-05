@@ -121,7 +121,7 @@ def parse_public_feed(
     verification = str(source.get("verification") or "")
     if verification not in _VERIFICATIONS:
         raise ValueError("UNVERIFIED_IDENTITY")
-    source_url = _public_url(str(source.get("url") or ""))
+    _public_url(str(source.get("url") or ""))  # noqa: B018 — 부수효과(검증/출력) 유지, 미사용 바인딩 제거(ruff F841 sweep 2026-09-05)
     if len(raw) > _MAX_RESPONSE_BYTES:
         raise ValueError("FEED_SIZE_CAP")
     root = ET.fromstring(raw)

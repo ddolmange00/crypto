@@ -726,7 +726,7 @@ _SPAWN_LOG_HANDLES: List[object] = []
 def _spawn(cmd: List[str], log_path: Path, env: Dict[str, str], dry_run: bool) -> Optional[int]:
     printable = subprocess.list2cmdline(cmd) if _IS_WINDOWS else " ".join(cmd)
     if dry_run:
-        say(f"  [dry-run] 기동하지 않음. 실행할 명령:")
+        say("  [dry-run] 기동하지 않음. 실행할 명령:")
         say(f"      cwd={ROOT}")
         say(f"      {printable}")
         say(f"      stdout/stderr → {log_path} (append)")
@@ -743,7 +743,6 @@ def _spawn(cmd: List[str], log_path: Path, env: Dict[str, str], dry_run: bool) -
         ops_dir = str(Path(__file__).resolve().parent)
         if ops_dir not in sys.path:
             sys.path.insert(0, ops_dir)
-        import win_process as _wp  # type: ignore
 
         # Bot must use python.exe (not pythonw): -m auto_trade.app + asyncio is more
         # reliable under the console subsystem. CREATE_NO_WINDOW still hides the flash.
@@ -893,7 +892,7 @@ def _stop_procs(
     )
     hard_label = "taskkill /F" if _IS_WINDOWS else "SIGKILL"
     if dry_run:
-        say(f"  [dry-run] 종료하지 않음. 수행할 절차:")
+        say("  [dry-run] 종료하지 않음. 수행할 절차:")
         for proc in procs:
             say(
                 f"      1) {soft_label} → PID {proc.pid} "

@@ -60,13 +60,12 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import statistics
 import time
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Sequence, Tuple
+from typing import List, Optional, Sequence
 
 SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "BNBUSDT")
 INTERVAL = "3m"

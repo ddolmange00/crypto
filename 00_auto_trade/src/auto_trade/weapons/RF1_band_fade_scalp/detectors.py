@@ -240,7 +240,6 @@ class KeltnerRsiBandReentryDetector:
             return None
         # Pattern/band geometry keeps the configured analysis window. Recursive
         # organs consume their separate fixed warm-up suffix.
-        ema_closes = tuple(bar.close for bar in available[:-1])[-ema_window:]
         middle = trend_ema(
             context,
             Timeframe.M15,

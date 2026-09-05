@@ -98,34 +98,34 @@ def generate_weekly_summary(monday, sunday, reports: list) -> str:
 
     lines = [
         f"# 주간 자가 진화 요약 — {week_label}",
-        f"",
+        "",
         f"> 기간: {monday.isoformat()} ~ {sunday.isoformat()}",
         f"> 자동 생성: `scripts/weekly_evolution_summary.py` · {datetime.now(KST).isoformat()}",
-        f"",
-        f"## 🎯 주간 핵심 KPI",
-        f"",
-        f"| 지표 | 주간 합계 |",
-        f"|---|---|",
+        "",
+        "## 🎯 주간 핵심 KPI",
+        "",
+        "| 지표 | 주간 합계 |",
+        "|---|---|",
         f"| 자율 정정 총건 | **{total_fixes}건** |",
         f"| 회귀 발생 | {total_regressions}건 |",
         f"| **주간 정확도** | **{week_accuracy:.1f}%** {'✅' if week_accuracy >= 95 else ('🟡' if week_accuracy >= 80 else '🚨')} |",
         f"| 일평균 정확도 | {avg_daily_accuracy:.1f}% |",
         f"| 결정 누적 | {total_decisions}건 |",
         f"| L3 격상 일수 | {l3_days}일 |",
-        f"",
-        f"## 📊 일별 추세",
-        f"",
-        f"| 날짜 | 정정 | 회귀 | 정확도 | 결정 | Level |",
-        f"|---|---|---|---|---|---|",
+        "",
+        "## 📊 일별 추세",
+        "",
+        "| 날짜 | 정정 | 회귀 | 정확도 | 결정 | Level |",
+        "|---|---|---|---|---|---|",
     ]
     for k in daily_kpi:
         acc = f"{k['accuracy_pct']:.1f}%" if k['accuracy_pct'] is not None else "?"
         lines.append(f"| {k['date'][5:]} | {k['fixes']} | {k['regressions']} | {acc} | {k['decisions']} | {k['level']} |")
     lines.append("")
 
-    lines.append(f"## 🚀 Stage 진행도 평가")
+    lines.append("## 🚀 Stage 진행도 평가")
     lines.append("")
-    lines.append(f"**Stage 1 → Stage 2 진입 조건 (4주 연속 평가)**:")
+    lines.append("**Stage 1 → Stage 2 진입 조건 (4주 연속 평가)**:")
 
     stage2_conditions = {
         "정확도 ≥ 90%": week_accuracy >= 90,
@@ -140,7 +140,7 @@ def generate_weekly_summary(monday, sunday, reports: list) -> str:
     lines.append(f"이번 주 Stage 2 조건 충족: **{'✅ Yes' if all_met else '❌ No'}** (4주 연속 평가 필요)")
     lines.append("")
 
-    lines.append(f"## 🧠 학습 자산 변화")
+    lines.append("## 🧠 학습 자산 변화")
     lines.append("")
     pitfall_path = ROOT / "data" / "pitfall_count.json"
     if pitfall_path.exists():
@@ -148,7 +148,7 @@ def generate_weekly_summary(monday, sunday, reports: list) -> str:
             pf = json.loads(pitfall_path.read_text(encoding="utf-8"))
             items = [(k, v) for k, v in pf.items() if k.startswith("pitfall_")]
             items.sort(key=lambda x: -x[1])
-            lines.append(f"**Pitfall 누적 Top 3 (주말 기준)**:")
+            lines.append("**Pitfall 누적 Top 3 (주말 기준)**:")
             for k, v in items[:3]:
                 num = k.replace("pitfall_", "")
                 lines.append(f"  - Pitfall {num}: {v}회")
@@ -156,7 +156,7 @@ def generate_weekly_summary(monday, sunday, reports: list) -> str:
             pass
     lines.append("")
 
-    lines.append(f"## 📂 일별 보고서")
+    lines.append("## 📂 일별 보고서")
     lines.append("")
     lines.append(f"(rotation 후 `pipeline/session_reports/archive/{week_label}/` 로 이동)")
     for d, _ in reports:

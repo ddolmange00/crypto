@@ -22,7 +22,6 @@ import argparse
 import fnmatch
 import gzip
 import json
-import os
 import shutil
 import sys
 import time

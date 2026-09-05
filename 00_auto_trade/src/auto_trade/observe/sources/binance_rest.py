@@ -49,8 +49,6 @@ from auto_trade.observe.models import (
 )
 from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
 from auto_trade.observe.robust_stats import (
-    MAD_TO_SIGMA as _MAD_TO_SIGMA,
-    median_sorted as _median_sorted,
     robust_zscore as _robust_zscore,
 )
 from auto_trade.observe.sources.base import (

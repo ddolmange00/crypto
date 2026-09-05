@@ -96,7 +96,7 @@ def _recompute_closer_stats(opener, closers, closer_row):
     outcome = "win" if net > 0 else ("loss" if net < 0 else "breakeven")
     init_entry = _f(opener.get("initial_entry_price", entry), entry) or entry
     init_sl = opener.get("initial_stop_loss", opener.get("stop_loss"))
-    r_mult = r_net = None
+    r_mult = None
     closed_qty = sum(_f(c["qty"]) for c in closers)
     if init_sl is not None and closed_qty > 0:
         risk = abs(init_entry - _f(init_sl))
@@ -104,7 +104,6 @@ def _recompute_closer_stats(opener, closers, closer_row):
             exit_notional = sum(_f(c["price"]) * _f(c["qty"]) for c in closers)
             avg_exit = exit_notional / closed_qty
             r_mult = ((avg_exit - init_entry) if is_long else (init_entry - avg_exit)) / risk
-            r_net = net / (risk * oqty)
     closer_row["pnl_pct"] = round(pnl_pct, 4)
     closer_row["outcome"] = outcome
     closer_row["r_multiple"] = round(r_mult, 4) if r_mult is not None else None

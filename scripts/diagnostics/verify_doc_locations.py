@@ -157,7 +157,7 @@ def run_self_test() -> int:
             fail_count += 1
             _count_pitfall(6)
 
-    print(f"\n=== self-test 요약 ===")
+    print("\n=== self-test 요약 ===")
     print(f"  known-good: {len(KNOWN_GOOD_SAMPLES)} / known-bad: {len(all_known_bad)} (외부 +{len(all_known_bad) - len(KNOWN_BAD_SAMPLES)})")
     print(f"  실패: {fail_count}건")
     return 1 if fail_count > 0 else 0
@@ -241,9 +241,9 @@ def print_coverage(cov: dict) -> None:
         print(f"  패턴 매칭: {data['matched_lines']} ({data['coverage_pct']:.1f}%)")
         print(f"  활성 패턴: {data['patterns_count']}개")
         if data['coverage_pct'] < 5:
-            print(f"  [경고] coverage 낮음 — 패턴 보강 검토")
+            print("  [경고] coverage 낮음 — 패턴 보강 검토")
         elif data['coverage_pct'] > 50:
-            print(f"  [경고] coverage 과도 — 패턴 narrow 검토")
+            print("  [경고] coverage 과도 — 패턴 narrow 검토")
         print()
 
 

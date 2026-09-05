@@ -17,13 +17,10 @@ usage: python3 scripts/m1_6_support_room.py [--symbols ...] [--tf 1h] [--horizon
 from __future__ import annotations
 
 import argparse
-import json
-import statistics as st
 from collections import defaultdict
 from pathlib import Path
-from typing import List
 
-from support_bounce_study import Bar, load, ema, rsi
+from support_bounce_study import load, ema, rsi
 from m1_room_vs_mfe import atr, detect_swings, _bucket
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,7 +32,7 @@ def study(symbol: str, tf: str, horizon: int, lookback: int, band: float = 0.005
         return []
     closes = [b.c for b in bars]
     rsis = rsi(closes, 14)
-    ema50 = ema(closes, 50)
+    ema(closes, 50)  # noqa: B018 — 부수효과(검증/출력) 유지, 미사용 바인딩 제거(ruff F841 sweep 2026-09-05)
     atrs = atr(bars, 14)
     highs, lows = detect_swings(bars, fractal=2)
     n = len(bars)

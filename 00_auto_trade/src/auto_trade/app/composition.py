@@ -23,7 +23,6 @@ from auto_trade.strategy.manifest import (
     validate_arsenal,
 )
 from auto_trade.strategy.registry import StrategyRegistry
-from auto_trade.strategy.spec import StrategyState
 
 
 @dataclass(frozen=True)

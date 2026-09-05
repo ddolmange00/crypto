@@ -75,7 +75,7 @@ def check(md_path: Path) -> dict:
     lines = len(src.splitlines())
     imgs = len(re.findall(r"^!\[", src, re.MULTILINE))
     if imgs == 0:
-        issues["warning"].append(f"이미지 0건 — 권장 본문 500자당 1개")
+        issues["warning"].append("이미지 0건 — 권장 본문 500자당 1개")
     else:
         ratio = lines / imgs
         if ratio > 25:

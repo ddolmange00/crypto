@@ -113,7 +113,6 @@ from auto_trade.infra.effect_store import (
 )
 from auto_trade.infra.ownership import OwnerLease
 from auto_trade.learn.capture_completeness import SqliteCaptureCompletenessManifest
-from auto_trade.observe.capture import FUNDING_FIELD, MARK_FIELD
 from auto_trade.observe.sources.base import CooldownRequired
 from auto_trade.observe.models import (
     CandleBar,

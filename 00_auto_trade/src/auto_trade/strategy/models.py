@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, field, is_dataclass
+from dataclasses import dataclass, is_dataclass
 from datetime import datetime
 from enum import Enum
 from types import MappingProxyType
 from typing import Mapping, Optional, Tuple
 
 from auto_trade.levels.models import LevelRole
-from auto_trade.observe.models import Timeframe
 
 
 def _text(value: str, name: str) -> str:

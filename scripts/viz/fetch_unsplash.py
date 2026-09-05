@@ -62,7 +62,7 @@ def fetch(query: str, out: Path, orientation: str = "landscape") -> dict:
     photo = results[0]
     img_url = photo.get("urls", {}).get("regular")
     if not img_url:
-        print(f"❌ 이미지 URL 없음", file=sys.stderr)
+        print("❌ 이미지 URL 없음", file=sys.stderr)
         sys.exit(5)
 
     # 2. 이미지 다운로드

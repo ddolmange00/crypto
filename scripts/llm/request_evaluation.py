@@ -12,7 +12,6 @@
 """
 import argparse
 import sys
-from pathlib import Path
 
 TARGETS = {
     "project":         "프로젝트 (STOCKBOT_V2 또는 CRYPTOBOT)",

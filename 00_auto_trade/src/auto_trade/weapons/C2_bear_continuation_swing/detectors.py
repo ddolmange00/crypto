@@ -6,7 +6,7 @@ import math
 import statistics
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import ClassVar, Optional, Sequence
+from typing import ClassVar, Sequence
 
 from auto_trade.levels.models import LevelRole
 from auto_trade.observe.models import (
@@ -27,7 +27,6 @@ from auto_trade.strategy.models import (
 )
 from auto_trade.strategy.pattern_primitives import (
     PatternGeometry,
-    PatternLine,
     PatternLineRole,
     PatternPivot,
     PatternPivotKind,

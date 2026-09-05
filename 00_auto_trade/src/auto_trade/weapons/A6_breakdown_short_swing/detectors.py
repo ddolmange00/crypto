@@ -188,7 +188,6 @@ class _DirectionalA6StructureDetector:
             return None
         bars_15m = available_15m[-lookback_15m:]
         bars_1h = available_1h[-lookback_1h:]
-        bars_4h = available_4h[-lookback_4h:]
 
         # Funding = EVIDENCE, never a block (2026-09-05 게이트 감사 — 2 렌즈 독립 지목, S1).
         # The ported legacy gate (:102-105) killed a SHORT whenever funding rose above
@@ -240,7 +239,6 @@ class _DirectionalA6StructureDetector:
 
         # 15m dead-cat rejection + breakdown (legacy :145-153). EMA20/RSI are
         # trigger-included (legacy parity); ATR is on the prior window (RF1).
-        closes_15m = tuple(bar.close for bar in bars_15m)
         # The EMA is fed its own warm-up window, not the narrow analysis slice: ATR/RSI/
         # bounce/volume stay on the calibrated ``lookback_15m`` bars while the mean is
         # warmed over ``ema_lookback(period)``. Both windows end on the same trigger bar.
@@ -331,7 +329,6 @@ class _DirectionalA6StructureDetector:
         # equality. Measured: both forms admit exactly 2567/3079 breakdown bars. Only the
         # conjunction is an actual promotion, and it admits 1382/3079 (44.9%), so the AND is
         # what is implemented here.
-        closes_4h = tuple(bar.close for bar in bars_4h)
         ema20_4h = trend_ema(context, Timeframe.H4, ema_fast_4h)
         ema50_4h = trend_ema(context, Timeframe.H4, ema_slow_4h)
         if ema20_4h is None or ema50_4h is None:

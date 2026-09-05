@@ -33,7 +33,6 @@ def analyze(log_globs):
     by_suppressed = Counter()      # long / short
     by_regime_side = Counter()     # (regime, suppressed)
     by_symbol_side = Counter()     # (symbol, suppressed)
-    seen = set()                   # per-scan 중복 제거(동일 symbol·regime·conf·side 연속 반복)
     unique = 0
     for f in files:
         try:

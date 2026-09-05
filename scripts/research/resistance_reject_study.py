@@ -20,12 +20,11 @@ from __future__ import annotations
 
 import argparse
 import json
-import statistics as st
 from pathlib import Path
-from typing import List, Optional
+from typing import List
 
 # 검증된 헬퍼 재사용(중복 구현 회피, 0-C)
-from support_bounce_study import Bar, load, ema, rsi, Event, pct  # noqa: E402
+from support_bounce_study import load, ema, rsi, Event, pct  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 DAY_MS = 86_400_000

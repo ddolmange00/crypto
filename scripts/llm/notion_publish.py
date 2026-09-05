@@ -27,10 +27,8 @@ import argparse
 import json
 import os
 import sys
-import urllib.error
-import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 # Allow direct CLI execution (`python3 scripts/llm/notion_publish.py`): put the
 # project root on sys.path so the sibling `scripts.llm.*` imports resolve. Under
