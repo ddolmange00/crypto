@@ -131,7 +131,10 @@ def generate_text(
     schema: dict[str, Any] | None = None,
 ) -> str:
     chosen = (model or ollama_model()).strip()
-    options: dict[str, Any] = {"temperature": float(temperature)}
+    # num_ctx 는 이 PC 의 **공유 계약**(stockbot·관제·쿠팡 = 20,480). Ollama 는 num_ctx 가 다른 호출이 오면
+    # 모델 서버를 통째로 재적재하므로, 생략(기본 4,096)하면 코인 호출 때마다 다른 소비자의 모델이 내려간다
+    # (실측 2026-09-05: ollama ps CONTEXT 4096 "Stopping..." + 관제 질의 타임아웃).
+    options: dict[str, Any] = {"temperature": float(temperature), "num_ctx": 20_480}
     if num_predict is not None:
         options["num_predict"] = int(num_predict)
     body: dict[str, Any] = {

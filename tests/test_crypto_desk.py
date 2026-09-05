@@ -1636,6 +1636,13 @@ def test_ollama_desk_brief_is_crypto_first_grounded_and_instruction_safe(monkeyp
     assert producer._validated_brief(shorthand, facts_k)["crypto_state"].startswith("BTC는 80,000")
     with pytest.raises(ValueError, match="ungrounded numeric"):
         producer._validated_brief(dict(valid, crypto_state="BTC는 81,000 아래로 밀렸습니다."), facts_k)
+    # a ROUND figure an observed level rounds to is accepted (98,000 support -> "98,000" exact already;
+    # 97,540 -> "97,500"/"98,000" are roundings; 96,000 is not the rounding of anything observed)
+    facts_r = dict(facts, crypto_evidence={"btc": {"live": {"mark": 97_540}}})
+    assert producer._validated_brief(dict(valid, crypto_state="BTC는 97,500 부근입니다.", structure_read="구조 지지는 보류합니다."), facts_r)
+    assert producer._validated_brief(dict(valid, crypto_state="BTC는 98,000 부근입니다.", structure_read="구조 지지는 보류합니다."), facts_r)
+    with pytest.raises(ValueError, match="ungrounded numeric"):
+        producer._validated_brief(dict(valid, crypto_state="BTC는 96,000 부근입니다.", structure_read="구조 지지는 보류합니다."), facts_r)
     # structured-output contract handed to Ollama: exactly the fields, enum-bound evidence ids
     schema = producer._BRIEF_SCHEMA
     assert schema["additionalProperties"] is False

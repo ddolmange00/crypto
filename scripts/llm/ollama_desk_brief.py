@@ -226,11 +226,33 @@ _BRIEF_SCHEMA = {
 }
 
 
+def _citable_numbers(facts: dict, *, limit: int = 240) -> list[str]:
+    """The observed scalars the validator will accept, formatted the way the model should write them.
+
+    Models copy from a list far more reliably than they refrain from rounding (실측 2026-09-05: 규칙
+    문장만으로는 80,000 → 79,000 → 79,600 으로 반올림 단위만 바꿔 3회씩 거부). The list IS the
+    validator's own ``_fact_numbers`` set, so anything copied from it passes by construction.
+    """
+    seen: dict[str, None] = {}
+    for value in sorted(set(_fact_numbers(facts)), key=lambda v: (-abs(v), v)):
+        if value == int(value):
+            text = f"{int(value):,}"
+        else:
+            text = f"{value:,.4f}".rstrip("0").rstrip(".")
+        seen.setdefault(text, None)
+        if len(seen) >= limit:
+            break
+    return list(seen)
+
+
 def _call_ollama(model: str, facts: dict, *, feedback: str | None = None) -> dict:
     prompt = (
         _SYSTEM
         + "\n\nALLOWED_EVIDENCE_IDS:\n"
         + json.dumps(sorted(_ALLOWED_EVIDENCE_IDS), ensure_ascii=False)
+        + "\n\nCITABLE_NUMBERS (the ONLY numbers you may write, copied exactly as printed here; "
+        "if the figure you want is not in this list, describe it in words without a number):\n"
+        + json.dumps(_citable_numbers(facts), ensure_ascii=False)
         + "\n\nOBSERVATIONS:\n"
         + json.dumps(facts, ensure_ascii=False, separators=(",", ":"))
     )
@@ -290,6 +312,21 @@ def _fact_numbers(value, *, percent_only: bool = False, key_hint: str = "") -> l
     return numbers
 
 
+_ROUNDING_STEPS = (1000.0, 500.0)
+
+
+def _is_rounded_observed(candidate: float, observed_numbers: list[float]) -> bool:
+    """True when ``candidate`` is a round figure (…000/…500, >= 1,000) that an observed number rounds to."""
+    if candidate < 1000.0:
+        return False
+    for step in _ROUNDING_STEPS:
+        if candidate % step != 0:
+            continue
+        if any(round(observed / step) * step == candidate for observed in observed_numbers):
+            return True
+    return False
+
+
 def _validated_brief(document: dict, facts: dict | None = None) -> dict:
     """Fail closed on malformed prose so a partial model reply cannot replace a good brief."""
 
@@ -332,7 +369,14 @@ def _validated_brief(document: dict, facts: dict | None = None) -> dict:
             candidate = float(token.replace(",", ""))
             tolerance = max(0.51, abs(candidate) * 0.00001)
             allowed_numbers = observed_percentages if match.group("percent") else observed_numbers
-            if not any(abs(candidate - observed) <= tolerance for observed in allowed_numbers):
+            grounded = any(abs(candidate - observed) <= tolerance for observed in allowed_numbers)
+            if not grounded and not match.group("percent"):
+                # A ROUND figure (…000 / …500, >= 1,000) that some observed price rounds to is a
+                # rounding of an observed level, not an invention (실측 2026-09-05: 지지 79,180 을
+                # "79,000 부근" 이라 쓴 답이 3회 연속 거부). Anything else stays exact-match only —
+                # a 0.5% window over a fact set full of candles would legitimise any in-range price.
+                grounded = _is_rounded_observed(candidate, allowed_numbers)
+            if not grounded:
                 raise ValueError(f"Ollama desk brief cited ungrounded numeric value: {token}")
     evidence_ids = document.get("evidence_ids")
     if not isinstance(evidence_ids, list) or not evidence_ids:
