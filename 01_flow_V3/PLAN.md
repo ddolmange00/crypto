@@ -215,6 +215,14 @@ V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 
 >    예산−3s, 보류 = HTTP−4s → 8/12s) · 기본값 교체 · bootstrap 이 `worker_group.SHUTDOWN_DEADLINE_SECONDS`(공개 별칭)를 빌더에 주입 ·
 >    `request > poll` 검증. 테스트 +5(유도·드리프트락·env 상속·거부·진행 중 폴 풀림 실행 + 09-05 실패 재현) → 표적 47 passed. 로그 위생
 >    판정: DGS10 DEAD = FRED `HTTP 500` 외부 장애(VIXCLS 도 간헐) 변경 0 · portfolio_reducer 역행 WARNING = 설계된 허용 변경 0. 증거 = 세션 결과 §8.
+> 18. [~] **3차 이월 ①② — κ 정규화 분모 + giveback 자체 k (09-06 03:15~, `/loop` 1회차):** `manage/charter.kappa_scale_for` 단일 정의 →
+>    exit-review 가 저널 출생 `charter_kappa` 로 excursion 행에 `kappa_scale` 기록 → 계수 = κ-정규화 give-back q75 / book(`peak_giveback_norm_q75_r`),
+>    k 는 정규화 give-back 위에서 측정(net_r 프록시 제거, 레거시 행 제외), 계수 identity 에 각 행 κ + 전역 k 결속, `record()` κ 백필/충돌, 스키마
+>    제자리 마이그레이션. **2렌즈 REFUTE S0 0·S1 2 반영**: give-back k 붕괴(픽스처 0.082 → 두세 표본으로 cap 클램프 끝) → 소비자 k 하한 =
+>    calibration 문서화 하한 150(`coefficient_evidence`, 승격 전 계약 — 라이브 가중 변경 전과 동일) · n 을 정규화 코호트 `normalized_n_eff` 로.
+>    잔차 정직화: 노이즈 하한 지배 코호트(κ<0.625, 71%)는 1/κ 잔차(정확 분모 = 포지션 자신의 `giveback_cap_r/book` — 저널 미탑재, 후속). 표적
+>    384 passed. **[~] 이유 = ⓐ 정확 분모(저널 `charter_giveback_cap_r`)·절단 보정 후속 ⓑ 하한 해제(승격) = 대표님 판정 ⓒ 라이브 census 1행·계수
+>    0행이라 실측 k 미확정.** 증거 = 세션 결과 §9.
 >
 > **현행 큐(2026-08-18):** P2-D0/I10a 증거 결속·복구 → O6 단일 revision → M7 operational
 > proposal → D1 promotion baseline → 보존 Replay/WFA·holdout → promotion-grade paper-shadow 검증.

@@ -32,10 +32,16 @@ WHAT IS MEASURED (셋 다 보유 *중* 관측이다 — 청산 *이후* 데이�
 시스템 자신의 cap 에 의해 **우측 절단(censored)** 된다: cap 을 넘긴 반납은 EXHAUSTION 으로 분류돼
 포지션이 닫히므로 더 깊은 반납이 관측되지 않는다. 따라서 q75 는 아래로 편향되고, 계수를 그대로 쓰면
 "cap 이 좁아질수록 더 좁아지는" 강화 루프가 된다. 이 루프는 **제거되지 않고 감쇠·구속**된다:
-(1) 수축 ``n_eff/(n_eff+k)`` — 실측 k 는 150 부근이고 셀당 n_eff 는 수십이라 루프 이득이 1보다 훨씬
-작다, (2) ``manage/charter`` 의 ``[_G_MIN, _G_MAX]`` 절단이 배수를 절대적으로 가둔다, (3) cap 의
-ATR 노이즈 하한(``giveback_noise_floor_r``)은 이 계수와 무관하게 아래를 막는다. 이 세 가드가
-없으면 이 계수를 켜서는 안 된다.
+(1) 수축 ``n_eff/(n_eff+k)`` — **주의(2026-09-06 REFUTE)**: k 를 give-back 자체 위에서 재면 셀 내
+분산이 작고 셀 간 차이가 커서 k 가 0.1 아래로 무너질 수 있다(픽스처 실측 0.082 → n=3 에서 가중
+0.97 = 두세 표본으로 cap 이 클램프 끝까지 이동). 그래서 소비자(``coefficient_evidence``)는 **승격
+전까지** k 를 ``GIVEBACK_K_FLOOR_UNTIL_PROMOTION``(calibration 평면의 문서화된 보수 하한 150)으로
+하한 처리해 사전-변경 가중(≈ n/(n+150))을 유지한다 — 측정 k 는 정직하게 저장·표시되고, 하한
+해제 = 대표님 승격 판정. (2) ``manage/charter`` 의 ``[_G_MIN, _G_MAX]`` 절단이 배수를 절대적으로
+가둔다, (3) cap 의 ATR 노이즈 하한(``giveback_noise_floor_r``)은 이 계수와 무관하게 아래를 막는다.
+이 세 가드가 없으면 이 계수를 켜서는 안 된다. 절단점은 κ-정규화 뒤에도 균일하지 않다(정책-하한
+코호트·kind≠1 — ``manage/charter`` PRODUCT CLAMP 주석의 잔차 설명) → q75 의 절단 보정(Tobit/KM)
+없이 계수를 지배 가중으로 올리지 않는다.
 
 PURITY: 스토어 클래스만 I/O 를 한다. 분위수·계수 산출은 순수 함수이고, 같은 입력이면 같은
 ``data_digest`` 를 낸다(결정론 — 재추정이 조용히 다른 값을 만들지 않는다).
@@ -54,6 +60,7 @@ from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
 from auto_trade.learn.effective_n import EffectiveObservation, effective_sample_size
+from auto_trade.manage.charter import KAPPA_SCALE_SIGNATURE
 
 #: Subordinate-plane connect timeout (mirrors exit_review / decision_journal): never on a trading
 #: tick's critical path, so it fails soft in ~1s under any residual contention.
@@ -64,10 +71,38 @@ _CONNECT_TIMEOUT_SECONDS = 1.0
 #: (``None``) rather than being fabricated, and the consumer then keeps the global book value.
 MIN_CELL_SAMPLE = 2
 
+#: Columns added after the first schema shipped (2026-09-06 κ 정규화 분모). ``_initialize`` adds any
+#: that an existing database lacks (``ALTER TABLE … ADD COLUMN`` — the same in-place migration the
+#: effect store uses for its charter columns), so a live ledger keeps every row and reads legacy rows
+#: with ``NULL`` in the new columns instead of failing to open.
+_SCHEMA_ADDITIONS: Tuple[Tuple[str, str, str], ...] = (
+    ("position_excursions", "kappa_scale", "REAL"),
+    ("management_coefficients", "peak_giveback_norm_q75_r", "REAL"),
+    ("management_coefficients", "normalized_sample_count", "INTEGER NOT NULL DEFAULT 0"),
+    ("management_coefficients", "normalized_n_eff", "REAL"),
+)
+
+#: Credibility-constant FLOOR the consumer applies to the measured give-back ``k`` until 대표님
+#: promotes the coefficient (2026-09-06 REFUTE S1). Measured on give-back itself, Bühlmann-Straub k
+#: collapses (fixture 0.082) and ``n/(n+k)`` hands a 2–3 position cell ~97% weight — the accidental
+#: brake the old net-R proxy k (~150) provided is gone. This is NOT a new taste constant: it is
+#: ``learn.calibration.CalibrationConfig.shrinkage_k`` = 150.0, documented there as the conservative
+#: lower edge of the researched 150–300 range, so the live weight stays exactly where it was before
+#: the κ correction while the honest measured k is stored and shown. Lifting the floor is the
+#: promotion decision (drift-locked to the calibration default by test).
+GIVEBACK_K_FLOOR_UNTIL_PROMOTION = 150.0
+
 
 def _code_digest() -> str:
-    """Content identity of the code that turns raw excursions into coefficients."""
-    return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    """Content identity of the code that turns raw excursions into coefficients.
+
+    Folds in the κ normalizer's signature (``manage/charter.KAPPA_SCALE_SIGNATURE``): the census
+    divides by ``kappa_scale_for(charter_kappa)``, so a change to that function's constants must
+    re-estimate every coefficient instead of silently mixing two normalizations in one quantile.
+    """
+    digest = hashlib.sha256(Path(__file__).read_bytes())
+    digest.update(KAPPA_SCALE_SIGNATURE.encode("utf-8"))
+    return digest.hexdigest()
 
 
 EXCURSION_CODE_DIGEST = _code_digest()
@@ -230,6 +265,13 @@ class PositionExcursion:
     opened_at: datetime
     closed_at: datetime
     available_at: datetime
+    # BIRTH κ scaling (``manage/charter.kappa_scale_for(charter_kappa)``, 2026-09-06): the factor
+    # this position's own give-back cap was multiplied by. ``peak_giveback_r / kappa_scale`` is the
+    # κ-FREE give-back in book units — the only quantity a cell quantile may be taken over without
+    # smuggling the cohort's average κ into the coefficient (quant S2-4). ``None`` = a legacy row
+    # whose decision records carried no charter census; it stays in the raw quantiles and OUT of
+    # the normalized ones (never imputed).
+    kappa_scale: Optional[float] = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -274,10 +316,26 @@ class PositionExcursion:
             raise ValueError("closed_at must not precede opened_at")
         if self.available_at < self.closed_at:
             raise ValueError("available_at must not precede closed_at")
+        if self.kappa_scale is not None:
+            scale = _finite(self.kappa_scale)
+            if scale is None or scale <= 0.0:
+                raise ValueError("kappa_scale must be finite and positive when present")
+            object.__setattr__(self, "kappa_scale", scale)
 
     @property
     def cell(self) -> Tuple[str, str, str, str]:
         return (self.strategy_id, self.regime, self.side, self.style)
+
+    @property
+    def peak_giveback_norm_r(self) -> Optional[float]:
+        """This position's give-back with its OWN birth κ scaling divided out (book units).
+
+        ``None`` for a legacy row without a birth κ — such a row cannot enter the normalized
+        quantile or the k estimate (a missing normalizer is an absence, not a 1.0).
+        """
+        if self.kappa_scale is None:
+            return None
+        return self.peak_giveback_r / self.kappa_scale
 
     def content(self) -> Tuple[object, ...]:
         """The value tuple a digest / conflict check binds (provenance excluded)."""
@@ -316,14 +374,15 @@ class ManagementCoefficient:
     ``None`` k means the consumer has no basis to weight the evidence and must fall back to the book
     value; it is never replaced by a chosen number.
 
-    HONEST LABEL (2026-09-05 quant + safety REFUTE, same finding): k is measured on the cells'
-    realized ``net_r`` samples, not on ``peak_giveback_r`` — Bühlmann's ``EPV/VHM`` is the
-    credibility of THE QUANTITY WHOSE VARIANCE COMPONENTS WERE MEASURED, so this k is a PROXY for
-    the giveback coefficient's credibility, not its measured value. With net-R spread ~1.2R and
-    small between-cell variance the proxy k lands high (~150), i.e. it over-shrinks toward the book
-    prior — the conservative side, which is why the proxy ships. Measuring k on the giveback
-    quantile itself is the pending correction; until then the coefficient must not be promoted
-    to a dominant weight.
+    k ON THE MEASURED QUANTITY (2026-09-06, closing the 2026-09-05 quant + safety finding): k is
+    now measured on the cells' κ-NORMALIZED give-back samples (``PositionExcursion.
+    peak_giveback_norm_r``) — the same quantity ``peak_giveback_norm_q75_r`` and therefore
+    ``giveback_mult_raw`` are made of — so Bühlmann's ``EPV/VHM`` are the variance components of
+    the coefficient's own variable, not of a net-R proxy. The price of honesty is coverage: rows
+    without a birth κ (pre-charter-census positions) are absent from both the normalized quantile
+    and the k estimate, so a young ledger reports ``shrinkage_k = None`` / ``peak_giveback_norm_q75_r
+    = None`` and the charter keeps the book value until >= 2 cells hold >= 2 normalized rows.
+    The raw ``peak_giveback_q75_r`` remains a census fact for readers; it no longer feeds the cap.
     """
 
     strategy_id: str
@@ -344,6 +403,18 @@ class ManagementCoefficient:
     code_digest: str
     estimated_at: datetime
     available_at: datetime
+    # κ-normalized give-back quantile (2026-09-06): q75 of ``peak_giveback_r / kappa_scale`` over
+    # the cell's rows that carry a birth κ (``normalized_sample_count`` of them). THIS is the
+    # quantity ``giveback_mult_raw`` divides by the book cap — the raw ``peak_giveback_q75_r`` stays
+    # a census fact but no longer feeds the multiplier (it carried the cohort's average κ, which the
+    # charter then multiplied in again). ``None`` when fewer than ``MIN_CELL_SAMPLE`` rows are
+    # normalizable — the consumer keeps the book value.
+    peak_giveback_norm_q75_r: Optional[float] = None
+    normalized_sample_count: int = 0
+    # Credibility count of the SAME cohort the normalized quantile was taken over (REFUTE S1-2): the
+    # consumer weights ``h_raw`` with this, never with the whole-cell ``n_eff`` (which counts legacy
+    # rows the quantile excluded). ``None`` whenever the normalized quantile is absent.
+    normalized_n_eff: Optional[float] = None
 
     def __post_init__(self) -> None:
         for name in ("strategy_id", "regime", "side", "style", "data_digest", "code_digest"):
@@ -375,6 +446,32 @@ class ManagementCoefficient:
             object.__setattr__(self, name, number)
         if self.shrinkage_k is not None and self.shrinkage_k <= 0.0:
             raise ValueError("shrinkage_k must be positive when present")
+        if self.peak_giveback_norm_q75_r is not None:
+            normalized = _finite(self.peak_giveback_norm_q75_r)
+            if normalized is None or normalized < 0.0:
+                raise ValueError("peak_giveback_norm_q75_r must be finite and non-negative")
+            object.__setattr__(self, "peak_giveback_norm_q75_r", normalized)
+        if (
+            isinstance(self.normalized_sample_count, bool)
+            or not isinstance(self.normalized_sample_count, int)
+            or self.normalized_sample_count < 0
+        ):
+            raise ValueError("normalized_sample_count must be a non-negative int")
+        if self.peak_giveback_norm_q75_r is not None and self.normalized_sample_count < MIN_CELL_SAMPLE:
+            raise ValueError(
+                f"a normalized quantile needs >= {MIN_CELL_SAMPLE} normalized rows behind it"
+            )
+        if self.normalized_n_eff is not None:
+            n_eff_norm = _finite(self.normalized_n_eff)
+            if n_eff_norm is None or n_eff_norm < 0.0:
+                raise ValueError("normalized_n_eff must be finite and non-negative when present")
+            if n_eff_norm > self.normalized_sample_count + 1e-9:
+                raise ValueError("normalized_n_eff cannot exceed normalized_sample_count")
+            object.__setattr__(self, "normalized_n_eff", n_eff_norm)
+        if (self.peak_giveback_norm_q75_r is None) != (self.normalized_n_eff is None):
+            raise ValueError(
+                "peak_giveback_norm_q75_r and normalized_n_eff describe one cohort — both or neither"
+            )
         if (
             isinstance(self.sample_count, bool)
             or not isinstance(self.sample_count, int)
@@ -394,7 +491,8 @@ def giveback_mult_raw(
 ) -> Optional[float]:
     """The RAW (un-shrunk) giveback multiplier this cell's evidence implies, or ``None``.
 
-    ``h_raw = q75(peak_giveback_r) / book.giveback_cap_r``.
+    ``h_raw = q75(peak_giveback_r_i / kappa_scale_i) / book.giveback_cap_r`` — the κ-NORMALIZED cell
+    quantile over the book cap (2026-09-06; the raw quantile carried the cohort's average ``g(κ)``).
 
     WHY q75 AND WHY THIS RATIO. ``giveback_cap_r`` answers "how much may this position hand back from
     its peak before we call it exhaustion", and ``peak_giveback_r`` is that exact quantity, measured,
@@ -413,10 +511,47 @@ def giveback_mult_raw(
     book = _finite(book_giveback_cap_r)
     if book is None or book <= 0.0:
         return None
-    measured = _finite(coefficient.peak_giveback_q75_r)
+    # κ 정규화 분모 (2026-09-06): the numerator is the κ-NORMALIZED quantile — each position's
+    # give-back divided by its own birth ``kappa_scale`` — so the ratio is κ-free in book units and
+    # the charter's own ``kappa_scale`` multiplication applies κ exactly once. A cell without enough
+    # normalizable rows has no multiplier (the raw quantile, which carries the cohort's average κ,
+    # is a census fact and never a coefficient).
+    measured = _finite(coefficient.peak_giveback_norm_q75_r)
     if measured is None or measured <= 0.0:
         return None
     return measured / book
+
+
+def coefficient_evidence(
+    coefficient: Optional[ManagementCoefficient],
+    book_giveback_cap_r: float,
+    *,
+    k_floor: float = GIVEBACK_K_FLOOR_UNTIL_PROMOTION,
+) -> Optional[Tuple[float, int, float]]:
+    """``(h_raw, n, k)`` for the charter's ``h = 1 + (h_raw − 1)·n/(n+k)`` — or ``None`` (book value).
+
+    ONE place turns a stored coefficient into charter evidence, so the three quantities describe the
+    SAME cohort (REFUTE S1-2): ``h_raw`` from the κ-normalized quantile, ``n = floor(normalized_n_eff)``
+    (the credibility-adjusted count of exactly the rows that quantile was taken over — never the
+    whole-cell ``n_eff``), ``k = max(measured k, k_floor)``. The floor is the promotion gate (REFUTE
+    S1-1): a k measured on give-back can collapse to ~0.1 and hand a 2–3 position cell ~97% weight,
+    so until 대표님 promotes the coefficient the credibility constant is floored at the calibration
+    plane's documented conservative k (150) — the same weight the live charter had before the κ
+    correction — while the measured k stays stored and visible. ``None`` whenever any input is absent:
+    no coefficient, no measured k, no normalized quantile / cohort, or a non-positive count.
+    """
+    if coefficient is None or coefficient.shrinkage_k is None:
+        return None
+    h_raw = giveback_mult_raw(coefficient, book_giveback_cap_r)
+    if h_raw is None or coefficient.normalized_n_eff is None:
+        return None
+    sample_count = int(math.floor(coefficient.normalized_n_eff))
+    if sample_count <= 0:
+        return None
+    floor = _finite(k_floor)
+    if floor is None or floor < 0.0:
+        raise ValueError("k_floor must be finite and non-negative")
+    return h_raw, sample_count, max(float(coefficient.shrinkage_k), floor)
 
 
 class PositionExcursionConflict(RuntimeError):
@@ -495,6 +630,7 @@ class SqlitePositionExcursionStore:
                     time_to_peak_seconds REAL,
                     holding_seconds REAL,
                     sample_count INTEGER NOT NULL,
+                    kappa_scale REAL,
                     opened_at TEXT NOT NULL,
                     closed_at TEXT NOT NULL,
                     available_at TEXT NOT NULL,
@@ -518,6 +654,9 @@ class SqlitePositionExcursionStore:
                     sample_count INTEGER NOT NULL,
                     n_eff REAL NOT NULL,
                     shrinkage_k REAL,
+                    peak_giveback_norm_q75_r REAL,
+                    normalized_sample_count INTEGER NOT NULL DEFAULT 0,
+                    normalized_n_eff REAL,
                     data_digest TEXT NOT NULL,
                     code_digest TEXT NOT NULL,
                     estimated_at TEXT NOT NULL,
@@ -531,6 +670,28 @@ class SqlitePositionExcursionStore:
                     );
                 """
             )
+            # In-place migration for ledgers created before a column existed (legacy rows read
+            # NULL there — an honest absence, never a fabricated value). Check-then-ALTER runs inside
+            # one IMMEDIATE transaction, and a concurrent opener that won the race is tolerated
+            # (``duplicate column name``) instead of failing the store's constructor (REFUTE S3-8).
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                for table, column, ddl in _SCHEMA_ADDITIONS:
+                    present = {
+                        row[1] for row in connection.execute(f"PRAGMA table_info({table})")
+                    }
+                    if column in present:
+                        continue
+                    try:
+                        connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+                    except sqlite3.OperationalError as exc:
+                        if "duplicate column name" not in str(exc).lower():
+                            raise
+                connection.execute("COMMIT")
+            except Exception:
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
+                raise
 
     # -- write ---------------------------------------------------------------
 
@@ -546,7 +707,7 @@ class SqlitePositionExcursionStore:
         try:
             connection.execute("BEGIN IMMEDIATE")
             existing = connection.execute(
-                "SELECT content_digest FROM position_excursions WHERE position_id = ?",
+                "SELECT content_digest, kappa_scale FROM position_excursions WHERE position_id = ?",
                 (excursion.position_id,),
             ).fetchone()
             if existing is not None:
@@ -554,6 +715,22 @@ class SqlitePositionExcursionStore:
                     raise PositionExcursionConflict(
                         f"position_id {excursion.position_id} already has a different excursion"
                     )
+                # κ is a BIRTH fact outside the measured content (REFUTE S2-5): a stored row that
+                # lacked it may be back-filled once (an absence being filled, not a value changed);
+                # two DIFFERENT non-null normalizers for one position are a sealed-input drift and
+                # fail closed like any other content divergence.
+                stored_kappa = existing["kappa_scale"]
+                if excursion.kappa_scale is not None:
+                    if stored_kappa is None:
+                        connection.execute(
+                            "UPDATE position_excursions SET kappa_scale = ? WHERE position_id = ?",
+                            (excursion.kappa_scale, excursion.position_id),
+                        )
+                    elif abs(float(stored_kappa) - excursion.kappa_scale) > 1e-12:
+                        raise PositionExcursionConflict(
+                            f"position_id {excursion.position_id} already has kappa_scale "
+                            f"{float(stored_kappa)!r}, refusing {excursion.kappa_scale!r}"
+                        )
                 inserted = False
             else:
                 connection.execute(
@@ -561,9 +738,9 @@ class SqlitePositionExcursionStore:
                     INSERT INTO position_excursions (
                         position_id, strategy_id, regime, side, style, correlation_cluster,
                         net_r, mfe_r, mae_r, peak_giveback_r, time_to_peak_seconds,
-                        holding_seconds, sample_count, opened_at, closed_at, available_at,
-                        content_digest
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        holding_seconds, sample_count, kappa_scale, opened_at, closed_at,
+                        available_at, content_digest
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         excursion.position_id,
@@ -579,6 +756,7 @@ class SqlitePositionExcursionStore:
                         excursion.time_to_peak_seconds,
                         excursion.holding_seconds,
                         excursion.sample_count,
+                        excursion.kappa_scale,
                         _iso(excursion.opened_at),
                         _iso(excursion.closed_at),
                         _iso(excursion.available_at),
@@ -685,8 +863,10 @@ class SqlitePositionExcursionStore:
     def estimate_coefficients(self, *, as_of: datetime) -> int:
         """Re-estimate every cell's coefficients from the PIT-visible census; return rows written.
 
-        Deterministic: the same visible row set produces the same ``data_digest`` and therefore the
-        same primary key, so a re-run is an idempotent no-op rather than a new row. The credibility
+        Deterministic: the same visible row set (content + each row's κ normalizer) weighted with the
+        same global ``k`` produces the same ``data_digest`` and therefore the same primary key, so a
+        re-run is an idempotent no-op; a cell whose rows did not change but whose ``k`` did (the k is
+        measured across ALL cells) gets a NEW row rather than keeping a stale k (REFUTE S2-4). The credibility
         constant ``k`` is measured ONCE per run across all cells (Bühlmann-Straub needs the
         between-cell spread), so every cell in one estimate shares one k — mixing k's across cells
         would make their shrinkage weights incomparable.
@@ -710,16 +890,24 @@ class SqlitePositionExcursionStore:
         # already exists and the decision-side import stays clean.
         from auto_trade.learn.calibration import derive_shrinkage_k
 
+        # k is measured on the SAME quantity the coefficient is made of — each cell's κ-normalized
+        # give-back (2026-09-06; the earlier net-R proxy k is gone, see ManagementCoefficient).
+        # Legacy rows without a birth κ are absent from this estimate, never imputed; until at
+        # least two cells carry >= 2 normalized rows k stays ``None`` and the charter keeps the book.
         estimate = derive_shrinkage_k(
             {
-                cell: tuple(item.net_r for item in rows)
+                cell: tuple(
+                    normalized
+                    for normalized in (item.peak_giveback_norm_r for item in rows)
+                    if normalized is not None
+                )
                 for cell, rows in by_cell.items()
             }
         )
         shrinkage_k = None if estimate is None else float(estimate.shrinkage_k)
 
         written = 0
-        for cell, rows in sorted(by_cell.items()):
+        for _cell, rows in sorted(by_cell.items()):
             if len(rows) < self._min_cell_sample:
                 continue
             coefficient = self._cell_coefficient(
@@ -742,6 +930,26 @@ class SqlitePositionExcursionStore:
         mfe = [item.mfe_r for item in ordered]
         mae = [item.mae_r for item in ordered]
         giveback = [item.peak_giveback_r for item in ordered]
+        # κ-normalized give-back over the rows that carry a birth κ (legacy rows excluded — an
+        # absent normalizer is not a 1.0). Published only with >= MIN_CELL_SAMPLE such rows.
+        normalized_rows = [item for item in ordered if item.kappa_scale is not None]
+        normalized = [item.peak_giveback_norm_r for item in normalized_rows]
+        # Credibility of the SAME cohort (REFUTE S1-2): n_eff over the κ-carrying rows only — the
+        # whole-cell ``n_eff`` below counts legacy rows the normalized quantile excluded.
+        normalized_n_eff = (
+            effective_sample_size(
+                EffectiveObservation(
+                    position_id=item.position_id,
+                    net_r=item.net_r,
+                    opened_at=item.opened_at,
+                    closed_at=item.closed_at,
+                    correlation_cluster=item.correlation_cluster,
+                )
+                for item in normalized_rows
+            )
+            if len(normalized_rows) >= self._min_cell_sample
+            else None
+        )
         time_to_peak = [
             item.time_to_peak_seconds
             for item in ordered
@@ -757,7 +965,13 @@ class SqlitePositionExcursionStore:
             )
             for item in ordered
         )
-        data_digest = _digest([list(item.content()) for item in ordered])
+        # The estimate's identity binds EVERY input it depends on (REFUTE S2-4/S2-5): the rows'
+        # content, each row's κ normalizer, AND the global k this estimate was weighted with — so a
+        # k that becomes measurable (None → value) or a κ change re-writes the row instead of
+        # colliding with a stale one on the (cell, data_digest, code_digest) key.
+        data_digest = _digest(
+            [[*item.content(), item.kappa_scale] for item in ordered] + [["shrinkage_k", shrinkage_k]]
+        )
         first = ordered[0]
         return ManagementCoefficient(
             strategy_id=first.strategy_id,
@@ -788,6 +1002,13 @@ class SqlitePositionExcursionStore:
             code_digest=self._code_digest,
             estimated_at=as_of,
             available_at=as_of,
+            peak_giveback_norm_q75_r=(
+                quantile(normalized, 0.75)
+                if len(normalized) >= self._min_cell_sample
+                else None
+            ),
+            normalized_sample_count=len(normalized),
+            normalized_n_eff=normalized_n_eff,
         )
 
     def _record_coefficient(self, coefficient: ManagementCoefficient) -> bool:
@@ -818,8 +1039,9 @@ class SqlitePositionExcursionStore:
                         strategy_id, regime, side, style, mfe_q25_r, mfe_q50_r, mfe_q75_r,
                         mae_q75_r, peak_giveback_q75_r, time_to_peak_q50_seconds,
                         time_to_peak_q75_seconds, sample_count, n_eff, shrinkage_k,
+                        peak_giveback_norm_q75_r, normalized_sample_count, normalized_n_eff,
                         data_digest, code_digest, estimated_at, available_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         coefficient.strategy_id,
@@ -836,6 +1058,9 @@ class SqlitePositionExcursionStore:
                         coefficient.sample_count,
                         coefficient.n_eff,
                         coefficient.shrinkage_k,
+                        coefficient.peak_giveback_norm_q75_r,
+                        coefficient.normalized_sample_count,
+                        coefficient.normalized_n_eff,
                         coefficient.data_digest,
                         coefficient.code_digest,
                         _iso(coefficient.estimated_at),
@@ -877,6 +1102,7 @@ def _excursion_from_row(row: sqlite3.Row) -> PositionExcursion:
         opened_at=datetime.fromisoformat(row["opened_at"]),
         closed_at=datetime.fromisoformat(row["closed_at"]),
         available_at=datetime.fromisoformat(row["available_at"]),
+        kappa_scale=(None if row["kappa_scale"] is None else float(row["kappa_scale"])),
     )
 
 
@@ -910,17 +1136,28 @@ def _coefficient_from_row(row: sqlite3.Row) -> ManagementCoefficient:
         code_digest=row["code_digest"],
         estimated_at=datetime.fromisoformat(row["estimated_at"]),
         available_at=datetime.fromisoformat(row["available_at"]),
+        peak_giveback_norm_q75_r=(
+            None
+            if row["peak_giveback_norm_q75_r"] is None
+            else float(row["peak_giveback_norm_q75_r"])
+        ),
+        normalized_sample_count=int(row["normalized_sample_count"] or 0),
+        normalized_n_eff=(
+            None if row["normalized_n_eff"] is None else float(row["normalized_n_eff"])
+        ),
     )
 
 
 __all__ = [
     "EXCURSION_CODE_DIGEST",
+    "GIVEBACK_K_FLOOR_UNTIL_PROMOTION",
     "MIN_CELL_SAMPLE",
     "ExcursionMeasures",
     "ManagementCoefficient",
     "PositionExcursion",
     "PositionExcursionConflict",
     "SqlitePositionExcursionStore",
+    "coefficient_evidence",
     "derive_excursion",
     "giveback_mult_raw",
     "quantile",

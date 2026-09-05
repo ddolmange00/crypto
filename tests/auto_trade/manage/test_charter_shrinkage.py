@@ -13,6 +13,7 @@ from __future__ import annotations
 import pytest
 
 from auto_trade.manage.charter import (
+    kappa_scale_for,
     CharterBook,
     charter_digest,
     resolve_management_charter,
@@ -186,3 +187,34 @@ def test_the_measured_cap_never_sinks_below_the_atr_noise_floor():
     assert charter.giveback_cap_r == pytest.approx(
         _BOOK.noise_floor_atr_mult / charter.kappa
     )
+
+
+# ── g(kappa) has ONE definition shared with the excursion census (κ 정규화 분모, 2026-09-06) ──
+
+
+def test_kappa_scale_for_is_the_charters_own_stop_width_reunitization():
+    # 2 ATR = the Turtle anchor -> 1.0; a 4 ATR stop -> 0.5 clamped to the band floor 0.6;
+    # a 1 ATR stop -> 2.0 clamped to the band ceiling 1.6.
+    assert kappa_scale_for(2.0) == pytest.approx(1.0)
+    assert kappa_scale_for(4.0) == pytest.approx(0.6)
+    assert kappa_scale_for(1.0) == pytest.approx(1.6)
+    assert kappa_scale_for(0.5) == pytest.approx(1.6)
+    for bad in (0.0, -1.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="kappa"):
+            kappa_scale_for(bad)
+
+
+def test_the_charter_applies_exactly_the_shared_kappa_scale():
+    """The census divides each give-back by ``kappa_scale_for(charter_kappa)``; the charter must
+    multiply by the SAME function of the SAME kappa, or κ is applied a fractional number of times."""
+    charter = _resolve()
+    assert charter.kappa_scale == pytest.approx(kappa_scale_for(charter.kappa))
+    tight = resolve_management_charter(
+        _spec(),
+        _BOOK,
+        entry_price=100_000.0,
+        stop_distance=50.0,  # kappa = 1.0 -> 1.6
+        invalidation_boundary=99_900.0,
+    )
+    assert tight is not None
+    assert tight.kappa_scale == pytest.approx(kappa_scale_for(1.0)) == pytest.approx(1.6)

@@ -70,6 +70,10 @@ from auto_trade.scenario.models import ExitStyle, ManagementCharterSpec, ThesisK
 _KAPPA_REF = 2.0
 _G_MIN = 0.6
 _G_MAX = 1.6
+# Identity of the κ normalizer ``kappa_scale_for`` (2026-09-06). The excursion census folds this into
+# its code digest so that editing any of the three constants re-estimates every coefficient instead
+# of silently mixing two normalizations inside one cell quantile (safety S2-5).
+KAPPA_SCALE_SIGNATURE = f"kappa_scale_for:ref={_KAPPA_REF}:g=[{_G_MIN},{_G_MAX}]"
 # proof floor 0.25 = ``SignalExitConfig.giveback_floor_r`` (the giveback CONFIRMATION threshold): a
 # proof threshold may never fall below the level at which a giveback is even acknowledged.
 # proof ceiling 1.0 = ``SoftFactConfig.be_earn_r`` default (proof may never outgrow breakeven).
@@ -145,6 +149,23 @@ _SIGNAL_WINDOW_BARS = 20
 
 def _clamp(value: float, low: float, high: float) -> float:
     return low if value < low else (high if value > high else value)
+
+
+def kappa_scale_for(kappa: float) -> float:
+    """``g(kappa)`` — the charter's stop-width re-unitization, clamped to ``[_G_MIN, _G_MAX]``.
+
+    ONE definition for two readers (2026-09-06, quant S2-4 κ 정규화 분모): the charter applies it
+    at birth (``resolve_management_charter``), and the excursion census
+    (``learn/exit_review`` → ``learn/excursion_stats``) re-derives the SAME value from the birth
+    ``charter_kappa`` the decision journal carries, so a closed position's realized give-back can
+    be divided by its own κ scaling before it enters the cell quantile. Without that division the
+    cohort quantile already carried the average κ scaling and the charter multiplied ``kappa_scale``
+    in a second time (the double count the product clamp was holding down).
+    """
+    value = float(kappa)
+    if not math.isfinite(value) or value <= 0.0:
+        raise ValueError("kappa must be finite and positive")
+    return _clamp(_KAPPA_REF / value, _G_MIN, _G_MAX)
 
 
 @dataclass(frozen=True)
@@ -355,7 +376,7 @@ def resolve_management_charter(
 
     ``measured_giveback_mult`` REPLACES the spec's declared ``kind_giveback_mult`` as ``h_raw`` when
     the cell's own closed positions have measured one (M-C —
-    ``learn/excursion_stats.giveback_mult_raw``: the cell's q75 realized give-back over the book cap,
+    ``learn/excursion_stats.giveback_mult_raw``: the cell's κ-NORMALIZED q75 realized give-back over the book cap,
     the same quantity in the same unit). The spec value is a forward-reweight PRIOR with no
     statistics behind it (``scenario/models.ManagementCharterSpec.kind_giveback_mult``), so measured
     evidence for this exact cell outranks it; with no measurement the prior stands, and with no
@@ -405,7 +426,7 @@ def resolve_management_charter(
 
     # g(kappa): a TIGHT stop (small kappa) demands MORE proof, a wide one less — the direction that
     # removes the "0.5R of a policy-floor stop is 0.15 ATR = noise" illusion.
-    kappa_scale = _clamp(_KAPPA_REF / kappa, _G_MIN, _G_MAX)
+    kappa_scale = kappa_scale_for(kappa)
     # floor_r = noise_floor_distance / stop, written out in normalized terms:
     #   cost half      mark·cost·fee_mult / S  = phi · fee_mult   (mark == entry at birth)
     #   volatility half ATR·atr_mult / S       = atr_mult / kappa
@@ -434,15 +455,28 @@ def resolve_management_charter(
     # itself calls noise (see :data:`_GIVEBACK_LADDER` for the arithmetic that forced it). It is a
     # unit-coherence constraint, not a dial — the multiple is the injected ``noise_floor_atr_mult``.
     giveback_noise_floor_r = book.noise_floor_atr_mult / kappa
-    # PRODUCT CLAMP (2026-09-05 quant S2-4 / safety S2-5, same finding). ``kind_mult`` is formed
-    # from ``q75(peak_giveback_r) / book.giveback_cap_r`` — but every position in that census was
-    # itself capped at ``book x kappa_scale_i``, so the quantile already carries the cohort's
-    # average kappa scaling and multiplying ``kappa_scale`` in again counts it twice. The full
-    # fix is a kappa-normalized denominator in the census (``learn/excursion_stats``); until that
-    # lands the PRODUCT is held to the same ``[_G_MIN, _G_MAX]`` band each factor honours, so the
-    # reachable ceiling stays ``1.6 x book`` — where it was before the coefficient was wired
-    # (``kind_mult`` == 1) — instead of growing to ``1.6 x 1.6 = 2.56 x book``. With ``kind_mult``
-    # == 1 this is byte-identical to the pre-coefficient charter.
+    # PRODUCT CLAMP (2026-09-05 quant S2-4 / safety S2-5; κ 분모 교정 2026-09-06). ``kind_mult`` is
+    # formed from the cell's κ-NORMALIZED give-back quantile — each closed position's
+    # ``peak_giveback_r`` divided by its OWN birth ``kappa_scale`` before the quantile
+    # (``learn/excursion_stats.PositionExcursion.peak_giveback_norm_r``, sourced from the decision
+    # journal's ``charter_kappa`` through ``kappa_scale_for``) — so the quantile no longer carries
+    # the cohort's average ``g(κ)`` and multiplying ``kappa_scale`` here applies ``g`` exactly ONCE.
+    # HONEST RESIDUAL (quant/safety REFUTE 2026-09-06): ``g`` is not the whole birth cap. Where the
+    # ATR noise floor ``noise_floor_atr_mult / κ`` is the BINDING cap (κ below ~0.625 with the live
+    # book 0.5 / floor 0.5 — the policy-floor cohort this module's header says is ~71% of entries), or
+    # where the product clamp saturates (κ outside [1.25, 3.33]) or ``kind_mult`` != 1, the realized
+    # give-back was censored at a bound that is NOT proportional to ``g``, so dividing by ``g`` leaves
+    # a residual 1/κ dependence (a κ=0.4 position's 0.5-ATR give-back normalizes to 0.78 vs 0.25
+    # κ-free). The exact normalizer is the position's OWN cap ratio ``giveback_cap_r_i / book`` — a
+    # birth fact the charter document carries but the decision journal does not yet; recording it
+    # there is the follow-up. Until then ``kind_mult`` is a first-order correction, honest for the
+    # in-band cohort and documented-biased for the floor-bound one.
+    # The product is still held to the ``[_G_MIN, _G_MAX]`` band each factor honours: that is now
+    # purely the CEILING POLICY ("an evidence-driven re-unitization may re-express the book cap, it
+    # may not replace it" — the reachable ceiling stays ``1.6 x book``, where it was before the
+    # coefficient was wired), not a stopgap for a counting error. Widening it to ``2.56 x`` is a
+    # 대표님 policy decision, not an arithmetic consequence. With ``kind_mult`` == 1 this is
+    # byte-identical to the pre-coefficient charter.
     giveback_cap_r = max(
         book.giveback_cap_r * _clamp(kind_mult * kappa_scale, _G_MIN, _G_MAX),
         giveback_noise_floor_r,
@@ -988,6 +1022,8 @@ __all__ = [
     "effective_rebound_retrace_min_r",
     "effective_min_bars",
     "effective_proof_r",
+    "KAPPA_SCALE_SIGNATURE",
+    "kappa_scale_for",
     "load_charter",
     "resolve_management_charter",
     "serialize_charter",

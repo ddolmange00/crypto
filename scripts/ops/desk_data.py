@@ -6615,12 +6615,22 @@ def excursion_census_payload() -> dict:
                 "SELECT style, count(*) FROM position_excursions GROUP BY style ORDER BY 2 DESC"
             )
         ]
+        def _column(row: sqlite3.Row, name: str):
+            # κ 정규화 컬럼(2026-09-06)은 봇 재기동 시 제자리 마이그레이션으로 생긴다 — 그 전 원장은
+            # 컬럼 자체가 없으므로 "없음"을 None 으로 읽는다(0 으로 위장하지 않는다).
+            return row[name] if name in row.keys() else None
+
         cells = [
             {
                 "strategy": r["strategy_id"], "regime": REGIME_KR.get(r["regime"], r["regime"]),
                 "side": r["side"], "style": r["style"], "sample_count": r["sample_count"],
                 "n_eff": r["n_eff"], "shrinkage_k": r["shrinkage_k"],
-                "mfe_q50_r": r["mfe_q50_r"], "peak_giveback_q75_r": r["peak_giveback_q75_r"],
+                "mfe_q50_r": r["mfe_q50_r"],
+                # raw q75 = census 사실(더는 cap 에 안 들어감) · norm q75 = 계수의 실제 재료
+                "peak_giveback_q75_r": r["peak_giveback_q75_r"],
+                "peak_giveback_norm_q75_r": _column(r, "peak_giveback_norm_q75_r"),
+                "normalized_sample_count": _column(r, "normalized_sample_count"),
+                "normalized_n_eff": _column(r, "normalized_n_eff"),
                 "estimated_at": r["estimated_at"],
             }
             for r in conn.execute(
@@ -6635,7 +6645,8 @@ def excursion_census_payload() -> dict:
         "by_style": by_style,
         "coefficient_rows": cells,
         "note": ("표본 0건 — charter 는 아직 book 값(계수 가중 0)" if excursions == 0 else
-                 "계수는 n/(n+k) 가중으로 book 값에서 이동 · k 는 net_r 프록시(정직 라벨)"),
+                 "계수 = κ-정규화 give-back q75 / book · 가중 n/(n+k), n 은 정규화 코호트 n_eff · "
+                 "k 는 give-back 위에서 측정, 승격 전까지 소비자가 150(calibration 보수 하한)으로 하한"),
         "source": "learning.sqlite3 position_excursions / management_coefficients",
     }
 

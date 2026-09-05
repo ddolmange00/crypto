@@ -134,7 +134,7 @@ from auto_trade.infra.effect_store import (
 )
 from auto_trade.infra.ownership import OwnerLease
 from auto_trade.learn.capture_completeness import SqliteCaptureCompletenessManifest
-from auto_trade.learn.excursion_stats import giveback_mult_raw
+from auto_trade.learn.excursion_stats import coefficient_evidence
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.manage.charter import (
     CharterBook,
@@ -2283,9 +2283,13 @@ class EntryExecutionPipeline:
         knowledge published before it was formed) and what keeps a crash-retry's marker
         byte-identical, exactly as the marker instant above already is.
 
-        ``n`` is ``floor(n_eff)``: the credibility-adjusted count (correlation-cluster and
-        autocorrelation collapsed, ``learn/effective_n``), floored so the rounding can only ever
-        REDUCE the weight the evidence gets.
+        ``n`` is ``floor(normalized_n_eff)``: the credibility-adjusted count (correlation-cluster and
+        autocorrelation collapsed, ``learn/effective_n``) of exactly the κ-normalized rows the
+        quantile was taken over — never the whole-cell ``n_eff`` (2026-09-06 REFUTE S1-2) — floored
+        so the rounding can only ever REDUCE the weight the evidence gets. ``k`` is the measured
+        give-back credibility floored at ``GIVEBACK_K_FLOOR_UNTIL_PROMOTION`` (REFUTE S1-1: a k
+        measured on give-back can collapse to ~0.1; the floor keeps the pre-correction weight until
+        대표님 promotes the coefficient).
 
         Fail-soft and READ-ONLY: any fault degrades to the degenerate arm. A coefficient is a
         refinement of a threshold, never a precondition for protecting a filled position.
@@ -2302,17 +2306,14 @@ class EntryExecutionPipeline:
                 style=cell.style,
                 as_of=intent.created_at,
             )
-            if coefficient is None or coefficient.shrinkage_k is None:
-                # No estimate, or the ledger cannot yet distinguish the cells (k unmeasurable).
-                # Either way there is no basis to weight the evidence — keep the book value.
+            # ONE evidence seam (learn/excursion_stats.coefficient_evidence): h_raw from the
+            # κ-normalized quantile, n from the SAME normalized cohort's n_eff, k = max(measured,
+            # promotion floor). None = no estimate / k unmeasurable / no normalized cohort — keep the
+            # book value (the degenerate arm).
+            evidence = coefficient_evidence(coefficient, book.giveback_cap_r)
+            if evidence is None:
                 return None, 0, None
-            h_raw = giveback_mult_raw(coefficient, book.giveback_cap_r)
-            if h_raw is None:
-                return None, 0, None
-            sample_count = int(math.floor(coefficient.n_eff))
-            if sample_count <= 0:
-                return None, 0, None
-            return h_raw, sample_count, coefficient.shrinkage_k
+            return evidence
         except Exception:  # noqa: BLE001 — a coefficient read must never disturb a filled entry
             logger.warning(
                 "management coefficient read failed intent=%s (book value kept)",

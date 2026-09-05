@@ -195,9 +195,16 @@ class ShrinkageEstimate:
 
 
 def derive_shrinkage_k(
-    cell_net_r: Mapping[object, Sequence[float]],
+    cell_samples: Mapping[object, Sequence[float]],
 ) -> ShrinkageEstimate | None:
-    """Estimate k = EPV / VHM = s^2 / tau^2 from realised per-cell net-R — OFFLINE, unconsumed.
+    """Estimate k = EPV / VHM = s^2 / tau^2 from per-cell samples of ONE quantity.
+
+    The estimator is quantity-agnostic: k is the credibility of WHATEVER per-cell quantity the caller
+    passes, and it must be applied only to a coefficient of that same quantity (Bühlmann's EPV/VHM
+    are variance components of the measured variable). The calibration plane passes realised
+    net-R; the excursion plane (``learn/excursion_stats``) passes each cell's κ-normalized
+    ``peak_giveback_norm_r`` so the give-back coefficient carries a k measured on give-back itself
+    (2026-09-06 — the earlier net-R proxy for that consumer is gone).
 
     ``shrinkage_k`` is not a taste parameter. Buhlmann credibility fixes the weight
     ``n / (n + k)`` with k = (expected within-cell process variance) / (variance of the cells' TRUE
@@ -232,18 +239,19 @@ def derive_shrinkage_k(
     follow-up, not something this signature can do. Until then read a low k from here as a lower
     bound on the credibility constant, not as a measurement.
 
-    LIVE CONSUMER (2026-09-05): ``learn/excursion_stats.SqlitePositionExcursionStore.
-    refresh_coefficients`` calls this once per refresh over the per-cell realized ``net_r``
-    samples and stores the result as ``ManagementCoefficient.shrinkage_k``, which
-    ``manage/charter._shrinkage_weight`` then uses at entry time. NOTE the quantity mismatch that
-    consumer documents: k is measured on net R and applied as the credibility of a GIVEBACK
-    quantile; a k measured on ``peak_giveback_r`` itself is the pending correction.
+    LIVE CONSUMER (2026-09-06): ``learn/excursion_stats.SqlitePositionExcursionStore.
+    estimate_coefficients`` calls this once per estimate over the per-cell κ-normalized give-back
+    samples (``PositionExcursion.peak_giveback_norm_r`` — rows without a birth κ are excluded, never
+    proxied) and stores the result as ``ManagementCoefficient.shrinkage_k``, which
+    ``manage/charter._shrinkage_weight`` then applies to the give-back coefficient at entry time —
+    the SAME quantity the k was measured on. Until at least two cells carry >= 2 normalized rows
+    the result is ``None`` and the charter keeps the book value (the degenerate arm).
     """
     groups: list[tuple[float, ...]] = []
-    for values in cell_net_r.values():
+    for values in cell_samples.values():
         sample = tuple(float(value) for value in values)
         if any(not math.isfinite(value) for value in sample):
-            raise ValueError("cell net-R observations must be finite")
+            raise ValueError("cell observations must be finite")
         if len(sample) >= 2:
             groups.append(sample)
     if len(groups) < 2:

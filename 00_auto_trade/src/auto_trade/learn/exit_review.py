@@ -87,6 +87,7 @@ from auto_trade.learn.excursion_stats import (
     SqlitePositionExcursionStore,
     derive_excursion,
 )
+from auto_trade.manage.charter import kappa_scale_for
 from auto_trade.manage.journal import ManageDecisionRecord, decision_record_digest
 from auto_trade.manage.kill_counterfactual import (
     DISPOSITION_FLATTENED,
@@ -1365,6 +1366,7 @@ class SqliteExitReviewStore:
             excursion=excursion,
             cell=cell,
             fills=fills,
+            records=records,
             now=now,
         )
         return self.record(review)
@@ -1378,8 +1380,16 @@ class SqliteExitReviewStore:
         cell,
         fills: Sequence[ShadowFillRecord],
         now: datetime,
+        records: Sequence[ManageDecisionRecord],
     ) -> None:
         """Fold this position's in-trade excursion into the census plane (M-A), or skip honestly.
+
+        ``records`` are the SAME point-in-time decision records the excursion was folded from; the
+        birth ``charter_kappa`` they carry (a birth fact, identical on every record of one position)
+        becomes the row's ``kappa_scale`` through ``manage/charter.kappa_scale_for`` — the ONE
+        definition the charter itself applies — so the census can divide each give-back by its own κ
+        scaling (κ 정규화 분모, 2026-09-06). No record with a charter census → ``kappa_scale`` stays
+        ``None`` (a legacy row: raw quantiles only, never imputed).
 
         SKIPPED — never guessed — whenever the row would not be a usable learning observation:
         no census plane wired, no birth cell (the same completeness rule the calibration store
@@ -1409,6 +1419,34 @@ class SqliteExitReviewStore:
         }
         if len(clusters) != 1 or None in clusters:
             return
+        # Birth κ → the row's own κ scaling. Every record of one position carries the same charter
+        # census (immutable by mechanism — COALESCE first-write-wins), so the first record that has
+        # one IS the birth fact; none → a legacy row (raw quantiles only, never imputed).
+        kappa_scale: Optional[float] = None
+        birth_kappa = next(
+            (record.charter_kappa for record in records if record.charter_kappa is not None),
+            None,
+        )
+        if birth_kappa is None:
+            # Legacy (pre-charter-census) position: the row keeps raw quantiles only. Said out loud
+            # so a wiring regression that stops delivering the census cannot pass as "legacy".
+            logger.info(
+                "excursion census: position %s carries no birth charter kappa — recorded without "
+                "kappa_scale (raw quantiles only)",
+                review.position_id,
+            )
+        else:
+            try:
+                kappa_scale = kappa_scale_for(float(birth_kappa))
+            except (TypeError, ValueError):
+                logger.warning(
+                    "excursion census: birth charter kappa %r of position %s is not normalizable — "
+                    "recorded without kappa_scale",
+                    birth_kappa,
+                    review.position_id,
+                    exc_info=True,
+                )
+                kappa_scale = None
         try:
             store.record(
                 PositionExcursion(
@@ -1428,6 +1466,7 @@ class SqliteExitReviewStore:
                     opened_at=attribution.opened_at,
                     closed_at=review.closed_at,
                     available_at=now,
+                    kappa_scale=kappa_scale,
                 )
             )
         except Exception:  # noqa: BLE001 — census must never cost a verdict

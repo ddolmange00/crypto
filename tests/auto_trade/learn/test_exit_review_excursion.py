@@ -85,8 +85,22 @@ def _decision(
     max_favorable_r: float | None,
     *,
     available_at: datetime | None = None,
+    charter_kappa: float | None = None,
 ) -> ManageDecisionRecord:
     observed_at = NOW + timedelta(minutes=minute)
+    # The S1 charter census is ALL FIVE or NONE on a record; ``charter_kappa`` is the birth κ the
+    # excursion census re-derives ``kappa_scale`` from (κ 정규화 분모, 2026-09-06).
+    census = (
+        {}
+        if charter_kappa is None
+        else {
+            "charter_digest": "charter-birth",
+            "charter_kappa": charter_kappa,
+            "charter_rho": 0.5,
+            "charter_phi": 0.01,
+            "charter_floor_r": 0.1,
+        }
+    )
     return ManageDecisionRecord(
         decision_id=decision_id,
         position_id=POSITION_ID,
@@ -101,6 +115,7 @@ def _decision(
         suppressed_situations=(),
         favorable_r=favorable_r,
         max_favorable_r=max_favorable_r,
+        **census,
     )
 
 
@@ -195,6 +210,8 @@ def test_the_verdict_carries_the_in_trade_journey(tmp_path):
     assert rows[0].peak_giveback_r == pytest.approx(1.4)
     assert rows[0].net_r == pytest.approx(0.4)
     assert rows[0].correlation_cluster == "btc-beta"
+    # No charter census on these records -> a legacy row: no birth κ, never imputed as 1.0.
+    assert rows[0].kappa_scale is None
 
 
 def test_a_record_that_became_available_after_the_close_is_not_measured(tmp_path):
@@ -291,3 +308,36 @@ def test_the_verdict_survives_a_census_that_refuses_the_write(tmp_path):
     )
     assert _run(review_store, (_decision("d1", 5, 0.4, 1.1),)) == 1
     assert review_store.read(POSITION_ID) is not None
+
+
+def test_the_birth_kappa_on_the_records_becomes_the_census_rows_kappa_scale(tmp_path):
+    """κ 정규화 분모 (2026-09-06): the decision records carry the BIRTH ``charter_kappa`` (a birth
+    fact, identical on every record of one position); the census row stores the charter's own
+    ``kappa_scale_for(kappa)`` so the coefficient can divide this give-back by its own κ scaling.
+    kappa 4.0 (a 4-ATR stop) -> 2.0 / 4.0 = 0.5 -> clamped to the band floor 0.6."""
+    from auto_trade.manage.charter import kappa_scale_for
+
+    review_store, census = _stores(tmp_path)
+    records = (
+        _decision("d1", 5, 0.2, 0.2, charter_kappa=4.0),
+        _decision("d2", 10, 1.0, 1.0, charter_kappa=4.0),
+        _decision("d3", 15, 0.3, 1.0, charter_kappa=4.0),
+    )
+    assert _run(review_store, records) == 1
+    (row,) = census.excursions(as_of=EXIT_AT + timedelta(hours=4))
+    assert row.kappa_scale == pytest.approx(kappa_scale_for(4.0)) == pytest.approx(0.6)
+    assert row.peak_giveback_r == pytest.approx(0.7)
+    assert row.peak_giveback_norm_r == pytest.approx(0.7 / 0.6)
+
+
+def test_a_record_set_whose_first_record_lacks_the_census_still_finds_the_birth_kappa(tmp_path):
+    """The birth fact is read from the FIRST record that carries it, not only from records[0]."""
+    review_store, census = _stores(tmp_path)
+    records = (
+        _decision("d1", 5, 0.2, 0.2),  # a pre-charter tick (no census)
+        _decision("d2", 10, 1.0, 1.0, charter_kappa=2.0),
+        _decision("d3", 15, 0.3, 1.0, charter_kappa=2.0),
+    )
+    assert _run(review_store, records) == 1
+    (row,) = census.excursions(as_of=EXIT_AT + timedelta(hours=4))
+    assert row.kappa_scale == pytest.approx(1.0)  # 2 ATR = the Turtle anchor

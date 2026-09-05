@@ -259,3 +259,40 @@ test_executor_quiescence` → **`47 passed`** · ruff clean. 전체 회귀 → �
 
 **§8-b 전체 회귀(03:05 KST 완료)**: `pytest -p no:cacheprovider tests/auto_trade tests/test_daily_self_review.py tests/test_crypto_ctl_lock.py` →
 **`6486 passed, 2 skipped in 312.23s (0:05:12)`**, EXIT 0, `FAILED|ERROR` 0건.
+
+## 9. /loop 1회차(계속) — 3차 이월 큐 ①②: κ 정규화 분모 + giveback 자체 k (09-06 03:15~04:04 KST)
+
+**출발(09-05 감사 S2-4/5, "계수 실효 가중 승격 전 필수")**: `manage/charter` 의 `kind_mult × kappa_scale` 곱이 κ 를 이중계상(셀 give-back 분위수가 코호트 평균
+`g(κ)` 를 이미 품음 → 임시로 곱을 [0.6,1.6] 클램프) · k 가 net_r 프록시로 측정돼 giveback 계수에 전용(라벨만 정직화).
+
+**구현**: ① `manage/charter.kappa_scale_for(κ)` 단일 정의(charter 출생 적용 + census 재유도) + `KAPPA_SCALE_SIGNATURE`(census code digest 에 결속) ②
+`learn/exit_review._record_excursion(records=…)` 가 결정 저널의 출생 `charter_kappa`(불변, COALESCE first-write-wins) 로 `kappa_scale` 을 excursion 행에 기록(부재 =
+레거시, INFO 로그 · 유도 실패 = WARNING) ③ `learn/excursion_stats`: `PositionExcursion.kappa_scale`·`peak_giveback_norm_r`, 계수에 `peak_giveback_norm_q75_r`·
+`normalized_sample_count`·`normalized_n_eff`, 스키마 제자리 마이그레이션(IMMEDIATE 트랜잭션·duplicate column 허용), k 를 **정규화 give-back** 위에서 측정(레거시 행
+제외, 프록시 없음), 계수 identity(`data_digest`)에 각 행 κ + 전역 k 결속, `record()` 는 κ 부재 행 1회 백필·상이 κ 는 conflict ④ `giveback_mult_raw` = 정규화 q75 / book ⑤
+**`coefficient_evidence()`** 한 지점: h_raw(정규화 q75) · n = floor(`normalized_n_eff`) · k = max(측정 k, `GIVEBACK_K_FLOOR_UNTIL_PROMOTION`=150) → `app/entry_execution`
+소비자는 이 함수만 호출 ⑥ `learn/calibration.derive_shrinkage_k(cell_samples)` 양 중립화 ⑦ 데스크 `excursion_census_payload` 가 정규화 컬럼을 표시(미마이그레이션
+원장은 None) · note 정직화.
+
+**2렌즈 REFUTE(safety-auditor + quant-reviewer, opus, read-only) — S0 0, 산술 제가 재계산해 채택**:
+
+| 판정 | 내용 | 조치 |
+|---|---|---|
+| S1 accepted(양 렌즈) | give-back 위에서 잰 k 는 셀 내 분산↓·셀 간 차이↑ 로 **붕괴**(픽스처 EPV 0.04/VHM 0.487 → k 0.082; quant 예 k 6e-4) → n=2~3 에 가중 0.97 = 두세 표본으로 cap 이 클램프 끝(−40%)까지 — 문서의 가드(1) "k≈150" 은 net_r 성질이라 소멸 | 소비자 k 하한 = calibration 의 **문서화된 보수 하한 150**(새 상수 아님, 드리프트락 테스트) → 라이브 가중은 변경 전과 동일(n/(n+150)), 측정 k 는 정직 저장·표시. 하한 해제 = 대표님 승격 판정. 가드 도달가능성 테스트(k 0.082·하한 후 가중 3/153) |
+| S1 accepted(양 렌즈) | 신뢰도 n(`n_eff`, 셀 전체 행)과 분위수(κ 보유 행만) 코호트 불일치 — 레거시 20 + 신규 2 행이면 2표본 분위수에 22 의 가중; `normalized_sample_count` 는 소비자 0(생산자만) | `normalized_n_eff`(정규화 행의 n_eff) 신설·소비자가 그것만 사용(테스트: n=2, not 22) |
+| S2 accepted | "κ 를 정확히 한 번" 은 κ∈[1.25,3.33] 에서만 참 — 노이즈 하한 0.5/κ 가 cap 을 지배하는 정책-하한 코호트(κ<0.625, 헤더 자기 기록 71%) 는 잔차 1/κ(κ=0.4: 0.78 vs 0.25, 3.1배) · 절단점도 비균일 | 주석·docstring 에 잔차와 정확 분모(포지션 자신의 `giveback_cap_r/book`, 저널 미탑재 → 후속) 명시. 계수 지배 가중 승격 금지(Tobit/KM 절단 보정 전) |
+| S2 accepted | k 는 전 셀 공통인데 계수 PK 가 셀 행만 결속 → 셀 A 는 k None 으로 영구 동결 | `data_digest` 에 각 행 κ + 전역 k 결속(테스트: 셀 B 도착 시 셀 A 재기록·동일 입력은 no-op) |
+| S2 accepted | `content()` 가 κ 를 제외 → conflict 탐지·계수 identity 가 κ 에 맹목 · κ 정의(charter 상수)가 어떤 digest 에도 미결속 | `KAPPA_SCALE_SIGNATURE` → code digest · `record()` κ 백필/충돌 · `data_digest` 에 κ |
+| S2 accepted | 데스크 note "k 는 net_r 프록시"·raw q75 표시, docstring 3곳 구식 | 전수 갱신 |
+| S3 accepted | `records=()` 기본값+`getattr` 무음 폴백 · 마이그레이션 check-then-ALTER 비트랜잭션 | 필수 인자·직접 속성·로그 · IMMEDIATE 트랜잭션 + duplicate 허용 |
+| 기각(양 렌즈) | PIT 누수(κ 는 출생 사실·available/visible 이중 필터) · div0(κ≥0.6) · type-7 분위수 기대값 · None 폴백이 프록시보다 나쁘다 | — |
+| uncertain(quant) | 정규화 후 계수의 부호(완화/축소)가 셀의 κ 구성으로 결정될 가능성 | 실 census 분포 측정 후 판정(현재 라이브 `position_excursions` 1행·계수 0행 — 측정 불가) |
+
+**변경 전 대비 라이브 효과**: 하한 150 으로 가중이 동일하므로 **지금 라이브 관리 임계는 변경 전과 byte 수준으로 같다**(계수 0행). 바뀐 것은 정직성(κ 이중계상 제거·같은
+양의 k·같은 코호트 n)과 승격 게이트의 명시성. 잔여 = 정확 분모(저널 `charter_giveback_cap_r`) · 절단 보정 · 승격 판정(대표님).
+
+**검증**: 표적 learn·charter·entry_execution·desk **384 passed** · ruff: 변경 파일 clean(단 `app/entry_execution.py` 1426·1451행 기존 B904 2건은 제 편집 밖 except 절 —
+미수정, 기록) · 훅 경고 desk_data 3025·4696행 = 08-03/04 기존 공개 spot 가격 GET URL(허용 공개 데이터, 미변경). 전체 회귀 → §9-b.
+
+**§9-b 전체 회귀(04:08 KST 완료)**: `pytest -p no:cacheprovider tests/auto_trade tests/test_daily_self_review.py tests/test_crypto_ctl_lock.py tests/test_crypto_desk.py`
+→ **`6596 passed, 2 skipped in 314.53s (0:05:14)`**, EXIT 0, `FAILED|ERROR` 0건(데스크 테스트 포함으로 §8-b 보다 분모 증가).
