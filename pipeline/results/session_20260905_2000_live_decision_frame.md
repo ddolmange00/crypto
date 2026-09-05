@@ -325,3 +325,27 @@ census 로 확인" 이 처방이었다. 실코드: classifier 가 STRUCTURAL_INV
 `manage.policy_versions.invalidation_basis = {structural_invalidation_facts, by_basis[mark_fallback|closed_bar_confirmed|closed_bar_inside], mark_fallback_rate(0/0=None)}`.
 추가 I/O 0. 테스트 +2(폴백 2·확정 1·타 상황 미집계 · 발화 0 = 빈 census, None 비율). `test_daily_self_review + test_crypto_desk` 전부 통과 · ruff clean.
 봇 코드 무변경(리포트만) — 재기동 불필요, 다음 00:05 KST 리포트부터 반영.
+
+## 12. /loop 종료 정리 (09-06 04:31 KST) — 이 루프가 남긴 것 · 대표님 판정 목록 · 측정 계획
+
+**커밋 7건(브랜치 `feature/f-axis-flesh`, push 미실행 — 지시 없음)**: `9e24f25f` ctl 거짓 미가동 · `999b0ef7` 라이브 결정 프레임+HTF disqualifier ·
+`50d3b9f5` 05 보류 census · `cb715f09` 데스크 종료 예산 · `70db7ce2` κ 정규화 분모+giveback k · `ccfbe526` RS 입력 기록 · `18abcf20` 무효화 mark-폴백 census.
+**라이브 봇은 아직 PID 14096(23:51 재기동, 커밋 `999b0ef7` 이전 작업 트리 = 라이브 프레임+HTF 코드)** — 이후 6 커밋(census·데스크 종료·κ·RS 입력)은 **재기동 시 반영**.
+
+**루프가 확정한 사실(전부 실측)**: ① 재기동 후 05 공급 병목 = 쿨오프 아님, opportunity gate `market_view:not_selected`(대표님 V-3 유니버스가 유일 셋업 XRP long 을
+정의상 배제) — 3.5h 무음 보류가 로그 0줄·원장 0행이던 관측 구멍 봉합 ② 재기동마다 나던 RuntimeCleanupError = 데스크 롱폴 25/35s vs 종료 예산 15s 계약 불일치 →
+예산에서 유도 ③ κ 이중계상 제거 + give-back 위 k 는 붕괴(0.082) → 승격 전 k 하한 150 으로 라이브 가중 불변 ④ RS 분모 비교는 원장에 입력이 없어 불가 → 입력 기록 시작
+⑤ 결함 B(틱 TimeoutError) 재기동 후 6.5h 0건 — 감시 유지 ⑥ DGS10 DEAD = FRED HTTP 500 외부 · portfolio_reducer 역행 = 설계된 허용.
+
+**대표님 판정 목록(제가 못 하는 이유 = 정책·제품 방향·runtime 시작)**:
+1. **재기동** `./ctl bot restart` — census·데스크 종료 수정·κ 계수·RS 입력 기록이 라이브에 반영되려면 필요(runtime 시작 = 승인 사항).
+2. **유니버스 규칙** ⓐ 유지(추천) / ⓑ 롱 = BTC + RS 상위 2 / ⓒ 비선별 심볼 사이즈 축소(소프트 다이얼) — 현재 3.5h 표본에선 03/04 셋업이 XRP long 하나라 규칙이
+   공급 전부를 막았음. ⓐ 유지 시 다음 수술 = 선별 심볼(BTC/BNB/ETH) 위 03/04 공급(abstain `missing_required_evidence` 231·`regime_not_allowed` 172).
+3. **관리 계수 승격**: `GIVEBACK_K_FLOOR_UNTIL_PROMOTION`(150) 해제 여부 — 정규화 행 축적·실측 k 확인 뒤.
+4. **push 여부** · **indie-review 모델(deepseek-r1) 설치**(의존성 설치 = 승인).
+
+**측정 계획(재기동 후 일일 리포트 00:05 KST)**: `candidate_defer_counts`(05 보류: gate 코드별·후보별) · `invalidation_basis`(mark 폴백 비율) · 06 도달/deny census ·
+`watch live frames` 로그 census(스트림 판정 비율·basis bps) · `management_coefficients` 정규화 행 수·측정 k · `market_view_json.rs_inputs` 축적 → 2주 뒤 두 서열 비교.
+
+**미착수(루프 밖으로 이월, 사유)**: MFE peak 출처 컬럼(effect store 스키마·basis 1 bps 실측으로 우선순위↓) · excursion 밀도 층화(임계 판정 필요) · 정확 κ 분모(저널
+`charter_giveback_cap_r`) · C-4 라이브 북 소비(분포 측정 먼저) · C-5 이벤트 구동 스캔 · C-6 B measured-move(기하 정책급 = 대표님) · P2-D0/I10a · O6 · M7 · D1(다중 세션 규모).
