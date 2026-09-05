@@ -3,7 +3,7 @@
 
 Desk가 이미 수집하는 코어 6 가격·BTC 24h 위치·구조 지지/저항/매물대·레짐·체결수급·펀딩/OI·
 시나리오·뉴스/공식 게시물·매크로·검증된 공개 지갑과 미장 맥락을 함께 읽는다. 미장은 중요한 외생
-맥락이지만 주인공은 현재 crypto다. Ollama(qwen2.5:14b)는 현재 상태, 구조, 전술, 촉매, 위험을
+맥락이지만 주인공은 현재 crypto다. 로컬 Ollama 모델(기본 `ollama_client.DEFAULT_MODEL`, 2026-09-05 실측 교체 gemma4:12b)은 현재 상태, 구조, 전술, 촉매, 위험을
 근거 ID와 함께 한국어로 낸다.
 
 ⚠️ 관측/해석 전용 — 봇은 이 서사로 매매하지 않는다(대시보드=봇 거울: 봇 밖 LLM 해석은 '매매
@@ -18,7 +18,7 @@ Desk가 이미 수집하는 코어 6 가격·BTC 24h 위치·구조 지지/저�
 
 사용:
   python3 scripts/llm/ollama_desk_brief.py
-  python3 scripts/llm/ollama_desk_brief.py --model qwen2.5:14b
+  python3 scripts/llm/ollama_desk_brief.py --model gemma4:12b
 주기 실행 = cron(예: 30분마다 — 시장 논지는 느리게 변한다).
 """
 from __future__ import annotations

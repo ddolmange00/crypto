@@ -4,7 +4,7 @@
 대시보드 ② AI Native Actions 패널을 채우는 **프로세스-밖 관측자**. 봇의 관리 LLM
 (``manage/llm.py`` clamp)은 설계는 됐으나 런타임에 미배선(휴면) — 봇 관리 판정은 현재 100%
 결정론적이다. 이 관찰자는 봇을 **건드리지 않고**, 봇이 이미 남긴 관리 판정(``manage_decisions``
-저널)과 열린 포지션 상태를 재료로, Ollama(qwen2.5:14b)가 "나라면 이 포지션에 어떤 관리 액션을
+저널)과 열린 포지션 상태를 재료로, 로컬 Ollama 모델(기본 `ollama_client.DEFAULT_MODEL` = gemma4:12b, 2026-09-05 실측 교체)이 "나라면 이 포지션에 어떤 관리 액션을
 제안하겠는가 · 봇 판정에 동의하는가 · 왜"를 낸다. 결과는 dedicated store
 (``ollama_manage_shadow.sqlite3``)에 append/upsert 하고 대시보드가 mode=ro 직독한다.
 
@@ -25,7 +25,7 @@ TTL/identity/confidence-floor/stop-protective 검사는 라이브 전용이라 �
 
 사용:
   python3 scripts/llm/ollama_manage_shadow.py                 # 열린 포지션 최신 판정 논평
-  python3 scripts/llm/ollama_manage_shadow.py --limit 8 --model qwen2.5:14b
+  python3 scripts/llm/ollama_manage_shadow.py --limit 8 --model gemma4:12b
   python3 scripts/llm/ollama_manage_shadow.py --force         # 이미 논평한 판정도 재논평
 주기 실행 = cron(예: 15분마다). 새 decision_id 만 새로 논평(idempotent).
 """

@@ -183,6 +183,17 @@ GATE_REASON_KR = {
     "edge_style_mismatch": "기대값 스타일 불일치",
     "edge_capacity_unavailable": "기대값·용량 정보 없음",
     "risk_style_unconfigured": "스타일 리스크 미설정",
+    # 2026-09-05 캠페인 3차 — 04 게이트 보류 코드(app/opportunity_gate.DEFER_*)와 06 신설 사유.
+    "market_view:not_selected": "시장관 유니버스 밖(BTC 고정 + 상대강도 롱/숏 선별)",
+    "market_view:exposure_budget": "방향 노출 예산 초과(롱/숏/합계 R 상한)",
+    "strategy:not_entering": "강등 무기(관측 전용) 잔존 시나리오 — 진입 보류",
+    "outbox_conflict": "같은 심볼 READY 의도가 점유 중",
+    "arbiter_deferred": "기회 중재 보류(heat 격자)",
+    "opportunity_assembly_error": "후보 조립 오류",
+    "opportunity_gate_error": "기회 게이트 오류",
+    "sizing_reference_unusable": "사이징 호가 병듦(비정상 값)",
+    "passive_limit_risk_drift_exceeded": "지정가 리스크 드리프트 상한 초과",
+    "reservation_expired": "리스크 예약 만료",
 }
 # 06 사이징 결과(`risk_decisions.sizing_outcome`) — GATE_REASON_KR 에 **없는 코드만** 여기 둔다
 # (겹치는 5종은 그쪽이 SSOT · 사전 이원화 금지). 값 집합 SSOT = risk/sizing.py 의 `_traced(...)`
@@ -5993,6 +6004,477 @@ _CONTEXT_TRUNCATION_ORDER: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("account", ("positions",)),
 )
 _CONTEXT_SECTION_ORDER = tuple(name for name, _ in _CONTEXT_TRUNCATION_ORDER)
+
+
+# ── 시장관 · 호가북 · 방향 노출 예산 · 관측 평면 · 유동 관리 표본 (2026-09-05 캠페인 3차 표면화) ──
+#
+# 배치 1~3 이 만든 생산자(observe/market_view · OBI 로컬 호가북 · 04 노출 예산 · WS 평면 ·
+# learn/excursion_stats)는 원장에만 쓰였고 화면 소비자가 없었다(§3-O① 생산자만 만들고 끝내지
+# 않는다). 아래는 전부 **읽기 전용**이며 봇 판정을 재계산하지 않는다 — 원장 값을 인용하고,
+# 없는 값은 사유와 함께 없다고 말한다(조용한 폴백 금지).
+
+_LEARNING_DB = PROJECT_ROOT / "data" / "auto_trade_runtime" / "learning.sqlite3"
+_RUNTIME_TUNING_PATH = PROJECT_ROOT / "config" / "runtime_tuning.json"
+#: 시장관 stale 판정 = bootstrap 과 같은 정의(설정 스캔 주기 × 3, 기본 45s) — 게이트가 fail-open
+#: 으로 넘어가는 시점을 화면도 같은 기준으로 말한다.
+_MARKET_VIEW_STALE_SECONDS = 3 * 45.0
+#: 예약 상태 중 "살아 있는 청구" — risk/heat._ACTIVE_RESERVATIONS 와 app/opportunity_gate 의 동일 집합.
+_ACTIVE_RESERVATION_STATES = ("reserved", "partially_consumed", "release_pending", "unknown_reconcile")
+
+_BIAS_KR = {"up": "상승 편향", "down": "하락 편향", "neutral": "중립"}
+# observe/market_view.py 의 사유 코드(2026-09-05 전수) — 미등록 코드는 원문 그대로 낸다.
+_MARKET_VIEW_REASON_KR = {
+    "anchor_frame_missing": "BTC 프레임 없음",
+    "anchor_bar_missing": "BTC 확정봉 없음",
+    "anchor_h1_structure_absent": "BTC 1h 구조 미판정",
+    "anchor_h4_structure_absent": "BTC 4h 구조 미판정",
+    "anchor_structure_disagrees": "BTC 1h·4h 구조 불일치",
+    "anchor_regime_range": "BTC 레짐 횡보",
+    "anchor_flow_contradicts_structure": "BTC 체결 흐름이 구조와 모순",
+    "anchor_return_absent": "BTC 수익률 없음",
+    "bar_misaligned": "확정봉 시각 불일치",
+    "reading_absent": "수익률/변동성 없음",
+    "rank_partial_horizons": "일부 호라이즌만 참여 — 순위 제외",
+    "selection_inactive": "선별 비활성(fail-open)",
+    "no_rankable_peer": "순위 가능한 알트 없음",
+}
+# observe/orderbook_imbalance.py REASON_* + capture 의 fetch 실패 코드.
+_OBI_REASON_KR = {
+    "observed": "관측됨",
+    "depth_fetch_failed": "호가 조회 실패",
+    "empty_or_one_sided_book": "빈 호가 또는 한쪽만 존재",
+    "receive_time_missing": "수신 시각 없음",
+    "receive_time_in_future": "수신 시각이 미래",
+    "depth_stale": "호가 낡음(15초 초과)",
+    "empty_symmetric_band": "±밴드 안에 호가 없음",
+    "depth_band_truncated": "호가 깊이가 ±밴드를 다 덮지 못함",
+    "obi_derivation_failed": "불균형 산출 실패",
+}
+
+
+def _mv_reason_kr(code: str) -> str:
+    head, _, tail = str(code).partition(":")
+    label = _MARKET_VIEW_REASON_KR.get(head)
+    if label is None:
+        return str(code)
+    return f"{label} ({tail.replace('USDT', '')})" if tail else label
+
+
+def _iso_age_seconds(value, *, now: float | None = None) -> float | None:
+    if not value:
+        return None
+    try:
+        stamp = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return round((now if now is not None else time.time()) - stamp.timestamp(), 1)
+
+
+def _short_symbol(symbol: str) -> str:
+    return str(symbol or "").replace("USDT", "")
+
+
+def market_view_payload(*, now: float | None = None) -> dict:
+    """가장 최근 스캔 틱의 시장관(`observation_snapshots.market_view_json`) — 화면용 인용.
+
+    BTC 편향·상대강도 순위·롱/숏 유니버스·사유·나이. 시장관은 틱마다 전 심볼 행에 같은 JSON 이
+    실리므로 최신 1행이 곧 최신 틱이다. ``stale`` 은 04 게이트와 같은 기준(스캔 주기 × 3)이라
+    화면이 "낡음"이라 말할 때 게이트도 그 시장관을 더는 적용하지 않는다.
+    """
+    if not _SNAPSHOT_DB.exists():
+        return {"available": False, "reason": "관측 스냅샷 원장(observation_snapshots.sqlite3) 없음"}
+    conn = sqlite3.connect(f"file:{_SNAPSHOT_DB}?mode=ro", uri=True, timeout=2.0)
+    try:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(observation_snapshots)")}
+        if "market_view_json" not in columns:
+            return {"available": False, "reason": "원장에 market_view_json 컬럼 없음(배치 2 이전 스키마)"}
+        row = conn.execute(
+            "SELECT market_view_json FROM observation_snapshots "
+            "WHERE market_view_json IS NOT NULL ORDER BY seq DESC LIMIT 1"
+        ).fetchone()
+    finally:
+        conn.close()
+    if not row or not row[0]:
+        return {"available": False, "reason": "시장관이 기록된 관측 행 없음(봇 미가동 또는 배치 2 이전 원장)"}
+    try:
+        view = json.loads(row[0]) or {}
+    except ValueError as exc:
+        return {"available": False, "reason": f"market_view_json 해석 실패: {exc}"}
+    ranks_raw = view.get("rs_rank") or {}
+    ranks = sorted(
+        ({"symbol": symbol, "short": _short_symbol(symbol), "rank": int(rank)}
+         for symbol, rank in ranks_raw.items()),
+        key=lambda item: item["rank"],
+    )
+    long_symbols = list(view.get("long_symbols") or [])
+    short_symbols = list(view.get("short_symbols") or [])
+    anchor = view.get("anchor_symbol") or "BTCUSDT"
+    age_s = _iso_age_seconds(view.get("tick_as_of"), now=now)
+    reasons = [str(r) for r in (view.get("reasons") or [])]
+    bias = str(view.get("btc_bias") or "neutral")
+    return {
+        "available": True,
+        "bias": bias,
+        "bias_kr": _BIAS_KR.get(bias, bias),
+        "anchor": anchor,
+        "anchor_short": _short_symbol(anchor),
+        "selection_active": bool(view.get("selection_active")),
+        "long_symbols": long_symbols,
+        "short_symbols": short_symbols,
+        "long_short_names": [_short_symbol(s) for s in long_symbols],
+        "short_short_names": [_short_symbol(s) for s in short_symbols],
+        "ranks": ranks,
+        "symbols": [
+            {
+                "symbol": symbol,
+                "short": _short_symbol(symbol),
+                "anchor": symbol == anchor,
+                "rank": ranks_raw.get(symbol),
+                "long": symbol in long_symbols,
+                "short_side": symbol in short_symbols,
+            }
+            for symbol in SYMBOLS
+        ],
+        "reasons": reasons,
+        "reasons_kr": [_mv_reason_kr(r) for r in reasons],
+        "tick_as_of": view.get("tick_as_of"),
+        "age_s": age_s,
+        "stale": age_s is None or age_s > _MARKET_VIEW_STALE_SECONDS,
+        "stale_after_s": _MARKET_VIEW_STALE_SECONDS,
+        "revision": view.get("revision"),
+        "source": "observation_snapshots.market_view_json (scan 틱 발행분 인용)",
+    }
+
+
+def market_view_for_symbol(symbol: str, *, now: float | None = None) -> dict:
+    """한 심볼의 시장관 멤버십 — 관찰 페이지 호가북 카드가 인용."""
+    view = market_view_payload(now=now)
+    if not view.get("available"):
+        return view
+    member = next((s for s in view["symbols"] if s["symbol"] == symbol), None)
+    return {
+        "available": True,
+        "bias": view["bias"],
+        "bias_kr": view["bias_kr"],
+        "rank": None if member is None else member["rank"],
+        "rank_of": len(view["ranks"]),
+        "anchor": bool(member and member["anchor"]),
+        "long": bool(member and member["long"]),
+        "short_side": bool(member and member["short_side"]),
+        "age_s": view["age_s"],
+        "stale": view["stale"],
+    }
+
+
+def order_book_payload(symbol: str, snapshot: dict | None = None, *, now: float | None = None) -> dict:
+    """심볼의 최신 ±10bp 호가 불균형 census(`obi_json`) — 로컬 호가북(WS diff) 또는 REST depth.
+
+    원장 행은 두 출처를 ``requested_limit`` 하나로만 기록해 구분이 안 된다(2026-09-05 quant S3-3,
+    provenance 후속) — 여기서 추정하지 않고 두 가능성을 그대로 적는다.
+    """
+    snapshot = snapshot or _latest_snapshot(symbol)
+    base = {"symbol": symbol, "short": _short_symbol(symbol), "available": False}
+    if not snapshot:
+        return {**base, "reason": "관측 스냅샷 없음", "reason_kr": "관측 스냅샷 없음"}
+    raw = snapshot.get("obi_json")
+    if not raw:
+        return {**base, "reason": "obi_absent", "reason_kr": "호가 불균형 미기록(배치 이전 행)"}
+    try:
+        obi = json.loads(raw) or {}
+    except ValueError as exc:
+        return {**base, "reason": "obi_unparseable", "reason_kr": f"obi_json 해석 실패: {exc}"}
+    reason = str(obi.get("reason") or "")
+    age_s = _iso_age_seconds(obi.get("received_at"), now=now)
+    payload = {
+        **base,
+        "available": bool(obi.get("usable")),
+        "reason": reason,
+        "reason_kr": _OBI_REASON_KR.get(reason, reason or "사유 미기록"),
+        "window_bps": obi.get("window_bps"),
+        "imbalance": obi.get("imbalance"),
+        "bid_notional": obi.get("bid_notional"),
+        "ask_notional": obi.get("ask_notional"),
+        "spread_bps": obi.get("spread_bps"),
+        "bid_levels": obi.get("bid_levels"),
+        "ask_levels": obi.get("ask_levels"),
+        "bid_band_covered": obi.get("bid_band_covered"),
+        "ask_band_covered": obi.get("ask_band_covered"),
+        "requested_limit": obi.get("requested_limit"),
+        "received_at": obi.get("received_at"),
+        "age_s": age_s,
+        "fresh": age_s is not None and age_s <= 15.0 * 4,  # 스캔 틱(≤45s) 안이면 최신 틱의 값
+    }
+    # 출처 추정은 사실로만: REST depth 는 요청 한도(500)를 넘는 레벨을 돌려줄 수 없으므로 한쪽이라도
+    # 한도를 넘으면 로컬 호가북(WS diff 전량)이다. 그 아래면 둘 중 무엇인지 원장이 말하지 않는다.
+    limit = obi.get("requested_limit")
+    levels = [v for v in (obi.get("bid_levels"), obi.get("ask_levels")) if isinstance(v, (int, float))]
+    if isinstance(limit, (int, float)) and levels and max(levels) > limit:
+        payload["source"] = "로컬 호가북(WS diff 전량 — 레벨 수가 REST 한도 초과)"
+        payload["source_kind"] = "local_book"
+    else:
+        payload["source"] = f"REST depth {limit} 또는 로컬 호가북 — 원장 미구분(provenance 후속)"
+        payload["source_kind"] = "unknown"
+    bid = obi.get("bid_notional")
+    ask = obi.get("ask_notional")
+    if isinstance(bid, (int, float)) and isinstance(ask, (int, float)) and (bid + ask) > 0:
+        payload["bid_share_pct"] = round(100.0 * bid / (bid + ask), 1)
+    return payload
+
+
+def order_book_board(*, now: float | None = None) -> dict:
+    """코어 심볼 전부의 호가 압력 한 줄씩 — 자동매매 운영 뷰."""
+    return {
+        "available": True,
+        "window_bps": 10.0,
+        "symbols": [order_book_payload(symbol, now=now) for symbol in SYMBOLS],
+    }
+
+
+def _runtime_tuning_value(key: str, default: float) -> float:
+    """config/runtime_tuning.json 의 등록 다이얼 값(없으면 코드 기본값) — 봇과 같은 파일을 읽는다."""
+    try:
+        raw = json.loads(_RUNTIME_TUNING_PATH.read_text(encoding="utf-8"))
+        value = raw.get(key)
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else default
+    except (OSError, ValueError):
+        return default
+
+
+def exposure_from_claims(
+    claims: list[dict], *, equity: float, unit_risk_fraction: float,
+    max_side_r: float, max_gross_r: float,
+) -> dict:
+    """청구(방향·risk_cash) → 방향별 R(기준 트레이드 배수) — 04 게이트와 같은 산식(순수 함수).
+
+    ``observe/market_view.side_exposure`` 를 화면에서 재구성한 것: R = risk_cash / (equity × unit).
+    """
+    if not (isinstance(equity, (int, float)) and math.isfinite(equity) and equity > 0):
+        return {"available": False, "reason": "자본(equity)이 양수 유한값이 아님"}
+    if not (isinstance(unit_risk_fraction, (int, float)) and unit_risk_fraction > 0):
+        return {"available": False, "reason": "R 단위(unit_risk_fraction) 미확인"}
+    unit_cash = equity * unit_risk_fraction
+    long_cash = sum(float(c["risk_cash"]) for c in claims if c.get("side") == "long")
+    short_cash = sum(float(c["risk_cash"]) for c in claims if c.get("side") == "short")
+    long_r = long_cash / unit_cash
+    short_r = short_cash / unit_cash
+    return {
+        "available": True,
+        "equity": equity,
+        "unit_r_fraction": unit_risk_fraction,
+        "unit_cash": unit_cash,
+        "long_r": round(long_r, 3),
+        "short_r": round(short_r, 3),
+        "gross_r": round(long_r + short_r, 3),
+        "max_side_r": max_side_r,
+        "max_gross_r": max_gross_r,
+        "long_headroom_r": round(max_side_r - long_r, 3),
+        "short_headroom_r": round(max_side_r - short_r, 3),
+        "gross_headroom_r": round(max_gross_r - long_r - short_r, 3),
+        "breached": long_r > max_side_r or short_r > max_side_r or (long_r + short_r) > max_gross_r,
+        "claims": claims,
+    }
+
+
+def exposure_budget_payload(reader) -> dict:
+    """살아 있는 방향 노출(포지션 + 활성 예약)을 04 게이트의 R 단위로 — 대표님 승인 상한 대비.
+
+    청구 산식은 봇과 같다: 포지션 = 수량 × |mark − 스톱|(mark 기준 risk_cash; mark/스톱이 없으면
+    진입 시 risk_cash 로 대체하고 ``basis`` 에 적는다), 예약 = ``risk_reservations.risk_cash``
+    (활성 상태만). R 단위 = ``max(RiskLimits.style_base_r)``, 상한 = 코드 기본값 + 튜닝 파일 override.
+    """
+    from auto_trade.observe.market_view import DEFAULT_MAX_GROSS_R, DEFAULT_MAX_SIDE_R
+    from auto_trade.risk.models import RiskLimits
+
+    claims: list[dict] = []
+    basis_counts = {"mark": 0, "entry": 0}
+    try:
+        account = reader.v3_account(50) or {}
+    except Exception as exc:  # 표면 실패는 사유와 함께
+        return {"available": False, "reason": f"계정 원장 읽기 실패: {type(exc).__name__}: {exc}"}
+    for row in account.get("open_positions") or []:
+        side = str(row.get("side") or row.get("direction") or "").lower()
+        if side not in ("long", "short"):
+            continue
+        qty = row.get("qty")
+        mark = row.get("mark_price")
+        stop = row.get("stop_loss")
+        risk_cash = None
+        basis = None
+        if all(isinstance(v, (int, float)) for v in (qty, mark, stop)) and qty and stop:
+            risk_cash = abs(float(qty)) * abs(float(mark) - float(stop))
+            basis = "mark"
+        elif isinstance(row.get("initial_risk_cash"), (int, float)):
+            risk_cash = float(row["initial_risk_cash"])
+            basis = "entry"
+        if risk_cash is None:
+            continue
+        basis_counts[basis] += 1
+        claims.append({
+            "kind": "position", "symbol": row.get("symbol"), "short": _short_symbol(row.get("symbol")),
+            "side": side, "risk_cash": round(risk_cash, 2), "basis": basis,
+        })
+    equity = None
+    equity_source = None
+    if _RUNTIME_DB.exists():
+        conn = sqlite3.connect(f"file:{_RUNTIME_DB}?mode=ro", uri=True, timeout=2.0)
+        try:
+            state = conn.execute(
+                "SELECT last_equity, seed_equity FROM shadow_account_state LIMIT 1"
+            ).fetchone()
+            if state is not None:
+                if isinstance(state[0], (int, float)):
+                    equity, equity_source = float(state[0]), "shadow_account_state.last_equity"
+                elif isinstance(state[1], (int, float)):
+                    equity, equity_source = float(state[1]), "shadow_account_state.seed_equity(last_equity 없음)"
+            placeholders = ",".join("?" for _ in _ACTIVE_RESERVATION_STATES)
+            for r in conn.execute(
+                "SELECT symbol, side, risk_cash, state FROM risk_reservations "
+                f"WHERE state IN ({placeholders})",  # noqa: S608 - 상수 placeholder
+                _ACTIVE_RESERVATION_STATES,
+            ):
+                side = str(r[1] or "").lower()
+                if side in ("long", "short") and isinstance(r[2], (int, float)):
+                    claims.append({
+                        "kind": "reservation", "symbol": r[0], "short": _short_symbol(r[0]),
+                        "side": side, "risk_cash": round(float(r[2]), 2), "basis": r[3],
+                    })
+        finally:
+            conn.close()
+    if equity is None:
+        return {"available": False, "reason": "자본(shadow_account_state) 미확인 — 런타임 원장 없음 또는 빈 상태",
+                "claims": claims}
+    limits = RiskLimits()
+    result = exposure_from_claims(
+        claims,
+        equity=equity,
+        unit_risk_fraction=max(float(v) for v in limits.style_base_r.values()),
+        max_side_r=_runtime_tuning_value("market_view.max_side_r", DEFAULT_MAX_SIDE_R),
+        max_gross_r=_runtime_tuning_value("market_view.max_gross_r", DEFAULT_MAX_GROSS_R),
+    )
+    result["equity_source"] = equity_source
+    result["basis_kr"] = " · ".join(
+        f"{label} {n}건" for label, n in (("mark 기준", basis_counts["mark"]), ("진입 기준", basis_counts["entry"]))
+        if n
+    ) or "포지션 청구 없음"
+    result["reservation_count"] = sum(1 for c in claims if c["kind"] == "reservation")
+    result["source"] = "v3_account 포지션 + runtime.risk_reservations(활성) · 산식 = observe/market_view.side_exposure"
+    return result
+
+
+_CENSUS_RE = re.compile(
+    r"^(?P<ts>\S+)\s+INFO\s+\S+:\s+market stream census frames=(?P<frames>\d+)"
+    r"(?: mark=(?P<mark>\d+))?(?: book_ticker=(?P<bt>\d+))?(?: bars=(?P<bars>\d+))?"
+    r" synced=(?P<synced>\S*) unsynced=(?P<unsynced>\S*)(?: silent=(?P<silent>\S*))?"
+)
+
+
+def parse_census_line(line: str) -> dict | None:
+    """`market stream census ...` 로그 1줄 → dict (없는 필드는 None). 순수 함수."""
+    match = _CENSUS_RE.match(line.strip())
+    if not match:
+        return None
+    split = lambda s: [] if s in (None, "", "-") else [x for x in s.split(",") if x]  # noqa: E731
+    return {
+        "ts": match.group("ts"),
+        "frames": int(match.group("frames")),
+        "mark_frames": None if match.group("mark") is None else int(match.group("mark")),
+        "book_ticker_symbols": None if match.group("bt") is None else int(match.group("bt")),
+        "bar_frames": None if match.group("bars") is None else int(match.group("bars")),
+        "synced": split(match.group("synced")),
+        "unsynced": split(match.group("unsynced")),
+        "silent": split(match.group("silent")),
+    }
+
+
+def stream_plane_payload(reader, *, now: float | None = None) -> dict:
+    """공개 WebSocket 관측 평면 상태 — 봇이 60초마다 남기는 census 로그 2줄로 프레임 속도·동기·침묵을 읽는다.
+
+    수집기의 메모리 상태는 봇 프로세스 안에만 있어 데스크가 직접 볼 수 없다. 로그가 유일한
+    durable 표면이므로 그것을 인용한다(정직한 출처 표기). 이 호스트는 markPrice/kline 스트림이
+    배달되지 않아(2026-09-05 실측) mark·bars 는 0 이 정상이고 REST 가 SSOT 다.
+    """
+    try:
+        tail = reader.logs("runtime", 600, None, "market stream census") or {}
+    except Exception as exc:
+        return {"available": False, "reason": f"로그 읽기 실패: {type(exc).__name__}: {exc}"}
+    if not tail.get("available", True):
+        return {"available": False, "reason": tail.get("reason") or "런타임 로그 없음"}
+    parsed = [p for p in (parse_census_line(line) for line in (tail.get("lines") or [])) if p]
+    if not parsed:
+        return {"available": False, "reason": "census 로그 없음 — WS 수집기 미가동(배치 2 이전) 또는 로그 창 밖"}
+    last = parsed[-1]
+    prev = parsed[-2] if len(parsed) >= 2 else None
+    frames_per_s = None
+    if prev is not None and last["frames"] >= prev["frames"]:
+        t1 = _iso_age_seconds(prev["ts"], now=now)
+        t0 = _iso_age_seconds(last["ts"], now=now)
+        if t1 is not None and t0 is not None and (t1 - t0) > 0:
+            frames_per_s = round((last["frames"] - prev["frames"]) / (t1 - t0), 1)
+    age_s = _iso_age_seconds(last["ts"], now=now)
+    return {
+        "available": True,
+        "as_of": last["ts"],
+        "age_s": age_s,
+        "frames_total": last["frames"],
+        "frames_per_s": frames_per_s,
+        "mark_frames": last["mark_frames"],
+        "bar_frames": last["bar_frames"],
+        "book_ticker_symbols": last["book_ticker_symbols"],
+        "synced": last["synced"],
+        "unsynced": last["unsynced"],
+        "silent": last["silent"],
+        "symbols_total": len(SYMBOLS),
+        "host_note": "이 호스트는 markPrice/kline 스트림 무배달(실측 2026-09-05) — mark·확정봉은 REST 가 SSOT",
+        "source": "logs/v3_runtime.log 'market stream census'(60초 주기) 인용",
+    }
+
+
+def excursion_census_payload() -> dict:
+    """유동 관리 표본(learn/excursion_stats) — 청산 포지션 excursion 원장과 셀별 계수 추정치.
+
+    계수는 셀 표본이 쌓여야 book 값에서 움직인다(n/(n+k) 가중). 0건이면 "아직 book 값" 이라고
+    말한다 — 빈 표는 결함이 아니라 아직 안 온 표본이다.
+    """
+    if not _LEARNING_DB.exists():
+        return {"available": False, "reason": "학습 원장(learning.sqlite3) 없음"}
+    conn = sqlite3.connect(f"file:{_LEARNING_DB}?mode=ro", uri=True, timeout=2.0)
+    conn.row_factory = sqlite3.Row
+    try:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "position_excursions" not in tables or "management_coefficients" not in tables:
+            return {"available": False, "reason": "excursion 테이블 없음(배치 3 이전 스키마)"}
+        excursions = conn.execute("SELECT count(*) FROM position_excursions").fetchone()[0]
+        by_style = [
+            {"style": r[0], "count": r[1]}
+            for r in conn.execute(
+                "SELECT style, count(*) FROM position_excursions GROUP BY style ORDER BY 2 DESC"
+            )
+        ]
+        cells = [
+            {
+                "strategy": r["strategy_id"], "regime": REGIME_KR.get(r["regime"], r["regime"]),
+                "side": r["side"], "style": r["style"], "sample_count": r["sample_count"],
+                "n_eff": r["n_eff"], "shrinkage_k": r["shrinkage_k"],
+                "mfe_q50_r": r["mfe_q50_r"], "peak_giveback_q75_r": r["peak_giveback_q75_r"],
+                "estimated_at": r["estimated_at"],
+            }
+            for r in conn.execute(
+                "SELECT * FROM management_coefficients ORDER BY estimated_at DESC LIMIT 8"
+            )
+        ]
+    finally:
+        conn.close()
+    return {
+        "available": True,
+        "excursions": excursions,
+        "by_style": by_style,
+        "coefficient_rows": cells,
+        "note": ("표본 0건 — charter 는 아직 book 값(계수 가중 0)" if excursions == 0 else
+                 "계수는 n/(n+k) 가중으로 book 값에서 이동 · k 는 net_r 프록시(정직 라벨)"),
+        "source": "learning.sqlite3 position_excursions / management_coefficients",
+    }
 
 
 def build_reader():

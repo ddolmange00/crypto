@@ -215,6 +215,45 @@ tbody tr:hover td, table tr:hover td { background: rgba(255, 255, 255, 0.022); }
 .chip.bad { color: var(--rise); }
 .chip.dim { color: var(--tertiary); }
 
+/* 시장관 밴드 (2026-09-05 캠페인 3차 표면화) — 자동매매 운영 뷰 KPI 스트립 바로 아래.
+   세 칸 = ①BTC 편향 + 롱/숏 유니버스 ②방향 노출 예산(R 게이지) ③코어 심볼 호가 압력 + WS 평면.
+   72rem 이하 2칸, 56rem 이하 1칸(관제 그리드와 같은 전환점). 장식 없음 — 값과 이름만. */
+.mv-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+.mv-grid > .card { min-width: 0; }
+.mv-bias { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; padding: 2px 0 8px; }
+.mv-bias.up { color: var(--rise); } .mv-bias.down { color: var(--fall); }
+.mv-uni { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 5px 0; border-top: 1px solid var(--sep); }
+.mv-uni .k, .mv-ranks .k { color: var(--tertiary); font-size: 11.5px; min-width: 6.2em; }
+.mv-uni .chip.r { color: var(--rise); } .mv-uni .chip.f { color: var(--fall); }
+.mv-uni .chip.anchor { border: 1px solid var(--sep); }
+.mv-ranks { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 0 2px; border-top: 1px solid var(--sep); }
+.mv-ranks .rank { font-variant-numeric: tabular-nums; font-size: 12px; color: var(--secondary); }
+.mv-ranks .rank b { color: var(--label); margin-right: 3px; }
+.budget { padding: 6px 0; }
+.budget + .budget { border-top: 1px solid var(--sep); }
+.budget-h { display: flex; justify-content: space-between; align-items: baseline; font-size: 12.5px; }
+.budget-h .k { color: var(--secondary); }
+.budget-h .v { font-variant-numeric: tabular-nums; font-weight: 600; }
+.budget-h .v.bad { color: var(--rise); }
+.budget-bar { position: relative; height: 6px; margin-top: 5px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
+.budget-bar i { display: block; height: 100%; border-radius: 3px; background: var(--good); transition: width 240ms cubic-bezier(.2,.8,.2,1); }
+.budget-bar.warm i { background: var(--warn); }
+.budget-bar.over i { background: var(--rise); }
+.obi-row { display: grid; grid-template-columns: 3.2em minmax(0, 1fr) 3.6em 6.4em; align-items: center; gap: 8px; padding: 5px 0; font-size: 12px; }
+.obi-row + .obi-row { border-top: 1px solid var(--sep); }
+.obi-row .sym { font-weight: 600; }
+.obi-row .v { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+.obi-row .sub, .obi-row .why { text-align: right; }
+.obi-bar { display: flex; height: 8px; border-radius: 2px; overflow: hidden; background: var(--surface-2); }
+.obi-bar i { display: block; height: 100%; transition: width 240ms cubic-bezier(.2,.8,.2,1); }
+.obi-bar i.bid { background: var(--rise); } .obi-bar i.ask { background: var(--fall); }
+.obi-bar.big { height: 14px; border-radius: 3px; }
+.obi-legend { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--secondary); margin-top: 6px; font-variant-numeric: tabular-nums; }
+.obi-legend b { color: var(--label); }
+@media (prefers-reduced-motion: reduce) { .budget-bar i, .obi-bar i { transition: none; } }
+@media (max-width: 72rem) { .mv-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .mv-grid > .card:last-child { grid-column: 1 / -1; } }
+@media (max-width: 56rem) { .mv-grid { grid-template-columns: minmax(0, 1fr); gap: 0; margin-bottom: 0; } .mv-grid > .card { border-bottom: 1px solid var(--sep); } .mv-grid > .card:last-child { grid-column: auto; } }
+
 .btnrow { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .btn { background: var(--surface); padding: 6px 12px; border-radius: 9px; font-weight: 500; font-size: 12.5px; }
 .btn:hover { background: var(--surface-2); }
@@ -940,6 +979,8 @@ details.fold > summary .fx { margin-left: .4rem; color: var(--tertiary); font: .
         <div class="surface-flow" aria-label="자동매매 관제 순서"><span><b>01</b> 실행 상태</span><span><b>02</b> 큐·포지션</span><span><b>03</b> 게이트·리스크</span><span><b>04</b> 전략·성과</span></div>
         <div id="view-ops">
           <div class="strip" id="trade-strip"></div>
+          <!-- 2026-09-05 시장관 밴드: BTC 편향·상대강도 선별 유니버스 / 방향 노출 예산(R) / 호가 압력·WS 평면 -->
+          <div id="trade-market" aria-label="시장관·노출 예산·호가 압력"></div>
           <div class="cols">
             <div class="col" id="trade-left"><div class="empty"><h3>불러오는 중…</h3></div></div>
             <div class="col" id="trade-right"></div>
@@ -2158,6 +2199,89 @@ async function loadBrief() {
 }
 
 /* ══ 자동매매 ══ */
+/* ── 시장관 밴드 (2026-09-05 캠페인 3차 표면화) ──────────────────────────────────────
+   생산자(observe/market_view · 04 노출 예산 · OBI 로컬 호가북 · WS 평면)의 첫 화면 소비자.
+   값과 이름만 그린다 — 해석·주장은 봇 판정(게이트 사유)이 말한다. 빈 값은 사유와 함께. */
+function budgetBar(label, used, cap) {
+  const u = Number(used), c = Number(cap);
+  if (!isNum(u) || !isNum(c) || c <= 0) return `<div class="budget"><div class="budget-h"><span class="k">${esc(label)}</span><span class="v sub">미확인</span></div></div>`;
+  const share = Math.min(100, Math.max(0, u / c * 100));
+  const tone = u > c ? 'over' : (share >= 75 ? 'warm' : '');
+  return `<div class="budget"><div class="budget-h"><span class="k">${esc(label)}</span>` +
+    `<span class="v ${u > c ? 'bad' : ''}">${u.toFixed(2)}R <span class="sub">/ ${c.toFixed(1)}R</span></span></div>` +
+    `<div class="budget-bar ${tone}" role="meter" aria-valuemin="0" aria-valuemax="${c}" aria-valuenow="${u.toFixed(2)}" aria-label="${esc(label)}"><i style="width:${share.toFixed(1)}%"></i></div></div>`;
+}
+function obiRow(ob) {
+  const sym = esc((ob && ob.short) || '');
+  if (!ob || !ob.available || !isNum(ob.bid_share_pct)) {
+    return `<div class="obi-row"><span class="sym">${sym}</span><span class="why" style="grid-column:2 / -1;text-align:left">${esc((ob && (ob.reason_kr || ob.reason)) || '호가북 미확인')}</span></div>`;
+  }
+  const bid = Number(ob.bid_share_pct), ask = 100 - bid;
+  const imb = Number(ob.imbalance) * 100;
+  const tone = imb > 10 ? 'r' : (imb < -10 ? 'f' : '');
+  const age = isNum(ob.age_s) ? Math.round(ob.age_s) + '초' : '—';
+  return `<div class="obi-row" title="±${esc(String(ob.window_bps))}bp 명목 · 매수 ${bid.toFixed(0)}% / 매도 ${ask.toFixed(0)}% · ${esc(ob.source || '')}">` +
+    `<span class="sym">${sym}</span>` +
+    `<div class="obi-bar" role="img" aria-label="${sym} 매수 ${bid.toFixed(0)}% 매도 ${ask.toFixed(0)}%"><i class="bid" style="width:${bid.toFixed(1)}%"></i><i class="ask" style="width:${ask.toFixed(1)}%"></i></div>` +
+    `<span class="v ${tone}">${imb > 0 ? '+' : ''}${imb.toFixed(0)}%</span>` +
+    `<span class="sub">${isNum(ob.spread_bps) ? Number(ob.spread_bps).toFixed(1) + 'bp' : '—'} · ${age}</span></div>`;
+}
+function renderMarketBand(j) {
+  const host = $('trade-market');
+  if (!host) return;
+  const mv = j.market_view || {}, ex = j.exposure || {}, sp = j.stream_plane || {};
+  const books = ((j.order_books || {}).symbols) || [];
+  const uni = (names, side) => (names && names.length)
+    ? names.map(s => `<span class="chip ${side === 'long' ? 'r' : 'f'}${s === mv.anchor_short ? ' anchor' : ''}">${esc(s)}</span>`).join('')
+    : '<span class="sub">비어 있음</span>';
+  const mvBody = mv.available
+    ? `<div class="mv-bias ${esc(mv.bias || '')}">${esc(mv.bias_kr || '')} <span class="sub">BTC 편향 · rev ${mv.revision ?? '—'} · ${isNum(mv.age_s) ? Math.round(mv.age_s) + '초 전' : '시각 미확인'}</span>` +
+        (mv.stale ? ` <span class="chip warn">낡음 — 04 게이트 fail-open</span>` : '') + `</div>` +
+      `<div class="mv-uni"><span class="k">롱 유니버스</span>${uni(mv.long_short_names, 'long')}</div>` +
+      `<div class="mv-uni"><span class="k">숏 유니버스</span>${uni(mv.short_short_names, 'short')}</div>` +
+      `<div class="mv-ranks"><span class="k">상대강도</span>${(mv.ranks || []).map(r => `<span class="rank"><b>${r.rank}</b>${esc(r.short)}</span>`).join('') || '<span class="sub">순위 없음</span>'}</div>` +
+      `<div class="fnote">1h·4h 초과수익 / 자기 변동성 · BTC 고정 + 강 1·약 1 선별${(mv.reasons_kr || []).length ? ' · ' + mv.reasons_kr.map(esc).join(' · ') : ''}</div>`
+    : `<div class="line" style="color:var(--secondary)">${esc(mv.reason || '시장관 미확인')}</div>`;
+  const exBody = ex.available
+    ? budgetBar('롱', ex.long_r, ex.max_side_r) + budgetBar('숏', ex.short_r, ex.max_side_r) + budgetBar('합계(gross)', ex.gross_r, ex.max_gross_r) +
+      `<div class="fnote">1R = 자본 ${(Number(ex.unit_r_fraction) * 100).toFixed(1)}% = ${num(ex.unit_cash, 0)} USDT · 자본 ${num(ex.equity, 0)} · 청구 ${(ex.claims || []).length}건(${esc(ex.basis_kr || '')}${ex.reservation_count ? ` · 예약 ${ex.reservation_count}` : ''})</div>`
+    : `<div class="line" style="color:var(--secondary)">${esc(ex.reason || '노출 예산 미확인')}</div>`;
+  const spBody = sp.available
+    ? `<div class="kv" style="margin-top:6px;border-top:1px solid var(--sep)"><span class="k">WS 프레임</span><span class="v">${isNum(sp.frames_per_s) ? num(sp.frames_per_s, 0) + '/s' : '—'} <span class="sub">누적 ${num(sp.frames_total, 0)}</span></span></div>` +
+      `<div class="kv"><span class="k">로컬 호가북 동기</span><span class="v ${(sp.synced || []).length === sp.symbols_total ? '' : 'f'}">${(sp.synced || []).length}/${sp.symbols_total ?? '—'}${(sp.unsynced || []).length ? ' <span class="sub">미동기 ' + sp.unsynced.map(s => esc(s.replace('USDT', ''))).join(',') + '</span>' : ''}</span></div>` +
+      `<div class="kv"><span class="k">침묵 스트림</span><span class="v sub">${(sp.silent || []).length ? sp.silent.map(esc).join(', ') + ' → REST' : '없음'}</span></div>` +
+      `<div class="fnote">${esc(sp.host_note || '')} · census ${isNum(sp.age_s) ? Math.round(sp.age_s) + '초 전' : '—'}</div>`
+    : `<div class="line" style="color:var(--secondary);margin-top:6px">${esc(sp.reason || 'WS 평면 미확인')}</div>`;
+  host.innerHTML = `<div class="mv-grid">
+    <div class="card t2"><h3>시장관 <span class="note">BTC 편향 + 상대강도 선별 · 04 유니버스</span></h3>${mvBody}</div>
+    <div class="card t2"><h3>방향 노출 예산 <span class="note">포지션 + 활성 예약 · R = 기준 트레이드 1건</span></h3>${exBody}</div>
+    <div class="card t2"><h3>호가 압력 ±10bp <span class="note">매수 vs 매도 명목 · 코어 ${books.length}</span></h3>${books.map(obiRow).join('') || '<div class="line" style="color:var(--secondary)">호가북 미확인</div>'}${spBody}</div>
+  </div>`;
+}
+function renderOrderBookCard(j) {
+  const host = $('side-orderbook');
+  if (!host) return;
+  const ob = j.order_book || {};
+  const mv = j.market_view || {};
+  const mvLine = mv.available
+    ? `<div class="kv"><span class="k">시장관</span><span class="v sm">${esc(mv.bias_kr || '')}${mv.anchor ? ' · 앵커(BTC)' : (isNum(mv.rank) ? ` · 상대강도 ${mv.rank}/${mv.rank_of}` : '')}` +
+      `${mv.long ? ' · <span class="r">롱 유니버스</span>' : ''}${mv.short_side ? ' · <span class="f">숏 유니버스</span>' : ''}${(!mv.long && !mv.short_side && !mv.anchor) ? ' · 선별 밖' : ''}</span></div>`
+    : `<div class="kv"><span class="k">시장관</span><span class="v sub">${esc(mv.reason || '미확인')}</span></div>`;
+  if (!ob.available || !isNum(ob.bid_share_pct)) {
+    setIfChanged('side-orderbook', `<div class="card t2"><h3>호가북 ±10bp <span class="note">불균형 census</span></h3>
+      <div class="line" style="color:var(--secondary)">${esc(ob.reason_kr || ob.reason || '호가북 미확인')}</div>${mvLine}</div>`);
+    return;
+  }
+  const bid = Number(ob.bid_share_pct), ask = 100 - bid, imb = Number(ob.imbalance) * 100;
+  setIfChanged('side-orderbook', `<div class="card t2"><h3>호가북 ±10bp <span class="note">${esc(ob.source_kind === 'local_book' ? '로컬 호가북(WS 전량)' : '출처 미구분')} · ${isNum(ob.age_s) ? Math.round(ob.age_s) + '초 전' : '시각 미확인'}</span></h3>
+    <div class="obi-bar big" role="img" aria-label="매수 ${bid.toFixed(0)}% 매도 ${ask.toFixed(0)}%"><i class="bid" style="width:${bid.toFixed(1)}%"></i><i class="ask" style="width:${ask.toFixed(1)}%"></i></div>
+    <div class="obi-legend"><span><b class="r">매수 ${bid.toFixed(0)}%</b> ${num(ob.bid_notional, 0)}</span><span class="${imb > 10 ? 'r' : (imb < -10 ? 'f' : '')}"><b>${imb > 0 ? '+' : ''}${imb.toFixed(1)}%</b> 불균형</span><span>${num(ob.ask_notional, 0)} <b class="f">매도 ${ask.toFixed(0)}%</b></span></div>
+    <div class="kv"><span class="k">스프레드</span><span class="v">${isNum(ob.spread_bps) ? Number(ob.spread_bps).toFixed(2) + ' bp' : '—'}</span></div>
+    <div class="kv"><span class="k">밴드 내 레벨</span><span class="v">매수 ${num(ob.bid_levels, 0)} · 매도 ${num(ob.ask_levels, 0)}${(ob.bid_band_covered && ob.ask_band_covered) ? '' : ' <span class="chip warn">밴드 미충족</span>'}</span></div>
+    ${mvLine}
+    <div class="fnote">명목 = 가격×수량 합(USDT) · ${esc(ob.source || '')}</div></div>`);
+}
+
 async function loadTrade() {
   try {
     // 비용 축(수수료·펀딩)은 /api/trade 가 아니라 계정 원장 표면(/api/overview)이 소유한다 —
@@ -2203,6 +2327,7 @@ async function loadTrade() {
         ? `<div class="cell"><span class="k">모드</span><span class="v sm"><span class="chip warn">관측 모드 — 진입 차단 · 관측/시나리오 가동</span> <span style="color:var(--tertiary);font-size:11px">매매 시작 = 매매 ON</span></span></div>` : '') +
       (todayZero ? `<div class="cell"><span class="k">경보</span><span class="v sm"><span class="chip bad">오늘 산출 0</span></span></div>` : '');
 
+    renderMarketBand(j);
     const positions = j.open_positions || [];
     const posRows = positions.map(p => {
       const dir = p.direction === 'LONG' || p.direction === 'long' ? '롱'
@@ -2375,6 +2500,14 @@ async function loadTrade() {
         ${decRows ? `<table><tr><th>시각</th><th>심볼</th><th>상황</th><th>액션</th><th>처리</th></tr>${decRows}</table>`
                   : '<div class="line" style="color:var(--secondary)">기록 없음</div>'}</div>
       <div class="card t3"><h3>레인 심장박동</h3>${sigRows || '<div class="line">기록 없음</div>'}</div>
+      ${(() => {
+        const xc = j.excursion_census || {};
+        if (!xc.available) return `<div class="card t3"><h3>유동 관리 표본 <span class="note">excursion 원장</span></h3><div class="line" style="color:var(--secondary)">${esc(xc.reason || '미확인')}</div></div>`;
+        const rows = (xc.coefficient_rows || []).map(c => `<tr><td>${esc(c.strategy || '')}</td><td>${esc(c.regime || '')}</td><td>${esc(c.side || '')}</td><td>${num(c.sample_count, 0)}</td><td>${isNum(c.n_eff) ? Number(c.n_eff).toFixed(1) : '—'}</td><td>${isNum(c.peak_giveback_q75_r) ? Number(c.peak_giveback_q75_r).toFixed(2) : '—'}</td><td>${isNum(c.shrinkage_k) ? Number(c.shrinkage_k).toFixed(0) : '—'}</td></tr>`).join('');
+        return `<div class="card t3"><h3>유동 관리 표본 <span class="note">청산 excursion ${num(xc.excursions, 0)}건${(xc.by_style || []).length ? ' · ' + xc.by_style.map(s => esc(s.style || '?') + ' ' + s.count).join(' · ') : ''}</span></h3>
+          ${rows ? `<div class="xscroll"><table class="zb"><tr><th>전략</th><th>레짐</th><th>방향</th><th>n</th><th>n_eff</th><th>반납 q75(R)</th><th>k</th></tr>${rows}</table></div>` : ''}
+          <div class="line" style="color:var(--secondary);font-size:12px">${esc(xc.note || '')}</div></div>`;
+      })()}
       <div class="card t2"><h3>학습 셀 졸업 승인 큐 <span class="note">${esc(j.calibration_note || '')}</span></h3>
         <div id="grad-body"><div class="line" style="color:var(--secondary)">불러오는 중…</div></div></div>
       <div class="card t2"><h3>실시간 로그</h3>
@@ -3233,6 +3366,7 @@ function buildWatchSkeleton() {
       </div>
       <aside class="watch-live-stack">
         <div id="side-livepulse"></div>
+        <div id="side-orderbook"></div>
         <div class="card t2"><h3>모멘텀 RSI(14) <span class="note">진행봉 preview · 확정봉 병기</span></h3><div id="side-momentum"></div></div>
         <div id="side-deriv"></div>
       </aside>
@@ -3652,6 +3786,7 @@ function fillWatch(j, silent) {
     <div class="watch-pulse-grid">${liveFlows.map(liveFlowCard).join('') || '<div class="pulse"><div class="k">수급</div><div class="v">미확인</div></div>'}
       <div class="pulse"><div class="k">구조 반응</div><div class="v">${esc(structureRead.label || '미확인')}</div></div>
       <div class="pulse"><div class="k">데이터 품질</div><div class="v">${esc(liveStructure.quality || '미확인')}</div></div></div></div>`);
+  renderOrderBookCard(j);
 
   const flowRows = liveFlows.map(f =>
     `<tr><td>${esc(f.tf)}</td><td>${esc(f.state === 'forming' ? `진행 ${Number(f.progress_pct || 0).toFixed(0)}%` : '확정')}</td>` +

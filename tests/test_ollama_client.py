@@ -38,7 +38,7 @@ def test_remote_ollama_endpoint_is_blocked(monkeypatch):
 
 
 def test_status_reports_configured_model(monkeypatch):
-    opener = _Opener([{"models": [{"name": "qwen2.5:14b"}, {"name": "qwen3.5:9b"}]}])
+    opener = _Opener([{"models": [{"name": "gemma4:12b"}, {"name": "qwen3.5:9b"}]}])
     monkeypatch.setattr(client.urllib.request, "build_opener", lambda *_args: opener)
     monkeypatch.delenv("CRYPTO_OLLAMA_BASE_URL", raising=False)
     monkeypatch.delenv("CRYPTO_OLLAMA_MODEL", raising=False)
@@ -46,7 +46,7 @@ def test_status_reports_configured_model(monkeypatch):
     status = client.ollama_status()
 
     assert status["ready"] is True
-    assert status["model"] == "qwen2.5:14b"
+    assert status["model"] == client.DEFAULT_MODEL == "gemma4:12b"
     assert status["base_url"] == "http://127.0.0.1:11434"
     assert opener.requests[0][0].full_url.endswith("/api/tags")
 
@@ -60,8 +60,10 @@ def test_generate_json_validates_nested_payload(monkeypatch):
     assert result == {"market_thesis": "관망"}
     request, timeout = opener.requests[0]
     sent = json.loads(request.data.decode("utf-8"))
-    assert sent["model"] == "qwen2.5:14b"
+    assert sent["model"] == client.DEFAULT_MODEL == "gemma4:12b"
     assert sent["format"] == "json"
+    # 사고형 모델은 think 를 끄지 않으면 JSON 이 thinking 필드로 가고 response 가 빈다(실측 2026-09-05)
+    assert sent["think"] is False
     assert timeout == 7.0
 
 

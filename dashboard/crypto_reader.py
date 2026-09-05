@@ -4734,7 +4734,7 @@ def _offline_analysis() -> dict[str, Any]:
 def _read_ollama_reviews() -> dict[str, Any]:
     """Ollama 매매 복기 store(``ollama_reviews.sqlite3``) 직독 → ⑥ 패널 shape (ro·fail-soft).
 
-    생산자 = ``scripts/llm/ollama_trade_review.py`` (Ollama qwen2.5:14b 가 청산 사실을 사후 채점).
+    생산자 = ``scripts/llm/ollama_trade_review.py`` (로컬 Ollama 모델 — 기본 gemma4:12b, `ollama_client.DEFAULT_MODEL` — 이 청산 사실을 사후 채점).
     LLM 해석은 봇 매매에 **미사용**(표시 전용·재판정 0) — 대시보드=봇 거울 원칙. 파일/테이블 부재나
     어떤 오류도 빈 shape 로 폴백(패널이 "Ollama 분석 대기" 표기). 봇 값(net_r)은 인용, 점수/소견은 LLM.
     경로 = V3 store 와 동일 규칙(_v3_sibling_db_path — self._data_dir 은 V2 state 경로라 부적합).

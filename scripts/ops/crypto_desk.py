@@ -460,6 +460,14 @@ def _cache_reason(key: str) -> str | None:
     return _CACHE_REASONS.get(key)
 
 
+def _section(key: str, producer) -> dict:
+    """캐시된 표면 섹션 — 실패는 ``{"available": False, "reason"}`` 로 화면까지 도달한다(빈 dict 금지)."""
+    payload = _cached(key, producer)
+    if payload is None:
+        return {"available": False, "reason": _cache_reason(key) or f"{key} 생성 실패(사유 미기록)"}
+    return payload
+
+
 def _llm_status(*, probe: bool = False) -> dict:
     """Secret-free local LLM state for the app shell and briefing cards."""
     with _LLM_STATE_LOCK:
@@ -1465,6 +1473,15 @@ class DeskHandler(BaseHTTPRequestHandler):
             tf = (query.get("tf") or ["15m"])[0]
             payload = desk_data.observe_payload(symbol)
             payload.update(desk_data.observe_extras(payload["symbol"], _reader(), tf))
+            # 2026-09-05 캠페인 3차 표면화 — 심볼의 ±10bp 호가 불균형(로컬 호가북) + 시장관 멤버십.
+            payload["order_book"] = _section(
+                f"order_book:{payload['symbol']}",
+                lambda: desk_data.order_book_payload(payload["symbol"]),
+            )
+            payload["market_view"] = _section(
+                f"market_view_symbol:{payload['symbol']}",
+                lambda: desk_data.market_view_for_symbol(payload["symbol"]),
+            )
             self._json(200, payload)
             return
         if self.path == "/api/replay/setup":
@@ -1635,6 +1652,13 @@ class DeskHandler(BaseHTTPRequestHandler):
                 # 관측 → 후보 → 시나리오 → 06 → 체결 단계별 잔존 수(오늘·전기간). 어느 단으로
                 # 갈수록 무엇이 얼마나 깎이는지가 이 페이지의 분모다.
                 "funnel": _funnel(),
+                # 2026-09-05 캠페인 3차 생산자들의 첫 화면 소비자(§3-O①): 시장관(BTC 편향·상대강도
+                # 선별) · 방향 노출 예산(R 단위) · 코어 심볼 호가 압력 · WS 관측 평면 · 유동 관리 표본.
+                "market_view": _section("market_view", desk_data.market_view_payload),
+                "exposure": _section("exposure", lambda: desk_data.exposure_budget_payload(_reader())),
+                "order_books": _section("order_books", desk_data.order_book_board),
+                "stream_plane": _section("stream_plane", lambda: desk_data.stream_plane_payload(_reader())),
+                "excursion_census": _section("excursion_census", desk_data.excursion_census_payload),
                 **extras,
             })
             return

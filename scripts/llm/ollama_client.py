@@ -16,7 +16,10 @@ from typing import Any
 
 
 DEFAULT_BASE_URL = "http://127.0.0.1:11434"
-DEFAULT_MODEL = "qwen2.5:14b"
+# 2026-09-05 실측 교체(control/ops/llm_bench 20260905-0556): gemma4:12b 94.6 vs qwen2.5:14b 71.4 —
+# 코인 JSON 1.0·긴 원장 집계 1.0·VRAM 100% 적재·45 t/s. 이 PC 는 모델 1개만 적재되므로 전 소비자가
+# 같은 모델을 쓴다(교체 시 5곳 일괄: stockbot local_llm · control ASK_MODEL · quant director · 쿠팡 선호).
+DEFAULT_MODEL = "gemma4:12b"
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _MAX_RESPONSE_BYTES = 2_000_000
 
@@ -134,6 +137,9 @@ def generate_text(
         "model": chosen,
         "prompt": str(prompt),
         "stream": False,
+        # 사고형 모델(gemma4·qwen3.5)은 think 를 끄지 않으면 사고 토큰이 num_predict 를 먹거나 답이
+        # thinking 필드로 가고 response 가 빈다(실측 2026-09-05). 이 클라이언트는 최종 답만 쓴다.
+        "think": False,
         "options": options,
     }
     if json_mode:

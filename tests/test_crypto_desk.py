@@ -2435,3 +2435,156 @@ def test_briefing_is_crypto_first_and_survives_polling_rerender():
     assert brief_fn.count("await Promise.all(") == 1
     # ⑥ 개발 메모 톤 서브카피 폐기(제품 톤)
     assert "AI는 관측을 옮길 뿐" not in ui
+
+
+# ── 2026-09-05 캠페인 3차 표면화: 시장관 · 호가북 · 노출 예산 · WS 평면 · 유동 관리 표본 ────────
+
+
+def _seed_snapshot_ledger(path, *, market_view: dict, obi: dict, tick_iso: str) -> None:
+    import sqlite3
+
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE observation_snapshots (seq INTEGER PRIMARY KEY, symbol TEXT, observed_at REAL, "
+        "captured_at REAL, mark_price REAL, levels_json TEXT, obi_json TEXT, tick_as_of REAL, "
+        "market_view_json TEXT)"
+    )
+    stamp = datetime.fromisoformat(tick_iso).timestamp()
+    for symbol in ("BTCUSDT", "ETHUSDT"):
+        conn.execute(
+            "INSERT INTO observation_snapshots (symbol, observed_at, captured_at, mark_price, levels_json, "
+            "obi_json, tick_as_of, market_view_json) VALUES (?,?,?,?,?,?,?,?)",
+            (symbol, stamp, stamp, 100.0, "{}", json.dumps(obi if symbol == "BTCUSDT" else {**obi, "usable": False, "reason": "depth_band_truncated"}),
+             stamp, json.dumps(market_view)),
+        )
+    conn.commit()
+    conn.close()
+
+
+def test_market_view_and_order_book_are_quoted_from_the_observation_ledger(tmp_path, monkeypatch):
+    """시장관은 최신 틱의 market_view_json 을, 호가북은 심볼별 obi_json 을 **인용**한다(재계산 0)."""
+    desk_data = _desk_data()
+    now = datetime(2026, 9, 5, 0, 5, tzinfo=timezone.utc)
+    tick = "2026-09-05T00:04:30+00:00"
+    _seed_snapshot_ledger(
+        tmp_path / "obs.sqlite3",
+        market_view={
+            "tick_as_of": tick, "anchor_symbol": "BTCUSDT", "btc_bias": "up",
+            "rs_rank": {"ETHUSDT": 1, "SOLUSDT": 2, "XRPUSDT": 3},
+            "long_symbols": ["BTCUSDT", "ETHUSDT"], "short_symbols": [],
+            "selection_active": True, "reasons": ["rank_partial_horizons:BNBUSDT"], "revision": 7,
+        },
+        obi={
+            "usable": True, "reason": "observed", "window_bps": 10.0, "bid_notional": 300.0,
+            "ask_notional": 100.0, "imbalance": 0.5, "spread_bps": 0.7, "bid_levels": 612,
+            "ask_levels": 640, "requested_limit": 500, "bid_band_covered": True,
+            "ask_band_covered": True, "received_at": "2026-09-05T00:04:50+00:00",
+        },
+        tick_iso=tick,
+    )
+    monkeypatch.setattr(desk_data, "_SNAPSHOT_DB", tmp_path / "obs.sqlite3")
+
+    view = desk_data.market_view_payload(now=now.timestamp())
+    assert view["available"] is True
+    assert view["bias_kr"] == "상승 편향" and view["long_short_names"] == ["BTC", "ETH"]
+    assert [r["short"] for r in view["ranks"]] == ["ETH", "SOL", "XRP"]
+    assert view["age_s"] == 30.0 and view["stale"] is False
+    # 사유 코드는 한글 라벨 + 심볼 꼬리 — 미등록 코드는 원문이 남는다(숨김 금지).
+    assert view["reasons_kr"] == ["일부 호라이즌만 참여 — 순위 제외 (BNB)"]
+    eth = desk_data.market_view_for_symbol("ETHUSDT", now=now.timestamp())
+    assert eth["rank"] == 1 and eth["long"] is True and eth["short_side"] is False
+    bnb = next(s for s in view["symbols"] if s["symbol"] == "BNBUSDT")
+    assert bnb["rank"] is None and bnb["long"] is False
+
+    book = desk_data.order_book_payload("BTCUSDT", now=now.timestamp())
+    assert book["available"] is True and book["bid_share_pct"] == 75.0
+    # 레벨 수가 REST 요청 한도(500)를 넘으면 로컬 호가북(WS 전량)임이 사실로 증명된다.
+    assert book["source_kind"] == "local_book"
+    truncated = desk_data.order_book_payload("ETHUSDT", now=now.timestamp())
+    assert truncated["available"] is False
+    assert truncated["reason_kr"] == "호가 깊이가 ±밴드를 다 덮지 못함"
+    board = desk_data.order_book_board(now=now.timestamp())
+    assert [b["short"] for b in board["symbols"]] == ["BTC", "ETH", "SOL", "XRP", "BNB"]
+    assert board["symbols"][2]["available"] is False  # SOL 행 없음 → 사유와 함께 미확인
+
+
+def test_exposure_budget_counts_unit_trades_like_the_gate():
+    """R = risk_cash / (자본 × 기준 리스크) — 3×1R 롱은 2R 상한을 넘는다(게이트와 같은 산식)."""
+    desk_data = _desk_data()
+    claims = [{"kind": "position", "side": "long", "risk_cash": 100.0}] * 3 + [
+        {"kind": "reservation", "side": "short", "risk_cash": 50.0},
+    ]
+    result = desk_data.exposure_from_claims(
+        claims, equity=10_000.0, unit_risk_fraction=0.01, max_side_r=2.0, max_gross_r=3.0
+    )
+    assert result["long_r"] == 3.0 and result["short_r"] == 0.5 and result["gross_r"] == 3.5
+    assert result["breached"] is True and result["long_headroom_r"] == -1.0
+    # 자본 0/음수 · 단위 없음은 조용히 0 이 아니라 사유 있는 미확인
+    assert desk_data.exposure_from_claims(claims, equity=0.0, unit_risk_fraction=0.01,
+                                          max_side_r=2.0, max_gross_r=3.0)["available"] is False
+
+
+def test_stream_plane_reads_the_census_log_and_rates_frames():
+    desk_data = _desk_data()
+    line_a = ("2026-09-05T00:12:21.822Z INFO auto_trade.observe.sources.binance_streams: market stream census "
+              "frames=490000 mark=0 book_ticker=5 bars=0 synced=BNBUSDT,BTCUSDT,ETHUSDT,SOLUSDT,XRPUSDT "
+              "unsynced=- silent=kline_1m,markPrice@1s max_bar_confirm_lag=n/a")
+    line_b = line_a.replace("00:12:21.822Z", "00:13:21.822Z").replace("frames=490000", "frames=521229")
+    parsed = desk_data.parse_census_line(line_b)
+    assert parsed["frames"] == 521229 and parsed["synced"][1] == "BTCUSDT"
+    assert parsed["unsynced"] == [] and parsed["silent"] == ["kline_1m", "markPrice@1s"]
+    assert desk_data.parse_census_line("2026-09-05T00:13:22Z INFO x: something else") is None
+
+    class _Reader:
+        def logs(self, name, lines, level, query):
+            assert query == "market stream census"
+            return {"available": True, "lines": [line_a, "noise", line_b]}
+
+    now = datetime(2026, 9, 5, 0, 13, 40, tzinfo=timezone.utc).timestamp()
+    plane = desk_data.stream_plane_payload(_Reader(), now=now)
+    assert plane["available"] is True
+    assert plane["frames_per_s"] == pytest.approx((521229 - 490000) / 60.0, rel=1e-3)
+    assert plane["synced"] == ["BNBUSDT", "BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"]
+    assert plane["silent"] == ["kline_1m", "markPrice@1s"] and plane["symbols_total"] == 5
+
+    class _NoCensus:
+        def logs(self, *args):
+            return {"available": True, "lines": ["nothing here"]}
+
+    assert desk_data.stream_plane_payload(_NoCensus())["available"] is False
+
+
+def test_market_band_and_order_book_card_are_wired_for_desktop_and_phone():
+    """생산자 → 화면 소비자 배선(§3-O①): 자동매매 운영 뷰 시장관 밴드 + 관찰 호가북 카드,
+    56rem 이하 1열 전환, 값 없음은 사유로."""
+    ui = _ui_source()
+    for needle in (
+        'id="trade-market"', 'id="side-orderbook"',
+        "function renderMarketBand(j)", "function renderOrderBookCard(j)", "function budgetBar(",
+        "renderMarketBand(j);", "renderOrderBookCard(j);",
+        "j.market_view || {}", "j.exposure || {}", "j.stream_plane || {}", "j.order_books || {}",
+        "j.excursion_census || {}", "j.order_book || {}",
+        "mv.long_short_names", "ex.max_gross_r", "sp.silent", "ob.bid_share_pct",
+        "xc.coefficient_rows",
+        ".mv-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));",
+        "@media (max-width: 56rem) { .mv-grid { grid-template-columns: minmax(0, 1fr);",
+        '.obi-bar i.bid { background: var(--rise); } .obi-bar i.ask { background: var(--fall); }',
+        "@media (prefers-reduced-motion: reduce) { .budget-bar i, .obi-bar i { transition: none; } }",
+        'role="meter"',
+    ):
+        assert needle in ui, f"시장관/호가북 UI 배선 누락: {needle}"
+    # 빈 값·실패는 사유로 말한다(빈칸 침묵 금지)
+    for reason in ("mv.reason || '시장관 미확인'", "ex.reason || '노출 예산 미확인'",
+                   "sp.reason || 'WS 평면 미확인'", "ob.reason_kr || ob.reason || '호가북 미확인'"):
+        assert reason in ui, f"사유 표기 누락: {reason}"
+    # 서버 계약: /api/trade 가 5개 섹션을 싣고 /api/observe 가 심볼 호가북·시장관 멤버십을 싣는다
+    server = Path("scripts/ops/crypto_desk.py").read_text(encoding="utf-8")
+    for key in ('"market_view": _section("market_view"', '"exposure": _section("exposure"',
+                '"order_books": _section("order_books"', '"stream_plane": _section("stream_plane"',
+                '"excursion_census": _section("excursion_census"',
+                'payload["order_book"] = _section(', 'payload["market_view"] = _section('):
+        assert key in server, f"서버 섹션 배선 누락: {key}"
+    # 04 게이트 보류 코드는 한글 사전에 등록되어 있다(라벨 미등록 = 원문 노출은 허용, 침묵은 금지)
+    desk_data = _desk_data()
+    for code in ("market_view:not_selected", "market_view:exposure_budget", "strategy:not_entering"):
+        assert code in desk_data.GATE_REASON_KR

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ollama 매매 복기 생산자 — 청산된 매매를 로컬 LLM(qwen2.5:14b)이 사후 채점 (대표님 2026-07-23).
+"""Ollama 매매 복기 생산자 — 청산된 매매를 로컬 LLM(기본 `ollama_client.DEFAULT_MODEL` = gemma4:12b, 2026-09-05 실측 교체)이 사후 채점 (대표님 2026-07-23).
 
 대시보드 ⑥ AI 매매 복기 패널("Ollama 분석 대기")을 채우는 생산자. 봇이 이미 남긴 청산 사실
 (exit_reviews verdict·regret·실현 net-R·markout + 엔진/레짐/스타일)을 **재료**로, Ollama 가 각
@@ -19,7 +19,7 @@ net_r_sum)만 담지 건별 markout 을 담지 않는다. 그래서 여기 추�
 
 사용:
   python3 scripts/llm/ollama_trade_review.py                 # 최근 20건 복기
-  python3 scripts/llm/ollama_trade_review.py --limit 40 --model qwen2.5:14b
+  python3 scripts/llm/ollama_trade_review.py --limit 40 --model gemma4:12b
   python3 scripts/llm/ollama_trade_review.py --data-dir data/auto_trade_runtime
 주기 실행 = cron/슬로우워커(예: 10분마다). 미채점 매매만 새로 채점(이미 있는 position_id skip).
 """
