@@ -190,3 +190,5 @@ tags: [crypto, v3, audit, weapons, observe, manage, market-view, surgery]
 - 거부(측정으로): Hurst→VR 대체 · ER 추세축 추가 · RS 베타잔차(원장 두 서열 비교 후에만).
 
 **남은 위험**: 새 상수 = `_COST_TAIL_QUANTILE` 0.9 · 데스크 스팬 캡 2× (둘 다 미검증 prior 표기+테스트) · RR 결속은 04 가 tail·티어 배수를 모르므로 06 이 여전히 권위(04 는 사전필터) · `h1_delta_z` 는 src 소비자 0(census 전용 필드).
+
+**재기동 실측(13:23 KST, 커밋 747d17ce → PID 3112)**: 하트비트 정상·kill 0·포지션 1 복귀·시장관 첫 틱 bias=up active(long BNB·BTC)·WS 5심볼 synced. 데스크 재기동 후 실브라우저(1440px, 관찰 BTC 15m): 차트 구조층 = 저항 5 띠 + 지지 5 띠(라벨 `저항 · 1h · 2회 확인`, `지지 · 1h+1d · 3회 확인`), 마이크로 1~2, 점선 다발 소멸 · 구간 폭 최대 0.121%(캡 0.2% 이내) · 병합 실물 = `1h+4h · 4회 확인`, `1h+1d` · 방향 판독 flow 그룹에 `직전 확정봉 기준` 표기(현재는 구조 + / 확정 체결 − 로 균형 0.00 → 정당한 보류, 영구 보류 아님). **관측된 부수 결함(이번 배치 무관, 미수정)**: 구 프로세스 graceful stop 이 `RuntimeCleanupError: telegram command desk did not stop before the shutdown deadline` 로 종료 — 최근 4회 stop 중 2회(23:50Z·04:23Z) 재발, ctl escalate 로 회수됨. 후속 = telegram desk 스레드 stop 데드라인 조인 수정.
