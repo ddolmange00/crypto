@@ -29,6 +29,12 @@ from auto_trade.observe.models import Timeframe, timeframe_seconds
 #:     1h    269        6.885%           0.344%
 #:     4h     55        6.889%           0.344%
 #:
+#: (BAR COUNTS ARE THE 2026-07-26 MEASUREMENT, not a live mirror. The H4 structural window has since
+#: been widened to 155 bars — ``levels/book.LEVEL_BOOK_STRUCTURAL_WINDOW_BARS`` is the SSOT — and the
+#: range/spacing columns have NOT been re-measured under that window. A wider window can only widen
+#: the price range, so H4's spacing does not fall back under the floor; the conclusion below stands
+#: on H1, which is unchanged, and the H4 row is kept as the dated record it is.)
+#:
 #: The fee-derived floor is the round trip carried through the same 1/0.33 cost-to-reward
 #: invariant: ~0.303% (0.0010 × 1/0.33 at the 2026-07-26 taker rate 0.05%; it read 0.242% while
 #: the code assumed 0.04%). **H1/H4 are exactly the timeframes whose grid can resolve a feature
@@ -78,9 +84,12 @@ from auto_trade.observe.models import Timeframe, timeframe_seconds
 #:   * NOT for reads where a MICRO BAR JUDGES THE LEVEL. ``manage/barrier_facts.py`` decides
 #:     break/rejection/room with M3 bars and an M3 ATR; raising only the level's horizon there
 #:     would leave the ruler at M3. It is deliberately unfiltered — see the note in that file.
-#:   * TF order is not window order. H1 (269 bars ≈ 11.2 days) spans MORE calendar time than H4
-#:     (55 bars ≈ 9.2 days), so ranking by cadence is a proxy, not the mechanism. It holds at the
-#:     H1 floor because both clear the noise floor; do not extend it to "H4 is more structural".
+#:   * TF order is not window order. Ranking by CADENCE is a proxy for structural weight, not the
+#:     mechanism — the mechanism is the window a profile actually covers, and the two are set
+#:     independently (``levels/book.LEVEL_BOOK_STRUCTURAL_WINDOW_BARS``: H1 269 bars ≈ 11.2 days,
+#:     H4 155 bars ≈ 25.8 days). The proxy holds at the H1 floor because both clear the noise floor;
+#:     do not read the ranking as a claim about which of H1/H4 is "more structural" — change the
+#:     bar table and the calendar order changes with it while the ranking does not.
 STRUCTURAL_MIN_TIMEFRAME = Timeframe.H1
 
 #: MO1 has no fixed cadence so ``timeframe_seconds`` refuses it; ranking still needs it to sort
@@ -107,9 +116,10 @@ def level_horizon_seconds(level: Level) -> Optional[int]:
     confirmed on both 3m and 4h is a 4h node that 3m also sees, not a 3m node. Returns ``None``
     when no provenance timeframe parses to a known cadence (an unrankable level).
 
-    NOTE ``build_level_book`` currently emits exactly one provenance per level (levels/book.py:70),
-    so slowest-wins is contract-only today — it fixes the semantics ahead of any future cross-
-    timeframe merge rather than describing present behaviour.
+    NOTE this is LIVE behaviour, not a forward-looking contract: ``build_level_book`` merges
+    same-kind levels that different timeframes place at the same coordinate into ONE level carrying
+    every contributing provenance, and this rule decides that merged level's horizon. A level only
+    one profile produced still carries a single provenance, for which slowest-wins is the identity.
     """
     best: Optional[int] = None
     for provenance in level.provenance:
@@ -157,13 +167,24 @@ def level_precision(level: Level, *, scale_fraction: float) -> float:
     return max(0.0, min(1.0, 1.0 - ratio))
 
 
-def _timeframe_ok(level: Level, min_timeframe: Optional[Timeframe]) -> bool:
+def level_meets_min_timeframe(level: Level, min_timeframe: Optional[Timeframe]) -> bool:
+    """``level`` 의 구조 지평이 ``min_timeframe`` 이상인가(``None`` = 필터 없음 = 전부 통과).
+
+    PUBLIC (2026-09-05): 04 도면이 목표 후보를 거를 때 같은 술어를 쓴다. day/swing 무기의 TP 는
+    3m/5m/15m VPVR 노드가 아니라 H1+ 구조여야 하는데, 그 판정을 무기마다 복제하면 "구조"의 뜻이
+    ``nearest_support``/``nearest_resistance`` 와 갈린다 — 여기 하나만 소유한다.
+    랭크 불가 레벨은 fail-closed 로 배제한다(구조로 인정하면 필터가 있으나 마나가 된다).
+    """
     if min_timeframe is None:
         return True
     horizon = level_horizon_seconds(level)
     if horizon is None:
         return False  # unrankable -> excluded from structural reads (fail-closed)
     return horizon >= timeframe_rank_seconds(min_timeframe)
+
+
+#: 이 모듈 안의 기존 호출부가 쓰는 이름(위 함수와 동일 객체 — 판정 갈래 없음).
+_timeframe_ok = level_meets_min_timeframe
 
 
 def nearest_support(
@@ -249,6 +270,7 @@ __all__ = [
     "STRUCTURAL_MIN_TIMEFRAME",
     "invalidation_candidates",
     "level_horizon_seconds",
+    "level_meets_min_timeframe",
     "level_precision",
     "levels_between",
     "nearest_resistance",

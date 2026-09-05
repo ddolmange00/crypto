@@ -213,7 +213,9 @@ def resolve_leg_sizing(
         # Shrink-only by contract: above 1 would RELAX a budget (no hazard axis may) and a non-finite
         # one would silently distort every output. Fail loud rather than size on garbage.
         raise ValueError("size_multiplier must be finite and within (0, 1]")
-    sizing = edge_sizing(edge, limits)
+    sizing = edge_sizing(
+        edge, limits, execution_cost_tail_r=feasibility.conservative_cost_tail_r
+    )
     risk_fraction = sizing.risk_fraction
     if risk_fraction <= 0:
         return _traced(trace, "edge_not_selectable")

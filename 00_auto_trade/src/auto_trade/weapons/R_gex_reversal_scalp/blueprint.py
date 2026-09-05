@@ -155,7 +155,8 @@ class GexReversalScalpBlueprint(ScenarioBlueprint):
             target_near_edge=target_near_edge,
             side=opinion.side,
         )
-        if reward < policy.min_target_reward_fraction:
+        # 자는 하나(2026-09-05): 핀 목표도 스타일별 하한(수수료 바닥 ∨ 무장스톱×RR)으로 잰다 — 06 과 동일 자.
+        if reward < policy.min_target_reward_fraction_for(opinion.style):
             # 시장 조건이지 프로그래밍 오류가 아니다 — 다음 봉이면 달라진다(DEFER).
             raise BlueprintCannotMaterialize("pin_inside_cost_floor", defer=True)
 

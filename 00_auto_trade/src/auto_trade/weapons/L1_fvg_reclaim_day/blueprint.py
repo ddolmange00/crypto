@@ -140,6 +140,7 @@ class FVGReclaimDayBlueprint(ScenarioBlueprint):
                 reference=anchor.band.high,
                 side=Side.LONG,
                 policy=target_policy,
+                style=opinion.style,
             )
             boundary = anchor.band.low - width * self.invalidation_buffer_fraction
             claim = "a fresh bullish imbalance holds after a closed-candle midpoint reclaim"
@@ -154,6 +155,7 @@ class FVGReclaimDayBlueprint(ScenarioBlueprint):
                 reference=anchor.band.low,
                 side=Side.SHORT,
                 policy=target_policy,
+                style=opinion.style,
             )
             boundary = anchor.band.high + width * self.invalidation_buffer_fraction
             claim = "a fresh bearish imbalance holds after a closed-candle midpoint reclaim"

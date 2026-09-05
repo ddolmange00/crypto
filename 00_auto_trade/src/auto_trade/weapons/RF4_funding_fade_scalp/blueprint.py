@@ -111,7 +111,7 @@ class FundingFadeScalpBlueprint(ScenarioBlueprint):
             raise BlueprintCannotMaterialize("rf4_stop_buffer_invalid")
 
         target = _nearest_fade_level(
-            opinion.side, entry, level_book, target_policy=target_policy
+            opinion.side, entry, level_book, target_policy=target_policy, style=opinion.style
         )
         if target is None:
             raise BlueprintCannotMaterialize("rf4_no_valid_target")
@@ -219,7 +219,9 @@ class FundingFadeScalpBlueprint(ScenarioBlueprint):
         return timeframe
 
 
-def _nearest_fade_level(side, entry, level_book, *, target_policy):
+def _nearest_fade_level(side, entry, level_book, *, target_policy, style):
+    # TF 무필터는 의도다(2026-09-05): RF4 는 scalp 페이드라 3m~15m 노드가 정당한 목표다 — day/swing
+    # 무기(A5/A6/BM3)에만 H1+ 구조 필터를 건다. 하한은 스타일별로 ``style`` 이 결정한다(자는 하나).
     if side is Side.LONG:
         candidates = [level for level in level_book.resistances if level.lo > entry.high]
         # 비용 하한(왕복수수료 / max_entry_cost_r)을 넘는 가장 가까운 목표. 하한 안쪽 후보는
@@ -229,6 +231,7 @@ def _nearest_fade_level(side, entry, level_book, *, target_policy):
             reference=entry.high,
             side=Side.LONG,
             policy=target_policy,
+            style=style,
         )
         if level is not None:
             return level.id, PriceBand(level.lo, level.hi, level.mid)
@@ -241,6 +244,7 @@ def _nearest_fade_level(side, entry, level_book, *, target_policy):
         reference=entry.low,
         side=Side.SHORT,
         policy=target_policy,
+        style=style,
     )
     if level is not None:
         return level.id, PriceBand(level.lo, level.hi, level.mid)

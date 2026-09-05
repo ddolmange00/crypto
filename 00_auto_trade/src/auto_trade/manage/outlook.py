@@ -101,6 +101,14 @@ class PositionOutlook:
     #: The axes that were actually present, as (name, contribution, weight) — the test/journal
     #: audit surface (which evidence composed this conformance).
     axes: Tuple[Tuple[str, float, float], ...] = ()
+    #: Evidence COVERAGE — how many of the 7 axes were present (``conviction.Conviction.n_groups``
+    #: 미러). ``conformance`` is a present-only weighted mean, so +0.8 off ONE axis and +0.8 off
+    #: SEVEN are the same number with completely different standing; without this count a consumer
+    #: reading the scalar cannot tell them apart. It is redundant with ``len(axes)`` BY DESIGN and
+    #: validated to equal it — the scalar exists because the surfaces that carry the outlook
+    #: (``manage/journal`` records three flat keys, not the axes tuple) can only carry scalars, and
+    #: a coverage number that could drift from the axes it counts would be worse than none.
+    n_groups: int = 0
 
     def __post_init__(self) -> None:
         if self.stage is not None and (
@@ -129,6 +137,14 @@ class PositionOutlook:
             raise ValueError("revision must be a non-negative int")
         if self.reason not in ("composed", "no_evidence"):
             raise ValueError("reason must be 'composed' or 'no_evidence'")
+        if (
+            isinstance(self.n_groups, bool)
+            or not isinstance(self.n_groups, int)
+            or self.n_groups < 0
+        ):
+            raise ValueError("n_groups must be a non-negative integer")
+        if self.n_groups != len(self.axes):
+            raise ValueError("n_groups must equal the number of present axes")
 
 
 def compose_position_outlook(
@@ -265,4 +281,5 @@ def compose_position_outlook(
         revision=(prior_revision + 1) if prior_revision is not None else 0,
         reason=reason,
         axes=tuple(axes),
+        n_groups=len(axes),
     )

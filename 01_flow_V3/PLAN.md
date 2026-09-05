@@ -168,6 +168,12 @@ V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 
 >    워커 사망 → kill 래치. py-spy 로 확정, 교차 검사 O(1) 로 수정(`ad4f210e`), 재기동 후 최고 스레드 8%.
 >    **[~] 이유 = 효과 미측정(2주 표본 전 단정 금지) + 미완: κ 정규화 분모·giveback 자체 k·RS 초과수익 분모·
 >    공급 축소 census·keepalive 활성(control 레지스트리, 타 세션)·OBI 1000/tickSize 소비·maker resting.**
+>    **09-05 오후 분석 알고리즘 전수 감사(3렌즈 → 측정 → 코더 5)**: 레벨북 교차-TF 동종 병합(`levels/book.py`) ·
+>    04 목표 하한 = 06 자(`StructuralTargetPolicy.min_reward_to_risk`/`stop_fraction_by_style`, 13무기+pattern_retest+R_gex) ·
+>    day/swing TP H1+ 필터 · 레짐 리플레이 ADX 단독(Hurst 21→1/프레임) · 앵커 bias 흐름 = `bar_delta_ratio` ·
+>    RSI 무변동 None · H4 공급 바닥 · `cost_r_tail` q90 · edge_sizing 실행 tail 배선 · 데스크 차트 = zones. 측정으로 기각 =
+>    Hurst→VR(VR z* decisive 0%)·ER 축(선행 0~1봉)·θ 프로미넌스 게이트(22→20). 판정 대기 = swing k 2→3(1h 선 22→13)·
+>    bootstrap_mult·monotonicity 히스테리시스. 신설 측정기 = `scripts/analysis/regime_axis_census.py`·`score_calibration.py`.
 >    증거 = [부검](../pipeline/results/session_20260905_trading_postmortem_and_redesign.md) ·
 >    [감사·수술·검수](../pipeline/results/session_20260905_full_audit_and_surgery_plan.md).
 >

@@ -124,6 +124,41 @@ def test_every_axis_missing_composes_no_evidence_zero() -> None:
     assert unjudged.reason == "composed"
 
 
+def test_the_outlook_reports_how_many_axes_composed_it() -> None:
+    """Evidence COVERAGE (conviction.n_groups 미러): +1.0 off ONE axis is not +1.0 off SEVEN.
+
+    ``conformance`` is a present-only weighted mean, so the scalar alone cannot tell a
+    seven-axis reading from a one-axis one. ``n_groups`` is that count, and it is validated to
+    equal ``len(axes)`` so a hand-built outlook can never claim coverage it does not carry.
+    """
+    seven = _compose(
+        signal_health=0.9, hold_full_health=0.45,
+        favorable_r=1.2, max_favorable_r=1.2, proof_r=0.6, giveback_cap_r=0.5,
+        birth_regime="trend", current_regime="trend",
+        barrier_room_ok=True, flow_alignment=1.0,
+        approach_predicts="hold", approach_thesis_aligned=True, bell_tick=True,
+    )
+    one = _compose(barrier_room_unjudged=True)
+    none_present = _compose()
+
+    assert seven.n_groups == len(seven.axes) == 7
+    assert one.n_groups == 1
+    assert none_present.n_groups == 0 and none_present.reason == "no_evidence"
+    # Same conformance, different standing — the count is the only thing that separates them.
+    assert seven.conformance == pytest.approx(1.0)
+    assert _compose(
+        barrier_room_ok=True, barrier_room_unjudged=False
+    ).conformance == pytest.approx(1.0)
+
+    with pytest.raises(ValueError, match="n_groups must equal"):
+        dataclasses.replace(one, n_groups=5)
+    with pytest.raises(ValueError, match="n_groups must be a non-negative integer"):
+        PositionOutlook(
+            stage=None, conformance=0.0, alignment=None, drift=None, room=None,
+            revision=0, reason="no_evidence", axes=(), n_groups=-1,
+        )
+
+
 def test_the_approach_axis_uses_the_cohort_weight_only_on_a_bell_tick() -> None:
     # §6.2: the 69~82% discrimination was measured on LEVEL-TOUCH events. Off-bell ticks demote
     # the axis to 0.4 (측정 환경 밖에서 실측 가중을 쓰지 않는다, §3-G).

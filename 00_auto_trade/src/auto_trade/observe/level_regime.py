@@ -80,8 +80,10 @@ class LevelRegime:
         LINEARLY (``1 - 2*max(0, p-0.5)*0.5``): a percentile of 1.5 would yield a multiplier of 0.5 -
         1.0*0.5 = 0.0, and one above 1.5 a NEGATIVE size factor. Rejecting it at construction keeps
         that impossible reading from ever reaching a risk lane — the producer
-        (:func:`classify_level_regime`) can only emit ``(0, 1]``, so this only ever fires on a
-        hand-built or corrupt value.
+        (:func:`classify_level_regime`) can only emit ``[0, 1]`` (0.0 when NO day of history sits
+        at or below ``level`` — :func:`level_percentile` counts ``at_or_below / len(samples)``), so
+        this only ever fires on a hand-built or corrupt value. (Doc corrected 2026-09-05: it read
+        ``(0, 1]``, which excluded the reachable 0.0 the validator has always accepted.)
         """
         percentile = _finite(self.percentile)
         if percentile is None or not 0.0 <= percentile <= 1.0:

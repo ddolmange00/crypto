@@ -79,6 +79,7 @@ def _input(
     h4: str | None = BIAS_UP,
     regime: MarketRegime = MarketRegime.TREND,
     delta_z: float | None = None,
+    delta_ratio: float | None = None,
     close_time: datetime = BAR_CLOSE,
 ) -> MarketViewInput:
     return MarketViewInput(
@@ -91,6 +92,7 @@ def _input(
         h1_structure=h1,
         h4_structure=h4,
         h1_delta_z=delta_z,
+        h1_delta_ratio=delta_ratio,
     )
 
 
@@ -131,7 +133,7 @@ def test_bias_up_when_both_horizons_agree_outside_a_range_regime():
 
 def test_bias_down_mirrors_up():
     bias, _ = resolve_bias(
-        _input(ANCHOR_SYMBOL, h1=BIAS_DOWN, h4=BIAS_DOWN, delta_z=-2.0)
+        _input(ANCHOR_SYMBOL, h1=BIAS_DOWN, h4=BIAS_DOWN, delta_ratio=-0.2)
     )
     assert bias == BIAS_DOWN
 
@@ -142,13 +144,40 @@ def test_bias_down_mirrors_up():
         ({"h1": BIAS_UP, "h4": BIAS_DOWN}, "anchor_structure_disagrees"),
         ({"h4": None}, "anchor_h4_structure_absent"),
         ({"regime": MarketRegime.RANGE}, "anchor_regime_range"),
-        ({"delta_z": -3.0}, "anchor_flow_contradicts_structure"),
+        ({"delta_ratio": -0.3}, "anchor_flow_contradicts_structure"),
     ],
 )
 def test_bias_falls_back_to_neutral_with_a_named_reason(kwargs, expected_reason):
     bias, reasons = resolve_bias(_input(ANCHOR_SYMBOL, **kwargs))
     assert bias == BIAS_NEUTRAL
     assert expected_reason in reasons
+
+
+def test_flow_check_reads_the_absolute_taker_sign_not_the_relative_z():
+    """P6 (2026-09-05): 흐름 검사는 **부호가 방향인** 조직(delta/volume)만 읽는다.
+
+    ``h1_delta_z`` 는 그 심볼 자신의 최근 델타 분포 대비 로버스트 z 다 — 상승 추세라 baseline
+    median 델타가 양수인 구간에서는 **실제 순매수 봉이 z<0** 으로 읽힌다(중앙값보다 덜 샀을 뿐).
+    그 z 를 방향 부호로 쓰면 구조와 일치하는 흐름이 ``anchor_flow_contradicts_structure`` 로
+    기각돼 앵커 바이어스가 이유 없이 NEUTRAL 로 붕괴한다.
+    """
+    # 순매수(ratio > 0) + UP 구조: z 가 음수여도 바이어스는 UP 이다(교정 전에는 NEUTRAL).
+    bias, reasons = resolve_bias(
+        _input(ANCHOR_SYMBOL, h1=BIAS_UP, h4=BIAS_UP, delta_ratio=0.2, delta_z=-3.0)
+    )
+    assert bias == BIAS_UP
+    assert reasons == ("anchor_structure_up",)
+
+    # 진짜 모순(순매도 + UP 구조)은 여전히 NEUTRAL — z 가 양수여도 부호가 이긴다.
+    contradicted, contradicted_reasons = resolve_bias(
+        _input(ANCHOR_SYMBOL, h1=BIAS_UP, h4=BIAS_UP, delta_ratio=-0.2, delta_z=3.0)
+    )
+    assert contradicted == BIAS_NEUTRAL
+    assert "anchor_flow_contradicts_structure" in contradicted_reasons
+
+    # 균형봉(0.0)·기권(None)은 아무 방향도 말하지 않으므로 구조를 막지 못한다.
+    assert resolve_bias(_input(ANCHOR_SYMBOL, delta_ratio=0.0))[0] == BIAS_UP
+    assert resolve_bias(_input(ANCHOR_SYMBOL, delta_ratio=None))[0] == BIAS_UP
 
 
 def test_bias_without_an_anchor_frame_is_neutral_not_a_raise():
@@ -394,6 +423,8 @@ def test_extract_reads_closed_bar_returns_and_the_snapshot_own_organs():
     assert extracted.h1_structure == BIAS_UP
     assert extracted.h4_structure is None  # no H4 window on this frame — absent, not guessed
     assert extracted.h1_delta_z == pytest.approx(1.5)
+    # P6: both flow readings are carried — the z for the census, the ratio for the bias sign.
+    assert extracted.h1_delta_ratio == pytest.approx(0.1)
     assert extracted.regime is MarketRegime.TREND
 
 

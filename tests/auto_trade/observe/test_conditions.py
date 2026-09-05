@@ -574,6 +574,55 @@ def test_revision_counts_only_flips_inside_the_48_bar_window():
     assert inside.entered_at == outside.entered_at == candles[193].close_time
 
 
+def test_replay_signature_ignores_the_hurst_axis_crossing_the_pinned_window(monkeypatch):
+    """P3 (2026-09-05): 48봉 리플레이 창은 **ADX 축**이다 — Hurst 핀(480)을 넘나드는 창 길이
+    자체가 라벨을 뒤집어 가짜 ``revision`` 을 만들면 안 된다.
+
+    500봉이면 리플레이 프리픽스는 453..500 이라 481 경계를 **가로지른다**. 구 코드는 경계 아래
+    바에서는 Hurst 기권(→ADX 라벨), 위에서는 Hurst 결정 라벨을 써서 ADX 가 미동도 없는 테이프에
+    전환 1회를 기록했다. 여기서는 Hurst 를 ADX 와 정반대(range)로 고정해 그 함정을 최대로 벌린다.
+    """
+    monkeypatch.setattr(
+        conditions, "hurst_from_closes", lambda closes, **kwargs: 0.10
+    )
+    candles = _candles_from_closes(_TREND[:500])
+
+    result = classify_market_conditions(
+        candles_1h=candles, funding=None, captured_at=CAPTURED_AT
+    )
+
+    line = next(e for e in result.evidence if e.startswith("regime="))
+    # 라이브 라벨은 두 축을 그대로 쓴다(ADX trend vs Hurst range = 진짜 충돌 → TRANSITION).
+    assert "adx_axis=trend" in line and "hurst_axis=range" in line, line
+    assert result.primary_regime is MarketRegime.TRANSITION
+    # 리플레이 타임라인은 ADX 만 본다 → 창 길이 교차로 인한 가짜 전환 0.
+    assert result.revision == 0
+
+
+def test_hurst_is_computed_once_per_classification_not_once_per_replay_bar(monkeypatch):
+    """P3 비용축: Hurst R/S 는 프레임당 **1회**(라이브 라벨)여야 한다.
+
+    구 코드는 리플레이 48봉마다 전체 분류기를 다시 돌려, 핀(480)을 넘은 프리픽스마다 481개
+    종가에 대한 순수 파이썬 R/S(lag 10..50)를 추가로 계산했다 — 500봉 창에서 심볼당 21회.
+    """
+    calls = []
+    original = conditions.hurst_from_closes
+
+    def _counting(closes, **kwargs):
+        calls.append(len(closes))
+        return original(closes, **kwargs)
+
+    monkeypatch.setattr(conditions, "hurst_from_closes", _counting)
+    classify_market_conditions(
+        candles_1h=_candles_from_closes(_TREND[:500]),
+        funding=None,
+        captured_at=CAPTURED_AT,
+    )
+
+    assert len(calls) == 1
+    assert calls[0] == _HURST_RETURN_WINDOW + 1
+
+
 # ── Dial coherence: every consumer default sits inside its registered config bounds ──
 def test_condition_dials_registered_and_within_bounds():
     for key, default in CONDITION_DIAL_DEFAULTS.items():

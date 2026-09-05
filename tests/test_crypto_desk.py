@@ -2423,10 +2423,11 @@ def test_costs_funnel_and_roster_widgets_are_wired_into_their_surfaces():
         assert key in ui, f"깔때기 카드가 생산된 단계 키를 읽지 않습니다: {key}"
     assert "intent_emitted" in ui and "approaching" in ui   # leg 상태 5종
     # ③ 전략 성적표 분포 지표
-    for th in ("<th>승·패</th>", "<th>평균 net-R</th>", "<th>손익비</th>"):
+    # 본전(net-R 0)은 승도 패도 아니다(일일 자가복기 정의) — 열 이름이 그 사실을 말한다.
+    for th in ("<th>승·패·본전</th>", "<th>평균 net-R</th>", "<th>손익비</th>"):
         assert th in ui, f"전략 표 열 누락: {th}"
     assert 'colspan="14"' in ui and 'colspan="10"' not in ui
-    for key in ("x.wins", "x.losses", "x.avg_net_r", "x.avg_win_r", "x.avg_loss_r",
+    for key in ("x.wins", "x.losses", "x.flat", "x.avg_net_r", "x.avg_win_r", "x.avg_loss_r",
                 "x.payoff", "x.payoff_reason", "x.expectancy_r", "x.expectancy_note",
                 "x.perf_reason", "j.perf_note"):
         assert key in ui, f"전략 성적표가 생산된 키를 읽지 않습니다: {key}"
@@ -2678,3 +2679,266 @@ def test_briefing_tape_feed_and_watch_ladder_are_wired():
         assert needle in ui, f"브리핑 테이프/피드·호가 사다리·터치 타깃 배선 누락: {needle}"
     server = Path("scripts/ops/crypto_desk.py").read_text(encoding="utf-8")
     assert 'payload["depth_ladder"] = desk_data.depth_ladder_payload(' in server
+
+
+# ══ 구조 표시 수술 (2026-09-05 대표님 "지지 저항선이 너무 미친듯이 촘촘하다") ═══════
+#   ① 차트 구조층 = 병합 zones(원시 levels 아님) ② 표시 병합에 폭 상한 ③ 수수료 자 = 봇 SSOT.
+
+
+def _fee_pinned(desk_data, monkeypatch, taker: float) -> float:
+    """표시용 LevelConfig 의 수수료 자를 고정한다 — 반환값 = 그때의 분리자(왕복)."""
+    monkeypatch.setattr(
+        desk_data, "_runtime_tuning_value",
+        lambda key, default: taker if key == "execution.taker_fee_rate" else default,
+    )
+    desk_data._CACHE.pop("live-level-config:v1", None)
+    return 2.0 * taker
+
+
+def test_watch_chart_draws_merged_zones_instead_of_raw_levels():
+    """차트 구조층이 서버 병합 구간을 그린다 — 원시 앵커 뿌리기와 임의 상수 dedup 은 사라졌다.
+
+    실측(2026-09-05 라이브): 15분 차트에 지지 10 + 저항 10 + 노드 8 이 그대로 찍혀 1h 스윙선이
+    0.1~0.4% 간격으로 겹쳤다. 구조 구간 카드는 이미 같은 zones 를 쓰고 있었으므로 차트만
+    원시선에 남아 있던 이원화였다.
+    """
+    ui = _ui_source()
+    for needle in (
+        "function watchChartLevels(st, lastPx, showMicro)",
+        "zones.supports", "zones.resistances", "zones.micro_supports", "zones.micro_resistances",
+        "st.separation_fraction",                       # dedup 자 = 서버(수수료) 값
+        "x.layer === 'zone'", "lineWidth: x.weight",    # 밴드층 + 증거 굵기
+        "if (!n || !n.structural",                      # 매물대는 구조 TF(1h+)만
+        "paintWatchChart(j.candles || [], markers, liveStructure,",
+        "▭ 저항 구간", "▭ 지지 구간", "15분 단기 구간", "매물대(1시간 이상)",
+    ):
+        assert needle in ui, f"차트 구조층 배선 누락: {needle}"
+    # 임의 dedup 상수(0.06%)는 제거 — 자는 서버가 준다(없으면 아무것도 숨기지 않는다).
+    assert "0.0006" not in ui
+    assert "watchChartLevels(lv" not in ui
+    # 두 렌더러는 여전히 같은 판정 함수를 공유한다(이원화 방지 계약).
+    script = _ui_script()
+    assert script.count("watchChartLevels(") == 3      # 정의 1 + lwc 1 + 캔버스 1
+    assert script.count("watchChartRange(") == 3
+
+
+def test_display_zone_merge_has_a_width_cap_and_a_real_coordinate_mid(monkeypatch):
+    """표시 병합 = 봇 book 과 같은 2조건(대표 거리 + 폭 상한). 사슬 발산이 잠긴다.
+
+    구 구현은 '직전 그룹 상단 + gap' 단일연결이라 0.08% 씩 떨어진 선 5개가 폭 제한 없이
+    한 구간(0.32% — 수수료 자 0.10% 의 3배)으로 자랐다. 실측 ETH 0.44% 구간의 원인.
+    """
+    desk_data = _desk_data()
+    separation = _fee_pinned(desk_data, monkeypatch, 0.0005)   # 왕복 0.10% → gap 0.1
+    try:
+        mark = 100.0
+        chain = [
+            {"price": price, "low": price - 0.005, "high": price + 0.005,
+             "timeframe": "1h", "kind": "swing", "strength": 0.5, "touch_count": 2}
+            for price in (99.0, 98.92, 98.84, 98.76, 98.68)
+        ]
+        zones = desk_data._cluster_live_zones(chain, mark, "support")
+
+        assert len(zones) >= 2, "사슬이 여전히 한 구간으로 발산했다"
+        for zone in zones:
+            assert zone["high"] - zone["low"] <= 2.0 * separation * mark + 1e-9
+            assert zone["mid"] in {item["price"] for item in chain}, "중심선이 실좌표가 아니다"
+        assert zones[0]["mid"] == 99.0                      # 현재가에서 가까운 순
+        assert zones[0]["role"] == "support"
+
+        # 자 안쪽(0.05 < gap 0.1)이면 여전히 한 구간으로 합쳐지고 근거가 합산된다.
+        merged = desk_data._cluster_live_zones(
+            [
+                {"price": 99.0, "low": 98.99, "high": 99.01, "timeframes": ["1h"],
+                 "confluence": 1, "kind": "swing", "strength": 0.4, "touch_count": 2},
+                {"price": 99.05, "low": 99.04, "high": 99.06, "timeframes": ["4h", "1h"],
+                 "confluence": 2, "kind": "swing", "strength": 0.9, "touch_count": 3},
+            ],
+            mark, "support",
+        )
+        assert len(merged) == 1
+        assert merged[0]["confluence"] == 3                 # 1 + (이미 병합된) 2
+        assert merged[0]["timeframes"] == ["1h", "4h"]      # 느린 시간축이 뒤(초 오름차순)
+        assert merged[0]["mid"] == 99.05                    # 대표 = 가장 느린 4h 근거를 가진 항목
+        assert merged[0]["touch_count"] == 3
+    finally:
+        desk_data._CACHE.pop("live-level-config:v1", None)
+
+
+def test_live_level_config_follows_the_taker_fee_dial(monkeypatch):
+    """표시 구조 잣대 = 봇과 같은 왕복 taker 수수료(app/fees + execution.taker_fee_rate 다이얼).
+
+    구 모듈 상수 ``LevelConfig()`` 는 코드 기본값에 고정이라, 봇이 다이얼로 수수료를 올려도
+    데스크만 더 촘촘한 자로 구조를 승격시켰다(같은 화면 두 자).
+    """
+    from auto_trade.app.fees import DEFAULT_TAKER_FEE_RATE
+    from auto_trade.infra.config import EXECUTION_TAKER_FEE_KEY
+
+    assert EXECUTION_TAKER_FEE_KEY == "execution.taker_fee_rate"
+    desk_data = _desk_data()
+    try:
+        desk_data._CACHE.pop("live-level-config:v1", None)
+        live_taker = desk_data._runtime_tuning_value(EXECUTION_TAKER_FEE_KEY, DEFAULT_TAKER_FEE_RATE)
+        assert desk_data._live_level_config().min_structure_separation_fraction == pytest.approx(
+            2.0 * live_taker
+        )
+        separation = _fee_pinned(desk_data, monkeypatch, 0.0009)
+        assert desk_data._live_level_config().min_structure_separation_fraction == pytest.approx(
+            separation
+        )
+    finally:
+        desk_data._CACHE.pop("live-level-config:v1", None)
+
+
+def test_live_structure_payload_publishes_the_separation_ruler():
+    """차트가 자기 상수를 갖지 않도록 서버가 분리자를 함께 내려준다(§3-O 소비자 배선)."""
+    desk_data = _desk_data()
+    now_s = datetime.now(timezone.utc).timestamp()
+    rows_by_tf = {}
+    for tf, interval_ms in {"15m": 900_000, "1h": 3_600_000, "4h": 14_400_000}.items():
+        end_open = int(now_s * 1000 // interval_ms) * interval_ms - interval_ms
+        rows_by_tf[tf] = [{
+            "t": end_open - (47 - index) * interval_ms,
+            "close_ms": end_open - (47 - index) * interval_ms + interval_ms - 1,
+            "o": 100.0, "h": 101.0, "l": 99.0, "c": 100.0, "v": 1000.0,
+            "quote_volume": None, "trade_count": 10, "taker_buy": 500.0,
+            "taker_buy_quote": None, "is_closed": True, "progress": 1.0,
+            "fetched_at": now_s,
+        } for index in range(48)]
+
+    payload = desk_data._build_live_structure(
+        "BTCUSDT", rows_by_tf,
+        {"mark": 100.0, "last": 100.0, "high": 101.0, "low": 99.0,
+         "source_time_ms": int(now_s * 1000)},
+    )
+
+    assert payload["available"] is True
+    assert payload["separation_fraction"] == pytest.approx(
+        desk_data._live_level_config().min_structure_separation_fraction
+    )
+    for role in ("supports", "resistances", "micro_supports", "micro_resistances"):
+        assert isinstance(payload["zones"][role], list)
+    for row in [*payload["levels"]["supports"], *payload["levels"]["resistances"]]:
+        assert row["timeframes"] and row["confluence"] >= 1   # 병합 근거가 표까지 도달
+
+
+# ══ 방향 판독: 진행봉이 영구 기권을 만들지 않는다 ═════════════════════════════════
+
+
+def _forming_flow_row(tf: str, minutes: int, *, closed_delta, closed_return):
+    """1h/4h 진행봉 행 — 진행 값은 preview, 판정 근거는 직전 확정봉."""
+    return {
+        "tf": tf, "delta_ratio": 0.0, "price_return": 0.0,
+        "last_closed": {"window_start_ms": 0, "window_end_ms": 1,
+                        "delta_ratio": closed_delta, "price_return": closed_return},
+        "state": "forming", "progress_pct": 50.0, "elapsed_min": minutes / 2,
+        "target_min": minutes, "age_s": 1.0, "event_clock_valid": True,
+    }
+
+
+def _direction_kwargs(*, up_room: float, down_room: float) -> dict:
+    return dict(
+        levels={
+            "resistances": [{"structural": True, "distance_pct": up_room, "price": 102.0}],
+            "supports": [{"structural": True, "distance_pct": -down_room, "price": 99.5}],
+        },
+        plan=None, regime="추세", funding_rate=None,
+        observation_age_min=1.0,
+        observation_quality={"data_health": "healthy", "level_book_quality": "valid"},
+        regime_meta={"quality": "current", "text": "확정 1h봉 ADX+Hurst"},
+    )
+
+
+def test_direction_read_judges_the_last_closed_bar_when_the_live_bar_is_forming():
+    """진행봉 = 영구 ABSTAIN 이던 결함의 도달성 잠금(가드 도달가능성 규칙).
+
+    실측 결함: 1h·4h 의 마지막 행은 거의 항상 forming 이라 flow 기여가 항상 0 → decisive 가
+    structure 하나뿐 → 판독이 늘 '보류'. 임계(±0.05)와 분기는 그대로 두고 **재는 대상만**
+    직전 확정봉으로 바꾼다.
+    """
+    desk_data = _desk_data()
+    kwargs = _direction_kwargs(up_room=2.0, down_room=0.5)
+    long_rows = [_forming_flow_row("1h", 60, closed_delta=0.08, closed_return=0.004),
+                 _forming_flow_row("4h", 240, closed_delta=0.09, closed_return=0.006)]
+
+    long_read = desk_data._direction_read({}, long_rows, **kwargs)
+    flow = next(g for g in long_read["groups"] if g["id"] == "flow")
+
+    assert long_read["decision"] == "LONG_BIAS"
+    assert long_read["evidence_balance"] == 1.5
+    assert long_read["decisive_group_count"] == 2
+    assert flow["contribution"] == 1.0 and flow["quality"] == "current"
+    assert "직전 확정봉 기준" in flow["text"]
+
+    short_rows = [_forming_flow_row("1h", 60, closed_delta=-0.08, closed_return=-0.004),
+                  _forming_flow_row("4h", 240, closed_delta=-0.09, closed_return=-0.006)]
+    short_read = desk_data._direction_read({}, short_rows, **_direction_kwargs(up_room=0.5, down_room=2.0))
+    assert short_read["decision"] == "SHORT_BIAS"
+    assert short_read["evidence_balance"] == -1.5
+
+    conflict = desk_data._direction_read(
+        {},
+        [_forming_flow_row("1h", 60, closed_delta=0.08, closed_return=0.004),
+         _forming_flow_row("4h", 240, closed_delta=-0.09, closed_return=-0.006)],
+        **kwargs,
+    )
+    assert conflict["decision"] == "ABSTAIN"
+    assert any("충돌" in row for row in conflict["contradictions"])
+    assert any("모순" in reason for reason in conflict["abstain_reasons"])
+
+
+def test_forming_bar_without_a_closed_reference_stays_preview_only():
+    """직전 확정봉이 없으면(첫 봉·결측) 종전대로 preview — 없는 근거를 지어내지 않는다."""
+    desk_data = _desk_data()
+    rows = [_forming_flow_row("1h", 60, closed_delta=None, closed_return=None),
+            _forming_flow_row("4h", 240, closed_delta=None, closed_return=None)]
+    rows[0]["delta_ratio"], rows[0]["price_return"] = 0.08, 0.004
+    rows[1]["delta_ratio"], rows[1]["price_return"] = 0.09, 0.006
+
+    read = desk_data._direction_read({}, rows, **_direction_kwargs(up_room=2.0, down_room=0.5))
+    flow = next(g for g in read["groups"] if g["id"] == "flow")
+
+    assert flow["quality"] == "provisional" and flow["contribution"] == 0.0
+    assert "판독 합산 안 함" in flow["text"]
+    assert read["decision"] == "ABSTAIN"
+
+
+# ══ 지표 계약: 정의 불가는 극단값이 아니라 미확인 ═══════════════════════════════
+
+
+def test_rsi14_abstains_on_a_flat_window_and_still_saturates_on_a_rally():
+    """상승·하락이 둘 다 0 이면 RSI 는 0/0 — 100.0(완전 과매수)로 위장하지 않는다."""
+    desk_data = _desk_data()
+    assert desk_data._rsi14([100.0] * 30) is None
+    assert desk_data._rsi14([100.0 + i for i in range(30)]) == 100.0
+    assert desk_data._rsi14([100.0] * 10) is None      # 창 부족은 종전대로 None
+
+
+def test_gk_variance_refuses_an_inconsistent_raw_bar():
+    """봇 organ 과 같은 계약(value >= 0.0): 깨진 raw 봉의 음수 분산은 '낮은 변동성'이 아니다."""
+    desk_data = _desk_data()
+    assert desk_data._gk_variance({"o": 100.0, "h": 100.5, "l": 100.5, "c": 101.5}) is None
+    assert desk_data._gk_variance({"o": 100.0, "h": 101.0, "l": 99.0, "c": 100.5}) > 0.0
+
+
+def test_engine_perf_uses_the_daily_self_review_win_loss_definition():
+    """승/패 정의를 일일 자가복기(scripts/analysis/daily_self_review.py)와 통일한다.
+
+    구 데스크는 ``losses = n - wins`` 라 본전(net-R 0)을 패로 세어 평균 손실을 0 쪽으로
+    끌어내렸다 — 같은 원장에서 두 손익비가 나왔다(#12 이원화).
+    """
+    desk_data = _desk_data()
+    perf = desk_data._engine_perf({"exits": [
+        {"signal_engine": "A5", "net_r": 1.0, "is_dust": False},
+        {"signal_engine": "A5", "net_r": -1.0, "is_dust": False},
+        {"signal_engine": "A5", "net_r": 0.0, "is_dust": False},
+    ]})["A5"]
+
+    assert perf["n"] == 3
+    assert (perf["wins"], perf["losses"], perf["flat"]) == (1, 1, 1)
+    assert perf["avg_win_r"] == 1.0 and perf["avg_loss_r"] == -1.0
+    assert perf["payoff"] == 1.0
+    assert perf["avg_net_r"] == 0.0
+    assert perf["expectancy_r"] == perf["avg_net_r"]     # flat 이 있어도 항등 유지
+    # 화면도 본전을 숨기지 않는다(승·패만 보여주면 n 과 어긋난다).
+    assert "·본전 ${num(x.flat, 0)}" in _ui_source()

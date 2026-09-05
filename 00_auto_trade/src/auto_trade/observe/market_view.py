@@ -14,7 +14,9 @@ This module answers exactly that, as OBSERVATION ONLY:
 
   * ``btc_bias`` — the anchor's own structural state (H1 + H4 EMA order and slope sign,
     read from the DC-4 ``TrendFacts`` the snapshot already carries), gated by the O5 regime
-    and cross-checked against the DC-2 taker-delta z. It is a STATE, not a vote count.
+    and cross-checked against the DC-2 taker IMBALANCE sign (``delta / volume``; corrected
+    2026-09-05 from the taker-delta z, which is a relative reading — see
+    :func:`resolve_bias`). It is a STATE, not a vote count.
   * ``relative_strength`` — each symbol's excess return over the anchor, divided by that
     symbol's own Garman-Klass range volatility (S1a ``RangeVolFacts.gk_vol``), so a
     high-beta alt does not out-rank a quiet one purely by being loud. Measured on CLOSED
@@ -57,6 +59,7 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Iterable, Mapping, Optional, Sequence, Tuple
 
+from auto_trade.observe.indicators import DEFAULT_EMA_STACK_PERIODS, ema_lookback
 from auto_trade.observe.models import (
     MarketRegime,
     SymbolSnapshot,
@@ -78,12 +81,29 @@ STRUCTURE_EMA_FAST = 20
 STRUCTURE_EMA_SLOW = 50
 
 #: The two relative-strength horizons, in CLOSED H1 BARS. 1h = the newest closed bar, 4h =
-#: the newest four. Both are read off the H1 series rather than the H1+H4 series because H1
-#: is the only timeframe the capture floor guarantees for every symbol
-#: (``observe/capture.O5_H1_MIN_HISTORY_BARS`` = 495), while H4 is fetched only while a
-#: weapon declares it — a horizon that silently disappears with the arsenal would make the
-#: ranking incomparable between deploys.
+#: the newest four. Both are read off the H1 series rather than the H1+H4 series so the two
+#: horizons share ONE close_time coordinate — the alignment check below (``h1_close_time``
+#: equality) then covers both, which a second series with its own boundary could not.
 RS_HORIZON_BARS: Tuple[int, ...] = (1, 4)
+
+#: THIS MODULE'S OWN H4 DATA DEMAND, declared by its consumer so the producer can floor it.
+#:
+#: ``resolve_bias`` requires ``h4_structure``, i.e. ``trend_facts[H4]`` carrying the
+#: :data:`STRUCTURE_EMA_SLOW` (50) EMA — which needs ``ema_lookback(50)`` closed H4 bars.
+#: Until 2026-09-05 the H4 window existed only because ONE weapon (``A6_breakdown_short_swing``)
+#: declared an H4 requirement, and ``app/scan._derive_fetch_limits`` derives per-timeframe
+#: limits from the ACTIVE arsenal: retiring or deactivating that single weapon would have
+#: dropped the H4 window, and the anchor bias would have gone permanently
+#: ``BIAS_NEUTRAL("anchor_h4_structure_absent")`` — a roster edit silently killing an
+#: observation lane (quant audit P13, latent coupling). The floor is applied unconditionally
+#: beside the H1/M1/M3/M15 floors, so this module's demand no longer depends on the roster.
+#:
+#: Bars only — the still-forming-bar margin (``capture.CLOSED_BAR_FETCH_MARGIN``) is added by
+#: ``_derive_fetch_limits`` to every timeframe, exactly as it is for the H1 floor.
+#: ``max(DEFAULT_EMA_STACK_PERIODS)`` rather than a literal 50 because ``observe/builder.py``
+#: seeds that whole stack on every timeframe, so the deepest seeded EMA is what the window
+#: must warm up.
+MARKET_VIEW_H4_MIN_HISTORY_BARS = ema_lookback(max(DEFAULT_EMA_STACK_PERIODS))
 
 BIAS_UP = "up"
 BIAS_DOWN = "down"
@@ -151,8 +171,17 @@ class MarketViewInput:
     #: DC-4 structural direction of the H1 / H4 EMA stack + slope: BIAS_UP / BIAS_DOWN / None.
     h1_structure: Optional[str]
     h4_structure: Optional[str]
-    #: DC-2 taker-delta robust z of the newest closed H1 bar (signed: > 0 = net taker buying).
+    #: DC-2 taker-delta robust z of the newest closed H1 bar — a RELATIVE reading: the bar's
+    #: taker delta standardized against the recent distribution of that same symbol's deltas
+    #: (``robust_stats.robust_zscore`` = ``(current - median(baseline)) / (MAD*1.4826)``). It says
+    #: "unusual FOR THIS TAPE", NOT a net-buying sign: inside a trend whose baseline median delta
+    #: is positive, a genuinely net-BUYING bar reads z < 0 whenever it buys less than the recent
+    #: median. Carried for the census/journal only — the flow SIGN organ is ``h1_delta_ratio``.
     h1_delta_z: Optional[float]
+    #: DC-2 taker imbalance of the newest closed H1 bar, ``delta / volume`` in ``[-1, +1]``
+    #: (``indicators.bar_delta_ratio``): > 0 IS net taker buying, 0 is balanced, and the reading
+    #: needs no baseline at all. This is the absolute-sign organ ``resolve_bias`` reads.
+    h1_delta_ratio: Optional[float]
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "symbol", self.symbol.strip().upper())
@@ -236,6 +265,7 @@ def build_market_view_input(snapshot: SymbolSnapshot) -> MarketViewInput:
         h1_structure=structure_direction(snapshot.trend_facts.get(Timeframe.H1)),
         h4_structure=structure_direction(snapshot.trend_facts.get(Timeframe.H4)),
         h1_delta_z=None if bar_flow is None else _finite(bar_flow.delta_z),
+        h1_delta_ratio=None if bar_flow is None else _finite(bar_flow.delta_ratio),
     )
 
 
@@ -332,9 +362,18 @@ def resolve_bias(
       2. The O5 primary regime must not be RANGE. A range regime is the classifier's own
          statement that the tape has no direction to inherit — leaning on an EMA order
          inside it is exactly the chop the 09-04 book bled into.
-      3. The DC-2 taker-delta z of the newest closed H1 bar, WHEN PRESENT, must not point
-         the other way. Only its SIGN is read (no threshold — inventing one here would be a
-         直觀 hardcode, 0-A). An abstaining z cannot contradict anything.
+      3. The DC-2 taker IMBALANCE of the newest closed H1 bar (``delta / volume``), WHEN
+         PRESENT, must not point the other way. Only its SIGN is read (no threshold —
+         inventing one here would be a 直觀 hardcode, 0-A). An abstaining ratio cannot
+         contradict anything, and a perfectly balanced bar (0.0) states no direction.
+
+         CORRECTED 2026-09-05 (quant audit P6): this check used to read ``h1_delta_z``, a
+         robust z against the symbol's OWN recent delta distribution. That is a relative
+         reading, not a net-buying sign — in an uptrend whose baseline median delta is
+         positive, a net-BUYING bar that merely buys less than the median reads z < 0, so
+         genuine agreement was recorded as ``anchor_flow_contradicts_structure`` and the
+         bias collapsed to NEUTRAL for no market reason. ``bar_delta_ratio`` is the organ
+         whose sign IS the direction (0 = balanced), so the check now reads what it claims.
 
     Any failure resolves to ``BIAS_NEUTRAL``, which admits BOTH sides — neutral is the
     permissive state, so a blind anchor never starves the entry lane.
@@ -354,9 +393,9 @@ def resolve_bias(
         return BIAS_NEUTRAL, ("anchor_structure_disagrees",)
     if anchor.regime is MarketRegime.RANGE:
         return BIAS_NEUTRAL, ("anchor_regime_range",)
-    delta_z = anchor.h1_delta_z
-    if delta_z is not None and delta_z != 0.0:
-        flow_direction = BIAS_UP if delta_z > 0 else BIAS_DOWN
+    delta_ratio = anchor.h1_delta_ratio
+    if delta_ratio is not None and delta_ratio != 0.0:
+        flow_direction = BIAS_UP if delta_ratio > 0 else BIAS_DOWN
         if flow_direction != h1:
             return BIAS_NEUTRAL, ("anchor_flow_contradicts_structure",)
     return h1, (f"anchor_structure_{h1}",)
@@ -673,6 +712,7 @@ __all__ = [
     "BIAS_UP",
     "DEFAULT_MAX_GROSS_R",
     "DEFAULT_MAX_SIDE_R",
+    "MARKET_VIEW_H4_MIN_HISTORY_BARS",
     "MarketView",
     "MarketViewHolder",
     "MarketViewInput",

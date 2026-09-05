@@ -219,10 +219,27 @@ const CANDLES = Array.from({ length: 30 }, (_, i) => ({
   o: 60000 + i * 10, h: 60050 + i * 10, l: 59950 + i * 10, c: 60020 + i * 10,
   v: 100 + i,
 }));
-const LV = {
-  supports: [{ price: 59500, role: 'support', structural: true, timeframe: '4h', strength: 0.8 }],
-  resistances: [{ price: 60800, role: 'resistance', structural: true, timeframe: '1h', strength: 0.6 }],
-  nodes: [{ price: 60200, role: 'node', structural: false, timeframe: '15m', strength: 0.3 }],
+/* 차트 구조 입력 = /api/observe 의 live_structure (2026-09-05): 차트는 원시 levels 가 아니라
+   서버가 병합해 낸 zones 를 그린다. levels.nodes 는 구조 시간축(1h+) 매물대만 쓰인다. */
+const STRUCTURE = {
+  separation_fraction: 0.001,
+  zones: {
+    supports: [{ role: 'support', low: 59450, mid: 59500, high: 59560, strength: 0.8,
+                 confluence: 2, timeframes: ['1h', '4h'], kinds: ['swing'], touch_count: 3 }],
+    resistances: [{ role: 'resistance', low: 60760, mid: 60800, high: 60850, strength: 0.6,
+                    confluence: 1, timeframes: ['1h'], kinds: ['swing'], touch_count: 2 }],
+    micro_supports: [{ role: 'support', low: 60150, mid: 60180, high: 60200, strength: 0.3,
+                       confluence: 1, timeframes: ['15m'], kinds: ['vpvr_hvn'], touch_count: 2 }],
+    micro_resistances: [],
+  },
+  levels: {
+    nodes: [
+      { price: 60300, role: 'node', structural: true, timeframe: '1h', timeframes: ['1h'],
+        kind: '매물대 중심 (POC)' },
+      { price: 60240, role: 'node', structural: false, timeframe: '15m', timeframes: ['15m'],
+        kind: '매물대 (고밀집)' },
+    ],
+  },
 };
 const PLAN = {
   side: 'long', stop: 59800, tp1: 60900,
@@ -243,7 +260,7 @@ const DAILY = Array.from({ length: 12 }, (_, i) => ({
   const h = boot({ scriptMode: 'ok' });
   h.sandbox.window.LightweightCharts = spy.lib;
 
-  h.sandbox.paintWatchChart(CANDLES, MARKERS, LV, PLAN, TF, true);
+  h.sandbox.paintWatchChart(CANDLES, MARKERS, STRUCTURE, PLAN, TF, true);
 
   const canvas = h.doc.getElementById('bot-chart');
   const box = h.doc.getElementById('bot-chart-lwc');
@@ -262,10 +279,22 @@ const DAILY = Array.from({ length: 12 }, (_, i) => ({
   check('①-7 거래량 = 오버레이 스케일(가격축 분리)', volS?.options?.priceScaleId === ''
     && volS?.scaleOptions?.scaleMargins?.top === 0.88, JSON.stringify(volS?.scaleOptions));
   const titles = (candleS?.priceLines || []).map(l => l.title);
-  check('①-8 구조 레벨 = 라벨 있는 가격선', titles.includes('저항 1h') && titles.includes('지지 4h'), titles.join('|'));
-  check('①-9 단기 레벨 = 라벨 없는 얇은 점선',
+  check('①-8 구조 구간 = 근거(TF·합류·확인) 라벨 있는 중심선',
+    titles.includes('지지 · 1h+4h · 2중 합류 · 3회 확인') && titles.includes('저항 · 1h · 2회 확인'),
+    titles.join('|'));
+  check('①-8b 굵기 = 증거 서수(합류 2 이상 또는 확인 3회 이상 → 2, 아니면 1)',
+    (candleS?.priceLines || []).find(l => /^지지 ·/.test(l.title || ''))?.lineWidth === 2
+    && (candleS?.priceLines || []).find(l => /^저항 ·/.test(l.title || ''))?.lineWidth === 1,
+    JSON.stringify((candleS?.priceLines || []).map(l => [l.title, l.lineWidth])));
+  check('①-8c 구간 경계 = 라벨 없는 옅은 두 줄',
+    (candleS?.priceLines || []).filter(l => l.title === '' && l.lineStyle === spy.lib.LineStyle.SparseDotted).length >= 2,
+    JSON.stringify(candleS?.priceLines));
+  check('①-9 단기 구간 = 라벨 없는 얇은 선',
     (candleS?.priceLines || []).some(l => l.title === '' && l.lineWidth === 1 && l.axisLabelVisible === false),
     JSON.stringify(candleS?.priceLines));
+  check('①-9b 저TF 매물대는 그리지 않는다(구조 1h+ 만)',
+    !(candleS?.priceLines || []).some(l => Math.abs(l.price - 60240) < 1e-9),
+    JSON.stringify((candleS?.priceLines || []).map(l => l.price)));
   check('①-10 도면 대기손절/대기익절 선', titles.includes('대기손절') && titles.includes('대기익절'), titles.join('|'));
   check('①-11 세로 창 = 캔버스와 같은 lo/hi 강제', typeof candleS?.options?.autoscaleInfoProvider === 'function'
     && candleS.options.autoscaleInfoProvider().priceRange.minValue < 59500, '');
@@ -311,7 +340,7 @@ const DAILY = Array.from({ length: 12 }, (_, i) => ({
   h.sandbox.__setWatch({ candles: CANDLES });
   h.sandbox.__setPage('watch');
 
-  h.sandbox.paintWatchChart(CANDLES, MARKERS, LV, PLAN, TF, true);
+  h.sandbox.paintWatchChart(CANDLES, MARKERS, STRUCTURE, PLAN, TF, true);
   const canvas = h.doc.getElementById('bot-chart');
   const box = h.doc.getElementById('bot-chart-lwc');
   const ops = canvas._ctx?.ops || [];
@@ -319,8 +348,10 @@ const DAILY = Array.from({ length: 12 }, (_, i) => ({
   check('②-2 로드 실패 판정', h.sandbox.__probe().lwcState === 'failed', h.sandbox.__probe().lwcState);
   check('②-3 캔버스 렌더 수행', ops.length > 50, `ops=${ops.length}`);
   check('②-4 캔들 몸통 + 심지', ops.some(o => o[0] === 'fillRect') && ops.some(o => o[0] === 'stroke'), '');
-  check('②-5 레벨 라벨(현재가 기준 역할)', ops.some(o => o[0] === 'fillText' && /저항 1h/.test(String(o[1])))
-    && ops.some(o => o[0] === 'fillText' && /지지 4h/.test(String(o[1]))), '');
+  check('②-5 구간 라벨(현재가 기준 역할 + 근거 줄)',
+    ops.some(o => o[0] === 'fillText' && /^저항 /.test(String(o[1])))
+    && ops.some(o => o[0] === 'fillText' && /^지지 /.test(String(o[1])))
+    && ops.some(o => o[0] === 'fillText' && /1h\+4h/.test(String(o[1]))), '');
   check('②-6 도면 대기손절/대기익절 라벨', ops.some(o => o[0] === 'fillText' && /대기손절/.test(String(o[1])))
     && ops.some(o => o[0] === 'fillText' && /대기익절/.test(String(o[1]))), '');
   const bandIdx = ops.findIndex(o => o[0] === 'set:fillStyle' && /255,214,10/.test(String(o[1])));
@@ -334,7 +365,7 @@ const DAILY = Array.from({ length: 12 }, (_, i) => ({
   // 로더 promise 의 .then 이 실제로 돌아간 뒤(마이크로태스크 flush) 다시 그려야 유효한 검증이다.
   await Promise.resolve();
   await Promise.resolve();
-  h.sandbox.paintWatchChart(CANDLES, MARKERS, LV, PLAN, TF, true);
+  h.sandbox.paintWatchChart(CANDLES, MARKERS, STRUCTURE, PLAN, TF, true);
   check('②-10 재시도 폭주 없음', h.scripts.length === 1, `scripts=${h.scripts.length}`);
 
   h.sandbox.paintSeriesChart('ch-daily', [

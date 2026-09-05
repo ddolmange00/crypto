@@ -26,6 +26,10 @@ from __future__ import annotations
 import hashlib
 import json
 
+from auto_trade.levels.query import (
+    STRUCTURAL_MIN_TIMEFRAME,
+    level_meets_min_timeframe,
+)
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.scenario.blueprint import (
     AnchorContract,
@@ -149,6 +153,7 @@ class BreakdownShortSwingBlueprint(ScenarioBlueprint):
             level_book,
             side=opinion.side,
             target_policy=target_policy,
+            style=opinion.style,
         )
         if target is None:
             raise BlueprintCannotMaterialize("a6_no_valid_target")
@@ -293,19 +298,31 @@ class BreakdownShortSwingBlueprint(ScenarioBlueprint):
         )
 
     @staticmethod
-    def _select_target(entry, level_book, *, side, target_policy):
-        candidates = (
-            [level for level in level_book.supports if level.hi < entry.low]
-            if side is Side.SHORT
-            else [level for level in level_book.resistances if level.lo > entry.high]
-        )
-        # 비용 하한(왕복수수료 / max_entry_cost_r)을 넘는 가장 가까운 목표. 하한 안쪽 후보는
-        # 정확히 맞아도 수수료가 먹는다 — 거부가 아니라 다음 구조로 민다(SSOT=structural_target).
+    def _select_target(entry, level_book, *, side, target_policy, style):
+        """진입 너머 H1+ 구조 중 하한을 넘는 최근접 목표. 없으면 ``None``.
+
+        TF 필터(2026-09-05): 레벨북에는 무기고가 당긴 전 타임프레임의 프로파일이 같은
+        ``VPVR_HVN`` kind 로 섞여 있다(levels/book.py). A6 는 swing 무기이므로 TP 는 H1+ 구조여야
+        한다 — 3m 노드를 스윙 목표로 무는 것은 도면의 논지와 어긋난다. "구조" 판정 SSOT =
+        levels/query(``level_meets_min_timeframe``).
+        """
+        candidates = [
+            level
+            for level in (
+                level_book.supports if side is Side.SHORT else level_book.resistances
+            )
+            if (level.hi < entry.low if side is Side.SHORT else level.lo > entry.high)
+            and level_meets_min_timeframe(level, STRUCTURAL_MIN_TIMEFRAME)
+        ]
+        # 하한(수수료 / max_entry_cost_r, 그리고 06 RR × 스타일 스톱)을 넘는 가장 가까운 목표.
+        # 하한 안쪽 후보는 맞아도 비용이 먹거나 06 이 거부한다 — 거부가 아니라 다음 구조로
+        # 민다(SSOT=structural_target).
         level = nearest_target_clearing_cost(
             candidates,
             reference=(entry.low if side is Side.SHORT else entry.high),
             side=side,
             policy=target_policy,
+            style=style,
         )
         if level is not None:
             return level.id, PriceBand(level.lo, level.hi, level.mid)

@@ -1517,7 +1517,9 @@ async function loadRoster() {
       <td style="color:var(--secondary)">${esc(x.regimes)}</td>
       <td>${x.n ? x.n + '건' + (x.low_sample ? '<span style="color:var(--tertiary)"> ·표본부족</span>' : '') : '<span style="color:var(--tertiary)">—</span>'}</td>
       <td>${x.win_pct != null ? x.win_pct + '%' : '—'}</td>
-      <td>${x.n ? `<span class="r">${num(x.wins, 0)}</span><span class="sub">·</span><span class="f">${num(x.losses, 0)}</span>` : '<span class="sub">—</span>'}</td>
+      <td>${x.n ? `<span class="r">${num(x.wins, 0)}</span><span class="sub">·</span><span class="f">${num(x.losses, 0)}</span>`
+              + (x.flat ? `<span class="sub" title="본전 청산(net-R 0) — 승도 패도 아니라 평균 승/패에서 제외">·본전 ${num(x.flat, 0)}</span>` : '')
+            : '<span class="sub">—</span>'}</td>
       <td>${x.net_r != null ? fmtR(x.net_r) : '—'}</td>
       <td>${isNum(x.avg_net_r) ? fmtR(x.avg_net_r) : whyText(x.perf_reason, '표본 0건')}</td>
       <td>${isNum(x.payoff) ? Number(x.payoff).toFixed(2)
@@ -1533,7 +1535,7 @@ async function loadRoster() {
     const openIds = new Set([...$('roster-body').querySelectorAll('tr.strat-detail')]
       .filter(d => d.style.display !== 'none').map(d => d.getAttribute('data-for')));
     $('roster-body').innerHTML = `<div class="card"><h3>보유 전략 ${esc(j.count)}종 <span class="note">${esc(j.note || '')} · 행을 누르면 전략 해설</span></h3>
-      <div class="xscroll"><table><tr><th>전략</th><th>계열</th><th>스타일</th><th>방향</th><th>허용 레짐</th><th>표본</th><th>승률</th><th>승·패</th><th>합계 net-R</th><th>평균 net-R</th><th>손익비</th><th>기대값</th><th>대기 도면</th><th>상태</th></tr>${tr}</table></div>
+      <div class="xscroll"><table><tr><th>전략</th><th>계열</th><th>스타일</th><th>방향</th><th>허용 레짐</th><th>표본</th><th>승률</th><th>승·패·본전</th><th>합계 net-R</th><th>평균 net-R</th><th>손익비</th><th>기대값</th><th>대기 도면</th><th>상태</th></tr>${tr}</table></div>
       ${j.perf_note ? `<div class="fnote">${esc(j.perf_note)}</div>` : ''}</div>`;
     openIds.forEach(id => {
       const d = $('roster-body').querySelector(`tr.strat-detail[data-for="${id}"]`);
@@ -2818,30 +2820,72 @@ function lwcWhenReady(repaint) {
 const LV_ROLE_KR = { resistance: '저항', support: '지지', node: '매물대' };
 const LV_ROLE_RGB = { resistance: '255,69,58', support: '10,132,255', node: '235,235,245' };
 function lvColor(role, alpha) { return `rgba(${LV_ROLE_RGB[role] || LV_ROLE_RGB.node},${alpha})`; }
-/* 역할 표시 = '현재가 기준' 재분류(2026-08-01 대표님 실지적): 봇 role 라벨은 마지막 관측
-   시점 가격 기준이라, 봇 정지로 스냅샷이 낡으면 현재가 아래에 '저항'이 찍혀 뒤집혀 보인다.
-   좌표·종류·강도는 봇 값 그대로 — 위/아래 구분만 실시간 캔들 종가에 정렬(매물대는 종류 유지). */
-function watchChartLevels(lv, lastPx, showMicro) {
-  const all = [...(lv.supports || []), ...(lv.resistances || []), ...(lv.nodes || [])]
-    .filter(x => x.price != null && (x.structural || showMicro));
-  all.sort((a, b) => (b.structural - a.structural) || ((b.strength || 0) - (a.strength || 0)));
-  const kept = [];
-  for (const x of all) {
-    if (!kept.some(y => Math.abs(y.price - x.price) / x.price < 0.0006)) kept.push(x);
+/* 구조층 = 서버가 합류·중복을 이미 병합해 역할당 5개 이하로 낸 **구간(live_structure.zones)**
+   이다. 구 구현은 원시 levels(가까운 지지 10 + 저항 10 + 노드 8)를 그대로 뿌려 15분 차트에
+   0.1~0.4% 간격 점선이 ~28개 찍혔다 — 2026-09-05 대표님 "지지 저항선이 너무 미친듯이
+   촘촘하다". 원인은 근거가 많아서가 아니라 화면이 봇의 '구간' 사고를 안 따랐기 때문이고,
+   구조 구간 카드는 이미 같은 zones 를 쓰고 있었다(차트만 원시선에 남아 있던 이원화).
+
+   층: zone(구조 밴드 low~high + 중심선) · micro(15분 토글, 얇은 파선) · node(1h+ 매물대만).
+   굵기는 증거의 **서수 2개**만 쓴다 — 합류 2 이상이거나 확인 3회 이상이면 2, 그 외(2회
+   확인 단일 근거)는 1. 새 수치 임계는 만들지 않는다.
+   역할 표시 = '현재가 기준' 재분류(2026-08-01 대표님 실지적): 서버 role 라벨은 계산 시점
+   가격 기준이라, 현재가 아래 구간은 서버가 뭐라 부르든 지지로 그린다(매물대는 종류 유지). */
+function watchChartLevels(st, lastPx, showMicro) {
+  const zones = (st && st.zones) || {};
+  const items = [];
+  const pushZone = (z, layer) => {
+    const mid = Number(z && z.mid);
+    if (!isFinite(mid) || mid <= 0) return;
+    const a = isFinite(Number(z.low)) ? Number(z.low) : mid;
+    const b = isFinite(Number(z.high)) ? Number(z.high) : mid;
+    const role = mid > lastPx ? 'resistance' : 'support';
+    const conf = Number(z.confluence) || 1;
+    const touches = Number(z.touch_count) || 0;
+    const tfs = (z.timeframes || []).join('+');
+    const meta = [tfs || 'TF 미확인'];
+    const short = [tfs || 'TF?'];
+    if (conf >= 2) { meta.push(conf + '중 합류'); short.push(conf + '중'); }
+    if (touches) { meta.push(touches + '회 확인'); short.push(touches + '회'); }
+    items.push({
+      price: mid, low: Math.min(a, b), high: Math.max(a, b), role, layer,
+      weight: (conf >= 2 || touches >= 3) ? 2 : 1,
+      head: LV_ROLE_KR[role], sub: short.join(' ·'),
+      label: `${LV_ROLE_KR[role]} · ${meta.join(' · ')}`,
+    });
+  };
+  for (const z of [...(zones.supports || []), ...(zones.resistances || [])]) pushZone(z, 'zone');
+  if (showMicro) {
+    for (const z of [...(zones.micro_supports || []), ...(zones.micro_resistances || [])]) pushZone(z, 'micro');
   }
-  return kept.map((x) => {
-    const role = x.role === 'node' ? 'node' : (x.price > lastPx ? 'resistance' : 'support');
-    return { price: x.price, structural: !!x.structural, role, timeframe: x.timeframe || '',
-             low: x.low == null ? x.price : Number(x.low), high: x.high == null ? x.price : Number(x.high),
-             label: `${LV_ROLE_KR[role] || ''} ${x.timeframe || ''}`.trim() };
-  });
+  /* 매물대(POC/LVN)는 구조 시간축(1h+)만 — 저TF 매물대는 봇 관리층도 구조로 읽지 않는다. */
+  for (const n of (((st && st.levels) || {}).nodes || [])) {
+    const price = Number(n && n.price);
+    if (!n || !n.structural || !isFinite(price) || price <= 0) continue;
+    const tfs = (n.timeframes || []).join('+') || n.timeframe || '';
+    items.push({ price, low: price, high: price, role: 'node', layer: 'node', weight: 1,
+      head: LV_ROLE_KR.node, sub: tfs,
+      label: `${LV_ROLE_KR.node}${tfs ? ' · ' + tfs : ''}${n.kind ? ' · ' + n.kind : ''}` });
+  }
+  // 층 우선순위(구조 → 단기 → 매물대) 안에서 증거가 굵은 순으로 두고, 서버가 내려준
+  // 수수료 자(separation_fraction) 안쪽에서 겹치는 뒤 항목만 지운다. 자를 못 받았으면
+  // 아무것도 숨기지 않는다(임의 상수로 근거를 지우지 않는다).
+  const order = { zone: 0, micro: 1, node: 2 };
+  items.sort((a, b) => (order[a.layer] - order[b.layer]) || (b.weight - a.weight));
+  const sep = Number(st && st.separation_fraction);
+  if (!isFinite(sep) || sep <= 0) return items;
+  const kept = [];
+  for (const x of items) {
+    if (!kept.some(y => Math.abs(y.price - x.price) / x.price < sep)) kept.push(x);
+  }
+  return kept;
 }
 function watchChartRange(candles, levels, plan) {
   const prices = candles.flatMap(c => [c.h, c.l]);
   let lo = Math.min(...prices), hi = Math.max(...prices);
   for (const x of levels) {
-    if (x.structural && x.price > lo * 0.985 && x.price < hi * 1.015) {
-      lo = Math.min(lo, x.low ?? x.price); hi = Math.max(hi, x.high ?? x.price);
+    if (x.layer === 'zone' && x.price > lo * 0.985 && x.price < hi * 1.015) {
+      lo = Math.min(lo, x.low); hi = Math.max(hi, x.high);
     }
   }
   if (plan) {
@@ -2860,13 +2904,15 @@ function watchEntryBands(plan) {
     .map(x => ({ low: Math.min(x.entry_low, x.entry_high), high: Math.max(x.entry_low, x.entry_high) }));
 }
 
-/* ── 이음매 ①: 관찰(봇 시야) 가격 차트 ── */
-function paintWatchChart(candles, markers, lv, plan, tfMs, showMicro) {
+/* ── 이음매 ①: 관찰(봇 시야) 가격 차트 ──
+   ``st`` = ``live_structure`` 전체(zones·levels.nodes·separation_fraction) — 두 렌더러가
+   같은 구조 판정을 쓰도록 구간·자를 한 객체로 받는다. */
+function paintWatchChart(candles, markers, st, plan, tfMs, showMicro) {
   const box = $('bot-chart-lwc'), canvas = $('bot-chart');
   const useCanvas = () => {
     if (box) box.style.display = 'none';
     if (canvas) canvas.style.display = '';
-    drawCandles(canvas, candles, markers, lv, plan, tfMs, showMicro);
+    drawCandles(canvas, candles, markers, st, plan, tfMs, showMicro);
   };
   const lib = lwcLib();
   if (!lib || !box || !candles || !candles.length) {
@@ -2879,7 +2925,7 @@ function paintWatchChart(candles, markers, lv, plan, tfMs, showMicro) {
   try {
     if (canvas) canvas.style.display = 'none';
     box.style.display = '';
-    renderWatchLwc(lib, box, candles, markers, lv || {}, plan, tfMs, showMicro);
+    renderWatchLwc(lib, box, candles, markers, st || {}, plan, tfMs, showMicro);
     setChartFallbackNote('');
   } catch (err) {
     // 실패를 조용히 캔버스로 덮지 않는다 — 사유를 그 자리에 남기고 폴백한다.
@@ -2899,7 +2945,7 @@ function lwcWatchDispose() {
   if (lwcWatch) lwcWatch.chart.remove();
   lwcWatch = null;
 }
-function renderWatchLwc(lib, host, candles, markers, lv, plan, tfMs, showMicro) {
+function renderWatchLwc(lib, host, candles, markers, st, plan, tfMs, showMicro) {
   // lightweight-charts 계약: 시간축은 초 단위·오름차순·중복 없음.
   const bars = [], vols = [];
   let prevT = -Infinity;
@@ -2941,7 +2987,7 @@ function renderWatchLwc(lib, host, candles, markers, lv, plan, tfMs, showMicro) 
     lwcWatch = { host, chart, candle, vol, lines: new Map(), markers: null, band: null };
   }
 
-  const levels = watchChartLevels(lv, bars[bars.length - 1].close, showMicro);
+  const levels = watchChartLevels(st, bars[bars.length - 1].close, showMicro);
   // 세로 창은 정제된 bars 로 계산한다(결손 봉이 섞이면 NaN 창이 나와 스케일이 깨진다).
   const range = watchChartRange(bars.map(b => ({ h: b.high, l: b.low })), levels, plan);
   if (!isFinite(range.lo) || !isFinite(range.hi)) throw new Error('가격 창 계산 실패');
@@ -2978,14 +3024,18 @@ function renderWatchLwc(lib, host, candles, markers, lv, plan, tfMs, showMicro) 
   const addLine = (key, o) => specs.push({ key, o });
   for (const x of levels) {
     if (x.price < range.lo || x.price > range.hi) continue;
-    if (x.structural && x.high > x.low) {
+    if (x.layer === 'zone' && x.high > x.low) {
+      // 구간의 경계 두 줄(밴드) — 중심선 하나로 접으면 '어디까지가 그 구간인지'가 사라진다.
       for (const edge of [x.low, x.high]) addLine(`edge:${x.role}:${edge}`,
         { price: edge, color: lvColor(x.role, 0.24), lineWidth: 1,
           lineStyle: lib.LineStyle.SparseDotted, axisLabelVisible: false, title: '' });
     }
-    addLine(`lv:${x.role}:${x.structural ? 's' : 'm'}:${x.price}:${x.label || ''}`, x.structural
-      ? { price: x.price, color: lvColor(x.role, 0.82), lineWidth: 2, lineStyle: lib.LineStyle.Dashed,
+    addLine(`lv:${x.role}:${x.layer}:${x.price}:${x.label || ''}`, x.layer === 'zone'
+      ? { price: x.price, color: lvColor(x.role, 0.82), lineWidth: x.weight, lineStyle: lib.LineStyle.Dashed,
           axisLabelVisible: true, title: x.label }
+      : x.layer === 'micro'
+      ? { price: x.price, color: lvColor(x.role, 0.3), lineWidth: 1, lineStyle: lib.LineStyle.Dashed,
+          axisLabelVisible: false, title: '' }
       : { price: x.price, color: lvColor(x.role, 0.22), lineWidth: 1, lineStyle: lib.LineStyle.SparseDotted,
           axisLabelVisible: false, title: '' });
   }
@@ -3824,11 +3874,13 @@ function fillWatch(j, silent) {
     : ` · 구조 미확인${liveStructure.reason ? ' (' + liveStructure.reason + ')' : ''}`;
   $('chart-note').textContent = `${TF_KR[curTf]} · 공개봉 실시간 · 마커 창안 ${inWin}/${markers.length}${structureClock}`;
   setIfChanged('chart-legend',
-    `<span style="color:rgba(255,69,58,.85)">┄ 저항</span> · <span style="color:rgba(10,132,255,.9)">┄ 지지</span> · ` +
-    `<span style="color:rgba(235,235,245,.45)">┄ 매물대</span>` +
+    `<span style="color:rgba(255,69,58,.85)">▭ 저항 구간</span> · <span style="color:rgba(10,132,255,.9)">▭ 지지 구간</span> ` +
+    `<span style="color:var(--tertiary)" title="띠 = 구간의 위아래 범위 · 가운데 파선 = 중심 좌표 · 굵은 선 = 합류 2 이상이거나 확인 3회 이상">(띠 = 범위 · 굵은 선 = 근거 많음)</span>` +
+    `${curTf === '15m' ? ' · <span style="color:rgba(235,235,245,.5)">┄ 15분 단기 구간</span>' : ''}` +
+    ` · <span style="color:rgba(235,235,245,.45)">┄ 매물대(1시간 이상)</span>` +
     `${j.plan ? ' · <span style="color:#FF453A">┄ 대기손절</span> · <span style="color:#30D158">┄ 대기익절</span> (트리거 전 도면)' : ''}`);
   requestAnimationFrame(() => requestAnimationFrame(() =>
-    paintWatchChart(j.candles || [], markers, lv, j.plan, TF_MS[curTf], curTf === '15m')));
+    paintWatchChart(j.candles || [], markers, liveStructure, j.plan, TF_MS[curTf], curTf === '15m')));
 
   const allRows = [...(lv.resistances || []), ...(lv.supports || []), ...(lv.nodes || [])];
   const liveZones = liveStructure.zones || {};
@@ -3836,7 +3888,9 @@ function fillWatch(j, silent) {
   const roleCls = { resistance: 'r', support: 'f', node: '' };
   const lvRow = (x) =>
     `<tr><td style="white-space:nowrap"><span class="${roleCls[x.role] || ''}">${roleKr[x.role] || ''}</span></td><td>${num(x.price, 4)}</td>` +
-    `<td><span class="chip dim">${esc(x.timeframe || '?')}</span></td><td style="color:var(--secondary)">${esc(x.kind || '')}</td>` +
+    `<td><span class="chip dim">${esc((x.timeframes || []).join('+') || x.timeframe || '?')}</span>` +
+    `${(x.confluence || 1) >= 2 ? `<span class="sub"> ${Number(x.confluence)}중</span>` : ''}</td>` +
+    `<td style="color:var(--secondary)">${esc(x.kind || '')}</td>` +
     `<td>${x.distance_pct == null ? '—' : pct(x.distance_pct, 2)}</td><td>${x.strength != null ? (x.strength * 100).toFixed(0) + '%' : '—'}</td></tr>`;
   const mkTable = (rows) => rows.length
     ? `<table class="zb"><tr><th>역할</th><th>가격</th><th>TF</th><th>종류</th><th>거리</th><th>강도</th></tr>${rows.sort((a, b) => (b.price || 0) - (a.price || 0)).map(lvRow).join('')}</table>`
@@ -3953,13 +4007,13 @@ function fillWatch(j, silent) {
   setIfChanged('side-evidence', (o.evidence || []).map(t => `<div class="line">${esc(t)}</div>`).join('')
     || '<div class="line" style="color:var(--secondary)">기록 없음</div>');
 }
-function drawCandles(canvas, candles, markers, lv, plan, tfMs, showMicro) {
+function drawCandles(canvas, candles, markers, st, plan, tfMs, showMicro) {
   if (!canvas || !candles.length) return;
   const ctx = canvas.getContext('2d');
   const { W, Hh } = fitCanvasDpr(canvas, ctx);
   const PADR = 150, volH = Math.round(Hh * 0.12), priceH = Hh - volH - 8;
-  // 레벨 선별·역할 재분류·세로 창은 lightweight-charts 경로와 같은 판정을 쓴다(이원화 방지).
-  const kept = watchChartLevels(lv || {}, candles[candles.length - 1].c, showMicro);
+  // 구간 선별·역할 재분류·세로 창은 lightweight-charts 경로와 같은 판정을 쓴다(이원화 방지).
+  const kept = watchChartLevels(st || {}, candles[candles.length - 1].c, showMicro);
   const { lo, hi } = watchChartRange(candles, kept, plan);
   const X = (i) => (i / (candles.length - 1)) * (W - PADR - 16) + 8;
   const Y = (v) => priceH - ((v - lo) / (hi - lo)) * (priceH - 20) - 10;
@@ -3971,20 +4025,25 @@ function drawCandles(canvas, candles, markers, lv, plan, tfMs, showMicro) {
     ctx.fillRect(X(i) - bw / 2, Hh - h - 2, bw, h);
   });
   const inRange = kept.filter(x => x.price >= lo && x.price <= hi);
-  for (const x of inRange.filter(x0 => x0.structural && x0.high > x0.low)) {
+  for (const x of inRange.filter(x0 => x0.layer === 'zone' && x0.high > x0.low)) {
     const top = Y(Math.min(hi, x.high)), bottom = Y(Math.max(lo, x.low));
     ctx.fillStyle = lvColor(x.role, 0.09);
     ctx.fillRect(0, top, W - PADR, Math.max(2, bottom - top));
   }
-  for (const x of inRange.filter(x0 => !x0.structural)) {
-    ctx.strokeStyle = lvColor(x.role, 0.22); ctx.lineWidth = 1; ctx.setLineDash([2, 6]);
+  for (const x of inRange.filter(x0 => x0.layer !== 'zone')) {
+    // 단기 구간 = 얇은 파선 · 매물대 = 더 옅은 점선(구조 구간과 한눈에 구분).
+    ctx.strokeStyle = lvColor(x.role, x.layer === 'micro' ? 0.3 : 0.22); ctx.lineWidth = 1;
+    ctx.setLineDash(x.layer === 'micro' ? [4, 4] : [2, 6]);
     ctx.beginPath(); ctx.moveTo(0, Y(x.price)); ctx.lineTo(W - PADR, Y(x.price)); ctx.stroke();
   }
   const labeled = [];
-  for (const x of inRange.filter(x0 => x0.structural).sort((a, b) => Y(a.price) - Y(b.price))) {
-    ctx.strokeStyle = lvColor(x.role, 0.8); ctx.lineWidth = 2; ctx.setLineDash([7, 5]);
+  for (const x of inRange.filter(x0 => x0.layer === 'zone').sort((a, b) => Y(a.price) - Y(b.price))) {
+    ctx.strokeStyle = lvColor(x.role, 0.8); ctx.lineWidth = x.weight; ctx.setLineDash([7, 5]);
     ctx.beginPath(); ctx.moveTo(0, Y(x.price)); ctx.lineTo(W - PADR + 4, Y(x.price)); ctx.stroke();
-    labeled.push({ y: Y(x.price), color: lvColor(x.role, 0.95), text: `${x.label} ${num(x.price, 1)}` });
+    // 우측 여백(150px)에는 좌표 한 줄이 한계라 근거(TF·합류·확인)는 아래 작은 줄로 내린다 —
+    // 같은 사실을 lightweight-charts 는 축 라벨 제목(x.label)에 통째로 싣는다.
+    labeled.push({ y: Y(x.price), color: lvColor(x.role, 0.95),
+                   text: `${x.head} ${num(x.price, 1)}`, sub: x.sub });
   }
   if (plan) {
     // 이 도면은 항상 '대기'(트리거 전 시나리오 — 활성 포지션 SL/TP 아님, 2026-08-01 대표님
@@ -4022,8 +4081,13 @@ function drawCandles(canvas, candles, markers, lv, plan, tfMs, showMicro) {
     if (labeled[i].y - labeled[i - 1].y < 28) labeled[i].y = labeled[i - 1].y + 28;
   }
   for (const L of labeled) {
+    const y = Math.min(Hh - 6, Math.max(16, L.y + 6));
     ctx.fillStyle = L.color; ctx.font = (L.bold ? '600 ' : '') + '17px -apple-system';
-    ctx.fillText(L.text, W - PADR + 10, Math.min(Hh - 6, Math.max(16, L.y + 6)));
+    ctx.fillText(L.text, W - PADR + 10, y);
+    if (L.sub) {
+      ctx.fillStyle = 'rgba(226,230,242,0.55)'; ctx.font = '11px -apple-system';
+      ctx.fillText(L.sub, W - PADR + 10, Math.min(Hh - 1, y + 12));
+    }
   }
   const t0 = candles[0].t, t1 = candles[candles.length - 1].t + tfMs;
   (markers || []).forEach(m => {

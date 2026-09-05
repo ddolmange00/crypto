@@ -112,6 +112,7 @@ class BandFadeReversionBlueprint(ScenarioBlueprint):
             envelope,
             level_book,
             target_policy=target_policy,
+            style=opinion.style,
         )
         if target is None:
             raise BlueprintCannotMaterialize("rf1_no_valid_target")
@@ -207,7 +208,9 @@ class BandFadeReversionBlueprint(ScenarioBlueprint):
         )
 
     @staticmethod
-    def _select_target(side, entry, envelope, level_book, *, target_policy):
+    def _select_target(side, entry, envelope, level_book, *, target_policy, style):
+        # TF 무필터는 의도다(2026-09-05): RF1 은 scalp 페이드라 3m~15m 노드가 정당한 목표다 — day/swing
+        # 무기(A5/A6/BM3)에만 H1+ 구조 필터를 건다. 하한은 스타일별로 ``style`` 이 결정한다(자는 하나).
         if side is Side.LONG:
             mean = envelope.band.mid
             if (
@@ -217,7 +220,7 @@ class BandFadeReversionBlueprint(ScenarioBlueprint):
                     target_near_edge=mean,
                     side=Side.LONG,
                 )
-                >= target_policy.min_target_reward_fraction
+                >= target_policy.min_target_reward_fraction_for(style)
             ):
                 return envelope.anchor_id, PriceBand(mean, mean, mean)
             candidates = [level for level in level_book.resistances if level.lo > entry.high]
@@ -228,6 +231,7 @@ class BandFadeReversionBlueprint(ScenarioBlueprint):
                 reference=entry.high,
                 side=Side.LONG,
                 policy=target_policy,
+                style=style,
             )
             if level is not None:
                 return level.id, PriceBand(level.lo, level.hi, level.mid)
@@ -240,7 +244,7 @@ class BandFadeReversionBlueprint(ScenarioBlueprint):
                 target_near_edge=mean,
                 side=Side.SHORT,
             )
-            >= target_policy.min_target_reward_fraction
+            >= target_policy.min_target_reward_fraction_for(style)
         ):
             return envelope.anchor_id, PriceBand(mean, mean, mean)
         candidates = [level for level in level_book.supports if level.hi < entry.low]
@@ -251,6 +255,7 @@ class BandFadeReversionBlueprint(ScenarioBlueprint):
             reference=entry.low,
             side=Side.SHORT,
             policy=target_policy,
+            style=style,
         )
         if level is not None:
             return level.id, PriceBand(level.lo, level.hi, level.mid)

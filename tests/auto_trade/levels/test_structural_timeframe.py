@@ -25,7 +25,9 @@ from auto_trade.levels.models import (
 )
 from auto_trade.levels.query import (
     STRUCTURAL_MIN_TIMEFRAME,
+    _timeframe_ok,
     level_horizon_seconds,
+    level_meets_min_timeframe,
     nearest_resistance,
     nearest_support,
 )
@@ -152,9 +154,38 @@ def test_unrankable_level_is_excluded_not_admitted():
 
 
 def test_filter_is_opt_in_so_untouched_callers_keep_old_behaviour():
-    # 무기 blueprint 의 target 선택 등 min_timeframe 을 안 넘기는 호출부는 거동이 바뀌면 안 된다.
+    # 마이크로 봉이 레벨을 **심판**하는 호출부(manage/barrier_facts) 등 min_timeframe 을 안 넘기는
+    # 소비자는 거동이 바뀌면 안 된다. 어느 호출부가 어느 쪽인지는 test_architecture.py 가 잠근다.
     book = _book(supports=(_level(LevelRole.SUPPORT, 99.9, "3m"),))
     assert nearest_support(book, 100.0) is not None
+
+
+# ── 술어 자체가 공개 표면 (2026-09-05) ───────────────────────────────────
+#
+# 04 도면(day/swing 무기)이 TP 후보를 거를 때 같은 술어를 쓴다. 무기가 "느린 provenance 면 구조"를
+# 스스로 구현하면 ``nearest_support``/``nearest_resistance`` 와 뜻이 갈린다 — 이름 하나만 둔다.
+
+
+def test_public_predicate_is_the_same_object_as_the_module_private_name():
+    assert level_meets_min_timeframe is _timeframe_ok
+
+
+@pytest.mark.parametrize(
+    "timeframe,expected",
+    (("3m", False), ("15m", False), ("1h", True), ("4h", True), ("banana", False)),
+)
+def test_public_predicate_matches_the_query_filter_verdict(timeframe, expected):
+    level = _level(LevelRole.SUPPORT, 99.0, timeframe)
+    assert level_meets_min_timeframe(level, STRUCTURAL_MIN_TIMEFRAME) is expected
+    # 같은 판정이 쿼리 경로에서도 그대로 나온다(술어 하나, 소비자 둘).
+    book = _book(supports=(level,))
+    assert (
+        nearest_support(book, 100.0, min_timeframe=STRUCTURAL_MIN_TIMEFRAME) is not None
+    ) is expected
+
+
+def test_public_predicate_without_a_floor_admits_everything():
+    assert level_meets_min_timeframe(_level(LevelRole.SUPPORT, 99.0, "3m"), None) is True
 
 
 def test_kind_and_timeframe_filters_compose():

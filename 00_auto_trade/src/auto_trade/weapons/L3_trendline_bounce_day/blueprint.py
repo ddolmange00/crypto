@@ -116,7 +116,8 @@ class TrendlineBounceDayBlueprint(ScenarioBlueprint):
             targets = tuple(level for level in level_book.resistances if level.lo > entry.high)
             # 비용 하한 위 최근접 목표(SSOT=structural_target) — 하한 안쪽은 수수료가 먹는다.
             target = nearest_target_clearing_cost(
-                targets, reference=entry.high, side=Side.LONG, policy=target_policy
+                targets, reference=entry.high, side=Side.LONG, policy=target_policy,
+                style=opinion.style,
             )
             boundary = projected - buffer
             claim = "an established rising trendline holds on a projected retest"
@@ -125,7 +126,8 @@ class TrendlineBounceDayBlueprint(ScenarioBlueprint):
             targets = tuple(level for level in level_book.supports if level.hi < entry.low)
             # 비용 하한 위 최근접 목표(SSOT=structural_target) — 하한 안쪽은 수수료가 먹는다.
             target = nearest_target_clearing_cost(
-                targets, reference=entry.low, side=Side.SHORT, policy=target_policy
+                targets, reference=entry.low, side=Side.SHORT, policy=target_policy,
+                style=opinion.style,
             )
             boundary = projected + buffer
             claim = "an established falling trendline rejects a projected retest"

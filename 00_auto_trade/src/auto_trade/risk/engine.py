@@ -211,7 +211,9 @@ def evaluate_entry_intent(
     # so every cap below still applies on top (as a safety net, not the binding constraint).
     # ``edge_sizing`` is pure, so calling it here and again inside ``resolve_leg_sizing`` is
     # consistent by construction (one formula, no forked risk fraction).
-    policy_risk_fraction = edge_sizing(edge, limits).risk_fraction
+    policy_risk_fraction = edge_sizing(
+        edge, limits, execution_cost_tail_r=feasibility.conservative_cost_tail_r
+    ).risk_fraction
     if policy_risk_fraction <= 0:
         return _deny("edge_not_selectable")
     if limits.target_notional_fraction <= 0:

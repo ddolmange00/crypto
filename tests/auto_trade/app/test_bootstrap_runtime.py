@@ -142,6 +142,20 @@ def test_runtime_fee_override_reaches_scenario_risk_ladder_and_manage_policy(tmp
     assert target_policy.max_cost_to_reward == pytest.approx(
         assembled.ticks._limits.max_entry_cost_r
     )
+    # 2026-09-05: 04 는 06 이 거부할 자로 목표를 골라야 한다 — RR 하한과 그 하한이 재는 **무장
+    # 스톱**(base_r / target_notional_fraction)이 같은 RiskLimits 에서 내려온다(04 재선언 없음).
+    limits = assembled.ticks._limits
+    assert target_policy.min_reward_to_risk == pytest.approx(limits.min_reward_to_risk)
+    assert dict(target_policy.stop_fraction_by_style) == pytest.approx(
+        {
+            style: base_r / limits.target_notional_fraction
+            for style, base_r in limits.style_base_r.items()
+        }
+    )
+    # 값이 흐르는 것으로 끝이 아니라 **하한이 실제로 올라가야** 한다(day = 1.2 × 1.00% = 1.2%).
+    assert target_policy.min_target_reward_fraction_for("day") > (
+        target_policy.min_target_reward_fraction
+    )
     assert assembled.ticks._limits.round_trip_fee_fraction == pytest.approx(
         expected_round_trip
     )

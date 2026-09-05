@@ -114,6 +114,7 @@ def _nearest_structural_target(
     *,
     side: Side,
     target_policy: StructuralTargetPolicy,
+    style: Optional[str] = None,
 ):
     directional = level_book.supports if side is Side.SHORT else level_book.resistances
     candidates = tuple(directional) + tuple(
@@ -133,6 +134,8 @@ def _nearest_structural_target(
             reference=reference,
             side=side,
             policy=target_policy,
+            # 자는 하나(2026-09-05): 스타일별 RR 하한(무장 스톱 × min_reward_to_risk)을 06 과 같이 적용.
+            style=style,
         )
     )
     if measured is not None:
@@ -229,6 +232,7 @@ def build_pattern_retest_candidate(
         measured,
         side=side,
         target_policy=target_policy,
+        style=opinion.style,
     )
     target_band = PriceBand(target.lo, target.hi, target.mid)
     buffer = geometry.atr_at_confirmation * invalidation_buffer_atr

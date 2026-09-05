@@ -363,9 +363,24 @@ def _org_bars(closes, *, volumes=None, warm=True):
     return prepend_flat_history(bars, 140) if warm else bars
 
 
+def _wiggling(count: int) -> list[float]:
+    """Minimal non-flat closes: the organ needs SOME dispersion to read an RSI at all.
+
+    P9 (2026-09-05): a perfectly flat window is now an RSI ABSTAIN (0/0 is undefined, not
+    "maximum overbought"), so a window-length probe must not be flat or it would measure the
+    new abstain instead of the 140-bar floor it exists to lock."""
+    return [100.0 + 0.1 * (index % 2) for index in range(count)]
+
+
 def test_approach_organ_needs_the_minimum_window() -> None:
-    assert classify_approach_character(_org_bars([100.0] * 139, warm=False), Side.SHORT) is None
-    assert classify_approach_character(_org_bars([100.0] * 140, warm=False), Side.SHORT) is not None
+    assert classify_approach_character(_org_bars(_wiggling(139), warm=False), Side.SHORT) is None
+    assert classify_approach_character(_org_bars(_wiggling(140), warm=False), Side.SHORT) is not None
+
+
+def test_approach_organ_abstains_on_a_flat_window_even_at_full_length() -> None:
+    # P9: 140봉이 있어도 종가가 전혀 움직이지 않으면 RSI 판독이 없다 → 성격 판정도 없다.
+    # 구 코드는 이 창에서 RSI=100(최대 과매수)을 받아 panic/orderly 분기를 태웠다.
+    assert classify_approach_character(_org_bars([100.0] * 140, warm=False), Side.SHORT) is None
 
 
 def test_approach_organ_flags_a_panic_support_capitulation_as_aligned_for_a_short() -> None:
@@ -398,7 +413,9 @@ def test_approach_organ_volume_ratio_keeps_zero_volume_bars_in_the_mean() -> Non
     # zero-dropping prior_window_mean_volume. Probe: 19 bars of volume 100 and one 0
     # give mean 95, so a last-bar volume of 190 reads as ratio 2.0.
     volumes = [100.0] * 19 + [0.0] + [190.0]  # last is the trigger bar
-    ac = classify_approach_character(_org_bars([100.0] * 21, volumes=volumes), Side.SHORT)
+    # Closes wiggle by 0.1 only so the RSI organ has dispersion to read (P9: a flat window
+    # abstains); the volume denominator this probe measures is untouched by the price path.
+    ac = classify_approach_character(_org_bars(_wiggling(21), volumes=volumes), Side.SHORT)
     assert ac.vol_ratio == pytest.approx(190.0 / 95.0)
 
 

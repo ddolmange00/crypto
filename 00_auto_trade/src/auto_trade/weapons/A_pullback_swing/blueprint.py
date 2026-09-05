@@ -102,6 +102,7 @@ class PullbackSwingBlueprint(ScenarioBlueprint):
                     if lv.kind is _LEVEL_KIND and lv.lo > mark
                 ],
                 reference=mark, side=Side.LONG, policy=target_policy,
+                style=opinion.style,
             )
             boundary = (
                 invalidation_anchor.lo - max(invalidation_anchor.uncertainty, 1e-12)
@@ -126,6 +127,7 @@ class PullbackSwingBlueprint(ScenarioBlueprint):
                     if lv.kind is _LEVEL_KIND and lv.hi < mark
                 ],
                 reference=mark, side=Side.SHORT, policy=target_policy,
+                style=opinion.style,
             )
             boundary = (
                 invalidation_anchor.hi + max(invalidation_anchor.uncertainty, 1e-12)

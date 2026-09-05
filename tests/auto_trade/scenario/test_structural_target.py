@@ -117,6 +117,117 @@ def test_runtime_fee_policy_changes_the_floor_without_importing_risk():
     ) is False
 
 
+# ── 두 번째 하한: 06 이 무장하는 스톱으로 잰 RR (2026-09-05) ──────────────
+#
+# 06 은 ``RiskLimits.min_reward_to_risk`` 를 **사이즈 정책 스톱**(base_r / target_notional_fraction)
+# 기준으로 판정한다. 04 가 수수료 하한만 넘긴 목표를 고르면 그 시나리오는 태어나자마자
+# ``reward_to_risk_below_floor`` 로 죽는다(최근 24h 실측 12건). 아래가 그 자를 04 에 잠근다.
+
+_RR_POLICY = StructuralTargetPolicy(
+    round_trip_fee_fraction=0.0010,
+    max_cost_to_reward=0.33,
+    min_reward_to_risk=1.2,
+    stop_fraction_by_style={"day": 0.01, "scalp": 0.005},
+)
+
+
+def test_default_policy_has_no_rr_term_so_every_style_gets_the_fee_floor():
+    # 기본 정책(직접 조립 도구·단위테스트용)은 06 의 스톱 정책을 모른다 — 기존 계약 그대로여야 한다.
+    default = StructuralTargetPolicy()
+    for style in ("day", "scalp", "swing", None):
+        assert default.min_target_reward_fraction_for(style) == pytest.approx(
+            default.min_target_reward_fraction
+        )
+
+
+def test_injected_policy_raises_the_floor_per_style():
+    # day: 1.2 × 1.00% = 1.2% · scalp: 1.2 × 0.50% = 0.6% — 둘 다 수수료 하한(0.303%)보다 높다.
+    assert _RR_POLICY.min_target_reward_fraction_for("day") == pytest.approx(0.012)
+    assert _RR_POLICY.min_target_reward_fraction_for("scalp") == pytest.approx(0.006)
+    assert _RR_POLICY.min_target_reward_fraction > 0
+    # 모르는 스타일·미지정은 **에러가 아니라** 수수료 하한이다(스타일 없는 조립 경로 보존).
+    assert _RR_POLICY.min_target_reward_fraction_for("swing") == pytest.approx(
+        _RR_POLICY.min_target_reward_fraction
+    )
+    assert _RR_POLICY.min_target_reward_fraction_for(None) == pytest.approx(
+        _RR_POLICY.min_target_reward_fraction
+    )
+
+
+def test_fee_floor_still_wins_when_it_is_the_larger_of_the_two():
+    # RR 항이 수수료 하한보다 작으면 하한은 내려가면 안 된다(max 이지 교체가 아니다).
+    policy = StructuralTargetPolicy(
+        round_trip_fee_fraction=0.0010,
+        max_cost_to_reward=0.33,
+        min_reward_to_risk=1.2,
+        stop_fraction_by_style={"scalp": 0.001},  # 1.2 × 0.1% = 0.12% < 0.303%
+    )
+    assert policy.min_target_reward_fraction_for("scalp") == pytest.approx(
+        policy.min_target_reward_fraction
+    )
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    (
+        {"min_reward_to_risk": -0.1},
+        {"min_reward_to_risk": float("nan")},
+        {"min_reward_to_risk": float("inf")},
+        {"stop_fraction_by_style": {"day": -0.01}},
+        {"stop_fraction_by_style": {"day": 1.0}},
+        {"stop_fraction_by_style": {"day": float("nan")}},
+        {"stop_fraction_by_style": {"  ": 0.01}},
+    ),
+)
+def test_invalid_rr_inputs_fail_at_construction_not_silently(kwargs):
+    with pytest.raises(ValueError):
+        StructuralTargetPolicy(**kwargs)
+
+
+def test_policy_is_hashable_and_compares_by_value():
+    twin = StructuralTargetPolicy(
+        round_trip_fee_fraction=0.0010,
+        max_cost_to_reward=0.33,
+        min_reward_to_risk=1.2,
+        stop_fraction_by_style={"scalp": 0.005, "day": 0.01},  # 삽입 순서만 다름
+    )
+    assert twin == _RR_POLICY
+    assert hash(twin) == hash(_RR_POLICY)
+    assert hash(StructuralTargetPolicy()) == hash(StructuralTargetPolicy())
+
+
+def test_rr_floor_pushes_selection_to_the_next_structure_per_style():
+    """도달가능성: 같은 후보 집합에서 스타일만 바꾸면 실제로 다른 목표가 선택된다."""
+    near = _level(LevelRole.RESISTANCE, 100.5, 100.6)    # +0.50%
+    mid = _level(LevelRole.RESISTANCE, 100.7, 100.8)     # +0.70%
+    far = _level(LevelRole.RESISTANCE, 101.5, 101.6)     # +1.50%
+    candidates = [near, mid, far]
+
+    def pick(style):
+        return nearest_target_clearing_cost(
+            candidates, reference=100.0, side=Side.LONG, policy=_RR_POLICY, style=style
+        )
+
+    assert pick("day") is far        # 0.50%·0.70% < 1.2% -> 다음 구조로 민다
+    assert pick("scalp") is mid      # 0.50% < 0.60% <= 0.70%
+    assert pick(None) is near        # 스타일 미지정 = 수수료 하한만 = 기존 거동
+    # scalp 에 0.70% 후보가 없으면 그 다음 구조까지 밀린다(거부가 아니다).
+    assert nearest_target_clearing_cost(
+        [near, far], reference=100.0, side=Side.LONG, policy=_RR_POLICY, style="scalp"
+    ) is far
+
+
+def test_rr_floor_mirrors_on_the_short_side():
+    near = _level(LevelRole.SUPPORT, 99.4, 99.5)   # -0.50%
+    far = _level(LevelRole.SUPPORT, 98.4, 98.5)    # -1.50%
+    assert nearest_target_clearing_cost(
+        [near, far], reference=100.0, side=Side.SHORT, policy=_RR_POLICY, style="day"
+    ) is far
+    assert nearest_target_clearing_cost(
+        [near, far], reference=100.0, side=Side.SHORT, policy=_RR_POLICY, style=None
+    ) is near
+
+
 def test_runtime_target_policy_prices_the_ladder_from_the_same_values():
     from auto_trade.scenario.geometry_primitives.ladder import LadderConfig
 

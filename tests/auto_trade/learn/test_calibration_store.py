@@ -1468,3 +1468,119 @@ def test_config_rebinds_only_while_no_graduation_evidence_is_committed(tmp_path)
     )
     with pytest.raises(ValueError, match="config digest mismatch"):
         calibration.SqliteCalibrationStore(path, config=_config())
+
+
+# ── 비용 꼬리(cost_r_tail) — 평균이 아니라 상위 분위 ────────────────────────────────
+
+
+def _cost_skewed_fills(costs, *, net_r: float = 0.5):
+    """One closed position per entry in ``costs``, each paying ``cost * 100`` in exit fees.
+
+    ``initial_risk_cash`` is the default 100, and the store computes ``cost_r = exit fees /
+    total_risk_cash``, so the cell's realized cost sample is exactly ``costs``.
+    """
+    fills = []
+    for index, cost in enumerate(costs):
+        opened = NOW + timedelta(seconds=index * 2)
+        position_id = f"cost-{index}:leg1:BTCUSDT:LONG"
+        fills.append(
+            _fill(
+                f"entry-{index}",
+                OrderAction.ENTRY,
+                1.0,
+                opened,
+                net_r=None,
+                position_id=position_id,
+            )
+        )
+        fills.append(
+            _fill(
+                f"close-{index}",
+                OrderAction.PROTECT,
+                1.0,
+                opened + timedelta(seconds=1),
+                net_r=net_r,
+                position_id=position_id,
+                fee_quote=cost * 100.0,
+            )
+        )
+    return tuple(fills)
+
+
+def _cost_statistics(tmp_path, costs):
+    path = tmp_path / f"cost-tail-{len(costs)}.sqlite3"
+    key = CellKey("A_pullback_swing", "trend", Side.LONG, "swing")
+    store = calibration.SqliteCalibrationStore(path, config=_config())
+    fills = _cost_skewed_fills(costs)
+    cut = max(fill.observed_at for fill in fills)
+    assert store.refresh_from_shadow_fills(
+        StaticShadowFillReader(fills, []), as_of=cut
+    ) == len(costs)
+    with store._connect() as connection:
+        observations = store._observations(connection, key, cut)
+    return store, key, cut, store._statistics(observations)
+
+
+def test_upper_order_statistic_never_interpolates_below_an_observed_cost():
+    """The q90 tail is an ORDER statistic: it is always a cost that was actually paid."""
+    skewed = [0.1, 0.1, 0.1, 0.1, 0.9]
+
+    assert calibration._upper_order_statistic(skewed, 0.9) == 0.9
+    assert calibration._upper_order_statistic([0.4], 0.9) == 0.4  # n=1 -> the sample itself
+    assert calibration._upper_order_statistic([0.1, 0.3], 0.9) == 0.3
+    # Every returned value is a member of the sample (no interpolated in-between value).
+    for size in range(1, 12):
+        sample = [index / 10.0 for index in range(size)]
+        assert calibration._upper_order_statistic(sample, 0.9) in sample
+
+
+def test_cost_tail_is_the_upper_quantile_not_the_mean(tmp_path):
+    """S: a mean cost published as ``cost_r_tail`` understates what the tail branch prices."""
+    _, _, _, stats = _cost_statistics(tmp_path, [0.1, 0.1, 0.1, 0.1, 0.9])
+
+    assert stats is not None
+    assert stats.mean_cost_r == pytest.approx(0.26)
+    assert stats.cost_r_tail == pytest.approx(0.9)
+    assert stats.cost_r_tail > stats.mean_cost_r
+
+
+def test_cost_tail_is_floored_at_the_mean_so_the_edge_identity_cannot_break(tmp_path):
+    """A heavy tail can put the q90 ORDER statistic below the arithmetic mean.
+
+    costs = eight 0.0, then 1.0 and 1000.0 -> mean 100.1 but sorted[8] = 1.0. Publishing 1.0 as the
+    "tail" would claim the pessimistic branch is CHEAPER than the average trade, and it would break
+    ``EdgeEstimate``'s ``net_r_lcb <= net_r_mean`` invariant. The floor keeps both honest.
+    """
+    costs = [0.0] * 8 + [1.0, 1000.0]
+    _, _, _, stats = _cost_statistics(tmp_path, costs)
+
+    assert stats is not None
+    assert calibration._upper_order_statistic(costs, 0.9) == 1.0
+    assert stats.mean_cost_r == pytest.approx(100.1)
+    assert stats.cost_r_tail == pytest.approx(100.1)  # floored at the mean, not 1.0
+
+
+def test_published_edge_prices_the_cost_tail_in_its_lower_bound(tmp_path):
+    """``lookup`` publishes the tail and keeps every ``EdgeEstimate`` invariant exact."""
+    store, key, cut, stats = _cost_statistics(tmp_path, [0.1, 0.1, 0.1, 0.1, 0.9])
+    store.record_monotonicity_verification(
+        key,
+        verified=True,
+        data_as_of=cut,
+        observed_at=cut + timedelta(seconds=1),
+        evidence_digest="cost-tail-proof-v1",
+    )
+
+    edge = _lookup(store, key, cut + timedelta(seconds=2))
+
+    assert edge.graduated is True
+    assert stats is not None
+    assert edge.cost_r == pytest.approx(stats.mean_cost_r)
+    assert edge.cost_r_tail == pytest.approx(stats.cost_r_tail)
+    assert edge.cost_r_tail > edge.cost_r
+    # The dataclass already enforces these; asserting them here documents WHICH pair of fields the
+    # tail was allowed to move (net_r_lcb down, gross_r_lcb untouched).
+    assert edge.gross_r_lcb == pytest.approx(stats.shrunk_lcb + stats.mean_cost_r)
+    assert edge.net_r_lcb == pytest.approx(edge.gross_r_lcb - edge.cost_r_tail)
+    assert edge.net_r_lcb < stats.shrunk_lcb  # the tail premium bit
+    assert edge.net_r_lcb <= edge.net_r_mean

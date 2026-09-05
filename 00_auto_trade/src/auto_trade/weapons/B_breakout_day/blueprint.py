@@ -153,7 +153,11 @@ class BreakoutDayBlueprint(ScenarioBlueprint):
                 raise BlueprintCannotMaterialize("opinion_anchor_not_broken")
             # 비용 하한 위 최근접 목표(SSOT=structural_target) — 하한 안쪽은 수수료가 먹는다.
             target = nearest_target_clearing_cost(
-                targets, reference=mark, side=Side.LONG, policy=target_policy
+                targets,
+                reference=mark,
+                side=Side.LONG,
+                policy=target_policy,
+                style=opinion.style,
             )
             boundary = entry.lo - max(entry.uncertainty, 1e-12) if entry else 0.0
             claim = "accepted breakout retests former resistance as support"
@@ -171,7 +175,11 @@ class BreakoutDayBlueprint(ScenarioBlueprint):
                 raise BlueprintCannotMaterialize("opinion_anchor_not_broken")
             # 비용 하한 위 최근접 목표(SSOT=structural_target) — 하한 안쪽은 수수료가 먹는다.
             target = nearest_target_clearing_cost(
-                targets, reference=mark, side=Side.SHORT, policy=target_policy
+                targets,
+                reference=mark,
+                side=Side.SHORT,
+                policy=target_policy,
+                style=opinion.style,
             )
             boundary = entry.hi + max(entry.uncertainty, 1e-12) if entry else 0.0
             claim = "accepted breakdown retests former support as resistance"

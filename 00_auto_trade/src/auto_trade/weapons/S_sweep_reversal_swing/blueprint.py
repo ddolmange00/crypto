@@ -76,6 +76,7 @@ class SweepReversalSwingBlueprint(ScenarioBlueprint):
                     if lv.kind is _LEVEL_KIND and lv.lo > mark
                 ],
                 reference=mark, side=Side.LONG, policy=target_policy,
+                style=opinion.style,
             )
             boundary = entry.lo - max(2 * entry.uncertainty, 1e-12) if entry else 0.0
             claim = "sell-side liquidity sweep reclaims the range support edge"
@@ -90,6 +91,7 @@ class SweepReversalSwingBlueprint(ScenarioBlueprint):
                     if lv.kind is _LEVEL_KIND and lv.hi < mark
                 ],
                 reference=mark, side=Side.SHORT, policy=target_policy,
+                style=opinion.style,
             )
             boundary = entry.hi + max(2 * entry.uncertainty, 1e-12) if entry else 0.0
             claim = "buy-side liquidity sweep rejects the range resistance edge"

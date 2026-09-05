@@ -163,3 +163,30 @@ tags: [crypto, v3, audit, weapons, observe, manage, market-view, surgery]
 **LLM 수렴 과정(정직 기록)**: 재생성 6회 — ①임의 키 3종 → 스키마 ②근거 id 에 전략명 → enum ③영어 → 한국어 검증+피드백 ④80,000(뉴스 "80K" 축약) → k/m/b 확장 ⑤79,000·⑥79,600(반올림 단위만 바뀜) → 규칙 문장으로는 수렴 안 함 → **검증기의 관측 숫자 집합(164개)을 CITABLE_NUMBERS 로 프롬프트에 직접 제시** + …000/…500 반올림 인정. 결과: 7회차 실행에서 3회차 시도 통과 → **gemma4:12b 한국어 브리핑 저장(02:24Z)**, 데스크 `/api/briefing.ai` = model gemma4:12b · stale False · last_error None. 다른 생산자: manage_shadow 1건 생성 OK · trade_review 대상 없음(정상). `ollama_client` 의 `num_ctx 20,480` 은 aibrain/control 세션의 공유 계약(다른 num_ctx 호출이 모델을 재적재시키는 실측)을 그대로 커밋에 포함.
 
 **WS 코더(편집 전용) 결과**: `SUBSCRIBED_STREAMS` 단일 목록 · 종류별 침묵 창(`max(300s, 2×발행주기)`, kline_15m 1800s) · 무배달 종류는 다음 재연결부터 구독 제외 + WARN 1회 · 전부 침묵이면 전량 재구독 · `live_quote_mid`(라벨 필수, REST 폴백 없음) · manage `_arm_stop` 손실측 가드만 live mid 로 교체. **프레임 mark 교체는 정직하게 보류** — `ManageFrame.mark_price`/`max_favorable_r` 은 decision record 의 `available_at`(=watermark) 에 digest 되므로 watermark 이후 수신 호가를 넣으면 09 원장 lookahead(S0 클래스). 해제 경로 = manage 틱이 자기 PIT 프레임을 발행하도록 재설계(별도 슬라이스).
+
+## 10. 분석 알고리즘 전수 감사 — 대표님 "지지·저항선이 미친듯이 촘촘 · 차트분석·지표분석·예측 알고리즘 전부 뜯어 타당성·개선·더 좋은 방법 조사해 업데이트" (09-05 12:00~13:30 KST)
+
+**편성**: quant-reviewer 3렌즈(opus, read-only) = ①레벨/S-R ②지표·레짐·수급 ③예측·점수·캘리브레이션 → lead 측정 → 코더 5(opus, 편집 전용·셸 금지, 파일 소유 분리) → lead 회귀 1회. 모델-독립 채널 미사용(self-reviewed, no cross-model — 신호·수식 변경 P1/P2/P4 는 측정 결과로 **기각·보류**했으므로 코드에 반영된 것은 계약·비용·이원화 교정만).
+
+**측정 먼저(§3-N — 렌즈 가설을 숫자로 대조)**
+- **밀도의 실체(U-1/U-3, BTC·ETH·SOL 라이브)**: 데스크 차트가 그리던 것 = 봇 레벨북 원시 레벨 최근접 10+10+8. 그중 6/10 이 **1h SWING 2-터치 선**(0.1~0.4% 간격). 원시 개수 = 1h swing 17~22 · 4h swing 6~10 · HVN TF당 1~3. 프로미넌스 θ 게이트(렌즈 R3 제안)는 **무효**: 1h swing prominence_atr 최소 1.1, θ=2 에서도 22→20. k 스윕 = BTC 1h k=2 22(3터치+ 14) · k=3 13(7) · k=4 8(5) · k=5 7(2). **k·터치 하한은 파라미터 판정(효과 미측정)이라 코드 미변경, 대표님 판정 항목으로 올림.**
+- **06 24h census**(risk_decisions): allowed 4 / deny 452 — `size_below_economic_floor` 282 는 **전부 09-04 04~09 UTC**(레그당 증거금 다이얼 활성·재기동 전, margin_capacity 30 USDT 바인딩) → 이미 해소. 09-04 22 UTC 이후 활성 deny = `reward_to_risk_below_floor` 12(L1 10·A5·A6) + fee floor 1 → 04 목표 하한을 06 자(RR×무장스톱)와 결속하는 것이 정확한 다음 레버.
+- **레짐 축 census**(신설 `scripts/analysis/regime_axis_census.py`, 6심볼×1,018 H1): ADX decisive 75~79% · Hurst 0.1~0.4%(SOL 34%, ADX 합치 57%=동전) · **Lo-MacKinlay VR(q=8) 강건 z* decisive 0.0%**(렌즈 P2 "Hurst→VR 대체" **기각** — 같은 창에선 VR 도 死축) · ER(14)≥p80 의 ADX 추세진입 선행 중앙값 0~1봉(렌즈 P1 "ADX 26봉 지연→ER 축" **미지지**). 축 교체 근거 없음 → 비용 결함(리플레이 Hurst 21회/프레임)만 제거.
+- **점수 캘리브레이션**(신설 `scripts/analysis/score_calibration.py`, PIT visible_at 조인): 짝 33건(점수 시나리오 5,943 중) · structure ρ=0.15 n=26 평균 −0.42R · 전 그룹 표본부족. 현 점수는 실현 R 을 예측한다는 증거 없음 — 2주 표본 후 재측정.
+
+**반영(코더 5 + lead 마감, 회귀 = tests 전체 PASS, 변경 파일 ruff 0)**
+1. **레벨북 교차-TF 동종 병합**(`levels/book.py`): 같은 kind(SWING↔SWING, HVN↔HVN, POC/LVN) 이 여러 TF 창에서 같은 가격에 발행되면 하나로 — swing `_cluster` 와 같은 2조건(대표가 간격≤분리거리 ∧ 합집합 스팬≤분리거리), 자 = 관측 도메인 1개, 앵커 = 최저속 TF 멤버의 **실좌표**, touch_count=max(합산 금지: 4h 피벗봉이 1h 피벗봉을 포함), provenance 최저속 우선 정렬 + `metadata.confluence/merged_timeframes`. kind 는 절대 넘지 않음(소비자 kind 필터 보존). `query.level_horizon_seconds` slowest-wins 가 계약→실거동. 새 상수 0.
+2. **04 목표 하한 = 06 자**(`structural_target.py` `StructuralTargetPolicy.min_reward_to_risk`+`stop_fraction_by_style`, bootstrap 주입 = `limits.min_reward_to_risk`·`style_base_r/target_notional_fraction` → day 1.2%·swing 1.2%·scalp 0.6%): `nearest_target_clearing_cost(..., style=)` — **13 무기 + pattern_retest + R_gex 핀 전부** 배선(코더가 8종 하고 멈춘 것을 lead 가 §3-K 로 전수 마감). 검증 경로(geometry.validate·entry/manage_execution·risk/management)는 수수료 하한 유지(선택>검증 = 안전 방향, 문서화).
+3. **day/swing TP 후보 H1+ 필터**(A5·A6·BM3, `query.level_meets_min_timeframe` 공개) — 3m/5m 매물대가 day/swing TP 되는 경로 차단. scalp(BM2·RF1·RF3·RF4·RF6)는 의도적 무필터(주석).
+4. **레짐 리플레이 = ADX 축 단독**(`conditions.py` P3): 프레임당 Hurst 21→1, 480봉 경계 넘김이 만들던 가짜 revision 제거. 라벨표 단일화(`_regime_from_axes`).
+5. **앵커 bias 흐름 부호 = `bar_delta_ratio`**(P6): `h1_delta_z` 는 자기 분포 대비 상대값이라 추세 중 순매수 봉이 z<0 → NEUTRAL 붕괴 경로 제거. `MarketViewInput.h1_delta_ratio` 신설, z 는 census 용 보존(문서 정정).
+6. **RSI 무변동 창 → None**(봇 `wilder_rsi` + 데스크 `_rsi14`, 7 소비자 None 처리 확인) · **H4 공급 바닥**(`MARKET_VIEW_H4_MIN_HISTORY_BARS`=150, A6 로스터 의존 제거) · level_regime 문서 [0,1] · desk `_gk_variance` 음수 가드.
+7. **학습**: `cost_r_tail` = q90 상위 순서통계(평균 바닥, `net_r_lcb` 재유도로 EdgeEstimate 4 불변식 유지) · `edge_sizing(..., execution_cost_tail_r=)` 3 호출자에 04 feasibility tail 배선(자기참조 게이트 제거) · `PositionOutlook.n_groups` 커버리지 · `derive_shrinkage_k` EPV/n_eff 편향 문서. **미반영 = n<2 LCB 거부**(테스트 5건이 n=1 arm 을 전제 — 별도 슬라이스).
+8. **데스크**: 차트 구조층 = **zones**(≤5/측, 합류·터치 가중 선), 마이크로층 = micro zones, 노드 = 1h+만, 0.0006 매직 → 서버 `separation_fraction` · `_cluster_live_zones` 2조건+스팬 캡 2×gap(표시용 미검증 prior) · `_live_level_config()` = 수수료 다이얼 SSOT · 방향 판독 flow 그룹 = 직전 확정봉 `delta_ratio`(영구 ABSTAIN 해소, 도달성 테스트 3건) · payoff 정의 = daily_self_review(승>0·패<0·본전 분리).
+
+**대표님 판정 항목(코드 미변경, 데이터 첨부)**
+- 1h SWING 밀도 자체: `swing_pivot_k` 2→3 이면 1h 선 22→13(BTC)·20→13(ETH)·17→7(SOL), 또는 구조 TP 앵커에 touch≥3 요구. 두 안 모두 P&L 효과 미측정 — 표본 없이 바꾸면 §3-N 위반. 제 추천 = 병합+표시 교정(반영됨)으로 2주 관찰 후 k 판정.
+- 예측 렌즈 정책급: `bootstrap_mult`(부트스트랩 사이즈 1.0 > 졸업 C밴드 0.6~0.7 역전 — 사이즈 축소 방향) · walk-forward monotonicity 히스테리시스(학습 루프 정책, 모델독립 REFUTE 필요) · 밴드 연속 매핑·deflated threshold.
+- 거부(측정으로): Hurst→VR 대체 · ER 추세축 추가 · RS 베타잔차(원장 두 서열 비교 후에만).
+
+**남은 위험**: 새 상수 = `_COST_TAIL_QUANTILE` 0.9 · 데스크 스팬 캡 2× (둘 다 미검증 prior 표기+테스트) · RR 결속은 04 가 tail·티어 배수를 모르므로 06 이 여전히 권위(04 는 사전필터) · `h1_delta_z` 는 src 소비자 0(census 전용 필드).

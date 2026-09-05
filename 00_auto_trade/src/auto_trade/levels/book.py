@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import math
 from types import MappingProxyType
-from typing import List, Mapping, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, TypeVar
 
 from auto_trade.levels.config import LevelConfig
 from auto_trade.levels.models import (
@@ -18,8 +18,16 @@ from auto_trade.levels.models import (
     LevelRole,
 )
 from auto_trade.levels.naked_poc import build_naked_poc_facts
-from auto_trade.levels.profile import VolumeNode, build_volume_profile
-from auto_trade.levels.query import STRUCTURAL_MIN_TIMEFRAME, timeframe_rank_seconds
+from auto_trade.levels.profile import (
+    VolumeNode,
+    build_volume_profile,
+    structure_separation_distance,
+)
+from auto_trade.levels.query import (
+    STRUCTURAL_MIN_TIMEFRAME,
+    level_horizon_seconds,
+    timeframe_rank_seconds,
+)
 from auto_trade.levels.round_grid import RoundLevelFact, build_round_levels
 from auto_trade.levels.swing import SwingLevelFacts, build_swing_levels
 from auto_trade.observe.health import DataHealthState
@@ -154,6 +162,170 @@ def _publishes_swing(timeframe: Timeframe) -> bool:
     return timeframe_rank_seconds(timeframe) >= timeframe_rank_seconds(
         STRUCTURAL_MIN_TIMEFRAME
     )
+
+
+#: One numeric evidence slot (``touch_count`` is int, the shares are float) — the combine helpers
+#: below must preserve that type instead of widening every slot to float.
+_Evidence = TypeVar("_Evidence", int, float)
+
+
+def _provenance_rank(provenance: LevelProvenance) -> int:
+    """Ordering rank of ONE provenance timeframe; an unparseable cadence ranks last (``-1``).
+
+    Fail-closed on purpose: an unrankable timeframe must never decide which provenance leads a
+    merged level (the display consumers read ``provenance[0]``), and ``query._timeframe_ok``
+    already excludes unrankable levels from structural reads.
+    """
+    try:
+        return timeframe_rank_seconds(Timeframe(provenance.timeframe))
+    except ValueError:
+        return -1
+
+
+def _merge_anchor(levels: Sequence[Level]) -> Level:
+    """The member whose COORDINATES the merged level keeps — slowest horizon, then strongest.
+
+    The representative is a member, not an arithmetic mean: a merged level must still sit on a
+    price the market actually printed (the same stance as ``levels/swing``'s cluster band). Full
+    tie-break chain (horizon -> strength -> mid -> id) so a replay of one frame rebuilds the same
+    book byte-for-byte.
+    """
+
+    def key(level: Level) -> Tuple[int, float, float, str]:
+        horizon = level_horizon_seconds(level)
+        return (
+            -(horizon if horizon is not None else -1),
+            -level.base_strength,
+            level.mid,
+            level.id,
+        )
+
+    return min(levels, key=key)
+
+
+def _optional_max(values: Iterable[Optional[_Evidence]]) -> Optional[_Evidence]:
+    present = [value for value in values if value is not None]
+    return max(present) if present else None
+
+
+def _optional_min(values: Iterable[Optional[_Evidence]]) -> Optional[_Evidence]:
+    present = [value for value in values if value is not None]
+    return min(present) if present else None
+
+
+def _merged_level(members: Sequence[Level]) -> Level:
+    """Fuse one cluster of same-kind levels into the single structure they describe.
+
+    Evidence is combined as FACTS ABOUT ONE PRICE, not as a sum of independent observations —
+    ``touch_count`` takes the MAX because a 4h pivot bar physically contains the 1h pivot bars that
+    made the same touch (summing would double-count one event and inflate ``base_strength``'s
+    countable basis for every downstream read). ``age_bars`` takes the min (the freshest window that
+    still sees the level), the [0,1] shares take the max, ``source_families`` unions.
+    """
+    anchor = _merge_anchor(members)
+    lo = min(level.lo for level in members)
+    hi = max(level.hi for level in members)
+    # Slowest-first, stable: the display surfaces (``app/scan._level_summary``,
+    # ``scripts/ops/desk_data._live_level_item``) read ``provenance[0].timeframe`` as THE timeframe
+    # of the level, and ``query.level_horizon_seconds`` already means slowest-wins.
+    provenance = tuple(
+        sorted(
+            (item for level in members for item in level.provenance),
+            key=lambda item: -_provenance_rank(item),
+        )
+    )
+    return Level(
+        id=anchor.id,
+        symbol=anchor.symbol,
+        role=anchor.role,
+        kind=anchor.kind,
+        lo=lo,
+        mid=anchor.mid,
+        hi=hi,
+        base_strength=max(level.base_strength for level in members),
+        uncertainty=(hi - lo) / 2.0,
+        evidence=LevelEvidence(
+            volume_share=_optional_max(level.evidence.volume_share for level in members),
+            touch_count=_optional_max(level.evidence.touch_count for level in members),
+            age_bars=_optional_min(level.evidence.age_bars for level in members),
+            prominence_atr=_optional_max(level.evidence.prominence_atr for level in members),
+            source_families=frozenset(
+                family for level in members for family in level.evidence.source_families
+            ),
+            liquidation_density=_optional_max(
+                level.evidence.liquidation_density for level in members
+            ),
+        ),
+        provenance=provenance,
+        metadata={
+            **dict(anchor.metadata),
+            "confluence": len(members),
+            "merged_timeframes": tuple(item.timeframe for item in provenance),
+        },
+    )
+
+
+def _merge_same_kind_across_timeframes(
+    levels: Sequence[Level], *, separation: float
+) -> Tuple[Level, ...]:
+    """Same price + same kind, published by several windows = ONE level (2026-09-05).
+
+    실측(2026-09-05, 6심볼 라이브 북): 4h/1d SWING 선과 1h SWING 선이 같은 가격에 각각 발행되고,
+    15m/1h/4h VPVR_HVN 노드도 같은 가격에 각각 실려 데스크 존 합류가 한 가격대당 중복 멤버 2~6개로
+    읽혔다. 이 중복은 정보가 아니라 **같은 구조를 여러 창에서 본 것**이다(``query.
+    level_horizon_seconds`` 가 이미 "3m 과 4h 양쪽에서 확인된 노드는 4h 노드다"라고 계약해 두었고,
+    지금까지 그 계약을 실현하는 생산자가 없었다).
+
+    규칙은 ``levels/swing._cluster`` 와 **같은 2조건 평균-연결**이다(신설 임계 0개):
+      (1) 대표가 간격 <= 분리 거리 — "두 대표가는 같은 가격이다"
+      (2) 합집합 스팬(max hi − min lo) <= 분리 거리 — "합쳐도 여전히 하나의 구조다"
+    조건 (2)가 캡이라 병합이 밴드를 수수료보다 두껍게 만들 수 없다(터치 판정·스톱이 헐거워지는
+    경로 차단). 자기 밴드만으로 이미 분리 거리를 넘는 레벨은 어떤 병합도 통과하지 못하고 홀로
+    남는다 — fail-closed.
+
+    **kind 는 절대 넘지 않는다.** 소비자의 kind 필터(``manage/payoff._MAJOR_ANCHOR_KINDS`` =
+    VPVR 집합, 무기 A/B/S 의 ``_LEVEL_KIND = SWING``)가 계보를 구분하는 유일한 축이므로, 같은
+    가격의 SWING 선과 HVN 노드는 여전히 별개 레벨로 남는다.
+
+    결정론: 그룹은 kind 값 순, 멤버는 (mid, id) 순으로 정렬해 시작하고 인접 쌍만 병합하므로
+    (동률 간격은 낮은 인덱스 우선) 같은 입력은 같은 책을 만든다. 병합이 하나도 일어나지 않으면
+    원본 ``Level`` 객체를 그대로 돌려준다(byte-identity 보존).
+    """
+    if not math.isfinite(separation) or separation <= 0:
+        return tuple(levels)
+    by_kind: Dict[LevelKind, List[Level]] = {}
+    for level in levels:
+        by_kind.setdefault(level.kind, []).append(level)
+    merged: List[Level] = []
+    for kind in sorted(by_kind, key=lambda item: item.value):
+        clusters: List[List[Level]] = [
+            [level] for level in sorted(by_kind[kind], key=lambda level: (level.mid, level.id))
+        ]
+        while len(clusters) > 1:
+            best_index: Optional[int] = None
+            best_gap = math.inf
+            for index in range(len(clusters) - 1):
+                left, right = clusters[index], clusters[index + 1]
+                gap = _merge_anchor(right).mid - _merge_anchor(left).mid
+                if gap > separation or gap >= best_gap:
+                    continue
+                union = left + right
+                span = max(level.hi for level in union) - min(level.lo for level in union)
+                if span > separation:
+                    continue
+                best_index, best_gap = index, gap
+            if best_index is None:
+                break
+            # Adjacent-only merging keeps the cluster list price-ordered (each cluster is a
+            # contiguous segment of the mid-sorted input), which is what makes the representative
+            # gap non-negative and the loop terminating (one cluster fewer per pass).
+            clusters[best_index : best_index + 2] = [
+                clusters[best_index] + clusters[best_index + 1]
+            ]
+        merged.extend(
+            cluster[0] if len(cluster) == 1 else _merged_level(cluster) for cluster in clusters
+        )
+    return tuple(merged)
 
 
 def _empty_book(
@@ -294,6 +466,23 @@ def build_level_book(snapshot: SymbolSnapshot, config: LevelConfig) -> LevelBook
                 bin_size=profile.bin_size,
             )
         )
+
+    # ── 교차-TF 동종 병합 (2026-09-05) — 위 abstain 루프 뒤, 정렬 앞 ──
+    # 자는 **하나**다: TF 별 윈도는 각자 조금씩 다른 분리 거리를 갖지만(실측 2026-09-05 BTC:
+    # 1h 79.2 vs 4h 72.4), 병합은 책 전체에 걸친 하나의 술어라야 한다 — TF 마다 자가 다르면
+    # "A 는 B 와 병합인데 B 는 A 와 아님" 같은 비대칭이 생기고 결과가 순회 순서에 의존한다.
+    # 그래서 라운드 격자와 같은 관측 도메인(전 TF 확정봉 최저~최고)으로 거리를 1회만 잰다.
+    # 도메인이 없으면(캔들 0) 병합도 없다 — 없는 척도로 구조를 합치지 않는다.
+    domain = _observed_domain(structural_candles)
+    if domain is not None:
+        merge_separation = structure_separation_distance(domain[0], domain[1], config)
+        supports = list(
+            _merge_same_kind_across_timeframes(supports, separation=merge_separation)
+        )
+        resistances = list(
+            _merge_same_kind_across_timeframes(resistances, separation=merge_separation)
+        )
+        nodes = list(_merge_same_kind_across_timeframes(nodes, separation=merge_separation))
 
     supports.sort(key=lambda level: level.mid, reverse=True)
     resistances.sort(key=lambda level: level.mid)

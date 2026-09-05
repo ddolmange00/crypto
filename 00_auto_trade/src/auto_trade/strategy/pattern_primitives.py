@@ -365,6 +365,15 @@ def wilder_rsi(values: Sequence[float], period: int) -> Optional[float]:
     Extracted from the L4 weapon's local ``_wilder_rsi`` (byte-parity) so band-fade
     weapons reuse one RSI definition; L4 migrated onto this organ 2026-08-04 (T3 투어)
     and the local copy is gone.
+
+    ZERO DISPERSION ABSTAINS (2026-09-05, quant audit P9). A window whose closes never move
+    (halted alt, frozen feed, a stub series) has ``average_gain == average_loss == 0``: the
+    RS ratio is 0/0, undefined. The byte-parity code answered ``100.0`` — the MAXIMUM
+    overbought reading — so a dead tape read as the most extreme momentum the organ can
+    report, and the six consumers' ``rsi >= 70`` / ``rsi <= 30`` branches judged on it.
+    A flat window is now an ABSTAIN (``None``), matching every other organ in this tree
+    (``observe/robust_stats.robust_zscore`` returns ``None`` at MAD 0). ``100.0`` is kept for
+    the case it genuinely means — gains with NO losses at all in the window.
     """
     if isinstance(period, bool) or not isinstance(period, int) or period < 2:
         raise ValueError("RSI period must be an integer of at least two")
@@ -378,6 +387,8 @@ def wilder_rsi(values: Sequence[float], period: int) -> Optional[float]:
     for gain, loss in zip(gains[period:], losses[period:]):
         average_gain = ((period - 1) * average_gain + gain) / period
         average_loss = ((period - 1) * average_loss + loss) / period
+    if average_gain == 0 and average_loss == 0:
+        return None  # no dispersion -> no reading (see the docstring's 2026-09-05 note)
     if average_loss == 0:
         return 100.0
     ratio = average_gain / average_loss

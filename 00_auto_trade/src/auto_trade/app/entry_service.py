@@ -267,7 +267,11 @@ class EntryPreparationService:
             sizing_reference=sizing_reference,
         )
         try:
-            evaluated_arming_state = edge_sizing(edge, limits).arming_state
+            # Same tail 06 sized against — a verdict record whose ``arming_state`` was computed
+            # against a different cost than the decision would be a lying audit trail.
+            evaluated_arming_state = edge_sizing(
+                edge, limits, execution_cost_tail_r=feasibility.conservative_cost_tail_r
+            ).arming_state
         except ValueError:
             evaluated_arming_state = "unconfigured"
         if not decision.allowed:

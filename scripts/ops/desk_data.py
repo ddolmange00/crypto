@@ -426,6 +426,9 @@ def _levels_kr(levels: dict, mark: float | None) -> dict:
             if isinstance(price, (int, float)) and isinstance(mark, (int, float)) and mark:
                 distance = (price - mark) / mark * 100.0
             seconds = _tf_seconds(item.get("timeframe"))
+            # 구조 여부는 **근거 중 가장 느린 시간축**으로 본다 — 교차-TF 병합 레벨(1h+4h)을
+            # 대표 TF 하나로 판정하면 차트 구간층(같은 잣대)과 표가 어긋난다.
+            slowest = _zone_item_rank_seconds(item)
             out.append({
                 "price": price,
                 "low": item.get("low"),
@@ -433,8 +436,12 @@ def _levels_kr(levels: dict, mark: float | None) -> dict:
                 "kind": LEVEL_KIND_KR.get(item.get("kind"), item.get("kind")),
                 "strength": item.get("strength"),
                 "timeframe": item.get("timeframe"),
+                # 교차-TF 병합 레벨의 근거 전량(예: 1h+4h)과 합류 수 — 원시 앵커 표가
+                # 대표 TF 하나로 접어 보여 근거를 잃지 않게 그대로 통과시킨다.
+                "timeframes": _zone_item_timeframes(item),
+                "confluence": item.get("confluence") or 1,
                 "tf_seconds": seconds,
-                "structural": bool(seconds is not None and seconds >= _STRUCTURAL_FLOOR_S),
+                "structural": slowest >= _STRUCTURAL_FLOOR_S,
                 "role": role,
                 "distance_pct": round(distance, 3) if distance is not None else None,
                 "source_close_at": item.get("source_close_at"),
@@ -2246,7 +2253,47 @@ _LIVE_KLINE_TTL_S = 12.0  # 관찰탭 poll 주기와 맞춰 forming progress/RSI
 # receives only its last 120 rows; the live Desk level plane fetches enough closed
 # history for the same H1/H4 geometry the bot uses when it is running.
 _LIVE_LEVEL_LIMITS = dict(_CHART_TFS)
-_LIVE_LEVEL_CONFIG = LevelConfig()
+#: 표시용 LevelConfig 재해석 주기(초). ``_runtime_tuning_value`` 는 호출마다 파일을 읽으므로
+#: 관찰 폴링(12초)마다 심볼×레벨 경로에서 재읽기를 하지 않도록 짧게 캐시한다 — 다이얼을
+#: 바꾸면 이 시간 안에 화면이 따라온다.
+_LIVE_LEVEL_CONFIG_TTL_S = 30.0
+
+
+def _live_level_config() -> LevelConfig:
+    """봇과 같은 수수료 자로 세운 표시용 ``LevelConfig``.
+
+    구 구현은 모듈 상수 ``LevelConfig()`` 였다 — 즉 코드 기본값(왕복 0.10%)에 고정이라,
+    봇이 ``execution.taker_fee_rate`` 다이얼을 올려도 데스크만 더 촘촘한 잣대로 구조를
+    승격시켰다(같은 화면 두 자 = 이원화). 봇 SSOT 는 ``app/bootstrap`` 이 주입하는
+    ``min_structure_separation_fraction = round_trip_fee_fraction`` (= taker × 2, 값의
+    출처는 ``app/fees``)이므로 여기서도 같은 다이얼·같은 기본값을 읽는다.
+
+    ``auto_trade.app.fees`` 는 execute/effect_store 그래프를 함께 끌고 오므로 데스크의 다른
+    ``auto_trade.app.*`` 소비처와 같이 함수 안에서 지연 import 한다.
+    """
+
+    def build() -> LevelConfig:
+        from auto_trade.app.fees import DEFAULT_TAKER_FEE_RATE
+        from auto_trade.infra.config import EXECUTION_TAKER_FEE_KEY
+
+        taker = _runtime_tuning_value(EXECUTION_TAKER_FEE_KEY, DEFAULT_TAKER_FEE_RATE)
+        try:
+            return LevelConfig(min_structure_separation_fraction=2.0 * taker)
+        except ValueError:
+            # 다이얼이 LevelConfig 범위 밖(예: 0)이면 봇도 같은 값에서 부팅을 거부한다.
+            # 그런 파일로는 '봇이 실제로 쓰는 자'가 존재하지 않으므로 코드 기본값으로 그린다.
+            return LevelConfig()
+
+    config = _cached("live-level-config:v1", _LIVE_LEVEL_CONFIG_TTL_S, build)
+    if not isinstance(config, LevelConfig):
+        # build() 가 값 오류를 스스로 흡수하므로 여기 오는 경우는 수수료 SSOT import 실패뿐이다.
+        # None 을 그대로 흘리면 구조 평면이 'config=None' 으로 죽으므로 사유를 실어 올린다.
+        raise RuntimeError(
+            _cached_reason("live-level-config:v1") or "표시용 LevelConfig 를 만들지 못했습니다"
+        )
+    return config
+
+
 # Binance USD-M perpetuals began after this bound.  Asking the range producer
 # from a pre-listing instant lets the response prove the first available bar
 # instead of maintaining a fragile per-symbol launch-date table.  D1 keeps the
@@ -2479,7 +2526,7 @@ def _historical_daily_structure(
         series,
         timeframe=Timeframe.D1.value,
         watermark=last_closed_at,
-        config=_LIVE_LEVEL_CONFIG,
+        config=_live_level_config(),
     )
     items = [_historical_swing_item(fact, float(mark)) for fact in facts]
     supports = sorted(
@@ -2519,8 +2566,16 @@ def _historical_daily_structure(
 
 
 def _live_level_item(level, mark: float, timeframe_closes: dict[str, float]) -> dict:
+    """LevelBook 레벨 → 표시 항목. 교차-TF 병합 레벨은 근거 시간축을 전부 나른다.
+
+    ``provenance[0]`` 는 대표 시간축이다(book 이 같은 종류의 교차-TF 중복을 병합한 뒤로는
+    느린 시간축이 앞에 온다). 병합된 레벨을 '1h 하나'로 접어 보여주면 화면이 근거를 잃으므로
+    ``timeframes``(전 근거)와 ``confluence``(합류 수)를 함께 싣는다.
+    """
     provenance = level.provenance[0] if level.provenance else None
     timeframe = provenance.timeframe if provenance is not None else None
+    timeframes = [p.timeframe for p in level.provenance]
+    confluence = level.metadata.get("confluence")
     return {
         "price": level.mid,
         "low": level.lo,
@@ -2529,6 +2584,14 @@ def _live_level_item(level, mark: float, timeframe_closes: dict[str, float]) -> 
         "role": level.role.value,
         "strength": level.base_strength,
         "timeframe": timeframe,
+        "timeframes": timeframes,
+        # 병합 레벨은 book 이 metadata['confluence'] 를 싣는다 — 없으면 근거 시간축 개수가
+        # 곧 합류 수다(미병합 = 1). 0/None 을 '합류 없음'으로 위장하지 않는다.
+        "confluence": (
+            int(confluence)
+            if isinstance(confluence, int) and not isinstance(confluence, bool) and confluence >= 1
+            else max(1, len(timeframes))
+        ),
         "source_close_at": timeframe_closes.get(timeframe),
         "touch_count": level.evidence.touch_count,
         "age_bars": level.evidence.age_bars,
@@ -2537,39 +2600,73 @@ def _live_level_item(level, mark: float, timeframe_closes: dict[str, float]) -> 
     }
 
 
+def _zone_item_timeframes(item: dict) -> list[str]:
+    """표시 항목의 근거 시간축 — 병합 레벨은 ``timeframes``, 나머지는 ``timeframe`` 하나.
+
+    저장 스냅샷처럼 ``timeframes`` 가 목록이 아닐 수 있는 입력도 받으므로 형을 확인한다
+    (문자열을 순회해 '1','h' 로 쪼개면 시간축 판독이 조용히 0 이 된다).
+    """
+    values = item.get("timeframes")
+    if not isinstance(values, (list, tuple)):
+        values = [item.get("timeframe")] if item.get("timeframe") else []
+    return [str(tf) for tf in values if tf]
+
+
+def _zone_item_rank_seconds(item: dict) -> int:
+    """항목이 가진 가장 느린 시간축의 초. 판독 불가는 0(=가장 빠른 쪽)으로 fail-closed."""
+    return max((_tf_seconds(tf) or 0 for tf in _zone_item_timeframes(item)), default=0)
+
+
+def _zone_representative(members: list[dict]) -> dict:
+    """구간의 대표 항목 = 가장 느린 시간축, 동률이면 강도가 큰 쪽(봇 book 의 병합 규칙과 동일)."""
+    return max(members, key=lambda item: (_zone_item_rank_seconds(item), float(item.get("strength") or 0.0)))
+
+
 def _cluster_live_zones(
     items: list[dict], mark: float, role: str, *, structural: bool = True
 ) -> list[dict]:
     """Merge cross-timeframe display bands with the LevelBook fee-separation ruler.
 
-    This is a visual projection only; no book level is changed or fed to trading.
-    Structures closer than one resolved round-trip fee are one display zone, the
-    same economic distinction the book applies inside each timeframe.
+    표시 전용 투영이다 — book 레벨을 바꾸지도, 매매에 넣지도 않는다. 병합 규칙은 봇 book 과
+    같은 2조건이다(2026-09-05 대표님 "지지 저항선이 너무 미친듯이 촘촘하다" 수술):
+
+    ① 항목 가격이 **대표 항목**(그 그룹에서 가장 느린 시간축, 동률이면 강도)에서 수수료 자
+       ``gap`` 안 · ② 합쳐진 구간 폭이 ``2 × gap`` 이하.
+
+    구 구현은 ①' "직전 그룹 상단 + gap 안"만 봤다 — 0.1% 씩 떨어진 선이 사슬처럼 이어져
+    (single linkage) 폭 제한 없이 자라, ETH 에서 수수료 자 0.10% 대비 0.44% 짜리 '구간'이
+    나왔다. ②의 계수 2 는 **수수료 폭 밴드 두 개가 겹친 경우까지만 한 구간으로 본다**는
+    표시 전용 허용치이며 아직 실측으로 검증되지 않은 prior 다(미검증 — 폭이 다시 문제가 되면
+    이 계수부터 내린다). ``tests/test_crypto_desk.py`` 가 사슬 발산을 잠근다.
     """
 
     selected = [
         item for item in items
-        if (((_tf_seconds(item.get("timeframe")) or 0) >= _STRUCTURAL_FLOOR_S) is structural)
+        if ((_zone_item_rank_seconds(item) >= _STRUCTURAL_FLOOR_S) is structural)
     ]
     selected.sort(key=lambda item: float(item["price"]))
     groups: list[list[dict]] = []
-    gap = mark * _LIVE_LEVEL_CONFIG.min_structure_separation_fraction
+    gap = mark * _live_level_config().min_structure_separation_fraction
     for item in selected:
-        if not groups:
-            groups.append([item])
-            continue
-        current_hi = max(float(member.get("high") or member["price"]) for member in groups[-1])
-        item_lo = float(item.get("low") or item["price"])
-        if item_lo <= current_hi + gap:
-            groups[-1].append(item)
-        else:
-            groups.append([item])
+        if groups:
+            # 대표는 '지금까지의 그룹' 기준으로 정한다(단일 패스 — 뒤에 더 느린 항목이 붙어
+            # 대표가 바뀌어도 이미 내린 병합 판정을 소급하지 않는다).
+            representative = float(_zone_representative(groups[-1])["price"])
+            merged = [*groups[-1], item]
+            span = (
+                max(float(member.get("high") or member["price"]) for member in merged)
+                - min(float(member.get("low") or member["price"]) for member in merged)
+            )
+            if abs(float(item["price"]) - representative) <= gap and span <= 2.0 * gap:
+                groups[-1].append(item)
+                continue
+        groups.append([item])
     zones = []
     for members in groups:
         low = min(float(item.get("low") or item["price"]) for item in members)
         high = max(float(item.get("high") or item["price"]) for item in members)
-        weights = [max(0.05, float(item.get("strength") or 0.0)) for item in members]
-        mid = sum(float(item["price"]) * weight for item, weight in zip(members, weights)) / sum(weights)
+        # 중심선은 실좌표다 — 강도 가중평균은 어느 근거에도 없는 가격을 만들어낸다.
+        mid = float(_zone_representative(members)["price"])
         zones.append({
             "role": role,
             "low": low,
@@ -2577,8 +2674,9 @@ def _cluster_live_zones(
             "high": high,
             "distance_pct": round((mid / mark - 1.0) * 100.0, 4),
             "strength": max(float(item.get("strength") or 0.0) for item in members),
-            "confluence": len(members),
-            "timeframes": sorted({str(item.get("timeframe")) for item in members if item.get("timeframe")},
+            # 합류 수 = 근거 개수. 멤버가 이미 교차-TF 병합 레벨이면 그 합류 수를 그대로 더한다.
+            "confluence": sum(max(1, int(item.get("confluence") or 1)) for item in members),
+            "timeframes": sorted({tf for item in members for tf in _zone_item_timeframes(item)},
                                  key=lambda tf: _tf_seconds(tf) or 0),
             "kinds": sorted({str(item.get("kind")) for item in members if item.get("kind")}),
             "source_scopes": sorted({
@@ -2739,7 +2837,8 @@ def _build_live_structure(
             overlays=frozenset(), evidence=(), entered_at=watermark, revision=0,
         ),
     )
-    book = build_level_book(snapshot, _LIVE_LEVEL_CONFIG)
+    level_config = _live_level_config()
+    book = build_level_book(snapshot, level_config)
     supports = [_live_level_item(level, float(mark), timeframe_closes) for level in book.supports]
     resistances = [_live_level_item(level, float(mark), timeframe_closes) for level in book.resistances]
     nodes = [_live_level_item(level, float(mark), timeframe_closes) for level in book.nodes]
@@ -2860,6 +2959,9 @@ def _build_live_structure(
         "quality": "current" if book.quality.value == "valid" and not failures else "degraded",
         "quality_reason": "; ".join(f"{tf}: {reason}" for tf, reason in sorted(failures.items())) or None,
         "level_book_quality": book.quality.value,
+        # 차트가 겹친 선을 지울 때 쓰는 자 — 화면이 자기 상수를 따로 갖지 않게 서버가 내려준다
+        # (봇과 같은 왕복 수수료 분리자, `_live_level_config`).
+        "separation_fraction": level_config.min_structure_separation_fraction,
         "levels": levels,
         "zones": zones,
         "history": history,
@@ -3035,7 +3137,13 @@ def _fmt_px(price: float) -> str:
 
 
 def _rsi14(closes: list[float]) -> float | None:
-    """Wilder RSI(14) — 표시 참고용(봇 판정과 무관, 계산식은 표준 Wilder smoothing)."""
+    """Wilder RSI(14) — 표시 참고용(봇 판정과 무관, 계산식은 표준 Wilder smoothing).
+
+    상승·하락이 **둘 다 0**(창 전체가 같은 종가)이면 RSI 는 0/0 이라 정의되지 않는다 —
+    ``avg_loss == 0`` 하나만 보고 100.0(=완전 과매수)을 내면 '거래가 멈춘 창'이 화면에서
+    극단 과매수로 읽힌다. 정의 불가는 None(미확인)이다. 봇 organ
+    ``strategy.pattern_primitives.wilder_rsi`` 도 같은 의미로 맞춘다(두 구현 동치 유지).
+    """
     if len(closes) < 15:
         return None
     avg_gain = avg_loss = 0.0
@@ -3049,6 +3157,8 @@ def _rsi14(closes: list[float]) -> float | None:
         d = closes[i] - closes[i - 1]
         avg_gain = (avg_gain * 13 + max(d, 0.0)) / 14.0
         avg_loss = (avg_loss * 13 + max(-d, 0.0)) / 14.0
+    if avg_gain == 0 and avg_loss == 0:
+        return None
     if avg_loss == 0:
         return 100.0
     return round(100.0 - 100.0 / (1.0 + avg_gain / avg_loss), 1)
@@ -3278,10 +3388,23 @@ def _direction_read(momentum: dict, bar_flow: list, levels: dict, plan: dict | N
     )
     flow_sides: dict[str, str] = {}
     flow_parts: list[str] = []
+    # 진행봉으로 판정하지 않는다는 규율은 유지하되, 그것이 **영구 기권**이 되면 안 된다
+    # (2026-09-05 실측: 1h·4h 마지막 행은 거의 항상 forming → flow 기여가 항상 0 →
+    # decisive 가 structure 하나뿐이라 판독이 늘 ABSTAIN 이었다). 같은 임계·같은 분기를
+    # **직전 확정봉**(last_closed)에 적용해 방향을 읽고, 진행봉 값은 preview 문장으로만 남긴다.
+    closed_basis: set[str] = set()
     for row in flow_rows:
         tf = str(row.get("tf"))
         value = row.get("delta_ratio")
         price_return = row.get("price_return")
+        closed_ref = row.get("last_closed") or {}
+        judged_delta, judged_return = value, price_return
+        if row.get("state") == "forming" and (
+            _finite(closed_ref.get("delta_ratio")) and _finite(closed_ref.get("price_return"))
+        ):
+            judged_delta = closed_ref["delta_ratio"]
+            judged_return = closed_ref["price_return"]
+            closed_basis.add(tf)
         if live_flow:
             state_text = (
                 f"측정 진행 {float(row.get('elapsed_min') or 0.0):.0f}/"
@@ -3301,7 +3424,6 @@ def _direction_read(momentum: dict, bar_flow: list, levels: dict, plan: dict | N
                 f"체결 {float(value) * 100:+.1f}% · 가격 {float(price_return) * 100:+.2f}%"
                 if _finite(value) and _finite(price_return) else "체결/가격 반응 미확인"
             )
-            closed_ref = row.get("last_closed") or {}
             ref_text = (
                 f" · 직전 확정 체결 {float(closed_ref['delta_ratio']) * 100:+.1f}%"
                 if _finite(closed_ref.get("delta_ratio")) else ""
@@ -3310,18 +3432,29 @@ def _direction_read(momentum: dict, bar_flow: list, levels: dict, plan: dict | N
         elif _finite(value):
             flow_parts.append(f"최근 저장 확정 {tf}봉 체결 {float(value) * 100:+.1f}%")
 
+        # 임계(±0.05)와 '가격 반응 동행' 분기는 그대로다 — 바뀐 것은 무엇을 재느냐(진행봉 →
+        # 직전 확정봉)뿐이다. 새 임계를 만들지 않는다.
+        basis_note = " · 직전 확정봉 기준" if tf in closed_basis else ""
         side = "중립"
-        if _finite(value) and _finite(price_return):
-            if float(value) >= 0.05 and float(price_return) > 0.0:
+        if _finite(judged_delta) and _finite(judged_return):
+            if float(judged_delta) >= 0.05 and float(judged_return) > 0.0:
                 side = "롱"
-            elif float(value) <= -0.05 and float(price_return) < 0.0:
+            elif float(judged_delta) <= -0.05 and float(judged_return) < 0.0:
                 side = "숏"
-            elif abs(float(value)) >= 0.05 and float(value) * float(price_return) <= 0.0:
-                contradictions.append(f"{tf} 체결 불균형과 가격 반응 불일치(흡수 가능)")
-        elif not live_flow and _finite(value):
-            side = "롱" if float(value) >= 0.05 else "숏" if float(value) <= -0.05 else "중립"
+            elif abs(float(judged_delta)) >= 0.05 and float(judged_delta) * float(judged_return) <= 0.0:
+                contradictions.append(f"{tf} 체결 불균형과 가격 반응 불일치(흡수 가능){basis_note}")
+        elif not live_flow and _finite(judged_delta):
+            side = ("롱" if float(judged_delta) >= 0.05
+                    else "숏" if float(judged_delta) <= -0.05 else "중립")
         flow_sides[tf] = side
 
+    # 진행봉인데 확정봉 기준으로 바꾸지 못한 행(직전 확정 체결/가격이 없는 행)이 하나라도
+    # 있으면 그 판독은 여전히 preview 다 — 그때만 기여를 0 으로 묶는다.
+    preview_only = any(
+        row.get("state") == "forming" and str(row.get("tf")) not in closed_basis
+        for row in flow_rows
+    )
+    closed_basis_text = " · 직전 확정봉 기준" if closed_basis else ""
     directional_flow = {side for side in flow_sides.values() if side != "중립"}
     flow_text = " · ".join(flow_parts)
     if not flow_fresh:
@@ -3331,13 +3464,14 @@ def _direction_read(momentum: dict, bar_flow: list, levels: dict, plan: dict | N
     elif len(directional_flow) == 1:
         side = next(iter(directional_flow))
         contribution = 1.0 if len(flow_sides) == 2 and "중립" not in flow_sides.values() else 0.5
-        forming = any(r.get("state") == "forming" for r in flow_rows)
         groups.append({"id": "flow", "label": "체결 수급+가격 반응", "role": "directional",
                        "side": side,
-                       "contribution": 0.0 if forming else contribution if side == "롱" else -contribution,
-                       "quality": "provisional" if forming else "current",
-                       "text": f"{flow_text} — 상관된 다중 지평 수급 1그룹"
-                               + (" · 진행봉 preview라 판독 합산 안 함" if forming else "")})
+                       "contribution": (
+                           0.0 if preview_only else contribution if side == "롱" else -contribution
+                       ),
+                       "quality": "provisional" if preview_only else "current",
+                       "text": f"{flow_text} — 상관된 다중 지평 수급 1그룹{closed_basis_text}"
+                               + (" · 진행봉 preview라 판독 합산 안 함" if preview_only else "")})
     elif len(directional_flow) > 1:
         contradictions.append(f"1h·4h 체결 수급 방향 충돌({flow_text})")
         groups.append({"id": "flow", "label": "체결 수급+가격 반응", "role": "directional",
@@ -3346,8 +3480,9 @@ def _direction_read(momentum: dict, bar_flow: list, levels: dict, plan: dict | N
     else:
         groups.append({"id": "flow", "label": "체결 수급+가격 반응", "role": "directional",
                        "side": "중립", "contribution": 0.0,
-                       "quality": "provisional" if live_flow else "current",
-                       "text": f"{flow_text or '수급 없음'} — 체결과 가격의 동행 방향 없음"})
+                       "quality": "provisional" if preview_only else "current",
+                       "text": f"{flow_text or '수급 없음'} — 체결과 가격의 동행 방향 없음"
+                               f"{closed_basis_text}"})
 
     # 공간 비대칭은 확률이 아니라 기회 지형이므로 낮은 기여도 한 그룹으로만 둔다.
     res = next((x for x in (levels.get("resistances") or []) if x.get("structural")
@@ -3842,10 +3977,17 @@ def _engine_perf(account: dict) -> dict[str, dict]:
     잃는가"를 볼 수 없다 — 그 판단에 필요한 최소 집합이 평균 승/패 R 과 그 비(payoff)다.
 
     * ``avg_net_r``   = Σnet_r / n
-    * ``avg_win_r``   = 이긴 청산(net_r > 0)의 평균 · ``avg_loss_r`` = 나머지(net_r ≤ 0)의 평균(음수)
+    * ``avg_win_r``   = 이긴 청산(net_r > 0)의 평균 · ``avg_loss_r`` = 진 청산(net_r < 0)의 평균(음수)
+    * ``flat``        = 본전 청산(net_r == 0) 건수 — 승도 패도 아니므로 두 평균 어디에도 안 들어간다
     * ``payoff``      = avg_win_r / |avg_loss_r| — 패가 0건이거나 평균 손실이 0 이면 None + 사유
-    * ``expectancy_r``= 승률·평균승·평균패로 재조립한 기대값. **항등식상 ``avg_net_r`` 과 같은 값**
-      이며(같은 표본의 분해일 뿐) 별개 정보가 아니다 — 그 사실을 ``expectancy_note`` 로 명시한다.
+    * ``expectancy_r``= 승률·평균승·패율·평균패로 재조립한 기대값. **항등식상 ``avg_net_r`` 과 같은
+      값**이며(같은 표본의 분해일 뿐) 별개 정보가 아니다 — ``expectancy_note`` 로 명시한다.
+
+    **승/패 정의 SSOT = ``scripts/analysis/daily_self_review.py``**(``wins = net_r > 0`` ·
+    ``losses = net_r < 0``, 0 은 양쪽 모두 제외). 구 데스크는 ``losses = n - wins`` 라 본전
+    청산을 패로 세고 평균 손실을 0 쪽으로 끌어내려, 같은 원장에서 일일 자가복기와 화면의
+    손익비가 어긋났다(#12 이원화). 정의를 그쪽으로 통일하고 0 은 ``flat`` 으로 따로 센다.
+    분석 스크립트를 import 하지는 않는다 — 그 파일은 CLI 부작용이 있어 정의만 거울한다.
 
     표본이 없어 만들 수 없는 칸은 0 이 아니라 None + ``*_reason``(0 은 "졌다"로 읽힌다).
     """
@@ -3858,25 +4000,29 @@ def _engine_perf(account: dict) -> dict[str, dict]:
         if not isinstance(nr, (int, float)) or isinstance(nr, bool):
             continue
         slot = per.setdefault(
-            eng, {"n": 0, "wins": 0, "net_r": 0.0, "win_r_sum": 0.0, "loss_r_sum": 0.0},
+            eng,
+            {"n": 0, "wins": 0, "losses": 0, "flat": 0,
+             "net_r": 0.0, "win_r_sum": 0.0, "loss_r_sum": 0.0},
         )
         slot["n"] += 1
         slot["net_r"] += nr
         if nr > 0:
             slot["wins"] += 1
             slot["win_r_sum"] += nr
-        else:
+        elif nr < 0:
+            slot["losses"] += 1
             slot["loss_r_sum"] += nr
+        else:
+            slot["flat"] += 1
     for slot in per.values():
         n = slot["n"]
         wins = slot["wins"]
-        losses = n - wins
-        slot["losses"] = losses
+        losses = slot["losses"]
         slot["avg_net_r"] = round(slot["net_r"] / n, 4) if n else None
         slot["avg_win_r"] = round(slot["win_r_sum"] / wins, 4) if wins else None
         slot["avg_win_r_reason"] = None if wins else "이긴 청산 표본 0건"
         slot["avg_loss_r"] = round(slot["loss_r_sum"] / losses, 4) if losses else None
-        slot["avg_loss_r_reason"] = None if losses else "진(또는 본전) 청산 표본 0건"
+        slot["avg_loss_r_reason"] = None if losses else "진 청산 표본 0건(본전은 따로 셈)"
         payoff = payoff_reason = None
         if not wins:
             payoff_reason = "이긴 청산 표본 0건 — 손익비 정의 불가"
@@ -3889,9 +4035,11 @@ def _engine_perf(account: dict) -> dict[str, dict]:
         slot["payoff"] = payoff
         slot["payoff_reason"] = payoff_reason
         if n:
-            p = wins / n
+            # 본전 건은 기여 0 이므로 승률·패율을 각각 n 으로 나눈다(1−승률 아님) —
+            # 그래야 flat 이 있어도 avg_net_r 과의 항등이 유지된다.
             slot["expectancy_r"] = round(
-                p * (slot["avg_win_r"] or 0.0) + (1 - p) * (slot["avg_loss_r"] or 0.0), 4,
+                (wins / n) * (slot["avg_win_r"] or 0.0)
+                + (losses / n) * (slot["avg_loss_r"] or 0.0), 4,
             )
             slot["expectancy_note"] = "승률×평균승 + 패율×평균패 — 같은 표본의 분해라 평균 net-R 과 동일값"
         else:
@@ -4311,14 +4459,14 @@ def strategy_roster(reader) -> dict:
             "low_sample": (p["n"] < 20) if p else True,
             # 분포 지표(먹을때크게 판정 재료) — 표본 0 이면 값 None + 사유 1줄.
             **({
-                "wins": p["wins"], "losses": p["losses"],
+                "wins": p["wins"], "losses": p["losses"], "flat": p["flat"],
                 "avg_net_r": p["avg_net_r"],
                 "avg_win_r": p["avg_win_r"], "avg_win_r_reason": p["avg_win_r_reason"],
                 "avg_loss_r": p["avg_loss_r"], "avg_loss_r_reason": p["avg_loss_r_reason"],
                 "payoff": p["payoff"], "payoff_reason": p["payoff_reason"],
                 "expectancy_r": p["expectancy_r"], "expectancy_note": p["expectancy_note"],
                 "perf_reason": None,
-            } if p else dict(_ENGINE_PERF_EMPTY, wins=0, losses=0,
+            } if p else dict(_ENGINE_PERF_EMPTY, wins=0, losses=0, flat=0,
                              avg_win_r_reason=None, avg_loss_r_reason=None,
                              payoff_reason=None, expectancy_note=None)),
             "queued": queue_count.get(spec.strategy_id, 0),
@@ -4847,13 +4995,18 @@ def _gk_variance(bar: dict) -> float | None:
     수식 SSOT = ``auto_trade.observe.indicators.garman_klass_variance`` — 그쪽은 검증된
     ``CandleBar`` 전용이라(불변식이 H≥max(O,C) 등을 보장) raw REST dict 를 받는 이 데스크
     래퍼가 입력 검증(`_finite`·양수)을 대신 진다. 수식·상수(2ln2−1)는 동일해야 하며,
-    수식을 고치면 양쪽을 함께 고친다(교차 참조 잠금, 2026-08-04 grok T1 #12)."""
+    수식을 고치면 양쪽을 함께 고친다(교차 참조 잠금, 2026-08-04 grok T1 #12).
+
+    봇 organ 은 ``value >= 0.0`` 까지 계약이다. 데스크 입력은 **검증되지 않은 raw REST 봉**
+    이라 H < max(O,C) 같은 깨진 봉이 오면 분산이 음수로 나올 수 있는데, 그것은 '0에 가까운
+    변동성'이 아니라 **입력이 봉이 아니라는 신호**다 — 백분위 분포에 섞지 않고 None 으로
+    기권한다(양쪽 계약 동일)."""
     values = (bar.get("o"), bar.get("h"), bar.get("l"), bar.get("c"))
     if not all(_finite(x) and float(x) > 0 for x in values):
         return None
     o, h, l, c = (float(x) for x in values)
     variance = 0.5 * math.log(h / l) ** 2 - _GK_LOG_TERM * math.log(c / o) ** 2
-    return variance if _finite(variance) else None
+    return variance if _finite(variance) and variance >= 0.0 else None
 
 
 def _tod_gk_profile(bars: list[dict]) -> dict[int, float] | None:

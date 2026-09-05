@@ -426,6 +426,9 @@ def _vol_shock_timeline(
 #: Axis verdicts that carry an opinion. ``neutral`` (inside the band) and ``abstain``
 #: (uncomputable) carry none, so the consensus below never counts them as dissent.
 _DECISIVE_AXIS_STATES = frozenset({"trend", "range"})
+#: The "not computable" verdict, spelled once so the consensus table and the ADX-only replay
+#: timeline (``_entered_at_and_revision``) name the same silence.
+_AXIS_ABSTAIN = "abstain"
 
 
 def _axis_state(
@@ -438,12 +441,46 @@ def _axis_state(
     labelled an in-band reading ``transition`` and then compared it to the other axis as if it
     were a vote, so one permanently in-band axis forced TRANSITION on every frame."""
     if value is None:
-        return "abstain"
+        return _AXIS_ABSTAIN
     if value > trend_above:
         return "trend"
     if value < range_below:
         return "range"
     return "neutral"
+
+
+def _adx_axis(
+    candles: Sequence[CandleBar], dials: _Dials
+) -> Tuple[Optional[float], str]:
+    """``(adx_value, verdict)`` for the ADX axis — the ONE definition of that axis.
+
+    Shared by the live 2-axis consensus and the ADX-only replay timeline so the hysteresis axis
+    cannot drift from the axis the live label is built on (the warmed suffix, the non-finite
+    guard and the band are stated here once)."""
+    value = warmed_wilder_adx(candles, _ADX_PERIOD)
+    if value is not None and not math.isfinite(value):
+        value = None
+    return value, _axis_state(value, dials.adx_range, dials.adx_trend)
+
+
+def _regime_from_axes(adx_state: str, hurst_state: str) -> MarketRegime:
+    """The consensus label table (module docstring's verdict table) — the SINGLE mapping.
+
+    Both the live 2-axis read and the ADX-only replay timeline resolve their label here, so a
+    replay bar and a live bar can never disagree about what a given pair of verdicts means. An
+    axis that is passed ``_AXIS_ABSTAIN`` simply carries no opinion, exactly as an uncomputable
+    axis does live."""
+    if adx_state == _AXIS_ABSTAIN and hurst_state == _AXIS_ABSTAIN:
+        return MarketRegime.UNKNOWN
+    # Count OPINIONS, not axes: a neutral/abstaining axis defers to the decisive one instead of
+    # being read as dissent. TRANSITION is left for a genuine conflict (two decisive, opposed) or
+    # for "nobody had an opinion" — never manufactured by an axis that simply had nothing to say.
+    decisive = [
+        state for state in (adx_state, hurst_state) if state in _DECISIVE_AXIS_STATES
+    ]
+    if decisive and len(set(decisive)) == 1:
+        return _REGIME_BY_LABEL[decisive[0]]
+    return _REGIME_BY_LABEL["transition"]
 
 
 class _RegimeRead(NamedTuple):
@@ -467,9 +504,7 @@ def _classify_regime(
     # moved — and it was about to move, because the Hurst axis needed a longer window. Pinning ADX
     # to its own declared warm-up suffix (``wilder_adx_lookback``) means the two axes can be sized
     # independently, which is the whole point of the 2026-08-09 warm-up contract.
-    adx_value = warmed_wilder_adx(candles, _ADX_PERIOD)
-    if adx_value is not None and not math.isfinite(adx_value):
-        adx_value = None
+    adx_value, adx_state = _adx_axis(candles, dials)
     # Hurst 입력 = **로그수익률**(증분). 가격 레벨은 적분 계열이라 R/S 가 무엇이든 H≈1 을
     # 내는 수학 결함이었다(2026-08-02 교정 실측: 합성 랜덤워크/평균회귀/추세 = 1.000/1.000/0.991
     # 로 무변별 · 실봉 BTC/ETH 1h = 정확히 1.0 고정). 변환·lag 정책의 SSOT 는 이제
@@ -485,22 +520,13 @@ def _classify_regime(
             [candle.close for candle in candles[-(_HURST_RETURN_WINDOW + 1):]],
             max_lag_cap=_HURST_MAX_LAG_CAP,
         )
-    adx_state = _axis_state(adx_value, dials.adx_range, dials.adx_trend)
     hurst_state = _axis_state(hurst_value, dials.hurst_range, dials.hurst_trend)
-    if adx_state == "abstain" and hurst_state == "abstain":
-        return _RegimeRead(MarketRegime.UNKNOWN, None, None, adx_state, hurst_state)
-    # Count OPINIONS, not axes: a neutral/abstaining axis defers to the decisive one instead of
-    # being read as dissent. TRANSITION is left for a genuine conflict (two decisive, opposed) or
-    # for "nobody had an opinion" — never manufactured by an axis that simply had nothing to say.
-    decisive = [
-        state for state in (adx_state, hurst_state) if state in _DECISIVE_AXIS_STATES
-    ]
-    if decisive and len(set(decisive)) == 1:
-        label = decisive[0]
-    else:
-        label = "transition"
     return _RegimeRead(
-        _REGIME_BY_LABEL[label], adx_value, hurst_value, adx_state, hurst_state
+        _regime_from_axes(adx_state, hurst_state),
+        adx_value,
+        hurst_value,
+        adx_state,
+        hurst_state,
     )
 
 
@@ -538,12 +564,37 @@ def _entered_at_and_revision(
     is attributed to the window's first bar, so a consumer must read ``entered_at`` as
     "stable since (at least) this bar within the replay window", never as a lifetime age.
     When no ATR% bar exists (too few candles) the condition set has no observable history,
-    so it is stamped at ``captured_at`` (revision 0)."""
+    so it is stamped at ``captured_at`` (revision 0).
+
+    THE TIMELINE IS THE ADX HYSTERESIS AXIS (2026-09-05, quant audit P3). Each replay bar
+    resolves its label from the ADX verdict alone, with the Hurst axis passed as ABSTAIN —
+    the live label above may additionally carry the Hurst axis, so this reads as "how long
+    has the ADX axis held" rather than as a replay of the full 2-axis label. Two reasons,
+    both measured:
+
+      * COST. The window is a growing PREFIX, so re-running the full classifier meant a Hurst
+        R/S (pure-Python, lags 10..50 over 481 closes) on every replay bar whose prefix passed
+        ``_HURST_RETURN_WINDOW`` — ~20 of the 48 bars at the production floor
+        (``capture.O5_H1_MIN_HISTORY_BARS`` = 495), i.e. ~21 Hurst runs per symbol per frame
+        instead of the one the live label needs.
+      * CORRECTNESS. Those 48 prefixes STRADDLE the 480-return pin (~448..500 bars), so the
+        same tape was judged ADX-only on the older bars and 2-axis on the newer ones. A label
+        step produced purely by the window crossing that boundary was counted as a genuine
+        ``revision`` — a fabricated transition, not an observed one.
+
+    Nothing is lost that the axis could actually say: over 24h of production readings the Hurst
+    axis was decisive 0 times (9,335 rows, see ``_HURST_NULL_SIGMA``'s live re-measurement), so
+    the replay label it produced was the ADX label in every case where the pin was even met."""
     if not vol_timeline:
         return captured_at, 0
     window = vol_timeline[-_REPLAY_WINDOW:]
     signatures = [
-        (_classify_regime(candles[: bar.candle_index + 1], dials)[0], bar.on)
+        (
+            _regime_from_axes(
+                _adx_axis(candles[: bar.candle_index + 1], dials)[1], _AXIS_ABSTAIN
+            ),
+            bar.on,
+        )
         for bar in window
     ]
     revision = sum(

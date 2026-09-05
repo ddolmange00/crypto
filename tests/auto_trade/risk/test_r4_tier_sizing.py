@@ -66,6 +66,50 @@ def test_ungraduated_edge_uses_style_base_without_lcb_or_band_scaling():
     assert sizing.arming_state == "bootstrap"
 
 
+def test_edge_sizing_prices_the_live_execution_tail_not_only_the_edges_own_cost():
+    """The gate used to feed the edge its OWN tail back, so the book never entered sizing.
+
+    ``economically_selectable`` takes ``max(edge.cost_r_tail, execution_cost_tail_r)``; passing
+    ``edge.cost_r_tail`` made that max a no-op. This edge clears its own 0.02R tail and fails the
+    04 feasibility tail (spread + impact_tail + adverse_selection + gap_through = 0.18R).
+    """
+    thin_edge = _edge(cost_r_tail=0.02, net_r_lcb=0.05)
+    limits = RiskLimits()
+    live_tail = _feasibility().conservative_cost_tail_r
+
+    assert live_tail == pytest.approx(0.18)
+    own_tail_only = edge_policy.edge_sizing(thin_edge, limits)
+    against_the_book = edge_policy.edge_sizing(
+        thin_edge, limits, execution_cost_tail_r=live_tail
+    )
+
+    assert own_tail_only.arming_state == "armed_tiered"
+    assert own_tail_only.risk_fraction > 0
+    assert against_the_book.arming_state == "armed_gated"
+    assert against_the_book.risk_fraction == 0.0
+
+
+def test_edge_sizing_default_tail_is_byte_identical_to_the_edges_own_tail():
+    """``0.0`` must be a faithful fallback for callers holding no feasibility, not a relaxation."""
+    limits = RiskLimits()
+    for band in ("C", "B", "A"):
+        edge = _edge(calibration_band=band)
+        assert edge_policy.edge_sizing(edge, limits) == edge_policy.edge_sizing(
+            edge, limits, execution_cost_tail_r=edge.cost_r_tail
+        )
+        # A tail cheaper than the edge's own history changes nothing (the max keeps cost_r_tail).
+        assert edge_policy.edge_sizing(
+            edge, limits, execution_cost_tail_r=edge.cost_r_tail / 2.0
+        ) == edge_policy.edge_sizing(edge, limits)
+
+
+@pytest.mark.parametrize("bad_tail", (float("nan"), float("inf"), -0.01, True))
+def test_edge_sizing_refuses_a_non_finite_or_negative_execution_tail(bad_tail):
+    """A NaN would make every comparison False and silently arm a cell the tail should gate."""
+    with pytest.raises(ValueError, match="execution_cost_tail_r"):
+        edge_policy.edge_sizing(_edge(), RiskLimits(), execution_cost_tail_r=bad_tail)
+
+
 def test_risk_owned_provisional_cash_uses_the_same_tier_policy_as_entry():
     cash = edge_policy.provisional_risk_cash(
         _edge(style="swing", calibration_band="A"),

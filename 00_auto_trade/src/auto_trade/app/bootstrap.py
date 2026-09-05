@@ -31,6 +31,7 @@ the REST source; every fill is a public-book shadow simulation.
 from __future__ import annotations
 
 import logging
+import math
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -370,6 +371,31 @@ def _risk_limits_from_tuning(
     if style_dirty:
         overrides["style_base_r"] = style_base_r
     return RiskLimits(**overrides)  # type: ignore[arg-type]
+
+
+def _stop_fraction_by_style(limits: RiskLimits) -> dict:
+    """스타일별 **무장되는 스톱 폭** = ``style_base_r / target_notional_fraction`` (2026-09-05).
+
+    04 의 목표 선택이 06 의 RR 게이트와 같은 자를 쓰게 하는 주입값이다. 06 은 도면의 논지 무효화가
+    아니라 이 사이즈-정책 스톱으로 RR 을 판정하므로(risk/engine.py), 04 가 수수료 하한만 넘긴 목표를
+    고르면 그 시나리오는 태어나자마자 ``reward_to_risk_below_floor`` 로 죽는다.
+
+    ``target_notional_fraction`` 은 ``RiskLimits.__post_init__`` 이 **검증하지 않는 유일한 분모**다
+    (06 이 런타임에 ``<= 0`` 을 ``notional_policy_unusable`` 로 거부한다 — risk/engine.py:217).
+    다이얼 경로는 안전하다(``NUMERIC_TUNING_BOUNDS`` 가 lower-EXCLUSIVE 라 0·비유한을 부팅에서
+    거부한다). 남는 경로는 **직접 조립**(테스트·``hazard_sizing_policy`` 의 replace)이므로 여기서
+    0 나눗셈 대신 RR 항 비활성(빈 매핑 = 수수료 하한만)으로 내려앉고 경고한다 — 그 구성은 06 이
+    어차피 전 진입을 거부하는 상태라 04 가 조용히 넓히는 것이 아니다.
+    """
+    notional = limits.target_notional_fraction
+    if not math.isfinite(notional) or notional <= 0:
+        logger.warning(
+            "target_notional_fraction=%s is unusable — 04 target selection falls back to the fee "
+            "floor (06 will refuse entries as notional_policy_unusable)",
+            notional,
+        )
+        return {}
+    return {style: base_r / notional for style, base_r in limits.style_base_r.items()}
 
 
 @dataclass(frozen=True)
@@ -940,6 +966,11 @@ def build_runtime(
     target_policy = StructuralTargetPolicy(
         round_trip_fee_fraction=limits.round_trip_fee_fraction,
         max_cost_to_reward=limits.max_entry_cost_r,
+        # 2026-09-05: 06 의 RR 하한과 그 하한이 재는 스톱을 같이 내려보낸다. 이 둘이 없으면 04 는
+        # 수수료 하한만 넘긴 목표를 골라 06 에서 ``reward_to_risk_below_floor`` 로 죽는다(최근 24h
+        # 실측 12건). 값의 출처는 06 이 소비하는 그 ``limits`` 하나뿐이다(이원화 없음).
+        min_reward_to_risk=limits.min_reward_to_risk,
+        stop_fraction_by_style=_stop_fraction_by_style(limits),
     )
     # C5' (2026-07-26): what counts as TWO structures comes from the SAME resolved fee. Peaks closer
     # than one round trip are one peak (the gap between them is cost, not information), and a window

@@ -14,6 +14,10 @@ from __future__ import annotations
 import hashlib
 import json
 
+from auto_trade.levels.query import (
+    STRUCTURAL_MIN_TIMEFRAME,
+    level_meets_min_timeframe,
+)
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.scenario.blueprint import (
     AnchorContract,
@@ -113,7 +117,11 @@ class HtfDayPullbackBlueprint(ScenarioBlueprint):
             raise BlueprintCannotMaterialize("a5_stop_buffer_invalid")
 
         target = self._select_target(
-            opinion.side, entry, level_book, target_policy=target_policy
+            opinion.side,
+            entry,
+            level_book,
+            target_policy=target_policy,
+            style=opinion.style,
         )
         if target is None:
             raise BlueprintCannotMaterialize("a5_no_valid_target")
@@ -223,28 +231,49 @@ class HtfDayPullbackBlueprint(ScenarioBlueprint):
         )
 
     @staticmethod
-    def _select_target(side, entry, level_book, *, target_policy):
+    def _select_target(side, entry, level_book, *, target_policy, style):
+        """진입 너머 H1+ 구조 중 하한을 넘는 최근접 목표. 없으면 ``None``.
+
+        TF 필터(2026-09-05): 레벨북은 무기고가 당긴 **전** 타임프레임의 프로파일을 담으므로 3m/5m
+        VPVR 노드가 4h 노드와 같은 ``VPVR_HVN`` kind 로 같은 파티션에 앉는다(levels/book.py).
+        A5 는 day 무기다 — 15m 트리거로 최대 8봉(2시간)을 노리는 도면의 TP 가 3m 노드일 수는 없다.
+        "구조" 판정은 levels/query 가 SSOT 다(``level_meets_min_timeframe``).
+        """
         if side is Side.LONG:
-            candidates = [level for level in level_book.resistances if level.lo > entry.high]
-            # 비용 하한(왕복수수료 / max_entry_cost_r)을 넘는 가장 가까운 목표. 하한 안쪽 후보는
-            # 정확히 맞아도 수수료가 먹는다 — 거부가 아니라 다음 구조로 민다(SSOT=structural_target).
+            candidates = [
+                level
+                for level in level_book.resistances
+                if level.lo > entry.high
+                and level_meets_min_timeframe(level, STRUCTURAL_MIN_TIMEFRAME)
+            ]
+            # 하한(수수료 / max_entry_cost_r, 그리고 06 RR × 스타일 스톱)을 넘는 가장 가까운 목표.
+            # 하한 안쪽 후보는 맞아도 비용이 먹거나 06 이 거부한다 — 거부가 아니라 다음 구조로
+            # 민다(SSOT=structural_target).
             level = nearest_target_clearing_cost(
                 candidates,
                 reference=entry.high,
                 side=Side.LONG,
                 policy=target_policy,
+                style=style,
             )
             if level is not None:
                 return level.id, PriceBand(level.lo, level.hi, level.mid)
             return None
-        candidates = [level for level in level_book.supports if level.hi < entry.low]
-        # 비용 하한(왕복수수료 / max_entry_cost_r)을 넘는 가장 가까운 목표. 하한 안쪽 후보는
-        # 정확히 맞아도 수수료가 먹는다 — 거부가 아니라 다음 구조로 민다(SSOT=structural_target).
+        candidates = [
+            level
+            for level in level_book.supports
+            if level.hi < entry.low
+            and level_meets_min_timeframe(level, STRUCTURAL_MIN_TIMEFRAME)
+        ]
+        # 하한(수수료 / max_entry_cost_r, 그리고 06 RR × 스타일 스톱)을 넘는 가장 가까운 목표.
+        # 하한 안쪽 후보는 맞아도 비용이 먹거나 06 이 거부한다 — 거부가 아니라 다음 구조로
+        # 민다(SSOT=structural_target).
         level = nearest_target_clearing_cost(
             candidates,
             reference=entry.low,
             side=Side.SHORT,
             policy=target_policy,
+            style=style,
         )
         if level is not None:
             return level.id, PriceBand(level.lo, level.hi, level.mid)

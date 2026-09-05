@@ -18,7 +18,34 @@ class EdgeSizing:
     arming_state: str
 
 
-def edge_sizing(edge: EdgeEstimate, limits: RiskLimits) -> EdgeSizing:
+def edge_sizing(
+    edge: EdgeEstimate,
+    limits: RiskLimits,
+    *,
+    execution_cost_tail_r: float = 0.0,
+) -> EdgeSizing:
+    """Risk fraction + arming state for one edge, priced against THIS book's execution tail.
+
+    ``execution_cost_tail_r`` is the 04 feasibility tail
+    (``ExecutionFeasibility.conservative_cost_tail_r`` = spread + impact_tail + adverse_selection +
+    gap_through). Before it existed here the gate passed the edge's OWN ``cost_r_tail`` back into
+    ``economically_selectable``, which takes ``max(self.cost_r_tail, execution_cost_tail_r)`` — so
+    the max always resolved to the edge's own historical cost and the book in front of us never
+    entered sizing at all (a self-referential gate: "is this edge worth taking against its own
+    past cost?"). Every risk-increasing caller now hands in the live tail; the default ``0.0``
+    reproduces the old judgement exactly for callers that hold no feasibility (the max keeps
+    ``cost_r_tail``), so it is a byte-identical fallback, not a silent relaxation.
+    """
+    if (
+        isinstance(execution_cost_tail_r, bool)
+        or not isinstance(execution_cost_tail_r, (int, float))
+        or not math.isfinite(execution_cost_tail_r)
+        or execution_cost_tail_r < 0
+    ):
+        # Fail loud rather than size on garbage — a NaN would make every comparison below False
+        # and silently arm a cell the tail should have gated (same contract as
+        # ``resolve_leg_sizing``'s ``size_multiplier`` check).
+        raise ValueError("execution_cost_tail_r must be finite and non-negative")
     try:
         base_r = limits.style_base_r[edge.style]
     except KeyError as exc:
@@ -28,7 +55,9 @@ def edge_sizing(edge: EdgeEstimate, limits: RiskLimits) -> EdgeSizing:
             min(limits.max_trade_risk_fraction, base_r),
             "bootstrap",
         )
-    if not edge.economically_selectable(edge.cost_r_tail):
+    # No local ``max`` — ``economically_selectable`` already prices the worse of the two tails, and
+    # duplicating it here would fork the definition.
+    if not edge.economically_selectable(execution_cost_tail_r):
         return EdgeSizing(0.0, "armed_gated")
     multiplier = limits.tier_mult[edge.style][edge.calibration_band]
     return EdgeSizing(
@@ -43,6 +72,15 @@ def provisional_risk_cash(
     equity: float,
     limits: RiskLimits,
 ) -> float:
+    """Pre-arbitration risk claim — deliberately priced WITHOUT the execution tail.
+
+    Its only production caller is :func:`build_risk_budgeted_candidate` (04 candidate assembly),
+    whose output is a heat CLAIM, not an approval: the arbiter re-tests the same candidate with
+    the live tail (``scenario/arbiter`` ranks and selects on ``net_lcb_after_execution_cost(
+    feasibility.conservative_cost_tail_r)``), and 06 re-derives the fraction with the tail wired
+    in before any order exists. Charging the tail here as well would only change which candidates
+    reserve heat while queueing, which is a separate judgement about arbitration fairness.
+    """
     if not math.isfinite(equity) or equity <= 0:
         raise ValueError("equity must be finite and positive")
     return equity * edge_sizing(edge, limits).risk_fraction

@@ -122,6 +122,7 @@ from auto_trade.observe.health import describe_data_health
 from auto_trade.observe.latest_context import LatestMarketContextHolder
 from auto_trade.observe.market_view import (
     ANCHOR_SYMBOL,
+    MARKET_VIEW_H4_MIN_HISTORY_BARS,
     SHARED_MARKET_VIEW_HOLDER,
     MarketView,
     MarketViewHolder,
@@ -155,9 +156,10 @@ from auto_trade.strategy.models import OpinionDisposition, Side, StrategyOpinion
 from auto_trade.strategy.spec import StrategySpec
 
 
-# Bounded per-tick symbol concurrency. Each symbol issues ~12 public GETs (one per
-# fetch_limits timeframe [5 today] + 7 field-producer fetches). At the default 30s cadence
-# that is ~72 GETs/tick for the 6-symbol core universe (~144/min) — well under the Binance
+# Bounded per-tick symbol concurrency. Each symbol issues ~13 public GETs (one per
+# fetch_limits timeframe [6: M1·M3·M5·M15·H1·H4 — H4 is an unconditional floor since 2026-09-05,
+# ``MARKET_VIEW_H4_MIN_HISTORY_BARS``] + 7 field-producer fetches). At the default 30s cadence
+# that is ~78 GETs/tick for the 6-symbol core universe (~156/min) — well under the Binance
 # USD-M per-IP weight budget. A cooldown (HTTP 429/418) retry re-runs the *entire*
 # per-symbol fetch batch (``_scan_symbol_sync`` is retried whole), so each retry re-issues
 # all ~12 of that symbol's GETs — the retry cost is bounded by
@@ -504,8 +506,11 @@ def _derive_fetch_limits(assembly: WeaponAssembly) -> Mapping[Timeframe, int]:
     strategy/requirements.py:71-77) — floored for H1 at the O5 VOL_SHOCK history
     (``O5_H1_MIN_HISTORY_BARS``) and topped with the still-forming-bar margin
     (``CLOSED_BAR_FETCH_MARGIN``). A future weapon that raises a timeframe's requirement
-    lifts the fetched window automatically; H1 is always fetched because the O5 classifier
-    needs it even if no weapon declares an H1 requirement.
+    lifts the fetched window automatically.
+
+    The unconditional floors are the windows a NON-weapon consumer owns, each declared by that
+    consumer and applied here so the arsenal roster cannot silently starve it: H1 (the O5
+    classifier), M1/M15 (the B1 cascade), M3 (manage) and H4 (the V-2 anchor bias).
     """
     per_timeframe: dict[Timeframe, int] = {}
     for spec in assembly.strategy_registry.active_specs:
@@ -542,6 +547,15 @@ def _derive_fetch_limits(assembly: WeaponAssembly) -> Mapping[Timeframe, int]:
     )
     per_timeframe[Timeframe.M15] = max(
         per_timeframe.get(Timeframe.M15, 0), CASCADE_ATR15_WINDOW_BARS
+    )
+    # V-2 anchor bias (quant audit P13, 2026-09-05): the cross-symbol market view reads the H4 EMA
+    # structure, and H4 used to be fetched ONLY because A6_breakdown_short_swing declared it —
+    # retiring that one weapon would have left ``resolve_bias`` permanently
+    # BIAS_NEUTRAL("anchor_h4_structure_absent") with nothing failing loudly. The demand is
+    # declared BY the consumer (``market_view.MARKET_VIEW_H4_MIN_HISTORY_BARS``) and floored here
+    # unconditionally, exactly like the O5 H1 floor above.
+    per_timeframe[Timeframe.H4] = max(
+        per_timeframe.get(Timeframe.H4, 0), MARKET_VIEW_H4_MIN_HISTORY_BARS
     )
     return MappingProxyType(
         {

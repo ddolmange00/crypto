@@ -13,6 +13,7 @@ from auto_trade.strategy.pattern_primitives import (
     supertrend_lookback,
     warmed_supertrend,
     warmed_wilder_rsi,
+    wilder_rsi,
 )
 
 
@@ -39,6 +40,20 @@ def test_warmed_rsi_and_supertrend_use_fixed_prefix_independent_windows() -> Non
     )
     assert warmed_supertrend(bars[-99:], 10, 3.0) is None
     assert warmed_supertrend(bars, 10, 3.0) == warmed_supertrend(bars[-100:], 10, 3.0)
+
+
+def test_flat_window_rsi_abstains_but_a_lossless_climb_still_reads_max() -> None:
+    """P9 (2026-09-05): 분산 0(정지 종목·동결 피드)은 판독이 아니라 기권이다.
+
+    구 코드는 ``average_gain == average_loss == 0`` (정의되지 않은 0/0)에 100.0 — 이 조직이
+    낼 수 있는 **최대 과매수** — 을 답했고, 소비자 6곳의 ``rsi >= 70`` / ``<= 30`` 분기가 죽은
+    테이프 위에서 판정했다. 손실이 진짜 0인 상승 창의 100.0 은 실제 판독이므로 유지한다.
+    """
+    flat = [100.0] * 140
+    assert wilder_rsi(flat, 14) is None
+    assert warmed_wilder_rsi([100.0] * 200, 14) is None
+    # 단조 상승(손실 0)은 그대로 100.0.
+    assert wilder_rsi([100.0 + index for index in range(140)], 14) == 100.0
 
 
 def test_trigger_exclusion_keeps_prior_organs_causal() -> None:

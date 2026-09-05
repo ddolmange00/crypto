@@ -221,6 +221,17 @@ def derive_shrinkage_k(
     two cells carry >= 2 observations, or the corrected VHM is non-positive (the cells are
     indistinguishable at this sample size, i.e. k is effectively unbounded).
 
+    KNOWN BIAS (audit 2026-09-05): EPV/VHM here are computed from RAW per-cell sample counts
+    (``len(sample)``), not from the autocorrelation- and concurrency-adjusted ``n_eff`` the fold
+    actually credits (``learn/effective_n.effective_sample_size``). When outcomes inside a cell are
+    positively autocorrelated the raw count OVERSTATES the information in that cell, which inflates
+    the Buhlmann-Straub noise correction subtracted from VHM less than it should — the estimate comes
+    out with a VHM that is too large and therefore a k that is too SMALL, i.e. it credits a short
+    cell more than the dependence structure warrants. Correcting it requires the per-cell ``n_eff``
+    to be passed in alongside the samples (this function only receives the values), so it is a
+    follow-up, not something this signature can do. Until then read a low k from here as a lower
+    bound on the credibility constant, not as a measurement.
+
     LIVE CONSUMER (2026-09-05): ``learn/excursion_stats.SqlitePositionExcursionStore.
     refresh_coefficients`` calls this once per refresh over the per-cell realized ``net_r``
     samples and stores the result as ``ManagementCoefficient.shrinkage_k``, which
@@ -356,11 +367,38 @@ def _config_digest(config: CalibrationConfig) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+#: Upper-tail quantile the published ``cost_r_tail`` reports. UNVERIFIED PRIOR: 0.9 is chosen to
+#: price the SAME tail the 04 feasibility lane prices (``ExecutionFeasibility.
+#: conservative_cost_tail_r`` = spread + impact_tail + adverse_selection + gap_through), so the two
+#: tails that meet in ``EdgeEstimate.net_lcb_after_execution_cost``'s ``max`` are the same kind of
+#: number instead of a mean racing a tail. Revisit once a cell carries n_eff >= 100 realized costs
+#: (at n < 100 the 90th percentile is itself estimated from < 10 upper-tail points).
+_COST_TAIL_QUANTILE = 0.9
+
+
+def _upper_order_statistic(values: Sequence[float], quantile: float) -> float:
+    """The empirical ``quantile`` as an UPPER order statistic — no interpolation.
+
+    ``sorted[ceil(q*n) - 1]`` always lands on an OBSERVED cost, so a small sample can never invent
+    a cost cheaper than one that was actually paid (linear interpolation between order statistics
+    would, and at n = 2 it would report a value below the worse of the two observations).
+    """
+    ordered = sorted(values)
+    index = min(len(ordered) - 1, math.ceil(quantile * len(ordered)) - 1)
+    return ordered[max(0, index)]
+
+
 @dataclass(frozen=True)
 class _CalibrationStats:
     n_eff: float
     raw_net_r: float
     mean_cost_r: float
+    #: Upper-tail realized cost (``_COST_TAIL_QUANTILE`` order statistic), floored at the mean.
+    #: The floor is load-bearing, not cosmetic: a heavy-tailed cost sample can put the q90 order
+    #: statistic BELOW the arithmetic mean (e.g. costs 0*8 + 1 + 1000), and a "tail" cheaper than
+    #: the average cost would both lie and break ``EdgeEstimate``'s LCB identity — ``net_r_lcb =
+    #: gross_r_lcb - cost_r_tail`` stays <= ``net_r_mean`` exactly because tail >= mean.
+    cost_r_tail: float
     shrunk_net_r: float
     shrunk_lcb: float
 
@@ -1502,6 +1540,16 @@ class SqliteCalibrationStore:
         cost_values = [float(row["cost_r"]) for row in observations]
         raw_net_r = sum(net_values) / len(net_values)
         mean_cost_r = sum(cost_values) / len(cost_values)
+        cost_r_tail = max(
+            mean_cost_r, _upper_order_statistic(cost_values, _COST_TAIL_QUANTILE)
+        )
+        # KNOWN LIMITATION (audit 2026-09-05, not fixed here): with a single observation there is
+        # no dispersion estimate, so ``raw_lcb`` below falls back to the point estimate — a bound
+        # equal to the mean is not a bound. It is UNREACHABLE on the arming path (the live
+        # ``minimum_cell_n_eff`` floor is 100, and ``lookup``/graduation refuse anything under it),
+        # so today it only colours diagnostics and walk-forward prefixes, which is why the honest
+        # fix (refusing statistics under n < 2) is a separate slice: several store tests
+        # deliberately arm from ONE observation under a test-only floor of 1.0.
         if len(net_values) > 1:
             variance = sum((value - raw_net_r) ** 2 for value in net_values) / (
                 len(net_values) - 1
@@ -1523,6 +1571,7 @@ class SqliteCalibrationStore:
             n_eff=n_eff,
             raw_net_r=raw_net_r,
             mean_cost_r=mean_cost_r,
+            cost_r_tail=cost_r_tail,
             shrunk_net_r=shrunk_net_r,
             shrunk_lcb=shrunk_lcb,
         )
@@ -2082,9 +2131,22 @@ class SqliteCalibrationStore:
             # before populating this slot.
             funding_r=0.0,
             net_r_mean=stats.shrunk_net_r,
-            net_r_lcb=stats.shrunk_lcb,
+            # TAIL-COST LCB (audit 2026-09-05). ``cost_r_tail`` used to publish the MEAN cost, which
+            # made ``EdgeEstimate``'s tail-cost identity degenerate (tail == mean) and understated the
+            # cost the pessimistic branch is supposed to price — ``economically_selectable`` reads
+            # this field as a TAIL. The pair below is the only assignment that keeps every invariant:
+            #   * ``gross_r_lcb`` stays MEAN-based (gross = net + the cost actually paid on average),
+            #     so ``gross_r_lcb <= gross_r_mean`` holds by ``shrunk_lcb <= shrunk_net_r``;
+            #   * ``net_r_lcb`` is then that gross bound minus the TAIL, written in the same operand
+            #     order as the invariant so the identity check is exact, not merely close;
+            #   * ``net_r_lcb <= net_r_mean`` holds because ``cost_r_tail >= mean_cost_r`` by
+            #     construction (``_CalibrationStats.cost_r_tail`` floors the order statistic at the
+            #     mean), so the tail premium can only push the bound DOWN.
+            # Publishing the tail on ``gross_r_lcb`` instead would raise: a fat tail plus a tight LCB
+            # makes ``gross_r_lcb > gross_r_mean``.
+            net_r_lcb=(stats.shrunk_lcb + stats.mean_cost_r) - stats.cost_r_tail,
             gross_r_lcb=stats.shrunk_lcb + stats.mean_cost_r,
-            cost_r_tail=stats.mean_cost_r,
+            cost_r_tail=stats.cost_r_tail,
             capacity_notional=capacity_notional,
             calibrated_at=now,
             expires_at=expires_at,

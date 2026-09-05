@@ -31,6 +31,12 @@ from auto_trade.infra.config import (
     RuntimeMode,
 )
 from auto_trade.infra.scenario_store import SqliteScenarioStore
+from auto_trade.observe.capture import CLOSED_BAR_FETCH_MARGIN
+from auto_trade.observe.indicators import ema_lookback
+from auto_trade.observe.market_view import (
+    MARKET_VIEW_H4_MIN_HISTORY_BARS,
+    STRUCTURE_EMA_SLOW,
+)
 from auto_trade.observe.models import Timeframe
 from auto_trade.observe.sources.base import CooldownRetryPolicy
 from auto_trade.observe.sources.binance_rest import (
@@ -175,6 +181,25 @@ def test_narrow_weapon_bundle_keeps_manage_m3_floor() -> None:
     # A_pullback declares no M3 candles.  M3 still exists because manage owns that
     # cadence independently of the selected opinion producer.
     assert limits[Timeframe.M3] == 145
+
+
+def test_h4_floor_survives_a_bundle_with_no_h4_weapon() -> None:
+    """P13 (2026-09-05): 앵커 바이어스의 H4 수요는 로스터가 아니라 소비자가 선언한다.
+
+    H4 를 선언하는 무기는 A6 하나뿐이었다(grep). 그 무기가 로스터에서 빠지면 H4 창이 사라지고
+    ``market_view.resolve_bias`` 는 영구히 BIAS_NEUTRAL("anchor_h4_structure_absent") 이 된다 —
+    아무 테스트도 깨지지 않은 채 관측 레인만 조용히 죽는 잠재 결합. H1 바닥과 같은 방식으로
+    무조건 바닥을 깔아 끊는다.
+    """
+    limits = _derive_fetch_limits(assemble_weapons(["A_pullback_swing"]))
+
+    assert (
+        limits[Timeframe.H4]
+        == MARKET_VIEW_H4_MIN_HISTORY_BARS + CLOSED_BAR_FETCH_MARGIN
+    )
+    # 소비자가 선언한 수요는 최소한 구조 EMA 쌍의 느린 쪽(50)을 예열해야 한다 — 그 EMA 가
+    # 없으면 ``structure_direction`` 이 기권하고 바이어스는 다시 NEUTRAL 로 떨어진다.
+    assert MARKET_VIEW_H4_MIN_HISTORY_BARS >= ema_lookback(STRUCTURE_EMA_SLOW)
 
 
 def test_period_change_expands_the_same_fetch_contract_used_by_the_gate() -> None:
