@@ -86,8 +86,12 @@ _SYSTEM = (
     "unsupported price-flow divergence actually present in the facts. Never issue buy/sell instructions.\n"
     "5. Connect fresh relevant news, official posts, macro events, and verified-wallet consensus. A headline "
     "is not proof of causality. Missing or stale lanes must be named, not guessed through.\n"
-    "6. Every claim must be traceable to one or more allowed evidence_ids.\n\n"
-    "Write Korean-only prose (asset/index abbreviations and numbers allowed). Each text field <= 3 concise "
+    "6. Every claim must be traceable to one or more allowed evidence_ids.\n"
+    "7. NUMBERS: every number you write must be copied VERBATIM from OBSERVATIONS (same digits). Never round, "
+    "never invent 'psychological levels' such as 80,000 or $80K unless that exact figure appears in the facts. "
+    "If you cannot cite an observed number, describe the level in words without a number.\n\n"
+    "Write Korean-only prose — 모든 텍스트 필드는 한국어 문장으로 (asset/index abbreviations and numbers allowed). "
+    "Each text field <= 3 concise "
     "sentences. Return STRICT JSON only with exactly these keys:\n"
     "{\"market_thesis\":\"overall crypto verdict\",\"crypto_state\":\"breadth/current state\","
     "\"structure_read\":\"support/resistance and what held or remains unconfirmed\","
@@ -277,6 +281,12 @@ def _fact_numbers(value, *, percent_only: bool = False, key_hint: str = "") -> l
     elif isinstance(value, str) and not percent_only:
         for token in re.findall(r"\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?", value):
             numbers.append(float(token.replace(",", "")))
+        # Shorthand magnitudes in headlines/posts ("below 80K", "$1.2M", "3B") ground the expanded
+        # figure too — 실측 2026-09-05: 뉴스 "back below 80K" 를 읽은 모델이 "80,000" 이라 쓰자 검증이
+        # 80 만 관측치로 알아 3회 연속 거부했다. 확장은 문자열 사실에만 적용(수치 필드는 그대로).
+        for amount, suffix in re.findall(r"(\d+(?:\.\d+)?)\s*([kKmMbB])\b", value):
+            scale = {"k": 1e3, "m": 1e6, "b": 1e9}[suffix.lower()]
+            numbers.append(float(amount) * scale)
     return numbers
 
 

@@ -1630,6 +1630,12 @@ def test_ollama_desk_brief_is_crypto_first_grounded_and_instruction_safe(monkeyp
     english = dict(valid, market_thesis="The market is experiencing high volatility.")
     with pytest.raises(ValueError, match="not Korean"):
         producer._validated_brief(english, facts)
+    # a headline's shorthand "80K" grounds the expanded "80,000" (2026-09-05 3회 연속 거부 실사고)
+    facts_k = dict(facts, catalysts={"news": [{"title": "Surprise payrolls print sends Bitcoin back below 80K"}]})
+    shorthand = dict(valid, crypto_state="BTC는 80,000 아래로 밀렸습니다.")
+    assert producer._validated_brief(shorthand, facts_k)["crypto_state"].startswith("BTC는 80,000")
+    with pytest.raises(ValueError, match="ungrounded numeric"):
+        producer._validated_brief(dict(valid, crypto_state="BTC는 81,000 아래로 밀렸습니다."), facts_k)
     # structured-output contract handed to Ollama: exactly the fields, enum-bound evidence ids
     schema = producer._BRIEF_SCHEMA
     assert schema["additionalProperties"] is False

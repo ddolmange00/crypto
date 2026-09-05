@@ -147,4 +147,19 @@ tags: [crypto, v3, audit, weapons, observe, manage, market-view, surgery]
 **구현(`09f5134c` 후속 커밋)**: 관찰 호가북 카드에 **호가 사다리**(데스크 직접 공개 depth 50 → 양측 10레벨, 누적 명목 배경 바·양측 공통 분모·벽 = 중앙값 3배, mid·스프레드, 출처 "봇 원장 아님" 명시, 5초 캐시·가중치 2) · 브리핑 **코어 5 테이프**(가격·24h·호가 압력 바·시장관 앵커/롱/숏/RS — 매매 표면 인용) + **봇 결정 피드**(관리 판정 최근 6) · 차트 폴링 **증분 update**(같은 창이면 꼬리 1~2봉만 `series.update`, 세로 창 applyOptions 는 변경 시만) · 모바일 44px 타깃(`.btn.mini/.tabs/.brief-lenses/레일`)·`touch-action: manipulation`·`theme-color`·`text-wrap: balance`. 테스트 +2(사다리 순수 함수·배선) → 86 passed. 실브라우저 1440/375 확인(사다리 벽 6개 실표시, 테이프 5행, 피드 6행).
 **정직**: 트위터는 사용자 Chrome 세션(OpenCLI)으로 읽기만 했고 쿠키 저장·게시 0 · 참고 이미지는 브라우저로 열람만(다운로드 0) · 히트맵/L1 멀티패널은 미채택(근거 위) · OBI provenance 생산자 필드는 여전히 후속.
 
+## 9. 전수 검수 — 대표님 "FINNHUB/FRED 키 없음 · LLM 배선 어긋남 · 폴더·파일·코드 샅샅이 전수조사해 흠없게" (09-05 11:00)
+
+**증상 2건의 근본원인**
+- "FINNHUB 키 없음 · FRED 키 없음": 키는 `.env` 에 있음(길이 40/32). 데스크는 `--ensure` 분리 기동이라 `.env` 를 읽지 않았고(`crypto_ctl` 만 봇에 소싱), `macro_source_capabilities` 가 `os.environ` 에서 못 찾아 "missing_credential". → `crypto_desk.main()` 에서 `crypto_ctl.load_env_file` 로 프로세스에 소싱(값 비노출, 셸 값 우선). 재기동 후 `/api/markets.macro_capabilities` = finnhub/fred `configured`.
+- "최근 갱신 실패 ValueError — unknown keys: analysis, summary_kr, trading_signals · STALE qwen2.5:14b 08-21": gemma4 가 자유 JSON 모드에서 임의 키를 덧붙여 fail-closed 검증이 브리핑을 통째로 거부 → 2주 전 qwen 브리핑이 STALE 로 남음. 실측 3종 실패(임의 키·`B_breakout_day` 를 근거 id 로·영어 답·라운드 숫자 80,000). → `ollama_client.generate_json(schema=)` Ollama structured outputs(JSON Schema, `additionalProperties:false`, `evidence_ids` enum=허용 목록) + 미지 키/근거 id 는 drop(명시) + 한국어 검증 + 숫자 verbatim 규칙 + 검증 사유 피드백 재시도 3회.
+
+**전수 검수(도구 설치: ruff 0.16.6 · vulture 2.16, venv)**: `ruff --select F,E9,B,PLE` 248건 → **0건**, `compileall` 0 에러, vulture 90%+ 검토.
+- **실결함**: `app/manage_execution.py` ADD 레인 post-risk 처분 `except ReservationCapExceeded` / `except ApprovalConflict` 가 **미임포트** → 그 경로가 발화하면 NameError 가 원래 예외를 덮음(ADD 예약 경합 시). 임포트 추가.
+- F821 나머지 21건 = 문자열 타입 주석(Conviction·ManageDecision·ManageDecisionRecord·DecisionContextSnapshotV1·ExecutionEvent·SemanticReplayResult·Mapping·Optional) → TYPE_CHECKING 블록·typing 보강(런타임 무영향).
+- 데드코드: 미사용 import 98 · placeholder 없는 f-string 80 · 미사용 지역변수 33(무기 detector 8종의 버려지는 `closes/prior/bars_1h` 계산 — 호출마다 낭비) 제거. 부수효과 있는 바인딩(검증·출력)은 표현식으로 유지.
+- 오탐: `redirect_request(..., newurl)`·`log_message(fmt)` 시그니처 인자 — 유지.
+- 회귀: **6,458 passed**(데스크 브리핑 검증 계약 갱신분 포함) · 봇 재기동(PID 28980, 하트비트 정상, kill 0) · 데스크 재기동.
+
+**정직**: 한국어 브리핑은 재시도 3회가 "80,000" 라운드 숫자로 전부 거부돼 **아직 저장본은 01:59Z 영어 gemma 브리핑**(한국어 검증 이전 통과분) — 숫자 verbatim 규칙 추가 후 재생성 결과는 아래 갱신. 스케줄러(30분)가 이후 자동 갱신.
+
 **WS 코더(편집 전용) 결과**: `SUBSCRIBED_STREAMS` 단일 목록 · 종류별 침묵 창(`max(300s, 2×발행주기)`, kline_15m 1800s) · 무배달 종류는 다음 재연결부터 구독 제외 + WARN 1회 · 전부 침묵이면 전량 재구독 · `live_quote_mid`(라벨 필수, REST 폴백 없음) · manage `_arm_stop` 손실측 가드만 live mid 로 교체. **프레임 mark 교체는 정직하게 보류** — `ManageFrame.mark_price`/`max_favorable_r` 은 decision record 의 `available_at`(=watermark) 에 digest 되므로 watermark 이후 수신 호가를 넣으면 09 원장 lookahead(S0 클래스). 해제 경로 = manage 틱이 자기 PIT 프레임을 발행하도록 재설계(별도 슬라이스).
