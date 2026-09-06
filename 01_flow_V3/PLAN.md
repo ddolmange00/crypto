@@ -253,7 +253,7 @@ V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 
 >    사유(19무기 공통) · evaluator → `StrategyOpinion.detector_abstentions`(읽기 전용·정체성 불변) → `ScanDispositionRecord.near_miss` →
 >    `scan_dispositions.near_miss_json`(run 확장 시 {detector:{reason:frames}} 합산·레거시 NULL=미계측·detector 당 16개 초과 `_other`) →
 >    일일 리포트 무기별 `near_miss`(frames·uninstrumented·top 8). 패턴 가드 명명 이식 = L1(4분류)·A6·B·A5, 나머지 15무기 = 공통 사유 +
->    `uninstrumented`(후속 이식). 테스트 +22 함수 · ruff clean. 🔒 컬럼·census 는 재기동 시 생성. 증거 = 세션 결과 §15.
+>    `uninstrumented`(후속 이식). 테스트 +22 함수 · ruff clean. ✅ 4차 재기동(14:47 KST, PID 37760)으로 census 가동(첫 2스캔 96행). 증거 = 세션 결과 §15.
 >    같은 턴의 승인 이행: 3차 재기동(PID 27036) · push(53 커밋) · `deepseek-r1:7b` 설치 · 사이즈 하한 = 변경 없음(09-03/04 증거금 포화 한정) ·
 >    유니버스 ⓐ 확정 · 계수 승격 보류.
 >

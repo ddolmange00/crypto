@@ -413,3 +413,5 @@ census 로 확인" 이 처방이었다. 실코드: classifier 가 STRUCTURAL_INV
 - ruff clean. 라이브 DB 리포트 dry-run: 19무기 전부 `near_miss.available=False`(컬럼은 신 코드 첫 기동 때 생성 — 🔒 재기동 시 반영).
 
 **검증(커밋 `69bef305` 직전 실행 출력)**: `pytest tests` **7032 passed, 2 skipped in 306.83s** · ruff clean · 라이브 `scan_dispositions.sqlite3` 복사본에 스토어 오픈 → `near_miss_json` 컬럼 생성 4ms, 레거시 4,825 run 이 빈 맵(미계측)으로 읽힘.
+
+**4차 재기동(05:47Z = 14:47 KST, PID 37760, 종료 시점 포지션 0)으로 census 가동 확인**: 첫 2 스캔 뒤 `near_miss_json` 96행. 계측 무기의 실사유 착륙 — A5 `no_pullback_to_mean` 6 · A6 `h1_trend_against` 6 · B `no_accepted_break` 4 · L1 `gap_not_fresh` 2/`gap_not_touched` 2; 미이식 15무기 = `uninstrumented`(정직 미계측). 부팅 후 신규 WARNING/ERROR 0(DGS10 FRED 502 는 이전 프로세스·외부).
