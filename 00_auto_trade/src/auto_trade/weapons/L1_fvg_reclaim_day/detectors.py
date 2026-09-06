@@ -10,6 +10,7 @@ from auto_trade.levels.models import LevelRole
 from auto_trade.observe.models import CandleBar, MarketRegime, Timeframe
 from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.primitives import (
+    abstain,
     candles,
     clamp01,
     detection,
@@ -55,9 +56,19 @@ def _fresh(
 
 def _latest_reclaimed_gap(
     series: tuple[CandleBar, ...], lookback: int
-) -> tuple[Side, int, float, float] | None:
+) -> tuple[tuple[Side, int, float, float] | None, str]:
+    """``(gap, reason)`` — the latest fresh, touched, reclaimed gap, or ``None`` and WHY.
+
+    The reason is the failure of the MOST RECENT candidate gap (the one the thesis would have
+    traded), in the order the predicate is evaluated: ``no_gap_in_lookback`` (no three-bar imbalance
+    at all), ``gap_not_fresh`` (an intermediate bar already traded through the far edge),
+    ``gap_not_touched`` (the trigger bar never reached the midpoint), ``gap_not_reclaimed`` (touched,
+    but the close did not hold the midpoint). Census codes for the near-miss trace — they say which
+    part of the reclaim premise the market keeps failing, so a lookback/tolerance is tuned from data.
+    """
     trigger = series[-1]
     earliest_middle = max(1, len(series) - 2 - lookback)
+    first_failure: str | None = None
     for middle_index in range(len(series) - 3, earliest_middle - 1, -1):
         before = series[middle_index - 1]
         after = series[middle_index + 1]
@@ -74,12 +85,16 @@ def _latest_reclaimed_gap(
                 boundary=low if side is Side.LONG else high,
                 side=side,
             ):
+                first_failure = first_failure or "gap_not_fresh"
                 continue
             touched = trigger.low <= mid <= trigger.high
             reclaimed = trigger.close >= mid if side is Side.LONG else trigger.close <= mid
             if touched and reclaimed:
-                return side, middle_index, low, high
-    return None
+                return (side, middle_index, low, high), "reclaimed"
+            first_failure = first_failure or (
+                "gap_not_touched" if not touched else "gap_not_reclaimed"
+            )
+    return None, first_failure or "no_gap_in_lookback"
 
 
 @dataclass(frozen=True)
@@ -130,9 +145,9 @@ class FVGReclaimDetector:
         series = candles(context, Timeframe.M15, lookback + 4)
         if series is None:
             return None
-        found = _latest_reclaimed_gap(series, lookback)
+        found, why = _latest_reclaimed_gap(series, lookback)
         if found is None:
-            return None
+            return abstain(context, why)
         side, middle_index, low, high = found
         middle = series[middle_index]
         confirmed = series[middle_index + 1].close_time

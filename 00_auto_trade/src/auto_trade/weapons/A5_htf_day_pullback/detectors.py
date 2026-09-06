@@ -39,6 +39,7 @@ from auto_trade.strategy.models import (
 )
 from auto_trade.strategy.pattern_primitives import warmed_wilder_atr, wilder_lookback
 from auto_trade.strategy.primitives import (
+    abstain,
     candles,
     clamp01,
     detection,
@@ -89,7 +90,7 @@ class HtfDayPullbackStructureDetector:
         ):
             return None
         if gating_overlays(context.snapshot.market_conditions.overlays, _BLOCKED_OVERLAYS):
-            return None
+            return abstain(context, "blocked_overlay")
 
         # Legacy dials: EMA20 15m (:49), Wilder ATR14 (:46), ±1.0% pullback (:44),
         # 0.5·ATR swing stop buffer (:47), 30 bar minimum (:52).
@@ -126,7 +127,7 @@ class HtfDayPullbackStructureDetector:
             return None
         bars = available[-lookback:]
         if len(bars) < minimum:
-            return None
+            return abstain(context, "window_below_minimum")
         prior, trigger = bars[:-1], bars[-1]
         pullback_bar = prior[-1]  # legacy bar[-2]
         # Trigger-excluded closes of the FULL fetched window: the organ truncates them to the
@@ -137,17 +138,15 @@ class HtfDayPullbackStructureDetector:
             ema_period,
             cutoff_policy=OrganCutoffPolicy.PRIOR_PREFIX,
         )
-        if ema20 is None:
-            return None
-        if not ema20 > 0:
-            return None
+        if ema20 is None or not ema20 > 0:
+            return abstain(context, "m15_ema_unavailable")
         atr = warmed_wilder_atr(available[:-1], atr_period)
         if atr is None or atr <= 0:
-            return None
+            return abstain(context, "atr_unavailable")
 
         proximity = abs(pullback_bar.close - ema20)
         if proximity > tolerance_atr * atr:  # 15m did not retrace to the dynamic mean
-            return None
+            return abstain(context, "no_pullback_to_mean")
 
         if trigger.close > pullback_bar.high and trigger.close > ema20:
             side = Side.LONG
@@ -158,7 +157,7 @@ class HtfDayPullbackStructureDetector:
             swing = min(pullback_bar.low, trigger.low)
             boundary = swing - stop_buffer_atr * atr
             if boundary <= 0:
-                return None
+                return abstain(context, "stop_nonpositive")
             stop_band = AnchorBand(boundary, swing, swing)
             breakout_atr = (trigger.close - pullback_bar.high) / atr
         elif trigger.close < pullback_bar.low and trigger.close < ema20:
@@ -172,14 +171,15 @@ class HtfDayPullbackStructureDetector:
             stop_band = AnchorBand(swing, swing, boundary)
             breakout_atr = (pullback_bar.low - trigger.close) / atr
         else:
-            return None
+            # the trigger bar did not close beyond the pullback bar on the mean's side
+            return abstain(context, "no_breakout_past_pullback_bar")
         if breakout_atr <= 0:
-            return None
+            return abstain(context, "breakout_not_positive")
 
         tf_seconds = int((trigger.close_time - trigger.open_time).total_seconds())
         expires_at = trigger.close_time + timedelta(seconds=tf_seconds * ttl_bars)
         if expires_at <= context.evaluated_at:
-            return None
+            return abstain(context, "trigger_bar_expired")
 
         config = {
             "timeframe": Timeframe.M15.value,
@@ -287,7 +287,7 @@ class HtfTrendAlignmentDetector:
         ):
             return None
         if gating_overlays(context.snapshot.market_conditions.overlays, _BLOCKED_OVERLAYS):
-            return None
+            return abstain(context, "blocked_overlay")
 
         fast = integer_parameter(context, "a5_ema_fast_1h", 20, lower=2, upper=100)
         slow = integer_parameter(context, "a5_ema_slow_1h", 50, lower=3, upper=250)
@@ -312,23 +312,22 @@ class HtfTrendAlignmentDetector:
             return None
         fast_value = trend_ema(context, Timeframe.H1, fast)
         slow_value = trend_ema(context, Timeframe.H1, slow)
-        if fast_value is None or slow_value is None:
-            return None
-        if not slow_value > 0:
-            return None
+        if fast_value is None or slow_value is None or not slow_value > 0:
+            return abstain(context, "h1_ema_unavailable")
         if fast_value > slow_value:
             side = Side.LONG
         elif fast_value < slow_value:
             side = Side.SHORT
         else:
-            return None  # flat HTF — no clear alignment (legacy :104)
+            return abstain(context, "htf_flat")  # no clear alignment (legacy :104)
         atr_1h = warmed_wilder_atr(series, atr_period_1h)
         if atr_1h is None or atr_1h <= 0:
-            return None
+            return abstain(context, "h1_atr_unavailable")
         gap = abs(fast_value - slow_value)
         separation_atr = gap / atr_1h
         if separation_atr < min_separation_atr:
-            return None  # the EMA ordering is inside one bar's noise — not a trend
+            # the EMA ordering is inside one bar's noise — not a trend
+            return abstain(context, "htf_separation_below_min")
         separation = gap / slow_value
         return detection(
             context,

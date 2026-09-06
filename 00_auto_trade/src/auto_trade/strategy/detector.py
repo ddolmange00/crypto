@@ -19,6 +19,58 @@ class DetectorConfigurationError(ValueError):
     """A typed, fail-closed detector parameter contract violation."""
 
 
+#: The abstention reason the evaluator records for a detector that returned ``None`` without
+#: stating why — an honest "미계측", never a guess about what the detector was waiting for.
+UNINSTRUMENTED_ABSTENTION = "uninstrumented"
+
+
+class DetectionTrace:
+    """Per-frame near-miss recorder: the FIRST abstention reason each detector states.
+
+    Why (2026-09-06 live read of ``scan_dispositions.sqlite3``, 24h): 14 of 19 weapons produced
+    zero candidates and their cells carried ``missing_required_evidence`` /
+    ``no_usable_detection`` on 63–100% of observations — codes that say a detector looked and found
+    nothing, not WHICH guard stopped it (regime? bar count? no mean break? bounce leg too small?).
+    Without that, no threshold can be tuned from the census and the arsenal's silence is
+    indistinguishable from a market that offers no setups. Detectors state the reason at the guard
+    that returns ``None`` (``primitives.abstain``), the shared primitives state theirs
+    (``usable`` / ``candles``), and :class:`~auto_trade.strategy.evaluator.StrategyEvaluator` reads
+    one reason per detector off this trace.
+
+    FIRST reason wins: a detector's guards are sequential and the first failing guard IS the
+    near-miss cause; a later note for the same detector is ignored, so a helper called after the
+    decisive guard cannot overwrite it. Reasons are stable CODES (no numbers) — they are census keys.
+    """
+
+    __slots__ = ("_current", "_reasons")
+
+    def __init__(self) -> None:
+        self._current: Optional[str] = None
+        self._reasons: dict[str, str] = {}
+
+    def begin(self, detector_id: str) -> None:
+        if not isinstance(detector_id, str) or not detector_id.strip():
+            raise ValueError("detector_id must be a non-empty string")
+        self._current = detector_id
+
+    def end(self) -> None:
+        self._current = None
+
+    def note(self, reason: str) -> None:
+        """Record ``reason`` for the detector currently being evaluated (no-op outside a scope)."""
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("abstention reason must be a non-empty string")
+        if self._current is None or self._current in self._reasons:
+            return
+        self._reasons[self._current] = reason.strip()
+
+    def reason_for(self, detector_id: str) -> Optional[str]:
+        return self._reasons.get(detector_id)
+
+    def reasons(self) -> dict[str, str]:
+        return dict(self._reasons)
+
+
 @dataclass(frozen=True)
 class DetectionContext:
     snapshot: SymbolSnapshot
@@ -40,6 +92,9 @@ class DetectionContext:
     #: single pre-capture decision ceiling.  It is sign-free observation evidence; ``None`` is kept
     #: only for direct legacy unit construction while production scan supplies a reasoned fact.
     macro_relation: Optional[MacroRelationFact] = None
+    #: Near-miss recorder the evaluator attaches for one frame (``dataclasses.replace``); ``None``
+    #: for every direct construction — the primitives then record nothing (additive contract).
+    trace: Optional[DetectionTrace] = None
 
     def __post_init__(self) -> None:
         if self.evaluated_at.tzinfo is None or self.evaluated_at.utcoffset() is None:
@@ -74,4 +129,10 @@ class Detector(Protocol):
         ...
 
 
-__all__ = ["DetectionContext", "Detector", "DetectorConfigurationError"]
+__all__ = [
+    "UNINSTRUMENTED_ABSTENTION",
+    "DetectionContext",
+    "DetectionTrace",
+    "Detector",
+    "DetectorConfigurationError",
+]

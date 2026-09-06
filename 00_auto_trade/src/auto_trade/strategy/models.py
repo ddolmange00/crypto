@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, is_dataclass
+from dataclasses import dataclass, field, is_dataclass
 from datetime import datetime
 from enum import Enum
 from types import MappingProxyType
@@ -221,6 +221,10 @@ class StrategyOpinion:
     disqualifiers: Tuple[str, ...]
     disposition: OpinionDisposition
     micro_anchors: Tuple[MicroAnchor, ...] = ()
+    #: detector_id -> the FIRST guard that stopped it this frame (``DetectionTrace``), for every
+    #: registered detector that returned no detection; ``uninstrumented`` when it stated none.
+    #: Census evidence only — not part of the opinion identity or of any decision.
+    detector_abstentions: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for name in (
@@ -274,12 +278,23 @@ class StrategyOpinion:
         if self.disposition is OpinionDisposition.CANDIDATE:
             reason = _text(reason, "reason")
 
+        abstentions = {
+            _text(detector_id, "detector_abstention detector_id"): _text(
+                abstention, "detector_abstention reason"
+            )
+            for detector_id, abstention in dict(self.detector_abstentions).items()
+        }
+        detected = {detection.detector_id for detection in detections}
+        if detected & set(abstentions):
+            raise ValueError("a detector cannot both detect and abstain on one frame")
+
         object.__setattr__(self, "detections", detections)
         object.__setattr__(self, "group_scores", MappingProxyType(scores))
         object.__setattr__(self, "anchor_hints", anchors)
         object.__setattr__(self, "disqualifiers", disqualifiers)
         object.__setattr__(self, "reason", reason)
         object.__setattr__(self, "micro_anchors", micro_anchors)
+        object.__setattr__(self, "detector_abstentions", MappingProxyType(abstentions))
 
 
 __all__ = [

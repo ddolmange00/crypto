@@ -552,3 +552,53 @@ def test_a_fired_cell_carries_no_abstention_detail(tmp_path) -> None:
     cell = _by_cell(store.runs())[("fake_strat", Side.LONG)]
     assert cell.disposition is ScanDisposition.CANDIDATE
     assert dict(cell.first_detail) == {}
+
+
+# ── near-miss census (2026-09-06): the guard that stopped each detector reaches the run row ────────
+
+
+def test_an_abstaining_detector_names_its_guard_and_the_run_counts_it(tmp_path, monkeypatch) -> None:
+    """End to end: a detector that stands down via ``primitives.abstain`` leaves its guard name on the
+    opinion, the scan record carries it, and the store counts it per frame (n = frames, not 1)."""
+    from auto_trade.strategy.primitives import abstain
+    from tests.auto_trade.scan_fixtures import FakeFiringDetector
+
+    monkeypatch.setattr(
+        FakeFiringDetector, "evaluate", lambda self, context: abstain(context, "fixture_guard")
+    )
+    assembly = fake_materializing_assembly()
+    detector_id = assembly.strategy_registry.active_specs[0].detector_ids[0]
+    store = _store(tmp_path)
+    pipeline = _pipeline(store, assembly)
+    asyncio.run(pipeline.run_scan(_tick("t1")))
+    asyncio.run(pipeline.run_scan(_tick("t2")))
+
+    cells = _by_cell(store.runs())
+    assert cells[("fake_strat", Side.LONG)].disposition is ScanDisposition.ABSTAIN
+    # the fixture weapon trades LONG only, so its SHORT cell is a structural REJECT — the detector
+    # still ran on the frame, so the guard it stopped at is evidence on that cell too
+    assert cells[("fake_strat", Side.SHORT)].disposition is ScanDisposition.REJECT
+    for side in (Side.LONG, Side.SHORT):
+        cell = cells[("fake_strat", side)]
+        assert dict(cell.near_miss[detector_id]) == {"fixture_guard": cell.observation_count}
+
+
+def test_a_detector_that_stands_down_silently_is_counted_as_uninstrumented(tmp_path, monkeypatch) -> None:
+    from tests.auto_trade.scan_fixtures import FakeFiringDetector
+
+    monkeypatch.setattr(FakeFiringDetector, "evaluate", lambda self, context: None)
+    assembly = fake_materializing_assembly()
+    detector_id = assembly.strategy_registry.active_specs[0].detector_ids[0]
+    store = _store(tmp_path)
+    asyncio.run(_pipeline(store, assembly).run_scan(_tick()))
+    cell = _by_cell(store.runs())[("fake_strat", Side.LONG)]
+    assert dict(cell.near_miss[detector_id]) == {"uninstrumented": 1}
+
+
+def test_a_fired_cell_records_no_near_miss_for_the_detector_that_fired(tmp_path) -> None:
+    store = _store(tmp_path)
+    asyncio.run(_pipeline(store, fake_materializing_assembly()).run_scan(_tick()))
+    cells = _by_cell(store.runs())
+    assert cells[("fake_strat", Side.LONG)].near_miss == {}
+    # the SHORT cell did not fire either, but the detector DID fire (for LONG) — nothing to explain
+    assert cells[("fake_strat", Side.SHORT)].near_miss == {}

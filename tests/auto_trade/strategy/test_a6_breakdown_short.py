@@ -866,3 +866,27 @@ def test_confirmation_key_is_the_closed_reclaim_not_mark_inside():
     )
     assert evaluators.TRIGGER_EVALUATORS[blueprint._TRIGGER_KEY] is new_closed_reclaim_evaluator
     assert not any("mark_inside" in key[1] for key in evaluators.TRIGGER_EVALUATORS)
+
+
+# ── near-miss census (2026-09-06): each fixture's blocking guard is NAMED on the trace ──────────
+
+
+def _guard(**kwargs) -> str | None:
+    from auto_trade.strategy.detector import DetectionTrace
+
+    trace = DetectionTrace()
+    trace.begin("a6_breakdown_short_structure")
+    context = DetectionContext(_snapshot(**kwargs), _book(), SPEC, NOW, trace=trace)
+    assert BreakdownShortStructureDetector().evaluate(context) is None
+    return trace.reason_for("a6_breakdown_short_structure")
+
+
+def test_a6_names_the_guard_that_stopped_the_short() -> None:
+    """The live census could only say ``missing_required_evidence`` — now each stand-down names the
+    premise that failed, so a dial (bounce ATR, RSI floor, 4h alignment) can be read from data."""
+    assert _guard(m15=_m15_no_breakdown) == "no_mean_break"
+    assert _guard(m15=_m15_no_bounce) == "bounce_leg_too_small"
+    assert _guard(m15=_m15_rsi_block) == "rsi_too_extended"
+    assert _guard(h1=_h1_up) == "h1_trend_against"
+    assert _guard(h4=_h4_bull_block) == "h4_not_aligned"
+    assert _guard(regime=MarketRegime.RANGE) == "regime_not_usable:range"

@@ -10,6 +10,7 @@ from auto_trade.levels.query import level_precision
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.primitives import (
+    abstain,
     candles,
     clamp01,
     detection,
@@ -226,7 +227,9 @@ def _setup(context: DetectionContext):
             )
         )
     if not candidates:
-        return None
+        # No S/R level of this kind was broken AND retest-accepted inside the scan window (or the
+        # latest close has run past ``max_extension``) — the setup premise itself is absent.
+        return abstain(context, "no_accepted_break")
     _, level, side, break_index, retest_index = min(candidates, key=lambda item: item[0])
     return series, level, side, break_index, retest_index
 
@@ -271,7 +274,7 @@ class BreakoutAcceptanceDetector:
             context, "minimum_acceptance_quality", 0.65, lower=0.0, upper=1.0
         )
         if quality < minimum:
-            return None
+            return abstain(context, "acceptance_quality_below_min")
         return detection(
             context,
             detector_id=self.detector_id,
@@ -306,16 +309,16 @@ class BreakoutFlowQualityDetector:
         # 절대 위치로 바뀌었을 뿐 종전 ``series[-23:-3]`` / ``series[-2]`` 와 같은 관계다.
         baseline_start = break_index - (_VOLUME_BASELINE_BARS + 1)
         if baseline_start < 0:
-            return None
+            return abstain(context, "volume_baseline_window_short")
         baseline = median_volume(series[baseline_start : break_index - 1])
         if baseline <= 0:
-            return None
+            return abstain(context, "volume_baseline_zero")
         ratio = series[break_index].volume / baseline
         minimum_ratio = parameter(
             context, "breakout_volume_ratio", 1.5, lower=1.0, upper=10.0
         )
         if ratio < minimum_ratio:
-            return None
+            return abstain(context, "volume_ratio_below_min")
         # strength 형상(바닥 + 초과 볼륨 비율) 다이얼 — 하드코드 0.55/0.45 승격(N9/N10).
         strength = clamp01(
             parameter(context, "breakout_volume_strength_base", 0.55, lower=0.0, upper=1.0)

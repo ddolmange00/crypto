@@ -188,15 +188,19 @@ def _make_scans(data_dir: Path, rows=()) -> Path:
             "CREATE TABLE scan_dispositions ("
             " seq INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT, strategy_id TEXT, side TEXT,"
             " disposition TEXT, reason TEXT, opinion_fired INTEGER,"
-            " first_event_time REAL, last_event_time REAL)"
+            " first_event_time REAL, last_event_time REAL, near_miss_json TEXT)"
         )
+        # rows: (strategy, disposition, fired, moment[, near_miss]) — near_miss is the run's
+        # {detector: {reason: frames}} counter map (2026-09-06 census column), NULL when absent.
         connection.executemany(
             "INSERT INTO scan_dispositions (symbol, strategy_id, side, disposition, reason,"
-            " opinion_fired, first_event_time, last_event_time) VALUES (?,?,?,?,?,?,?,?)",
+            " opinion_fired, first_event_time, last_event_time, near_miss_json)"
+            " VALUES (?,?,?,?,?,?,?,?,?)",
             [
-                ("BTCUSDT", strategy, "long", disposition, "r", int(fired),
-                 moment.timestamp(), moment.timestamp())
-                for strategy, disposition, fired, moment in rows
+                ("BTCUSDT", row[0], "long", row[1], "r", int(row[2]),
+                 row[3].timestamp(), row[3].timestamp(),
+                 json.dumps(row[4]) if len(row) > 4 and row[4] else None)
+                for row in rows
             ],
         )
     connection.close()
@@ -331,7 +335,12 @@ def populated(tmp_path: Path) -> Path:
     ])
     _make_scans(data_dir, rows=[
         ("B_breakout_day", "candidate", True, _utc("2026-09-04T01:00:00+00:00")),
-        ("B_breakout_day", "abstain", False, _utc("2026-09-04T01:05:00+00:00")),
+        # near-miss census(2026-09-06): run 별 {detector: {첫 실패 가드: 프레임 수}} — 두 run 이 합산된다
+        ("B_breakout_day", "abstain", False, _utc("2026-09-04T01:05:00+00:00"),
+         {"breakout_acceptance": {"no_accepted_break": 40, "acceptance_quality_below_min": 5},
+          "breakout_flow_quality": {"no_accepted_break": 40, "uninstrumented": 2}}),
+        ("B_breakout_day", "abstain", False, _utc("2026-09-04T01:20:00+00:00"),
+         {"breakout_acceptance": {"no_accepted_break": 10}}),
         ("L4_scalp3m_mr_scalp", "candidate", True, _utc("2026-09-04T01:10:00+00:00")),
         ("L4_scalp3m_mr_scalp", "candidate", True, _utc("2026-09-04T01:15:00+00:00")),
     ])
@@ -811,3 +820,50 @@ def test_watch_census_reports_lifecycle_events_noops_and_a_per_cell_funnel(popul
     # gate holds are NOT folded into the funnel events (they have their own census)
     assert "market_view:not_selected" not in funnel[0]
     assert defers["gate_holds"][0] == {"code": "market_view:not_selected", "count": 1260}
+
+
+def test_weapons_near_miss_sums_run_counters_and_ranks_the_blocking_guard(populated: Path) -> None:
+    """무기별 근접-실패 census(2026-09-06): run 별 카운터 맵을 프레임 단위로 합산해 '어느 detector 의
+    어느 가드가 공급을 막나'를 순위로 낸다 — 임계 수술의 근거. 카운터가 없는 무기는 0 프레임(빈 top)."""
+    weapons = _report(populated)["weapons"]
+    by_id = {
+        item["strategy_id"]: item
+        for item in weapons["active"] + weapons["passive"] + weapons["other"]
+    }
+    b = by_id["B_breakout_day"]["near_miss"]
+    assert b["available"] is True
+    assert b["frames"] == 40 + 5 + 40 + 2 + 10
+    assert b["uninstrumented_frames"] == 2
+    assert b["top"][0] == {"detector": "breakout_acceptance", "reason": "no_accepted_break", "frames": 50}
+    assert b["top"][1] == {"detector": "breakout_flow_quality", "reason": "no_accepted_break", "frames": 40}
+    l4 = by_id["L4_scalp3m_mr_scalp"]["near_miss"]
+    assert l4 == {"available": True, "frames": 0, "uninstrumented_frames": 0, "top": []}
+
+
+def test_weapons_near_miss_is_reported_as_unmeasured_when_the_column_is_absent(tmp_path: Path) -> None:
+    """신 코드 첫 기동 전 DB(컬럼 없음)에서도 무기별 처분은 그대로 나오고 census 만 미계측으로 표기."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    path = data_dir / "scan_dispositions.sqlite3"
+    connection = _connect(path)
+    with connection:
+        connection.execute(
+            "CREATE TABLE scan_dispositions (seq INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT,"
+            " strategy_id TEXT, side TEXT, disposition TEXT, reason TEXT, opinion_fired INTEGER,"
+            " first_event_time REAL, last_event_time REAL)"
+        )
+        moment = _utc("2026-09-04T01:05:00+00:00").timestamp()
+        connection.execute(
+            "INSERT INTO scan_dispositions (symbol, strategy_id, side, disposition, reason,"
+            " opinion_fired, first_event_time, last_event_time) VALUES (?,?,?,?,?,?,?,?)",
+            ("BTCUSDT", "B_breakout_day", "long", "abstain", "r", 0, moment, moment),
+        )
+    connection.close()
+    from scripts.analysis.daily_self_review import weapons_section
+
+    section = weapons_section(
+        path, _utc("2026-09-04T00:00:00+00:00"), _utc("2026-09-05T00:00:00+00:00"), states={}
+    )
+    (item,) = section["active"] + section["passive"] + section["other"]
+    assert item["cells"] == 1
+    assert item["near_miss"]["available"] is False and "컬럼" in item["near_miss"]["reason"]

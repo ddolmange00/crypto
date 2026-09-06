@@ -851,8 +851,15 @@ def weapons_section(
 
     def run(connection: sqlite3.Connection) -> dict:
         out = _section("셀(심볼×전략×방향)")
+        # 근접-실패(near-miss) census 컬럼(2026-09-06)은 봇이 새 코드로 첫 기동할 때 생긴다 —
+        # 없으면 그 절만 "미계측"으로 내고 무기별 처분은 그대로 낸다(리포트 전체를 죽이지 않음).
+        columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(scan_dispositions)")
+        }
+        near_miss_available = "near_miss_json" in columns
+        near_miss_select = ", near_miss_json" if near_miss_available else ""
         rows = connection.execute(
-            "SELECT strategy_id, disposition, opinion_fired "
+            f"SELECT strategy_id, disposition, opinion_fired{near_miss_select} "
             "FROM scan_dispositions WHERE last_event_time >= ? AND first_event_time < ?",
             (start.timestamp(), end.timestamp()),
         ).fetchall()
@@ -861,12 +868,45 @@ def weapons_section(
             strategy = str(row["strategy_id"] or "unattributed")
             cell = by_strategy.setdefault(
                 strategy,
-                {"strategy_id": strategy, "cells": 0, "opinions": 0, "dispositions": {}},
+                {
+                    "strategy_id": strategy,
+                    "cells": 0,
+                    "opinions": 0,
+                    "dispositions": {},
+                    "near_miss": {},
+                },
             )
             cell["cells"] += 1
             if row["opinion_fired"]:
                 cell["opinions"] += 1
             _bump(cell["dispositions"], str(row["disposition"] or "unknown"))
+            if near_miss_available and row["near_miss_json"]:
+                # {detector: {reason: frames}} — 프레임 단위 정확 카운트(run 압축과 무관).
+                for detector, reasons in json.loads(row["near_miss_json"]).items():
+                    bucket = cell["near_miss"].setdefault(str(detector), {})
+                    for reason, frames in reasons.items():
+                        bucket[str(reason)] = bucket.get(str(reason), 0) + int(frames)
+
+        def near_miss(cell: dict) -> dict:
+            """무기의 detector 별 '첫 실패 가드' 분포 — 임계 수술의 근거(어느 가드가 공급을 막나)."""
+            if not near_miss_available:
+                return {"available": False, "reason": "near_miss_json 컬럼 없음(신 코드 첫 기동 전)"}
+            flat = [
+                {"detector": detector, "reason": reason, "frames": frames}
+                for detector, reasons in cell["near_miss"].items()
+                for reason, frames in reasons.items()
+            ]
+            flat.sort(key=lambda item: (-item["frames"], item["detector"], item["reason"]))
+            total = sum(item["frames"] for item in flat)
+            uninstrumented = sum(
+                item["frames"] for item in flat if item["reason"] == "uninstrumented"
+            )
+            return {
+                "available": True,
+                "frames": total,
+                "uninstrumented_frames": uninstrumented,
+                "top": flat[:8],
+            }
 
         def render(strategy: str, cell: dict) -> dict:
             return {
@@ -876,6 +916,7 @@ def weapons_section(
                 "opinions_fired": cell["opinions"],
                 "candidates": cell["dispositions"].get("candidate", 0),
                 "by_disposition": _census(cell["dispositions"]),
+                "near_miss": near_miss(cell),
             }
 
         rendered = [render(key, value) for key, value in by_strategy.items()]

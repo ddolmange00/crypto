@@ -415,6 +415,10 @@ class ScanDispositionRecord:
     detection_count: int = 0
     group_scores: Mapping[str, float] = field(default_factory=dict)
     detail: Mapping[str, str] = field(default_factory=dict)
+    #: Near-miss census (2026-09-06): detector_id -> the first guard that stopped it THIS frame
+    #: (``StrategyOpinion.detector_abstentions``). Per-frame evidence, not run identity: the store
+    #: COUNTS it per run (``near_miss_json``) so a compressed run keeps every frame's reason.
+    near_miss: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "symbol", _text(self.symbol, "symbol").upper())
@@ -549,6 +553,9 @@ class ScanDispositionAsOf:
     first_detection_count: int
     first_group_scores: Mapping[str, float]
     first_detail: Mapping[str, str]
+    #: detector_id -> {reason: frames} accumulated over the run (``None`` column on legacy rows
+    #: reads as an empty mapping = 미계측, never as "no near miss").
+    near_miss: Mapping[str, Mapping[str, int]] = field(default_factory=dict)
 
     @property
     def cell(self) -> Tuple[str, str, str]:
@@ -594,6 +601,9 @@ class ScanDispositionRun:
     first_detection_count: int
     first_group_scores: Mapping[str, float]
     first_detail: Mapping[str, str]
+    #: detector_id -> {reason: frames} accumulated over the run (``None`` column on legacy rows
+    #: reads as an empty mapping = 미계측, never as "no near miss").
+    near_miss: Mapping[str, Mapping[str, int]] = field(default_factory=dict)
 
     @property
     def cell(self) -> Tuple[str, str, str]:
@@ -794,7 +804,7 @@ _RUN_COLUMNS = """
     last_frame_id, last_event_time, last_observed_at, last_available_at, observation_count,
     config_digest, code_digest, arsenal_digest, capture_session_id, first_opinion_id,
     first_scenario_id, first_input_digest, first_detection_count, first_group_scores_json,
-    first_detail_json
+    first_detail_json, near_miss_json
 """
 
 
@@ -885,6 +895,15 @@ class SqliteScanDispositionStore:
                     ON scan_dispositions (symbol, side, regime, last_observed_at);
                 """
             )
+            columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(scan_dispositions)")
+            }
+            if "near_miss_json" not in columns:
+                # 2026-09-06 near-miss census: a pure DDL append. Existing rows stay NULL, which
+                # the reader renders as an empty mapping — "not measured", not "nothing missed".
+                connection.execute(
+                    "ALTER TABLE scan_dispositions ADD COLUMN near_miss_json TEXT"
+                )
             install_capture_receipt_schema(connection)
         finally:
             connection.close()
@@ -991,7 +1010,8 @@ class SqliteScanDispositionStore:
                         """
                         UPDATE scan_dispositions
                         SET last_frame_id = ?, last_event_time = ?, last_observed_at = ?,
-                            last_available_at = ?, observation_count = observation_count + 1
+                            last_available_at = ?, observation_count = observation_count + 1,
+                            near_miss_json = ?
                         WHERE seq = ?
                         """,
                         (
@@ -999,6 +1019,7 @@ class SqliteScanDispositionStore:
                             record.event_time.timestamp(),
                             record.observed_at.timestamp(),
                             record.available_at.timestamp(),
+                            _near_miss_json(_near_miss_counts(row["near_miss_json"], record)),
                             row["seq"],
                         ),
                     )
@@ -1105,9 +1126,9 @@ class SqliteScanDispositionStore:
                     last_available_at, observation_count, config_digest, code_digest,
                     arsenal_digest, capture_session_id, first_opinion_id, first_scenario_id,
                     first_input_digest, first_detection_count, first_group_scores_json,
-                    first_detail_json
+                    first_detail_json, near_miss_json
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1,
-                          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record.symbol,
@@ -1137,6 +1158,7 @@ class SqliteScanDispositionStore:
                     record.detection_count,
                     _canonical_json(dict(record.group_scores)) if record.group_scores else None,
                     _canonical_json(dict(record.detail)) if record.detail else None,
+                    _near_miss_json(_near_miss_counts(None, record)),
                 ),
             ).rowcount
             > 0
@@ -1455,6 +1477,45 @@ class SqliteScanDispositionStore:
         return int(total)
 
 
+#: Distinct reasons kept per detector in one run; the rest fold into ``_other`` so a detector
+#: that (wrongly) emits a value-bearing reason cannot grow a row without bound.
+NEAR_MISS_REASONS_PER_DETECTOR = 16
+NEAR_MISS_OTHER_REASON = "_other"
+
+
+def _near_miss_mapping(encoded: Optional[str]) -> Mapping[str, Mapping[str, int]]:
+    """Decode a run's ``near_miss_json`` (``None`` = legacy row = 미계측 -> empty mapping)."""
+    if not encoded:
+        return MappingProxyType({})
+    decoded = json.loads(encoded)
+    return MappingProxyType(
+        {
+            str(detector): MappingProxyType({str(k): int(v) for k, v in reasons.items()})
+            for detector, reasons in decoded.items()
+        }
+    )
+
+
+def _near_miss_counts(
+    existing: Optional[str], record: ScanDispositionRecord
+) -> dict[str, dict[str, int]]:
+    """``existing`` counts + this frame's reasons (one frame adds exactly 1 per detector)."""
+    counts: dict[str, dict[str, int]] = (
+        {} if not existing else {d: dict(r) for d, r in json.loads(existing).items()}
+    )
+    for detector_id, reason in record.near_miss.items():
+        reasons = counts.setdefault(str(detector_id), {})
+        key = str(reason)
+        if key not in reasons and len(reasons) >= NEAR_MISS_REASONS_PER_DETECTOR:
+            key = NEAR_MISS_OTHER_REASON
+        reasons[key] = reasons.get(key, 0) + 1
+    return counts
+
+
+def _near_miss_json(counts: Mapping[str, Mapping[str, int]]) -> Optional[str]:
+    return _canonical_json({d: dict(r) for d, r in counts.items()}) if counts else None
+
+
 def _same_fact(row: sqlite3.Row, record: ScanDispositionRecord) -> bool:
     """Whether ``record`` states the SAME durable fact as an existing run row.
 
@@ -1508,6 +1569,7 @@ def _evidence(row: sqlite3.Row) -> dict:
         "first_detail": MappingProxyType(
             {} if row["first_detail_json"] is None else json.loads(row["first_detail_json"])
         ),
+        "near_miss": _near_miss_mapping(row["near_miss_json"]),
     }
 
 

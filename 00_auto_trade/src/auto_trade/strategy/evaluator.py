@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import MappingProxyType
 from typing import Mapping, Tuple
 
 from auto_trade.strategy.confluence import combine_detections
 from auto_trade.strategy.detector import (
+    UNINSTRUMENTED_ABSTENTION,
     DetectionContext,
+    DetectionTrace,
     Detector,
     DetectorConfigurationError,
 )
@@ -55,6 +58,13 @@ class StrategyEvaluator:
         evidence_gathered = not requirement_failures
         detections = []
         detector_failures = []
+        # Near-miss trace (2026-09-06): one recorder for the frame, scoped per detector, so a
+        # detector that returns ``None`` leaves the name of the guard that stopped it (or the honest
+        # ``uninstrumented``). ``replace`` hands the detectors a context that carries the trace; the
+        # caller's context is untouched (frozen, shared across weapons).
+        trace = DetectionTrace()
+        traced = replace(context, trace=trace)
+        abstentions: dict[str, str] = {}
         for detector_id in (() if requirement_failures else spec.detector_ids):
             try:
                 detector = self._detectors[detector_id]
@@ -62,14 +72,20 @@ class StrategyEvaluator:
                 raise KeyError(f"registered strategy detector is unavailable: {detector_id}") from None
             if detector.strategy_id != spec.strategy_id:
                 raise ValueError("detector owner differs from strategy owner")
+            trace.begin(detector.detector_id)
             try:
-                detection = detector.evaluate(context)
+                detection = detector.evaluate(traced)
             except DetectorConfigurationError:
                 detector_failures.append(
                     f"{DETECTOR_CONFIGURATION_ERROR_PREFIX}{detector.detector_id}"
                 )
                 continue
+            finally:
+                trace.end()
             if detection is None:
+                abstentions[detector.detector_id] = (
+                    trace.reason_for(detector.detector_id) or UNINSTRUMENTED_ABSTENTION
+                )
                 continue
             if not isinstance(detection, SignalDetection):
                 raise TypeError("detector must return SignalDetection or None")
@@ -91,6 +107,7 @@ class StrategyEvaluator:
                     situation_hint=situation_hint,
                     external_disqualifiers=tuple(side_failures),
                     evidence_gathered=evidence_gathered,
+                    detector_abstentions=abstentions,
                 )
             )
         return tuple(opinions)

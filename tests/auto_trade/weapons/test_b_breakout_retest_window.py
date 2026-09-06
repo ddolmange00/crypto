@@ -157,3 +157,43 @@ def test_a_setup_whose_latest_bar_still_sits_inside_the_extension_cap_fires() ->
         BreakoutAcceptanceDetector().evaluate(_context(*_after_acceptance(101.8, 101.5, 102.0)))
         is not None
     )
+
+
+# ── near-miss census (2026-09-06): the stand-down names its guard ─────────────────────────────────
+
+
+def _guard(detector, context) -> str | None:
+    from dataclasses import replace
+
+    from auto_trade.strategy.detector import DetectionTrace
+
+    trace = DetectionTrace()
+    trace.begin(detector.detector_id)
+    assert detector.evaluate(replace(context, trace=trace)) is None
+    return trace.reason_for(detector.detector_id)
+
+
+def test_b_names_no_accepted_break_when_the_setup_premise_is_absent() -> None:
+    closes, lows, highs, volumes = _delayed_retest()
+    filler = _RETEST_SCAN_BARS + 1
+    context = _context(
+        closes + [101.6] * filler, lows + [101.4] * filler, highs + [101.9] * filler,
+        volumes + [100.0] * filler,
+    )
+    assert _guard(BreakoutAcceptanceDetector(), context) == "no_accepted_break"
+    assert _guard(BreakoutFlowQualityDetector(), context) == "no_accepted_break"
+    # a setup that ran past the extension cap is the same absence, seen by the latest bar
+    assert (
+        _guard(BreakoutAcceptanceDetector(), _context(*_after_acceptance(104.0, 103.5, 104.5)))
+        == "no_accepted_break"
+    )
+
+
+def test_b_flow_detector_names_the_volume_ratio_when_the_break_bar_was_quiet() -> None:
+    closes, lows, highs, volumes = _immediate_retest()
+    quiet = list(volumes)
+    quiet[-2] = 100.0  # the break bar at baseline volume -> ratio 1.0 < 1.5
+    assert (
+        _guard(BreakoutFlowQualityDetector(), _context(closes, lows, highs, quiet))
+        == "volume_ratio_below_min"
+    )

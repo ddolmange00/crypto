@@ -1795,6 +1795,9 @@ class ScanPipeline:
             detection_count=detections,
             group_scores=group_scores,
             detail=detail,
+            # Near-miss census (2026-09-06): which guard stopped each non-firing detector THIS frame
+            # — counted per run by the store, so a threshold can be read from the census.
+            near_miss={} if opinion is None else dict(opinion.detector_abstentions),
         )
 
     def _record_flow_observation(self, snapshot: SymbolSnapshot) -> None:

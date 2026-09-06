@@ -69,12 +69,25 @@ def usable(
 ) -> bool:
     snapshot = context.snapshot
     age = (context.evaluated_at - snapshot.coherent_watermark).total_seconds()
-    return (
-        snapshot.data_health.state is DataHealthState.HEALTHY
-        and context.level_book.quality is LevelBookQuality.VALID
-        and snapshot.market_conditions.primary_regime in regimes
-        and 0 <= age <= max_age_seconds
-    )
+    # The verdict is unchanged; the FIRST failing condition is stated on the near-miss trace
+    # (``DetectionTrace``) so the census can tell "regime" from "stale frame" from "unhealthy feed"
+    # — the same order as the conjunction below, so what is noted is what decided.
+    if snapshot.data_health.state is not DataHealthState.HEALTHY:
+        abstain(context, "data_health_unhealthy")
+        return False
+    if context.level_book.quality is not LevelBookQuality.VALID:
+        abstain(context, "level_book_invalid")
+        return False
+    if snapshot.market_conditions.primary_regime not in regimes:
+        abstain(context, f"regime_not_usable:{snapshot.market_conditions.primary_regime.value}")
+        return False
+    if age < 0:
+        abstain(context, "frame_leads_decision_clock")
+        return False
+    if age > max_age_seconds:
+        abstain(context, "frame_stale")
+        return False
+    return True
 
 
 def candles(
@@ -84,8 +97,23 @@ def candles(
 ) -> Optional[tuple[CandleBar, ...]]:
     series = tuple(context.snapshot.candles.get(timeframe, ()))
     if len(series) < minimum:
-        return None
+        return abstain(context, f"candles_insufficient:{timeframe.value}")
     return series
+
+
+def abstain(context: DetectionContext, reason: str) -> None:
+    """State why a detector is about to return ``None`` — and return ``None``.
+
+    ``return abstain(context, "no_mean_break")`` keeps the one-line guard style while putting the
+    guard's name on the frame's near-miss trace (:class:`~auto_trade.strategy.detector.DetectionTrace`).
+    ``reason`` is a stable census CODE (a name, optionally ``:<enum value>``), never a number: the
+    daily report counts these per weapon x detector, and a value would shatter the count. With no
+    trace attached (a direct construction, a replay, a unit test) this is exactly ``None``.
+    """
+    trace = context.trace
+    if trace is not None:
+        trace.note(reason)
+    return None
 
 
 # EMA warm-up contract (quant S2-7 봉합, 2026-08-01). An SMA-seeded EMA computed over exactly

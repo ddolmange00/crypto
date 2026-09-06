@@ -62,6 +62,7 @@ from auto_trade.strategy.pattern_primitives import (
     wilder_lookback,
 )
 from auto_trade.strategy.primitives import (
+    abstain,
     candles,
     clamp01,
     detection,
@@ -116,7 +117,7 @@ class _DirectionalA6StructureDetector:
         if not usable(context, regimes=_ALLOWED_REGIMES, max_age_seconds=max_age):
             return None
         if gating_overlays(context.snapshot.market_conditions.overlays, _BLOCKED_OVERLAYS):
-            return None
+            return abstain(context, "blocked_overlay")
 
         ema_period_15m = integer_parameter(context, "a6_ema_period_15m", 20, lower=2, upper=100)
         ema_period_1h = integer_parameter(context, "a6_ema_period_1h", 20, lower=2, upper=100)
@@ -228,14 +229,12 @@ class _DirectionalA6StructureDetector:
         # 1h downtrend (legacy :121-124): last 1h close must not be above the 1h EMA20.
         closes_1h = tuple(bar.close for bar in bars_1h)
         ema20_1h = trend_ema(context, Timeframe.H1, ema_period_1h)
-        if ema20_1h is None:
-            return None
-        if not ema20_1h > 0:
-            return None
+        if ema20_1h is None or not ema20_1h > 0:
+            return abstain(context, "h1_ema_unavailable")
         if self.side is Side.SHORT and closes_1h[-1] > ema20_1h:
-            return None
+            return abstain(context, "h1_trend_against")
         if self.side is Side.LONG and closes_1h[-1] < ema20_1h:
-            return None
+            return abstain(context, "h1_trend_against")
 
         # 15m dead-cat rejection + breakdown (legacy :145-153). EMA20/RSI are
         # trigger-included (legacy parity); ATR is on the prior window (RF1).
@@ -243,22 +242,20 @@ class _DirectionalA6StructureDetector:
         # bounce/volume stay on the calibrated ``lookback_15m`` bars while the mean is
         # warmed over ``ema_lookback(period)``. Both windows end on the same trigger bar.
         ema20_15m = trend_ema(context, Timeframe.M15, ema_period_15m)
-        if ema20_15m is None:
-            return None
-        if not ema20_15m > 0:
-            return None
+        if ema20_15m is None or not ema20_15m > 0:
+            return abstain(context, "m15_ema_unavailable")
         prior_15m, trigger = bars_15m[:-1], bars_15m[-1]
         previous = prior_15m[-1]  # legacy bar[-2]
         atr = warmed_wilder_atr(available_15m[:-1], atr_period)
         if atr is None or atr <= 0:
-            return None
+            return abstain(context, "atr_unavailable")
         breaks_mean = (
             trigger.close < ema20_15m
             if self.side is Side.SHORT
             else trigger.close > ema20_15m
         )
         if not breaks_mean:
-            return None
+            return abstain(context, "no_mean_break")
 
         # WPN-1 — the declared premise, actually implemented. The legacy chain only asked
         # "is bar[-2] within 1.00% of the EMA20 (absolute distance)", which on 1500 closed
@@ -287,7 +284,7 @@ class _DirectionalA6StructureDetector:
             )
         )
         if not near_ema_rejection:
-            return None
+            return abstain(context, "no_ema_rejection")
         # The leg low is taken from bars STRICTLY BEFORE ``previous`` (grok REFUTE 2026-07-27):
         # with ``previous`` inside its own window, a single wide-wicked bar's high-low range
         # could clear 1.0 ATR with no rally at all — "rejection-bar range" is not "a bounce".
@@ -295,7 +292,7 @@ class _DirectionalA6StructureDetector:
         # the rejected high. Fewer than one earlier bar => no leg is provable => fail-closed.
         bounce_window = prior_15m[-bounce_lookback:-1]
         if not bounce_window:
-            return None
+            return abstain(context, "bounce_window_empty")
         pullback_extreme = (
             min(bar.low for bar in bounce_window)
             if self.side is Side.SHORT
@@ -307,18 +304,19 @@ class _DirectionalA6StructureDetector:
             else (pullback_extreme - previous.low) / atr
         )
         if bounce_leg_atr < min_bounce_atr:
-            return None  # nothing bounced — there is no dead cat to reject
+            # nothing bounced — there is no dead cat to reject
+            return abstain(context, "bounce_leg_too_small")
 
         # RSI oversold floor (legacy :158-160): a too-oversold 15m is a bounce risk.
         rsi_value = warmed_wilder_rsi(
             tuple(bar.close for bar in available_15m), rsi_period
         )
         if rsi_value is None:
-            return None
+            return abstain(context, "rsi_unavailable")
         if self.side is Side.SHORT and rsi_value < rsi_short_min:
-            return None
+            return abstain(context, "rsi_too_extended")
         if self.side is Side.LONG and rsi_value > rsi_long_max:
-            return None
+            return abstain(context, "rsi_too_extended")
 
         # 4h alignment (legacy :162-171 was a clear-UPTREND *block*). WPN-1 promotes it to
         # a downtrend *requirement*: price under the 4h EMA20 AND EMA20 under EMA50.
@@ -332,14 +330,14 @@ class _DirectionalA6StructureDetector:
         ema20_4h = trend_ema(context, Timeframe.H4, ema_fast_4h)
         ema50_4h = trend_ema(context, Timeframe.H4, ema_slow_4h)
         if ema20_4h is None or ema50_4h is None:
-            return None
+            return abstain(context, "h4_ema_unavailable")
         aligned_4h = (
             trigger.close < ema20_4h and ema20_4h < ema50_4h
             if self.side is Side.SHORT
             else trigger.close > ema20_4h and ema20_4h > ema50_4h
         )
         if not aligned_4h:
-            return None
+            return abstain(context, "h4_not_aligned")
 
         # Short setup quality (legacy :178-181): a low-volume dead-cat bounce OR a bearish
         # reversal candle. Doji/inside-bar are excluded evidence (the V3
@@ -360,11 +358,11 @@ class _DirectionalA6StructureDetector:
         # V3 포트가 호출 시점만 breakdown 봉으로 옮기며 창을 안 옮긴 이식 결함.
         vol_state = short_bounce_vol_state(bars_15m[:-1], trigger.close)
         if vol_state is None:
-            return None
+            return abstain(context, "bounce_volume_unavailable")
         volume_decayed = vol_state.vol_pct <= -bounce_vol_decay_pct
         reversal_pattern = directional_reversal_pattern(bars_15m, self.side)
         if not volume_decayed and not reversal_pattern:
-            return None
+            return abstain(context, "no_volume_decay_or_reversal")
 
         # Orderly-approach gate (legacy :187-193): block only a panic approach that
         # predicts *against* the short (breakout FOMO). This is a rarely-reachable
@@ -380,7 +378,7 @@ class _DirectionalA6StructureDetector:
             and approach.character == "panic"
             and approach.thesis_aligned is False
         ):
-            return None
+            return abstain(context, "panic_approach_against")
 
         broken_level = ema20_15m  # the rejected dead-cat resistance
         leg_band = (
@@ -429,7 +427,7 @@ class _DirectionalA6StructureDetector:
         # A LONG stop can be pushed under zero by a wide ATR on a low-priced instrument.
         # Fail closed here rather than letting AnchorBand raise inside the detector.
         if stop_price <= 0 or structural_stop <= 0:
-            return None
+            return abstain(context, "stop_nonpositive")
         stop_band = (
             AnchorBand(structural_stop, structural_stop, stop_price)
             if self.side is Side.SHORT
@@ -440,7 +438,7 @@ class _DirectionalA6StructureDetector:
         tf_seconds = int((trigger.close_time - trigger.open_time).total_seconds())
         expires_at = trigger.close_time + timedelta(seconds=tf_seconds * ttl_bars)
         if expires_at <= context.evaluated_at:
-            return None
+            return abstain(context, "trigger_bar_expired")
 
         config = {
             "timeframe": Timeframe.M15.value,

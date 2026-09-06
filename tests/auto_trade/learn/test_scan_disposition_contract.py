@@ -16,6 +16,7 @@ matters most:
 
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import fields, replace
 from datetime import datetime, timedelta, timezone
 
@@ -25,6 +26,8 @@ from auto_trade.learn.scan_disposition import (
     CLASSIFIER_CODE_DIGEST,
     DATA_UNUSABLE_REASON_PREFIXES,
     DEFAULT_MAX_OBSERVATION_GAP_SECONDS,
+    NEAR_MISS_OTHER_REASON,
+    NEAR_MISS_REASONS_PER_DETECTOR,
     ScanDisposition,
     ScanDispositionAsOf,
     ScanDispositionRecord,
@@ -522,3 +525,114 @@ def test_primary_reason_ranking_applies_inside_the_deferred_class_too() -> None:
     )
     assert disposition is ScanDisposition.DEFER
     assert reason == "required_candles_stale:15m"
+
+
+# ── near-miss census column (2026-09-06) ─────────────────────────────────────────────────────────
+
+
+def _near_miss_rows(store):
+    return [(run.observation_count, {d: dict(r) for d, r in run.near_miss.items()}) for run in store.runs()]
+
+
+def test_near_miss_reasons_are_counted_per_frame_across_a_compressed_run(tmp_path) -> None:
+    """A run compresses N identical-fact frames into one row; the per-frame guard reasons must
+    survive that compression as COUNTS, or the census would keep one sample (n=1) per run."""
+    store = _store(tmp_path)
+    _tick(store, (_record(frame_id="f0", near_miss={"det": "no_mean_break"}),))
+    later = BASE + timedelta(seconds=30)
+    _tick(
+        store,
+        (
+            _record(
+                frame_id="f1",
+                event_time=later,
+                observed_at=later,
+                available_at=later,
+                near_miss={"det": "bounce_leg_too_small", "det2": "no_mean_break"},
+            ),
+        ),
+    )
+    latest = later + timedelta(seconds=30)
+    _tick(
+        store,
+        (
+            _record(
+                frame_id="f2",
+                event_time=latest,
+                observed_at=latest,
+                available_at=latest,
+                near_miss={"det": "no_mean_break"},
+            ),
+        ),
+    )
+    assert _near_miss_rows(store) == [
+        (3, {"det": {"no_mean_break": 2, "bounce_leg_too_small": 1}, "det2": {"no_mean_break": 1}})
+    ]
+
+
+def test_near_miss_is_evidence_not_run_identity(tmp_path) -> None:
+    """Two frames whose only difference is the guard reason are the SAME fact — one run, two counts."""
+    store = _store(tmp_path)
+    _tick(store, (_record(frame_id="f0", near_miss={"det": "a"}),))
+    later = BASE + timedelta(seconds=30)
+    _tick(
+        store,
+        (_record(frame_id="f1", event_time=later, observed_at=later, available_at=later,
+                 near_miss={"det": "b"}),),
+    )
+    runs = store.runs()
+    assert len(runs) == 1 and runs[0].observation_count == 2
+    assert dict(runs[0].near_miss["det"]) == {"a": 1, "b": 1}
+
+
+def test_a_frame_without_reasons_leaves_the_column_null_and_reads_as_empty(tmp_path) -> None:
+    store = _store(tmp_path)
+    _tick(store, (_record(frame_id="f0"),))
+    assert store.runs()[0].near_miss == {}
+    connection = sqlite3.connect(str(tmp_path / "sd.sqlite3"))
+    try:
+        assert connection.execute("SELECT near_miss_json FROM scan_dispositions").fetchone() == (None,)
+    finally:
+        connection.close()
+
+
+def test_reasons_per_detector_are_bounded_by_an_other_bucket(tmp_path) -> None:
+    store = _store(tmp_path)
+    moment = BASE
+    for index in range(NEAR_MISS_REASONS_PER_DETECTOR + 3):
+        _tick(
+            store,
+            (_record(frame_id=f"f{index}", event_time=moment, observed_at=moment,
+                     available_at=moment, near_miss={"det": f"reason_{index}"}),),
+        )
+        moment += timedelta(seconds=30)
+    reasons = dict(store.runs()[0].near_miss["det"])
+    assert len(reasons) == NEAR_MISS_REASONS_PER_DETECTOR + 1
+    assert reasons[NEAR_MISS_OTHER_REASON] == 3
+
+
+def test_legacy_store_without_the_column_is_migrated_in_place(tmp_path) -> None:
+    """A pre-2026-09-06 file has no ``near_miss_json``; opening it adds the column and its old rows
+    read as 미계측 (empty) rather than failing the whole read."""
+    if sqlite3.sqlite_version_info < (3, 35, 0):
+        pytest.skip("DROP COLUMN needs sqlite >= 3.35")
+    path = tmp_path / "sd.sqlite3"
+    store = SqliteScanDispositionStore(path)
+    _tick(store, (_record(frame_id="f0", near_miss={"det": "a"}),))
+    store.close()
+    connection = sqlite3.connect(str(path))
+    try:
+        connection.execute("ALTER TABLE scan_dispositions DROP COLUMN near_miss_json")
+        connection.commit()
+    finally:
+        connection.close()
+    reopened = SqliteScanDispositionStore(path)
+    runs = reopened.runs()
+    assert len(runs) == 1 and runs[0].near_miss == {}  # legacy row: not measured, not "none"
+    later = BASE + timedelta(seconds=30)
+    _tick(
+        reopened,
+        (_record(frame_id="f1", event_time=later, observed_at=later, available_at=later,
+                 near_miss={"det": "b"}),),
+    )
+    assert dict(reopened.runs()[0].near_miss["det"]) == {"b": 1}
