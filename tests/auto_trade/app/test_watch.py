@@ -100,8 +100,8 @@ def test_tick_defers_a_stale_mark_because_freshness_is_injected(tmp_path) -> Non
     assert report.intents == ()
     # The watcher's own DEFER is reported per leg too (stage=watch) — the census that lets the
     # daily report tell "stale mark" from "held at the gate" from "no setup".
-    assert [(item.stage, item.code) for item in report.leg_defers] == [("watch", "mark_stale")]
-    assert report.leg_defers[0].scenario_id == scenario.scenario_id
+    assert [(item.stage, item.code) for item in report.leg_dispositions] == [("watch", "mark_stale")]
+    assert report.leg_dispositions[0].scenario_id == scenario.scenario_id
     leg = store.read_leg(scenario.scenario_id, scenario.legs[0].leg_id)
     assert leg.runtime.state is LegState.WAITING
     assert leg.runtime.revision == 0
@@ -476,8 +476,8 @@ def test_gate_deferred_intent_leaves_the_leg_re_evaluable(tmp_path) -> None:
     assert held.defer_codes.get("arbiter_deferred") == 1
     # 2026-09-06: the held verdict is reported per LEG (stage=gate) so the tick owner can
     # persist WHICH candidate the gate held — defer_codes alone could not say (E-5 class).
-    assert len(held.leg_defers) == 1
-    held_leg = held.leg_defers[0]
+    assert len(held.leg_dispositions) == 1
+    held_leg = held.leg_dispositions[0]
     assert (held_leg.scenario_id, held_leg.leg_id) == (
         scenario.scenario_id, scenario.legs[0].leg_id
     )
@@ -534,3 +534,42 @@ def test_non_intent_events_apply_even_when_the_gate_defers(tmp_path) -> None:
     assert gate.batches == []  # no INTENT verdict this tick -> the gate is never consulted
     leg = store.read_leg(scenario.scenario_id, scenario.legs[0].leg_id)
     assert leg.runtime.state is LegState.APPROACHING
+
+
+# ── funnel census: lifecycle EVENTs and NOOPs are reported per leg too (2026-09-06) ──
+
+
+def test_lifecycle_events_and_noops_are_reported_per_leg_for_the_funnel_census(tmp_path) -> None:
+    """Scenario rows are reaped when they die and no ledger keeps their leg events, so the per-leg
+    dispositions are the only durable trace of materialized -> approached -> armed -> intent.
+    NOOP ticks (alive, not at the band) are reported too, so a leg that never approaches is visible."""
+    store = _store(tmp_path)
+    scenario = _scenario()
+    store.write_candidate(scenario)
+    snapshot = _snapshot()
+    snapshots = {scenario.symbol: snapshot}
+    kw = dict(now=snapshot.captured_at)
+
+    first = _tick(store, snapshots, **kw)  # WAITING -> APPROACHING
+    second = _tick(store, snapshots, **kw)  # APPROACHING -> ARMED
+    third = _tick(store, snapshots, **kw)  # ARMED -> INTENT_EMITTED
+
+    def codes(report):
+        return [
+            (item.stage, item.code)
+            for item in report.leg_dispositions
+            if item.leg_id == scenario.legs[0].leg_id
+        ]
+
+    assert codes(first) == [("event", "leg_approached")]
+    assert codes(second) == [("event", "leg_armed")]
+    assert codes(third) == [("event", "intent_emitted")]
+    # the identity travels with every disposition
+    for report in (first, second, third):
+        assert {item.scenario_id for item in report.leg_dispositions} == {scenario.scenario_id}
+        assert {item.symbol for item in report.leg_dispositions} == {scenario.symbol}
+
+    # a fourth tick after emission is a NOOP (leg_not_triggerable) — recorded, not silent
+    fourth = _tick(store, snapshots, **kw)
+    assert fourth.intents == ()
+    assert codes(fourth) == [("noop", "leg_not_triggerable")]

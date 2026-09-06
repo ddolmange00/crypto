@@ -44,7 +44,13 @@ from auto_trade.entry.models import EntryIntent
 from auto_trade.entry.trigger import TriggerEvaluatorRegistry
 from auto_trade.entry.watcher import QUARTER_COOLOFF_SECONDS, WatchAction, watch_leg
 from auto_trade.infra.scenario_store import SqliteScenarioStore
-from auto_trade.learn.watch_disposition import STAGE_GATE, STAGE_WATCH, LegDisposition
+from auto_trade.learn.watch_disposition import (
+    STAGE_EVENT,
+    STAGE_GATE,
+    STAGE_NOOP,
+    STAGE_WATCH,
+    LegDisposition,
+)
 from auto_trade.observe.models import SymbolSnapshot
 from auto_trade.observe.quality import FreshnessPolicy
 from auto_trade.scenario.models import LegRole
@@ -83,7 +89,7 @@ class WatchTickReport:
     # the tick owner can persist them (``learn/watch_disposition``). ``defer_codes`` alone could
     # not say WHICH candidate the opportunity gate held — the only armed leg of the book sat in
     # ``market_view:not_selected`` for 3.5h with zero log lines and zero ledger rows (E-5 class).
-    leg_defers: Tuple[LegDisposition, ...] = ()
+    leg_dispositions: Tuple[LegDisposition, ...] = ()
 
     def __post_init__(self) -> None:
         for name in (
@@ -101,7 +107,7 @@ class WatchTickReport:
                 raise ValueError("watch tick counts must be non-negative")
 
 
-def _leg_defer(stored, stored_leg, stage: str, code: str) -> LegDisposition:
+def _leg_disposition(stored, stored_leg, stage: str, code: str) -> LegDisposition:
     """The census unit for one held leg — identity from the stored candidate, never re-derived."""
     candidate = stored.candidate
     side = candidate.side
@@ -178,7 +184,7 @@ def run_scenario_watch_tick(
     # the opportunity gate admits. Non-INTENT lifecycle EVENTs (approach/invalidation/
     # expiry) are facts, not opportunities — they CAS immediately as before.
     pending_commits: list[tuple] = []  # (stored, stored_leg, result)
-    leg_defers: list[LegDisposition] = []
+    leg_dispositions: list[LegDisposition] = []
 
     for stored in active:
         snapshot = snapshots.get(stored.candidate.symbol)
@@ -220,11 +226,16 @@ def run_scenario_watch_tick(
                 )
                 if result.action is WatchAction.NOOP:
                     noop += 1
+                    # Alive-but-not-at-band is a funnel state too (a leg that never approaches
+                    # would otherwise leave no durable trace between "materialized" and "reaped").
+                    leg_dispositions.append(
+                        _leg_disposition(stored, stored_leg, STAGE_NOOP, result.code)
+                    )
                     continue
                 if result.action is WatchAction.DEFER:
                     deferred += 1
                     defer_codes[result.code] = defer_codes.get(result.code, 0) + 1
-                    leg_defers.append(_leg_defer(stored, stored_leg, STAGE_WATCH, result.code))
+                    leg_dispositions.append(_leg_disposition(stored, stored_leg, STAGE_WATCH, result.code))
                     continue
 
                 # Reverse-snapshot guard (second line of defence): watch_leg already
@@ -235,8 +246,8 @@ def run_scenario_watch_tick(
                 if snapshot.captured_at < stored_leg.runtime.last_occurred_at:
                     deferred += 1
                     defer_codes["reverse_snapshot"] = defer_codes.get("reverse_snapshot", 0) + 1
-                    leg_defers.append(
-                        _leg_defer(stored, stored_leg, STAGE_WATCH, "reverse_snapshot")
+                    leg_dispositions.append(
+                        _leg_disposition(stored, stored_leg, STAGE_WATCH, "reverse_snapshot")
                     )
                     continue
 
@@ -261,6 +272,9 @@ def run_scenario_watch_tick(
                     events_conflicted += 1
                     continue
                 events_applied += 1
+                # Lifecycle facts are otherwise REAPED with the scenario row (no ledger) — the
+                # census is the only durable trace of "how many materialized legs ever armed".
+                leg_dispositions.append(_leg_disposition(stored, stored_leg, STAGE_EVENT, result.code))
             except Exception as exc:
                 leg_errors.append(
                     (
@@ -300,7 +314,7 @@ def run_scenario_watch_tick(
                 deferred += 1
                 code = admission.deferred.get(key, DEFER_ARBITER)
                 defer_codes[code] = defer_codes.get(code, 0) + 1
-                leg_defers.append(_leg_defer(stored, stored_leg, STAGE_GATE, code))
+                leg_dispositions.append(_leg_disposition(stored, stored_leg, STAGE_GATE, code))
                 continue
             try:
                 # Reduce + CAS + durable READY outbox in ONE transaction (atomic handoff —
@@ -317,6 +331,7 @@ def run_scenario_watch_tick(
                     events_conflicted += 1
                     continue
                 events_applied += 1
+                leg_dispositions.append(_leg_disposition(stored, stored_leg, STAGE_EVENT, "intent_emitted"))
                 # Emitted only on a landed CAS (at-most-once per revision advance) and
                 # already durably persisted READY in the outbox by apply_leg_event; the
                 # returned list mirrors the outbox for the same-tick caller, while the
@@ -345,7 +360,7 @@ def run_scenario_watch_tick(
         intents=tuple(intents),
         leg_errors=tuple(leg_errors),
         defer_codes=defer_codes,
-        leg_defers=tuple(leg_defers),
+        leg_dispositions=tuple(leg_dispositions),
     )
 
 

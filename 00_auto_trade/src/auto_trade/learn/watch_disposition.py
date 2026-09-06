@@ -14,8 +14,10 @@ Contract
   / ``last_at`` bound the observations. Hour buckets align with the KST day boundary (15:00Z), so
   the daily report sums buckets inside its window without splitting a row.
 * ``stage`` = ``"watch"`` (a :func:`auto_trade.entry.watcher.watch_leg` DEFER — cooloff, stale
-  mark, confirmation lost, ...) or ``"gate"`` (an INTENT verdict the opportunity gate did not
-  admit — ``market_view:*``, ``arbiter_deferred``, ``outbox_conflict``, ...).
+  mark, confirmation lost, ...), ``"gate"`` (an INTENT verdict the opportunity gate did not
+  admit — ``market_view:*``, ``arbiter_deferred``, ``outbox_conflict``, ...) or ``"event"`` (a
+  lifecycle EVENT the tick applied — ``leg_approached`` / ``leg_armed`` / ``scenario_invalidated`` /
+  ``scenario_expired`` / ``intent_emitted``; scenario rows are reaped, this is their only trace).
 * Observation only: nothing reads this plane on a decision path. The writer (``app/ticks.py``)
   is fail-soft — a store fault degrades to a WARNING, never a skipped watch tick.
 """
@@ -31,7 +33,16 @@ from typing import Dict, Iterable, Tuple
 
 STAGE_WATCH = "watch"
 STAGE_GATE = "gate"
-_STAGES = frozenset({STAGE_WATCH, STAGE_GATE})
+#: A lifecycle EVENT the watch tick applied (``leg_approached`` / ``leg_armed`` /
+#: ``scenario_invalidated`` / ``scenario_expired`` / ``intent_emitted``). Scenario rows are REAPED
+#: after they die and no ledger keeps their leg events, so this census is the only durable trace of
+#: the supply funnel "materialized → armed → intent" (2026-09-06, 선별 심볼 위 공급 진단).
+STAGE_EVENT = "event"
+#: A NOOP verdict (``waiting_for_approach`` / ``waiting_for_confirmation`` / ``leg_not_triggerable``
+#: / ``leg_not_watchable``): the steady state of a leg that is alive but not yet at its band. Recorded
+#: so a leg that NEVER approaches leaves a trace (otherwise "materialized, then nothing" is invisible).
+STAGE_NOOP = "noop"
+_STAGES = frozenset({STAGE_WATCH, STAGE_GATE, STAGE_EVENT, STAGE_NOOP})
 BUCKET_SECONDS = 3600.0
 _CONNECT_TIMEOUT_SECONDS = 5.0
 
@@ -188,7 +199,9 @@ class SqliteWatchDispositionStore:
 __all__ = [
     "BUCKET_SECONDS",
     "LegDisposition",
+    "STAGE_EVENT",
     "STAGE_GATE",
+    "STAGE_NOOP",
     "STAGE_WATCH",
     "SqliteWatchDispositionStore",
     "bucket_start",

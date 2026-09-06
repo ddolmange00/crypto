@@ -311,7 +311,7 @@ def _report_with(*defers):
     return WatchTickReport(
         scenarios_watched=1, active_scenarios=1, legs_evaluated=1, events_applied=0,
         events_conflicted=0, deferred=len(defers), noop=0, reaped=0, missing_snapshot=0,
-        intents=(), leg_errors=(), defer_codes={d.code: 1 for d in defers}, leg_defers=tuple(defers),
+        intents=(), leg_errors=(), defer_codes={d.code: 1 for d in defers}, leg_dispositions=tuple(defers),
     )
 
 

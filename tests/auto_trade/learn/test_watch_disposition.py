@@ -117,3 +117,23 @@ def test_naive_clock_is_refused_not_guessed(tmp_path) -> None:
     store = SqliteWatchDispositionStore(tmp_path / "watch.sqlite3")
     with pytest.raises(ValueError, match="timezone"):
         store.record_tick(NOW.replace(tzinfo=None), [_held()])
+
+
+def test_event_and_noop_stages_are_census_units_too(tmp_path) -> None:
+    """The funnel needs lifecycle EVENTs (armed / intent_emitted / expired) and alive-but-waiting
+    NOOPs beside the DEFERs — scenario rows are reaped, so this census is their only trace."""
+    from auto_trade.learn.watch_disposition import STAGE_EVENT, STAGE_NOOP
+
+    store = SqliteWatchDispositionStore(tmp_path / "watch.sqlite3")
+    store.record_tick(NOW, [
+        _held("leg_armed", stage=STAGE_EVENT),
+        _held("waiting_for_approach", stage=STAGE_NOOP),
+        _held("waiting_for_approach", stage=STAGE_NOOP),
+    ])
+    rows = _rows(tmp_path / "watch.sqlite3")
+    assert [(r["stage"], r["code"], r["count"]) for r in rows] == [
+        (STAGE_EVENT, "leg_armed", 1),
+        (STAGE_NOOP, "waiting_for_approach", 2),
+    ]
+    with pytest.raises(ValueError, match="stage"):
+        _held("x", stage="intent")

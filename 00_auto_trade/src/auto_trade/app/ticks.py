@@ -1043,7 +1043,7 @@ class RuntimeTicks:
         the INFO census runs on the same 60s cadence as the live-frame census so a symbol that is
         starving at the gate is visible in the log within a minute, not only in the daily report.
         """
-        defers = tuple(getattr(report, "leg_defers", ()) or ())
+        defers = tuple(getattr(report, "leg_dispositions", ()) or ())
         for item in defers:
             if item.stage == STAGE_GATE:
                 self._gate_hold_census[item.code] = self._gate_hold_census.get(item.code, 0) + 1

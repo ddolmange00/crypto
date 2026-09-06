@@ -345,6 +345,15 @@ def populated(tmp_path: Path) -> Path:
          "long", "gate", "market_view:exposure_budget", 12),
         (_utc("2026-09-04T02:00:00+00:00"), "scn-xrp", "XRPUSDT", "A6_breakdown_short_swing",
          "long", "watch", "quarter_boundary_cooloff", 4),
+        # 깔때기 EVENT/NOOP(2026-09-06): approached 1 · armed 3 · intent 1 · waiting 40 (틱 단위)
+        (_utc("2026-09-04T01:00:00+00:00"), "scn-xrp", "XRPUSDT", "A6_breakdown_short_swing",
+         "long", "event", "leg_approached", 1),
+        (_utc("2026-09-04T01:00:00+00:00"), "scn-xrp", "XRPUSDT", "A6_breakdown_short_swing",
+         "long", "event", "leg_armed", 3),
+        (_utc("2026-09-04T02:00:00+00:00"), "scn-xrp", "XRPUSDT", "A6_breakdown_short_swing",
+         "long", "event", "intent_emitted", 1),
+        (_utc("2026-09-04T01:00:00+00:00"), "scn-xrp", "XRPUSDT", "A6_breakdown_short_swing",
+         "long", "noop", "waiting_for_approach", 40),
         # 창 밖(KST 09-05) — 세어지면 안 된다
         (_utc("2026-09-04T16:00:00+00:00"), "scn-xrp", "XRPUSDT", "A6_breakdown_short_swing",
          "long", "gate", "market_view:not_selected", 999),
@@ -448,7 +457,7 @@ def test_market_view_defers_are_read_from_the_watch_census_inside_the_window(pop
     assert view["selection_active_rate"] == pytest.approx(0.5)
     defers = view["candidate_defer_counts"]
     assert defers["available"] is True
-    assert defers["rows"] == 4
+    assert defers["rows"] == 8  # 4 보류 + 4 깔때기(event/noop) 행
     assert defers["gate_holds"] == [
         {"code": "market_view:not_selected", "count": 1260},
         {"code": "market_view:exposure_budget", "count": 12},
@@ -783,3 +792,22 @@ def test_invalidation_basis_is_empty_not_missing_when_no_invalidation_fired(tmp_
     assert basis["structural_invalidation_facts"] == 0
     assert basis["by_basis"] == []
     assert basis["mark_fallback_rate"] is None  # 0/0 은 0 이 아니라 미정의
+
+
+def test_watch_census_reports_lifecycle_events_noops_and_a_per_cell_funnel(populated: Path) -> None:
+    """공급 깔때기(2026-09-06): 물질화 → approached → armed → intent_emitted 가 셀별로 보이고, 대기 중
+    (noop) 틱과 보류(gate)는 따로 센다 — 시나리오 행은 reap 되므로 이 census 가 유일한 흔적."""
+    defers = _report(populated)["market_view"]["candidate_defer_counts"]
+    assert defers["events"] == [
+        {"code": "leg_armed", "count": 3},
+        {"code": "intent_emitted", "count": 1},
+        {"code": "leg_approached", "count": 1},
+    ]
+    assert defers["watch_noops"] == [{"code": "waiting_for_approach", "count": 40}]
+    funnel = defers["funnel_by_cell"]
+    assert funnel[0]["symbol"] == "XRPUSDT" and funnel[0]["strategy_id"] == "A6_breakdown_short_swing"
+    assert funnel[0]["leg_approached"] == 1 and funnel[0]["leg_armed"] == 3
+    assert funnel[0]["intent_emitted"] == 1
+    # gate holds are NOT folded into the funnel events (they have their own census)
+    assert "market_view:not_selected" not in funnel[0]
+    assert defers["gate_holds"][0] == {"code": "market_view:not_selected", "count": 1260}

@@ -572,19 +572,39 @@ def watch_defer_counts(watch_db: Optional[Path], start: datetime, end: datetime)
         ).fetchall()
         gate: dict[str, int] = {}
         watch: dict[str, int] = {}
+        events: dict[str, int] = {}
+        noops: dict[str, int] = {}
         candidates: dict[tuple, int] = {}
+        funnel: dict[tuple, dict[str, int]] = {}
         for row in rows:
             count = int(row["count"])
-            if row["stage"] == "gate":
+            stage = row["stage"]
+            if stage == "gate":
                 _bump(gate, str(row["code"]), count)
                 key = (
                     str(row["symbol"]), str(row["side"]), str(row["strategy_id"]),
                     str(row["code"]),
                 )
                 candidates[key] = candidates.get(key, 0) + count
+            elif stage == "event":
+                # lifecycle facts (leg_approached / leg_armed / scenario_invalidated /
+                # scenario_expired / intent_emitted) — the supply funnel per (symbol, strategy, side)
+                _bump(events, str(row["code"]), count)
+                cell = (str(row["symbol"]), str(row["strategy_id"]), str(row["side"]))
+                _bump(funnel.setdefault(cell, {}), str(row["code"]), count)
+            elif stage == "noop":
+                # alive-but-not-at-band ticks (waiting_for_approach / waiting_for_confirmation …)
+                _bump(noops, str(row["code"]), count)
             else:
                 _bump(watch, str(row["code"]), count)
         held = sorted(candidates.items(), key=lambda kv: (-kv[1], kv[0]))[:8]
+        funnel_rows = sorted(
+            (
+                {"symbol": symbol, "strategy_id": strategy_id, "side": side, **codes}
+                for (symbol, strategy_id, side), codes in funnel.items()
+            ),
+            key=lambda item: (-sum(v for k, v in item.items() if isinstance(v, int)), item["symbol"]),
+        )[:12]
         return {
             "available": True,
             "reason": None if rows else "이 창에 보류 기록 없음(레그 부재 또는 전부 즉시 발행)",
@@ -592,6 +612,9 @@ def watch_defer_counts(watch_db: Optional[Path], start: datetime, end: datetime)
             "rows": len(rows),
             "gate_holds": _census(gate),
             "watch_defers": _census(watch),
+            "events": _census(events),
+            "watch_noops": _census(noops),
+            "funnel_by_cell": funnel_rows,
             "held_candidates": [
                 {"symbol": symbol, "side": side, "strategy_id": strategy_id, "code": code,
                  "count": count}
