@@ -415,3 +415,5 @@ census 로 확인" 이 처방이었다. 실코드: classifier 가 STRUCTURAL_INV
 **검증(커밋 `69bef305` 직전 실행 출력)**: `pytest tests` **7032 passed, 2 skipped in 306.83s** · ruff clean · 라이브 `scan_dispositions.sqlite3` 복사본에 스토어 오픈 → `near_miss_json` 컬럼 생성 4ms, 레거시 4,825 run 이 빈 맵(미계측)으로 읽힘.
 
 **4차 재기동(05:47Z = 14:47 KST, PID 37760, 종료 시점 포지션 0)으로 census 가동 확인**: 첫 2 스캔 뒤 `near_miss_json` 96행. 계측 무기의 실사유 착륙 — A5 `no_pullback_to_mean` 6 · A6 `h1_trend_against` 6 · B `no_accepted_break` 4 · L1 `gap_not_fresh` 2/`gap_not_touched` 2; 미이식 15무기 = `uninstrumented`(정직 미계측). 부팅 후 신규 WARNING/ERROR 0(DGS10 FRED 502 는 이전 프로세스·외부).
+
+**ACTIVE 로스터 7/7 계측(`accb6b1a`)**: 나머지 활성 무기 BM2·RF3·S 의 패턴 가드도 명명(BM2 no_squeeze/no_band_breakout_with_trend/volume_expansion_below_min… · RF3 crowd_z_below_threshold/crowd_divergence_sign_mismatch/flow_not_flipped/no_reversal_candle… · S no_sweep_reclaim/sweep_volume_or_wick_below_min/reclaim_quality_below_min…). 표적 929 passed · ruff clean. PASSIVE 12무기(`uninstrumented`)는 후속 이식 — 다음 재기동 때 라이브 반영.
