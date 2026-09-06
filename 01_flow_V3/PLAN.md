@@ -232,6 +232,21 @@ V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 
 >    일일 리포트 `_policy_version_cohort` 같은 패스에서 `manage.policy_versions.invalidation_basis`(발화 사실 수·기저별·mark_fallback_rate, 0/0=None)
 >    산출. 봇 코드 무변경(리포트만) · 테스트 +2 · report+desk 124 passed. 나머지 보류분(MFE peak 출처 컬럼·excursion 밀도 층화)은 effect store
 >    스키마/임계 판정이 필요해 후속. 증거 = 세션 결과 §11.
+> 21. [x] **05 공급 깔때기 census — watch 레인 EVENT/NOOP 단계 (09-06 09:40~, 재기동 후):** #16 의 보류(gate/watch) census 만으로는
+>    "물질화 → approached → armed → intent 중 어디서 멈추나" 가 안 보였음(시나리오 행은 reap). `learn/watch_disposition` stage 에 `event`/`noop`
+>    추가(동일 upsert 키) · `app/watch` 가 레그 생애 이벤트(`leg_approached`/`leg_armed`/`intent_emitted`…)와 대기 NOOP 을
+>    `WatchTickReport.leg_dispositions` 로 보고 · `ticks` 가 전부 기록 · 일일 리포트 `events`/`watch_noops`/`funnel_by_cell`(심볼×전략).
+>    전체 회귀 6603 passed · 커밋 `f3d2e6c8`. 증거 = 세션 결과 §13.
+> 22. [x] **manage 저널 DIVERGENCE 클래스 원천 제거 + 라이브 프레임 "결정 시각 읽기" (09-06 10:00~, 재기동 후 실측):** ① 스캔 프레임 재틱은
+>    decision_id 가 같지만 레코드는 같지 않음(`conviction_delta`/`signal_opposite_expected`/`outlook_conformance` 가 스트림 평면에서 틱마다
+>    드리프트) → 같은 id 두 번째 쓰기 = `DecisionJournalConflict` ERROR 5s 마다 + 가짜 `manage.decision_divergence` 이벤트(09-06 01:01:33~48Z
+>    BNB ×4; 클래스는 09-02~09-04 에 이미 50건). 라이브 프레임용 hold 메모를 두 프레임 종류 공통 `(창, basis, version, situation, action, reason)`
+>    **집합** 메모로 일반화(`_hold_window_memo` — 창당 scan 1 + live 1 레코드 밀도 유지, scan→live→scan 플리커에도 재충돌 없음). ② 같은
+>    분에 watch 레인은 60/60 심볼-틱 live 인데 manage 레인 BNB 는 scan 22 / live 15 — 룩어헤드 가드가 호가 venue 시각을 틱 시작 `now` 와
+>    비교하는데 포지션·펀딩 sqlite 읽기와 앞 포지션 판정(실측 ETH→BNB 112ms) 뒤에 읽으니 최신 호가가 "결정 시각의 미래"(호스트 시계 +18ms·
+>    편도 ~35–55ms·73~440 호가/s) → 45s 스냅샷 mark 로 폴백. `_run_once` 가 `now` 직후 전 심볼 라이브 프레임을 먼저 해소(`_live_tick_cache`
+>    선채움). bookTicker 갭 실측(공개 WS 60s): 5심볼 전부 max gap ≤0.75s → 1.0s 신선도 캡은 원인 아님(변경 0). 테스트 +3(실패-먼저 확인).
+>    증거 = 세션 결과 §14.
 >
 > **현행 큐(2026-08-18):** P2-D0/I10a 증거 결속·복구 → O6 단일 revision → M7 operational
 > proposal → D1 promotion baseline → 보존 Replay/WFA·holdout → promotion-grade paper-shadow 검증.

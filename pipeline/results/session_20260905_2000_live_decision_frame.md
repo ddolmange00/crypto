@@ -349,3 +349,39 @@ census 로 확인" 이 처방이었다. 실코드: classifier 가 STRUCTURAL_INV
 
 **미착수(루프 밖으로 이월, 사유)**: MFE peak 출처 컬럼(effect store 스키마·basis 1 bps 실측으로 우선순위↓) · excursion 밀도 층화(임계 판정 필요) · 정확 κ 분모(저널
 `charter_giveback_cap_r`) · C-4 라이브 북 소비(분포 측정 먼저) · C-5 이벤트 구동 스캔 · C-6 B measured-move(기하 정책급 = 대표님) · P2-D0/I10a · O6 · M7 · D1(다중 세션 규모).
+
+## 13. 2차 재기동(09-06 09:34:42 KST, PID 31716 — 대표님 직접) 후 실측 + 05 공급 깔때기 census 커밋 (09-06 09:40~10:45 KST)
+
+**라이브에 올라간 코드** = `678ddc19`(루프 7 커밋 전부: census·데스크 종료 예산·κ 계수·RS 입력 기록 포함). 재기동 후 신 코드 경로 예외 0(`WARNING/ERROR` 정확 토큰 grep — venue silent 2줄만).
+
+**재기동 후 첫 06 통과·체결(2026-09-05 이후 처음, 전부 `execution_order_facts`/`execution_projections`/`shadow_account_positions` 실측, UTC)**:
+| 시각 | 심볼·전략 | 체결 | 보호 |
+|---|---|---|---|
+| 00:45:33 | ETHUSDT A6 long | market 3.354 @ 2485.94 | stop_market 2457.998 → 01:00~01:40 사이 **12회 전진**(2480.92 → 2497.74, `tighten_stop accepted`) · 01:21:23 partial exit 1.815 @ 2492.26 → 잔량 1.539(이 시점 mark 2507.2) |
+| 01:00:33 | BNBUSDT L1_fvg_reclaim_day short | market 5.76 @ 767.44 | stop_market 775.96(new) · 관리 = HOLD 연속 |
+
+**06 census(risk_decisions, 최근 7일 08-30~09-06)**: allowed 42 / deny 683. deny 사유(건, 중복 코드 집합 기준): `size_below_economic_floor` 345 · `symbol_position_exists` 132 · `target_reward_under_fee_floor` 55 · `add_below_min_unit` 52 · `liquidation_buffer_unavailable` 52 · `add_rung_reward_under_fee_floor` 25. 재기동 후 06 판정 = allowed 2(ETH·BNB) / deny 0.
+→ 06 도달 자체는 살아 있고, 최다 deny 는 **경제 하한**(양자화된 리스크 < `min_size_fraction_of_intent × intended_risk_cash`, `risk/sizing.py`) — 계좌 규모 vs 스캘프 기하의 문제라 다이얼/정책급(대표님 판정 목록에 추가, 아래 §14).
+
+**"manage_decisions 0행" 이상 — 결함 아님(실측으로 해소)**: 10:00 KST 시점 조회에서 재기동 후 저널 0행이었던 것은 ETH 포지션이 `proof_r` 아래(`no_stop_candidate:below_proof`)에 있는 동안 매 틱이 **TIGHTEN_STOP + 지시 없음** = F7 규약(2026-07-26)대로 결정 저널이 아니라 09 증거 원장 `manage.stop_no_effect`(재기동 후 36건: below_proof 27 → floor_no_improvement 5 → no_improvement 4) 에만 기록되기 때문. 스톱이 처음 전진한 01:00:28Z 부터 저널 기록 시작(01:21 KST 현재 42행: ETH tighten_stop 5 · BNB hold 37). **`~live:` 비율(대표님 측정 요청)**: 42행 중 20행(48%) — ETH 5/5 live, BNB 15 live / 22 scan(§14 의 원인).
+
+**05 공급 깔때기 census 커밋 `f3d2e6c8`**: watch 레인이 레그 생애 EVENT(`leg_approached`/`leg_armed`/`intent_emitted`…)와 대기 NOOP 을 같은 `watch_dispositions.sqlite3` 원장(시간버킷×시나리오×레그×stage×code upsert)에 기록하고, 일일 리포트가 `events`/`watch_noops`/`funnel_by_cell`(심볼×전략별 물질화→approached→armed→intent) 을 냄 — 시나리오 행은 reap 되어 "어느 단계에서 멈추나"의 durable 흔적이 없던 구멍. 커밋 전 회귀 실행 출력 **`6603 passed, 2 skipped in 552.37s`**(그 실행의 수집 범위는 출력 인용 그대로 — `tests/` 전체 수집 7,012건 기준 결과는 §14 의 재실행).
+
+## 14. 재기동 후 첫 두 포지션이 드러낸 manage 레인 결함 2건 → 원천 수정 (09-06 10:00~11:1x KST, 전부 실측)
+
+**증상**: `logs/v3_runtime.log` 01:01:33~48Z(10:01 KST) BNB HOLD 결정 `manage-393347…` 에 `manage decision journal DIVERGENCE` ERROR 4줄(5s 간격) + 09 원장 `manage.decision_divergence` 1건.
+
+**근본 원인 ① — 스캔 프레임 재틱은 같은 decision_id 인데 레코드는 같지 않다.** 결정 저널은 "결정 = 프레임의 순수 함수"를 전제로 같은 id 재쓰기를 멱등 no-op 으로 처리하는데, 저널 레코드의 증거 필드 `conviction_delta` / `signal_opposite_expected` / `outlook_conformance` 는 스트림 평면(주문흐름·신호 도착)에서 읽혀 틱마다 드리프트한다(같은 창의 BNB 레코드 2건 실측: −0.4335 vs −0.4398 · 8.811 vs 8.801 · 0.1219 vs 0.1210). 두 번째 쓰기 = `DecisionJournalConflict` → ERROR + 가짜 divergence 이벤트. **클래스는 라이브 프레임 이전부터**: 09 원장 divergence 이벤트 09-02 8 · 09-03 33 · 09-04 9(hold/tighten_stop/add_partial) · 09-06 1. 라이브 프레임은 틱마다 다른 id 를 주고 hold 메모가 접어서 오히려 드물어졌고, 남은 경로 = 한 창 안에서 scan-basis 틱이 **두 번 이상** 나오는 경우(아래 ②).
+
+**근본 원인 ② — manage 레인이 결정 시각보다 늦게 호가를 읽는다.** 같은 분에 watch 레인 census 는 60/60 심볼-틱 live 인데, manage 저널(00:34~01:21Z)은 BNB **scan 22 / live 15**(ETH tighten_stop 5/5 live). 두 레인은 같은 `live_quote_mid`·같은 overlay 를 쓴다. 차이 = 룩어헤드 가드 `live.coherent_watermark <= now` 의 `now`: watch 는 `now` 직후 바로 읽고, manage 는 `now` 를 잡은 뒤 포지션·펀딩 sqlite 읽기와 **앞 포지션의 판정**을 거쳐 읽는다(로그 실측: ETH 결정 01:41:13.340 → BNB 01:41:13.452, **112ms**). 최신 호가의 venue 시각 ≈ 수신 − 편도지연 + 시계차 이고, 이 호스트는 **시계가 거래소보다 +18ms 앞**(`/fapi/v1/time` 5회, RTT 64~109ms), 편도 ~35~55ms, bookTicker 73~440건/s(공개 WS 60s 프로브: BNB 4,390 · ETH 26,629 · BTC 5,891 · SOL 3,953 · XRP 2,791 · **최대 갭 0.20~0.75s**) → `now` 뒤 ~60ms 이상 지나 읽으면 최신 호가가 "결정 시각의 미래"로 판정돼 45s 스냅샷 mark 로 폴백. 두 번째 포지션이 지연을 부담한다. 1.0s 신선도 캡(`LIVE_MID_PREFER_MAX_AGE_SECONDS`)은 원인 아님(최대 갭 <1s, 변경 0). 스트림 재연결·gap 도 아님(로그 01:01:20~55Z 스트림 이벤트 0). *가드 거부 카운트의 직접 계측은 없어 이 메커니즘은 "전 측정과 정합하는 유일한 레인-비대칭 경로"이며, 재기동 후 저널 basis 비율(BNB scan/live)로 사후 검증한다.*
+
+**수정(`app/manage_execution.py`)**:
+- ① `_live_hold_key`/`_live_hold_memo` → **`_hold_window_key`/`_hold_window_memo`**: 지시 없는 판정은 프레임 종류와 무관하게 `(창 base_frame, is_live, version, situation, action, reason)` 키로 창당 1회만 저널(scan 1 + live 1 밀도 유지 → `~live:` 비율 census 의미 불변). 값은 **집합**(창이 scan→live→scan 으로 플리커해도 첫 scan 레코드와 재충돌 없음; 창이 바뀌면 옛 키 제거). 효과 있는 결정(directive/ADD/cancel)은 전과 같이 틱마다 저널. `_record_decision` docstring 의 "순수 함수" 주장을 "선출된 결정은 순수, 증거 필드는 아님"으로 정직화.
+- ② `_run_once`: `now` 직후 `snapshots` 를 읽고 **전 심볼 라이브 프레임을 먼저 해소**(`_live_tick_cache` 선채움) → 포지션 읽기·펀딩 정산·판정은 그 뒤. 두 레인이 같은 "지금"을 본다.
+- 테스트 +3(`test_manage_live_price.py`): 같은 scan 창 재틱에 증거 드리프트 → 저널 1행·divergence 0·ERROR 0, live 는 별도 1행, 이후 scan 재틱도 재충돌 0, 메모 = {scan, live} 2키 / `_hold_window_key` basis 분리·효과 결정 None / 포지션 읽기가 200ms 걸리는 동안 새 호가가 계속 오는 상황에서 **결정 시각의 호가**로 live 판정. 소스만 stash 한 실패-먼저 확인: 결정-시각 테스트 `'snapshot_mark' == 'quote_mid'` 실패, 나머지 2건 속성 부재로 실패 → 복원 후 3건 통과.
+- 회귀 교정 1건: `test_context_omitted_retries_emit_one_semantic_missing_event` 는 같은 decision_id 재시도를 같은 창 재틱으로 모델링했는데 이제 메모가 접으므로, 실제 그 경로(재시작/메모 축출 후 재시도)대로 재시도 전 `_hold_window_memo.clear()`.
+- ruff(F,E9,B,PLE) clean · `test_manage_execution.py` 109 passed · `test_manage_live_price.py` 24 passed.
+
+**대표님 판정 목록 추가**: 06 최다 deny `size_below_economic_floor`(7일 345/683) — 양자화된 리스크가 의도 리스크의 최소 비율 아래(계좌 규모 vs 스캘프 기하). 사이즈 다이얼(`risk.style_base_r_*`/`target_notional_fraction`) 또는 하한 비율은 정책급이라 제가 정하지 않습니다(§5-TUNE 다이얼로 조정 가능, 재기동 필요).
+
+**전체 회귀(교정 후 재실행, `pytest -q tests` 종료코드 0)**: **7010 passed, 2 skipped, 0 failed**(`-q -q` 로 요약행이 없어 진행 문자 집계; `--collect-only` 합계 7,012 = 7,010+2 로 대조).
