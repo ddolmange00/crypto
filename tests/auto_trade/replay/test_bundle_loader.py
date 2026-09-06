@@ -11,6 +11,7 @@ from auto_trade.replay.bundle import (
     bundle_from_document,
     load_bundle_file,
 )
+from auto_trade.strategy.spec import StrategyState
 
 
 def _document() -> dict:
@@ -99,3 +100,35 @@ def test_absent_playbook_means_pure_strategy_run() -> None:
     del doc["playbook"]
     bundle = bundle_from_document(doc)
     assert bundle.playbook.steps == ()
+
+
+def test_force_state_is_parsed_from_the_document_and_defaults_to_absent() -> None:
+    """로스터 가정축은 선언적이다 — 문서에 없으면 무기 선언 상태 그대로(라이브 로스터)."""
+    doc = _document()
+    doc["force_state"] = "active"
+    assert bundle_from_document(doc).force_state is StrategyState.ACTIVE
+
+    doc["force_state"] = "PASSIVE_OBSERVE"  # 문서 관용 표기(action 과 같은 규칙)
+    assert bundle_from_document(doc).force_state is StrategyState.PASSIVE_OBSERVE
+
+    doc = _document()
+    assert bundle_from_document(doc).force_state is None
+    doc["force_state"] = None
+    assert bundle_from_document(doc).force_state is None
+
+
+def test_an_unknown_force_state_is_refused_with_the_vocabulary() -> None:
+    doc = _document()
+    doc["force_state"] = "enabled"
+    with pytest.raises(BundleDocumentError, match="force_state must be one of"):
+        bundle_from_document(doc)
+
+
+def test_a_force_state_bundle_file_loads_end_to_end(tmp_path) -> None:
+    """런처(``scripts/replay/run_one.py``)가 부르는 파일 로더 경로 그대로."""
+    doc = _document()
+    doc["force_state"] = "active"
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    assert load_bundle_file(path).force_state is StrategyState.ACTIVE
+

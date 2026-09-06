@@ -23,6 +23,7 @@ from auto_trade.strategy.manifest import (
     validate_arsenal,
 )
 from auto_trade.strategy.registry import StrategyRegistry
+from auto_trade.strategy.spec import StrategyState
 
 
 @dataclass(frozen=True)
@@ -71,6 +72,15 @@ class WeaponParameterOverrideError(WeaponAssemblyError):
     구분할 수 있게 별도 타입이다: Replay 드라이버가 이 축의 거절만 사전 게이트에서
     ``ReplayRefused`` 로 승격하고, 무기 선택(오타난 strategy_id) 거절은 종전 그대로
     :class:`WeaponAssemblyError` 로 올라가야 하기 때문이다.
+    """
+
+
+class WeaponForcedStateError(WeaponAssemblyError):
+    """번들이 얹은 ``force_state`` 를 조립이 거절한다 (fail-closed).
+
+    ``parameter_overrides`` 축과 **같은 계보·다른 타입**이다(같은 이유): 축이 다르면 라벨도
+    달라야 한다 — 상태 강제의 거절이 "parameter override" 라는 이름으로 올라오면 성적표·로그가
+    어느 축이 틀렸는지 거짓말한다.
     """
 
 
@@ -197,6 +207,57 @@ def _select_weapons(
     return tuple(discovered[value] for value in requested)
 
 
+def _apply_forced_state(
+    manifests: tuple[WeaponManifest, ...], force_state: StrategyState
+) -> tuple[WeaponManifest, ...]:
+    """무기 하나의 SPEC ``state`` 를 이 조립에서만 덮어쓴다 (Replay Lab 의 로스터 가정축).
+
+    존재 이유: PASSIVE_OBSERVE 무기는 04 에서 ``REJECT:passive_observe`` 로 멈추므로
+    (``scenario/materializer``) 리플레이에서 시나리오 0 · 트레이드 0 = **성적표가 없다**. 그
+    무기를 "돈을 걸었다면 어땠나"로 채점하는 것이 백테스트의 일이므로, 이 축은 그 가정을
+    선언적으로 표현한다. 라이브는 이 축을 쓰지 않는다(``force_state=None`` = 무기 선언 그대로).
+
+    ``_apply_parameter_overrides`` 와 **같은 세 규칙**을 공유한다:
+
+    * **좁힘 필수** — 상태 강제는 "이 무기의 가정"이다. 무기고 전체에 얹으면 어느 무기의
+      성적인지 말할 수 없고, 관측 전용으로 내려둔 무기 전부가 한꺼번에 진입한다.
+    * **SPEC 을 통해서만** — ``dataclasses.replace`` 로 spec 을 다시 만들어
+      ``__post_init__`` 재검증을 그대로 통과시킨다. 그 하나의 spec 이 registry·04
+      ``strategy_state`` (``app/scan``) 를 함께 먹으므로 이원화가 생기지 않는다.
+    * **거절은 크게** — spec 이 거절하면(예: ``disabled_reason`` 을 든 무기를 ACTIVE 로
+      올리려는 조립) 조용히 무시하지 않고 :class:`WeaponForcedStateError` 로 실패한다.
+    """
+    if not isinstance(force_state, StrategyState):
+        raise WeaponForcedStateError(
+            (WeaponViolation("<arsenal>", 2, "force_state must be a StrategyState"),)
+        )
+    if len(manifests) != 1:
+        raise WeaponForcedStateError(
+            (
+                WeaponViolation(
+                    "<arsenal>",
+                    2,
+                    "force_state requires narrowing to exactly one strategy "
+                    f"(strategy_ids selected {len(manifests)})",
+                ),
+            )
+        )
+    manifest = manifests[0]
+    try:
+        spec = replace(manifest.spec, state=force_state)
+    except ValueError as exc:  # spec __post_init__ 재검증(disabled_reason 배타 등)
+        raise WeaponForcedStateError(
+            (
+                WeaponViolation(
+                    manifest.strategy_id,
+                    2,
+                    f"forced state {force_state.value!r} rejected by the weapon spec: {exc}",
+                ),
+            )
+        ) from exc
+    return (replace(manifest, spec=spec),)
+
+
 def _apply_parameter_overrides(
     manifests: Tuple[WeaponManifest, ...], parameter_overrides: Mapping[str, float]
 ) -> Tuple[WeaponManifest, ...]:
@@ -314,6 +375,7 @@ def assemble_weapons(
     strategy_ids: Optional[Collection[str]] = None,
     *,
     parameter_overrides: Optional[Mapping[str, float]] = None,
+    force_state: StrategyState | None = None,
 ) -> WeaponAssembly:
     """Assemble the production weapon registries from the discovered arsenal.
 
@@ -328,10 +390,18 @@ def assemble_weapons(
     ``parameter_overrides`` (default ``None``/빈 매핑 = 무기 선언값 그대로, 라이브 조립) 는 그
     좁혀진 무기의 SPEC ``parameters`` 에 얹는 백테스트 변주축이다 —
     :func:`_apply_parameter_overrides` 가 규칙(좁힘 필수·선언 키만·유한 수치)을 소유한다.
+
+    ``force_state`` (기본 ``None`` = 무기 선언 상태 그대로, 라이브 조립) 는 그 좁혀진 무기의 SPEC
+    ``state`` 를 이 조립에서만 덮어쓰는 로스터 가정축이다 — :func:`_apply_forced_state` 가 규칙을
+    소유한다. **오버라이드보다 먼저** 얹는다: 두 축이 같은 spec 을 다시 만드는데, 상태를 나중에
+    얹으면 오버라이드가 재조립한 도면(``construction_bound_parameters``)이 상태 교체에 덮여 사라질
+    수 있다. 상태 → 파라미터 순서면 파라미터 축이 언제나 마지막 spec/도면을 소유한다.
     """
     copied = discover_weapon_manifests()
     if strategy_ids is not None:
         copied = _select_weapons(copied, strategy_ids)
+    if force_state is not None:
+        copied = _apply_forced_state(copied, force_state)
     if parameter_overrides:
         copied = _apply_parameter_overrides(copied, parameter_overrides)
     active = tuple(
@@ -375,6 +445,7 @@ def assemble_weapons(
 __all__ = [
     "WeaponAssembly",
     "WeaponAssemblyError",
+    "WeaponForcedStateError",
     "WeaponParameterOverrideError",
     "assemble_weapons",
     "discover_weapon_manifests",

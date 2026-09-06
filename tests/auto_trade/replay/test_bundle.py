@@ -5,6 +5,7 @@ import pytest
 
 from auto_trade.manage.playbook import ManagementPlaybook
 from auto_trade.replay.bundle import StrategyBundle
+from auto_trade.strategy.spec import StrategyState
 
 
 def test_bundle_identity_binds_all_three_elements() -> None:
@@ -39,3 +40,35 @@ def test_bundle_rejects_non_finite_overrides_and_blank_ids() -> None:
         )
     with pytest.raises(ValueError, match="strategy_id"):
         StrategyBundle(bundle_id="b1", strategy_id="  ", playbook=ManagementPlaybook.hold_to_scenario())
+
+
+def test_forced_state_is_part_of_the_bundle_identity() -> None:
+    """강제 상태가 다르면 **다른 실험**이다 — 같은 run_id 아래 두 성적이 섞이면 안 된다."""
+    def _make(force_state):
+        return StrategyBundle(
+            bundle_id="b1",
+            strategy_id="A_pullback_swing",
+            playbook=ManagementPlaybook.hold_to_scenario(),
+            force_state=force_state,
+        )
+
+    plain = _make(None)
+    forced = _make(StrategyState.ACTIVE)
+    assert plain.force_state is None
+    assert forced.force_state is StrategyState.ACTIVE
+    assert plain.digest != forced.digest
+    assert forced.digest == _make(StrategyState.ACTIVE).digest
+    assert forced.digest != _make(StrategyState.PASSIVE_OBSERVE).digest
+
+
+def test_forced_state_must_be_a_roster_state() -> None:
+    """문자열·불리언이 상태로 둔갑하면 조립이 그것을 SPEC 에 얹으려다 늦게 죽는다."""
+    for bad in ("active", 1, True):
+        with pytest.raises(ValueError, match="force_state"):
+            StrategyBundle(
+                bundle_id="b1",
+                strategy_id="A_pullback_swing",
+                playbook=ManagementPlaybook.hold_to_scenario(),
+                force_state=bad,
+            )
+

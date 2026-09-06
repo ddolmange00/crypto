@@ -164,6 +164,7 @@ from auto_trade.observe.sources.urllib_transport import UrllibPublicRestTranspor
 from auto_trade.risk.models import RiskLimits
 from auto_trade.risk.portfolio_reducer import SqlitePortfolioSnapshotStore
 from auto_trade.scenario.geometry_primitives.structural_target import StructuralTargetPolicy
+from auto_trade.strategy.spec import StrategyState
 
 # Conservative all-in-one correlation cluster (see module docstring): every configured symbol
 # shares this cluster, so the cluster-heat cap governs the WHOLE portfolio (the tightest, safe
@@ -613,6 +614,7 @@ def build_runtime(
     macro_collector: Optional[MacroContextCollector] = None,
     strategy_ids: Optional[Collection[str]] = None,
     parameter_overrides: Optional[Mapping[str, float]] = None,
+    force_state: StrategyState | None = None,
     playbook: Optional[ManagementPlaybook] = None,
     manage_mode: ManageMode = ManageMode.LATTICE,
     quarter_cooloff_seconds: Optional[float] = None,
@@ -643,6 +645,12 @@ def build_runtime(
     ``app/composition.assemble_weapons``), while ``playbook`` hands the manual to the 08 manage lane,
     where its declared steps overlay the tick plan (``manage/playbook.overlay_playbook``). With no
     playbook injected the manage lane never calls the overlay at all.
+
+    ``force_state`` is the same kind of per-bundle seam (``None`` on the live path, so composition is
+    byte-identical there): it overwrites the narrowed weapon's SPEC ``state`` for this assembly only,
+    which is how the Replay Lab scores a PASSIVE_OBSERVE weapon that 04 would otherwise refuse to
+    materialize. It flows through the SAME assembly path as the other two seams
+    (``app/composition._apply_forced_state``) — no branch reads it downstream.
 
     ``manage_mode`` (11_replay A4-b) is the SCORING authority for the 08 lane and is likewise
     replay-only: ``ManageMode.PLAYBOOK_ONLY`` makes the tick execute ONLY scenario-declared
@@ -694,7 +702,9 @@ def build_runtime(
     process_lock_path = base / _PROCESS_LOCK_FILENAME
 
     weapons = assemble_weapons(
-        strategy_ids=strategy_ids, parameter_overrides=parameter_overrides
+        strategy_ids=strategy_ids,
+        parameter_overrides=parameter_overrides,
+        force_state=force_state,
     )
     # ONE TIMELINE (2026-07-20 시계 오차 사고). Every wall-clock instant the runtime compares
     # against an exchange-sourced ``event_time`` must be read from this clock, not from

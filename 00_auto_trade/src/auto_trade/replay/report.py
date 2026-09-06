@@ -58,7 +58,7 @@ import math
 import sqlite3
 import statistics
 from bisect import bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from enum import Enum
 from pathlib import Path
@@ -81,6 +81,17 @@ QUANT_REPORT_FILENAME = "quant_report.json"
 RUNTIME_DB_FILENAME = "runtime.sqlite3"
 OBSERVATION_SNAPSHOTS_DB_FILENAME = "observation_snapshots.sqlite3"
 RISK_DECISIONS_DB_FILENAME = "risk_decisions.sqlite3"
+#: 청산 복기 레인이 쓰는 학습 평면 — ``position_excursions`` (MFE/MAE 원장)의 집.
+LEARNING_DB_FILENAME = "learning.sqlite3"
+
+#: ``hit_rate_mfe_ge_1r`` 의 정직한 뜻. 원장은 TP1 좌표를 싣지 않으므로(포지션마다 도면이 다르다)
+#: "TP1 에 닿았나"를 셀 수 없다. 대신 **1R 거리까지 유리하게 갔던 포지션의 비율**을 센다 —
+#: 대부분의 도면에서 TP1 이 1R 부근이라는 사실에 기댄 **대리 지표**이지 TP1 도달률이 아니다.
+#: (없는 필드를 발명하는 대신 있는 필드로 세고, 이름과 주석이 그 차이를 말한다.)
+EXCURSION_HIT_RATE_NOTE = (
+    "hit_rate_mfe_ge_1r = share of closed positions whose MFE reached 1.0R. The ledger carries no "
+    "per-position TP1 coordinate, so this is a PROXY for 'reached TP1 distance', not a TP1 hit rate."
+)
 
 #: 표본이 이 수 미만이면 모든 셀에 ``small_sample`` 라벨이 붙는다. 근거는 이 모듈이 아니라
 #: 인수 기준이 이미 소유한다(``learn/acceptance.py`` 의 n_eff 하한은 200 — 그보다 훨씬 낮은
@@ -759,6 +770,115 @@ class HoldoutSplit:
         }
 
 
+# ── 여정 평면 (MFE/MAE) ───────────────────────────────────────────────────────────
+@dataclass(frozen=True)
+class ExcursionCensus:
+    """이 런의 ``position_excursions`` 요약 — "얼마까지 갔다가 얼마를 반납했나".
+
+    실현 net-R 만으로는 관리(익절 사다리·트레일·보유시간)를 채점할 수 없다: 같은 -0.2R 이라도
+    "1.8R 까지 갔다가 반납한 것"과 "한 번도 유리하게 가지 못한 것"은 다른 병이다. 이 평면은
+    청산 복기 레인이 포지션마다 한 번 봉인한 여정(``learn/excursion_stats``)을 그대로 요약한다
+    — 이 리포트는 아무것도 다시 계산하지 않는다.
+
+    세 가지 상태를 구분해 말한다(빈 화면·조용한 0 금지): 평면이 없다(``available=False`` + 사유) /
+    평면은 있는데 행이 없다(``available=True``, ``count=0``) / 행이 있다(요약 전량).
+    """
+
+    available: bool
+    reason: str | None = None
+    count: int = 0
+    mfe_r: Mapping[str, float | None] = field(default_factory=dict)
+    mae_r: Mapping[str, float | None] = field(default_factory=dict)
+    peak_giveback_r: Mapping[str, float | None] = field(default_factory=dict)
+    time_to_peak_seconds: Mapping[str, float | None] = field(default_factory=dict)
+    hit_rate_mfe_ge_1r: float | None = None
+
+    def as_document(self) -> dict[str, object]:
+        if not self.available:
+            return {"available": False, "reason": self.reason}
+        if self.count == 0:
+            return {"available": True, "count": 0}
+        return {
+            "available": True,
+            "count": self.count,
+            "mfe_r": dict(self.mfe_r),
+            "mae_r": dict(self.mae_r),
+            "peak_giveback_r": dict(self.peak_giveback_r),
+            "time_to_peak_seconds": dict(self.time_to_peak_seconds),
+            "hit_rate_mfe_ge_1r": _round(self.hit_rate_mfe_ge_1r),
+            "hit_rate_note": EXCURSION_HIT_RATE_NOTE,
+        }
+
+
+def _excursion_summary(values: Sequence[float]) -> dict[str, float | None]:
+    """min/p25/median/p75/max/mean — 분위수는 ``_quartiles`` 하나가 소유한다(이원화 금지)."""
+    ordered = sorted(float(value) for value in values)
+    q1, median, q3 = _quartiles(ordered)
+    return {
+        "min": _round(ordered[0]) if ordered else None,
+        "p25": _round(q1),
+        "median": _round(median),
+        "p75": _round(q3),
+        "max": _round(ordered[-1]) if ordered else None,
+        "mean": _round(sum(ordered) / len(ordered)) if ordered else None,
+    }
+
+
+def _read_excursions(path: Path) -> ExcursionCensus:
+    """런 store 의 학습 평면에서 여정 원장을 읽는다 (read-only — 이 리포트는 쓰지 않는다)."""
+    connection = _connect_readonly(path)
+    if connection is None:
+        return ExcursionCensus(
+            available=False,
+            reason=f"run store has no readable {path.name} (the exit-review lane wrote none)",
+        )
+    try:
+        rows = connection.execute(
+            "SELECT mfe_r, mae_r, peak_giveback_r, time_to_peak_seconds "
+            "FROM position_excursions"
+        ).fetchall()
+    except sqlite3.Error as exc:
+        # 테이블 부재도 여기로 온다 — 평면이 없다는 사실을 사유와 함께 말하고, 0 으로 위장하지 않는다.
+        return ExcursionCensus(
+            available=False,
+            reason=f"position_excursions plane is unreadable in {path.name}: {exc}",
+        )
+    finally:
+        connection.close()
+
+    mfe = [value for value in (_optional_float(row["mfe_r"]) for row in rows) if value is not None]
+    mae = [value for value in (_optional_float(row["mae_r"]) for row in rows) if value is not None]
+    giveback = [
+        value
+        for value in (_optional_float(row["peak_giveback_r"]) for row in rows)
+        if value is not None
+    ]
+    time_to_peak = [
+        value
+        for value in (_optional_float(row["time_to_peak_seconds"]) for row in rows)
+        if value is not None
+    ]
+    if not rows:
+        return ExcursionCensus(available=True, count=0)
+    _, time_median, _ = _quartiles(sorted(time_to_peak))
+    return ExcursionCensus(
+        available=True,
+        count=len(rows),
+        mfe_r=_excursion_summary(mfe),
+        mae_r=_excursion_summary(mae),
+        peak_giveback_r=_excursion_summary(giveback),
+        # 정점까지의 시간은 중앙값 하나만 싣는다(분포 전량은 여정 평면 자체가 소유한다).
+        # NULL 인 행(정점이 없던 포지션)은 분모에서 빠진다 — 0 초로 위장하지 않는다.
+        time_to_peak_seconds={
+            "median": _round(time_median),
+            "samples": len(time_to_peak),
+        },
+        hit_rate_mfe_ge_1r=(
+            sum(1 for value in mfe if value >= 1.0) / len(mfe) if mfe else None
+        ),
+    )
+
+
 # ── 리포트 ────────────────────────────────────────────────────────────────────────
 @dataclass(frozen=True)
 class QuantReport:
@@ -780,6 +900,8 @@ class QuantReport:
     by_exit_family: Tuple[GroupPerformance, ...]
     close_reason_counts: Mapping[str, int]
     regime_source_counts: Mapping[str, int]
+    #: 여정 평면 요약 (MFE/MAE/give-back/time-to-peak). 실현 R 만으로는 관리 축을 채점할 수 없다.
+    excursions: ExcursionCensus
     trades: Tuple[TradeRecord, ...]
     warnings: Tuple[Tuple[str, str], ...]
     small_sample_minimum: int = SMALL_SAMPLE_MINIMUM
@@ -800,6 +922,7 @@ class QuantReport:
             "funnel": self.funnel.as_document(),
             "distribution": self.distribution.as_document(),
             "split": self.split.as_document(),
+            "excursions": self.excursions.as_document(),
             "breakdowns": {
                 "by_regime": [cell.as_document() for cell in self.by_regime],
                 "by_market_direction": [
@@ -881,6 +1004,7 @@ def build_quant_report(
     risk_counts, deny_reasons, risk_available = _read_entry_risk_decisions(
         base / RISK_DECISIONS_DB_FILENAME
     )
+    excursions = _read_excursions(base / LEARNING_DB_FILENAME)
 
     trades, partial_open = _build_trades(
         fills,
@@ -967,6 +1091,7 @@ def build_quant_report(
             trade.close_reason or UNRECORDED for trade in trades
         ),
         regime_source_counts=_counts(trade.regime_source for trade in trades),
+        excursions=excursions,
         trades=trades,
         system_close_excluded=system_close_excluded,
         warnings=_warnings(
@@ -1890,10 +2015,13 @@ __all__ = [
     "CONSISTENCY_UNAVAILABLE",
     "ConsistencyVerdict",
     "DRAWDOWN_BASIS",
+    "EXCURSION_HIT_RATE_NOTE",
     "EquityPoint",
+    "ExcursionCensus",
     "ExecutionFunnel",
     "GroupPerformance",
     "HoldoutSplit",
+    "LEARNING_DB_FILENAME",
     "LEARNING_STATE_FROZEN",
     "LEARNING_STATE_IN_RUN_FITTED",
     "LEARNING_STATE_UNVERIFIED",

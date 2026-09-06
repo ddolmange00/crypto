@@ -376,6 +376,81 @@ def test_validate_parameter_overrides_shares_the_assembly_rules() -> None:
         )
 
 
+# ── 로스터 가정축 (PLAN #25: 번들 force_state → 무기 SPEC state) ─────────────────
+#: 관측 전용(PASSIVE_OBSERVE) 무기 — 04 가 ``REJECT:passive_observe`` 로 막으므로 리플레이에서
+#: 시나리오 0 이고, 그래서 이 축이 없으면 성적표 자체가 만들어지지 않는다.
+_PASSIVE_WEAPON = "A_pullback_swing"
+
+
+def test_forced_state_flips_may_materialize_for_that_spec_only() -> None:
+    """강제는 SPEC 을 통해 흐른다 — 04 가 읽는 그 하나의 ``state`` 가 바뀐다(우회 분기 없음)."""
+    composition = _composition_module()
+    baseline = composition.assemble_weapons(
+        strategy_ids=(_PASSIVE_WEAPON,)
+    ).strategy_registry.require(_PASSIVE_WEAPON)
+    assert baseline.state is StrategyState.PASSIVE_OBSERVE
+    assert baseline.state.may_materialize is False
+
+    assembly = composition.assemble_weapons(
+        strategy_ids=(_PASSIVE_WEAPON,), force_state=StrategyState.ACTIVE
+    )
+    spec = assembly.strategy_registry.require(_PASSIVE_WEAPON)
+    assert spec.state is StrategyState.ACTIVE
+    assert spec.state.may_materialize is True
+    # 상태 말고는 아무것도 바뀌지 않는다(부분 주입·부수효과 금지).
+    assert replace(spec, state=baseline.state) == baseline
+    assert assembly.active_weapon_ids == frozenset({_PASSIVE_WEAPON})
+
+    # 다른 무기의 선언 상태는 이 조립에 오염되지 않는다(다음 조립도 선언값 그대로).
+    assert composition.assemble_weapons(
+        strategy_ids=(_PASSIVE_WEAPON,)
+    ).strategy_registry.require(_PASSIVE_WEAPON).state is StrategyState.PASSIVE_OBSERVE
+
+
+def test_forced_state_requires_narrowing_to_exactly_one_strategy() -> None:
+    """무기고 전체에 얹으면 관측 전용으로 내려둔 무기가 한꺼번에 진입한다 — 조립 자체를 거부."""
+    composition = _composition_module()
+    with pytest.raises(composition.WeaponForcedStateError, match="exactly one"):
+        composition.assemble_weapons(force_state=StrategyState.ACTIVE)
+    with pytest.raises(composition.WeaponForcedStateError, match="exactly one"):
+        composition.assemble_weapons(
+            strategy_ids=(_PASSIVE_WEAPON, "B_breakout_day"),
+            force_state=StrategyState.ACTIVE,
+        )
+
+
+def test_a_non_state_force_value_is_refused_by_the_assembly() -> None:
+    """문자열이 상태로 둔갑하면 ``may_materialize`` 조회가 조용히 AttributeError 로 샌다."""
+    composition = _composition_module()
+    with pytest.raises(composition.WeaponForcedStateError, match="must be a StrategyState"):
+        composition.assemble_weapons(strategy_ids=(_PASSIVE_WEAPON,), force_state="active")
+
+
+def test_forced_state_and_overrides_compose_on_the_same_spec() -> None:
+    """두 축은 같은 spec 을 통해 흐른다 — 나중 축이 앞 축을 덮지 않는다."""
+    composition = _composition_module()
+    spec = composition.assemble_weapons(
+        strategy_ids=(_OVERRIDE_WEAPON,),
+        parameter_overrides={"a5_htf_min_separation_atr": 2.5},
+        force_state=StrategyState.PASSIVE_OBSERVE,
+    ).strategy_registry.require(_OVERRIDE_WEAPON)
+    assert spec.state is StrategyState.PASSIVE_OBSERVE
+    assert spec.parameters["a5_htf_min_separation_atr"] == 2.5
+
+
+def test_no_forced_state_leaves_the_live_assembly_untouched() -> None:
+    """``force_state=None`` = 축 없음 — 라이브 조립(전 무기고·선언 상태)이 그대로여야 한다."""
+    composition = _composition_module()
+    assembly = composition.assemble_weapons(force_state=None)
+
+    assert assembly.active_weapon_ids == ACTIVE_IDS
+    assert {
+        spec.strategy_id: spec.state
+        for spec in assembly.strategy_registry.specs
+        if spec.state is StrategyState.PASSIVE_OBSERVE
+    } != {}
+
+
 def test_weapon_layout_is_colocated_and_obsolete_defaults_are_absent() -> None:
     assert WEAPONS_ROOT.is_dir()
     assert {

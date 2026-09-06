@@ -42,6 +42,7 @@ from auto_trade.replay import driver as driver_module
 from auto_trade.replay import loader as loader_module
 from auto_trade.replay.bundle import StrategyBundle
 from auto_trade.replay.clock import VirtualClock
+from auto_trade.strategy.spec import StrategyState
 from auto_trade.replay.dataset import (
     ARCHIVE_SERIES,
     BOOK_TICKER,
@@ -87,6 +88,8 @@ END_DATE = date(2026, 6, 2)
 # 번들이 지목하는 무기 — 아래 스크립트 데이터셋이 실제로 발화시키는 그 무기다(실재 id 여야 한다:
 # 조립 필터가 fail-closed 라 없는 id 는 런이 시작되지 않는다).
 _BUNDLE_WEAPON = "A5_htf_day_pullback"
+# 관측 전용(PASSIVE_OBSERVE) 무기 — 04 가 막으므로 로스터 그대로면 시나리오 0 이다(force_state 시험대).
+_PASSIVE_WEAPON = "A_pullback_swing"
 # 실 무기고가 스캔마다 당기는 timeframe 전량(app/scan._derive_fetch_limits 실측 2026-08-01):
 # 하나라도 빠지면 첫 틱에서 데이터셋 구멍으로 런이 거부된다.
 INTERVALS = ("1m", "3m", "5m", "15m", "1h", "4h")
@@ -680,6 +683,8 @@ def test_end_to_end_report_carries_the_window_digests_and_fidelity(tmp_path) -> 
         "digest": bundle.digest,
         "effect": "strategy_filter",
         "parameter_overrides": {},
+        # 로스터 가정축도 마찬가지 — 강제하지 않았으므로 빈 문자열(무기 선언 상태 그대로).
+        "force_state": "",
     }
     # 원장은 손대지 않았으므로 시드 그대로(합성 창에서 체결이 나지 않는 것 자체가 사실).
     assert document["economics"]["seed_equity"] > 0
@@ -1173,12 +1178,15 @@ def test_runtime_source_digest_is_deterministic_and_tracks_dirty_contents(tmp_pa
 
 
 # ── 번들 = 실행 단위 (R1-6) ───────────────────────────────────────────────────────
-def _bundle(*, steps=(), strategy_id=_BUNDLE_WEAPON, overrides=None) -> StrategyBundle:
+def _bundle(
+    *, steps=(), strategy_id=_BUNDLE_WEAPON, overrides=None, force_state=None
+) -> StrategyBundle:
     return StrategyBundle(
         bundle_id="bundle-1",
         strategy_id=strategy_id,
         playbook=ManagementPlaybook(playbook_id="bundle-manual", steps=steps),
         parameter_overrides=overrides or {},
+        force_state=force_state,
     )
 
 
@@ -1719,3 +1727,148 @@ def test_lattice_byte_identity_holds_on_a_window_that_opens_a_position(tmp_path)
     # 격자 런의 억제 게이트는 아예 돌지 않는다 — funnel 카운트는 저널의
     # manual_only_suppressed: 접두 집계이므로, 공집합 = 그런 저널 행이 0이라는 실측이다.
     assert first.funnel.manage_suppressed_by_action == {}
+
+
+# ── 여정 평면 생산 레인 (PLAN #25) ────────────────────────────────────────────────
+def test_the_exit_review_lane_runs_every_boundary_between_manage_and_kill(
+    tmp_path, monkeypatch
+) -> None:
+    """리플레이가 청산 복기 레인을 **돌린다** — 이 레인이 유일한 MFE/MAE 생산자다.
+
+    종전 레인 튜플에는 이것이 없었다. 그래서 리플레이 런은 실현 net-R 만 있고
+    ``position_excursions`` 는 **한 행도 없는** 런이었다(관리 축을 채점할 수 없다).
+
+    ``run_background`` 는 executor 퓨처를 **await** 하므로(app/ticks.py:406-413) 이 레인은
+    fire-and-forget 이 아니다 — 틱이 반환된 시점에 그 틱의 복기는 이미 끝나 있고, 따라서
+    성적표를 만드는 시점에 원장은 완성돼 있다. 아래 순서 잠금이 그 계약(manage 뒤 · kill 앞)까지
+    함께 잡는다.
+    """
+    from auto_trade.app import ticks as ticks_module
+
+    order: list[str] = []
+
+    def _spy(name: str):
+        real = getattr(ticks_module.RuntimeTicks, name)
+
+        async def _wrapped(self, tick):
+            result = await real(self, tick)
+            order.append(tick.tick_id)  # 완료 시점에 기록 = await 되었다는 증거
+            return result
+
+        monkeypatch.setattr(ticks_module.RuntimeTicks, name, _wrapped)
+
+    for lane in ("manage_tick", "exit_review_tick", "kill_tick"):
+        _spy(lane)
+
+    run_replay(build_dataset(tmp_path), runs_root=tmp_path / "runs", max_ticks=2)
+
+    assert order == [
+        "replay:0:manage",
+        "replay:0:exit_review",
+        "replay:0:kill",
+        "replay:1:manage",
+        "replay:1:exit_review",
+        "replay:1:kill",
+    ]
+
+
+def test_the_run_store_carries_the_excursion_plane_the_review_lane_writes(tmp_path) -> None:
+    """레인이 쓰는 평면(``learning.sqlite3`` / ``position_excursions``)이 런 store 안에 있다."""
+    import sqlite3
+
+    from auto_trade.replay.report import LEARNING_DB_FILENAME
+
+    report = run_replay(build_dataset(tmp_path), runs_root=tmp_path / "runs", max_ticks=1)
+    learning_db = tmp_path / "runs" / report.run_id / LEARNING_DB_FILENAME
+    assert learning_db.is_file()
+    connection = sqlite3.connect(learning_db)
+    try:
+        names = {
+            row[0]
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+    finally:
+        connection.close()
+    assert "position_excursions" in names
+
+
+# ── 로스터 가정축 (PLAN #25: force_state) ────────────────────────────────────────
+def test_a_forced_state_bundle_assembles_the_passive_weapon_as_active(
+    tmp_path, monkeypatch
+) -> None:
+    """관측 전용 무기를 "돈을 걸었다면"으로 채점한다 — 강제는 **조립에서** 걸린다."""
+    captured = {}
+    real_build = driver_module.build_runtime
+
+    def _spy(config, **kwargs):
+        runtime = real_build(config, **kwargs)
+        captured["runtime"] = runtime
+        captured["kwargs"] = kwargs
+        return runtime
+
+    monkeypatch.setattr(driver_module, "build_runtime", _spy)
+    report = run_replay(
+        build_dataset(tmp_path),
+        bundle=_bundle(strategy_id=_PASSIVE_WEAPON, force_state=StrategyState.ACTIVE),
+        runs_root=tmp_path / "runs",
+        max_ticks=1,
+    )
+
+    assert captured["kwargs"]["force_state"] is StrategyState.ACTIVE
+    spec = captured["runtime"].weapons.strategy_registry.require(_PASSIVE_WEAPON)
+    assert spec.state is StrategyState.ACTIVE
+    assert spec.state.may_materialize is True
+    assert report.bundle_force_state == "active"
+    assert report.bundle_effect == "strategy_filter+forced_state"
+
+
+def test_a_bundle_without_a_forced_state_keeps_the_declared_roster(tmp_path, monkeypatch) -> None:
+    """축 없는 번들은 무기 선언 상태 그대로 — 성적표도 그 축을 적지 않는다(반영된 척 금지)."""
+    captured = {}
+    real_build = driver_module.build_runtime
+
+    def _spy(config, **kwargs):
+        runtime = real_build(config, **kwargs)
+        captured["runtime"] = runtime
+        captured["kwargs"] = kwargs
+        return runtime
+
+    monkeypatch.setattr(driver_module, "build_runtime", _spy)
+    report = run_replay(
+        build_dataset(tmp_path),
+        bundle=_bundle(strategy_id=_PASSIVE_WEAPON),
+        runs_root=tmp_path / "runs",
+        max_ticks=1,
+    )
+
+    assert captured["kwargs"]["force_state"] is None
+    assert (
+        captured["runtime"].weapons.strategy_registry.require(_PASSIVE_WEAPON).state
+        is StrategyState.PASSIVE_OBSERVE
+    )
+    assert report.bundle_force_state == ""
+    assert report.bundle_effect == "strategy_filter"
+    assert json.loads(report.to_json())["bundle"]["force_state"] == ""
+
+
+def test_the_forced_state_is_part_of_the_run_identity_and_is_quoted(tmp_path) -> None:
+    """가정 성적표가 로스터 성적표와 같은 run_id 아래 같은 store 를 다투면 안 된다."""
+    dataset_root = build_dataset(tmp_path)
+    forced = run_replay(
+        dataset_root,
+        bundle=_bundle(strategy_id=_PASSIVE_WEAPON, force_state=StrategyState.ACTIVE),
+        runs_root=tmp_path / "runs-a",
+        max_ticks=1,
+    )
+    plain = run_replay(
+        dataset_root,
+        bundle=_bundle(strategy_id=_PASSIVE_WEAPON),
+        runs_root=tmp_path / "runs-b",
+        max_ticks=1,
+    )
+
+    assert forced.run_id != plain.run_id
+    document = json.loads(forced.to_json())
+    assert document["bundle"]["force_state"] == "active"
+    assert document["bundle"]["effect"] == "strategy_filter+forced_state"
+

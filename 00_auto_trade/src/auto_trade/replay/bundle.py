@@ -7,6 +7,12 @@
 * 전략+시나리오 = 기존 `WeaponManifest`가 이미 콜로케이션(spec+detectors+blueprint) —
   여기서 재선언하지 않고 `strategy_id`로 참조한다(이원화 금지).
 * 관리매뉴얼 = `manage/playbook.ManagementPlaybook`(프로덕션 08 소유) 실물 포함.
+* `force_state` = 이 번들이 그 무기의 로스터 상태(`StrategyState`)를 **이 런에서만** 덮어쓰는
+  선언(기본 None = 무기 선언 그대로 = 라이브 로스터). PASSIVE_OBSERVE 무기는 04 에서
+  `REJECT:passive_observe` 로 멈추므로 시나리오 0 = 성적표가 없는데, 그 무기를 "돈을 걸었다면"
+  채점하는 것이 Replay Lab 의 존재 이유다. 적용의 소유는 조립
+  (`app/composition._apply_forced_state`)이고, 성적표는 이 축이 걸린 런을 `bundle.force_state`
+  와 `bundle.effect` 두 자리에 표시한다(가정 성적표가 라이브 로스터 성적으로 읽히지 않게).
 * `parameter_overrides` = 이 번들이 무기 기본 파라미터에 얹는 선언적 수치(백테스트 변주축).
   검증의 소유는 셋으로 나뉜다(여기서는 형태 = 유한 수치만 본다):
   ① **조립**(`app/composition._apply_parameter_overrides`) = 키가 그 무기 SPEC 에 선언돼
@@ -28,6 +34,7 @@ from types import MappingProxyType
 from typing import Mapping
 
 from auto_trade.manage.playbook import ManagementPlaybook, PlaybookAction, PlaybookStep
+from auto_trade.strategy.spec import StrategyState
 
 
 @dataclass(frozen=True)
@@ -36,12 +43,18 @@ class StrategyBundle:
     strategy_id: str
     playbook: ManagementPlaybook
     parameter_overrides: Mapping[str, float] = field(default_factory=dict)
+    #: 이 런에서만 무기의 로스터 상태를 덮어쓰는 선언 (None = 무기 선언 그대로 = 라이브 로스터).
+    #: 조립이 이 값을 SPEC 에 얹으므로(``app/composition._apply_forced_state``) 04
+    #: ``may_materialize`` 가 그 하나의 spec 을 통해 바뀐다 — 우회 분기 없음.
+    force_state: StrategyState | None = None
     notes: str = ""
 
     def __post_init__(self) -> None:
         for name in ("bundle_id", "strategy_id"):
             if not getattr(self, name).strip():
                 raise ValueError(f"{name} must be non-empty")
+        if self.force_state is not None and not isinstance(self.force_state, StrategyState):
+            raise ValueError("force_state must be a StrategyState or None")
         overrides = {}
         for key, value in dict(self.parameter_overrides).items():
             if not key.strip():
@@ -60,6 +73,10 @@ class StrategyBundle:
                 "strategy_id": self.strategy_id,
                 "playbook": self.playbook.digest,
                 "parameter_overrides": dict(self.parameter_overrides),
+                # 강제 상태는 그 런이 **무엇을 채점했는지**를 바꾼다(관측 전용 무기가 진입한다)
+                # — identity 에 넣지 않으면 강제 런과 로스터 런이 같은 run_id 아래 같은 store 를
+                # 다툰다. None = "" 로 실어 축 없는 번들도 한 가지 표현만 갖는다.
+                "force_state": "" if self.force_state is None else self.force_state.value,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -81,7 +98,7 @@ def bundle_from_document(document: Mapping[str, object]) -> StrategyBundle:
     if not isinstance(document, Mapping):
         raise BundleDocumentError("bundle document must be a JSON object")
     unknown = set(document) - {
-        "bundle_id", "strategy_id", "notes", "parameter_overrides", "playbook",
+        "bundle_id", "strategy_id", "notes", "parameter_overrides", "playbook", "force_state",
     }
     if unknown:
         raise BundleDocumentError(f"unknown bundle keys: {sorted(unknown)}")
@@ -154,11 +171,25 @@ def bundle_from_document(document: Mapping[str, object]) -> StrategyBundle:
         raise BundleDocumentError(
             f"parameter_overrides must be an object: {type(overrides).__name__}"
         )
+    # 키 부재/null = 축 없음(무기 선언 상태 그대로). 그 밖은 어휘 전량을 인용하며 거절한다 —
+    # 오타난 상태가 조용히 '없음'이 되면 대표님이 켠 축이 사라진 런이 정상 실행된다.
+    raw_state = document.get("force_state")
+    if raw_state is None:
+        force_state = None
+    else:
+        try:
+            force_state = StrategyState(str(raw_state).strip().lower())
+        except ValueError as exc:
+            raise BundleDocumentError(
+                "force_state must be one of "
+                f"{[item.value for item in StrategyState]}: {raw_state!r}"
+            ) from exc
     return StrategyBundle(
         bundle_id=str(document.get("bundle_id", "")),
         strategy_id=str(document.get("strategy_id", "")),
         playbook=playbook,
         parameter_overrides=dict(overrides),
+        force_state=force_state,
         notes=str(document.get("notes", "")),
     )
 

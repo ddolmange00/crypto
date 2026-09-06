@@ -138,6 +138,8 @@ BUNDLE_EFFECT_NONE = "none"
 BUNDLE_EFFECT_STRATEGY_FILTER = "strategy_filter"
 BUNDLE_EFFECT_PARAMETERS = "parameters"
 BUNDLE_EFFECT_PLAYBOOK = "playbook"
+#: 로스터 가정축 — 무기의 선언 상태를 이 런에서만 덮어썼다(관측 전용 무기의 "돈을 걸었다면" 채점).
+BUNDLE_EFFECT_FORCED_STATE = "forced_state"
 #: 리플레이 기본 관리 권한 = LATTICE (대표님 (b) 확정 2026-09-03: "지금 돌고 있는 봇 그대로를
 #: 백테스트로 검증" — 라이브 런타임의 유일 값과 동일 축). 구 §1-B "관리는 매뉴얼이 전부" 시절의
 #: 고정 상수(PLAYBOOK_ONLY, A4-b)는 이 개정으로 **선택 가능한 런 파라미터**로 강등됐다 —
@@ -409,6 +411,11 @@ class ReplayReport:
     #: 이 런의 무기에 **실제로 얹힌** 파라미터 값. digest 만으로는 무엇을 바꿨는지 알 수 없으므로
     #: (같은 성적표를 나중에 다시 읽을 때 대조할 대상이 없다) 적용값 전량을 그대로 싣는다.
     bundle_parameter_overrides: Mapping[str, float] = field(default_factory=dict)
+    #: 이 런의 무기에 **강제된** 로스터 상태(빈 문자열 = 강제 없음 = 무기 선언 그대로).
+    #: 관측 전용(PASSIVE_OBSERVE) 무기를 ``active`` 로 강제해 얻은 성적표는 **가정 성적표**다 —
+    #: 라이브 로스터라면 그 트레이드는 존재하지 않았다. 라벨 없이 나가면 그 사실이 사라지므로
+    #: (``bundle.effect`` 의 ``forced_state`` 와 함께) 두 자리에서 말한다.
+    bundle_force_state: str = ""
     #: 이 런의 08 관리 권한 (런 파라미터 — 기본 :data:`DEFAULT_REPLAY_MANAGE_MODE`).
     #: 성적표만 보고 "격자가 함께 채점됐는가"를
     #: 답할 수 있어야 한다 — 라벨 없는 성적표는 A4-a 의 실패(격자+매뉴얼 혼합 채점)를 반복한다.
@@ -437,6 +444,7 @@ class ReplayReport:
                 "parameter_overrides": dict(
                     sorted(self.bundle_parameter_overrides.items())
                 ),
+                "force_state": self.bundle_force_state,
             },
             "config_digest": self.config_digest,
             "runtime_source_digest": self.runtime_source_digest,
@@ -586,6 +594,10 @@ def run_replay(
         # 주입되어 선언 스텝이 틱 플랜을 오버레이한다. 번들이 없으면 셋 다 None = 라이브 조립 그대로.
         strategy_ids=None if bundle is None else (bundle.strategy_id,),
         parameter_overrides=None if bundle is None else bundle.parameter_overrides,
+        # 로스터 가정축 (PLAN #25): 관측 전용 무기를 "돈을 걸었다면"으로 채점한다. 여기서도
+        # **조립에서만** 걸린다 — 04 는 그 하나의 spec 이 준 ``strategy_state`` 를 그대로 읽고,
+        # 리플레이 전용 분기는 어디에도 없다. 번들이 없으면 None = 라이브 로스터 그대로.
+        force_state=None if bundle is None else bundle.force_state,
         playbook=None if bundle is None else bundle.playbook,
         # 채점 권한 (A4-b): 이 런의 포지션은 시나리오 선언 좌표 + 선언 매뉴얼만이 지배한다.
         # 격자의 재량 액션은 집행되지 않고 09 원장에 사유와 함께 남는다(무엇을 억제했는지 셀 수 있다).
@@ -646,7 +658,7 @@ async def _drive(
     transport: _ObservedHistoricalTransport,
     boundaries: Sequence[int],
 ) -> None:
-    """boot → (봉 경계마다 scan→watch→entry→exit→manage→kill) → 정리.
+    """boot → (봉 경계마다 scan→watch→entry→exit→manage→exit_review→kill) → 정리.
 
     kill 틱 미러 (T5 투어 codex S1 #10 봉합, 2026-08-05): 종전엔 kill 틱을 생략하고 "authority 는
     리스크 게이트가 읽는다"로 갈음했지만, **래치를 채우는 평가 자체가 없으면** daily_loss 제동이
@@ -670,6 +682,15 @@ async def _drive(
             ("entry", ticks.entry_tick),
             ("exit", ticks.exit_tick),
             ("manage", ticks.manage_tick),
+            # 청산 복기 레인 (PLAN #25). 이 레인이 유일한 excursion(MFE/MAE/give-back/
+            # time-to-peak) 생산자이므로(``learn/excursion_stats``), 이것을 돌리지 않는 리플레이는
+            # 실현 net-R 만 있고 "얼마까지 갔다가 얼마를 반납했나"는 **한 행도 없는** 런이었다.
+            # 라이브에서는 별도 저주기 루프(``app/worker_group`` exit_review)가 돌리지만, 리플레이의
+            # 시간은 봉 경계로만 흐르므로 여기서 매 경계에 돌린다 — 판정은 같다(성숙 시점은 가상
+            # 시계로 결정론적이고, 복기는 record-only·position 당 1회 봉인이라 더 자주 불러도
+            # 결과가 바뀌지 않는다). 순서가 manage 뒤·kill 앞인 이유: 같은 경계에서 방금 닫힌
+            # 포지션까지 후보에 든다.
+            ("exit_review", ticks.exit_review_tick),
             ("kill", ticks.kill_tick),
         )
         for index, boundary_ms in enumerate(boundaries):
@@ -828,14 +849,20 @@ def _build_report(
         bundle_parameter_overrides=(
             {} if bundle is None else dict(bundle.parameter_overrides)
         ),
+        bundle_force_state=(
+            ""
+            if bundle is None or bundle.force_state is None
+            else bundle.force_state.value
+        ),
     )
 
 
 def _bundle_effect(bundle: Optional[StrategyBundle]) -> str:
     """번들이 이 런에 적용한 축 (없으면 ``none``).
 
-    세 축은 조립에서 실제로 걸린 것만 적는다: 전략은 무기 조립 필터(``strategy_ids``), 파라미터는
-    그 무기 SPEC 에 얹힌 오버라이드, 관리는 08 레인에 주입된 선언 매뉴얼. **비어 있는 오버라이드·
+    네 축은 조립에서 실제로 걸린 것만 적는다: 전략은 무기 조립 필터(``strategy_ids``), 로스터
+    상태는 그 무기 SPEC 에 강제된 ``force_state``, 파라미터는 그 무기 SPEC 에 얹힌 오버라이드,
+    관리는 08 레인에 주입된 선언 매뉴얼. **비어 있는 오버라이드·
     스텝이 0 개인 매뉴얼은 아무것도 바꾸지 않으므로 그 축을 적지 않는다** — 그 런의 파라미터는
     무기 선언값이고 관리는 08 격자가 100% 한 것이라, 성적표가 그것을 번들의 성과로 읽히게 두면
     안 된다.
@@ -843,6 +870,8 @@ def _bundle_effect(bundle: Optional[StrategyBundle]) -> str:
     if bundle is None:
         return BUNDLE_EFFECT_NONE
     effects = [BUNDLE_EFFECT_STRATEGY_FILTER]
+    if bundle.force_state is not None:
+        effects.append(BUNDLE_EFFECT_FORCED_STATE)
     if bundle.parameter_overrides:
         effects.append(BUNDLE_EFFECT_PARAMETERS)
     if bundle.playbook.steps:
@@ -1104,6 +1133,7 @@ def _instant(epoch_ms: int) -> datetime:
 
 __all__ = [
     "ABSENT_FIDELITY_GRADE",
+    "BUNDLE_EFFECT_FORCED_STATE",
     "BUNDLE_EFFECT_NONE",
     "BUNDLE_EFFECT_PARAMETERS",
     "BUNDLE_EFFECT_PLAYBOOK",

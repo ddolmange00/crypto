@@ -39,8 +39,14 @@ from auto_trade.learn.risk_decisions import (
 )
 from auto_trade.replay import report as report_module
 from auto_trade.learn.calibration import SqliteCalibrationStore
+from auto_trade.learn.excursion_stats import (
+    PositionExcursion,
+    SqlitePositionExcursionStore,
+)
 from auto_trade.replay.report import (
     CALIBRATION_DB_FILENAME,
+    EXCURSION_HIT_RATE_NOTE,
+    LEARNING_DB_FILENAME,
     CONSISTENCY_EXPECTANCY_UNRECORDED,
     CONSISTENCY_INSUFFICIENT_N,
     CONSISTENCY_LEARNING_NOT_FROZEN,
@@ -873,6 +879,7 @@ def test_same_inputs_produce_byte_identical_json(run_dir: Path) -> None:
         "capital",
         "dataset",
         "distribution",
+        "excursions",  # 여정 평면 요약 (MFE/MAE — 관리 축 채점 입력)
         "fidelity",
         "funnel",
         "overall",
@@ -1255,3 +1262,102 @@ def test_an_impossible_split_fraction_is_refused(run_dir: Path) -> None:
                 fidelity=FIDELITY,
                 oos_fraction=bad,
             )
+
+
+# ── 8. 여정 평면 (MFE/MAE — 관리 축 채점의 입력) ─────────────────────────────────
+#: 손계산 픽스처. mfe_r = [0.4, 1.2, 2.0, 3.4] → 정렬 그대로.
+#:   min 0.4 · max 3.4 · mean (0.4+1.2+2.0+3.4)/4 = 1.75
+#:   inclusive 4분위(statistics.quantiles n=4 method="inclusive"):
+#:     Q1 = 0.4 + 0.75*(1.2-0.4) = 1.0 · median = (1.2+2.0)/2 = 1.6
+#:     Q3 = 2.0 + 0.25*(3.4-2.0) = 2.35
+#:   1R 이상 도달 = 3/4 = 0.75
+_EXCURSION_MFE = (0.4, 1.2, 2.0, 3.4)
+_EXCURSION_MAE = (0.9, 0.2, 0.5, 0.1)
+_EXCURSION_GIVEBACK = (0.4, 0.3, 1.1, 0.6)
+#: 정점 시각은 두 행만 실린다(나머지는 NULL) — 중앙값 분모가 4 가 아니라 2 여야 한다.
+_EXCURSION_TIME_TO_PEAK = (60.0, None, 180.0, None)
+
+
+def _seed_excursions(run_dir: Path, *, rows: int = 4) -> None:
+    """런 store 의 학습 평면에 여정 행을 넣는다 (스키마·검증은 프로덕션 store 소유)."""
+    store = SqlitePositionExcursionStore(run_dir / LEARNING_DB_FILENAME)
+    for index in range(rows):
+        store.record(
+            PositionExcursion(
+                position_id=f"scenario-{index}:leg1:BTCUSDT:long",
+                strategy_id="A",
+                regime="trend",
+                side="long",
+                style="scalp",
+                correlation_cluster="crypto-majors",
+                net_r=0.5,
+                mfe_r=_EXCURSION_MFE[index],
+                mae_r=_EXCURSION_MAE[index],
+                peak_giveback_r=_EXCURSION_GIVEBACK[index],
+                time_to_peak_seconds=_EXCURSION_TIME_TO_PEAK[index],
+                holding_seconds=3600.0,
+                sample_count=12,
+                opened_at=_at(10),
+                closed_at=_at(11),
+                available_at=_at(12),
+            )
+        )
+
+
+def test_excursion_census_summarises_the_recorded_journeys(run_dir: Path) -> None:
+    """실현 R 만으로는 관리를 채점할 수 없다 — "얼마까지 갔다가 얼마를 반납했나"가 실린다."""
+    _seed_excursions(run_dir)
+    document = json.loads(_report(run_dir).to_json())["excursions"]
+
+    assert document["available"] is True
+    assert document["count"] == 4
+    assert document["mfe_r"] == {
+        "min": 0.4,
+        "p25": 1.0,
+        "median": 1.6,
+        "p75": 2.35,
+        "max": 3.4,
+        "mean": 1.75,
+    }
+    assert document["mae_r"]["min"] == 0.1
+    assert document["mae_r"]["max"] == 0.9
+    assert document["mae_r"]["median"] == pytest.approx(0.35)
+    assert document["peak_giveback_r"]["median"] == pytest.approx(0.5)
+    # NULL 인 정점 시각은 분모에서 빠진다(0 초로 위장 금지).
+    assert document["time_to_peak_seconds"] == {"median": 120.0, "samples": 2}
+    # TP1 좌표는 원장에 없다 — 1R 도달률이라는 **대리 지표**이며 이름과 주석이 그 차이를 말한다.
+    assert document["hit_rate_mfe_ge_1r"] == pytest.approx(0.75)
+    assert document["hit_rate_note"] == EXCURSION_HIT_RATE_NOTE
+
+
+def test_an_empty_excursion_plane_is_zero_not_absent(run_dir: Path) -> None:
+    """평면은 있는데 행이 0 = "아직 아무 포지션도 복기되지 않았다" — 사유 없는 정직한 0."""
+    SqlitePositionExcursionStore(run_dir / LEARNING_DB_FILENAME)
+    document = json.loads(_report(run_dir).to_json())["excursions"]
+
+    assert document == {"available": True, "count": 0}
+
+
+def test_an_absent_excursion_plane_says_why_instead_of_scoring_zero(run_dir: Path) -> None:
+    """평면 자체가 없는 런을 "MFE 0" 으로 채점하면 성적표가 거짓말한다(조용한 폴백 금지)."""
+    assert not (run_dir / LEARNING_DB_FILENAME).exists()
+    document = json.loads(_report(run_dir).to_json())["excursions"]
+
+    assert document["available"] is False
+    assert LEARNING_DB_FILENAME in document["reason"]
+    assert "count" not in document
+
+
+def test_an_excursion_table_absent_from_the_plane_is_reported_not_swallowed(
+    run_dir: Path,
+) -> None:
+    """학습 DB 는 있는데 여정 테이블이 없는 세대의 런 — 사유와 함께 available=False."""
+    connection = sqlite3.connect(run_dir / LEARNING_DB_FILENAME)
+    with connection:
+        connection.execute("CREATE TABLE unrelated (id INTEGER PRIMARY KEY)")
+    connection.close()
+
+    document = json.loads(_report(run_dir).to_json())["excursions"]
+    assert document["available"] is False
+    assert "position_excursions" in document["reason"]
+
