@@ -12,6 +12,7 @@ from auto_trade.levels.models import LevelRole
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
 from auto_trade.strategy.primitives import (
+    abstain,
     candles,
     clamp01,
     detection,
@@ -213,7 +214,7 @@ class TrendlineBounceDetector:
         trigger = series[-1]
         atr = warmed_wilder_atr(available[:-1], atr_period)
         if atr is None:
-            return None
+            return abstain(context, "atr_unavailable")
         swing_width = integer_parameter(
             context, "trendline_swing_width", 3, lower=2, upper=10
         )
@@ -267,10 +268,10 @@ class TrendlineBounceDetector:
             context, "trendline_quality_volume_full_scale", 2.0, lower=0.0, upper=100.0
         )
         if len(fit) < volume_lookback:
-            return None
+            return abstain(context, "window_below_minimum")
         baseline = sum(bar.volume for bar in fit[-volume_lookback:]) / volume_lookback
         if baseline <= 0 or trigger.volume < baseline * volume_ratio_minimum:
-            return None
+            return abstain(context, "volume_ratio_below_min")
 
         reference = fit[-1].close
         tolerance_log = fit_tolerance * atr / reference
@@ -332,7 +333,8 @@ class TrendlineBounceDetector:
                 )
             )
         if not lines:
-            return None
+            # neither side offered a fitted line the trigger bar touched and reclaimed
+            return abstain(context, "no_trendline_bounce")
         (
             quality,
             side,

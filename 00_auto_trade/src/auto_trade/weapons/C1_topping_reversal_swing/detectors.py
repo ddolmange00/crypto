@@ -38,6 +38,7 @@ from auto_trade.strategy.pattern_primitives import (
     wilder_lookback,
 )
 from auto_trade.strategy.primitives import (
+    abstain,
     candles,
     detection,
     integer_parameter,
@@ -218,7 +219,7 @@ def _common(context: DetectionContext):
         return None
     config = _configuration(context)
     if gating_overlays(context.snapshot.market_conditions.overlays, _BLOCKED_OVERLAYS):
-        return None
+        return abstain(context, "blocked_overlay")
     if not usable(
         context,
         regimes=frozenset({MarketRegime.TREND, MarketRegime.TRANSITION}),
@@ -237,7 +238,7 @@ def _common(context: DetectionContext):
     fit = tuple(series[:-1])
     atr = warmed_wilder_atr(available[:-1], config.atr_period)
     if atr is None:
-        return None
+        return abstain(context, "atr_unavailable")
     fingerprint = pattern_config_fingerprint(context.strategy.parameters, _CONFIG_NAMES)
     return fit, series[-1], atr, config, fingerprint
 
@@ -449,21 +450,21 @@ class DoubleTopStructureDetector:
             start_index=start,
         )
         if len(highs) < 2:
-            return None
+            return abstain(context, "pivot_highs_insufficient")
         first, second = highs[-2:]
         if (
             second.source_index - first.source_index < config.double_min_separation
             or len(fit) - 1 - second.source_index > config.double_max_age
         ):
-            return None
+            return abstain(context, "pivot_separation_or_age_out_of_range")
         tolerance = max(
             config.double_tolerance_atr * atr,
             config.double_tolerance_fraction * second.price,
         )
         if abs(first.price - second.price) > tolerance:
-            return None
+            return abstain(context, "pivots_not_equal_within_tolerance")
         if not _prior_uptrend(fit, first.source_index, config, atr):
-            return None
+            return abstain(context, "no_prior_uptrend")
         neckline_index = min(
             range(first.source_index, second.source_index + 1),
             key=lambda index: fit[index].low,
@@ -471,11 +472,11 @@ class DoubleTopStructureDetector:
         neckline = fit[neckline_index].low
         line_tolerance = config.neckline_tolerance_atr * atr
         if trigger.close >= neckline - line_tolerance:
-            return None
+            return abstain(context, "no_neckline_breakdown")
         invalidation = max(first.price, second.price)
         height = invalidation - neckline
         if height <= 0 or neckline - height <= 0:
-            return None
+            return abstain(context, "pattern_height_nonpositive")
         pivots = (first, _pivot_at(fit, neckline_index, PatternPivotKind.LOW, config.pivot_width), second)
         line = _scalar_line(neckline, PatternLineRole.NECKLINE, fit, first.source_index, line_tolerance)
         geometry = PatternGeometry(
@@ -524,25 +525,25 @@ class HeadShouldersStructureDetector:
             start_index=start,
         )
         if len(highs) < 3:
-            return None
+            return abstain(context, "pivot_highs_insufficient")
         left, head, right = highs[-3:]
         if (
             head.source_index - left.source_index < config.head_min_separation
             or right.source_index - head.source_index < config.head_min_separation
             or len(fit) - 1 - right.source_index > config.head_max_age
         ):
-            return None
+            return abstain(context, "shoulder_separation_or_age_out_of_range")
         margin = config.head_margin_atr * atr
         if not (head.price > left.price + margin and head.price > right.price + margin):
-            return None
+            return abstain(context, "head_not_above_shoulders")
         shoulder_tolerance = max(
             config.shoulder_tolerance_atr * atr,
             config.shoulder_tolerance_fraction * head.price,
         )
         if abs(left.price - right.price) > shoulder_tolerance:
-            return None
+            return abstain(context, "shoulders_not_level_within_tolerance")
         if not _prior_uptrend(fit, left.source_index, config, atr):
-            return None
+            return abstain(context, "no_prior_uptrend")
         trough1_index = min(
             range(left.source_index, head.source_index + 1),
             key=lambda index: fit[index].low,
@@ -554,10 +555,10 @@ class HeadShouldersStructureDetector:
         neckline = (fit[trough1_index].low + fit[trough2_index].low) / 2.0
         line_tolerance = config.neckline_tolerance_atr * atr
         if trigger.close >= neckline - line_tolerance:
-            return None
+            return abstain(context, "no_neckline_breakdown")
         height = head.price - neckline
         if height <= 0 or neckline - height <= 0:
-            return None
+            return abstain(context, "pattern_height_nonpositive")
         pivots = (
             left,
             _pivot_at(fit, trough1_index, PatternPivotKind.LOW, config.pivot_width),
@@ -620,7 +621,7 @@ class RisingWedgeStructureDetector:
             start_index=start,
         )
         if len(highs) < 3 or len(lows) < 3:
-            return None
+            return abstain(context, "wedge_pivots_insufficient")
         highs = highs[-4:]
         lows = lows[-4:]
         line_tolerance = config.neckline_tolerance_atr * atr
@@ -641,30 +642,31 @@ class RisingWedgeStructureDetector:
             confirmation_index=len(fit),
         )
         if upper is None or lower is None:
-            return None
+            return abstain(context, "wedge_line_unavailable")
         threshold = config.wedge_slope_threshold_atr * atr
         if not (
             upper.slope_per_bar > threshold
             and lower.slope_per_bar > threshold
             and lower.slope_per_bar > upper.slope_per_bar
         ):
-            return None
+            return abstain(context, "no_rising_wedge_slope")
         apex = pattern_apex_index(upper, lower)
         if (
             apex is None
             or apex <= len(fit) - 1
             or apex > len(fit) - 1 + config.apex_max_horizon_bars
         ):
-            return None
+            # the lines never converge ahead, or converge behind / beyond the horizon
+            return abstain(context, "apex_missing_or_out_of_horizon")
         support_at_break = lower.value_at(len(fit))
         upper_at_break = upper.value_at(len(fit))
         if trigger.close >= support_at_break - line_tolerance:
-            return None
+            return abstain(context, "no_neckline_breakdown")
         if upper_at_break <= support_at_break:
-            return None
+            return abstain(context, "wedge_lines_crossed")
         formation_start_index = min(highs[0].source_index, lows[0].source_index)
         if not _prior_uptrend(fit, formation_start_index, config, atr):
-            return None
+            return abstain(context, "no_prior_uptrend")
         geometry = PatternGeometry(
             pattern_type="rising_wedge",
             timeframe=Timeframe.M15,
@@ -716,21 +718,21 @@ class DoubleBottomStructureDetector:
             fit, PatternPivotKind.LOW, config.pivot_width, start_index=start
         )
         if len(lows) < 2:
-            return None
+            return abstain(context, "pivot_lows_insufficient")
         first, second = lows[-2:]
         if (
             second.source_index - first.source_index < config.double_min_separation
             or len(fit) - 1 - second.source_index > config.double_max_age
         ):
-            return None
+            return abstain(context, "pivot_separation_or_age_out_of_range")
         tolerance = max(
             config.double_tolerance_atr * atr,
             config.double_tolerance_fraction * second.price,
         )
         if abs(first.price - second.price) > tolerance:
-            return None
+            return abstain(context, "pivots_not_equal_within_tolerance")
         if not _prior_downtrend(fit, first.source_index, config, atr):
-            return None
+            return abstain(context, "no_prior_downtrend")
         neckline_index = max(
             range(first.source_index, second.source_index + 1),
             key=lambda index: fit[index].high,
@@ -738,11 +740,11 @@ class DoubleBottomStructureDetector:
         neckline = fit[neckline_index].high
         line_tolerance = config.neckline_tolerance_atr * atr
         if trigger.close <= neckline + line_tolerance:
-            return None
+            return abstain(context, "no_neckline_breakout")
         invalidation = min(first.price, second.price)
         height = neckline - invalidation
         if height <= 0:
-            return None
+            return abstain(context, "pattern_height_nonpositive")
         pivots = (
             first,
             _pivot_at(fit, neckline_index, PatternPivotKind.HIGH, config.pivot_width),
@@ -797,25 +799,25 @@ class InverseHeadShouldersStructureDetector:
             fit, PatternPivotKind.LOW, config.pivot_width, start_index=start
         )
         if len(lows) < 3:
-            return None
+            return abstain(context, "pivot_lows_insufficient")
         left, head, right = lows[-3:]
         if (
             head.source_index - left.source_index < config.head_min_separation
             or right.source_index - head.source_index < config.head_min_separation
             or len(fit) - 1 - right.source_index > config.head_max_age
         ):
-            return None
+            return abstain(context, "shoulder_separation_or_age_out_of_range")
         margin = config.head_margin_atr * atr
         if not (head.price < left.price - margin and head.price < right.price - margin):
-            return None
+            return abstain(context, "head_not_below_shoulders")
         shoulder_tolerance = max(
             config.shoulder_tolerance_atr * atr,
             config.shoulder_tolerance_fraction * head.price,
         )
         if abs(left.price - right.price) > shoulder_tolerance:
-            return None
+            return abstain(context, "shoulders_not_level_within_tolerance")
         if not _prior_downtrend(fit, left.source_index, config, atr):
-            return None
+            return abstain(context, "no_prior_downtrend")
         crest1_index = max(
             range(left.source_index, head.source_index + 1),
             key=lambda index: fit[index].high,
@@ -827,10 +829,10 @@ class InverseHeadShouldersStructureDetector:
         neckline = (fit[crest1_index].high + fit[crest2_index].high) / 2.0
         line_tolerance = config.neckline_tolerance_atr * atr
         if trigger.close <= neckline + line_tolerance:
-            return None
+            return abstain(context, "no_neckline_breakout")
         height = neckline - head.price
         if height <= 0:
-            return None
+            return abstain(context, "pattern_height_nonpositive")
         pivots = (
             left,
             _pivot_at(fit, crest1_index, PatternPivotKind.HIGH, config.pivot_width),
@@ -890,7 +892,7 @@ class FallingWedgeStructureDetector:
             fit, PatternPivotKind.LOW, config.pivot_width, start_index=start
         )[-4:]
         if len(highs) < 3 or len(lows) < 3:
-            return None
+            return abstain(context, "wedge_pivots_insufficient")
         line_tolerance = config.neckline_tolerance_atr * atr
         upper = fit_pattern_line(
             highs,
@@ -909,30 +911,31 @@ class FallingWedgeStructureDetector:
             confirmation_index=len(fit),
         )
         if upper is None or lower is None:
-            return None
+            return abstain(context, "wedge_line_unavailable")
         threshold = config.wedge_slope_threshold_atr * atr
         if not (
             upper.slope_per_bar < -threshold
             and lower.slope_per_bar < -threshold
             and upper.slope_per_bar < lower.slope_per_bar
         ):
-            return None
+            return abstain(context, "no_falling_wedge_slope")
         apex = pattern_apex_index(upper, lower)
         if (
             apex is None
             or apex <= len(fit) - 1
             or apex > len(fit) - 1 + config.apex_max_horizon_bars
         ):
-            return None
+            # the lines never converge ahead, or converge behind / beyond the horizon
+            return abstain(context, "apex_missing_or_out_of_horizon")
         resistance_at_break = upper.value_at(len(fit))
         lower_at_break = lower.value_at(len(fit))
         if trigger.close <= resistance_at_break + line_tolerance:
-            return None
+            return abstain(context, "no_neckline_breakout")
         if resistance_at_break <= lower_at_break:
-            return None
+            return abstain(context, "wedge_lines_crossed")
         formation_start_index = min(highs[0].source_index, lows[0].source_index)
         if not _prior_downtrend(fit, formation_start_index, config, atr):
-            return None
+            return abstain(context, "no_prior_downtrend")
         geometry = PatternGeometry(
             pattern_type="falling_wedge",
             timeframe=Timeframe.M15,

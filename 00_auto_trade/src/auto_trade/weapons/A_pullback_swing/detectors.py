@@ -10,6 +10,7 @@ from auto_trade.levels.query import level_precision
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
 from auto_trade.strategy.primitives import (
+    abstain,
     candles,
     clamp01,
     detection,
@@ -102,7 +103,7 @@ class PullbackStructureDetector:
                 )
                 candidates.append((quality, level, Side.SHORT))
         if not candidates:
-            return None
+            return abstain(context, "no_pullback_reclaim")
         quality, level, side = max(
             candidates,
             key=lambda item: (
@@ -112,7 +113,7 @@ class PullbackStructureDetector:
             ),
         )
         if quality < minimum:
-            return None
+            return abstain(context, "structure_quality_below_min")
         return detection(
             context,
             detector_id=self.detector_id,
@@ -160,13 +161,14 @@ class TrendContinuationQualityDetector:
         fast_value = trend_ema(context, Timeframe.H1, fast)
         slow_value = trend_ema(context, Timeframe.H1, slow)
         if fast_value is None or slow_value is None:
-            return None
+            return abstain(context, "h1_ema_unavailable")
         separation = abs(fast_value - slow_value) / slow_value
         side = Side.LONG if fast_value > slow_value and closes[-1] > fast_value else None
         if fast_value < slow_value and closes[-1] < fast_value:
             side = Side.SHORT
         if side is None:
-            return None
+            # neither EMA ordering nor the close position agrees on a direction
+            return abstain(context, "no_trend_alignment")
         # strength 형상(바닥 + separation 정규화 * 폭)과 reliability 는 이 검출기의 다이얼이다 —
         # 종전 하드코드(0.55/0.04/0.45/0.78)는 변주축에서 보이지 않았다(quant S3-2). 레거시 값 유지.
         strength = clamp01(

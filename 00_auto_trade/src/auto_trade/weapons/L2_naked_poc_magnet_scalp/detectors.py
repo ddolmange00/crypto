@@ -10,7 +10,7 @@ from auto_trade.levels.models import LevelRole
 from auto_trade.levels.naked_poc import NakedPocState
 from auto_trade.observe.models import CandleBar, MarketRegime, Timeframe
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
-from auto_trade.strategy.primitives import candles, clamp01, detection, integer_parameter, parameter, usable
+from auto_trade.strategy.primitives import abstain, candles, clamp01, detection, integer_parameter, parameter, usable
 from auto_trade.strategy.models import AnchorBand, AnchorKind, EvidenceGroup, MicroAnchor, Side, SignalDetection
 from auto_trade.strategy.pattern_primitives import warmed_wilder_atr, wilder_lookback
 
@@ -112,7 +112,7 @@ class NakedPocMagnetDetector:
             return None
         atr = warmed_wilder_atr(series, atr_period)
         if atr is None:
-            return None
+            return abstain(context, "atr_unavailable")
         minimum = parameter(context, "npoc_min_distance_atr", 0.30, lower=0.0, upper=3.0)
         maximum = parameter(context, "npoc_max_distance_atr", 1.50, lower=0.0, upper=10.0)
         if minimum >= maximum:
@@ -151,7 +151,8 @@ class NakedPocMagnetDetector:
                 continue
             candidates.append((distance_atr, fact.profile_id, side, fact))
         if not candidates:
-            return None
+            # no untouched session POC sits at a tradable distance behind a closed reversal bar
+            return abstain(context, "no_naked_poc_reversal")
         distance_atr, _, side, fact = min(candidates, key=lambda item: (item[0], item[1]))
         band = AnchorBand(fact.poc_band.low, fact.poc_band.mid, fact.poc_band.high)
         # 앵커 수명(1봉=900s) 다이얼 — 하드코드 timedelta(minutes=15) 승격(N9/N10).

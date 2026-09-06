@@ -491,3 +491,42 @@ def test_rf1_detectors_declare_factual_anchor_kinds() -> None:
         assert detector.produced_anchor_kinds == frozenset(
             {"bollinger_envelope", "rejection_body", "prior_stop"}
         )
+
+
+# -- near-miss census (2026-09-06): the stand-down names its guard --------------------------------
+
+
+def _guard(detector, context) -> str | None:
+    from auto_trade.strategy.detector import DetectionTrace
+
+    trace = DetectionTrace()
+    trace.begin(detector.detector_id)
+    assert detector.evaluate(replace(context, trace=trace)) is None
+    return trace.reason_for(detector.detector_id)
+
+
+def test_rf1_names_the_guard_that_stopped_it() -> None:
+    """The census could only say ``no_usable_detection``; now every stand-down names the premise
+    that failed, so the band/volume dials can be read off the count instead of guessed."""
+    keltner, vwap = KeltnerRsiBandReentryDetector(), VwapSigmaBandReversionDetector()
+    # pattern absence - the prior bar never re-entered the channel across the RSI midline
+    assert _guard(keltner, _context(_keltner_series(trig=98.9))) == "no_band_reentry"
+    # pattern absence - the trigger never closed beyond the 2-sigma band
+    assert _guard(vwap, _context(_vwap_series(band_offset=0.0))) == "no_band_rejection"
+    # first threshold - the trigger bar carried no climax volume
+    assert (
+        _guard(vwap, _context(_vwap_series(climax_volume=100.0)))
+        == "climax_volume_below_min"
+    )
+    assert (
+        _guard(keltner, _context(_keltner_series(), regime=MarketRegime.TREND))
+        == "regime_not_usable:trend"
+    )
+    # FIRST reason wins: the overlay veto runs before the climax-volume screen
+    assert (
+        _guard(
+            vwap,
+            _context(_vwap_series(climax_volume=100.0), overlay=MarketOverlay.CONTAGION),
+        )
+        == "blocked_overlay"
+    )

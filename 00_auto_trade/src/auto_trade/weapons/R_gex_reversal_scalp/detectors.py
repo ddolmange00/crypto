@@ -85,6 +85,7 @@ from auto_trade.strategy.models import (
 )
 from auto_trade.strategy.pattern_primitives import warmed_wilder_atr, wilder_lookback
 from auto_trade.strategy.primitives import (
+    abstain,
     candles,
     clamp01,
     detection,
@@ -170,7 +171,11 @@ def _pin_band(pin: float, band_frac: float) -> AnchorBand:
 
 
 def _swing_stop_band(
-    window: Sequence[CandleBar], trigger: CandleBar, buffer: float, side: Side
+    context: DetectionContext,
+    window: Sequence[CandleBar],
+    trigger: CandleBar,
+    buffer: float,
+    side: Side,
 ) -> Optional[AnchorBand]:
     """Invalidation band: the recent swing extreme beyond the displacement, plus an ATR buffer.
 
@@ -182,12 +187,14 @@ def _swing_stop_band(
     entry = trigger.close
     if side is Side.LONG:
         boundary = min(bar.low for bar in window) - buffer
+        # one code for one absence: there is no invalidation band on the far side of the entry
+        # (a nonpositive boundary, or a swing extreme the entry has already passed)
         if boundary <= 0 or boundary >= entry:
-            return None
+            return abstain(context, "stop_unavailable")
         return AnchorBand(boundary, entry, entry)
     boundary = max(bar.high for bar in window) + buffer
     if boundary <= entry:
-        return None
+        return abstain(context, "stop_unavailable")
     return AnchorBand(entry, entry, boundary)
 
 
@@ -207,24 +214,28 @@ class GexExpiryPinFadeDetector:
         if not usable(context, regimes=_ALLOWED_REGIMES, max_age_seconds=max_age):
             return None
         if gating_overlays(context.snapshot.market_conditions.overlays, _BLOCKED_OVERLAYS):
-            return None
+            return abstain(context, "blocked_overlay")
 
         fact = context.gamma_pin
         # ``None`` = this symbol has no listed option chain; ``usable=False`` = the plane could not
         # be read (its reason travels on the fact and is journalled by the observation lane). Both
         # mean "no expiry pin to fade" for this weapon — never a fabricated neutral.
         if fact is None or not fact.usable:
-            return None
+            return abstain(
+                context,
+                "gamma_pin_fact_missing" if fact is None else "gamma_pin_fact_unusable",
+            )
         # CURRENCY <-> SYMBOL binding. The fact is routed by a mapping the composition root owns; if
         # that mapping (or a future multi-currency reader) ever mis-routed, this weapon would fade a
         # BTC perp toward an ETH strike — a coordinate from another asset entirely. Verified here by
         # PREFIX rather than by importing the app-layer table, so 03 stays layer-clean.
         if not context.snapshot.symbol.upper().startswith(fact.currency):
-            return None
+            return abstain(context, "gamma_pin_currency_mismatch")
         pin = fact.max_pain
         expiry = fact.max_pain_expiry
         if pin is None or expiry is None:
-            return None  # wall-only reading: an all-expiry coordinate cannot carry an expiry thesis
+            # wall-only reading: an all-expiry coordinate cannot carry an expiry thesis
+            return abstain(context, "max_pain_unavailable")
 
         max_hours = parameter(context, "gex_expiry_max_hours", 24.0, lower=0.0, upper=336.0)
         seconds_to_expiry = (expiry - context.evaluated_at).total_seconds()
@@ -233,7 +244,12 @@ class GexExpiryPinFadeDetector:
         # trigger window + one confirmation bar the setup cannot be confirmed before settlement, so
         # admitting it would only produce arm-then-expire churn or a post-settlement entry.
         if seconds_to_expiry < MIN_SECONDS_TO_EXPIRY or hours_to_expiry > max_hours:
-            return None
+            return abstain(
+                context,
+                "time_to_expiry_below_min"
+                if seconds_to_expiry < MIN_SECONDS_TO_EXPIRY
+                else "time_to_expiry_above_max",
+            )
 
         min_wall_notional = parameter(
             context,
@@ -247,7 +263,7 @@ class GexExpiryPinFadeDetector:
             fact.dominant_wall_notional is None
             or fact.dominant_wall_notional < min_wall_notional
         ):
-            return None
+            return abstain(context, "wall_notional_below_min")
 
         lookback_15m = integer_parameter(context, "gex_lookback_15m", 30, lower=1, upper=500)
         atr_period = integer_parameter(context, "gex_atr_period", 14, lower=5, upper=50)
@@ -282,17 +298,17 @@ class GexExpiryPinFadeDetector:
             available_15m[:-1], atr_period
         )  # prior window: the trigger cannot move its own screen
         if atr is None or atr <= 0:
-            return None
+            return abstain(context, "atr_unavailable")
 
         displacement = (trigger.close - pin) / pin
         if abs(displacement) < min_displacement:
-            return None
+            return abstain(context, "displacement_below_min")
         # Displaced ABOVE the pin -> the rotation back is DOWN (short), and mirrored below.
         side = Side.SHORT if displacement > 0 else Side.LONG
 
         bar_range = trigger.high - trigger.low
         if bar_range <= 0:
-            return None
+            return abstain(context, "trigger_range_zero")
         body = abs(trigger.close - trigger.open)
         body_frac = parameter(
             context, "gex_reversal_body_frac", 0.5, lower=0.0, upper=1.0, lower_inclusive=True
@@ -301,19 +317,19 @@ class GexExpiryPinFadeDetector:
         # closed further away is not a turn.
         turned = trigger.close < trigger.open if side is Side.SHORT else trigger.close > trigger.open
         if not turned or body < body_frac * bar_range:
-            return None
+            return abstain(context, "no_reversal_candle")
 
         panic_mult = parameter(
             context, "gex_non_panic_range_atr_mult", 2.0, lower=0.0, upper=10.0
         )
         if bar_range > panic_mult * atr:
-            return None
+            return abstain(context, "trigger_range_above_max")
 
         stop_buffer_mult = parameter(
             context, "gex_stop_atr_mult", 0.25, lower=0.0, upper=5.0
         )
         stop = _swing_stop_band(
-            bars_15m[-swing_bars:], trigger, atr * stop_buffer_mult, side
+            context, bars_15m[-swing_bars:], trigger, atr * stop_buffer_mult, side
         )
         if stop is None:
             return None
@@ -325,7 +341,7 @@ class GexExpiryPinFadeDetector:
         )
         expires_at = trigger.close_time + timedelta(seconds=tf_seconds * ttl_bars)
         if expires_at <= context.evaluated_at:
-            return None
+            return abstain(context, "trigger_bar_expired")
 
         reliability = parameter(context, "gex_reliability", 0.55, lower=0.0, upper=1.0)
         # Conviction rises with how far price ran from the pin (more to revert), saturating at one

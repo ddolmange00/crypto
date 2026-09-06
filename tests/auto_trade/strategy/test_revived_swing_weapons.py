@@ -14,6 +14,8 @@ DC-3 이 ``LevelKind.SWING`` 생산자를 만들자, ``anchor_contract=AnchorCon
   ④ [S2/F6] outside bar 하나가 고·저 피벗을 동시 만족 → 한 봉으로 "터치 2회" 선 발행.
 """
 
+from __future__ import annotations
+
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -43,7 +45,10 @@ from auto_trade.observe.models import (
 from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
 from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.evaluator import StrategyEvaluator
-from auto_trade.weapons.A_pullback_swing.detectors import PullbackStructureDetector
+from auto_trade.weapons.A_pullback_swing.detectors import (
+    PullbackStructureDetector,
+    TrendContinuationQualityDetector,
+)
 from auto_trade.weapons.B_breakout_day.detectors import BreakoutAcceptanceDetector
 from auto_trade.weapons.S_sweep_reversal_swing.detectors import RangeEdgeSweepDetector
 
@@ -656,3 +661,62 @@ def test_producer_grown_swing_level_feeds_real_stop_geometry() -> None:
         1.0 - (10.0 / 118_010.0) / 0.003, rel=1e-9
     )
     assert level_precision(swing, scale_fraction=0.003) > 0.97
+
+
+# ── 근접-실패 census (2026-09-06): A 의 기권은 자기 가드를 이름으로 남긴다 ─────────────
+
+
+def _guard(detector, context) -> str | None:
+    from dataclasses import replace
+
+    from auto_trade.strategy.detector import DetectionTrace
+
+    trace = DetectionTrace()
+    trace.begin(detector.detector_id)
+    assert detector.evaluate(replace(context, trace=trace)) is None
+    return trace.reason_for(detector.detector_id)
+
+
+def test_a_names_the_guard_that_stopped_it() -> None:
+    """센서스가 ``uninstrumented`` 대신 **멈춘 가드**를 세도록 — 실제 프레임으로 도달시킨다.
+
+    ①되돌림-되찾기 자체의 부재(라이브 최빈 예상) ②되찾았으나 품질 문턱 미달 ③H1 정렬 부재
+    ④레짐이 먼저 걸리면 첫 사유가 이긴다(뒤 가드는 기록되지 않는다).
+    """
+    m15 = _bars([100.5, 100.2, 100.3], minutes=15)
+    h1 = _bars([90.0 + index * 0.4 for index in range(_H1_WARMUP_BARS)], minutes=60)
+    snapshot = _snapshot(regime=MarketRegime.TREND, m15=m15, h1=h1)
+    spec = activated_spec("A_pullback_swing")
+    vpvr_book = _book(supports=(_vpvr("v", LevelRole.SUPPORT, 99.0, 100.0, 101.0),))
+    # 되찾기는 성립하나(종가 100.3 > hi 100.28 > 직전 종가) 되찾은 깊이가 얕아 품질 0.44 < 0.60.
+    thin_book = _book(
+        supports=(_level("swing-thin", LevelRole.SUPPORT, 100.12, 100.2, 100.28),)
+    )
+
+    assert (
+        _guard(PullbackStructureDetector(), DetectionContext(snapshot, vpvr_book, spec, NOW))
+        == "no_pullback_reclaim"
+    )
+    assert (
+        _guard(PullbackStructureDetector(), DetectionContext(snapshot, thin_book, spec, NOW))
+        == "structure_quality_below_min"
+    )
+
+    flat = _snapshot(
+        regime=MarketRegime.TREND,
+        m15=m15,
+        h1=_bars([100.0] * _H1_WARMUP_BARS, minutes=60),
+    )
+    assert (
+        _guard(
+            TrendContinuationQualityDetector(),
+            DetectionContext(flat, vpvr_book, spec, NOW),
+        )
+        == "no_trend_alignment"
+    )
+
+    # 같은 책·같은 봉인데 레짐만 바뀌면 사유는 첫 가드로 바뀐다(no_pullback_reclaim 이 아니다).
+    ranging = DetectionContext(
+        _snapshot(regime=MarketRegime.RANGE, m15=m15, h1=h1), vpvr_book, spec, NOW
+    )
+    assert _guard(PullbackStructureDetector(), ranging) == "regime_not_usable:range"

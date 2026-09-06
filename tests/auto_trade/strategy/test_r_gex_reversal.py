@@ -585,3 +585,58 @@ def test_the_detector_anchor_declaration_is_factual() -> None:
     assert declared == frozenset({"gex", "rejection_body", "prior_stop"})
     emitted = frozenset(anchor.kind.value for anchor in _detect().micro_anchors)
     assert emitted == declared
+
+
+# -- near-miss census (2026-09-06): the stand-down names its guard --------------------------------
+
+
+_DEFAULT_FACT = object()
+
+
+def _guard(*, series=None, fact=_DEFAULT_FACT, **snapshot_kwargs) -> str | None:
+    from auto_trade.strategy.detector import DetectionTrace
+
+    trace = DetectionTrace()
+    trace.begin(_DETECTOR_ID)
+    snapshot = _snapshot(
+        m15=series if series is not None else _short_series(), **snapshot_kwargs
+    )
+    context = replace(
+        _context(snapshot, _fact() if fact is _DEFAULT_FACT else fact), trace=trace
+    )
+    assert GexExpiryPinFadeDetector().evaluate(context) is None
+    return trace.reason_for(_DETECTOR_ID)
+
+
+def test_r_gex_names_the_guard_that_stopped_it() -> None:
+    """A fact-gated weapon is silent for two very different reasons - this symbol has no option
+    chain at all, or the plane could not be read - and the census must tell them apart before
+    anyone touches a dial."""
+    assert _guard(fact=None) == "gamma_pin_fact_missing"
+    assert (
+        _guard(fact=abstain("BTC", "no_feed(collector_unwired)"))
+        == "gamma_pin_fact_unusable"
+    )
+    assert _guard(fact=_fact(currency="ETH")) == "gamma_pin_currency_mismatch"
+    assert (
+        _guard(fact=_fact(max_pain=None, max_pain_expiry=None))
+        == "max_pain_unavailable"
+    )
+    assert (
+        _guard(fact=_fact(max_pain_expiry=NOW + timedelta(hours=24.5)))
+        == "time_to_expiry_above_max"
+    )
+    assert (
+        _guard(fact=_fact(max_pain_expiry=NOW + timedelta(minutes=6)))
+        == "time_to_expiry_below_min"
+    )
+    # displacement floor: the trigger closed 0.40% from the pin, under the 0.50% dial
+    assert (
+        _guard(series=_short_series(trigger=(100.60, 100.70, 100.35, 100.40)))
+        == "displacement_below_min"
+    )
+    # FIRST reason wins: the overlay veto precedes the fact read
+    assert (
+        _guard(fact=None, overlays=frozenset({MarketOverlay.CONTAGION}))
+        == "blocked_overlay"
+    )

@@ -328,3 +328,44 @@ def test_c2_manifest_is_direction_symmetric_with_exact_four_subtype_detectors() 
         "c2_bull_flag_structure",
         "c2_ascending_triangle_structure",
     )
+
+
+# ── near-miss census (2026-09-06): the stand-down names its guard ─────────────────────────────────
+
+
+def _guard(detector, context: DetectionContext):
+    from auto_trade.strategy.detector import DetectionTrace
+
+    trace = DetectionTrace()
+    trace.begin(detector.detector_id)
+    assert detector.evaluate(replace(context, trace=trace)) is None
+    return trace.reason_for(detector.detector_id)
+
+
+def test_c2_names_the_guard_that_stopped_it() -> None:
+    """C2 는 PASSIVE 로스터에서 하루 수천 프레임을 ``uninstrumented`` 로 흘렸다 — 이제 4개 하위패턴이
+    각각 어느 전제에서 멈췄는지(선행추세 / 피벗 기울기 / 넥라인 미돌파 / ADX) 이름으로 남는다."""
+    bear = BearFlagStructureDetector()
+    positive = bear.evaluate(_context(_bear_flag()))
+    assert positive is not None
+    neckline = next(
+        anchor for anchor in positive.micro_anchors if anchor.kind.value == "pattern_neckline"
+    )
+
+    assert _guard(bear, _context(_bear_flag(break_close=neckline.band.low))) == "no_neckline_break"
+    assert _guard(bear, _context(_bear_flag(prior_downtrend=False))) == "no_prior_downtrend"
+    assert _guard(
+        DescendingTriangleStructureDetector(),
+        _context(_descending_triangle(equal_recent_high=True)),
+    ) == "highs_not_descending"
+    assert _guard(BullFlagStructureDetector(), _context(_bear_flag())) == "no_prior_uptrend"
+    assert _guard(
+        AscendingTriangleStructureDetector(), _context(_descending_triangle())
+    ) == "lows_not_ascending"
+
+    # the shared ``_common`` premise is named once per detector: a trend too weak to continue
+    adx = _wilder_adx(prepend_flat_history(_bear_flag()[:-1], 140), 14)
+    assert adx is not None
+    assert _guard(
+        bear, _context(_bear_flag(), parameters={"c2_adx_min": adx + 0.001})
+    ) == "adx_below_min"

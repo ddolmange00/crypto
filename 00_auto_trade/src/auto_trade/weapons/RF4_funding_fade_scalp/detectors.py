@@ -49,6 +49,7 @@ from auto_trade.strategy.pattern_primitives import (
     wilder_lookback,
 )
 from auto_trade.strategy.primitives import (
+    abstain,
     candles,
     clamp01,
     detection,
@@ -145,7 +146,7 @@ class FundingContrarianFadeDetector:
         if not usable(context, regimes=_ALLOWED_REGIMES, max_age_seconds=max_age):
             return None
         if gating_overlays(context.snapshot.market_conditions.overlays, _BLOCKED_OVERLAYS):
-            return None
+            return abstain(context, "blocked_overlay")
 
         lookback_15m = integer_parameter(context, "rf4_lookback_15m", 50, lower=1, upper=500)
         lookback_1h = integer_parameter(context, "rf4_lookback_1h", 52, lower=1, upper=500)
@@ -183,27 +184,27 @@ class FundingContrarianFadeDetector:
         funding = _gated_field_value(context, "funding_rate")
         overheated = parameter(context, "rf4_funding_overheated", 0.0005, lower=0.0, upper=0.05)
         if abs(funding) < overheated:  # legacy :65 — exactly the threshold fires
-            return None
+            return abstain(context, "funding_below_threshold")
 
         adx_max = parameter(context, "rf4_adx_max", 25.0, lower=1.0, upper=100.0)
         adx_value = warmed_wilder_adx(available_1h, adx_period)
         if adx_value is None or adx_value >= adx_max:  # legacy :84 — strong trend blocked
-            return None
+            return abstain(context, "h1_adx_unavailable_or_above_max")
 
         ema_fast_1h = trend_ema(context, Timeframe.H1, ema_fast_period)
         ema_slow_1h = trend_ema(context, Timeframe.H1, ema_slow_period)
         if ema_fast_1h is None or ema_slow_1h is None:
-            return None
+            return abstain(context, "h1_ema_unavailable")
 
         trigger = bars_15m[-1]
         atr = warmed_wilder_atr(available_15m[:-1], atr_period)
         if atr is None or atr <= 0:
-            return None
+            return abstain(context, "atr_unavailable")
         rsi_value = warmed_wilder_rsi(
             tuple(bar.close for bar in available_15m), rsi_period
         )
         if rsi_value is None:
-            return None
+            return abstain(context, "rsi_unavailable")
 
         weak_mult = parameter(context, "rf4_ema_weak_mult", 1.005, lower=1.0, upper=1.1, lower_inclusive=True)
         strong_mult = parameter(context, "rf4_ema_strong_mult", 0.995, lower=0.5, upper=1.0)
@@ -213,20 +214,21 @@ class FundingContrarianFadeDetector:
         if funding >= overheated and ema_fast_1h <= ema_slow_1h * weak_mult:
             # Crowded longs + weak 1h trend -> fade short (legacy :96-105).
             if rsi_value <= rsi_short_min:  # already oversold — no chase (legacy :102)
-                return None
+                return abstain(context, "rsi_too_extended")
             side = Side.SHORT
         elif funding <= -overheated and ema_fast_1h >= ema_slow_1h * strong_mult:
             # Crowded shorts + intact 1h trend -> fade long (legacy :133-141).
             if rsi_value >= rsi_long_max:  # already overbought (legacy :139)
-                return None
+                return abstain(context, "rsi_too_extended")
             side = Side.LONG
         else:
-            return None
+            # funding is extreme, but the 1h EMA pair does not support fading that side
+            return abstain(context, "h1_ema_not_aligned_with_funding")
 
         buffer = atr * parameter(context, "rf4_stop_atr_mult", 1.2, lower=0.0, upper=5.0)
         stop = _stop_band(trigger.close, buffer, side)
         if stop is None:
-            return None
+            return abstain(context, "stop_nonpositive")
 
         tf_seconds = int((trigger.close_time - trigger.open_time).total_seconds())
         # 검출 수명(봉 수) 다이얼 — 모듈 상수 ``_TIMEFRAME_TTL_BARS`` 를 SPEC 로 승격(N9/N10).
@@ -235,7 +237,7 @@ class FundingContrarianFadeDetector:
         )
         expires_at = trigger.close_time + timedelta(seconds=tf_seconds * ttl_bars)
         if expires_at <= context.evaluated_at:
-            return None
+            return abstain(context, "trigger_bar_expired")
 
         excess = (abs(funding) - overheated) / overheated
         reliability = parameter(context, "rf4_reliability", 0.55, lower=0.0, upper=1.0)

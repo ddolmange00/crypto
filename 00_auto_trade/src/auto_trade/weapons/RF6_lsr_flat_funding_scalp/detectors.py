@@ -44,6 +44,7 @@ from auto_trade.strategy.pattern_primitives import (
     wilder_lookback,
 )
 from auto_trade.strategy.primitives import (
+    abstain,
     candles,
     clamp01,
     detection,
@@ -128,7 +129,7 @@ class LsrFlatFundingFadeDetector:
         if not usable(context, regimes=_ALLOWED_REGIMES, max_age_seconds=max_age):
             return None
         if gating_overlays(context.snapshot.market_conditions.overlays, _BLOCKED_OVERLAYS):
-            return None
+            return abstain(context, "blocked_overlay")
 
         lookback_15m = integer_parameter(context, "rf6_lookback_15m", 50, lower=1, upper=500)
         lookback_1h = integer_parameter(context, "rf6_lookback_1h", 52, lower=1, upper=500)
@@ -164,25 +165,27 @@ class LsrFlatFundingFadeDetector:
         # funding_sign flat = -bound <= funding <= +bound inclusive
         # (regime_classifier.py:194-198) — the +EV pocket identity gate.
         if abs(funding) > flat_bound:
-            return None
+            return abstain(context, "funding_not_flat")
         # Legacy :56 — crowd extreme is inclusive on both boundaries.
         if not (lsr >= long_extreme or lsr <= short_extreme):
-            return None
+            return abstain(context, "lsr_not_extreme")
 
         adx_max = parameter(context, "rf6_adx_max", 28.0, lower=1.0, upper=100.0)
         adx_value = warmed_wilder_adx(available_1h, adx_period)
+        # the absent premise is "a measured non-trending 1h"; an unwarmed ADX shares the code
+        # because ``candles`` above already guarantees ``wilder_adx_lookback`` bars.
         if adx_value is None or adx_value >= adx_max:  # legacy :73 — strong trend blocked
-            return None
+            return abstain(context, "h1_trend_too_strong")
 
         trigger = bars_15m[-1]
         atr = warmed_wilder_atr(available_15m[:-1], atr_period)
         if atr is None or atr <= 0:
-            return None
+            return abstain(context, "atr_unavailable")
         rsi_value = warmed_wilder_rsi(
             tuple(bar.close for bar in available_15m), rsi_period
         )
         if rsi_value is None:
-            return None
+            return abstain(context, "rsi_unavailable")
 
         rsi_short_min = parameter(context, "rf6_rsi_short_min", 28.0, lower=0.0, upper=50.0)
         rsi_long_max = parameter(context, "rf6_rsi_long_max", 72.0, lower=50.0, upper=100.0)
@@ -190,20 +193,20 @@ class LsrFlatFundingFadeDetector:
         if lsr >= long_extreme:
             # Crowded longs -> liquidation pressure -> fade short (legacy :85-96).
             if rsi_value <= rsi_short_min:  # already oversold (legacy :87)
-                return None
+                return abstain(context, "rsi_too_extended")
             side = Side.SHORT
             excess = (lsr - long_extreme) / long_extreme
         else:
             # Crowded shorts -> squeeze potential -> fade long (legacy :119-130).
             if rsi_value >= rsi_long_max:  # already overbought (legacy :121)
-                return None
+                return abstain(context, "rsi_too_extended")
             side = Side.LONG
             excess = (short_extreme - lsr) / short_extreme
 
         buffer = atr * parameter(context, "rf6_stop_atr_mult", 1.0, lower=0.0, upper=5.0)
         stop = _stop_band(trigger.close, buffer, side)
         if stop is None:
-            return None
+            return abstain(context, "stop_nonpositive")
 
         tf_seconds = int((trigger.close_time - trigger.open_time).total_seconds())
         # 검출 수명(봉 수) 다이얼 — 모듈 상수 ``_TIMEFRAME_TTL_BARS`` 를 SPEC 로 승격(N9/N10).
@@ -212,7 +215,7 @@ class LsrFlatFundingFadeDetector:
         )
         expires_at = trigger.close_time + timedelta(seconds=tf_seconds * ttl_bars)
         if expires_at <= context.evaluated_at:
-            return None
+            return abstain(context, "trigger_bar_expired")
 
         reliability = parameter(context, "rf6_reliability", 0.55, lower=0.0, upper=1.0)
         # RF1-inherited shape — 하드코드 0.50/0.15 승격(N9/N10). fingerprint 되는 config 딕트에는

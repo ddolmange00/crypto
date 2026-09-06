@@ -399,3 +399,38 @@ def test_l4_atr_golden_vector_survives_the_shared_atr_organ() -> None:
         assert detection is not None
         assert detection.facts["atr"] == 0.9865405224164466
         assert detection.facts["trigger_range_atr"] == 2.0272862133439498
+
+
+# ── near-miss census (2026-09-06): the stand-down names its guard ─────────────────────────────────
+
+
+def _guard(context: DetectionContext) -> str | None:
+    from auto_trade.strategy.detector import DetectionTrace
+
+    detector = Scalp3mMeanReversionDetector()
+    trace = DetectionTrace()
+    trace.begin(detector.detector_id)
+    assert detector.evaluate(replace(context, trace=trace)) is None
+    return trace.reason_for(detector.detector_id)
+
+
+def test_l4_names_the_guard_that_stopped_it() -> None:
+    """L4 는 PASSIVE 로스터에서 하루 수천 프레임을 ``uninstrumented`` 로 흘렸다 — 이제 각 기권이
+    막힌 전제를 이름으로 남긴다(밴드 거절 부재 / 방향성 연속 / 오버레이)."""
+    assert _guard(_context(Side.LONG, trigger_close=95.2)) == "no_band_rejection"
+    assert _guard(_context(Side.LONG, persistent_walk=True)) == "directional_run_above_max"
+    assert _guard(_context(Side.LONG, overlay=MarketOverlay.LIQUIDITY_DROUGHT)) == "blocked_overlay"
+
+    # first reason wins: ``usable`` runs before the overlay gate, so the regime is what is recorded
+    blocked = _context(Side.LONG, overlay=MarketOverlay.LIQUIDITY_DROUGHT)
+    off_regime = replace(
+        blocked,
+        snapshot=replace(
+            blocked.snapshot,
+            market_conditions=replace(
+                blocked.snapshot.market_conditions,
+                primary_regime=MarketRegime.TRANSITION,
+            ),
+        ),
+    )
+    assert _guard(off_regime) == "regime_not_usable:transition"

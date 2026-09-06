@@ -578,3 +578,40 @@ def test_rf4_is_a_discovered_active_weapon_with_typed_field_requirements() -> No
     assert FundingContrarianFadeDetector.produced_anchor_kinds == frozenset(
         {"rejection_body", "prior_stop"}
     )
+
+
+# ── near-miss census (2026-09-06): each stand-down names the guard that stopped it ─────────────
+
+
+def _guard(context) -> str | None:
+    from auto_trade.strategy.detector import DetectionTrace
+
+    detector = FundingContrarianFadeDetector()
+    trace = DetectionTrace()
+    trace.begin(detector.detector_id)
+    assert detector.evaluate(replace(context, trace=trace)) is None
+    return trace.reason_for(detector.detector_id)
+
+
+def _guard_for(funding, **kwargs) -> str | None:
+    return _guard(_context(_snapshot(funding=funding, **kwargs)))
+
+
+def test_rf4_names_the_guard_that_stopped_the_fade() -> None:
+    """RF4's silence was indistinguishable from an absent funding feed. Each premise now has a
+    census key: funding not extreme, 1h trend too strong, RSI already extended, EMA not aligned."""
+    assert _guard_for(_OVERHEATED - 1e-6) == "funding_below_threshold"
+    assert _guard_for(0.0008, h1=_h1_trending()) == "h1_adx_unavailable_or_above_max"
+    assert _guard_for(0.0008, m15=_m15_falling()) == "rsi_too_extended"
+    assert _guard_for(-0.0008, m15=_m15_rising()) == "rsi_too_extended"
+    # extreme funding, but the 1h EMA pair does not support fading that side
+    assert _guard_for(0.0008, h1=_h1_drift_up()) == "h1_ema_not_aligned_with_funding"
+    assert _guard_for(-0.0008, h1=_h1_drift_down()) == "h1_ema_not_aligned_with_funding"
+    assert _guard_for(0.0008, regime=MarketRegime.TREND) == "regime_not_usable:trend"
+    assert (
+        _guard(_context(_with_overlay(_snapshot(funding=0.0008), MarketOverlay.LIQUIDITY_DROUGHT)))
+        == "blocked_overlay"
+    )
+
+    # FIRST reason wins: the funding threshold is read before the 1h ADX gate
+    assert _guard_for(_OVERHEATED - 1e-6, h1=_h1_trending()) == "funding_below_threshold"

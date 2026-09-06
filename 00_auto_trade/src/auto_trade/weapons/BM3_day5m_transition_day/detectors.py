@@ -53,6 +53,7 @@ from auto_trade.strategy.pattern_primitives import (
     wilder_lookback,
 )
 from auto_trade.strategy.primitives import (
+    abstain,
     candles,
     clamp01,
     detection,
@@ -193,19 +194,19 @@ def _setup(context: DetectionContext, config: _Config) -> Optional[_Setup]:
 
     points = warmed_supertrend(available_m5, config.st_period, config.st_mult)
     if points is None or len(points) < 2:
-        return None
+        return abstain(context, "supertrend_unavailable")
     if points[-1].direction is points[-2].direction:
-        return None  # no flip on the last confirmed bar
+        return abstain(context, "no_supertrend_flip")  # no flip on the last confirmed bar
     side = points[-1].direction
     st_line = points[-1].line
     trigger = bars[-1]
     if not st_line > 0:
-        return None
+        return abstain(context, "supertrend_line_nonpositive")
     # Flip geometry sanity: the Supertrend line must sit on the far side of the close.
     if side is Side.LONG and not st_line < trigger.close:
-        return None
+        return abstain(context, "flip_geometry_inverted")
     if side is Side.SHORT and not st_line > trigger.close:
-        return None
+        return abstain(context, "flip_geometry_inverted")
 
     # HTF alignment: side must match the 1h EMA20/50 bias. Legacy None=fail-open,
     # but the 1h>=150 candle requirement makes the flat case (EMA equal) the only
@@ -213,17 +214,17 @@ def _setup(context: DetectionContext, config: _Config) -> Optional[_Setup]:
     ema_fast = trend_ema(context, Timeframe.H1, config.ema_fast_1h)
     ema_slow = trend_ema(context, Timeframe.H1, config.ema_slow_1h)
     if ema_fast is None or ema_slow is None:
-        return None
+        return abstain(context, "h1_ema_unavailable")
     if not ema_slow > 0:
-        return None
+        return abstain(context, "h1_ema_unavailable")
     if ema_fast > ema_slow:
         bias = Side.LONG
     elif ema_fast < ema_slow:
         bias = Side.SHORT
     else:
-        return None  # flat 1h EMA — no clear alignment (legacy _common.py:107-108)
+        return abstain(context, "htf_flat")  # flat 1h EMA — no clear alignment (legacy _common.py:107-108)
     if side is not bias:
-        return None
+        return abstain(context, "h1_trend_against")
 
     # Chop gate: 1h EMA20/50 separation below chop_min_sep_atr * ATR14 = flat/chop,
     # suppress the flip (legacy htf_chop, _common.py:111-143). ATR-relative, always
@@ -231,21 +232,21 @@ def _setup(context: DetectionContext, config: _Config) -> Optional[_Setup]:
     # V3 no-per-system-toggle doctrine).
     atr_1h = warmed_wilder_atr(h1, config.chop_atr_period)
     if atr_1h is None or atr_1h <= 0:
-        return None
+        return abstain(context, "h1_atr_unavailable")
     if abs(ema_fast - ema_slow) < config.chop_min_sep_atr * atr_1h:
-        return None
+        return abstain(context, "htf_separation_below_min")
 
     # SL-buffer ATR = prior (trigger-excluded) 5m ATR at the Supertrend period
     # (legacy wilder_atr(candles, st_period), :238, folded the trigger — V3 excludes
     # it, a documented closed-bar normalisation).
     atr = warmed_wilder_atr(available_m5[:-1], config.st_period)
     if atr is None or atr <= 0:
-        return None
+        return abstain(context, "atr_unavailable")
 
     tf_seconds = int((trigger.close_time - trigger.open_time).total_seconds())
     expires_at = trigger.close_time + timedelta(seconds=tf_seconds * config.ttl_bars)
     if expires_at <= context.evaluated_at:
-        return None
+        return abstain(context, "trigger_bar_expired")
 
     return _Setup(
         bars=bars,
@@ -299,7 +300,7 @@ class SupertrendFlipStructureDetector:
         ):
             return None
         if gating_overlays(context.snapshot.market_conditions.overlays, _BLOCKED_OVERLAYS):
-            return None
+            return abstain(context, "blocked_overlay")
         setup = _setup(context, config)
         if setup is None:
             return None
@@ -309,7 +310,7 @@ class SupertrendFlipStructureDetector:
             parameter(context, "bm3_stop_buffer_atr", 0.5, lower=0.0, upper=5.0),
         )
         if stop is None:
-            return None
+            return abstain(context, "stop_unavailable")
         trigger = setup.trigger
 
         # Entry leg = the upper half of the flip leg (midpoint of [ST line, trigger
@@ -418,17 +419,17 @@ class SupertrendFlipVolumeDetector:
         ):
             return None
         if gating_overlays(context.snapshot.market_conditions.overlays, _BLOCKED_OVERLAYS):
-            return None
+            return abstain(context, "blocked_overlay")
         setup = _setup(context, config)
         if setup is None:
             return None
 
         baseline = prior_window_mean_volume(setup.bars, config.vol_period)
         if baseline is None or baseline <= 0:
-            return None
+            return abstain(context, "volume_baseline_unavailable")
         trigger = setup.trigger
         if trigger.volume < config.vol_mult * baseline:
-            return None
+            return abstain(context, "volume_expansion_below_min")
         rvol = trigger.volume / baseline
 
         return detection(

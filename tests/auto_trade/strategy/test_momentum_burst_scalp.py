@@ -491,3 +491,51 @@ def test_bm1_trigger_max_wait_is_enforced_when_detector_ttl_is_longer() -> None:
     )
     assert expired.action is WatchAction.EVENT
     assert expired.code == "scenario_expired"
+
+
+# ── near-miss census (2026-09-06): each stand-down names the guard that stopped it ─────────────
+
+
+def _guard(detector, context) -> str | None:
+    from auto_trade.strategy.detector import DetectionTrace
+
+    trace = DetectionTrace()
+    trace.begin(detector.detector_id)
+    assert detector.evaluate(replace(context, trace=trace)) is None
+    return trace.reason_for(detector.detector_id)
+
+
+def test_bm1_names_the_guard_that_stopped_it() -> None:
+    """The census could only say ``uninstrumented`` for BM1 — now the impulse-shape premise, the
+    RVOL band, the overlay gate and the TTL are each readable as a dial from the daily counts."""
+    trend, flow = MomentumBurstTrendDetector(), MomentumBurstFlowDetector()
+
+    # the setup premise: a widened upper wick pushes the trigger bar out of the controlled-impulse
+    # body/range band, so neither detector ever reaches its own evidence
+    assert _guard(trend, _context(Side.LONG, upper_wick=4.0)) == "impulse_shape_out_of_band"
+    # the first threshold the flow detector owns: relative volume outside the bounded band
+    assert _guard(flow, _context(Side.LONG, trigger_volume=150.0)) == "rvol_out_of_band"
+    assert _guard(flow, _context(Side.LONG, trigger_volume=550.0)) == "rvol_out_of_band"
+    assert (
+        _guard(trend, _context(Side.LONG, overlay=MarketOverlay.CONTAGION)) == "blocked_overlay"
+    )
+
+    # FIRST reason wins: the overlay gate runs before the impulse shape is ever computed
+    assert (
+        _guard(trend, _context(Side.LONG, upper_wick=4.0, overlay=MarketOverlay.CONTAGION))
+        == "blocked_overlay"
+    )
+
+
+def test_bm1_names_the_expired_trigger_bar() -> None:
+    context = _context(Side.LONG)
+    parameters = dict(context.strategy.parameters)
+    parameters["max_frame_age_seconds"] = 3600.0
+    stale = replace(
+        context,
+        strategy=replace(context.strategy, parameters=parameters),
+        evaluated_at=NOW + timedelta(minutes=31),
+    )
+
+    assert _guard(MomentumBurstTrendDetector(), stale) == "trigger_bar_expired"
+    assert _guard(MomentumBurstFlowDetector(), stale) == "trigger_bar_expired"

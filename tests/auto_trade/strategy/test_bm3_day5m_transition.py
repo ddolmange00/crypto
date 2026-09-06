@@ -421,3 +421,45 @@ def test_bm3_detectors_declare_factual_anchor_kinds() -> None:
         {"impulse_leg", "prior_stop"}
     )
     assert SupertrendFlipVolumeDetector.produced_anchor_kinds == frozenset()
+
+
+# ── near-miss census (2026-09-06): each stand-down names the guard that stopped it ─────────────
+
+
+def _guard(detector, context) -> str | None:
+    from auto_trade.strategy.detector import DetectionTrace
+
+    trace = DetectionTrace()
+    trace.begin(detector.detector_id)
+    assert detector.evaluate(replace(context, trace=trace)) is None
+    return trace.reason_for(detector.detector_id)
+
+
+def test_bm3_names_the_guard_that_stopped_it() -> None:
+    """BM3 stood down thousands of frames a day as ``uninstrumented``: the flip premise, the 1h
+    bias, the chop band and the volume expansion are now separable in the daily census."""
+    structure, volume = SupertrendFlipStructureDetector(), SupertrendFlipVolumeDetector()
+
+    # the setup premise — a steady 5m uptrend never flips the Supertrend
+    assert _guard(structure, _context(_no_flip_m5(), _RISING_H1)) == "no_supertrend_flip"
+    # the HTF gates, told apart: bias against the flip vs no bias at all vs a chop-narrow bias
+    assert _guard(structure, _context(_long_m5(), _FALLING_H1)) == "h1_trend_against"
+    assert _guard(structure, _context(_long_m5(), _FLAT_H1)) == "htf_flat"
+    assert (
+        _guard(
+            structure,
+            _context(_long_m5(), _RISING_H1, spec=_spec(bm3_chop_min_sep_atr=20.0)),
+        )
+        == "htf_separation_below_min"
+    )
+    # the flow detector's own threshold (110 < 1.2 x the 100 baseline)
+    assert (
+        _guard(volume, _context(_long_m5(110.0), _RISING_H1)) == "volume_expansion_below_min"
+    )
+    assert (
+        _guard(structure, _context(_long_m5(), _RISING_H1, overlay=MarketOverlay.CONTAGION))
+        == "blocked_overlay"
+    )
+
+    # FIRST reason wins: the flip premise is judged before the 1h bias is read
+    assert _guard(structure, _context(_no_flip_m5(), _FALLING_H1)) == "no_supertrend_flip"

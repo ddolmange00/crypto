@@ -20,6 +20,7 @@ from auto_trade.observe.indicators import (
 from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe, gating_overlays
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
 from auto_trade.strategy.primitives import (
+    abstain,
     candles,
     clamp01,
     detection,
@@ -238,22 +239,23 @@ def _series(context: DetectionContext, config: _Configuration):
     return m15[-m15_indicator_history:], h1[-config.h1_history:]
 
 
-def _shape(series: Sequence[CandleBar], config: _Configuration):
+def _shape(context: DetectionContext, series: Sequence[CandleBar], config: _Configuration):
     prior = series[:-1]
     trigger = series[-1]
     atr = warmed_wilder_atr(prior, config.atr_period)
     if atr is None:
-        return None
+        return abstain(context, "atr_unavailable")
     origin = prior[-config.origin_bars:]
     origin_low = min(bar.low for bar in origin)
     origin_high = max(bar.high for bar in origin)
     span = trigger.high - trigger.low
     if span <= 0:
-        return None
+        return abstain(context, "trigger_range_zero")
     body_ratio = abs(trigger.close - trigger.open) / span
     range_atr = span / atr
+    # body too small, or the bar's ATR-relative range is outside the controlled-impulse band
     if body_ratio < config.min_body_ratio or not config.min_range_atr <= range_atr <= config.max_range_atr:
-        return None
+        return abstain(context, "impulse_shape_out_of_band")
     if trigger.close > origin_high and trigger.close > trigger.open:
         side = Side.LONG
         counter_wick_ratio = (trigger.high - trigger.close) / span
@@ -261,9 +263,9 @@ def _shape(series: Sequence[CandleBar], config: _Configuration):
         side = Side.SHORT
         counter_wick_ratio = (trigger.close - trigger.low) / span
     else:
-        return None
+        return abstain(context, "no_impulse_breakout")
     if counter_wick_ratio > config.max_counter_wick_ratio:
-        return None
+        return abstain(context, "counter_wick_above_max")
     return side, trigger, origin, atr, origin_low, origin_high, body_ratio, range_atr, counter_wick_ratio
 
 
@@ -325,7 +327,7 @@ def _anchors(context: DetectionContext, shape, config: _Configuration, fingerpri
         stop_band = AnchorBand(origin_high, origin_high, origin_high + atr * config.stop_buffer_atr)
         target = trigger.close - (origin_high - trigger.close)
     if target <= 0:
-        return None
+        return abstain(context, "measured_move_target_nonpositive")
     leg_anchor = MicroAnchor(
         anchor_id=f"{source_id}:leg",
         kind=AnchorKind.IMPULSE_LEG,
@@ -389,12 +391,12 @@ class MomentumBurstTrendDetector:
         if not usable(context, regimes=frozenset({MarketRegime.TREND}), max_age_seconds=config.max_frame_age_seconds):
             return None
         if gating_overlays(context.snapshot.market_conditions.overlays, _BLOCKED_OVERLAYS):
-            return None
+            return abstain(context, "blocked_overlay")
         available = _series(context, config)
         if available is None:
             return None
         m15, h1 = available
-        shape = _shape(m15, config)
+        shape = _shape(context, m15, config)
         if shape is None:
             return None
         side = shape[0]
@@ -402,23 +404,23 @@ class MomentumBurstTrendDetector:
         h1_fast = trend_ema(context, Timeframe.H1, config.h1_fast)
         h1_slow = trend_ema(context, Timeframe.H1, config.h1_slow)
         if h1_fast is None or h1_slow is None:
-            return None
+            return abstain(context, "h1_ema_unavailable")
         if (side is Side.LONG and h1_fast <= h1_slow) or (side is Side.SHORT and h1_fast >= h1_slow):
-            return None
+            return abstain(context, "h1_trend_against")
         histograms = _macd_histograms(tuple(bar.close for bar in m15), config.macd_fast, config.macd_slow, config.macd_signal)
         stochastic = _stochastic(m15, config.stoch_period, config.stoch_smooth_k, config.stoch_smooth_d)
         direction = _adx(m15, config.adx_period)
         if len(histograms) < 2 or len(stochastic) < 2 or direction is None:
-            return None
+            return abstain(context, "momentum_indicators_unavailable")
         previous_hist, current_hist = histograms[-2:]
         (previous_k, previous_d), (current_k, current_d) = stochastic[-2:]
         adx_value, plus_di, minus_di = direction
         long_ok = previous_hist < 0 < current_hist and previous_k < previous_d and current_k > current_d and plus_di > minus_di
         short_ok = previous_hist > 0 > current_hist and previous_k > previous_d and current_k < current_d and minus_di > plus_di
         if not config.stoch_low <= current_k <= config.stoch_high or adx_value < config.adx_minimum:
-            return None
+            return abstain(context, "stoch_out_of_band_or_adx_below_min")
         if (side is Side.LONG and not long_ok) or (side is Side.SHORT and not short_ok):
-            return None
+            return abstain(context, "no_momentum_transition")
         fingerprint = _fingerprint(config)
         anchors = _anchors(context, shape, config, fingerprint)
         if anchors is None:
@@ -426,7 +428,7 @@ class MomentumBurstTrendDetector:
         trigger = shape[1]
         expiry = trigger.close_time + timedelta(seconds=config.ttl_seconds)
         if expiry <= context.evaluated_at:
-            return None
+            return abstain(context, "trigger_bar_expired")
         return detection(
             context,
             detector_id=self.detector_id,
@@ -488,27 +490,27 @@ class MomentumBurstFlowDetector:
         if not usable(context, regimes=frozenset({MarketRegime.TREND}), max_age_seconds=config.max_frame_age_seconds):
             return None
         if gating_overlays(context.snapshot.market_conditions.overlays, _BLOCKED_OVERLAYS):
-            return None
+            return abstain(context, "blocked_overlay")
         available = _series(context, config)
         if available is None:
             return None
         m15, _ = available
-        shape = _shape(m15, config)
+        shape = _shape(context, m15, config)
         if shape is None:
             return None
         baseline_values = tuple(bar.volume for bar in m15[-config.volume_baseline_bars - 1:-1])
         if len(baseline_values) != config.volume_baseline_bars or any(not math.isfinite(value) or value <= 0 for value in baseline_values):
-            return None
+            return abstain(context, "volume_baseline_unavailable")
         baseline = statistics.median(baseline_values)
         trigger = shape[1]
         if not math.isfinite(trigger.volume) or trigger.volume <= 0 or baseline <= 0:
-            return None
+            return abstain(context, "trigger_volume_unavailable")
         rvol = trigger.volume / baseline
         if not config.rvol_minimum <= rvol <= config.rvol_maximum:
-            return None
+            return abstain(context, "rvol_out_of_band")
         expiry = trigger.close_time + timedelta(seconds=config.ttl_seconds)
         if expiry <= context.evaluated_at:
-            return None
+            return abstain(context, "trigger_bar_expired")
         fingerprint = _fingerprint(config)
         return detection(
             context,

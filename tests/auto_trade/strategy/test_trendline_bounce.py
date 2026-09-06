@@ -278,3 +278,40 @@ def test_trendline_ttl_cannot_expire_at_the_exact_target_close() -> None:
         "detector_configuration_error:trendline_bounce_structure" in item.disqualifiers
         for item in opinions
     )
+
+
+# -- near-miss census (2026-09-06): the stand-down names its guard --------------------------------
+
+
+def _guard(bars, *, regime: MarketRegime = MarketRegime.TREND) -> str | None:
+    from auto_trade.strategy.detector import DetectionTrace
+    from auto_trade.weapons.L3_trendline_bounce_day.detectors import (
+        TrendlineBounceDetector,
+    )
+
+    detector = TrendlineBounceDetector()
+    spec = activated_spec("L3_trendline_bounce_day")
+    snapshot = _snapshot(
+        regime=regime,
+        m15=prepend_flat_history(bars, spec.candle_requirements[0].minimum_bars),
+    )
+    trace = DetectionTrace()
+    trace.begin(detector.detector_id)
+    context = DetectionContext(snapshot, _book(), spec, NOW, trace=trace)
+    assert detector.evaluate(context) is None
+    return trace.reason_for(detector.detector_id)
+
+
+def test_l3_names_the_guard_that_stopped_it() -> None:
+    """``missing_required_evidence`` could not say whether the line never fitted or the bounce bar
+    was too quiet; the guard name can, and it is the only way to tune the volume dial from data."""
+    # pattern absence - no fitted line was both touched and reclaimed by the trigger bar
+    assert _guard(_support_bounce(touched=False)) == "no_trendline_bounce"
+    quiet = list(_support_bounce())
+    quiet[-1] = replace(quiet[-1], volume=100.0)  # ratio 1.0 < the 1.2 dial
+    assert _guard(tuple(quiet)) == "volume_ratio_below_min"
+    # FIRST reason wins: the volume screen runs before the trendline fit
+    untouched_and_quiet = list(_support_bounce(touched=False))
+    untouched_and_quiet[-1] = replace(untouched_and_quiet[-1], volume=100.0)
+    assert _guard(tuple(untouched_and_quiet)) == "volume_ratio_below_min"
+    assert _guard(_support_bounce(), regime=MarketRegime.RANGE) == "regime_not_usable:range"

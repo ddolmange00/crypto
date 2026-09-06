@@ -13,7 +13,15 @@ from auto_trade.levels.models import LevelRole
 from auto_trade.observe.indicators import warmed_wilder_atr, wilder_lookback
 from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe, gating_overlays
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
-from auto_trade.strategy.primitives import candles, clamp01, detection, integer_parameter, parameter, usable
+from auto_trade.strategy.primitives import (
+    abstain,
+    candles,
+    clamp01,
+    detection,
+    integer_parameter,
+    parameter,
+    usable,
+)
 from auto_trade.strategy.models import AnchorBand, AnchorKind, EvidenceGroup, MicroAnchor, Side, SignalDetection
 from auto_trade.strategy.pattern_primitives import warmed_wilder_rsi
 
@@ -101,7 +109,7 @@ class Scalp3mMeanReversionDetector:
         if not usable(context, regimes=frozenset({MarketRegime.RANGE}), max_age_seconds=max_age):
             return None
         if gating_overlays(context.snapshot.market_conditions.overlays, _BLOCKED_OVERLAYS):
-            return None
+            return abstain(context, "blocked_overlay")
 
         bb_period = integer_parameter(context, "scalp3m_bb_period", 20, lower=10, upper=100)
         rsi_period = integer_parameter(context, "scalp3m_rsi_period", 14, lower=5, upper=50)
@@ -120,8 +128,10 @@ class Scalp3mMeanReversionDetector:
         envelope = _bollinger(tuple(bar.close for bar in prior), bb_period, deviations)
         atr = warmed_wilder_atr(available[:-1], atr_period)
         rsi = warmed_wilder_rsi(tuple(bar.close for bar in available), rsi_period)
+        # one code for one guard: the envelope (flat/short window), the Wilder ATR and the
+        # Wilder RSI all fail for the same reason here — the M3 window is not warmed.
         if envelope is None or atr is None or rsi is None:
-            return None
+            return abstain(context, "indicators_unavailable")
 
         rsi_low = parameter(context, "scalp3m_rsi_low", 30.0, lower=0.0, upper=50.0)
         rsi_high = parameter(context, "scalp3m_rsi_high", 70.0, lower=50.0, upper=100.0)
@@ -134,7 +144,7 @@ class Scalp3mMeanReversionDetector:
         )
         trigger_range_atr = (trigger.high - trigger.low) / atr
         if trigger_range_atr > max_range_atr:
-            return None
+            return abstain(context, "trigger_range_above_max")
 
         if rsi < rsi_low and _rejection(trigger, envelope, Side.LONG, wick_ratio):
             side = Side.LONG
@@ -143,13 +153,13 @@ class Scalp3mMeanReversionDetector:
             side = Side.SHORT
             excursion_atr = (trigger.high - envelope.high) / atr
         else:
-            return None
+            return abstain(context, "no_band_rejection")
         if excursion_atr <= 0:
-            return None
+            return abstain(context, "excursion_nonpositive")
 
         directional_run = _directional_run(tuple(bar.close for bar in prior), side)
         if directional_run > max_directional_run:
-            return None
+            return abstain(context, "directional_run_above_max")
 
         stop_buffer_atr = parameter(context, "scalp3m_stop_buffer_atr", 0.15, lower=0.0, upper=1.0)
         reliability = parameter(context, "scalp3m_reliability", 0.55, lower=0.0, upper=1.0)
@@ -180,7 +190,7 @@ class Scalp3mMeanReversionDetector:
         )
         expires_at = trigger.close_time + timedelta(seconds=detection_ttl_seconds)
         if expires_at <= context.evaluated_at:
-            return None
+            return abstain(context, "trigger_bar_expired")
         envelope_anchor = MicroAnchor(
             anchor_id=(
                 f"{context.snapshot.symbol}:m3-bb:{prior[-bb_period].open_time.isoformat()}:"

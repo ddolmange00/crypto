@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from dataclasses import replace
 from datetime import timedelta
 
@@ -373,3 +375,58 @@ def test_c1_manifest_is_direction_symmetric_with_exact_six_subtype_detectors() -
         "c1_inverse_head_shoulders_structure",
         "c1_falling_wedge_structure",
     )
+
+
+# ── 근접-실패 census (2026-09-06): the stand-down names its guard ─────────────────
+
+
+def _guard(detector, context) -> str | None:
+    from auto_trade.strategy.detector import DetectionTrace
+
+    trace = DetectionTrace()
+    trace.begin(detector.detector_id)
+    assert detector.evaluate(replace(context, trace=trace)) is None
+    return trace.reason_for(detector.detector_id)
+
+
+def test_c1_names_the_guard_that_stopped_the_pattern() -> None:
+    """여섯 하위형이 각자 어디서 멈췄는지 원장에 남긴다 — 패턴 부재와 확인 실패는 다른 병이다."""
+    detector = DoubleTopStructureDetector()
+    positive = detector.evaluate(_context(_double_top()))
+    assert positive is not None
+    neckline = next(
+        anchor for anchor in positive.micro_anchors if anchor.kind == AnchorKind.PATTERN_NECKLINE
+    )
+
+    # ① 패턴은 완성됐지만 확인 종가가 넥라인을 못 깼다.
+    assert (
+        _guard(detector, _context(_double_top(break_close=neckline.band.low)))
+        == "no_neckline_breakdown"
+    )
+    # ② 기하는 같은데 그 앞의 상승 구간이 없다 = 천장이 아니다.
+    assert _guard(detector, _context(_double_top(prior_uptrend=False))) == "no_prior_uptrend"
+    # ③ 두 가드가 동시에 실패하면 **앞선** 가드가 사유다(첫 사유가 이긴다).
+    assert (
+        _guard(
+            detector,
+            _context(_double_top(break_close=neckline.band.low, prior_uptrend=False)),
+        )
+        == "no_prior_uptrend"
+    )
+    # ④ 쐐기는 같은 부재를 자기 기하(적합 지지선)로 이름 붙인다 — 꼬리만 뚫은 봉.
+    assert (
+        _guard(RisingWedgeStructureDetector(), _context(_rising_wedge(break_wick_only=True)))
+        == "no_neckline_breakdown"
+    )
+    # ⑤ 이 무기가 매매하지 않는 레짐은 공통 primitive 가 먼저 이름 붙인다.
+    context = _context(_double_top())
+    ranging = replace(
+        context,
+        snapshot=replace(
+            context.snapshot,
+            market_conditions=replace(
+                context.snapshot.market_conditions, primary_regime=MarketRegime.RANGE
+            ),
+        ),
+    )
+    assert _guard(detector, ranging) == "regime_not_usable:range"

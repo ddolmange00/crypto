@@ -445,3 +445,32 @@ def test_rf6_declares_both_typed_field_requirements() -> None:
         assert requirement.value_kind is FieldValueKind.NUMBER
     assert WEAPON.strategy_id == "RF6_lsr_flat_funding_scalp"
     assert all_blueprints().require("RF6_LSR_FLAT_FUNDING_SCALP_V1") is not None
+
+
+# ── near-miss census (2026-09-06): the stand-down names its guard ─────────────────────────────────
+
+
+def _guard(*, lsr=3.0, funding=0.0, **kwargs) -> str | None:
+    from auto_trade.strategy.detector import DetectionTrace
+
+    detector = LsrFlatFundingFadeDetector()
+    trace = DetectionTrace()
+    trace.begin(detector.detector_id)
+    context = replace(
+        _context(_snapshot(fields=_fields(lsr=lsr, funding=funding), **kwargs)),
+        trace=trace,
+    )
+    assert detector.evaluate(context) is None
+    return trace.reason_for(detector.detector_id)
+
+
+def test_rf6_names_the_guard_that_stopped_it() -> None:
+    """RF6 는 PASSIVE 로스터에서 하루 수천 프레임을 ``uninstrumented`` 로 흘렸다 — 이제 어느 전제가
+    빠졌는지(펀딩 비평탄 / 군중 미극단 / 1h 추세 / RSI 소진) 이름으로 남는다."""
+    assert _guard(funding=0.001) == "funding_not_flat"
+    assert _guard(lsr=1.0) == "lsr_not_extreme"
+    assert _guard(h1=_h1_trending()) == "h1_trend_too_strong"
+    assert _guard(m15=_m15_falling()) == "rsi_too_extended"
+
+    # first reason wins: funding flatness is read before the crowd extreme
+    assert _guard(lsr=1.0, funding=0.001) == "funding_not_flat"

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from dataclasses import replace
 from datetime import timedelta
 
@@ -217,3 +219,38 @@ def test_untouched_window_still_emits_magnet_when_no_bar_grazes_poc() -> None:
     assert detection is not None
     assert detection.side is Side.LONG
     assert detection.micro_anchors[0].kind is AnchorKind.NAKED_POC
+
+
+# ── 근접-실패 census (2026-09-06): the stand-down names its guard ─────────────────
+
+
+def _guard(context) -> str | None:
+    from auto_trade.strategy.detector import DetectionTrace
+
+    detector = NakedPocMagnetDetector()
+    trace = DetectionTrace()
+    trace.begin(detector.detector_id)
+    assert detector.evaluate(replace(context, trace=trace)) is None
+    return trace.reason_for(detector.detector_id)
+
+
+def test_l2_names_the_guard_that_stopped_the_magnet() -> None:
+    """L2 의 침묵을 사유별로 센다: 자석 부재 vs 이 무기가 매매하지 않는 레짐.
+
+    같은 프레임에서 레짐만 바꾸면 사유가 앞선 가드로 바뀐다 = 첫 사유가 이긴다.
+    """
+    consumed = _context(_fact(NakedPocState.TOUCHED))
+    assert _guard(consumed) == "no_naked_poc_reversal"
+    # 가격이 이미 밴드 안이면(끌어당길 거리 0) 같은 부재를 다른 원인으로 만난다.
+    assert _guard(_context(_fact(band=PocBand(100.9, 101.0, 101.1)))) == "no_naked_poc_reversal"
+
+    trending = replace(
+        consumed,
+        snapshot=replace(
+            consumed.snapshot,
+            market_conditions=replace(
+                consumed.snapshot.market_conditions, primary_regime=MarketRegime.TREND
+            ),
+        ),
+    )
+    assert _guard(trending) == "regime_not_usable:trend"

@@ -36,6 +36,7 @@ from auto_trade.strategy.pattern_primitives import (
     wilder_lookback,
 )
 from auto_trade.strategy.primitives import (
+    abstain,
     candles,
     clamp01,
     detection,
@@ -81,12 +82,18 @@ def _body_band(trigger: CandleBar) -> AnchorBand:
     return AnchorBand(min(trigger.open, trigger.close), trigger.close, max(trigger.open, trigger.close))
 
 
-def _stop_band(trigger: CandleBar, band_edge: float, buffer: float, side: Side) -> Optional[AnchorBand]:
+def _stop_band(
+    context: DetectionContext,
+    trigger: CandleBar,
+    band_edge: float,
+    buffer: float,
+    side: Side,
+) -> Optional[AnchorBand]:
     if side is Side.LONG:
         extreme = min(band_edge, trigger.low)
         boundary = extreme - buffer
         if boundary <= 0:
-            return None
+            return abstain(context, "stop_nonpositive")
         return AnchorBand(boundary, extreme, extreme)
     extreme = max(band_edge, trigger.high)
     boundary = extreme + buffer
@@ -119,7 +126,7 @@ def _build_detection(
     )
     expires_at = trigger.close_time + timedelta(seconds=tf_seconds * ttl_bars)
     if expires_at <= context.evaluated_at:
-        return None
+        return abstain(context, "trigger_bar_expired")
     envelope_anchor = MicroAnchor(
         anchor_id=(
             f"{context.snapshot.symbol}:{detector_id}:env:"
@@ -198,7 +205,7 @@ class KeltnerRsiBandReentryDetector:
         if not usable(context, regimes=frozenset({MarketRegime.RANGE}), max_age_seconds=max_age):
             return None
         if gating_overlays(context.snapshot.market_conditions.overlays, _BLOCKED_OVERLAYS):
-            return None
+            return abstain(context, "blocked_overlay")
 
         period = integer_parameter(context, "rf1_keltner_period", 20, lower=5, upper=100)
         atr_period = integer_parameter(context, "rf1_keltner_atr_period", 14, lower=5, upper=50)
@@ -230,14 +237,14 @@ class KeltnerRsiBandReentryDetector:
             return None
         bars = available[-lookback:]
         if len(bars) < minimum:
-            return None
+            return abstain(context, "window_below_minimum")
         prior, trigger = bars[:-1], bars[-1]
         available_closes = tuple(bar.close for bar in available)
         atr = warmed_wilder_atr(available[:-1], atr_period)
         rsi_prev = warmed_wilder_rsi(available_closes[:-1], rsi_period)
         rsi_curr = warmed_wilder_rsi(available_closes, rsi_period)
         if atr is None or atr <= 0 or rsi_prev is None or rsi_curr is None:
-            return None
+            return abstain(context, "indicators_unavailable")
         # Pattern/band geometry keeps the configured analysis window. Recursive
         # organs consume their separate fixed warm-up suffix.
         middle = trend_ema(
@@ -247,11 +254,12 @@ class KeltnerRsiBandReentryDetector:
             cutoff_policy=OrganCutoffPolicy.PRIOR_PREFIX,
         )
         if middle is None:
-            return None
+            return abstain(context, "m15_ema_unavailable")
         kc_low = middle - multiplier * atr
         kc_high = middle + multiplier * atr
         if not 0 < kc_low <= middle <= kc_high:
-            return None
+            # the channel is not a usable envelope (nonpositive lower edge / degenerate ordering)
+            return abstain(context, "keltner_band_invalid")
 
         rsi_low = parameter(context, "rf1_rsi_low", 30.0, lower=0.0, upper=50.0)
         rsi_high = parameter(context, "rf1_rsi_high", 70.0, lower=50.0, upper=100.0)
@@ -281,13 +289,13 @@ class KeltnerRsiBandReentryDetector:
             side = Side.SHORT
             penetration_atr = (prev_close - kc_high) / atr
         else:
-            return None
+            return abstain(context, "no_band_reentry")
         if penetration_atr <= 0:
-            return None
+            return abstain(context, "penetration_nonpositive")
 
         buffer = atr * parameter(context, "rf1_keltner_stop_buffer_atr", 1.0, lower=0.0, upper=5.0)
         band_edge = kc_low if side is Side.LONG else kc_high
-        stop = _stop_band(trigger, band_edge, buffer, side)
+        stop = _stop_band(context, trigger, band_edge, buffer, side)
         if stop is None:
             return None
         envelope = AnchorBand(kc_low, middle, kc_high)
@@ -366,7 +374,7 @@ class VwapSigmaBandReversionDetector:
         if not usable(context, regimes=frozenset({MarketRegime.RANGE}), max_age_seconds=max_age):
             return None
         if gating_overlays(context.snapshot.market_conditions.overlays, _BLOCKED_OVERLAYS):
-            return None
+            return abstain(context, "blocked_overlay")
 
         adx_period = integer_parameter(context, "rf1_vwap_adx_period", 14, lower=5, upper=50)
         atr_period = integer_parameter(context, "rf1_vwap_atr_period", 14, lower=5, upper=50)
@@ -384,29 +392,30 @@ class VwapSigmaBandReversionDetector:
             return None
         bars = available[-lookback:]
         if len(bars) < minimum:
-            return None
+            return abstain(context, "window_below_minimum")
         prior, trigger = bars[:-1], bars[-1]
 
         adx = warmed_wilder_adx(available[:-1], adx_period)
         adx_max = parameter(context, "rf1_vwap_adx_max", 20.0, lower=1.0, upper=100.0)
         if adx is None or adx >= adx_max:  # range gate: trending markets excluded
-            return None
+            return abstain(context, "adx_above_max")
 
         deviations = parameter(context, "rf1_vwap_deviations", 2.0, lower=0.5, upper=5.0)
         band = vwap_sigma_band(prior, deviations)
         atr = warmed_wilder_atr(available[:-1], atr_period)
         if band is None or atr is None or atr <= 0:
-            return None
+            return abstain(context, "indicators_unavailable")
         lower_band, vwap, upper_band = band
         band_half = upper_band - vwap
         min_band_half_pct = parameter(context, "rf1_vwap_min_band_half_pct", 0.0015, lower=0.0, upper=0.1)
         if band_half < min_band_half_pct * vwap:  # sigma floor: flat regime excluded
-            return None
+            return abstain(context, "band_half_below_min")
 
         climax_mult = parameter(context, "rf1_vwap_climax_mult", 2.0, lower=1.0, upper=10.0)
-        avg_vol = self._avg_volume(prior, vol_avg_period)
+        avg_vol = self._avg_volume(context, prior, vol_avg_period)
         if avg_vol is None or avg_vol <= 0 or trigger.volume < climax_mult * avg_vol:
-            return None
+            # an absent baseline is already named by ``_avg_volume`` (first reason wins)
+            return abstain(context, "climax_volume_below_min")
 
         # Band boundary parity with the legacy position judgment (legacy vwap.py):
         # long fires only on a strict break below (position "below_2σ" is the
@@ -422,10 +431,10 @@ class VwapSigmaBandReversionDetector:
             band_edge = upper_band
             excursion_atr = (trigger.close - upper_band) / atr
         else:
-            return None
+            return abstain(context, "no_band_rejection")
 
         buffer = atr * parameter(context, "rf1_vwap_stop_buffer_atr", 0.5, lower=0.0, upper=5.0)
-        stop = _stop_band(trigger, band_edge, buffer, side)
+        stop = _stop_band(context, trigger, band_edge, buffer, side)
         if stop is None:
             return None
         envelope = AnchorBand(lower_band, vwap, upper_band)
@@ -487,11 +496,13 @@ class VwapSigmaBandReversionDetector:
         )
 
     @staticmethod
-    def _avg_volume(prior: Sequence[CandleBar], period: int) -> Optional[float]:
+    def _avg_volume(
+        context: DetectionContext, prior: Sequence[CandleBar], period: int
+    ) -> Optional[float]:
         window = tuple(prior[-period:])
         volumes = [bar.volume for bar in window if bar.volume > 0]
         if not volumes:
-            return None
+            return abstain(context, "volume_baseline_unavailable")
         return sum(volumes) / len(volumes)
 
 
