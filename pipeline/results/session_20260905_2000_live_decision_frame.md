@@ -385,3 +385,31 @@ census 로 확인" 이 처방이었다. 실코드: classifier 가 STRUCTURAL_INV
 **대표님 판정 목록 추가**: 06 최다 deny `size_below_economic_floor`(7일 345/683) — 양자화된 리스크가 의도 리스크의 최소 비율 아래(계좌 규모 vs 스캘프 기하). 사이즈 다이얼(`risk.style_base_r_*`/`target_notional_fraction`) 또는 하한 비율은 정책급이라 제가 정하지 않습니다(§5-TUNE 다이얼로 조정 가능, 재기동 필요).
 
 **전체 회귀(교정 후 재실행, `pytest -q tests` 종료코드 0)**: **7010 passed, 2 skipped, 0 failed**(`-q -q` 로 요약행이 없어 진행 문자 집계; `--collect-only` 합계 7,012 = 7,010+2 로 대조).
+
+## 15. 대표님 일괄 승인("재기동 너가 하고 너 추천대로 전부 승인") → 3차 재기동 · push · 모델 설치 · 03 근접-실패 census (09-06 13:0x~15:xx KST)
+
+**승인 항목의 판정·이행(전부 실측)**:
+| 항목 | 추천 | 이행 |
+|---|---|---|
+| 재기동 | 실행 | `./ctl bot restart` 04:54:05Z(13:54 KST) → PID 27036(venv 런처 5664의 자식) · 부팅 후 WARNING/ERROR 0 · watch 60/60 live · 스트림 5심볼 synced. **종료 시점 열린 포지션 0** — 두 포지션은 재기동 전에 보호 스톱으로 종결(아래) |
+| 06 `size_below_economic_floor` 345건 | **다이얼 변경 없음** | 345건 전부 09-03(60)·09-04(285), 09-05 개편 후 **0건**. 바인딩 후보 = `margin_capacity` 159 USDT(총 증거금 상한 0.50 에 포지션이 가득 찬 상태) → 양자화 수량이 먼지 → 하한이 먼지 진입을 막은 정상 동작 |
+| 유니버스 규칙 | ⓐ 유지 | 확정(변경 0). 다음 수술 = 선별 심볼 위 03/04 공급(아래 census) |
+| 관리 계수 승격(k 하한 150 해제) | 보류 유지 | 정규화 행 축적·실측 k 확인 뒤 |
+| push | 실행 | `git push origin feature/f-axis-flesh` 6c025451..3c4df691(53 커밋) |
+| indie-review 모델 | `deepseek-r1:7b` 설치 | `ollama pull` 완료(4.7 GB, 디스크 잔여 87 GB) — `scripts/llm/independent_review.py` 기본 provider 가 이 모델 |
+
+**재기동 전 두 포지션의 종결(shadow_account_fills 실측, UTC)**: ETH A6 long — partial 1.815 @ 2492.26(`profit_barrier_rejection`) + 보호 스톱 1.539 @ 2498.83(03:30) = 실현 +$31.32 gross / **+$22.97 net / +0.508R**(수수료 $8.35). BNB L1 short — partial 3.127 @ 765.71 + 보호 스톱 2.633 @ 766.17(03:42) = +$8.79 / **+$4.37 net / +0.165R**. KST 09-06 누계 실현 +$40.11 gross / +$27.34 net(6 체결). 둘 다 스톱이 진입가 안쪽으로 전진한 뒤 찍혀 소폭 익절 — 계좌 누적 실현은 −$421.13(`shadow_account_state`).
+
+**03 공급 census(24h 09-05 05Z~09-06 05Z, `scan_dispositions`, 무기당 19,690 셀-관측)**: 후보를 낸 무기 5/19 — B 374(ETH long 181·SOL 103·XRP 61·BTC 29) · A6 400(XRP 180·SOL 120·ETH 100) · L1 80(BNB short 60·XRP long 20) · RF3 26(ETH short) · S 20(XRP long). **14 무기 = 0 후보**: `missing_required_evidence` 63~100% + `regime_not_allowed` 30~70%(레짐 점유 transition 35% / range 35% / trend 30%). 선언된 관측 요구 미충족(`required_field_missing:*`) = **0건** → 피드 부재가 아니다. 그런데 `missing_required_evidence` ≈ `no_usable_detection`(13,088 vs 12,537) = "탐지기가 보고 아무것도 못 찾음" — 어느 가드(레짐? 봉 수? mean break 없음? bounce leg 부족?)에서 멈췄는지는 원장에 없었다 → 임계 수술의 근거가 없는 상태.
+
+**구현 — 03 근접-실패(near-miss) census**:
+- `strategy/detector.py`: `DetectionTrace`(detector 별 **첫** 실패 가드 1개 기록, 코드만) · `DetectionContext.trace`(additive, 기본 None) · `UNINSTRUMENTED_ABSTENTION`.
+- `strategy/primitives.py`: `abstain(context, reason)`(기록 후 None 반환 — `return abstain(context, "...")` 한 줄 가드 유지) · 공용 `usable`(data_health/level_book/`regime_not_usable:<r>`/`frame_leads_decision_clock`/`frame_stale`)·`candles`(`candles_insufficient:<tf>`)가 **19무기 전부**에 공통 가드 사유를 공급.
+- `strategy/evaluator.py`: 프레임당 trace 1개를 `replace(context, trace=…)`로 부착, detector 별 begin/end, None 반환 detector 의 사유(없으면 `uninstrumented`)를 `combine_detections(detector_abstentions=…)` → `StrategyOpinion.detector_abstentions`(읽기 전용, 발화 detector 와의 동시 기재 거부, opinion_id 불변).
+- `app/scan.py` → `ScanDispositionRecord.near_miss` → `learn/scan_disposition.py`: 컬럼 `near_miss_json`(idempotent ALTER, 레거시 NULL = 미계측) — run 확장 시 `{detector: {reason: frames}}` **합산**(압축 run 에서도 n=프레임 수), detector 당 사유 16개 초과는 `_other`, run 정체성(`_same_fact`)엔 불포함.
+- `scripts/analysis/daily_self_review.py` `weapons_section`: 무기별 `near_miss`(frames·uninstrumented_frames·top 8) — 컬럼 없으면 그 절만 미계측 표기.
+- 무기 이식(패턴 가드 명명): **L1**(`_latest_reclaimed_gap` 이 `no_gap_in_lookback/gap_not_fresh/gap_not_touched/gap_not_reclaimed` 반환) · **A6**(no_mean_break·no_ema_rejection·bounce_leg_too_small·rsi_too_extended·h1_trend_against·h4_not_aligned·no_volume_decay_or_reversal·panic_approach_against·blocked_overlay·…) · **B**(no_accepted_break·acceptance_quality_below_min·volume_ratio_below_min·volume_baseline_*) · **A5**(no_pullback_to_mean·no_breakout_past_pullback_bar·htf_flat·htf_separation_below_min·…). 나머지 15무기는 공통 가드 사유 + 패턴 부재 시 `uninstrumented`(정직 미계측) — 후속 이식 대상.
+- 테스트 +22 함수: trace 계약 9(`test_near_miss_trace.py`: 첫 사유·스코프 밖 무시·primitives 사유·evaluator 양측 기록·uninstrumented·요구 게이트 skip 시 빈 맵·컨텍스트 불변·combine 통과·L1 4분류) · 저장소 5(합산·정체성 불포함·NULL 읽기·`_other` 상한·레거시 마이그레이션) · 스캔 레인 3(가드 이름 도달·uninstrumented·발화 셀 0) · 리포트 2(합산·순위 / 컬럼 부재 미계측) · A6 1(가드 6종) · B 2(가드 3종).
+- ruff clean. 라이브 DB 리포트 dry-run: 19무기 전부 `near_miss.available=False`(컬럼은 신 코드 첫 기동 때 생성 — 🔒 재기동 시 반영).
+
+**검증(커밋 `69bef305` 직전 실행 출력)**: `pytest tests` **7032 passed, 2 skipped in 306.83s** · ruff clean · 라이브 `scan_dispositions.sqlite3` 복사본에 스토어 오픈 → `near_miss_json` 컬럼 생성 4ms, 레거시 4,825 run 이 빈 맵(미계측)으로 읽힘.

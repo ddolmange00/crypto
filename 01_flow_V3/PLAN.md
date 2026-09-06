@@ -247,6 +247,15 @@ V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 
 >    편도 ~35–55ms·73~440 호가/s) → 45s 스냅샷 mark 로 폴백. `_run_once` 가 `now` 직후 전 심볼 라이브 프레임을 먼저 해소(`_live_tick_cache`
 >    선채움). bookTicker 갭 실측(공개 WS 60s): 5심볼 전부 max gap ≤0.75s → 1.0s 신선도 캡은 원인 아님(변경 0). 테스트 +3(실패-먼저 확인).
 >    증거 = 세션 결과 §14.
+> 23. [x] **03 근접-실패(near-miss) census — "어느 가드에서 멈췄나"를 원장에 (09-06 13:xx~, 대표님 일괄 승인 후):** 24h census 에서
+>    14/19 무기가 후보 0 인데 코드(`missing_required_evidence`≈`no_usable_detection`)는 "보고 못 찾음"만 말하고 어느 가드인지 없어
+>    임계 수술 근거가 부재. `DetectionTrace`(detector 별 첫 실패 가드 1개) · `primitives.abstain`(한 줄 가드 유지) · 공용 `usable`/`candles`
+>    사유(19무기 공통) · evaluator → `StrategyOpinion.detector_abstentions`(읽기 전용·정체성 불변) → `ScanDispositionRecord.near_miss` →
+>    `scan_dispositions.near_miss_json`(run 확장 시 {detector:{reason:frames}} 합산·레거시 NULL=미계측·detector 당 16개 초과 `_other`) →
+>    일일 리포트 무기별 `near_miss`(frames·uninstrumented·top 8). 패턴 가드 명명 이식 = L1(4분류)·A6·B·A5, 나머지 15무기 = 공통 사유 +
+>    `uninstrumented`(후속 이식). 테스트 +22 함수 · ruff clean. 🔒 컬럼·census 는 재기동 시 생성. 증거 = 세션 결과 §15.
+>    같은 턴의 승인 이행: 3차 재기동(PID 27036) · push(53 커밋) · `deepseek-r1:7b` 설치 · 사이즈 하한 = 변경 없음(09-03/04 증거금 포화 한정) ·
+>    유니버스 ⓐ 확정 · 계수 승격 보류.
 >
 > **현행 큐(2026-08-18):** P2-D0/I10a 증거 결속·복구 → O6 단일 revision → M7 operational
 > proposal → D1 promotion baseline → 보존 Replay/WFA·holdout → promotion-grade paper-shadow 검증.
