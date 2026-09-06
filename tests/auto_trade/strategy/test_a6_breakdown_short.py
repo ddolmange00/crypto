@@ -892,7 +892,8 @@ def test_a6_names_the_guard_that_stopped_the_short() -> None:
     assert _guard(m15=_m15_no_bounce) == "bounce_leg_too_small"
     assert _guard(m15=_m15_rsi_block) == "rsi_too_extended"
     assert _guard(h1=_h1_up) == "h1_trend_against"
-    assert _guard(h4=_h4_bull_block) == "h4_not_aligned"
+    # 4h 정렬은 AND 두 항 — 첫 실패 항이 이름이 된다(이 픽스처는 종가가 EMA20 아래로 못 내려간 쪽)
+    assert _guard(h4=_h4_bull_block) == "h4_close_not_beyond_ema20"
     assert _guard(regime=MarketRegime.RANGE) == "regime_not_usable:range"
 
 

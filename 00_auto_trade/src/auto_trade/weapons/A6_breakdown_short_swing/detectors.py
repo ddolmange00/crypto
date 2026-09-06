@@ -284,7 +284,30 @@ class _DirectionalA6StructureDetector:
             )
         )
         if not near_ema_rejection:
-            return abstain(context, "no_ema_rejection")
+            # census only (verdict above is unchanged): name the FIRST failing sub-condition of the
+            # conjunction — approach side (no dial) / touch tolerance / body bound — with the margin
+            # of the tolerance that bound, so the two ATR dials can be read apart.
+            if self.side is Side.SHORT:
+                approached = previous.close < ema20_15m
+                touch_gap = ema20_15m - previous.high
+                body_gap = ema20_15m - previous.close
+            else:
+                approached = previous.close > ema20_15m
+                touch_gap = previous.low - ema20_15m
+                body_gap = previous.close - ema20_15m
+            if not approached:
+                return abstain(context, "ema_not_approached_from_pullback_side")
+            if touch_gap > ema_touch_atr * atr:
+                return abstain(
+                    context,
+                    "ema_touch_beyond_tolerance",
+                    margin=(ema_touch_atr * atr) / touch_gap if touch_gap > 0 else None,
+                )
+            return abstain(
+                context,
+                "rejection_body_beyond_tolerance",
+                margin=(pullback_tol_atr * atr) / body_gap if body_gap > 0 else None,
+            )
         # The leg low is taken from bars STRICTLY BEFORE ``previous`` (grok REFUTE 2026-07-27):
         # with ``previous`` inside its own window, a single wide-wicked bar's high-low range
         # could clear 1.0 ATR with no rally at all — "rejection-bar range" is not "a bounce".
@@ -353,7 +376,14 @@ class _DirectionalA6StructureDetector:
             else trigger.close > ema20_4h and ema20_4h > ema50_4h
         )
         if not aligned_4h:
-            return abstain(context, "h4_not_aligned")
+            # census only: the close-vs-EMA20 leg and the EMA20-vs-EMA50 order are different absences
+            close_beyond = (
+                trigger.close < ema20_4h if self.side is Side.SHORT else trigger.close > ema20_4h
+            )
+            return abstain(
+                context,
+                "h4_close_not_beyond_ema20" if not close_beyond else "h4_ema_order_against",
+            )
 
         # Short setup quality (legacy :178-181): a low-volume dead-cat bounce OR a bearish
         # reversal candle. Doji/inside-bar are excluded evidence (the V3

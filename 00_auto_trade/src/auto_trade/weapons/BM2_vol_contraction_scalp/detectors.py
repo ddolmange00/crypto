@@ -240,7 +240,12 @@ def _setup(context: DetectionContext, config: _Config) -> Optional[_Setup]:
     elif trigger.close < band.lower and ema_fast < ema_slow:
         side = Side.SHORT
     else:
-        return abstain(context, "no_band_breakout_with_trend")
+        # census only: a close still inside the band vs a band break the 1h EMA order disagrees with
+        broke_band = trigger.close > band.upper or trigger.close < band.lower
+        return abstain(
+            context,
+            "band_breakout_against_h1_trend" if broke_band else "no_band_close_beyond_edge",
+        )
 
     tf_seconds = int((trigger.close_time - trigger.open_time).total_seconds())
     expires_at = trigger.close_time + timedelta(seconds=tf_seconds * config.ttl_bars)

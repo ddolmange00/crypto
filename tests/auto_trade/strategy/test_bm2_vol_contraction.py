@@ -444,8 +444,9 @@ def test_bm2_threshold_guards_state_how_far_the_frame_was_from_the_dial() -> Non
     assert squeeze.reason_for(structure.detector_id) == "no_squeeze"
     assert squeeze.margin_for(structure.detector_id) == pytest.approx(0.55)
 
-    # (d) close vs band edge + EMA ordering: no dial, so no margin.
+    # (d) close vs band edge + EMA ordering: AND 두 항 중 첫 실패 항(여기선 종가가 밴드 안) — 가격 레벨
+    #     비교라 다이얼이 없고 마진도 없다.
     inside = _VOLATILE + _TIGHT + [100.02]
     band = _guard_trace(structure, _context(inside, _vols(), _RISING_H1))
-    assert band.reason_for(structure.detector_id) == "no_band_breakout_with_trend"
+    assert band.reason_for(structure.detector_id) == "no_band_close_beyond_edge"
     assert band.margin_for(structure.detector_id) is None
