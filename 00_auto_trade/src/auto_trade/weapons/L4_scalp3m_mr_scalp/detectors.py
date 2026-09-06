@@ -128,10 +128,16 @@ class Scalp3mMeanReversionDetector:
         envelope = _bollinger(tuple(bar.close for bar in prior), bb_period, deviations)
         atr = warmed_wilder_atr(available[:-1], atr_period)
         rsi = warmed_wilder_rsi(tuple(bar.close for bar in available), rsi_period)
-        # one code for one guard: the envelope (flat/short window), the Wilder ATR and the
-        # Wilder RSI all fail for the same reason here — the M3 window is not warmed.
+        # one guard, the failing organ named apart (flat envelope / zero-volatility ATR / flat RSI)
         if envelope is None or atr is None or rsi is None:
-            return abstain(context, "indicators_unavailable")
+            return abstain(
+                context,
+                "bollinger_unavailable"
+                if envelope is None
+                else "atr_unavailable"
+                if atr is None
+                else "rsi_unavailable",
+            )
 
         rsi_low = parameter(context, "scalp3m_rsi_low", 30.0, lower=0.0, upper=50.0)
         rsi_high = parameter(context, "scalp3m_rsi_high", 70.0, lower=50.0, upper=100.0)

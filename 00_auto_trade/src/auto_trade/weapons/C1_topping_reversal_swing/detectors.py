@@ -456,7 +456,12 @@ class DoubleTopStructureDetector:
             second.source_index - first.source_index < config.double_min_separation
             or len(fit) - 1 - second.source_index > config.double_max_age
         ):
-            return abstain(context, "pivot_separation_or_age_out_of_range")
+            return abstain(
+                context,
+                "pivot_separation_below_min"
+                if second.source_index - first.source_index < config.double_min_separation
+                else "pivot_age_above_max",
+            )
         tolerance = max(
             config.double_tolerance_atr * atr,
             config.double_tolerance_fraction * second.price,
@@ -532,7 +537,15 @@ class HeadShouldersStructureDetector:
             or right.source_index - head.source_index < config.head_min_separation
             or len(fit) - 1 - right.source_index > config.head_max_age
         ):
-            return abstain(context, "shoulder_separation_or_age_out_of_range")
+            return abstain(
+                context,
+                "shoulder_separation_below_min"
+                if (
+                    head.source_index - left.source_index < config.head_min_separation
+                    or right.source_index - head.source_index < config.head_min_separation
+                )
+                else "shoulder_age_above_max",
+            )
         margin = config.head_margin_atr * atr
         if not (head.price > left.price + margin and head.price > right.price + margin):
             return abstain(context, "head_not_above_shoulders")
@@ -656,8 +669,15 @@ class RisingWedgeStructureDetector:
             or apex <= len(fit) - 1
             or apex > len(fit) - 1 + config.apex_max_horizon_bars
         ):
-            # the lines never converge ahead, or converge behind / beyond the horizon
-            return abstain(context, "apex_missing_or_out_of_horizon")
+            # the lines never converge, or converge behind the confirmation bar / beyond the horizon dial
+            return abstain(
+                context,
+                "apex_missing"
+                if apex is None
+                else "apex_behind_confirmation"
+                if apex <= len(fit) - 1
+                else "apex_beyond_horizon",
+            )
         support_at_break = lower.value_at(len(fit))
         upper_at_break = upper.value_at(len(fit))
         if trigger.close >= support_at_break - line_tolerance:
@@ -724,7 +744,12 @@ class DoubleBottomStructureDetector:
             second.source_index - first.source_index < config.double_min_separation
             or len(fit) - 1 - second.source_index > config.double_max_age
         ):
-            return abstain(context, "pivot_separation_or_age_out_of_range")
+            return abstain(
+                context,
+                "pivot_separation_below_min"
+                if second.source_index - first.source_index < config.double_min_separation
+                else "pivot_age_above_max",
+            )
         tolerance = max(
             config.double_tolerance_atr * atr,
             config.double_tolerance_fraction * second.price,
@@ -806,7 +831,15 @@ class InverseHeadShouldersStructureDetector:
             or right.source_index - head.source_index < config.head_min_separation
             or len(fit) - 1 - right.source_index > config.head_max_age
         ):
-            return abstain(context, "shoulder_separation_or_age_out_of_range")
+            return abstain(
+                context,
+                "shoulder_separation_below_min"
+                if (
+                    head.source_index - left.source_index < config.head_min_separation
+                    or right.source_index - head.source_index < config.head_min_separation
+                )
+                else "shoulder_age_above_max",
+            )
         margin = config.head_margin_atr * atr
         if not (head.price < left.price - margin and head.price < right.price - margin):
             return abstain(context, "head_not_below_shoulders")
@@ -925,8 +958,15 @@ class FallingWedgeStructureDetector:
             or apex <= len(fit) - 1
             or apex > len(fit) - 1 + config.apex_max_horizon_bars
         ):
-            # the lines never converge ahead, or converge behind / beyond the horizon
-            return abstain(context, "apex_missing_or_out_of_horizon")
+            # the lines never converge, or converge behind the confirmation bar / beyond the horizon dial
+            return abstain(
+                context,
+                "apex_missing"
+                if apex is None
+                else "apex_behind_confirmation"
+                if apex <= len(fit) - 1
+                else "apex_beyond_horizon",
+            )
         resistance_at_break = upper.value_at(len(fit))
         lower_at_break = lower.value_at(len(fit))
         if trigger.close <= resistance_at_break + line_tolerance:

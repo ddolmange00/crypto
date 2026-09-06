@@ -897,13 +897,19 @@ def weapons_section(
                 for reason, frames in reasons.items()
             ]
             flat.sort(key=lambda item: (-item["frames"], item["detector"], item["reason"]))
-            total = sum(item["frames"] for item in flat)
+            # 프레임은 detector 별로 센다 — 한 무기의 N detector 가 같은 프레임에서 각자 멈추면 (공유 _setup 의
+            # 한 사유가 N 번) 합산은 무기 프레임의 N 배가 된다. 무기 수준 ``frames`` = 가장 많이 멈춘 detector 의
+            # 프레임 수(= 그 무기가 멈춘 프레임 수의 하한), detector 별 합계는 ``frames_by_detector`` 에 따로.
+            by_detector = {
+                detector: sum(reasons.values()) for detector, reasons in cell["near_miss"].items()
+            }
             uninstrumented = sum(
                 item["frames"] for item in flat if item["reason"] == "uninstrumented"
             )
             return {
                 "available": True,
-                "frames": total,
+                "frames": max(by_detector.values(), default=0),
+                "frames_by_detector": dict(sorted(by_detector.items())),
                 "uninstrumented_frames": uninstrumented,
                 "top": flat[:8],
             }

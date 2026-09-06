@@ -260,10 +260,17 @@ def _common(context: DetectionContext):
     fit = tuple(series[:-1])
     atr = warmed_wilder_atr(available[:-1], config.atr_period)
     adx = _wilder_adx(available[:-1], config.adx_period)
-    # the absent premise is "a measured trending market"; an unwarmed ATR/ADX shares the
-    # code because ``candles`` above already guarantees both Wilder lookbacks.
+    # one guard, three causes named apart: a zero-volatility ATR / degenerate ADX (indicator
+    # unavailable — ``candles`` already guarantees both Wilder lookbacks) vs the ADX floor dial.
     if atr is None or adx is None or adx < config.adx_min:
-        return abstain(context, "adx_below_min")
+        return abstain(
+            context,
+            "atr_unavailable"
+            if atr is None
+            else "adx_unavailable"
+            if adx is None
+            else "adx_below_min",
+        )
     fingerprint = pattern_config_fingerprint(context.strategy.parameters, _CONFIG_NAMES)
     return fit, series[-1], atr, adx, config, fingerprint
 

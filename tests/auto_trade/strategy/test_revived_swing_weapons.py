@@ -693,8 +693,14 @@ def test_a_names_the_guard_that_stopped_it() -> None:
         supports=(_level("swing-thin", LevelRole.SUPPORT, 100.12, 100.2, 100.28),)
     )
 
+    # 공급(책에 SWING 이 아예 없음) 과 시장(SWING 은 있으나 터치·되찾기 없음) 은 다른 사유다
     assert (
         _guard(PullbackStructureDetector(), DetectionContext(snapshot, vpvr_book, spec, NOW))
+        == "no_swing_level"
+    )
+    far_book = _book(supports=(_level("swing-far", LevelRole.SUPPORT, 95.0, 95.5, 96.0),))
+    assert (
+        _guard(PullbackStructureDetector(), DetectionContext(snapshot, far_book, spec, NOW))
         == "no_pullback_reclaim"
     )
     assert (

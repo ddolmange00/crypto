@@ -601,7 +601,7 @@ def test_rf4_names_the_guard_that_stopped_the_fade() -> None:
     """RF4's silence was indistinguishable from an absent funding feed. Each premise now has a
     census key: funding not extreme, 1h trend too strong, RSI already extended, EMA not aligned."""
     assert _guard_for(_OVERHEATED - 1e-6) == "funding_below_threshold"
-    assert _guard_for(0.0008, h1=_h1_trending()) == "h1_adx_unavailable_or_above_max"
+    assert _guard_for(0.0008, h1=_h1_trending()) == "h1_adx_above_max"
     assert _guard_for(0.0008, m15=_m15_falling()) == "rsi_too_extended"
     assert _guard_for(-0.0008, m15=_m15_rising()) == "rsi_too_extended"
     # extreme funding, but the 1h EMA pair does not support fading that side

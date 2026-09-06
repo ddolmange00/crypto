@@ -189,7 +189,9 @@ class FundingContrarianFadeDetector:
         adx_max = parameter(context, "rf4_adx_max", 25.0, lower=1.0, upper=100.0)
         adx_value = warmed_wilder_adx(available_1h, adx_period)
         if adx_value is None or adx_value >= adx_max:  # legacy :84 — strong trend blocked
-            return abstain(context, "h1_adx_unavailable_or_above_max")
+            return abstain(
+                context, "h1_adx_unavailable" if adx_value is None else "h1_adx_above_max"
+            )
 
         ema_fast_1h = trend_ema(context, Timeframe.H1, ema_fast_period)
         ema_slow_1h = trend_ema(context, Timeframe.H1, ema_slow_period)

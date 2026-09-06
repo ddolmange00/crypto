@@ -103,7 +103,16 @@ class PullbackStructureDetector:
                 )
                 candidates.append((quality, level, Side.SHORT))
         if not candidates:
-            return abstain(context, "no_pullback_reclaim")
+            # supply (the book holds no SWING level at all) vs market (SWING levels exist, none touched+reclaimed)
+            return abstain(
+                context,
+                "no_swing_level"
+                if not any(
+                    level.kind is _LEVEL_KIND
+                    for level in (*context.level_book.supports, *context.level_book.resistances)
+                )
+                else "no_pullback_reclaim",
+            )
         quality, level, side = max(
             candidates,
             key=lambda item: (

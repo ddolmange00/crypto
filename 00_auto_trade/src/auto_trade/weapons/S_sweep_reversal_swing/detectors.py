@@ -164,7 +164,12 @@ class SweepReclaimQualityDetector:
             context, "sweep_min_rejection_wick_ratio", 0.45, lower=0.0, upper=1.0
         )
         if volume_ratio < minimum_volume or wick_ratio < minimum_wick:
-            return abstain(context, "sweep_volume_or_wick_below_min")
+            return abstain(
+                context,
+                "sweep_volume_below_min"
+                if volume_ratio < minimum_volume
+                else "sweep_wick_below_min",
+            )
         if reclaim.volume >= sweep.volume:
             return abstain(context, "reclaim_volume_not_lower")
         # 품질 혼합 가중(합 1.0 의도) + 위 강도식과 같은 깊이 포화 스케일 — 하드코드

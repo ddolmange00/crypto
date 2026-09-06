@@ -832,12 +832,17 @@ def test_weapons_near_miss_sums_run_counters_and_ranks_the_blocking_guard(popula
     }
     b = by_id["B_breakout_day"]["near_miss"]
     assert b["available"] is True
-    assert b["frames"] == 40 + 5 + 40 + 2 + 10
+    # 프레임은 detector 별(두 detector 가 같은 프레임에서 각자 멈춰도 무기 프레임은 두 배가 아니다):
+    # 무기 ``frames`` = 가장 많이 멈춘 detector 의 합, detector 별 합은 따로 노출
+    assert b["frames_by_detector"] == {"breakout_acceptance": 40 + 5 + 10, "breakout_flow_quality": 40 + 2}
+    assert b["frames"] == max(b["frames_by_detector"].values())
     assert b["uninstrumented_frames"] == 2
     assert b["top"][0] == {"detector": "breakout_acceptance", "reason": "no_accepted_break", "frames": 50}
     assert b["top"][1] == {"detector": "breakout_flow_quality", "reason": "no_accepted_break", "frames": 40}
     l4 = by_id["L4_scalp3m_mr_scalp"]["near_miss"]
-    assert l4 == {"available": True, "frames": 0, "uninstrumented_frames": 0, "top": []}
+    assert l4 == {
+        "available": True, "frames": 0, "frames_by_detector": {}, "uninstrumented_frames": 0, "top": [],
+    }
 
 
 def test_weapons_near_miss_is_reported_as_unmeasured_when_the_column_is_absent(tmp_path: Path) -> None:

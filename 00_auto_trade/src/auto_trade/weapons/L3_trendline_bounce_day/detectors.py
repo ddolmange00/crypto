@@ -276,6 +276,9 @@ class TrendlineBounceDetector:
         reference = fit[-1].close
         tolerance_log = fit_tolerance * atr / reference
         lines = []
+        # census bookkeeping only (no verdict effect): the furthest stage any side reached, so the
+        # abstention below can name the guard instead of one "no bounce" for three different absences
+        fitted_any = aligned_any = touched_any = False
         for side, role, support in (
             (Side.LONG, LevelRole.SUPPORT, True),
             (Side.SHORT, LevelRole.RESISTANCE, False),
@@ -292,9 +295,11 @@ class TrendlineBounceDetector:
             )
             if fitted is None:
                 continue
+            fitted_any = True
             slope, intercept, touches, anchor_index = fitted
             if (side is Side.LONG and slope < 0) or (side is Side.SHORT and slope > 0):
                 continue
+            aligned_any = True
             projected_index = len(fit)
             line_value = math.exp(slope * projected_index + intercept)
             tolerance_price = touch_tolerance * atr
@@ -310,6 +315,7 @@ class TrendlineBounceDetector:
                 else trigger.close < trigger.open
                 and trigger.close < line_value - reclaim_margin * atr
             )
+            touched_any = touched_any or touched
             if not touched or not directional_close:
                 continue
             volume_ratio = trigger.volume / baseline
@@ -333,8 +339,18 @@ class TrendlineBounceDetector:
                 )
             )
         if not lines:
-            # neither side offered a fitted line the trigger bar touched and reclaimed
-            return abstain(context, "no_trendline_bounce")
+            # neither side offered a fitted line the trigger bar touched and reclaimed — named by the
+            # furthest stage reached: no fitted line / slope against the side / not touched / no reclaim close
+            return abstain(
+                context,
+                "no_fitted_trendline"
+                if not fitted_any
+                else "trendline_slope_against_side"
+                if not aligned_any
+                else "trendline_not_touched"
+                if not touched_any
+                else "no_directional_reclaim_close",
+            )
         (
             quality,
             side,

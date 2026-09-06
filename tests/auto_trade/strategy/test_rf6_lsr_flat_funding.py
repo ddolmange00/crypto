@@ -469,7 +469,7 @@ def test_rf6_names_the_guard_that_stopped_it() -> None:
     빠졌는지(펀딩 비평탄 / 군중 미극단 / 1h 추세 / RSI 소진) 이름으로 남는다."""
     assert _guard(funding=0.001) == "funding_not_flat"
     assert _guard(lsr=1.0) == "lsr_not_extreme"
-    assert _guard(h1=_h1_trending()) == "h1_trend_too_strong"
+    assert _guard(h1=_h1_trending()) == "h1_adx_above_max"
     assert _guard(m15=_m15_falling()) == "rsi_too_extended"
 
     # first reason wins: funding flatness is read before the crowd extreme

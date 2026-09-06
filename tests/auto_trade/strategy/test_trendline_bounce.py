@@ -306,7 +306,7 @@ def test_l3_names_the_guard_that_stopped_it() -> None:
     """``missing_required_evidence`` could not say whether the line never fitted or the bounce bar
     was too quiet; the guard name can, and it is the only way to tune the volume dial from data."""
     # pattern absence - no fitted line was both touched and reclaimed by the trigger bar
-    assert _guard(_support_bounce(touched=False)) == "no_trendline_bounce"
+    assert _guard(_support_bounce(touched=False)) == "trendline_not_touched"
     quiet = list(_support_bounce())
     quiet[-1] = replace(quiet[-1], volume=100.0)  # ratio 1.0 < the 1.2 dial
     assert _guard(tuple(quiet)) == "volume_ratio_below_min"

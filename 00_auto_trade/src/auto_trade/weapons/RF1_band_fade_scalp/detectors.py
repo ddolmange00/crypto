@@ -244,7 +244,9 @@ class KeltnerRsiBandReentryDetector:
         rsi_prev = warmed_wilder_rsi(available_closes[:-1], rsi_period)
         rsi_curr = warmed_wilder_rsi(available_closes, rsi_period)
         if atr is None or atr <= 0 or rsi_prev is None or rsi_curr is None:
-            return abstain(context, "indicators_unavailable")
+            return abstain(
+                context, "atr_unavailable" if atr is None or atr <= 0 else "rsi_unavailable"
+            )
         # Pattern/band geometry keeps the configured analysis window. Recursive
         # organs consume their separate fixed warm-up suffix.
         middle = trend_ema(
@@ -398,13 +400,13 @@ class VwapSigmaBandReversionDetector:
         adx = warmed_wilder_adx(available[:-1], adx_period)
         adx_max = parameter(context, "rf1_vwap_adx_max", 20.0, lower=1.0, upper=100.0)
         if adx is None or adx >= adx_max:  # range gate: trending markets excluded
-            return abstain(context, "adx_above_max")
+            return abstain(context, "adx_unavailable" if adx is None else "adx_above_max")
 
         deviations = parameter(context, "rf1_vwap_deviations", 2.0, lower=0.5, upper=5.0)
         band = vwap_sigma_band(prior, deviations)
         atr = warmed_wilder_atr(available[:-1], atr_period)
         if band is None or atr is None or atr <= 0:
-            return abstain(context, "indicators_unavailable")
+            return abstain(context, "vwap_band_unavailable" if band is None else "atr_unavailable")
         lower_band, vwap, upper_band = band
         band_half = upper_band - vwap
         min_band_half_pct = parameter(context, "rf1_vwap_min_band_half_pct", 0.0015, lower=0.0, upper=0.1)

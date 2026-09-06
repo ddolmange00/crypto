@@ -418,7 +418,12 @@ class MomentumBurstTrendDetector:
         long_ok = previous_hist < 0 < current_hist and previous_k < previous_d and current_k > current_d and plus_di > minus_di
         short_ok = previous_hist > 0 > current_hist and previous_k > previous_d and current_k < current_d and minus_di > plus_di
         if not config.stoch_low <= current_k <= config.stoch_high or adx_value < config.adx_minimum:
-            return abstain(context, "stoch_out_of_band_or_adx_below_min")
+            return abstain(
+                context,
+                "stoch_out_of_band"
+                if not config.stoch_low <= current_k <= config.stoch_high
+                else "adx_below_min",
+            )
         if (side is Side.LONG and not long_ok) or (side is Side.SHORT and not short_ok):
             return abstain(context, "no_momentum_transition")
         fingerprint = _fingerprint(config)

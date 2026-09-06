@@ -172,10 +172,12 @@ class LsrFlatFundingFadeDetector:
 
         adx_max = parameter(context, "rf6_adx_max", 28.0, lower=1.0, upper=100.0)
         adx_value = warmed_wilder_adx(available_1h, adx_period)
-        # the absent premise is "a measured non-trending 1h"; an unwarmed ADX shares the code
-        # because ``candles`` above already guarantees ``wilder_adx_lookback`` bars.
+        # a degenerate ADX (``candles`` already guarantees the Wilder lookback) is named apart
+        # from the trend-strength dial so a flat tape is never counted as "trending"
         if adx_value is None or adx_value >= adx_max:  # legacy :73 — strong trend blocked
-            return abstain(context, "h1_trend_too_strong")
+            return abstain(
+                context, "h1_adx_unavailable" if adx_value is None else "h1_adx_above_max"
+            )
 
         trigger = bars_15m[-1]
         atr = warmed_wilder_atr(available_15m[:-1], atr_period)
