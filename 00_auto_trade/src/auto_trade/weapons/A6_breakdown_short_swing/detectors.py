@@ -305,7 +305,12 @@ class _DirectionalA6StructureDetector:
         )
         if bounce_leg_atr < min_bounce_atr:
             # nothing bounced — there is no dead cat to reject
-            return abstain(context, "bounce_leg_too_small")
+            # margin = measured / threshold (min-side guard): 1.0 = a leg exactly at the floor.
+            return abstain(
+                context,
+                "bounce_leg_too_small",
+                margin=bounce_leg_atr / min_bounce_atr if min_bounce_atr > 0 else None,
+            )
 
         # RSI oversold floor (legacy :158-160): a too-oversold 15m is a bounce risk.
         rsi_value = warmed_wilder_rsi(
@@ -313,10 +318,21 @@ class _DirectionalA6StructureDetector:
         )
         if rsi_value is None:
             return abstain(context, "rsi_unavailable")
+        # Two-sided dial, one code: the ratio always runs toward the bound that was violated
+        # (SHORT is blocked from below by the floor, LONG from above by the cap), so 1.0 stays
+        # "exactly at the edge" on both sides.
         if self.side is Side.SHORT and rsi_value < rsi_short_min:
-            return abstain(context, "rsi_too_extended")
+            return abstain(
+                context,
+                "rsi_too_extended",
+                margin=rsi_value / rsi_short_min if rsi_short_min > 0 else None,
+            )
         if self.side is Side.LONG and rsi_value > rsi_long_max:
-            return abstain(context, "rsi_too_extended")
+            return abstain(
+                context,
+                "rsi_too_extended",
+                margin=rsi_long_max / rsi_value if rsi_value > 0 else None,
+            )
 
         # 4h alignment (legacy :162-171 was a clear-UPTREND *block*). WPN-1 promotes it to
         # a downtrend *requirement*: price under the 4h EMA20 AND EMA20 under EMA50.
@@ -362,7 +378,18 @@ class _DirectionalA6StructureDetector:
         volume_decayed = vol_state.vol_pct <= -bounce_vol_decay_pct
         reversal_pattern = directional_reversal_pattern(bars_15m, self.side)
         if not volume_decayed and not reversal_pattern:
-            return abstain(context, "no_volume_decay_or_reversal")
+            # The pattern half carries no dial, so the margin measures the only relaxable one:
+            # measured decay / required decay (min-side). Negative = volume EXPANDED into the
+            # bounce, i.e. the opposite of the premise, and it bins under "<0.50" as it should.
+            return abstain(
+                context,
+                "no_volume_decay_or_reversal",
+                margin=(
+                    -vol_state.vol_pct / bounce_vol_decay_pct
+                    if bounce_vol_decay_pct > 0
+                    else None
+                ),
+            )
 
         # Orderly-approach gate (legacy :187-193): block only a panic approach that
         # predicts *against* the short (breakout FOMO). This is a rarely-reachable
@@ -438,7 +465,14 @@ class _DirectionalA6StructureDetector:
         tf_seconds = int((trigger.close_time - trigger.open_time).total_seconds())
         expires_at = trigger.close_time + timedelta(seconds=tf_seconds * ttl_bars)
         if expires_at <= context.evaluated_at:
-            return abstain(context, "trigger_bar_expired")
+            # margin = TTL window / the trigger bar's age (max-side guard): 1.0 = the frame sits
+            # exactly on the expiry, so it says how much ``a6_detection_ttl_bars`` would need.
+            age_seconds = (context.evaluated_at - trigger.close_time).total_seconds()
+            return abstain(
+                context,
+                "trigger_bar_expired",
+                margin=(tf_seconds * ttl_bars) / age_seconds if age_seconds > 0 else None,
+            )
 
         config = {
             "timeframe": Timeframe.M15.value,

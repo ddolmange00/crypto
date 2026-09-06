@@ -233,8 +233,14 @@ def _setup(context: DetectionContext, config: _Config) -> Optional[_Setup]:
     atr_1h = warmed_wilder_atr(h1, config.chop_atr_period)
     if atr_1h is None or atr_1h <= 0:
         return abstain(context, "h1_atr_unavailable")
-    if abs(ema_fast - ema_slow) < config.chop_min_sep_atr * atr_1h:
-        return abstain(context, "htf_separation_below_min")
+    separation = abs(ema_fast - ema_slow)
+    separation_minimum = config.chop_min_sep_atr * atr_1h
+    if separation < separation_minimum:
+        return abstain(
+            context,
+            "htf_separation_below_min",
+            margin=separation / separation_minimum if separation_minimum > 0 else None,
+        )
 
     # SL-buffer ATR = prior (trigger-excluded) 5m ATR at the Supertrend period
     # (legacy wilder_atr(candles, st_period), :238, folded the trigger — V3 excludes
@@ -428,8 +434,13 @@ class SupertrendFlipVolumeDetector:
         if baseline is None or baseline <= 0:
             return abstain(context, "volume_baseline_unavailable")
         trigger = setup.trigger
-        if trigger.volume < config.vol_mult * baseline:
-            return abstain(context, "volume_expansion_below_min")
+        volume_minimum = config.vol_mult * baseline
+        if trigger.volume < volume_minimum:
+            return abstain(
+                context,
+                "volume_expansion_below_min",
+                margin=trigger.volume / volume_minimum if volume_minimum > 0 else None,
+            )
         rvol = trigger.volume / baseline
 
         return detection(

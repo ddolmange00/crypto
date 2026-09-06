@@ -404,14 +404,21 @@ def test_l4_atr_golden_vector_survives_the_shared_atr_organ() -> None:
 # ── near-miss census (2026-09-06): the stand-down names its guard ─────────────────────────────────
 
 
-def _guard(context: DetectionContext) -> str | None:
+_DETECTOR_ID = "scalp3m_closed_band_rejection"
+
+
+def _guard_trace(context: DetectionContext):
     from auto_trade.strategy.detector import DetectionTrace
 
     detector = Scalp3mMeanReversionDetector()
     trace = DetectionTrace()
     trace.begin(detector.detector_id)
     assert detector.evaluate(replace(context, trace=trace)) is None
-    return trace.reason_for(detector.detector_id)
+    return trace
+
+
+def _guard(context: DetectionContext) -> str | None:
+    return _guard_trace(context).reason_for(_DETECTOR_ID)
 
 
 def test_l4_names_the_guard_that_stopped_it() -> None:
@@ -434,3 +441,23 @@ def test_l4_names_the_guard_that_stopped_it() -> None:
         ),
     )
     assert _guard(off_regime) == "regime_not_usable:transition"
+
+
+# ── 근접-실패 margin (PLAN #24): 문턱 가드는 **다이얼까지의 거리**도 남긴다 ─────────────
+
+
+def test_l4_reports_how_far_the_directional_run_was_from_the_dial() -> None:
+    """"연속 방향 봉이 너무 많다" 는 카운트만으로는 ``scalp3m_max_directional_run`` 을 얼마나 조여야
+    /풀어야 하는지 말하지 못한다. 최대측 가드는 ``threshold / measured`` 로 남는다(1.0 = 가장자리).
+
+    손계산: ``persistent_walk`` fixture 는 같은 방향 15 봉을 걷고 다이얼은 5 봉이므로 5/15 다 —
+    "다이얼을 3배로 풀어야 들어온다" 가 카운트가 아니라 숫자로 남는다."""
+    run = _guard_trace(_context(Side.LONG, persistent_walk=True))
+    assert run.reason_for(_DETECTOR_ID) == "directional_run_above_max"
+    assert run.margin_for(_DETECTOR_ID) == pytest.approx(5 / 15)
+    assert 0.0 < run.margin_for(_DETECTOR_ID) < 1.0
+
+    # 오버레이 거부권은 문턱이 아니다 — 거리가 없다
+    blocked = _guard_trace(_context(Side.LONG, overlay=MarketOverlay.LIQUIDITY_DROUGHT))
+    assert blocked.reason_for(_DETECTOR_ID) == "blocked_overlay"
+    assert blocked.margin_for(_DETECTOR_ID) is None

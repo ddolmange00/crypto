@@ -496,13 +496,17 @@ def test_rf1_detectors_declare_factual_anchor_kinds() -> None:
 # -- near-miss census (2026-09-06): the stand-down names its guard --------------------------------
 
 
-def _guard(detector, context) -> str | None:
+def _guard_trace(detector, context):
     from auto_trade.strategy.detector import DetectionTrace
 
     trace = DetectionTrace()
     trace.begin(detector.detector_id)
     assert detector.evaluate(replace(context, trace=trace)) is None
-    return trace.reason_for(detector.detector_id)
+    return trace
+
+
+def _guard(detector, context) -> str | None:
+    return _guard_trace(detector, context).reason_for(detector.detector_id)
 
 
 def test_rf1_names_the_guard_that_stopped_it() -> None:
@@ -530,3 +534,31 @@ def test_rf1_names_the_guard_that_stopped_it() -> None:
         )
         == "blocked_overlay"
     )
+
+
+# -- near-miss margin (PLAN #24): a threshold guard also records its distance to the dial --------
+
+
+def test_rf1_reports_how_far_the_climax_volume_was_from_the_dial() -> None:
+    """RF1's live census was ~94% ``adx_above_max`` / ``climax_volume_below_min`` with no way to
+    ask "how many of those frames would a 20% softer dial admit". The ratio is now on the trace.
+
+    Hand-computed from the fixture: every oscillation bar (and the flat warm-up prefix copied from
+    the first of them) carries volume 100.0, so the 20-bar baseline is exactly 100.0 and the dial
+    floor is ``2.0 x 100 = 200``. A 100.0 trigger bar therefore sits at 0.50 of the dial and a
+    190.0 one at 0.95 — the bin that says "a 5% softer dial would have admitted this frame".
+    """
+    vwap = VwapSigmaBandReversionDetector()
+    half = _guard_trace(vwap, _context(_vwap_series(climax_volume=100.0)))
+    edge = _guard_trace(vwap, _context(_vwap_series(climax_volume=190.0)))
+
+    assert half.reason_for(vwap.detector_id) == "climax_volume_below_min"
+    assert edge.reason_for(vwap.detector_id) == "climax_volume_below_min"
+    assert half.margin_for(vwap.detector_id) == pytest.approx(0.50)
+    assert edge.margin_for(vwap.detector_id) == pytest.approx(0.95)
+
+    # a pattern-absence guard is not a threshold miss — it carries no distance
+    keltner = KeltnerRsiBandReentryDetector()
+    reentry = _guard_trace(keltner, _context(_keltner_series(trig=98.9)))
+    assert reentry.reason_for(keltner.detector_id) == "no_band_reentry"
+    assert reentry.margin_for(keltner.detector_id) is None

@@ -496,13 +496,17 @@ def test_bm1_trigger_max_wait_is_enforced_when_detector_ttl_is_longer() -> None:
 # ── near-miss census (2026-09-06): each stand-down names the guard that stopped it ─────────────
 
 
-def _guard(detector, context) -> str | None:
+def _guard_trace(detector, context):
     from auto_trade.strategy.detector import DetectionTrace
 
     trace = DetectionTrace()
     trace.begin(detector.detector_id)
     assert detector.evaluate(replace(context, trace=trace)) is None
-    return trace.reason_for(detector.detector_id)
+    return trace
+
+
+def _guard(detector, context) -> str | None:
+    return _guard_trace(detector, context).reason_for(detector.detector_id)
 
 
 def test_bm1_names_the_guard_that_stopped_it() -> None:
@@ -539,3 +543,36 @@ def test_bm1_names_the_expired_trigger_bar() -> None:
 
     assert _guard(MomentumBurstTrendDetector(), stale) == "trigger_bar_expired"
     assert _guard(MomentumBurstFlowDetector(), stale) == "trigger_bar_expired"
+
+
+# ── near-miss margin (PLAN #24): a threshold guard also records its distance to the dial ───────
+
+
+def test_bm1_reports_how_far_the_rvol_read_was_from_its_band() -> None:
+    """The live census was 92% ``impulse_shape_out_of_band`` for BM1 without saying whether the
+    bars were near the band or nowhere near it. A two-sided band reports the ratio toward the edge
+    the reading must cross back over, so both ends are comparable on one 1.0-is-the-edge scale.
+
+    Hand-computed: every baseline bar carries volume 100.0, so the median baseline is 100.0 and
+    RVOL is ``trigger_volume / 100``. The band is [2.0, 5.0] — a 150.0 bar is RVOL 1.5 (=0.75 of
+    the floor) and a 550.0 bar is RVOL 5.5 (the ceiling is 5.0/5.5 = 0.909... of it).
+    """
+    flow = MomentumBurstFlowDetector()
+    thin = _guard_trace(flow, _context(Side.LONG, trigger_volume=150.0))
+    fat = _guard_trace(flow, _context(Side.LONG, trigger_volume=550.0))
+
+    assert thin.reason_for(flow.detector_id) == "rvol_out_of_band"
+    assert fat.reason_for(flow.detector_id) == "rvol_out_of_band"
+    assert thin.margin_for(flow.detector_id) == pytest.approx(1.5 / 2.0)
+    assert fat.margin_for(flow.detector_id) == pytest.approx(5.0 / 5.5)
+
+    # the compound shape band reports its BINDING (smallest) sub-ratio, never above the edge
+    trend = MomentumBurstTrendDetector()
+    shape = _guard_trace(trend, _context(Side.LONG, upper_wick=4.0))
+    assert shape.reason_for(trend.detector_id) == "impulse_shape_out_of_band"
+    assert 0.0 < shape.margin_for(trend.detector_id) <= 1.0
+
+    # the overlay veto is an absence, not a distance
+    blocked = _guard_trace(trend, _context(Side.LONG, overlay=MarketOverlay.CONTAGION))
+    assert blocked.reason_for(trend.detector_id) == "blocked_overlay"
+    assert blocked.margin_for(trend.detector_id) is None

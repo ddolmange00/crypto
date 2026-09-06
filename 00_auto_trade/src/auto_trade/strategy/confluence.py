@@ -133,6 +133,7 @@ def combine_detections(
     external_disqualifiers: Iterable[str] = (),
     evidence_gathered: bool = True,
     detector_abstentions: Mapping[str, str] | None = None,
+    detector_abstention_margins: Mapping[str, float] | None = None,
 ) -> StrategyOpinion:
     """Group this side's detections into one opinion, or say exactly why it abstains.
 
@@ -241,8 +242,10 @@ def combine_detections(
         disposition=disposition,
         micro_anchors=micro_anchors,
         # Near-miss census evidence (2026-09-06): the roster's non-firing detectors and the first
-        # guard that stopped each. Not an identity input (``_opinion_id`` above is unchanged).
+        # guard that stopped each, plus (2026-09-07) that guard's distance from its dial when it had
+        # one. Not identity inputs (``_opinion_id`` above is unchanged).
         detector_abstentions=dict(detector_abstentions or {}),
+        detector_abstention_margins=dict(detector_abstention_margins or {}),
     )
 
 

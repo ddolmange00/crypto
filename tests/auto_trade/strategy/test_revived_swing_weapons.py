@@ -666,7 +666,7 @@ def test_producer_grown_swing_level_feeds_real_stop_geometry() -> None:
 # ── 근접-실패 census (2026-09-06): A 의 기권은 자기 가드를 이름으로 남긴다 ─────────────
 
 
-def _guard(detector, context) -> str | None:
+def _guard_trace(detector, context):
     from dataclasses import replace
 
     from auto_trade.strategy.detector import DetectionTrace
@@ -674,7 +674,11 @@ def _guard(detector, context) -> str | None:
     trace = DetectionTrace()
     trace.begin(detector.detector_id)
     assert detector.evaluate(replace(context, trace=trace)) is None
-    return trace.reason_for(detector.detector_id)
+    return trace
+
+
+def _guard(detector, context) -> str | None:
+    return _guard_trace(detector, context).reason_for(detector.detector_id)
 
 
 def test_a_names_the_guard_that_stopped_it() -> None:
@@ -726,3 +730,73 @@ def test_a_names_the_guard_that_stopped_it() -> None:
         _snapshot(regime=MarketRegime.RANGE, m15=m15, h1=h1), vpvr_book, spec, NOW
     )
     assert _guard(PullbackStructureDetector(), ranging) == "regime_not_usable:range"
+
+
+# ── 근접-실패 margin (PLAN #24): S 의 문턱 가드는 **다이얼까지의 거리**도 남긴다 ─────────────
+
+
+def test_s_threshold_guards_state_how_far_the_frame_was_from_the_dial() -> None:
+    """가드 이름만으로는 ``sweep_volume_ratio`` 를 얼마나 낮추면 몇 프레임이 들어오는지 셀 수 없다.
+
+    margin = 측정/임계(하한 가드) = 1.4/1.5 = 0.933 -> ``0.95-1.00`` 바로 아래 빈. 다이얼이 없는
+    가드(셋업 전제 자체의 부재)는 비율을 지어내지 않는다.
+    """
+    from auto_trade.weapons.S_sweep_reversal_swing.detectors import (
+        SweepReclaimQualityDetector,
+    )
+
+    # `test_sweep_detector_ignores_vpvr_geometry` 와 같은 배열 — 스윕봉 볼륨만 240 -> 140.
+    m15 = _bars(
+        [104.0] * 20 + [103.0, 101.5],
+        minutes=15,
+        lows=[103.5] * 20 + [97.5, 100.0],
+        highs=[104.5] * 20 + [103.5, 102.0],
+        volumes=[100.0] * 20 + [140.0, 90.0],
+    )
+    snapshot = _snapshot(regime=MarketRegime.RANGE, m15=m15, mark=101.5)
+    spec = activated_spec("S_sweep_reversal_swing")
+    coords = ("edge", LevelRole.SUPPORT, 99.0, 100.0, 101.0)
+    quality = SweepReclaimQualityDetector()
+
+    weak_volume = _guard_trace(
+        quality,
+        DetectionContext(snapshot, _book(supports=(_level(*coords),)), spec, NOW),
+    )
+    assert weak_volume.reason_for(quality.detector_id) == "sweep_volume_below_min"
+    assert weak_volume.margin_for(quality.detector_id) == pytest.approx(1.4 / 1.5)
+
+    absent = _guard_trace(
+        quality,
+        DetectionContext(snapshot, _book(supports=(_vpvr(*coords),)), spec, NOW),
+    )
+    assert absent.reason_for(quality.detector_id) == "no_sweep_reclaim"
+    assert absent.margin_for(quality.detector_id) is None
+
+
+# ── 근접-실패 margin (PLAN #24): A 의 품질 문턱도 **다이얼까지의 거리**를 남긴다 ─────────────
+
+
+def test_a_threshold_guard_states_how_far_the_quality_was_from_the_dial() -> None:
+    """되찾기는 성립했는데 품질이 모자란 프레임을 세기만 하면 ``minimum_structure_quality`` 를 얼마나
+    낮춰야 하는지 알 수 없다. 하한 가드는 ``측정/임계`` 로 남는다 — 이 fixture 의 품질 0.4424(얕은
+    되찾기)를 0.60 다이얼로 나눈 0.7374 이며 ``0.50-0.80`` 빈이다: 20% 완화로는 안 들어오고 50%
+    완화면 들어온다. 문턱이 아닌 부재(되찾기 자체가 없음)는 비율을 지어내지 않는다.
+    """
+    m15 = _bars([100.5, 100.2, 100.3], minutes=15)
+    h1 = _bars([90.0 + index * 0.4 for index in range(_H1_WARMUP_BARS)], minutes=60)
+    snapshot = _snapshot(regime=MarketRegime.TREND, m15=m15, h1=h1)
+    spec = activated_spec("A_pullback_swing")
+    detector = PullbackStructureDetector()
+
+    thin_book = _book(
+        supports=(_level("swing-thin", LevelRole.SUPPORT, 100.12, 100.2, 100.28),)
+    )
+    thin = _guard_trace(detector, DetectionContext(snapshot, thin_book, spec, NOW))
+    assert thin.reason_for(detector.detector_id) == "structure_quality_below_min"
+    assert thin.margin_for(detector.detector_id) == pytest.approx(0.4424 / 0.60, abs=1e-4)
+    assert 0.50 <= thin.margin_for(detector.detector_id) < 0.80
+
+    far_book = _book(supports=(_level("swing-far", LevelRole.SUPPORT, 95.0, 95.5, 96.0),))
+    absent = _guard_trace(detector, DetectionContext(snapshot, far_book, spec, NOW))
+    assert absent.reason_for(detector.detector_id) == "no_pullback_reclaim"
+    assert absent.margin_for(detector.detector_id) is None

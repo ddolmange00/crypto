@@ -249,6 +249,15 @@ class GexExpiryPinFadeDetector:
                 "time_to_expiry_below_min"
                 if seconds_to_expiry < MIN_SECONDS_TO_EXPIRY
                 else "time_to_expiry_above_max",
+                margin=(
+                    (
+                        seconds_to_expiry / MIN_SECONDS_TO_EXPIRY
+                        if MIN_SECONDS_TO_EXPIRY > 0
+                        else None
+                    )
+                    if seconds_to_expiry < MIN_SECONDS_TO_EXPIRY
+                    else (max_hours / hours_to_expiry if hours_to_expiry > 0 else None)
+                ),
             )
 
         min_wall_notional = parameter(
@@ -263,7 +272,16 @@ class GexExpiryPinFadeDetector:
             fact.dominant_wall_notional is None
             or fact.dominant_wall_notional < min_wall_notional
         ):
-            return abstain(context, "wall_notional_below_min")
+            # an unread wall is an absence, not a distance — only a measured one carries a ratio
+            return abstain(
+                context,
+                "wall_notional_below_min",
+                margin=(
+                    fact.dominant_wall_notional / min_wall_notional
+                    if fact.dominant_wall_notional is not None
+                    else None
+                ),
+            )
 
         lookback_15m = integer_parameter(context, "gex_lookback_15m", 30, lower=1, upper=500)
         atr_period = integer_parameter(context, "gex_atr_period", 14, lower=5, upper=50)
@@ -302,7 +320,15 @@ class GexExpiryPinFadeDetector:
 
         displacement = (trigger.close - pin) / pin
         if abs(displacement) < min_displacement:
-            return abstain(context, "displacement_below_min")
+            return abstain(
+                context,
+                "displacement_below_min",
+                margin=(
+                    abs(displacement) / min_displacement
+                    if min_displacement > 0
+                    else None
+                ),
+            )
         # Displaced ABOVE the pin -> the rotation back is DOWN (short), and mirrored below.
         side = Side.SHORT if displacement > 0 else Side.LONG
 
@@ -316,14 +342,29 @@ class GexExpiryPinFadeDetector:
         # A directional close TOWARD the pin, with real conviction in the body. A doji or a bar that
         # closed further away is not a turn.
         turned = trigger.close < trigger.open if side is Side.SHORT else trigger.close > trigger.open
-        if not turned or body < body_frac * bar_range:
-            return abstain(context, "no_reversal_candle")
+        body_minimum = body_frac * bar_range
+        if not turned or body < body_minimum:
+            # the direction of the close is not a threshold — only the body dial carries a ratio
+            return abstain(
+                context,
+                "no_reversal_candle",
+                margin=(
+                    body / body_minimum
+                    if turned and body_minimum > 0
+                    else None
+                ),
+            )
 
         panic_mult = parameter(
             context, "gex_non_panic_range_atr_mult", 2.0, lower=0.0, upper=10.0
         )
-        if bar_range > panic_mult * atr:
-            return abstain(context, "trigger_range_above_max")
+        panic_range_limit = panic_mult * atr
+        if bar_range > panic_range_limit:
+            return abstain(
+                context,
+                "trigger_range_above_max",
+                margin=panic_range_limit / bar_range if bar_range > 0 else None,
+            )
 
         stop_buffer_mult = parameter(
             context, "gex_stop_atr_mult", 0.25, lower=0.0, upper=5.0

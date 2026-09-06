@@ -11,6 +11,14 @@ tests lock the contract that makes that measurable:
 * the evaluator records one reason per non-firing detector on BOTH side opinions — or the honest
   ``uninstrumented`` when the detector stated none — and never for a detector that fired;
 * the reasons are census CODES, carried as read-only opinion evidence, outside the opinion identity.
+
+2026-09-07 extension — the MARGIN channel. The census named the guard but not the distance to its
+dial, so "relax ``rf3_z_threshold`` 2.0 -> 1.6 and how many frames pass?" had no answer and any
+relaxation would have been an intuition edit (0-A). A threshold guard now states
+``margin = measured / threshold`` (inverted on the max side; 1.0 = the edge) with its reason, on a
+channel of its own so the reason stays a bare code. These tests lock that it rides with the FIRST
+reason only, that non-finite is refused rather than stored, and that it reaches the opinion as
+read-only evidence which the opinion identity still ignores.
 """
 
 from __future__ import annotations
@@ -79,6 +87,26 @@ def test_trace_keeps_the_first_reason_per_detector_and_ignores_notes_outside_a_s
         trace.begin("")
 
 
+def test_trace_carries_the_deciding_guards_margin_and_refuses_a_non_finite_one() -> None:
+    trace = DetectionTrace()
+    trace.begin("d1")
+    trace.note("volume_ratio_below_min", margin=0.62)
+    trace.note("adx_above_max", margin=0.99)  # a guard that did not decide brings no margin either
+    trace.end()
+    trace.begin("d2")
+    trace.note("no_gap_in_lookback")  # a pattern premise has no dial -> no margin, still a reason
+    trace.end()
+    assert trace.margins() == {"d1": pytest.approx(0.62)}
+    assert trace.margin_for("d2") is None
+    assert trace.reasons() == {"d1": "volume_ratio_below_min", "d2": "no_gap_in_lookback"}
+    trace.begin("d3")
+    for broken in (float("nan"), float("inf"), True):
+        with pytest.raises(ValueError):
+            trace.note("volume_ratio_below_min", margin=broken)
+    trace.end()
+    assert trace.margin_for("d3") is None
+
+
 def test_abstain_is_exactly_none_without_a_trace_and_notes_with_one() -> None:
     snapshot = _snapshot(regime=MarketRegime.TREND, m15=_flat_m15())
     assert abstain(_context(snapshot), "no_gap_in_lookback") is None
@@ -141,6 +169,35 @@ def test_evaluator_records_the_guard_that_stopped_each_detector_on_both_sides() 
         assert dict(opinion.detector_abstentions) == {"fvg_reclaim_structure": "frame_stale"}
 
 
+def test_evaluator_carries_a_margin_only_for_the_guards_that_stated_one(monkeypatch) -> None:
+    """Sparse by construction: the reason is always recorded, the margin only when the guard that
+    stopped the detector compared a value against a dial."""
+    snapshot = _snapshot(regime=MarketRegime.TREND, m15=_flat_m15())
+    monkeypatch.setattr(
+        FVGReclaimDetector,
+        "evaluate",
+        lambda self, context: abstain(context, "volume_ratio_below_min", margin=0.62),
+    )
+    for opinion in _opinions(snapshot):
+        assert dict(opinion.detector_abstentions) == {
+            "fvg_reclaim_structure": "volume_ratio_below_min"
+        }
+        assert dict(opinion.detector_abstention_margins) == {
+            "fvg_reclaim_structure": pytest.approx(0.62)
+        }
+        with pytest.raises(TypeError):
+            opinion.detector_abstention_margins["x"] = 1.0  # read-only evidence
+
+    monkeypatch.setattr(
+        FVGReclaimDetector, "evaluate", lambda self, context: abstain(context, "no_gap_in_lookback")
+    )
+    for opinion in _opinions(snapshot):
+        assert dict(opinion.detector_abstentions) == {
+            "fvg_reclaim_structure": "no_gap_in_lookback"
+        }
+        assert opinion.detector_abstention_margins == {}
+
+
 def test_a_detector_that_says_nothing_is_recorded_as_uninstrumented_not_guessed(monkeypatch) -> None:
     monkeypatch.setattr(FVGReclaimDetector, "evaluate", lambda self, context: None)
     for opinion in _opinions(_snapshot(regime=MarketRegime.TREND, m15=_flat_m15())):
@@ -188,6 +245,38 @@ def test_combine_detections_carries_abstentions_and_refuses_a_detector_that_did_
     assert candidate.detector_abstentions == {}
     with pytest.raises(ValueError, match="both detect and abstain"):
         replace(candidate, detector_abstentions={"fvg_reclaim_structure": "no_gap_in_lookback"})
+
+
+def test_a_margin_needs_its_abstention_and_never_enters_the_opinion_identity() -> None:
+    spec = activated_spec(_L1)
+
+    def opinion(**evidence):
+        return combine_detections(
+            spec, (), side=Side.LONG, symbol="BTCUSDT", frame_id="frame-1", evaluated_at=NOW,
+            situation_hint="fvg_reclaim", **evidence,
+        )
+
+    with pytest.raises(ValueError, match="abstaining detectors"):
+        opinion(detector_abstention_margins={"fvg_reclaim_structure": 0.62})
+    for broken in (float("inf"), float("nan"), "0.62", True):
+        with pytest.raises(ValueError, match="finite number"):
+            opinion(
+                detector_abstentions={"fvg_reclaim_structure": "volume_ratio_below_min"},
+                detector_abstention_margins={"fvg_reclaim_structure": broken},
+            )
+    # a fired detector carries neither reason nor margin
+    fired = _opinions(_reclaim_snapshot())
+    candidate = next(item for item in fired if item.disposition is OpinionDisposition.CANDIDATE)
+    assert candidate.detector_abstention_margins == {}
+    # identity ignores the margin exactly as it ignores the reason
+    reasons = {"fvg_reclaim_structure": "volume_ratio_below_min"}
+    assert (
+        opinion(detector_abstentions=reasons).opinion_id
+        == opinion(
+            detector_abstentions=reasons,
+            detector_abstention_margins={"fvg_reclaim_structure": 0.62},
+        ).opinion_id
+    )
 
 
 # ── L1: the pattern-absent code says WHICH part of the reclaim premise failed ────────────────────

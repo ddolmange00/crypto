@@ -146,7 +146,13 @@ class HtfDayPullbackStructureDetector:
 
         proximity = abs(pullback_bar.close - ema20)
         if proximity > tolerance_atr * atr:  # 15m did not retrace to the dynamic mean
-            return abstain(context, "no_pullback_to_mean")
+            # margin = threshold / measured (max-side guard): 1.0 = exactly at the tolerance
+            # band's edge, 0.5 = the retrace stalled twice as far from the mean as allowed.
+            return abstain(
+                context,
+                "no_pullback_to_mean",
+                margin=(tolerance_atr * atr) / proximity if proximity > 0 else None,
+            )
 
         if trigger.close > pullback_bar.high and trigger.close > ema20:
             side = Side.LONG
@@ -179,7 +185,14 @@ class HtfDayPullbackStructureDetector:
         tf_seconds = int((trigger.close_time - trigger.open_time).total_seconds())
         expires_at = trigger.close_time + timedelta(seconds=tf_seconds * ttl_bars)
         if expires_at <= context.evaluated_at:
-            return abstain(context, "trigger_bar_expired")
+            # margin = TTL window / the trigger bar's age (max-side guard): 1.0 = the frame sits
+            # exactly on the expiry, so it says how much ``a5_detection_ttl_bars`` would need.
+            age_seconds = (context.evaluated_at - trigger.close_time).total_seconds()
+            return abstain(
+                context,
+                "trigger_bar_expired",
+                margin=(tf_seconds * ttl_bars) / age_seconds if age_seconds > 0 else None,
+            )
 
         config = {
             "timeframe": Timeframe.M15.value,
@@ -327,7 +340,14 @@ class HtfTrendAlignmentDetector:
         separation_atr = gap / atr_1h
         if separation_atr < min_separation_atr:
             # the EMA ordering is inside one bar's noise — not a trend
-            return abstain(context, "htf_separation_below_min")
+            # margin = measured / threshold (min-side guard): 1.0 = exactly at the floor.
+            return abstain(
+                context,
+                "htf_separation_below_min",
+                margin=(
+                    separation_atr / min_separation_atr if min_separation_atr > 0 else None
+                ),
+            )
         separation = gap / slow_value
         return detection(
             context,

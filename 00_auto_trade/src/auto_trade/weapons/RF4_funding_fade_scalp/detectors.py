@@ -184,13 +184,23 @@ class FundingContrarianFadeDetector:
         funding = _gated_field_value(context, "funding_rate")
         overheated = parameter(context, "rf4_funding_overheated", 0.0005, lower=0.0, upper=0.05)
         if abs(funding) < overheated:  # legacy :65 — exactly the threshold fires
-            return abstain(context, "funding_below_threshold")
+            return abstain(
+                context,
+                "funding_below_threshold",
+                margin=abs(funding) / overheated if overheated > 0 else None,
+            )
 
         adx_max = parameter(context, "rf4_adx_max", 25.0, lower=1.0, upper=100.0)
         adx_value = warmed_wilder_adx(available_1h, adx_period)
         if adx_value is None or adx_value >= adx_max:  # legacy :84 — strong trend blocked
             return abstain(
-                context, "h1_adx_unavailable" if adx_value is None else "h1_adx_above_max"
+                context,
+                "h1_adx_unavailable" if adx_value is None else "h1_adx_above_max",
+                margin=(
+                    adx_max / adx_value
+                    if adx_value is not None and adx_value > 0
+                    else None
+                ),
             )
 
         ema_fast_1h = trend_ema(context, Timeframe.H1, ema_fast_period)
@@ -216,16 +226,35 @@ class FundingContrarianFadeDetector:
         if funding >= overheated and ema_fast_1h <= ema_slow_1h * weak_mult:
             # Crowded longs + weak 1h trend -> fade short (legacy :96-105).
             if rsi_value <= rsi_short_min:  # already oversold — no chase (legacy :102)
-                return abstain(context, "rsi_too_extended")
+                return abstain(
+                    context,
+                    "rsi_too_extended",
+                    margin=rsi_value / rsi_short_min if rsi_short_min > 0 else None,
+                )
             side = Side.SHORT
         elif funding <= -overheated and ema_fast_1h >= ema_slow_1h * strong_mult:
             # Crowded shorts + intact 1h trend -> fade long (legacy :133-141).
             if rsi_value >= rsi_long_max:  # already overbought (legacy :139)
-                return abstain(context, "rsi_too_extended")
+                return abstain(
+                    context,
+                    "rsi_too_extended",
+                    margin=rsi_long_max / rsi_value if rsi_value > 0 else None,
+                )
             side = Side.LONG
         else:
             # funding is extreme, but the 1h EMA pair does not support fading that side
-            return abstain(context, "h1_ema_not_aligned_with_funding")
+            # Margin toward the violated EMA bound: crowded longs need the fast EMA at/below
+            # ``slow * weak_mult`` (max side), crowded shorts at/above ``slow * strong_mult``.
+            ema_bound = ema_slow_1h * (weak_mult if funding > 0 else strong_mult)
+            return abstain(
+                context,
+                "h1_ema_not_aligned_with_funding",
+                margin=(
+                    (ema_bound / ema_fast_1h if ema_fast_1h > 0 else None)
+                    if funding > 0
+                    else (ema_fast_1h / ema_bound if ema_bound > 0 else None)
+                ),
+            )
 
         buffer = atr * parameter(context, "rf4_stop_atr_mult", 1.2, lower=0.0, upper=5.0)
         stop = _stop_band(trigger.close, buffer, side)

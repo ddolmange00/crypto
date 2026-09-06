@@ -1798,6 +1798,12 @@ class ScanPipeline:
             # Near-miss census (2026-09-06): which guard stopped each non-firing detector THIS frame
             # — counted per run by the store, so a threshold can be read from the census.
             near_miss={} if opinion is None else dict(opinion.detector_abstentions),
+            # Threshold margin census (2026-09-07): for the subset of those guards that compared a
+            # value against a dial, HOW FAR the frame was from it — binned by the store, so
+            # "relaxing this dial by x% admits n frames" is read from the ledger, never guessed.
+            near_miss_margin=(
+                {} if opinion is None else dict(opinion.detector_abstention_margins)
+            ),
         )
 
     def _record_flow_observation(self, snapshot: SymbolSnapshot) -> None:

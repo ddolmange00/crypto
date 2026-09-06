@@ -164,11 +164,17 @@ class SweepReclaimQualityDetector:
             context, "sweep_min_rejection_wick_ratio", 0.45, lower=0.0, upper=1.0
         )
         if volume_ratio < minimum_volume or wick_ratio < minimum_wick:
+            # margin = measured / threshold (min-side) of whichever half is being NAMED, so the
+            # ratio always belongs to the reason it rides with.
+            volume_short = volume_ratio < minimum_volume
             return abstain(
                 context,
-                "sweep_volume_below_min"
-                if volume_ratio < minimum_volume
-                else "sweep_wick_below_min",
+                "sweep_volume_below_min" if volume_short else "sweep_wick_below_min",
+                margin=(
+                    volume_ratio / minimum_volume
+                    if volume_short
+                    else (wick_ratio / minimum_wick if minimum_wick > 0 else None)
+                ),
             )
         if reclaim.volume >= sweep.volume:
             return abstain(context, "reclaim_volume_not_lower")
@@ -189,7 +195,12 @@ class SweepReclaimQualityDetector:
             context, "minimum_reclaim_quality", 0.65, lower=0.0, upper=1.0
         )
         if quality < threshold:
-            return abstain(context, "reclaim_quality_below_min")
+            # margin = measured / threshold (min-side guard): 1.0 = exactly at the floor.
+            return abstain(
+                context,
+                "reclaim_quality_below_min",
+                margin=quality / threshold if threshold > 0 else None,
+            )
         return detection(
             context,
             detector_id=self.detector_id,

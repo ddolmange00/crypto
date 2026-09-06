@@ -220,7 +220,13 @@ class CrowdTopDivergenceFadeDetector:
 
         threshold = parameter(context, "rf3_z_threshold", 2.0, lower=0.0, upper=10.0)
         if abs(z_score) < threshold:  # legacy :99 — inclusive z-extreme gate
-            return abstain(context, "crowd_z_below_threshold")
+            # margin = measured / threshold (min-side guard): 1.0 = exactly at the z-extreme
+            # edge, 0.8 = |z| 1.6 against the shipped 2.0 dial.
+            return abstain(
+                context,
+                "crowd_z_below_threshold",
+                margin=abs(z_score) / threshold if threshold > 0 else None,
+            )
 
         # Direction = div (economic signal) sign; z is the extremity gate and must
         # share the div sign (legacy :102-112 — z sign alone can flip against div
@@ -244,10 +250,21 @@ class CrowdTopDivergenceFadeDetector:
         flip_z = parameter(
             context, "rf3_flow_flip_z", 0.0, lower=0.0, upper=10.0, lower_inclusive=True
         )
+        # margin = measured / threshold (min-side) toward the side's own bound. At the shipped
+        # ``rf3_flow_flip_z`` = 0.0 the guard is a pure sign test with no magnitude to relax, so
+        # no ratio is stated (the divisor is not positive) — 미계측, never a fabricated 0.
         if side is Side.SHORT and flow.delta_z >= -flip_z:
-            return abstain(context, "flow_not_flipped")
+            return abstain(
+                context,
+                "flow_not_flipped",
+                margin=-flow.delta_z / flip_z if flip_z > 0 else None,
+            )
         if side is Side.LONG and flow.delta_z <= flip_z:
-            return abstain(context, "flow_not_flipped")
+            return abstain(
+                context,
+                "flow_not_flipped",
+                margin=flow.delta_z / flip_z if flip_z > 0 else None,
+            )
 
         # Directional reversal candle (crowd getting trapped); doji/inside-bar are
         # direction-ambiguous and excluded (legacy :73-75, full parity).
@@ -274,7 +291,14 @@ class CrowdTopDivergenceFadeDetector:
         )
         expires_at = trigger.close_time + timedelta(seconds=tf_seconds * ttl_bars)
         if expires_at <= context.evaluated_at:
-            return abstain(context, "trigger_bar_expired")
+            # margin = TTL window / the trigger bar's age (max-side guard): 1.0 = the frame sits
+            # exactly on the expiry, so it says how much ``rf3_detection_ttl_bars`` would need.
+            age_seconds = (context.evaluated_at - trigger.close_time).total_seconds()
+            return abstain(
+                context,
+                "trigger_bar_expired",
+                margin=(tf_seconds * ttl_bars) / age_seconds if age_seconds > 0 else None,
+            )
 
         reliability = parameter(context, "rf3_reliability", 0.55, lower=0.0, upper=1.0)
         excess = (abs(z_score) - threshold) / threshold if threshold > 0 else 0.0

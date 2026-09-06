@@ -401,3 +401,51 @@ def test_bm2_detectors_declare_factual_anchor_kinds() -> None:
         {"bollinger_envelope", "impulse_leg", "prior_stop"}
     )
     assert VolatilityContractionFlowDetector.produced_anchor_kinds == frozenset()
+
+
+# ── near-miss census (PLAN #24): the blocking guard states its distance to the dial ─────────────
+
+
+def _guard_trace(detector, context):
+    from auto_trade.strategy.detector import DetectionTrace
+
+    trace = DetectionTrace()
+    trace.begin(detector.detector_id)
+    assert detector.evaluate(replace(context, trace=trace)) is None
+    return trace
+
+
+def test_bm2_threshold_guards_state_how_far_the_frame_was_from_the_dial() -> None:
+    """Each threshold guard carries its own ratio (1.0 = exactly at the dial), so the census can
+    answer "a 20% wider dial admits how many frames?" without keeping the frame. Guards that
+    compare two measured prices (the band break) carry none — no ratio is invented."""
+    structure = VolatilityContractionStructureDetector()
+    flow = VolatilityContractionFlowDetector()
+
+    # (a) volume floor: trigger 120 against 1.5 x the 100 prior-window mean -> 120/150 = 0.80,
+    #     i.e. a 25% relaxation of ``bm2_volume_mult`` would admit it ("0.80-0.95" bin).
+    volume = _guard_trace(flow, _context(_long_closes(), _vols(120.0), _RISING_H1))
+    assert volume.reason_for(flow.detector_id) == "volume_expansion_below_min"
+    assert volume.margin_for(flow.detector_id) == pytest.approx(120.0 / (1.5 * 100.0))
+
+    # (b) RSI cap (two-sided dial, one code): the ratio runs toward the violated bound,
+    #     40.0 ceiling / the fixture's Wilder RSI(14) 56.335.
+    rsi = _guard_trace(
+        structure,
+        _context(_long_closes(), _vols(), _RISING_H1, spec=_spec(bm2_rsi_long_max=40.0)),
+    )
+    assert rsi.reason_for(structure.detector_id) == "rsi_too_extended"
+    assert rsi.margin_for(structure.detector_id) == pytest.approx(40.0 / 56.3352, rel=1e-5)
+
+    # (c) squeeze cap: a persistently volatile series holds its bandwidth AT the window mean, so
+    #     threshold/measured collapses to ``bm2_squeeze_ratio`` itself.
+    volatile_only = [100.0 + (1.6 if index % 2 else -1.6) for index in range(44)] + [104.0]
+    squeeze = _guard_trace(structure, _context(volatile_only, _vols(), _RISING_H1))
+    assert squeeze.reason_for(structure.detector_id) == "no_squeeze"
+    assert squeeze.margin_for(structure.detector_id) == pytest.approx(0.55)
+
+    # (d) close vs band edge + EMA ordering: no dial, so no margin.
+    inside = _VOLATILE + _TIGHT + [100.02]
+    band = _guard_trace(structure, _context(inside, _vols(), _RISING_H1))
+    assert band.reason_for(structure.detector_id) == "no_band_breakout_with_trend"
+    assert band.margin_for(structure.detector_id) is None

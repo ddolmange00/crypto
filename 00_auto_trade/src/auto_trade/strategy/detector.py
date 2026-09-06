@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import datetime
 from typing import FrozenSet, Optional, Protocol
@@ -42,11 +43,13 @@ class DetectionTrace:
     decisive guard cannot overwrite it. Reasons are stable CODES (no numbers) — they are census keys.
     """
 
-    __slots__ = ("_current", "_reasons")
+    __slots__ = ("_current", "_margins", "_reasons")
 
     def __init__(self) -> None:
         self._current: Optional[str] = None
         self._reasons: dict[str, str] = {}
+        #: detector_id -> the FIRST reason's threshold margin (only when that guard stated one).
+        self._margins: dict[str, float] = {}
 
     def begin(self, detector_id: str) -> None:
         if not isinstance(detector_id, str) or not detector_id.strip():
@@ -56,19 +59,36 @@ class DetectionTrace:
     def end(self) -> None:
         self._current = None
 
-    def note(self, reason: str) -> None:
-        """Record ``reason`` for the detector currently being evaluated (no-op outside a scope)."""
+    def note(self, reason: str, *, margin: float | None = None) -> None:
+        """Record ``reason`` for the detector currently being evaluated (no-op outside a scope).
+
+        ``margin`` rides with the FIRST reason only (a later guard's margin belongs to a guard that
+        did not decide the frame) and must be a finite number — a guard that cannot compute its
+        ratio passes ``None``, never NaN/inf (a contract error, raised, not stored).
+        """
         if not isinstance(reason, str) or not reason.strip():
             raise ValueError("abstention reason must be a non-empty string")
+        if margin is not None and (
+            isinstance(margin, bool) or not isinstance(margin, (int, float)) or not math.isfinite(margin)
+        ):
+            raise ValueError("abstention margin must be a finite number or None")
         if self._current is None or self._current in self._reasons:
             return
         self._reasons[self._current] = reason.strip()
+        if margin is not None:
+            self._margins[self._current] = float(margin)
 
     def reason_for(self, detector_id: str) -> Optional[str]:
         return self._reasons.get(detector_id)
 
+    def margin_for(self, detector_id: str) -> float | None:
+        return self._margins.get(detector_id)
+
     def reasons(self) -> dict[str, str]:
         return dict(self._reasons)
+
+    def margins(self) -> dict[str, float]:
+        return dict(self._margins)
 
 
 @dataclass(frozen=True)

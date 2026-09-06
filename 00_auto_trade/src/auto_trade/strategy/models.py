@@ -225,6 +225,12 @@ class StrategyOpinion:
     #: registered detector that returned no detection; ``uninstrumented`` when it stated none.
     #: Census evidence only — not part of the opinion identity or of any decision.
     detector_abstentions: Mapping[str, str] = field(default_factory=dict)
+    #: detector_id -> that guard's dimensionless distance from its dial (``measured / threshold``,
+    #: inverted for a max-side guard; 1.0 = the edge), for the subset of abstaining detectors whose
+    #: FIRST guard compared a value against a threshold. Sparse by construction — a pattern-premise
+    #: guard ("no gap in lookback") has no dial and states none. Census evidence on a channel of its
+    #: own, outside the opinion identity, exactly like ``detector_abstentions``.
+    detector_abstention_margins: Mapping[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for name in (
@@ -288,6 +294,27 @@ class StrategyOpinion:
         if detected & set(abstentions):
             raise ValueError("a detector cannot both detect and abstain on one frame")
 
+        margins = {}
+        for detector_id, margin in dict(self.detector_abstention_margins).items():
+            key = _text(detector_id, "detector_abstention_margin detector_id")
+            # A margin describes the guard that STOPPED a detector, so it is meaningless without the
+            # reason it belongs to — a margin for a detector that did not abstain (or that is not on
+            # this opinion's roster reading at all) is a producer fault, not a silent extra.
+            if key not in abstentions:
+                raise ValueError(
+                    "detector_abstention_margins may only cover abstaining detectors"
+                )
+            numeric = (
+                float(margin)
+                if isinstance(margin, (int, float)) and not isinstance(margin, bool)
+                else None
+            )
+            if numeric is None or not math.isfinite(numeric):
+                raise ValueError(
+                    "detector_abstention_margins values must be a finite number"
+                )
+            margins[key] = numeric
+
         object.__setattr__(self, "detections", detections)
         object.__setattr__(self, "group_scores", MappingProxyType(scores))
         object.__setattr__(self, "anchor_hints", anchors)
@@ -295,6 +322,9 @@ class StrategyOpinion:
         object.__setattr__(self, "reason", reason)
         object.__setattr__(self, "micro_anchors", micro_anchors)
         object.__setattr__(self, "detector_abstentions", MappingProxyType(abstentions))
+        object.__setattr__(
+            self, "detector_abstention_margins", MappingProxyType(margins)
+        )
 
 
 __all__ = [

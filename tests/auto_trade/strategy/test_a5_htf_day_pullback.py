@@ -319,3 +319,66 @@ def test_confirmation_key_is_the_closed_reclaim_not_mark_inside():
     )
     assert evaluators.TRIGGER_EVALUATORS[blueprint._TRIGGER_KEY] is new_closed_reclaim_evaluator
     assert not any("mark_inside" in key[1] for key in evaluators.TRIGGER_EVALUATORS)
+
+
+# ── near-miss census (PLAN #24): the blocking guard NAMES itself and states its margin ──────────
+
+
+def _guard_trace(detector, context):
+    from dataclasses import replace
+
+    from auto_trade.strategy.detector import DetectionTrace
+
+    trace = DetectionTrace()
+    trace.begin(detector.detector_id)
+    assert detector.evaluate(replace(context, trace=trace)) is None
+    return trace
+
+
+def test_a5_threshold_guards_state_how_far_the_frame_was_from_the_dial() -> None:
+    """The census says WHICH guard stopped the frame; the margin says HOW FAR it was.
+
+    ``margin`` is the guard's own ratio (measured/threshold for a floor, threshold/measured for a
+    cap), so "relax ``a5_pullback_tolerance_atr`` by 20% → how many frames?" is countable instead
+    of guessed. A guard with no dial states no ratio.
+    """
+    from auto_trade.observe.indicators import wilder_atr
+    from auto_trade.strategy.primitives import ema as _ema
+
+    # (a) retrace zone — bar[-2]=104.7 sits 0.624 ATR from the mean against the 0.5 ATR band:
+    #     threshold / measured = 0.5 / 0.624 ≈ 0.80, i.e. a 20% wider band would admit it.
+    bars = _bars([104.0] * (_M15_WARMUP_BARS - 2) + [104.7, 106.0], minutes=15)
+    prior = bars[:-1]
+    proximity_atr = abs(prior[-1].close - _ema(tuple(bar.close for bar in prior), 20)) / wilder_atr(
+        prior, 14
+    )
+    structure = _guard_trace(
+        HtfDayPullbackStructureDetector(), _context(bars, _RISING_H1)
+    )
+    detector_id = HtfDayPullbackStructureDetector().detector_id
+    assert structure.reason_for(detector_id) == "no_pullback_to_mean"
+    assert structure.margin_for(detector_id) == pytest.approx(0.5 / proximity_atr, rel=1e-9)
+    assert 0.80 <= structure.margin_for(detector_id) < 0.95
+
+    # (b) a structural comparison (the trigger never broke the prior extreme) has no dial.
+    no_break = _bars([104.0] * (_M15_WARMUP_BARS - 1) + [104.2], minutes=15)
+    plain = _guard_trace(HtfDayPullbackStructureDetector(), _context(no_break, _RISING_H1))
+    assert plain.reason_for(detector_id) == "no_breakout_past_pullback_bar"
+    assert plain.margin_for(detector_id) is None
+
+    # (c) the 1h trend-strength floor: the EMA20/50 gap is 0.375 of a 1h ATR against the 1.0 floor,
+    #     so measured / threshold == the separation itself and lands in the "<0.50" bin.
+    closes = [100.0 + 0.05 * index for index in range(H1_WARMUP_BARS)]
+    noisy = _bars(
+        closes,
+        minutes=60,
+        lows=[value - 1.0 for value in closes],
+        highs=[value + 1.0 for value in closes],
+    )
+    series = tuple(bar.close for bar in noisy)
+    separation_atr = (_ema(series, 20) - _ema(series, 50)) / wilder_atr(noisy, 14)
+    trend = _guard_trace(HtfTrendAlignmentDetector(), _context(_long_m15(), noisy))
+    trend_id = HtfTrendAlignmentDetector().detector_id
+    assert trend.reason_for(trend_id) == "htf_separation_below_min"
+    assert trend.margin_for(trend_id) == pytest.approx(separation_atr, rel=1e-9)
+    assert 0.0 < trend.margin_for(trend_id) < 0.50

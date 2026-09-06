@@ -188,18 +188,22 @@ def _make_scans(data_dir: Path, rows=()) -> Path:
             "CREATE TABLE scan_dispositions ("
             " seq INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT, strategy_id TEXT, side TEXT,"
             " disposition TEXT, reason TEXT, opinion_fired INTEGER,"
-            " first_event_time REAL, last_event_time REAL, near_miss_json TEXT)"
+            " first_event_time REAL, last_event_time REAL, near_miss_json TEXT,"
+            " near_miss_margin_json TEXT)"
         )
-        # rows: (strategy, disposition, fired, moment[, near_miss]) — near_miss is the run's
-        # {detector: {reason: frames}} counter map (2026-09-06 census column), NULL when absent.
+        # rows: (strategy, disposition, fired, moment[, near_miss[, near_miss_margin]]) — near_miss
+        # is the run's {detector: {reason: frames}} counter map (2026-09-06 census column) and
+        # near_miss_margin its {detector: {reason: {bin: frames}}} sibling (2026-09-07); both NULL
+        # when absent.
         connection.executemany(
             "INSERT INTO scan_dispositions (symbol, strategy_id, side, disposition, reason,"
-            " opinion_fired, first_event_time, last_event_time, near_miss_json)"
-            " VALUES (?,?,?,?,?,?,?,?,?)",
+            " opinion_fired, first_event_time, last_event_time, near_miss_json,"
+            " near_miss_margin_json) VALUES (?,?,?,?,?,?,?,?,?,?)",
             [
                 ("BTCUSDT", row[0], "long", row[1], "r", int(row[2]),
                  row[3].timestamp(), row[3].timestamp(),
-                 json.dumps(row[4]) if len(row) > 4 and row[4] else None)
+                 json.dumps(row[4]) if len(row) > 4 and row[4] else None,
+                 json.dumps(row[5]) if len(row) > 5 and row[5] else None)
                 for row in rows
             ],
         )
@@ -338,7 +342,11 @@ def populated(tmp_path: Path) -> Path:
         # near-miss census(2026-09-06): run 별 {detector: {첫 실패 가드: 프레임 수}} — 두 run 이 합산된다
         ("B_breakout_day", "abstain", False, _utc("2026-09-04T01:05:00+00:00"),
          {"breakout_acceptance": {"no_accepted_break": 40, "acceptance_quality_below_min": 5},
-          "breakout_flow_quality": {"no_accepted_break": 40, "uninstrumented": 2}}),
+          "breakout_flow_quality": {"no_accepted_break": 40, "uninstrumented": 2}},
+         # 마진 census(2026-09-07): 다이얼이 있는 가드만 — 위 5 프레임의 문턱 대비 거리 분포.
+         # ``no_accepted_break``(패턴 전제)·``uninstrumented`` 는 다이얼이 없어 여기 없다.
+         {"breakout_acceptance":
+          {"acceptance_quality_below_min": {"0.95-1.00": 2, "0.80-0.95": 2, "0.50-0.80": 1}}}),
         ("B_breakout_day", "abstain", False, _utc("2026-09-04T01:20:00+00:00"),
          {"breakout_acceptance": {"no_accepted_break": 10}}),
         ("L4_scalp3m_mr_scalp", "candidate", True, _utc("2026-09-04T01:10:00+00:00")),
@@ -840,8 +848,11 @@ def test_weapons_near_miss_sums_run_counters_and_ranks_the_blocking_guard(popula
     assert b["top"][0] == {"detector": "breakout_acceptance", "reason": "no_accepted_break", "frames": 50}
     assert b["top"][1] == {"detector": "breakout_flow_quality", "reason": "no_accepted_break", "frames": 40}
     l4 = by_id["L4_scalp3m_mr_scalp"]["near_miss"]
+    # 계측됐으나 멈춘 프레임도 완화 후보도 0 — "미계측"(available False)과 구분된다
     assert l4 == {
-        "available": True, "frames": 0, "frames_by_detector": {}, "uninstrumented_frames": 0, "top": [],
+        "available": True, "frames": 0, "frames_by_detector": {}, "uninstrumented_frames": 0,
+        "top": [],
+        "relax_admits": {"available": True, "over_edge_frames": 0, "by_reason": []},
     }
 
 
@@ -872,3 +883,86 @@ def test_weapons_near_miss_is_reported_as_unmeasured_when_the_column_is_absent(t
     (item,) = section["active"] + section["passive"] + section["other"]
     assert item["cells"] == 1
     assert item["near_miss"]["available"] is False and "컬럼" in item["near_miss"]["reason"]
+
+
+def test_weapons_margin_bins_and_relax_admits_quantify_a_threshold_relaxation(populated: Path) -> None:
+    """임계 마진 census(2026-09-07): '문턱을 x% 완화하면 몇 프레임이 통과하나' — 완화 판단의 유일한
+    정량 근거(0-A: 직관 완화 금지). 빈은 구간이라 각 수치는 **하한**이다."""
+    weapons = _report(populated)["weapons"]
+    by_id = {
+        item["strategy_id"]: item
+        for item in weapons["active"] + weapons["passive"] + weapons["other"]
+    }
+    census = by_id["B_breakout_day"]["near_miss"]
+    top = {(item["detector"], item["reason"]): item for item in census["top"]}
+    # 다이얼이 있는 가드에만 분포가 붙는다
+    assert top[("breakout_acceptance", "acceptance_quality_below_min")]["margin_bins"] == {
+        "0.50-0.80": 1, "0.80-0.95": 2, "0.95-1.00": 2
+    }
+    assert "margin_bins" not in top[("breakout_acceptance", "no_accepted_break")]
+    assert "margin_bins" not in top[("breakout_flow_quality", "uninstrumented")]
+
+    relax = census["relax_admits"]
+    assert relax["available"] is True and relax["over_edge_frames"] == 0
+    assert relax["by_reason"] == [{
+        "detector": "breakout_acceptance",
+        "reason": "acceptance_quality_below_min",
+        "margin_frames": 5,
+        "relax_5pct": 2,    # 0.95-1.00
+        "relax_20pct": 4,   # + 0.80-0.95
+        "relax_50pct": 5,   # + 0.50-0.80
+    }]
+
+
+def test_weapons_relax_admits_excludes_the_over_edge_bin_and_counts_it_separately(tmp_path: Path) -> None:
+    """``>1.00`` = 비율상 통과인데 가드가 발화 — 마진 계약 위반 신호다. 완화 수치에 넣으면 없는 공급을
+    있다고 세는 셈이라 배제하고, 침묵하지 않도록 따로 센다."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    path = _make_scans(data_dir, rows=[
+        ("B_breakout_day", "abstain", False, _utc("2026-09-04T01:05:00+00:00"),
+         {"breakout_acceptance": {"acceptance_quality_below_min": 6}},
+         {"breakout_acceptance":
+          {"acceptance_quality_below_min": {"<0.50": 3, "0.95-1.00": 1, ">1.00": 2}}}),
+    ])
+    section = review.weapons_section(
+        path, _utc("2026-09-04T00:00:00+00:00"), _utc("2026-09-05T00:00:00+00:00"), states={}
+    )
+    (item,) = section["active"] + section["passive"] + section["other"]
+    relax = item["near_miss"]["relax_admits"]
+    assert relax["over_edge_frames"] == 2
+    (entry,) = relax["by_reason"]
+    assert entry["margin_frames"] == 6
+    assert (entry["relax_5pct"], entry["relax_20pct"], entry["relax_50pct"]) == (1, 1, 1)
+
+
+def test_weapons_relax_admits_is_unmeasured_when_only_the_margin_column_is_absent(tmp_path: Path) -> None:
+    """사유 census 만 있는 DB(2026-09-06 코드로 기동)는 near_miss 절을 그대로 내고 마진 절만 미계측."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    path = data_dir / "scan_dispositions.sqlite3"
+    connection = _connect(path)
+    with connection:
+        connection.execute(
+            "CREATE TABLE scan_dispositions (seq INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT,"
+            " strategy_id TEXT, side TEXT, disposition TEXT, reason TEXT, opinion_fired INTEGER,"
+            " first_event_time REAL, last_event_time REAL, near_miss_json TEXT)"
+        )
+        moment = _utc("2026-09-04T01:05:00+00:00").timestamp()
+        connection.execute(
+            "INSERT INTO scan_dispositions (symbol, strategy_id, side, disposition, reason,"
+            " opinion_fired, first_event_time, last_event_time, near_miss_json)"
+            " VALUES (?,?,?,?,?,?,?,?,?)",
+            ("BTCUSDT", "B_breakout_day", "long", "abstain", "r", 0, moment, moment,
+             json.dumps({"breakout_acceptance": {"acceptance_quality_below_min": 5}})),
+        )
+    connection.close()
+    section = review.weapons_section(
+        path, _utc("2026-09-04T00:00:00+00:00"), _utc("2026-09-05T00:00:00+00:00"), states={}
+    )
+    (item,) = section["active"] + section["passive"] + section["other"]
+    census = item["near_miss"]
+    assert census["available"] is True and census["frames"] == 5
+    assert "margin_bins" not in census["top"][0]
+    assert census["relax_admits"]["available"] is False
+    assert "컬럼" in census["relax_admits"]["reason"]

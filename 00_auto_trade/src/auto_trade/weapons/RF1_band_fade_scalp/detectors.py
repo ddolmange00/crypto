@@ -400,7 +400,11 @@ class VwapSigmaBandReversionDetector:
         adx = warmed_wilder_adx(available[:-1], adx_period)
         adx_max = parameter(context, "rf1_vwap_adx_max", 20.0, lower=1.0, upper=100.0)
         if adx is None or adx >= adx_max:  # range gate: trending markets excluded
-            return abstain(context, "adx_unavailable" if adx is None else "adx_above_max")
+            return abstain(
+                context,
+                "adx_unavailable" if adx is None else "adx_above_max",
+                margin=adx_max / adx if adx is not None and adx > 0 else None,
+            )
 
         deviations = parameter(context, "rf1_vwap_deviations", 2.0, lower=0.5, upper=5.0)
         band = vwap_sigma_band(prior, deviations)
@@ -410,14 +414,24 @@ class VwapSigmaBandReversionDetector:
         lower_band, vwap, upper_band = band
         band_half = upper_band - vwap
         min_band_half_pct = parameter(context, "rf1_vwap_min_band_half_pct", 0.0015, lower=0.0, upper=0.1)
-        if band_half < min_band_half_pct * vwap:  # sigma floor: flat regime excluded
-            return abstain(context, "band_half_below_min")
+        min_band_half = min_band_half_pct * vwap
+        if band_half < min_band_half:  # sigma floor: flat regime excluded
+            return abstain(
+                context,
+                "band_half_below_min",
+                margin=band_half / min_band_half if min_band_half > 0 else None,
+            )
 
         climax_mult = parameter(context, "rf1_vwap_climax_mult", 2.0, lower=1.0, upper=10.0)
         avg_vol = self._avg_volume(context, prior, vol_avg_period)
         if avg_vol is None or avg_vol <= 0 or trigger.volume < climax_mult * avg_vol:
             # an absent baseline is already named by ``_avg_volume`` (first reason wins)
-            return abstain(context, "climax_volume_below_min")
+            climax_floor = climax_mult * avg_vol if avg_vol is not None else 0.0
+            return abstain(
+                context,
+                "climax_volume_below_min",
+                margin=trigger.volume / climax_floor if climax_floor > 0 else None,
+            )
 
         # Band boundary parity with the legacy position judgment (legacy vwap.py):
         # long fires only on a strict break below (position "below_2σ" is the

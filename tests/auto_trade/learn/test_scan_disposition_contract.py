@@ -26,6 +26,7 @@ from auto_trade.learn.scan_disposition import (
     CLASSIFIER_CODE_DIGEST,
     DATA_UNUSABLE_REASON_PREFIXES,
     DEFAULT_MAX_OBSERVATION_GAP_SECONDS,
+    NEAR_MISS_MARGIN_BINS,
     NEAR_MISS_OTHER_REASON,
     NEAR_MISS_REASONS_PER_DETECTOR,
     ScanDisposition,
@@ -636,3 +637,145 @@ def test_legacy_store_without_the_column_is_migrated_in_place(tmp_path) -> None:
                  near_miss={"det": "b"}),),
     )
     assert dict(reopened.runs()[0].near_miss["det"]) == {"b": 1}
+
+
+# ── threshold-margin census column (2026-09-07) ──────────────────────────────────────────────────
+
+
+def _margins(store):
+    return [
+        {d: {r: dict(b) for r, b in reasons.items()} for d, reasons in run.near_miss_margin.items()}
+        for run in store.runs()
+    ]
+
+
+def _stream(store, frames):
+    """One record per frame, 30s apart — the same fact, so they compress into a single run."""
+    moment = BASE
+    for index, (near_miss, margin) in enumerate(frames):
+        _tick(
+            store,
+            (
+                _record(
+                    frame_id=f"f{index}",
+                    event_time=moment,
+                    observed_at=moment,
+                    available_at=moment,
+                    near_miss=near_miss,
+                    near_miss_margin=margin,
+                ),
+            ),
+        )
+        moment += timedelta(seconds=30)
+
+
+def test_margins_land_in_the_fixed_bins_and_accumulate_across_a_compressed_run(tmp_path) -> None:
+    """The raw ratio is per-frame and a run keeps only counts, so the BINS are the census key —
+    fixed labels, lower-inclusive, with ``0.95-1.00`` closed at the edge and ``>1.00`` reserved for
+    the contract violation (the ratio says the frame passed, yet the guard fired)."""
+    store = _store(tmp_path)
+    _stream(
+        store,
+        [
+            ({"det": "volume_ratio_below_min"}, {"det": value})
+            for value in (0.2, 0.4999, 0.5, 0.8, 0.94, 0.95, 1.0, 1.2)
+        ],
+    )
+    runs = store.runs()
+    assert len(runs) == 1 and runs[0].observation_count == 8  # margins are not run identity
+    assert _margins(store) == [
+        {
+            "det": {
+                "volume_ratio_below_min": {
+                    "<0.50": 2, "0.50-0.80": 1, "0.80-0.95": 2, "0.95-1.00": 2, ">1.00": 1,
+                }
+            }
+        }
+    ]
+    assert set(NEAR_MISS_MARGIN_BINS) == set(runs[0].near_miss_margin["det"]["volume_ratio_below_min"])
+    # the reason-level census is unchanged: 8 frames of one reason
+    assert dict(runs[0].near_miss["det"]) == {"volume_ratio_below_min": 8}
+
+
+def test_a_margin_is_filed_under_the_frames_own_reason_and_only_for_dialled_guards(tmp_path) -> None:
+    store = _store(tmp_path)
+    _stream(
+        store,
+        [
+            ({"det": "volume_ratio_below_min"}, {"det": 0.9}),
+            # the same detector stopped at a pattern premise instead: a reason, no dial, no margin
+            ({"det": "no_accepted_break"}, {}),
+            ({"det": "volume_ratio_below_min"}, {"det": 0.99}),
+        ],
+    )
+    (margins,) = _margins(store)
+    assert margins == {"det": {"volume_ratio_below_min": {"0.80-0.95": 1, "0.95-1.00": 1}}}
+    assert dict(store.runs()[0].near_miss["det"]) == {
+        "volume_ratio_below_min": 2, "no_accepted_break": 1
+    }
+
+
+def test_a_margin_without_its_near_miss_reason_is_refused() -> None:
+    """The bin map is keyed by reason, so a margin with no reason has no guard to belong to."""
+    with pytest.raises(ValueError, match="no near_miss reason"):
+        _record(near_miss={}, near_miss_margin={"det": 0.5})
+    for broken in (float("nan"), float("inf"), "0.5", True):
+        with pytest.raises(ValueError, match="finite number"):
+            _record(near_miss={"det": "volume_ratio_below_min"}, near_miss_margin={"det": broken})
+
+
+def test_reasons_carrying_margins_share_the_per_detector_other_bucket(tmp_path) -> None:
+    store = _store(tmp_path)
+    _stream(
+        store,
+        [
+            ({"det": f"reason_{index}"}, {"det": 0.9})
+            for index in range(NEAR_MISS_REASONS_PER_DETECTOR + 3)
+        ],
+    )
+    (margins,) = _margins(store)
+    assert len(margins["det"]) == NEAR_MISS_REASONS_PER_DETECTOR + 1
+    assert margins["det"][NEAR_MISS_OTHER_REASON] == {"0.80-0.95": 3}
+
+
+def test_a_frame_without_margins_leaves_the_margin_column_null_and_reads_as_empty(tmp_path) -> None:
+    store = _store(tmp_path)
+    _tick(store, (_record(frame_id="f0", near_miss={"det": "no_accepted_break"}),))
+    assert store.runs()[0].near_miss_margin == {}  # 미계측, not "every frame was far away"
+    connection = sqlite3.connect(str(tmp_path / "sd.sqlite3"))
+    try:
+        assert connection.execute(
+            "SELECT near_miss_margin_json FROM scan_dispositions"
+        ).fetchone() == (None,)
+    finally:
+        connection.close()
+
+
+def test_a_store_written_before_the_margin_column_is_migrated_in_place(tmp_path) -> None:
+    """A file written by the reason-only code (2026-09-06) has ``near_miss_json`` but no margin
+    column; opening it adds the column, keeps every row, and reads the old ones as 미계측."""
+    if sqlite3.sqlite_version_info < (3, 35, 0):
+        pytest.skip("DROP COLUMN needs sqlite >= 3.35")
+    path = tmp_path / "sd.sqlite3"
+    store = SqliteScanDispositionStore(path)
+    _tick(store, (_record(frame_id="f0", near_miss={"det": "a"}, near_miss_margin={"det": 0.9}),))
+    store.close()
+    connection = sqlite3.connect(str(path))
+    try:
+        connection.execute("ALTER TABLE scan_dispositions DROP COLUMN near_miss_margin_json")
+        connection.commit()
+    finally:
+        connection.close()
+    reopened = SqliteScanDispositionStore(path)
+    runs = reopened.runs()
+    assert len(runs) == 1 and runs[0].near_miss_margin == {}
+    assert dict(runs[0].near_miss["det"]) == {"a": 1}  # the reason census survived untouched
+    later = BASE + timedelta(seconds=30)
+    _tick(
+        reopened,
+        (_record(frame_id="f1", event_time=later, observed_at=later, available_at=later,
+                 near_miss={"det": "a"}, near_miss_margin={"det": 0.6}),),
+    )
+    assert {r: dict(b) for r, b in reopened.runs()[0].near_miss_margin["det"].items()} == {
+        "a": {"0.50-0.80": 1}
+    }

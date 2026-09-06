@@ -333,13 +333,17 @@ def test_c2_manifest_is_direction_symmetric_with_exact_four_subtype_detectors() 
 # ── near-miss census (2026-09-06): the stand-down names its guard ─────────────────────────────────
 
 
-def _guard(detector, context: DetectionContext):
+def _guard_trace(detector, context: DetectionContext):
     from auto_trade.strategy.detector import DetectionTrace
 
     trace = DetectionTrace()
     trace.begin(detector.detector_id)
     assert detector.evaluate(replace(context, trace=trace)) is None
-    return trace.reason_for(detector.detector_id)
+    return trace
+
+
+def _guard(detector, context: DetectionContext):
+    return _guard_trace(detector, context).reason_for(detector.detector_id)
 
 
 def test_c2_names_the_guard_that_stopped_it() -> None:
@@ -369,3 +373,35 @@ def test_c2_names_the_guard_that_stopped_it() -> None:
     assert _guard(
         bear, _context(_bear_flag(), parameters={"c2_adx_min": adx + 0.001})
     ) == "adx_below_min"
+
+
+# ── 근접-실패 margin (PLAN #24): 문턱 가드는 **다이얼까지의 거리**도 남긴다 ─────────────
+
+
+def test_c2_reports_how_far_the_trend_strength_was_from_the_dial() -> None:
+    """"ADX 가 모자랐다" 는 카운트만으로는 ``c2_adx_min`` 을 얼마나 풀어야 하는지 말하지 못한다.
+    같은 프레임에 ``measured / threshold`` 를 남기면 "20% 풀면 몇 프레임" 이 계산이 된다."""
+    bear = BearFlagStructureDetector()
+    adx = _wilder_adx(prepend_flat_history(_bear_flag()[:-1], 140), 14)
+    assert adx is not None
+
+    # 다이얼을 상한(100)에 두면 거리는 실측 ADX / 100 그대로다 — fixture 는 92.52...
+    ceiling = _guard_trace(
+        bear, _context(_bear_flag(), parameters={"c2_adx_min": 100.0})
+    )
+    assert ceiling.reason_for(bear.detector_id) == "adx_below_min"
+    assert ceiling.margin_for(bear.detector_id) == pytest.approx(adx / 100.0)
+    assert 0.80 <= ceiling.margin_for(bear.detector_id) < 0.95
+
+    # 가장자리 바로 아래 = 1.0 직전(">1.00" 이 아니다 — 계약 위반 신호를 오염시키지 않는다)
+    edge = _guard_trace(
+        bear, _context(_bear_flag(), parameters={"c2_adx_min": adx + 0.001})
+    )
+    assert edge.reason_for(bear.detector_id) == "adx_below_min"
+    assert edge.margin_for(bear.detector_id) == pytest.approx(adx / (adx + 0.001))
+    assert 0.95 <= edge.margin_for(bear.detector_id) < 1.0
+
+    # 선행추세의 부재는 문턱 미달이 아니라 형상의 부재다 — 거리가 없다
+    absent = _guard_trace(bear, _context(_bear_flag(prior_downtrend=False)))
+    assert absent.reason_for(bear.detector_id) == "no_prior_downtrend"
+    assert absent.margin_for(bear.detector_id) is None

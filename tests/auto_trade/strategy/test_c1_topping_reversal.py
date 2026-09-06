@@ -380,13 +380,17 @@ def test_c1_manifest_is_direction_symmetric_with_exact_six_subtype_detectors() -
 # ── 근접-실패 census (2026-09-06): the stand-down names its guard ─────────────────
 
 
-def _guard(detector, context) -> str | None:
+def _guard_trace(detector, context):
     from auto_trade.strategy.detector import DetectionTrace
 
     trace = DetectionTrace()
     trace.begin(detector.detector_id)
     assert detector.evaluate(replace(context, trace=trace)) is None
-    return trace.reason_for(detector.detector_id)
+    return trace
+
+
+def _guard(detector, context) -> str | None:
+    return _guard_trace(detector, context).reason_for(detector.detector_id)
 
 
 def test_c1_names_the_guard_that_stopped_the_pattern() -> None:
@@ -430,3 +434,40 @@ def test_c1_names_the_guard_that_stopped_the_pattern() -> None:
         ),
     )
     assert _guard(detector, ranging) == "regime_not_usable:range"
+
+
+# ── 근접-실패 margin (PLAN #24): 문턱 가드는 **다이얼까지의 거리**도 남긴다 ─────────────
+
+
+def test_c1_reports_how_far_the_pivot_geometry_was_from_the_dial() -> None:
+    """"쌍봉이 아니었다" 는 카운트만으로는 분리·나이 다이얼을 얼마나 풀어야 하는지 말하지 못한다.
+    봉 수 다이얼은 무차원 비율(measured / threshold)로 남아 "다이얼 N 으로 풀면 몇 프레임" 이 된다.
+
+    손계산: fixture 의 두 고점 피벗은 **15 봉**(index 25 -> 40) 떨어져 있다 — 분리 다이얼을 30 으로
+    두면 거리는 정확히 0.5, 상한(100)으로 두면 0.15 다.
+    """
+    detector = DoubleTopStructureDetector()
+    half = _guard_trace(
+        detector,
+        _context(_double_top(), parameters={"c1_double_min_separation": 30}),
+    )
+    assert half.reason_for(detector.detector_id) == "pivot_separation_below_min"
+    assert half.margin_for(detector.detector_id) == pytest.approx(15 / 30)
+
+    ceiling = _guard_trace(
+        detector,
+        _context(_double_top(), parameters={"c1_double_min_separation": 100}),
+    )
+    assert ceiling.margin_for(detector.detector_id) == pytest.approx(15 / 100)
+
+    # 최대측(피벗 나이) 가드는 threshold / measured 로 뒤집힌다
+    aged = _guard_trace(
+        detector, _context(_double_top(), parameters={"c1_double_max_age": 1})
+    )
+    assert aged.reason_for(detector.detector_id) == "pivot_age_above_max"
+    assert 0.0 < aged.margin_for(detector.detector_id) < 1.0
+
+    # 선행 상승 구간의 부재는 문턱 미달이 아니다 — 거리가 없다
+    absent = _guard_trace(detector, _context(_double_top(prior_uptrend=False)))
+    assert absent.reason_for(detector.detector_id) == "no_prior_uptrend"
+    assert absent.margin_for(detector.detector_id) is None

@@ -419,6 +419,11 @@ class ScanDispositionRecord:
     #: (``StrategyOpinion.detector_abstentions``). Per-frame evidence, not run identity: the store
     #: COUNTS it per run (``near_miss_json``) so a compressed run keeps every frame's reason.
     near_miss: Mapping[str, str] = field(default_factory=dict)
+    #: Threshold-margin census (2026-09-07): detector_id -> how far THIS frame was from the dial the
+    #: guard named in ``near_miss`` compared against (1.0 = the edge). Only guards that HAVE a dial
+    #: state one, so these keys are a subset of ``near_miss``'s. The store BINS it per run
+    #: (``near_miss_margin_json``) — the raw ratio is per-frame and a run can only keep counts.
+    near_miss_margin: Mapping[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "symbol", _text(self.symbol, "symbol").upper())
@@ -499,6 +504,24 @@ class ScanDispositionRecord:
             detail[_text(key, "detail key")] = str(value)[:_MAX_DETAIL_TEXT]
         object.__setattr__(self, "detail", MappingProxyType(detail))
 
+        margins = {}
+        for key, value in dict(self.near_miss_margin).items():
+            detector_id = _text(key, "near_miss_margin detector_id")
+            # A margin is the distance from the dial of the guard named in ``near_miss``; without
+            # that reason it belongs to no guard, so it is refused rather than filed under a
+            # fabricated key (the bin map is keyed by reason).
+            if detector_id not in self.near_miss:
+                raise ValueError("near_miss_margin covers a detector with no near_miss reason")
+            numeric = (
+                float(value)
+                if isinstance(value, (int, float)) and not isinstance(value, bool)
+                else None
+            )
+            if numeric is None or not math.isfinite(numeric):
+                raise ValueError("near_miss_margin values must be a finite number")
+            margins[detector_id] = numeric
+        object.__setattr__(self, "near_miss_margin", MappingProxyType(margins))
+
     @property
     def cell(self) -> Tuple[str, str, str]:
         """The denominator cell this record covers: ``(symbol, strategy_id, side)``."""
@@ -556,6 +579,10 @@ class ScanDispositionAsOf:
     #: detector_id -> {reason: frames} accumulated over the run (``None`` column on legacy rows
     #: reads as an empty mapping = 미계측, never as "no near miss").
     near_miss: Mapping[str, Mapping[str, int]] = field(default_factory=dict)
+    #: detector_id -> {reason: {margin bin: frames}} accumulated over the run — the same frames as
+    #: ``near_miss`` restricted to the guards that HAVE a dial, bucketed by distance from it
+    #: (:data:`NEAR_MISS_MARGIN_BINS`). Legacy/absent column reads as an empty mapping = 미계측.
+    near_miss_margin: Mapping[str, Mapping[str, Mapping[str, int]]] = field(default_factory=dict)
 
     @property
     def cell(self) -> Tuple[str, str, str]:
@@ -604,6 +631,10 @@ class ScanDispositionRun:
     #: detector_id -> {reason: frames} accumulated over the run (``None`` column on legacy rows
     #: reads as an empty mapping = 미계측, never as "no near miss").
     near_miss: Mapping[str, Mapping[str, int]] = field(default_factory=dict)
+    #: detector_id -> {reason: {margin bin: frames}} accumulated over the run — the same frames as
+    #: ``near_miss`` restricted to the guards that HAVE a dial, bucketed by distance from it
+    #: (:data:`NEAR_MISS_MARGIN_BINS`). Legacy/absent column reads as an empty mapping = 미계측.
+    near_miss_margin: Mapping[str, Mapping[str, Mapping[str, int]]] = field(default_factory=dict)
 
     @property
     def cell(self) -> Tuple[str, str, str]:
@@ -804,7 +835,7 @@ _RUN_COLUMNS = """
     last_frame_id, last_event_time, last_observed_at, last_available_at, observation_count,
     config_digest, code_digest, arsenal_digest, capture_session_id, first_opinion_id,
     first_scenario_id, first_input_digest, first_detection_count, first_group_scores_json,
-    first_detail_json, near_miss_json
+    first_detail_json, near_miss_json, near_miss_margin_json
 """
 
 
@@ -903,6 +934,12 @@ class SqliteScanDispositionStore:
                 # the reader renders as an empty mapping — "not measured", not "nothing missed".
                 connection.execute(
                     "ALTER TABLE scan_dispositions ADD COLUMN near_miss_json TEXT"
+                )
+            if "near_miss_margin_json" not in columns:
+                # 2026-09-07 threshold-margin census: the same DDL append, on its OWN column so a
+                # file written by the reason-only code keeps every row and reads as 미계측 here.
+                connection.execute(
+                    "ALTER TABLE scan_dispositions ADD COLUMN near_miss_margin_json TEXT"
                 )
             install_capture_receipt_schema(connection)
         finally:
@@ -1011,7 +1048,7 @@ class SqliteScanDispositionStore:
                         UPDATE scan_dispositions
                         SET last_frame_id = ?, last_event_time = ?, last_observed_at = ?,
                             last_available_at = ?, observation_count = observation_count + 1,
-                            near_miss_json = ?
+                            near_miss_json = ?, near_miss_margin_json = ?
                         WHERE seq = ?
                         """,
                         (
@@ -1020,6 +1057,9 @@ class SqliteScanDispositionStore:
                             record.observed_at.timestamp(),
                             record.available_at.timestamp(),
                             _near_miss_json(_near_miss_counts(row["near_miss_json"], record)),
+                            _near_miss_margin_json(
+                                _near_miss_margin_counts(row["near_miss_margin_json"], record)
+                            ),
                             row["seq"],
                         ),
                     )
@@ -1126,9 +1166,9 @@ class SqliteScanDispositionStore:
                     last_available_at, observation_count, config_digest, code_digest,
                     arsenal_digest, capture_session_id, first_opinion_id, first_scenario_id,
                     first_input_digest, first_detection_count, first_group_scores_json,
-                    first_detail_json, near_miss_json
+                    first_detail_json, near_miss_json, near_miss_margin_json
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1,
-                          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record.symbol,
@@ -1159,6 +1199,7 @@ class SqliteScanDispositionStore:
                     _canonical_json(dict(record.group_scores)) if record.group_scores else None,
                     _canonical_json(dict(record.detail)) if record.detail else None,
                     _near_miss_json(_near_miss_counts(None, record)),
+                    _near_miss_margin_json(_near_miss_margin_counts(None, record)),
                 ),
             ).rowcount
             > 0
@@ -1516,6 +1557,91 @@ def _near_miss_json(counts: Mapping[str, Mapping[str, int]]) -> Optional[str]:
     return _canonical_json({d: dict(r) for d, r in counts.items()}) if counts else None
 
 
+#: The FIXED margin bins (2026-09-07). Fixed because they are a census key: a run's counters are
+#: merged across restarts and code versions, so a boundary that moved would silently mix two
+#: populations. Lower-inclusive, upper-exclusive — except the last named bin, which is CLOSED at
+#: 1.00: ``>1.00`` names a strict inequality and it is the contract-violation signal (the ratio says
+#: the frame passed yet the guard fired — an inverted or mis-paired margin), while a margin of
+#: exactly 1.00 is a guard sitting ON its dial (a ``<=`` comparison at its edge), which is a
+#: legitimate near miss and belongs with the 5%-relaxation bucket.
+NEAR_MISS_MARGIN_BINS = ("<0.50", "0.50-0.80", "0.80-0.95", "0.95-1.00", ">1.00")
+
+
+def _margin_bin(margin: float) -> str:
+    """The fixed bin a distance-from-dial ratio falls in (1.0 = the guard's edge)."""
+    if margin > 1.0:
+        return NEAR_MISS_MARGIN_BINS[4]
+    if margin >= 0.95:
+        return NEAR_MISS_MARGIN_BINS[3]
+    if margin >= 0.80:
+        return NEAR_MISS_MARGIN_BINS[2]
+    if margin >= 0.50:
+        return NEAR_MISS_MARGIN_BINS[1]
+    return NEAR_MISS_MARGIN_BINS[0]
+
+
+def _near_miss_margin_mapping(
+    encoded: str | None,
+) -> Mapping[str, Mapping[str, Mapping[str, int]]]:
+    """Decode a run's ``near_miss_margin_json`` (``None`` = not measured -> empty mapping)."""
+    if not encoded:
+        return MappingProxyType({})
+    decoded = json.loads(encoded)
+    return MappingProxyType(
+        {
+            str(detector): MappingProxyType(
+                {
+                    str(reason): MappingProxyType(
+                        {str(label): int(frames) for label, frames in bins.items()}
+                    )
+                    for reason, bins in reasons.items()
+                }
+            )
+            for detector, reasons in decoded.items()
+        }
+    )
+
+
+def _near_miss_margin_counts(
+    existing: str | None, record: ScanDispositionRecord
+) -> dict[str, dict[str, dict[str, int]]]:
+    """``existing`` bin counters + this frame's margins (one frame adds 1 to ONE bin per detector).
+
+    The reason level is the frame's own ``near_miss`` code for that detector and carries the same
+    per-detector cap as :func:`_near_miss_counts`, so a detector emitting value-bearing reasons
+    cannot grow the row without bound here either.
+    """
+    counts: dict[str, dict[str, dict[str, int]]] = (
+        {}
+        if not existing
+        else {
+            detector: {reason: dict(bins) for reason, bins in reasons.items()}
+            for detector, reasons in json.loads(existing).items()
+        }
+    )
+    for detector_id, margin in record.near_miss_margin.items():
+        reasons = counts.setdefault(str(detector_id), {})
+        key = str(record.near_miss[detector_id])
+        if key not in reasons and len(reasons) >= NEAR_MISS_REASONS_PER_DETECTOR:
+            key = NEAR_MISS_OTHER_REASON
+        bins = reasons.setdefault(key, {})
+        label = _margin_bin(float(margin))
+        bins[label] = bins.get(label, 0) + 1
+    return counts
+
+
+def _near_miss_margin_json(
+    counts: Mapping[str, Mapping[str, Mapping[str, int]]]
+) -> str | None:
+    return (
+        _canonical_json(
+            {d: {r: dict(b) for r, b in reasons.items()} for d, reasons in counts.items()}
+        )
+        if counts
+        else None
+    )
+
+
 def _same_fact(row: sqlite3.Row, record: ScanDispositionRecord) -> bool:
     """Whether ``record`` states the SAME durable fact as an existing run row.
 
@@ -1570,6 +1696,7 @@ def _evidence(row: sqlite3.Row) -> dict:
             {} if row["first_detail_json"] is None else json.loads(row["first_detail_json"])
         ),
         "near_miss": _near_miss_mapping(row["near_miss_json"]),
+        "near_miss_margin": _near_miss_margin_mapping(row["near_miss_margin_json"]),
     }
 
 

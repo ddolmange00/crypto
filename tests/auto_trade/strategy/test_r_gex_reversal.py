@@ -593,7 +593,7 @@ def test_the_detector_anchor_declaration_is_factual() -> None:
 _DEFAULT_FACT = object()
 
 
-def _guard(*, series=None, fact=_DEFAULT_FACT, **snapshot_kwargs) -> str | None:
+def _guard_trace(*, series=None, fact=_DEFAULT_FACT, spec=SPEC, **snapshot_kwargs):
     from auto_trade.strategy.detector import DetectionTrace
 
     trace = DetectionTrace()
@@ -602,10 +602,17 @@ def _guard(*, series=None, fact=_DEFAULT_FACT, **snapshot_kwargs) -> str | None:
         m15=series if series is not None else _short_series(), **snapshot_kwargs
     )
     context = replace(
-        _context(snapshot, _fact() if fact is _DEFAULT_FACT else fact), trace=trace
+        _context(snapshot, _fact() if fact is _DEFAULT_FACT else fact, spec=spec),
+        trace=trace,
     )
     assert GexExpiryPinFadeDetector().evaluate(context) is None
-    return trace.reason_for(_DETECTOR_ID)
+    return trace
+
+
+def _guard(*, series=None, fact=_DEFAULT_FACT, **snapshot_kwargs) -> str | None:
+    return _guard_trace(series=series, fact=fact, **snapshot_kwargs).reason_for(
+        _DETECTOR_ID
+    )
 
 
 def test_r_gex_names_the_guard_that_stopped_it() -> None:
@@ -640,3 +647,38 @@ def test_r_gex_names_the_guard_that_stopped_it() -> None:
         _guard(fact=None, overlays=frozenset({MarketOverlay.CONTAGION}))
         == "blocked_overlay"
     )
+
+
+# -- near-miss margin (PLAN #24): a threshold guard also records its distance to the dial --------
+
+
+def test_r_gex_reports_how_far_the_read_was_from_each_dial() -> None:
+    """R is fact-gated, so its census is dominated by absences — but its three THRESHOLD guards
+    (displacement floor, expiry window, wall notional) are dials, and a dial is only arguable with
+    the distance attached.
+
+    Hand-computed from the fixtures: the pin is 100.0, so a 100.40 close is 0.40% displaced against
+    the 0.50% floor (=0.80); an expiry 24.5h out is read against the 24h window (=24/24.5); a wall
+    notional of 1.2e8 against a 2.4e8 floor is exactly 0.50.
+    """
+    displaced = _guard_trace(
+        series=_short_series(trigger=(100.60, 100.70, 100.35, 100.40))
+    )
+    assert displaced.reason_for(_DETECTOR_ID) == "displacement_below_min"
+    assert displaced.margin_for(_DETECTOR_ID) == pytest.approx(0.004 / 0.005)
+
+    late = _guard_trace(fact=_fact(max_pain_expiry=NOW + timedelta(hours=24.5)))
+    assert late.reason_for(_DETECTOR_ID) == "time_to_expiry_above_max"
+    assert late.margin_for(_DETECTOR_ID) == pytest.approx(24.0 / 24.5)
+
+    thin = _guard_trace(
+        fact=_fact(dominant_wall_notional=1.2e8),
+        spec=replace(SPEC, parameters={**SPEC.parameters, "gex_min_wall_notional": 2.4e8}),
+    )
+    assert thin.reason_for(_DETECTOR_ID) == "wall_notional_below_min"
+    assert thin.margin_for(_DETECTOR_ID) == pytest.approx(0.50)
+
+    # an absent fact is an absence, not a distance
+    missing = _guard_trace(fact=None)
+    assert missing.reason_for(_DETECTOR_ID) == "gamma_pin_fact_missing"
+    assert missing.margin_for(_DETECTOR_ID) is None

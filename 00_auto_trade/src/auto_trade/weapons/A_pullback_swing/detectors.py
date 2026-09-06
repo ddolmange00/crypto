@@ -122,7 +122,11 @@ class PullbackStructureDetector:
             ),
         )
         if quality < minimum:
-            return abstain(context, "structure_quality_below_min")
+            return abstain(
+                context,
+                "structure_quality_below_min",
+                margin=quality / minimum if minimum > 0 else None,
+            )
         return detection(
             context,
             detector_id=self.detector_id,

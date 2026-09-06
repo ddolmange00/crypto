@@ -270,6 +270,11 @@ def _common(context: DetectionContext):
             else "adx_unavailable"
             if adx is None
             else "adx_below_min",
+            margin=(
+                adx / config.adx_min
+                if atr is not None and adx is not None and config.adx_min > 0
+                else None
+            ),
         )
     fingerprint = pattern_config_fingerprint(context.strategy.parameters, _CONFIG_NAMES)
     return fit, series[-1], atr, adx, config, fingerprint
@@ -470,13 +475,22 @@ class BearFlagStructureDetector:
         if not _prior_downtrend(fit, pole_start, config, atr):
             return abstain(context, "no_prior_downtrend")
         pole_length = fit[pole_start].close - fit[pole_end].close
-        if pole_length < config.flag_pole_min_atr * atr:
-            return abstain(context, "pole_below_min")
+        pole_minimum = config.flag_pole_min_atr * atr
+        if pole_length < pole_minimum:
+            return abstain(
+                context,
+                "pole_below_min",
+                margin=pole_length / pole_minimum if pole_minimum > 0 else None,
+            )
         flag = fit[flag_start:]
-        if max(item.high for item in flag) - min(item.low for item in flag) > (
-            config.flag_max_range_atr * atr
-        ):
-            return abstain(context, "flag_range_above_max")
+        flag_range = max(item.high for item in flag) - min(item.low for item in flag)
+        flag_range_limit = config.flag_max_range_atr * atr
+        if flag_range > flag_range_limit:
+            return abstain(
+                context,
+                "flag_range_above_max",
+                margin=flag_range_limit / flag_range if flag_range > 0 else None,
+            )
 
         confirmation_index = len(fit) - 1
         upper_pivots = (
@@ -508,10 +522,14 @@ class BearFlagStructureDetector:
             return abstain(context, "pattern_line_unfit")
         if upper.slope_per_bar < 0 or lower.slope_per_bar < 0:
             return abstain(context, "flag_not_counter_trend")
-        if abs(upper.slope_per_bar - lower.slope_per_bar) > (
-            config.flag_parallel_tolerance_atr * atr
-        ):
-            return abstain(context, "flag_lines_not_parallel")
+        slope_gap = abs(upper.slope_per_bar - lower.slope_per_bar)
+        parallel_tolerance = config.flag_parallel_tolerance_atr * atr
+        if slope_gap > parallel_tolerance:
+            return abstain(
+                context,
+                "flag_lines_not_parallel",
+                margin=parallel_tolerance / slope_gap if slope_gap > 0 else None,
+            )
         neckline = lower.value_at(len(fit))
         invalidation = upper.value_at(len(fit))
         if invalidation <= neckline or trigger.close >= neckline - line_tolerance:
@@ -592,10 +610,14 @@ class DescendingTriangleStructureDetector:
         lows = lows[-4:]
         if not all(left.price > right.price for left, right in zip(highs, highs[1:])):
             return abstain(context, "highs_not_descending")
-        if max(item.price for item in lows) - min(item.price for item in lows) > (
-            config.triangle_low_tolerance_atr * atr
-        ):
-            return abstain(context, "lows_not_flat")
+        low_spread = max(item.price for item in lows) - min(item.price for item in lows)
+        low_flat_tolerance = config.triangle_low_tolerance_atr * atr
+        if low_spread > low_flat_tolerance:
+            return abstain(
+                context,
+                "lows_not_flat",
+                margin=low_flat_tolerance / low_spread if low_spread > 0 else None,
+            )
         formation_start = min(highs[0].source_index, lows[0].source_index)
         if not _prior_downtrend(fit, formation_start, config, atr):
             return abstain(context, "no_prior_downtrend")
@@ -621,17 +643,44 @@ class DescendingTriangleStructureDetector:
         support_limit = config.triangle_support_slope_atr * atr
         resistance_limit = config.triangle_resistance_slope_atr * atr
         if abs(lower.slope_per_bar) >= support_limit:
-            return abstain(context, "support_not_flat")
+            return abstain(
+                context,
+                "support_not_flat",
+                margin=(
+                    support_limit / abs(lower.slope_per_bar)
+                    if lower.slope_per_bar
+                    else None
+                ),
+            )
         if upper.slope_per_bar > -resistance_limit:
-            return abstain(context, "resistance_not_descending")
+            # min side on the DESCENT rate: the line must fall at least ``resistance_limit``/bar
+            return abstain(
+                context,
+                "resistance_not_descending",
+                margin=(
+                    -upper.slope_per_bar / resistance_limit
+                    if resistance_limit > 0
+                    else None
+                ),
+            )
         apex = pattern_apex_index(upper, lower)
         latest_pivot = max(item.source_index for item in highs + lows)
-        if (
-            apex is None
-            or apex <= latest_pivot
-            or apex > len(fit) - 1 + config.apex_max_horizon_bars
-        ):
-            return abstain(context, "apex_out_of_horizon")
+        apex_horizon_limit = len(fit) - 1 + config.apex_max_horizon_bars
+        if apex is None or apex <= latest_pivot or apex > apex_horizon_limit:
+            # only the horizon dial carries a ratio — a missing or backward apex is not a
+            # threshold miss, so those two causes report no margin
+            apex_distance = apex - (len(fit) - 1) if apex is not None else 0.0
+            return abstain(
+                context,
+                "apex_out_of_horizon",
+                margin=(
+                    config.apex_max_horizon_bars / apex_distance
+                    if apex is not None
+                    and apex > apex_horizon_limit
+                    and apex_distance > 0
+                    else None
+                ),
+            )
         neckline = lower.value_at(len(fit))
         invalidation = upper.value_at(len(fit))
         if invalidation <= neckline or trigger.close >= neckline - line_tolerance:
@@ -698,13 +747,22 @@ class BullFlagStructureDetector:
         if not _prior_uptrend(fit, pole_start, config, atr):
             return abstain(context, "no_prior_uptrend")
         pole_length = fit[pole_end].close - fit[pole_start].close
-        if pole_length < config.flag_pole_min_atr * atr:
-            return abstain(context, "pole_below_min")
+        pole_minimum = config.flag_pole_min_atr * atr
+        if pole_length < pole_minimum:
+            return abstain(
+                context,
+                "pole_below_min",
+                margin=pole_length / pole_minimum if pole_minimum > 0 else None,
+            )
         flag = fit[flag_start:]
-        if max(item.high for item in flag) - min(item.low for item in flag) > (
-            config.flag_max_range_atr * atr
-        ):
-            return abstain(context, "flag_range_above_max")
+        flag_range = max(item.high for item in flag) - min(item.low for item in flag)
+        flag_range_limit = config.flag_max_range_atr * atr
+        if flag_range > flag_range_limit:
+            return abstain(
+                context,
+                "flag_range_above_max",
+                margin=flag_range_limit / flag_range if flag_range > 0 else None,
+            )
         confirmation_index = len(fit) - 1
         upper_pivots = (
             _pivot_at(fit, flag_start, PatternPivotKind.HIGH, confirmation_index),
@@ -735,10 +793,14 @@ class BullFlagStructureDetector:
             return abstain(context, "pattern_line_unfit")
         if upper.slope_per_bar > 0 or lower.slope_per_bar > 0:
             return abstain(context, "flag_not_counter_trend")
-        if abs(upper.slope_per_bar - lower.slope_per_bar) > (
-            config.flag_parallel_tolerance_atr * atr
-        ):
-            return abstain(context, "flag_lines_not_parallel")
+        slope_gap = abs(upper.slope_per_bar - lower.slope_per_bar)
+        parallel_tolerance = config.flag_parallel_tolerance_atr * atr
+        if slope_gap > parallel_tolerance:
+            return abstain(
+                context,
+                "flag_lines_not_parallel",
+                margin=parallel_tolerance / slope_gap if slope_gap > 0 else None,
+            )
         neckline = upper.value_at(len(fit))
         invalidation = lower.value_at(len(fit))
         if invalidation >= neckline or trigger.close <= neckline + line_tolerance:
@@ -815,10 +877,14 @@ class AscendingTriangleStructureDetector:
         lows = lows[-4:]
         if not all(left.price < right.price for left, right in zip(lows, lows[1:])):
             return abstain(context, "lows_not_ascending")
-        if max(item.price for item in highs) - min(item.price for item in highs) > (
-            config.triangle_low_tolerance_atr * atr
-        ):
-            return abstain(context, "highs_not_flat")
+        high_spread = max(item.price for item in highs) - min(item.price for item in highs)
+        high_flat_tolerance = config.triangle_low_tolerance_atr * atr
+        if high_spread > high_flat_tolerance:
+            return abstain(
+                context,
+                "highs_not_flat",
+                margin=high_flat_tolerance / high_spread if high_spread > 0 else None,
+            )
         formation_start = min(highs[0].source_index, lows[0].source_index)
         if not _prior_uptrend(fit, formation_start, config, atr):
             return abstain(context, "no_prior_uptrend")
@@ -844,17 +910,41 @@ class AscendingTriangleStructureDetector:
         flat_limit = config.triangle_support_slope_atr * atr
         rising_limit = config.triangle_resistance_slope_atr * atr
         if abs(upper.slope_per_bar) >= flat_limit:
-            return abstain(context, "resistance_not_flat")
+            return abstain(
+                context,
+                "resistance_not_flat",
+                margin=(
+                    flat_limit / abs(upper.slope_per_bar)
+                    if upper.slope_per_bar
+                    else None
+                ),
+            )
         if lower.slope_per_bar < rising_limit:
-            return abstain(context, "support_not_rising")
+            return abstain(
+                context,
+                "support_not_rising",
+                margin=(
+                    lower.slope_per_bar / rising_limit if rising_limit > 0 else None
+                ),
+            )
         apex = pattern_apex_index(upper, lower)
         latest_pivot = max(item.source_index for item in highs + lows)
-        if (
-            apex is None
-            or apex <= latest_pivot
-            or apex > len(fit) - 1 + config.apex_max_horizon_bars
-        ):
-            return abstain(context, "apex_out_of_horizon")
+        apex_horizon_limit = len(fit) - 1 + config.apex_max_horizon_bars
+        if apex is None or apex <= latest_pivot or apex > apex_horizon_limit:
+            # only the horizon dial carries a ratio — a missing or backward apex is not a
+            # threshold miss, so those two causes report no margin
+            apex_distance = apex - (len(fit) - 1) if apex is not None else 0.0
+            return abstain(
+                context,
+                "apex_out_of_horizon",
+                margin=(
+                    config.apex_max_horizon_bars / apex_distance
+                    if apex is not None
+                    and apex > apex_horizon_limit
+                    and apex_distance > 0
+                    else None
+                ),
+            )
         neckline = upper.value_at(len(fit))
         invalidation = lower.value_at(len(fit))
         if invalidation >= neckline or trigger.close <= neckline + line_tolerance:

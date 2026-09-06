@@ -162,7 +162,7 @@ def test_a_setup_whose_latest_bar_still_sits_inside_the_extension_cap_fires() ->
 # ── near-miss census (2026-09-06): the stand-down names its guard ─────────────────────────────────
 
 
-def _guard(detector, context) -> str | None:
+def _guard_trace(detector, context):
     from dataclasses import replace
 
     from auto_trade.strategy.detector import DetectionTrace
@@ -170,7 +170,11 @@ def _guard(detector, context) -> str | None:
     trace = DetectionTrace()
     trace.begin(detector.detector_id)
     assert detector.evaluate(replace(context, trace=trace)) is None
-    return trace.reason_for(detector.detector_id)
+    return trace
+
+
+def _guard(detector, context) -> str | None:
+    return _guard_trace(detector, context).reason_for(detector.detector_id)
 
 
 def test_b_names_no_accepted_break_when_the_setup_premise_is_absent() -> None:
@@ -197,3 +201,32 @@ def test_b_flow_detector_names_the_volume_ratio_when_the_break_bar_was_quiet() -
         _guard(BreakoutFlowQualityDetector(), _context(closes, lows, highs, quiet))
         == "volume_ratio_below_min"
     )
+
+
+def test_b_volume_guard_states_how_far_the_break_bar_was_from_the_ratio_dial() -> None:
+    """PLAN #24 — 근접-실패에 **거리**를 붙인다: 라이브 census 에서 B 의 44% 가 이 가드에서
+    멈췄지만 "얼마나 모자랐나"가 없어 ``breakout_volume_ratio`` 완화 효과를 셀 수 없었다.
+
+    margin = 측정/임계(하한 가드): 돌파봉 볼륨 100 / (중앙값 100 x 1.5) = 0.667 — 1.5배 완화가
+    필요하다는 뜻이고 ``0.50-0.80`` 빈에 들어간다. 다이얼이 없는 가드는 비율을 지어내지 않는다.
+    """
+    import pytest
+
+    closes, lows, highs, volumes = _immediate_retest()
+    quiet = list(volumes)
+    quiet[-2] = 100.0  # 돌파봉이 baseline 볼륨 -> ratio 1.0 < 1.5
+    flow = BreakoutFlowQualityDetector()
+    trace = _guard_trace(flow, _context(closes, lows, highs, quiet))
+    assert trace.reason_for(flow.detector_id) == "volume_ratio_below_min"
+    assert trace.margin_for(flow.detector_id) == pytest.approx(1.0 / 1.5)
+
+    # 셋업 전제 자체의 부재(기하 탐색)는 다이얼 비교가 아니다 -> margin 없음.
+    filler = _RETEST_SCAN_BARS + 1
+    absent = _context(
+        closes + [101.6] * filler, lows + [101.4] * filler, highs + [101.9] * filler,
+        volumes + [100.0] * filler,
+    )
+    structure = BreakoutAcceptanceDetector()
+    premise = _guard_trace(structure, absent)
+    assert premise.reason_for(structure.detector_id) == "no_accepted_break"
+    assert premise.margin_for(structure.detector_id) is None

@@ -270,8 +270,13 @@ class TrendlineBounceDetector:
         if len(fit) < volume_lookback:
             return abstain(context, "window_below_minimum")
         baseline = sum(bar.volume for bar in fit[-volume_lookback:]) / volume_lookback
-        if baseline <= 0 or trigger.volume < baseline * volume_ratio_minimum:
-            return abstain(context, "volume_ratio_below_min")
+        volume_floor = baseline * volume_ratio_minimum
+        if baseline <= 0 or trigger.volume < volume_floor:
+            return abstain(
+                context,
+                "volume_ratio_below_min",
+                margin=trigger.volume / volume_floor if volume_floor > 0 else None,
+            )
 
         reference = fit[-1].close
         tolerance_log = fit_tolerance * atr / reference

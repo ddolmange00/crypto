@@ -255,7 +255,20 @@ def _shape(context: DetectionContext, series: Sequence[CandleBar], config: _Conf
     range_atr = span / atr
     # body too small, or the bar's ATR-relative range is outside the controlled-impulse band
     if body_ratio < config.min_body_ratio or not config.min_range_atr <= range_atr <= config.max_range_atr:
-        return abstain(context, "impulse_shape_out_of_band")
+        # Compound band: admitting this bar has to clear EVERY violated bound, so the reported
+        # margin is the smallest (binding) sub-ratio — a lower bound on "how far from the dials".
+        shape_ratios = []
+        if body_ratio < config.min_body_ratio and config.min_body_ratio > 0:
+            shape_ratios.append(body_ratio / config.min_body_ratio)
+        if range_atr < config.min_range_atr and config.min_range_atr > 0:
+            shape_ratios.append(range_atr / config.min_range_atr)
+        if range_atr > config.max_range_atr and range_atr > 0:
+            shape_ratios.append(config.max_range_atr / range_atr)
+        return abstain(
+            context,
+            "impulse_shape_out_of_band",
+            margin=min(shape_ratios) if shape_ratios else None,
+        )
     if trigger.close > origin_high and trigger.close > trigger.open:
         side = Side.LONG
         counter_wick_ratio = (trigger.high - trigger.close) / span
@@ -265,7 +278,15 @@ def _shape(context: DetectionContext, series: Sequence[CandleBar], config: _Conf
     else:
         return abstain(context, "no_impulse_breakout")
     if counter_wick_ratio > config.max_counter_wick_ratio:
-        return abstain(context, "counter_wick_above_max")
+        return abstain(
+            context,
+            "counter_wick_above_max",
+            margin=(
+                config.max_counter_wick_ratio / counter_wick_ratio
+                if counter_wick_ratio > 0
+                else None
+            ),
+        )
     return side, trigger, origin, atr, origin_low, origin_high, body_ratio, range_atr, counter_wick_ratio
 
 
@@ -417,12 +438,23 @@ class MomentumBurstTrendDetector:
         adx_value, plus_di, minus_di = direction
         long_ok = previous_hist < 0 < current_hist and previous_k < previous_d and current_k > current_d and plus_di > minus_di
         short_ok = previous_hist > 0 > current_hist and previous_k > previous_d and current_k < current_d and minus_di > plus_di
-        if not config.stoch_low <= current_k <= config.stoch_high or adx_value < config.adx_minimum:
+        stoch_out_of_band = not config.stoch_low <= current_k <= config.stoch_high
+        if stoch_out_of_band or adx_value < config.adx_minimum:
+            if stoch_out_of_band:
+                # two-sided band — the ratio toward the edge %K would have to cross back over
+                margin = (
+                    current_k / config.stoch_low
+                    if current_k < config.stoch_low and config.stoch_low > 0
+                    else (config.stoch_high / current_k if current_k > 0 else None)
+                )
+            else:
+                margin = (
+                    adx_value / config.adx_minimum if config.adx_minimum > 0 else None
+                )
             return abstain(
                 context,
-                "stoch_out_of_band"
-                if not config.stoch_low <= current_k <= config.stoch_high
-                else "adx_below_min",
+                "stoch_out_of_band" if stoch_out_of_band else "adx_below_min",
+                margin=margin,
             )
         if (side is Side.LONG and not long_ok) or (side is Side.SHORT and not short_ok):
             return abstain(context, "no_momentum_transition")
@@ -512,7 +544,16 @@ class MomentumBurstFlowDetector:
             return abstain(context, "trigger_volume_unavailable")
         rvol = trigger.volume / baseline
         if not config.rvol_minimum <= rvol <= config.rvol_maximum:
-            return abstain(context, "rvol_out_of_band")
+            # two-sided band — the ratio toward the edge RVOL would have to cross back over
+            return abstain(
+                context,
+                "rvol_out_of_band",
+                margin=(
+                    rvol / config.rvol_minimum
+                    if rvol < config.rvol_minimum and config.rvol_minimum > 0
+                    else (config.rvol_maximum / rvol if rvol > 0 else None)
+                ),
+            )
         expiry = trigger.close_time + timedelta(seconds=config.ttl_seconds)
         if expiry <= context.evaluated_at:
             return abstain(context, "trigger_bar_expired")

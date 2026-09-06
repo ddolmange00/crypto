@@ -871,14 +871,18 @@ def test_confirmation_key_is_the_closed_reclaim_not_mark_inside():
 # ── near-miss census (2026-09-06): each fixture's blocking guard is NAMED on the trace ──────────
 
 
-def _guard(**kwargs) -> str | None:
+def _guard_trace(**kwargs):
     from auto_trade.strategy.detector import DetectionTrace
 
     trace = DetectionTrace()
     trace.begin("a6_breakdown_short_structure")
     context = DetectionContext(_snapshot(**kwargs), _book(), SPEC, NOW, trace=trace)
     assert BreakdownShortStructureDetector().evaluate(context) is None
-    return trace.reason_for("a6_breakdown_short_structure")
+    return trace
+
+
+def _guard(**kwargs) -> str | None:
+    return _guard_trace(**kwargs).reason_for("a6_breakdown_short_structure")
 
 
 def test_a6_names_the_guard_that_stopped_the_short() -> None:
@@ -890,3 +894,28 @@ def test_a6_names_the_guard_that_stopped_the_short() -> None:
     assert _guard(h1=_h1_up) == "h1_trend_against"
     assert _guard(h4=_h4_bull_block) == "h4_not_aligned"
     assert _guard(regime=MarketRegime.RANGE) == "regime_not_usable:range"
+
+
+def test_a6_threshold_guards_state_how_far_the_frame_was_from_the_dial() -> None:
+    """PLAN #24: the census named the guard; the margin says how far the dial was.
+
+    ``margin`` is the guard's own ratio (measured/threshold for a floor, threshold/measured for a
+    cap), so "relax ``a6_rsi_short_min`` by 5%" becomes a countable question instead of a guess.
+    A guard with no dial (a structural comparison) states no ratio — never a fabricated 1.0.
+    """
+    detector_id = "a6_breakdown_short_structure"
+    bounce = _guard_trace(m15=_m15_no_bounce)
+    assert bounce.reason_for(detector_id) == "bounce_leg_too_small"
+    # probed leg 0.01989 ATR / the 1.0 ATR floor -> deep inside the "<0.50" bin
+    assert bounce.margin_for(detector_id) == pytest.approx(0.0198873 / 1.0, rel=1e-4)
+    assert 0.0 < bounce.margin_for(detector_id) < 0.10
+
+    rsi = _guard_trace(m15=_m15_rsi_block)
+    assert rsi.reason_for(detector_id) == "rsi_too_extended"
+    # probed Wilder RSI(14) 28.861 / the 30.0 floor: a ~4% relaxation would admit this frame
+    assert rsi.margin_for(detector_id) == pytest.approx(28.8608 / 30.0, rel=1e-5)
+    assert 0.90 < rsi.margin_for(detector_id) < 1.0
+
+    structural = _guard_trace(m15=_m15_no_breakdown)
+    assert structural.reason_for(detector_id) == "no_mean_break"
+    assert structural.margin_for(detector_id) is None  # close vs mean carries no dial

@@ -683,3 +683,36 @@ def test_rf3_declares_two_typed_field_requirements_and_the_bar_flow_organ() -> N
     assert float(spec.parameters["rf3_flow_flip_z"]) == 0.0  # a sign test, no magnitude
     assert WEAPON.strategy_id == "RF3_crowd_fade_scalp"
     assert all_blueprints().require("RF3_CROWD_FADE_SCALP_V1") is not None
+
+
+# ── near-miss census (PLAN #24): the z-extreme guard states its distance to the dial ────────────
+
+
+def _guard_trace(snapshot):
+    from auto_trade.strategy.detector import DetectionTrace
+
+    trace = DetectionTrace()
+    trace.begin(_DETECTOR_ID)
+    context = replace(_context(snapshot), trace=trace)
+    assert CrowdTopDivergenceFadeDetector().evaluate(context) is None
+    return trace
+
+
+def test_rf3_z_guard_states_how_far_the_frame_was_from_the_threshold() -> None:
+    """PLAN #24 — the live census had ``crowd_z_below_threshold`` on 100% of RF3's stand-downs but
+    no distance, so "relax ``rf3_z_threshold`` 2.0 -> 1.6, how many frames?" was unanswerable.
+
+    margin = |z| / threshold (min-side guard): 1.6/2.0 = 0.80 says exactly that frame would be
+    admitted by a 20% relaxation, and it bins into ``0.80-0.95``.
+    """
+    near = _guard_trace(_snapshot(fields=_fields(divergence=0.40, z_score=1.6, taker=0.8)))
+    assert near.reason_for(_DETECTOR_ID) == "crowd_z_below_threshold"
+    assert near.margin_for(_DETECTOR_ID) == pytest.approx(1.6 / _Z_THRESHOLD)
+
+    far = _guard_trace(_snapshot(fields=_fields(divergence=0.10, z_score=0.5, taker=0.8)))
+    assert far.margin_for(_DETECTOR_ID) == pytest.approx(0.5 / _Z_THRESHOLD)  # "<0.50" bin
+
+    # A sign test is not a threshold: |z| cleared the dial, the div/z signs disagree -> no ratio.
+    mismatch = _guard_trace(_snapshot(fields=_fields(divergence=0.40, z_score=-2.5, taker=0.8)))
+    assert mismatch.reason_for(_DETECTOR_ID) == "crowd_divergence_sign_mismatch"
+    assert mismatch.margin_for(_DETECTOR_ID) is None

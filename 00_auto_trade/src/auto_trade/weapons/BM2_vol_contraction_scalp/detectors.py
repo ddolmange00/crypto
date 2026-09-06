@@ -213,7 +213,19 @@ def _setup(context: DetectionContext, config: _Config) -> Optional[_Setup]:
     history = widths[:-1]
     avg_bandwidth = sum(history) / len(history)
     if not (avg_bandwidth > 0 and current_bandwidth < config.squeeze_ratio * avg_bandwidth):
-        return abstain(context, "no_squeeze")
+        # margin = threshold / measured (max-side guard): 1.0 = the current bandwidth sits
+        # exactly on ``squeeze_ratio`` x the window mean. An unusable baseline (avg <= 0) is a
+        # different failure than a wide band, so it states no ratio.
+        squeeze_ceiling = config.squeeze_ratio * avg_bandwidth
+        return abstain(
+            context,
+            "no_squeeze",
+            margin=(
+                squeeze_ceiling / current_bandwidth
+                if avg_bandwidth > 0 and current_bandwidth > 0
+                else None
+            ),
+        )
 
     ema_fast = trend_ema(context, Timeframe.H1, config.ema_fast_1h)
     ema_slow = trend_ema(context, Timeframe.H1, config.ema_slow_1h)
@@ -233,7 +245,16 @@ def _setup(context: DetectionContext, config: _Config) -> Optional[_Setup]:
     tf_seconds = int((trigger.close_time - trigger.open_time).total_seconds())
     expires_at = trigger.close_time + timedelta(seconds=tf_seconds * config.ttl_bars)
     if expires_at <= context.evaluated_at:
-        return abstain(context, "trigger_bar_expired")
+        # margin = TTL window / the trigger bar's age (max-side guard): 1.0 = the frame sits
+        # exactly on the expiry, so it says how much ``bm2_detection_ttl_bars`` would need.
+        age_seconds = (context.evaluated_at - trigger.close_time).total_seconds()
+        return abstain(
+            context,
+            "trigger_bar_expired",
+            margin=(
+                (tf_seconds * config.ttl_bars) / age_seconds if age_seconds > 0 else None
+            ),
+        )
 
     return _Setup(
         bars=bars,
@@ -331,10 +352,20 @@ class VolatilityContractionStructureDetector:
         rsi = warmed_wilder_rsi(tuple(bar.close for bar in available), config.rsi_period)
         if rsi is None:
             return abstain(context, "rsi_unavailable")
+        # Two-sided dial, one code: the ratio runs toward the bound that was violated (LONG is
+        # capped from above, SHORT floored from below), so 1.0 is "at the edge" on both sides.
         if setup.side is Side.LONG and rsi >= config.rsi_long_max:
-            return abstain(context, "rsi_too_extended")
+            return abstain(
+                context,
+                "rsi_too_extended",
+                margin=config.rsi_long_max / rsi if rsi > 0 else None,
+            )
         if setup.side is Side.SHORT and rsi <= config.rsi_short_min:
-            return abstain(context, "rsi_too_extended")
+            return abstain(
+                context,
+                "rsi_too_extended",
+                margin=rsi / config.rsi_short_min if config.rsi_short_min > 0 else None,
+            )
 
         stop = _structural_stop(setup, config)
         if stop is None:
@@ -486,7 +517,14 @@ class VolatilityContractionFlowDetector:
             return abstain(context, "volume_baseline_unavailable")
         trigger = setup.trigger
         if trigger.volume < config.vol_mult * baseline:
-            return abstain(context, "volume_expansion_below_min")
+            # margin = measured / threshold (min-side guard): the break bar's volume over the
+            # required ``vol_mult`` x prior-window mean — 1.0 = exactly at the floor.
+            required = config.vol_mult * baseline
+            return abstain(
+                context,
+                "volume_expansion_below_min",
+                margin=trigger.volume / required if required > 0 else None,
+            )
         rvol = trigger.volume / baseline
 
         return detection(

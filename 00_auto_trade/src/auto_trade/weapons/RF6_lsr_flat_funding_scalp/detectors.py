@@ -165,10 +165,21 @@ class LsrFlatFundingFadeDetector:
         # funding_sign flat = -bound <= funding <= +bound inclusive
         # (regime_classifier.py:194-198) — the +EV pocket identity gate.
         if abs(funding) > flat_bound:
-            return abstain(context, "funding_not_flat")
+            return abstain(
+                context,
+                "funding_not_flat",
+                margin=flat_bound / abs(funding) if funding != 0 else None,
+            )
         # Legacy :56 — crowd extreme is inclusive on both boundaries.
         if not (lsr >= long_extreme or lsr <= short_extreme):
-            return abstain(context, "lsr_not_extreme")
+            # Two-sided band — the ratio toward the NEAREST edge the reading must cross.
+            # Inside this branch ``short_extreme < lsr < long_extreme`` and both dials are
+            # strictly positive by their parameter bounds, so neither divisor can be zero.
+            return abstain(
+                context,
+                "lsr_not_extreme",
+                margin=max(lsr / long_extreme, short_extreme / lsr) if lsr > 0 else None,
+            )
 
         adx_max = parameter(context, "rf6_adx_max", 28.0, lower=1.0, upper=100.0)
         adx_value = warmed_wilder_adx(available_1h, adx_period)
@@ -176,7 +187,13 @@ class LsrFlatFundingFadeDetector:
         # from the trend-strength dial so a flat tape is never counted as "trending"
         if adx_value is None or adx_value >= adx_max:  # legacy :73 — strong trend blocked
             return abstain(
-                context, "h1_adx_unavailable" if adx_value is None else "h1_adx_above_max"
+                context,
+                "h1_adx_unavailable" if adx_value is None else "h1_adx_above_max",
+                margin=(
+                    adx_max / adx_value
+                    if adx_value is not None and adx_value > 0
+                    else None
+                ),
             )
 
         trigger = bars_15m[-1]
@@ -195,13 +212,21 @@ class LsrFlatFundingFadeDetector:
         if lsr >= long_extreme:
             # Crowded longs -> liquidation pressure -> fade short (legacy :85-96).
             if rsi_value <= rsi_short_min:  # already oversold (legacy :87)
-                return abstain(context, "rsi_too_extended")
+                return abstain(
+                    context,
+                    "rsi_too_extended",
+                    margin=rsi_value / rsi_short_min if rsi_short_min > 0 else None,
+                )
             side = Side.SHORT
             excess = (lsr - long_extreme) / long_extreme
         else:
             # Crowded shorts -> squeeze potential -> fade long (legacy :119-130).
             if rsi_value >= rsi_long_max:  # already overbought (legacy :121)
-                return abstain(context, "rsi_too_extended")
+                return abstain(
+                    context,
+                    "rsi_too_extended",
+                    margin=rsi_long_max / rsi_value if rsi_value > 0 else None,
+                )
             side = Side.LONG
             excess = (short_extreme - lsr) / short_extreme
 

@@ -426,13 +426,17 @@ def test_bm3_detectors_declare_factual_anchor_kinds() -> None:
 # ── near-miss census (2026-09-06): each stand-down names the guard that stopped it ─────────────
 
 
-def _guard(detector, context) -> str | None:
+def _guard_trace(detector, context):
     from auto_trade.strategy.detector import DetectionTrace
 
     trace = DetectionTrace()
     trace.begin(detector.detector_id)
     assert detector.evaluate(replace(context, trace=trace)) is None
-    return trace.reason_for(detector.detector_id)
+    return trace
+
+
+def _guard(detector, context) -> str | None:
+    return _guard_trace(detector, context).reason_for(detector.detector_id)
 
 
 def test_bm3_names_the_guard_that_stopped_it() -> None:
@@ -463,3 +467,39 @@ def test_bm3_names_the_guard_that_stopped_it() -> None:
 
     # FIRST reason wins: the flip premise is judged before the 1h bias is read
     assert _guard(structure, _context(_no_flip_m5(), _FALLING_H1)) == "no_supertrend_flip"
+
+
+# ── near-miss margin (PLAN #24): a threshold guard also records its distance to the dial ───────
+
+
+def test_bm3_reports_how_far_the_volume_expansion_was_from_the_dial() -> None:
+    """A count of ``volume_expansion_below_min`` cannot say whether the flips were starved of
+    volume or one tick short of the 1.2x dial; the ratio can, and it is what a dial change is
+    argued from instead of intuition.
+
+    Hand-computed: the 39 prior 5m bars all carry volume 100.0, so the prior-window mean is 100.0
+    and the floor is ``1.2 x 100 = 120``. A 110.0 trigger sits at 110/120 = 0.916... and a 60.0 one
+    at exactly 0.50.
+    """
+    volume = SupertrendFlipVolumeDetector()
+    near = _guard_trace(volume, _context(_long_m5(110.0), _RISING_H1))
+    far = _guard_trace(volume, _context(_long_m5(60.0), _RISING_H1))
+
+    assert near.reason_for(volume.detector_id) == "volume_expansion_below_min"
+    assert far.reason_for(volume.detector_id) == "volume_expansion_below_min"
+    assert near.margin_for(volume.detector_id) == pytest.approx(110.0 / 120.0)
+    assert far.margin_for(volume.detector_id) == pytest.approx(0.50)
+
+    # the chop band is a dial too — the 1h EMA separation against ``chop_min_sep_atr x ATR``
+    structure = SupertrendFlipStructureDetector()
+    chop = _guard_trace(
+        structure,
+        _context(_long_m5(), _RISING_H1, spec=_spec(bm3_chop_min_sep_atr=20.0)),
+    )
+    assert chop.reason_for(structure.detector_id) == "htf_separation_below_min"
+    assert 0.0 < chop.margin_for(structure.detector_id) < 1.0
+
+    # the missing flip is the absence of a setup, not a threshold miss
+    absent = _guard_trace(structure, _context(_no_flip_m5(), _RISING_H1))
+    assert absent.reason_for(structure.detector_id) == "no_supertrend_flip"
+    assert absent.margin_for(structure.detector_id) is None

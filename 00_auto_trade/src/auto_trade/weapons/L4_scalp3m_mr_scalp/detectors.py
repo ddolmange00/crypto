@@ -150,7 +150,15 @@ class Scalp3mMeanReversionDetector:
         )
         trigger_range_atr = (trigger.high - trigger.low) / atr
         if trigger_range_atr > max_range_atr:
-            return abstain(context, "trigger_range_above_max")
+            return abstain(
+                context,
+                "trigger_range_above_max",
+                margin=(
+                    max_range_atr / trigger_range_atr
+                    if trigger_range_atr > 0
+                    else None
+                ),
+            )
 
         if rsi < rsi_low and _rejection(trigger, envelope, Side.LONG, wick_ratio):
             side = Side.LONG
@@ -159,13 +167,32 @@ class Scalp3mMeanReversionDetector:
             side = Side.SHORT
             excursion_atr = (trigger.high - envelope.high) / atr
         else:
-            return abstain(context, "no_band_rejection")
+            # the rejection SHAPE is not a threshold — only the RSI band carries a ratio, and
+            # only when the band itself is what stopped both sides (otherwise the wick did, and a
+            # ratio computed from RSI would falsely read as "already past the dial")
+            return abstain(
+                context,
+                "no_band_rejection",
+                margin=(
+                    max(rsi_low / rsi, rsi / rsi_high)
+                    if rsi_low <= rsi <= rsi_high and rsi > 0 and rsi_high > 0
+                    else None
+                ),
+            )
         if excursion_atr <= 0:
             return abstain(context, "excursion_nonpositive")
 
         directional_run = _directional_run(tuple(bar.close for bar in prior), side)
         if directional_run > max_directional_run:
-            return abstain(context, "directional_run_above_max")
+            return abstain(
+                context,
+                "directional_run_above_max",
+                margin=(
+                    max_directional_run / directional_run
+                    if directional_run > 0
+                    else None
+                ),
+            )
 
         stop_buffer_atr = parameter(context, "scalp3m_stop_buffer_atr", 0.15, lower=0.0, upper=1.0)
         reliability = parameter(context, "scalp3m_reliability", 0.55, lower=0.0, upper=1.0)

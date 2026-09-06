@@ -857,7 +857,11 @@ def weapons_section(
             row[1] for row in connection.execute("PRAGMA table_info(scan_dispositions)")
         }
         near_miss_available = "near_miss_json" in columns
+        # 임계 마진 census(2026-09-07)는 별도 컬럼 — 사유만 있는 구 DB 에서도 near_miss 절은 그대로 나오고
+        # 마진 절만 미계측으로 표기한다(두 컬럼의 가용성은 서로 독립).
+        margin_available = "near_miss_margin_json" in columns
         near_miss_select = ", near_miss_json" if near_miss_available else ""
+        near_miss_select += ", near_miss_margin_json" if margin_available else ""
         rows = connection.execute(
             f"SELECT strategy_id, disposition, opinion_fired{near_miss_select} "
             "FROM scan_dispositions WHERE last_event_time >= ? AND first_event_time < ?",
@@ -874,6 +878,7 @@ def weapons_section(
                     "opinions": 0,
                     "dispositions": {},
                     "near_miss": {},
+                    "margins": {},
                 },
             )
             cell["cells"] += 1
@@ -886,6 +891,14 @@ def weapons_section(
                     bucket = cell["near_miss"].setdefault(str(detector), {})
                     for reason, frames in reasons.items():
                         bucket[str(reason)] = bucket.get(str(reason), 0) + int(frames)
+            if margin_available and row["near_miss_margin_json"]:
+                # {detector: {reason: {bin: frames}}} — 문턱 대비 거리 분포(가드가 비교한 값으로만).
+                for detector, reasons in json.loads(row["near_miss_margin_json"]).items():
+                    by_reason = cell["margins"].setdefault(str(detector), {})
+                    for reason, bins in reasons.items():
+                        bucket = by_reason.setdefault(str(reason), {})
+                        for label, frames in bins.items():
+                            bucket[str(label)] = bucket.get(str(label), 0) + int(frames)
 
         def near_miss(cell: dict) -> dict:
             """무기의 detector 별 '첫 실패 가드' 분포 — 임계 수술의 근거(어느 가드가 공급을 막나)."""
@@ -906,12 +919,65 @@ def weapons_section(
             uninstrumented = sum(
                 item["frames"] for item in flat if item["reason"] == "uninstrumented"
             )
+            top = flat[:8]
+            for item in top:
+                bins = cell["margins"].get(item["detector"], {}).get(item["reason"])
+                if bins:
+                    item["margin_bins"] = dict(sorted(bins.items()))
             return {
                 "available": True,
                 "frames": max(by_detector.values(), default=0),
                 "frames_by_detector": dict(sorted(by_detector.items())),
                 "uninstrumented_frames": uninstrumented,
-                "top": flat[:8],
+                "top": top,
+                "relax_admits": relax_admits(cell),
+            }
+
+        def relax_admits(cell: dict) -> dict:
+            """문턱을 5%/20%/50% 완화했다면 통과했을 프레임 수 — 임계 수술의 유일한 정량 근거.
+
+            빈은 구간이므로 각 수치는 **하한 추정**이다: ``0.80-0.95`` 빈의 프레임은 '최대 20% 완화면
+            통과'이지 '20% 가 필요'가 아니다(원 비율은 저장하지 않는다 — run 압축과 양립 불가).
+            ``>1.00``(비율상 통과인데 발화)은 계약 위반 신호라 어느 완화 수치에도 넣지 않는다.
+            """
+            if not margin_available:
+                return {
+                    "available": False,
+                    "reason": "near_miss_margin_json 컬럼 없음(신 코드 첫 기동 전)",
+                }
+            entries = [
+                {
+                    "detector": detector,
+                    "reason": reason,
+                    "margin_frames": sum(bins.values()),
+                    "relax_5pct": bins.get("0.95-1.00", 0),
+                    "relax_20pct": bins.get("0.95-1.00", 0) + bins.get("0.80-0.95", 0),
+                    "relax_50pct": (
+                        bins.get("0.95-1.00", 0)
+                        + bins.get("0.80-0.95", 0)
+                        + bins.get("0.50-0.80", 0)
+                    ),
+                }
+                for detector, reasons in cell["margins"].items()
+                for reason, bins in reasons.items()
+            ]
+            entries.sort(
+                key=lambda item: (
+                    -item["relax_50pct"],
+                    -item["margin_frames"],
+                    item["detector"],
+                    item["reason"],
+                )
+            )
+            return {
+                "available": True,
+                # 비율상 통과인데 가드가 발화한 프레임 = 마진 계약 위반 신호(부호·짝 오류). 0 이 정상.
+                "over_edge_frames": sum(
+                    bins.get(">1.00", 0)
+                    for reasons in cell["margins"].values()
+                    for bins in reasons.values()
+                ),
+                "by_reason": entries,
             }
 
         def render(strategy: str, cell: dict) -> dict:

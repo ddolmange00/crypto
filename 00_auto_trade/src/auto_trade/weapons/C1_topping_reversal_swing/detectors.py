@@ -452,22 +452,40 @@ class DoubleTopStructureDetector:
         if len(highs) < 2:
             return abstain(context, "pivot_highs_insufficient")
         first, second = highs[-2:]
+        pivot_separation = second.source_index - first.source_index
+        pivot_age = len(fit) - 1 - second.source_index
         if (
-            second.source_index - first.source_index < config.double_min_separation
-            or len(fit) - 1 - second.source_index > config.double_max_age
+            pivot_separation < config.double_min_separation
+            or pivot_age > config.double_max_age
         ):
             return abstain(
                 context,
                 "pivot_separation_below_min"
-                if second.source_index - first.source_index < config.double_min_separation
+                if pivot_separation < config.double_min_separation
                 else "pivot_age_above_max",
+                margin=(
+                    (
+                        pivot_separation / config.double_min_separation
+                        if config.double_min_separation > 0
+                        else None
+                    )
+                    if pivot_separation < config.double_min_separation
+                    else (
+                        config.double_max_age / pivot_age if pivot_age > 0 else None
+                    )
+                ),
             )
         tolerance = max(
             config.double_tolerance_atr * atr,
             config.double_tolerance_fraction * second.price,
         )
-        if abs(first.price - second.price) > tolerance:
-            return abstain(context, "pivots_not_equal_within_tolerance")
+        pivot_gap = abs(first.price - second.price)
+        if pivot_gap > tolerance:
+            return abstain(
+                context,
+                "pivots_not_equal_within_tolerance",
+                margin=tolerance / pivot_gap if pivot_gap > 0 else None,
+            )
         if not _prior_uptrend(fit, first.source_index, config, atr):
             return abstain(context, "no_prior_uptrend")
         neckline_index = min(
@@ -532,29 +550,64 @@ class HeadShouldersStructureDetector:
         if len(highs) < 3:
             return abstain(context, "pivot_highs_insufficient")
         left, head, right = highs[-3:]
+        left_gap = head.source_index - left.source_index
+        right_gap = right.source_index - head.source_index
+        shoulder_age = len(fit) - 1 - right.source_index
         if (
-            head.source_index - left.source_index < config.head_min_separation
-            or right.source_index - head.source_index < config.head_min_separation
-            or len(fit) - 1 - right.source_index > config.head_max_age
+            left_gap < config.head_min_separation
+            or right_gap < config.head_min_separation
+            or shoulder_age > config.head_max_age
         ):
+            separation_below_min = (
+                left_gap < config.head_min_separation
+                or right_gap < config.head_min_separation
+            )
             return abstain(
                 context,
                 "shoulder_separation_below_min"
-                if (
-                    head.source_index - left.source_index < config.head_min_separation
-                    or right.source_index - head.source_index < config.head_min_separation
-                )
+                if separation_below_min
                 else "shoulder_age_above_max",
+                margin=(
+                    (
+                        min(left_gap, right_gap) / config.head_min_separation
+                        if config.head_min_separation > 0
+                        else None
+                    )
+                    if separation_below_min
+                    else (
+                        config.head_max_age / shoulder_age
+                        if shoulder_age > 0
+                        else None
+                    )
+                ),
             )
-        margin = config.head_margin_atr * atr
-        if not (head.price > left.price + margin and head.price > right.price + margin):
-            return abstain(context, "head_not_above_shoulders")
+        head_margin = config.head_margin_atr * atr
+        if not (
+            head.price > left.price + head_margin
+            and head.price > right.price + head_margin
+        ):
+            return abstain(
+                context,
+                "head_not_above_shoulders",
+                margin=(
+                    (head.price - max(left.price, right.price)) / head_margin
+                    if head_margin > 0
+                    else None
+                ),
+            )
         shoulder_tolerance = max(
             config.shoulder_tolerance_atr * atr,
             config.shoulder_tolerance_fraction * head.price,
         )
-        if abs(left.price - right.price) > shoulder_tolerance:
-            return abstain(context, "shoulders_not_level_within_tolerance")
+        shoulder_gap = abs(left.price - right.price)
+        if shoulder_gap > shoulder_tolerance:
+            return abstain(
+                context,
+                "shoulders_not_level_within_tolerance",
+                margin=(
+                    shoulder_tolerance / shoulder_gap if shoulder_gap > 0 else None
+                ),
+            )
         if not _prior_uptrend(fit, left.source_index, config, atr):
             return abstain(context, "no_prior_uptrend")
         trough1_index = min(
@@ -662,14 +715,24 @@ class RisingWedgeStructureDetector:
             and lower.slope_per_bar > threshold
             and lower.slope_per_bar > upper.slope_per_bar
         ):
-            return abstain(context, "no_rising_wedge_slope")
+            # only the slope dial carries a ratio (the line ORDERING does not); when both lines
+            # miss it the binding (smallest) ratio is reported
+            slope_ratios = [
+                slope / threshold
+                for slope in (upper.slope_per_bar, lower.slope_per_bar)
+                if threshold > 0 and slope <= threshold
+            ]
+            return abstain(
+                context,
+                "no_rising_wedge_slope",
+                margin=min(slope_ratios) if slope_ratios else None,
+            )
         apex = pattern_apex_index(upper, lower)
-        if (
-            apex is None
-            or apex <= len(fit) - 1
-            or apex > len(fit) - 1 + config.apex_max_horizon_bars
-        ):
+        apex_horizon_limit = len(fit) - 1 + config.apex_max_horizon_bars
+        if apex is None or apex <= len(fit) - 1 or apex > apex_horizon_limit:
             # the lines never converge, or converge behind the confirmation bar / beyond the horizon dial
+            # only the horizon dial carries a ratio; the other two causes are absences
+            apex_distance = apex - (len(fit) - 1) if apex is not None else 0.0
             return abstain(
                 context,
                 "apex_missing"
@@ -677,6 +740,13 @@ class RisingWedgeStructureDetector:
                 else "apex_behind_confirmation"
                 if apex <= len(fit) - 1
                 else "apex_beyond_horizon",
+                margin=(
+                    config.apex_max_horizon_bars / apex_distance
+                    if apex is not None
+                    and apex > apex_horizon_limit
+                    and apex_distance > 0
+                    else None
+                ),
             )
         support_at_break = lower.value_at(len(fit))
         upper_at_break = upper.value_at(len(fit))
@@ -740,22 +810,40 @@ class DoubleBottomStructureDetector:
         if len(lows) < 2:
             return abstain(context, "pivot_lows_insufficient")
         first, second = lows[-2:]
+        pivot_separation = second.source_index - first.source_index
+        pivot_age = len(fit) - 1 - second.source_index
         if (
-            second.source_index - first.source_index < config.double_min_separation
-            or len(fit) - 1 - second.source_index > config.double_max_age
+            pivot_separation < config.double_min_separation
+            or pivot_age > config.double_max_age
         ):
             return abstain(
                 context,
                 "pivot_separation_below_min"
-                if second.source_index - first.source_index < config.double_min_separation
+                if pivot_separation < config.double_min_separation
                 else "pivot_age_above_max",
+                margin=(
+                    (
+                        pivot_separation / config.double_min_separation
+                        if config.double_min_separation > 0
+                        else None
+                    )
+                    if pivot_separation < config.double_min_separation
+                    else (
+                        config.double_max_age / pivot_age if pivot_age > 0 else None
+                    )
+                ),
             )
         tolerance = max(
             config.double_tolerance_atr * atr,
             config.double_tolerance_fraction * second.price,
         )
-        if abs(first.price - second.price) > tolerance:
-            return abstain(context, "pivots_not_equal_within_tolerance")
+        pivot_gap = abs(first.price - second.price)
+        if pivot_gap > tolerance:
+            return abstain(
+                context,
+                "pivots_not_equal_within_tolerance",
+                margin=tolerance / pivot_gap if pivot_gap > 0 else None,
+            )
         if not _prior_downtrend(fit, first.source_index, config, atr):
             return abstain(context, "no_prior_downtrend")
         neckline_index = max(
@@ -826,29 +914,64 @@ class InverseHeadShouldersStructureDetector:
         if len(lows) < 3:
             return abstain(context, "pivot_lows_insufficient")
         left, head, right = lows[-3:]
+        left_gap = head.source_index - left.source_index
+        right_gap = right.source_index - head.source_index
+        shoulder_age = len(fit) - 1 - right.source_index
         if (
-            head.source_index - left.source_index < config.head_min_separation
-            or right.source_index - head.source_index < config.head_min_separation
-            or len(fit) - 1 - right.source_index > config.head_max_age
+            left_gap < config.head_min_separation
+            or right_gap < config.head_min_separation
+            or shoulder_age > config.head_max_age
         ):
+            separation_below_min = (
+                left_gap < config.head_min_separation
+                or right_gap < config.head_min_separation
+            )
             return abstain(
                 context,
                 "shoulder_separation_below_min"
-                if (
-                    head.source_index - left.source_index < config.head_min_separation
-                    or right.source_index - head.source_index < config.head_min_separation
-                )
+                if separation_below_min
                 else "shoulder_age_above_max",
+                margin=(
+                    (
+                        min(left_gap, right_gap) / config.head_min_separation
+                        if config.head_min_separation > 0
+                        else None
+                    )
+                    if separation_below_min
+                    else (
+                        config.head_max_age / shoulder_age
+                        if shoulder_age > 0
+                        else None
+                    )
+                ),
             )
-        margin = config.head_margin_atr * atr
-        if not (head.price < left.price - margin and head.price < right.price - margin):
-            return abstain(context, "head_not_below_shoulders")
+        head_margin = config.head_margin_atr * atr
+        if not (
+            head.price < left.price - head_margin
+            and head.price < right.price - head_margin
+        ):
+            return abstain(
+                context,
+                "head_not_below_shoulders",
+                margin=(
+                    (min(left.price, right.price) - head.price) / head_margin
+                    if head_margin > 0
+                    else None
+                ),
+            )
         shoulder_tolerance = max(
             config.shoulder_tolerance_atr * atr,
             config.shoulder_tolerance_fraction * head.price,
         )
-        if abs(left.price - right.price) > shoulder_tolerance:
-            return abstain(context, "shoulders_not_level_within_tolerance")
+        shoulder_gap = abs(left.price - right.price)
+        if shoulder_gap > shoulder_tolerance:
+            return abstain(
+                context,
+                "shoulders_not_level_within_tolerance",
+                margin=(
+                    shoulder_tolerance / shoulder_gap if shoulder_gap > 0 else None
+                ),
+            )
         if not _prior_downtrend(fit, left.source_index, config, atr):
             return abstain(context, "no_prior_downtrend")
         crest1_index = max(
@@ -951,14 +1074,23 @@ class FallingWedgeStructureDetector:
             and lower.slope_per_bar < -threshold
             and upper.slope_per_bar < lower.slope_per_bar
         ):
-            return abstain(context, "no_falling_wedge_slope")
+            # mirror of the rising wedge: the DESCENT rate is measured against the same dial
+            slope_ratios = [
+                -slope / threshold
+                for slope in (upper.slope_per_bar, lower.slope_per_bar)
+                if threshold > 0 and -slope <= threshold
+            ]
+            return abstain(
+                context,
+                "no_falling_wedge_slope",
+                margin=min(slope_ratios) if slope_ratios else None,
+            )
         apex = pattern_apex_index(upper, lower)
-        if (
-            apex is None
-            or apex <= len(fit) - 1
-            or apex > len(fit) - 1 + config.apex_max_horizon_bars
-        ):
+        apex_horizon_limit = len(fit) - 1 + config.apex_max_horizon_bars
+        if apex is None or apex <= len(fit) - 1 or apex > apex_horizon_limit:
             # the lines never converge, or converge behind the confirmation bar / beyond the horizon dial
+            # only the horizon dial carries a ratio; the other two causes are absences
+            apex_distance = apex - (len(fit) - 1) if apex is not None else 0.0
             return abstain(
                 context,
                 "apex_missing"
@@ -966,6 +1098,13 @@ class FallingWedgeStructureDetector:
                 else "apex_behind_confirmation"
                 if apex <= len(fit) - 1
                 else "apex_beyond_horizon",
+                margin=(
+                    config.apex_max_horizon_bars / apex_distance
+                    if apex is not None
+                    and apex > apex_horizon_limit
+                    and apex_distance > 0
+                    else None
+                ),
             )
         resistance_at_break = upper.value_at(len(fit))
         lower_at_break = lower.value_at(len(fit))

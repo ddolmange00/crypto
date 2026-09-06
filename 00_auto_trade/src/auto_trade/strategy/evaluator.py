@@ -65,6 +65,10 @@ class StrategyEvaluator:
         trace = DetectionTrace()
         traced = replace(context, trace=trace)
         abstentions: dict[str, str] = {}
+        # Threshold margin (2026-09-07): the same trace carries "how far from the dial" for the
+        # guards that compare a measured value against one. A separate channel so the reason stays a
+        # bare census code — and sparse by construction: only threshold guards state a margin.
+        margins: dict[str, float] = {}
         for detector_id in (() if requirement_failures else spec.detector_ids):
             try:
                 detector = self._detectors[detector_id]
@@ -86,6 +90,9 @@ class StrategyEvaluator:
                 abstentions[detector.detector_id] = (
                     trace.reason_for(detector.detector_id) or UNINSTRUMENTED_ABSTENTION
                 )
+                margin = trace.margin_for(detector.detector_id)
+                if margin is not None:
+                    margins[detector.detector_id] = margin
                 continue
             if not isinstance(detection, SignalDetection):
                 raise TypeError("detector must return SignalDetection or None")
@@ -108,6 +115,7 @@ class StrategyEvaluator:
                     external_disqualifiers=tuple(side_failures),
                     evidence_gathered=evidence_gathered,
                     detector_abstentions=abstentions,
+                    detector_abstention_margins=margins,
                 )
             )
         return tuple(opinions)

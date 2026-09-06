@@ -36,6 +36,7 @@ from tests.auto_trade.weapon_fixtures import all_blueprints, assembly, manifests
 # Legacy-inherited dials under test (trade/strategy/engines/long_short_ratio_signal.py):
 # LSR >= 2.5 short / <= 0.4 long (:36-37,:56), 1h ADX(14) < 28 (:38,:73), 15m RSI guards
 # 28/72 (:39-40,:87,:121), SL = 1.0 x ATR (:89,:123). Funding-flat identity gate =
+_DETECTOR_ID = "rf6_lsr_flat_funding_fade"
 # regime_classifier funding_sign boundary +/-0.00005 inclusive
 # (trade/observe/regime/regime_classifier.py:47-48,194-198).
 _LSR_LONG_EXTREME = 2.5
@@ -450,7 +451,7 @@ def test_rf6_declares_both_typed_field_requirements() -> None:
 # ── near-miss census (2026-09-06): the stand-down names its guard ─────────────────────────────────
 
 
-def _guard(*, lsr=3.0, funding=0.0, **kwargs) -> str | None:
+def _guard_trace(*, lsr=3.0, funding=0.0, **kwargs):
     from auto_trade.strategy.detector import DetectionTrace
 
     detector = LsrFlatFundingFadeDetector()
@@ -461,7 +462,11 @@ def _guard(*, lsr=3.0, funding=0.0, **kwargs) -> str | None:
         trace=trace,
     )
     assert detector.evaluate(context) is None
-    return trace.reason_for(detector.detector_id)
+    return trace
+
+
+def _guard(*, lsr=3.0, funding=0.0, **kwargs) -> str | None:
+    return _guard_trace(lsr=lsr, funding=funding, **kwargs).reason_for(_DETECTOR_ID)
 
 
 def test_rf6_names_the_guard_that_stopped_it() -> None:
@@ -474,3 +479,30 @@ def test_rf6_names_the_guard_that_stopped_it() -> None:
 
     # first reason wins: funding flatness is read before the crowd extreme
     assert _guard(lsr=1.0, funding=0.001) == "funding_not_flat"
+
+
+# ── 근접-실패 margin (PLAN #24): 문턱 가드는 **다이얼까지의 거리**도 남긴다 ─────────────
+
+
+def test_rf6_reports_how_far_the_crowd_read_was_from_the_dial() -> None:
+    """RF6 의 50분 라이브 근접-실패는 100% ``lsr_not_extreme`` 이었다 — 군중이 다이얼 코앞(2.4)이었는지
+    한복판(1.0)이었는지 원장이 구분하지 못했다. 양측 밴드는 **넘어야 하는 가장 가까운 가장자리**로
+    거리를 잰다(1.0 = 가장자리)."""
+    crowded = _guard_trace(lsr=2.0)
+    assert crowded.reason_for(_DETECTOR_ID) == "lsr_not_extreme"
+    # 2.0 / 2.5 = 0.8 (long 쪽 가장자리) vs 0.4 / 2.0 = 0.2 (short 쪽) → 가까운 쪽이 남는다
+    assert crowded.margin_for(_DETECTOR_ID) == pytest.approx(0.8)
+
+    mirrored = _guard_trace(lsr=0.5)
+    assert mirrored.reason_for(_DETECTOR_ID) == "lsr_not_extreme"
+    assert mirrored.margin_for(_DETECTOR_ID) == pytest.approx(0.4 / 0.5)
+
+    # 최대측(평탄 펀딩) 가드는 threshold / measured 로 뒤집힌다
+    not_flat = _guard_trace(funding=0.001)
+    assert not_flat.reason_for(_DETECTOR_ID) == "funding_not_flat"
+    assert not_flat.margin_for(_DETECTOR_ID) == pytest.approx(0.00005 / 0.001)
+
+    # 문턱이 아닌 가드(레짐 부적합)는 거리를 만들지 않는다
+    wrong_regime = _guard_trace(regime=MarketRegime.TREND)
+    assert wrong_regime.reason_for(_DETECTOR_ID) == "regime_not_usable:trend"
+    assert wrong_regime.margin_for(_DETECTOR_ID) is None

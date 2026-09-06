@@ -101,7 +101,9 @@ def candles(
     return series
 
 
-def abstain(context: DetectionContext, reason: str) -> None:
+def abstain(
+    context: DetectionContext, reason: str, *, margin: float | None = None
+) -> None:
     """State why a detector is about to return ``None`` — and return ``None``.
 
     ``return abstain(context, "no_mean_break")`` keeps the one-line guard style while putting the
@@ -109,10 +111,17 @@ def abstain(context: DetectionContext, reason: str) -> None:
     ``reason`` is a stable census CODE (a name, optionally ``:<enum value>``), never a number: the
     daily report counts these per weapon x detector, and a value would shatter the count. With no
     trace attached (a direct construction, a replay, a unit test) this is exactly ``None``.
+
+    ``margin`` (threshold guards only, 2026-09-07) is the dimensionless "how far from the dial" of
+    THIS guard, so the census can answer "how many frames would a relaxed dial admit" without the
+    frame: ``measured / threshold`` for a ``*_below_min`` guard and ``threshold / measured`` for a
+    ``*_above_max`` guard — 1.0 is the edge, 0.5 is half-way, always computed from the values the
+    guard itself compared and only when the divisor is positive. It travels on a separate channel
+    (the reason key stays a bare code) and is binned before it is stored.
     """
     trace = context.trace
     if trace is not None:
-        trace.note(reason)
+        trace.note(reason, margin=margin)
     return None
 
 

@@ -179,3 +179,34 @@ def test_bearish_fvg_uses_nonoverlapping_support_target_and_mirrored_invalidatio
     assert candidate.payoff.targets[0].band.high < 101.0
     assert candidate.legs[0].trigger.event == "fvg_reclaim_entry_window"
     assert candidate.legs[0].trigger.confirmation == "anchor_fresh_and_mark_inside_fvg_band"
+
+
+# ── 근접-실패 margin (PLAN #24): L1 의 가드는 전부 기하 술어 — 지어낸 비율을 싣지 않는다 ─────
+
+
+def test_l1_guards_carry_no_threshold_margin() -> None:
+    """L1 의 기권 사유 4종(``no_gap_in_lookback`` / ``gap_not_fresh`` / ``gap_not_touched`` /
+    ``gap_not_reclaimed``)은 **다이얼과의 비교가 아니라 3봉 불균형 기하**다 — 되찾을 갭이 있었나,
+    중간봉이 관통했나, 트리거가 중값에 닿아 되찾았나. 완화할 문턱이 없으므로 margin 은 없다
+    (없는 다이얼에 1.0 같은 값을 붙이면 census 의 relax 추정이 오염된다)."""
+    from auto_trade.strategy.detector import DetectionTrace
+    from auto_trade.weapons.L1_fvg_reclaim_day.detectors import FVGReclaimDetector
+
+    detector = FVGReclaimDetector()
+    bars = list(_bullish_reclaim_bars())
+    idx = _SIGNAL_OFFSET + 4
+    # 중간봉이 갭을 관통한 배열 — 가장 최근 후보 갭은 되찾기에서 먼저 무너진다.
+    bars[idx] = replace(bars[idx], open=100.8, high=101.2, low=99.8, close=100.5)
+    trace = DetectionTrace()
+    trace.begin(detector.detector_id)
+    context = DetectionContext(
+        _snapshot(regime=MarketRegime.TREND, m15=tuple(bars)),
+        _book(),
+        activated_spec("L1_fvg_reclaim_day"),
+        NOW,
+        trace=trace,
+    )
+
+    assert detector.evaluate(context) is None
+    assert trace.reason_for(detector.detector_id) == "gap_not_reclaimed"
+    assert trace.margin_for(detector.detector_id) is None

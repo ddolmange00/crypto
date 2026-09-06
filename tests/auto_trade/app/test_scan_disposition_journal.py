@@ -595,6 +595,54 @@ def test_a_detector_that_stands_down_silently_is_counted_as_uninstrumented(tmp_p
     assert dict(cell.near_miss[detector_id]) == {"uninstrumented": 1}
 
 
+def test_a_threshold_guards_margin_reaches_the_run_row_as_a_bin(tmp_path, monkeypatch) -> None:
+    """End to end for the margin channel (2026-09-07): a guard that states how far the frame was
+    from its dial lands as a BIN counter on the run, alongside the unchanged reason counter."""
+    from auto_trade.strategy.primitives import abstain
+
+    from tests.auto_trade.scan_fixtures import FakeFiringDetector
+
+    monkeypatch.setattr(
+        FakeFiringDetector,
+        "evaluate",
+        lambda self, context: abstain(context, "volume_ratio_below_min", margin=0.9),
+    )
+    assembly = fake_materializing_assembly()
+    detector_id = assembly.strategy_registry.active_specs[0].detector_ids[0]
+    store = _store(tmp_path)
+    pipeline = _pipeline(store, assembly)
+    asyncio.run(pipeline.run_scan(_tick("t1")))
+    asyncio.run(pipeline.run_scan(_tick("t2")))
+
+    for side in (Side.LONG, Side.SHORT):
+        cell = _by_cell(store.runs())[("fake_strat", side)]
+        assert dict(cell.near_miss[detector_id]) == {
+            "volume_ratio_below_min": cell.observation_count
+        }
+        assert {
+            reason: dict(bins) for reason, bins in cell.near_miss_margin[detector_id].items()
+        } == {"volume_ratio_below_min": {"0.80-0.95": cell.observation_count}}
+
+
+def test_a_pattern_guard_reaches_the_run_row_with_no_margin_at_all(tmp_path, monkeypatch) -> None:
+    """A premise guard has no dial, so the reason is recorded and the margin map stays empty —
+    미계측 for that guard, never a fabricated distance."""
+    from auto_trade.strategy.primitives import abstain
+
+    from tests.auto_trade.scan_fixtures import FakeFiringDetector
+
+    monkeypatch.setattr(
+        FakeFiringDetector, "evaluate", lambda self, context: abstain(context, "no_accepted_break")
+    )
+    assembly = fake_materializing_assembly()
+    detector_id = assembly.strategy_registry.active_specs[0].detector_ids[0]
+    store = _store(tmp_path)
+    asyncio.run(_pipeline(store, assembly).run_scan(_tick()))
+    cell = _by_cell(store.runs())[("fake_strat", Side.LONG)]
+    assert dict(cell.near_miss[detector_id]) == {"no_accepted_break": 1}
+    assert cell.near_miss_margin == {}
+
+
 def test_a_fired_cell_records_no_near_miss_for_the_detector_that_fired(tmp_path) -> None:
     store = _store(tmp_path)
     asyncio.run(_pipeline(store, fake_materializing_assembly()).run_scan(_tick()))

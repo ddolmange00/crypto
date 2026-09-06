@@ -39,6 +39,7 @@ from tests.auto_trade.weapon_fixtures import all_blueprints, all_detectors, asse
 # multipliers 1.005/0.995 (:99,:136), 15m RSI guards 25/75 (:42-43,:102,:139), SL = 1.2 x ATR
 # (:104,:140).
 _OVERHEATED = 0.0005
+_DETECTOR_ID = "rf4_funding_contrarian_fade"
 _STOP_ATR_MULT = 1.2
 # The 1h EMA pair is warmed over exactly ema_lookback(rf4_ema_slow_period) bars, so every 1h
 # fixture must be that long or the detector raises. ADX still reads only the last
@@ -583,14 +584,18 @@ def test_rf4_is_a_discovered_active_weapon_with_typed_field_requirements() -> No
 # ── near-miss census (2026-09-06): each stand-down names the guard that stopped it ─────────────
 
 
-def _guard(context) -> str | None:
+def _guard_trace(context):
     from auto_trade.strategy.detector import DetectionTrace
 
     detector = FundingContrarianFadeDetector()
     trace = DetectionTrace()
     trace.begin(detector.detector_id)
     assert detector.evaluate(replace(context, trace=trace)) is None
-    return trace.reason_for(detector.detector_id)
+    return trace
+
+
+def _guard(context) -> str | None:
+    return _guard_trace(context).reason_for(_DETECTOR_ID)
 
 
 def _guard_for(funding, **kwargs) -> str | None:
@@ -615,3 +620,33 @@ def test_rf4_names_the_guard_that_stopped_the_fade() -> None:
 
     # FIRST reason wins: the funding threshold is read before the 1h ADX gate
     assert _guard_for(_OVERHEATED - 1e-6, h1=_h1_trending()) == "funding_below_threshold"
+
+
+# ── 근접-실패 margin (PLAN #24): 문턱 가드는 **다이얼까지의 거리**도 남긴다 ─────────────
+
+
+def test_rf4_reports_how_far_the_funding_read_was_from_the_dial() -> None:
+    """"발화하지 않았다" 는 100% ``funding_below_threshold`` 였지만, 그 프레임들이 다이얼 코앞이었는지
+    한참 아래였는지는 원장에 없었다. 이제 ``measured / threshold`` 가 같이 남아 "0.0005 를 0.0004 로
+    풀면 몇 프레임이 통과하는가" 를 추정 없이 셀 수 있다(0-A)."""
+    near = _guard_trace(_context(_snapshot(funding=0.0004)))
+    assert near.reason_for(_DETECTOR_ID) == "funding_below_threshold"
+    assert near.margin_for(_DETECTOR_ID) == pytest.approx(0.0004 / _OVERHEATED)
+    assert 0.80 <= near.margin_for(_DETECTOR_ID) < 0.95
+
+    far = _guard_trace(_context(_snapshot(funding=-0.0001)))
+    assert far.reason_for(_DETECTOR_ID) == "funding_below_threshold"
+    # 부호가 아니라 크기가 문턱과 비교된다 — 반대 부호도 같은 거리로 읽힌다
+    assert far.margin_for(_DETECTOR_ID) == pytest.approx(0.2)
+
+    # 최대측 가드는 threshold / measured 로 뒤집힌다(1.0 = 가장자리)
+    trending = _guard_trace(_context(_snapshot(funding=0.0008, h1=_h1_trending())))
+    assert trending.reason_for(_DETECTOR_ID) == "h1_adx_above_max"
+    assert 0.0 < trending.margin_for(_DETECTOR_ID) <= 1.0
+
+    # 문턱이 아닌 가드(오버레이 거부권)는 거리를 만들지 않는다 — 없음이지 근접이 아니다
+    blocked = _guard_trace(
+        _context(_with_overlay(_snapshot(funding=0.0008), MarketOverlay.LIQUIDITY_DROUGHT))
+    )
+    assert blocked.reason_for(_DETECTOR_ID) == "blocked_overlay"
+    assert blocked.margin_for(_DETECTOR_ID) is None

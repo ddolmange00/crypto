@@ -224,14 +224,21 @@ def test_untouched_window_still_emits_magnet_when_no_bar_grazes_poc() -> None:
 # ── 근접-실패 census (2026-09-06): the stand-down names its guard ─────────────────
 
 
-def _guard(context) -> str | None:
+_DETECTOR_ID = "naked_poc_magnet_reversal"
+
+
+def _guard_trace(context):
     from auto_trade.strategy.detector import DetectionTrace
 
     detector = NakedPocMagnetDetector()
     trace = DetectionTrace()
     trace.begin(detector.detector_id)
     assert detector.evaluate(replace(context, trace=trace)) is None
-    return trace.reason_for(detector.detector_id)
+    return trace
+
+
+def _guard(context) -> str | None:
+    return _guard_trace(context).reason_for(_DETECTOR_ID)
 
 
 def test_l2_names_the_guard_that_stopped_the_magnet() -> None:
@@ -254,3 +261,22 @@ def test_l2_names_the_guard_that_stopped_the_magnet() -> None:
         ),
     )
     assert _guard(trending) == "regime_not_usable:trend"
+
+
+# ── 근접-실패 margin (PLAN #24): L2 의 가드는 문턱이 아니라 **후보의 부재**다 ─────────────
+
+
+def test_l2_carries_no_threshold_margin_because_its_guard_is_a_candidate_absence() -> None:
+    """L2 의 유일한 기권 사유(``no_naked_poc_reversal``)는 거리 다이얼이 아니라 **후보 루프의 결과**다:
+    거리 밴드([0.30, 1.50] ATR)와 반전 형상은 POC 별로 루프 안에서 판정되고, 가드에 도달한 시점에는
+    비교된 값이 스코프에 없다. 없는 거리를 지어내지 않는다(0-A) — margin 은 ``None`` 이고, 원장은
+    "몇 프레임이 여기서 멈췄나"만 정직하게 센다. 거리를 재고 싶으면 루프가 최근접 후보를 남겨야 하며
+    그것은 가드가 아니라 검출기 계약의 변경이다.
+    """
+    consumed = _guard_trace(_context(_fact(NakedPocState.TOUCHED)))
+    assert consumed.reason_for(_DETECTOR_ID) == "no_naked_poc_reversal"
+    assert consumed.margin_for(_DETECTOR_ID) is None
+
+    inside_band = _guard_trace(_context(_fact(band=PocBand(100.9, 101.0, 101.1))))
+    assert inside_band.reason_for(_DETECTOR_ID) == "no_naked_poc_reversal"
+    assert inside_band.margin_for(_DETECTOR_ID) is None

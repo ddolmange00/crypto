@@ -274,7 +274,12 @@ class BreakoutAcceptanceDetector:
             context, "minimum_acceptance_quality", 0.65, lower=0.0, upper=1.0
         )
         if quality < minimum:
-            return abstain(context, "acceptance_quality_below_min")
+            # margin = measured / threshold (min-side guard): 1.0 = exactly at the floor.
+            return abstain(
+                context,
+                "acceptance_quality_below_min",
+                margin=quality / minimum if minimum > 0 else None,
+            )
         return detection(
             context,
             detector_id=self.detector_id,
@@ -318,7 +323,13 @@ class BreakoutFlowQualityDetector:
             context, "breakout_volume_ratio", 1.5, lower=1.0, upper=10.0
         )
         if ratio < minimum_ratio:
-            return abstain(context, "volume_ratio_below_min")
+            # margin = measured / threshold (min-side guard): 1.0 = the break bar's volume sits
+            # exactly on ``breakout_volume_ratio``, 0.67 = it needs a 1.5x relaxation.
+            return abstain(
+                context,
+                "volume_ratio_below_min",
+                margin=ratio / minimum_ratio if minimum_ratio > 0 else None,
+            )
         # strength 형상(바닥 + 초과 볼륨 비율) 다이얼 — 하드코드 0.55/0.45 승격(N9/N10).
         strength = clamp01(
             parameter(context, "breakout_volume_strength_base", 0.55, lower=0.0, upper=1.0)
