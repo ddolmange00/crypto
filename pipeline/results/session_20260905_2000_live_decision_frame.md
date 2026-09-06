@@ -440,7 +440,7 @@ L3 1,374 · RF1 1,832 프레임).
   4 detector 에 각각 기록(무기 프레임 대비 4×) + `_BLOCKED_OVERLAYS = 전체` 라 지배 가능 ④ C1/C2 롱·숏 거울의 가드 비대칭(measured_move/height) 은 설계 잔재 — 카운트 차이를 버그로 읽지 말 것.
 - ruff 동일 설정 HEAD 78 = 작업트리 78(신규 0). 전체 회귀 = 아래 §16-b.
 
-**6차 재기동(15:09:16Z = 09-07 00:09 KST, PID 36000, 종료 시점 포지션 0)** → 첫 5스캔 `near_miss_json` 96행: **18무기 실사유 착륙·`uninstrumented` 0**(S 는 첫 5스캔에 행 없음 — 레짐 게이트 선차단, 결함 아님).
+**6차 재기동(15:09:16Z = 09-07 00:09 KST, PID 36000, 종료 시점 포지션 0)** → 첫 스캔 `near_miss_json` 96행: **18무기 실사유 착륙·`uninstrumented` 0**(S 는 첫 5스캔에 행 없음 — 레짐 게이트 선차단, 결함 아님).
 착륙 예: A `no_trend_alignment`/`no_pullback_reclaim` · BM1 `no_impulse_breakout` · BM3 `no_supertrend_flip` · C1 `head_not_above_shoulders`/`no_prior_downtrend` · C2 `no_prior_downtrend`/`pole_below_min` ·
 L2 `no_naked_poc_reversal` · L3 `no_trendline_bounce` · L4 `no_band_rejection` · RF1 `no_band_reentry`/`adx_above_max` · RF4 `funding_below_threshold` · RF6 `lsr_not_extreme` · R `gamma_pin_fact_missing`/`no_reversal_candle`.
 부팅 후 WARNING/ERROR 0.
@@ -484,7 +484,7 @@ L3 `no_fitted_trendline` | `trendline_slope_against_side` | `trendline_not_touch
 **판정(냉정)**: 위 표는 "어느 문턱이 공급을 막나" 이지 "문턱을 낮추면 돈이 되나" 가 아니다. 문턱 완화 = 진입 정책급(0-A: 직관 하드코딩 금지, 근거 = 백테/실측) 이며, census 는 **첫 실패 가드**만 기록해 "문턱에서 얼마나 모자랐나"(마진 분포)가 없다. 따라서 수술 확정에 필요한 다음 계측 =
 **임계 가드의 마진 분포**(문턱 대비 측정값의 비율을 프레임마다 내구 기록 — 코드 키는 그대로, 값은 별도 채널) → "문턱을 x 로 내리면 프레임 n 개가 통과"를 데이터로 낸 뒤, PASSIVE 무기는 observe 전용이라 통과분의 **가상 결과**(scenario 도면 기준 MFE/MAE)로 채점해야 완화 근거가 된다. 이것이 다음 엔지니어링 슬라이스(§16-c 착수).
 
-**7차 재기동(16:07:20Z = 09-07 01:07 KST, PID 42164, 종료 시점 포지션 0) 실측**: 첫 5스캔 100행 — 분리 코드 착륙(C1 `pivot_separation_below_min` · RF1 `adx_above_max`), 옛 복합 코드 0, `uninstrumented` 0, 부팅 후 WARNING/ERROR 0(외부 DNS/watermark 제외).
+**7차 재기동(16:07:20Z = 09-07 01:07 KST, PID 42164, 종료 시점 포지션 0) 실측**: 첫 스캔 100행 — 분리 코드 착륙(C1 `pivot_separation_below_min` · RF1 `adx_above_max`), 옛 복합 코드 0, `uninstrumented` 0, 부팅 후 WARNING/ERROR 0(외부 DNS/watermark 제외).
 push `origin/feature/f-axis-flesh` = `f440e75d`. 전체 회귀 인용: `7045 passed, 2 skipped in 506.49s (0:08:26)`.
 
 ## 16-c. PLAN #24 — 임계 가드 마진 census 구현 (09-07 01:2x ~ 02:xx KST)
@@ -502,7 +502,7 @@ push `origin/feature/f-axis-flesh` = `f440e75d`. 전체 회귀 인용: `7045 pas
 - ruff 동일 설정 HEAD 341 = 작업트리 341(신규 0). 전체 회귀 = 아래.
 
 **전체 회귀(커밋 직전 실행 인용)**: `7078 passed, 2 skipped in 349.80s (0:05:49)`(RF6 분모 가드 1행 이전 트리) + 그 1행 후 표적 `test_rf6_lsr_flat_funding + test_near_miss_trace` 39 passed.
-**8차 재기동(17:10:36Z = 09-07 02:10 KST, PID 30572, 종료 시점 포지션 0) 실측**: `near_miss_margin_json` 컬럼 생성, 첫 5스캔 102행 중 58행이 마진 보유, `>1.00`(계약 위반) 0, 부팅 후 WARNING/ERROR 0.
+**8차 재기동(17:10:36Z = 09-07 02:10 KST, PID 30572, 종료 시점 포지션 0) 실측**: `near_miss_margin_json` 컬럼 생성, 첫 스캔 102행 중 58행이 마진 보유, `>1.00`(계약 위반) 0, 부팅 후 WARNING/ERROR 0.
 첫 빈 착륙(50분 뒤 정확 판독 아님, 착륙 증거): RF3 `crowd_z_below_threshold` {<0.50: 2, 0.50-0.80: 2} · RF4 `funding_below_threshold` {<0.50: 4} · RF6 `lsr_not_extreme` {<0.50: 2, **0.95-1.00: 2**} ·
 RF1 `adx_above_max` {0.50-0.80: 4} · BM1 `impulse_shape_out_of_band` {<0.50: 8, 0.50-0.80: 4} · L3 `volume_ratio_below_min` {<0.50: 6} · R `displacement_below_min` {0.80-0.95: 2} · S `sweep_volume_below_min` {0.50-0.80: 2}.
 → 이제 09-08 00:05 리포트의 `relax_admits` 가 "5/20/50% 완화 시 통과 프레임 하한" 을 무기×detector×사유별로 낸다. 완화 판정 규칙(§16-b 판정 유지): 마진 분포 + PASSIVE 통과분 가상 결과 채점 뒤에만.

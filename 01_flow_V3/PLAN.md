@@ -261,7 +261,7 @@ V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 
 >    B `breakout_volume_ratio` 1.5(44%). 판정: 문턱 완화는 진입 정책급(0-A) — census 는 첫 실패 가드만 있고 **마진 분포**가 없으므로 다음 슬라이스 = 임계 가드 마진 계측(#24) → 09-08 리포트로 순위 확정.
 >    같은 턴의 승인 이행: 3차 재기동(PID 27036) · push(53 커밋) · `deepseek-r1:7b` 설치 · 사이즈 하한 = 변경 없음(09-03/04 증거금 포화 한정) ·
 >    유니버스 ⓐ 확정 · 계수 승격 보류.
-> 24. [x] **03 임계 가드 마진 census — "문턱을 x% 완화하면 몇 프레임이 통과하나"를 원장에 (09-07 01:2x~02:2x, 대표님 "남은 위험 해결하고 다음 작업"; 커밋 `af8a4b0d`, 8차 재기동 02:10 KST 로 착륙 — 첫 5스캔 102행 중 58행 마진 보유·`>1.00` 0):** #23 census 는
+> 24. [x] **03 임계 가드 마진 census — "문턱을 x% 완화하면 몇 프레임이 통과하나"를 원장에 (09-07 01:2x~02:2x, 대표님 "남은 위험 해결하고 다음 작업"; 커밋 `af8a4b0d`, 8차 재기동 02:10 KST 로 착륙 — 첫 스캔 102행 중 58행 마진 보유·`>1.00` 0):** #23 census 는
 >    첫 실패 가드의 **이름**만 있고 문턱 대비 **거리**가 없어 완화 근거(0-A: 직관 하드코딩 금지)가 성립하지 않는다. 계약: `primitives.abstain(context, code, margin=)`
 >    (measured/threshold, above_max 는 역수 — 1.0 = 문턱, 가드가 비교한 값으로만·분모 양수일 때만) → `DetectionTrace.margin_for`(첫 사유에만 동반) →
 >    `StrategyOpinion.detector_abstention_margins`(정체성 제외) → `ScanDispositionRecord.near_miss_margin` → `scan_dispositions.near_miss_margin_json`
