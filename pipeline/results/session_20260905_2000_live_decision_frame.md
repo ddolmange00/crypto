@@ -508,3 +508,17 @@ RF1 `adx_above_max` {0.50-0.80: 4} · BM1 `impulse_shape_out_of_band` {<0.50: 8,
 → 이제 09-08 00:05 리포트의 `relax_admits` 가 "5/20/50% 완화 시 통과 프레임 하한" 을 무기×detector×사유별로 낸다. 완화 판정 규칙(§16-b 판정 유지): 마진 분포 + PASSIVE 통과분 가상 결과 채점 뒤에만.
 
 **다음**: ① 09-08 00:05 리포트(09-07 일자, 19무기 전량 + 마진 빈) 판독 → 임계 수술 후보 순위 확정 ② PASSIVE 통과분 가상 결과 채점 경로 설계(도면 MFE/MAE) ③ A6 `no_ema_rejection`·BM2 `no_band_breakout_with_trend` AND 복합 코드는 census 물량 확인 후 분리 ④ 포지션 발생 시 basis·DIVERGENCE 재검(표본 확대).
+
+## 16-d. 잔여 위험 2차 해소 + 완화 채점 경로 조사 (09-07 02:2x ~ 02:4x KST)
+
+**해소 ① 오판 재발 방지**: 메모리 `feedback-live-probe-alarms`(ctl PID = 런처 자식 · 스캔 수 = scan 로그 줄). **해소 ② AND 복합 3곳**(커밋 `f8f52c42`, 9차 재기동 02:24 KST): A6 `no_ema_rejection` → `ema_not_approached_from_pullback_side | ema_touch_beyond_tolerance(마진) | rejection_body_beyond_tolerance(마진)` ·
+A6 `h4_not_aligned` → `h4_close_not_beyond_ema20 | h4_ema_order_against` · BM2 `no_band_breakout_with_trend` → `no_band_close_beyond_edge | band_breakout_against_h1_trend`. 판정식 불변. 회귀 `7078 passed, 2 skipped in 401.51s`. 재기동 후 4스캔 102행: A6 `ema_touch_beyond_tolerance` 12 착륙·옛 코드 0·오류 0.
+
+**해소 ③ "완화 근거 부재" — researcher(opus, read-only) 조사 결과(file:line 전부 확인됨)**:
+- PASSIVE 후보는 04 `scenario/materializer.py:359-360` 에서 `REJECT:passive_observe` — 도면(SL/TP) 자체가 계산되지 않고 scenario_store 에도 안 쓰인다 → 라이브 원장으로는 PASSIVE 가상 결과 재구성 **불가**.
+- 저장 프레임으로 detector 재실행 **불가**: `SymbolSnapshot` 직렬화 없음(생성자 1곳 `observe/builder.py:249`), `observation_snapshots` 는 요약(캔들 없음, 3일 보존).
+- **있는 것**: Replay Lab(`auto_trade.replay`, 바이낸스 공개 아카이브 5년 데이터셋 4심볼 디스크 보유, `scripts/replay/run_one.py --bundle` 로 무기 1개 `parameter_overrides` 적용, LATTICE 관리모드 = 라이브 거울, 채점 net_r/PF/expectancy/IS-OOS). 전판 실행은 대표님 08-02 보류("컴터 사면") — 단일 무기·짧은 창은 그 결정의 범위 밖(비용 실측 후 판정).
+- **없는 것 3개**: ⓐ 리플레이 드라이버가 `exit_review_tick` 을 안 돌려 MFE/MAE 행 0(`replay/driver.py:668-673` vs `app/ticks.py:960-974`) ⓑ PASSIVE 를 리플레이에서 ACTIVE 로 강제할 roster-state seam 없음(`StrategyBundle` 에 state 필드 없음, `composition._apply_parameter_overrides` 는 parameters 만) ⓒ hit-TP1 율 필드 없음.
+- 주의: census `relax_admits`(라이브 프레임)와 리플레이 `scan_candidates`(아카이브)는 **다른 모집단** — 보고에서 혼동 금지.
+
+**다음 슬라이스(#25)**: ⓐ+ⓑ 구현(드라이버 exit_review tick · `StrategyBundle.force_state` → `assemble_weapons(force_state=)` · run_id 결속) → RF3 파일럿(ETH, 최근 창, `rf3_z_threshold` 2.0 vs 1.6) 으로 경로 end-to-end 실증 → 결과를 완화 판정 근거의 1차 표본으로.
