@@ -606,3 +606,134 @@ def test_stop_no_effect_census_is_throttled_per_scan_frame_on_live_frames(tmp_pa
         evaluated_at=_WATERMARK,
     )
     assert len(_events()) == 2
+
+
+# ── 2026-09-06 live-run findings: scan-frame re-tick divergence + the decision-clock read ─────────
+
+
+def test_scan_frame_re_ticks_with_drifting_evidence_are_journaled_once_per_basis(
+    tmp_path, monkeypatch, caplog
+) -> None:
+    """Measured 2026-09-06 01:01:33-48Z (BNB HOLD): four manage ticks re-judged ONE scan frame under
+    the SAME decision_id with evidence fields that drift tick to tick (conviction_delta /
+    signal_opposite_expected / outlook_conformance are read off the stream plane) -> a
+    DecisionJournalConflict ERROR every 5s + a phantom ``manage.decision_divergence`` event. The class
+    predates the live frame (09-02~09-04: 50 divergence events). Contract: ONE journaled record per
+    (scan window, judged basis) for no-directive judgments, on scan frames as on live frames — the
+    collapse happens before the write, so no conflict is manufactured; a window that flickers
+    scan -> live -> scan (a quote missing for one tick) does not re-collide either."""
+    import logging
+
+    import auto_trade.app.manage_execution as me
+
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63_000.0))  # a plain HOLD
+    pipeline = _recording_pipeline(assembled)
+    _install(monkeypatch, assembled, lambda symbol: None)  # no quote this tick -> the scan frame
+    captured = []
+    real = me.run_manage_tick
+
+    def _spy(frame, **kwargs):
+        plan = real(frame, **kwargs)
+        captured.append((frame, plan))
+        return plan
+
+    monkeypatch.setattr(me, "run_manage_tick", _spy)
+    caplog.set_level(logging.ERROR, logger="auto_trade.app.manage_execution")
+
+    pipeline.run_once(_LIVE_NOW)
+    records = assembled.decision_journal.records()
+    assert len(records) == 1 and records[0].directive_action is None
+    assert not is_live_frame(records[0].frame_id)
+    frame, plan = captured[-1]
+    assert plan.directive is None and plan.add_intent is None
+
+    def _divergences():
+        return [
+            e for e in assembled.event_ledger.events() if e.event_type == "manage.decision_divergence"
+        ]
+
+    # The SAME scan window re-judged 5s later: identical decision_id, drifted evidence.
+    pipeline._record_decision(
+        plan,
+        frame,
+        (records[0].favorable_r or 0.0) + 0.01,
+        records[0].max_favorable_r,
+        None,
+        evaluated_at=_LIVE_NOW + timedelta(seconds=5),
+    )
+    assert len(assembled.decision_journal.records()) == 1
+    assert _divergences() == []
+    assert "DIVERGENCE" not in caplog.text
+
+    # The live judgment of the same window is the OTHER basis: journaled once ...
+    reading = {"value": _live(intent.symbol, 63_100.0)}
+    _install(monkeypatch, assembled, lambda symbol: reading["value"])
+    pipeline.run_once(_LIVE_NOW + timedelta(seconds=5))
+    records = assembled.decision_journal.records()
+    assert len(records) == 2 and is_live_frame(records[1].frame_id)
+    # ... a later live re-tick collapses ...
+    reading["value"] = _live(intent.symbol, 63_120.0, event_at=_LIVE_EVENT_AT + timedelta(seconds=8))
+    pipeline.run_once(_LIVE_NOW + timedelta(seconds=10))
+    assert len(assembled.decision_journal.records()) == 2
+    # ... and a scan-basis tick AFTER the live one (the quote missing for a tick) does not re-collide
+    # with the first scan record even though the position peak moved in between.
+    _install(monkeypatch, assembled, lambda symbol: None)
+    pipeline.run_once(_LIVE_NOW + timedelta(seconds=15))
+    assert len(assembled.decision_journal.records()) == 2
+    assert _divergences() == []
+    assert "DIVERGENCE" not in caplog.text
+    memo = pipeline._hold_window_memo[plan.decision.position_id]
+    assert len(memo) == 2 and {key[1] for key in memo} == {False, True}  # one scan + one live key
+    assert {key[0] for key in memo} == {pipeline._hold_window_key(plan, frame)[0]}  # one window
+
+
+def test_hold_window_key_separates_basis_and_never_collapses_an_effect() -> None:
+    from types import SimpleNamespace
+
+    from auto_trade.app.manage_execution import ManageExecutionPipeline
+    from auto_trade.manage.models import ManageAction, Situation
+
+    decision = SimpleNamespace(position_version=3, situation=Situation.NO_MATERIAL_CHANGE, action=ManageAction.HOLD)
+    hold = SimpleNamespace(directive=None, add_intent=None, cancel_resting=None, decision=decision, reason="hold")
+    scan = SimpleNamespace(frame_id="manage:frame-abc:pos")
+    live = SimpleNamespace(frame_id=f"manage:frame-abc{LIVE_FRAME_MARKER}1000:pos")
+    key = ManageExecutionPipeline._hold_window_key
+    assert key(hold, scan) is not None and key(hold, live) is not None
+    assert key(hold, scan) != key(hold, live)  # scan and live judgments of one window each journal once
+    assert key(hold, scan)[0] == key(hold, live)[0] == "manage:frame-abc:pos"  # ... but share the window
+    assert key(hold, live) == key(hold, SimpleNamespace(frame_id=f"manage:frame-abc{LIVE_FRAME_MARKER}6000:pos"))
+    effect = SimpleNamespace(directive=object(), add_intent=None, cancel_resting=None, decision=decision, reason="accepted")
+    assert key(effect, scan) is None and key(effect, live) is None
+
+
+def test_the_live_quote_is_read_at_the_decision_clock_not_when_the_position_turn_comes(
+    tmp_path, monkeypatch
+) -> None:
+    """Measured 2026-09-06 00:34-01:21Z: the watch lane (reads at its clock) judged 60/60 symbol-ticks
+    live while the manage lane journaled BNB on the ~45s-old scan mark 22x vs live 15x. Mechanism: the
+    lookahead guard compares the quote venue stamp with ``now``; a quote read tens of ms after ``now``
+    (sqlite reads + earlier positions in between) is already in the decision clock's future once the
+    receive delay is shorter than that gap (host clock +18ms vs venue, 73-440 quotes/s). The manage
+    tick therefore resolves every symbol's live frame FIRST, at the decision clock."""
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63_000.0))
+    clock = {"now": _LIVE_NOW}
+    real_read = assembled.effect_store.read_open_protective_positions
+
+    def _slow_read(*args, **kwargs):
+        # The position read costs wall time; quotes keep arriving meanwhile.
+        clock["now"] = clock["now"] + timedelta(milliseconds=200)
+        return real_read(*args, **kwargs)
+
+    monkeypatch.setattr(assembled.effect_store, "read_open_protective_positions", _slow_read)
+    # The stream plane always answers with the NEWEST quote at the moment of the read.
+    _install(monkeypatch, assembled, lambda symbol: _live(symbol, 64_000.0, event_at=clock["now"]))
+    frames = _spy_frames(monkeypatch)
+
+    _manage_pipeline(assembled).run_once(_LIVE_NOW)
+
+    frame, _ = frames[-1]
+    assert frame.mark_basis == QUOTE_MID_BASIS and frame.mark_price == 64_000.0
+    assert is_live_frame(frame.frame_id)
+    assert frame.observed_at == _LIVE_NOW  # the quote that existed AT the decision clock, not after it

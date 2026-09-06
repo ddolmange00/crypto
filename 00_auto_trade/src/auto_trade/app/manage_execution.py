@@ -1089,15 +1089,24 @@ class ManageExecutionPipeline:
         # F7: position_id -> the last (decision_id, reason) emitted as no-effect stop telemetry.
         # See ``_record_stop_no_effect`` for the dedup contract.
         self._no_effect_memo: dict[str, tuple] = {}
-        # Live decision frame (2026-09-05): position_id -> the (scan window, version, situation, action,
-        # reason) of the last JOURNALED no-directive judgment. A live frame gives every ~5s tick its own
-        # decision_id, so identical HOLD-class re-judgments of ONE scan window would otherwise be
-        # journaled ~9x (decision record + DC1 context + 09 event, on learning.sqlite3, in FRONT of the
-        # risk-reducing execution — a measured lock-contention surface). Pre-live, those re-ticks
-        # collided into one decision_id and were idempotent no-ops; this memo restores that density
-        # while every EFFECTFUL decision (directive / add / cancel) is still journaled per tick.
-        # Pruned with the open-position set (see ``_prune_add_frame_latch``).
-        self._live_hold_memo: dict[str, tuple] = {}
+        # Hold-window memo (2026-09-05 live frame; widened 2026-09-06): position_id -> the set of
+        # (scan window, basis, version, situation, action, reason) keys of the no-directive judgments
+        # ALREADY JOURNALED for the position's CURRENT scan window. A live frame gives every ~5s tick
+        # its own decision_id, so identical HOLD-class re-judgments of ONE scan window would otherwise
+        # be journaled ~9x (decision record + DC1 context + 09 event, on learning.sqlite3, in FRONT of
+        # the risk-reducing execution — a measured lock-contention surface). Scan-frame re-ticks share
+        # ONE decision_id, but their record is NOT byte-identical any more: the evidence fields
+        # (``conviction_delta`` / ``signal_opposite_expected`` / ``outlook_conformance``) are read off
+        # the stream plane and drift tick to tick, so the second write under the same decision_id was a
+        # DecisionJournalConflict — an ERROR every 5s plus a phantom ``manage.decision_divergence``
+        # event (measured 2026-09-06 01:01:33–48Z BNB ×4; the class existed since the fields did:
+        # 09-02~09-04 = 50 divergence events on hold/tighten/add). One journaled record per (window,
+        # basis) is the contract for BOTH frame kinds; every EFFECTFUL decision (directive / add /
+        # cancel) is still journaled per tick. The basis bit keeps the "1 scan + 1 live record per
+        # window" density the ``~live`` share census reads. A SET, not one slot: a window can flicker
+        # scan → live → scan (a quote missing for one tick), and a single slot would let the second
+        # scan tick re-collide. Pruned with the open-position set (see ``_prune_add_frame_latch``).
+        self._hold_window_memo: dict[str, frozenset] = {}
         # Per-tick cache: symbol -> the (possibly quote-anchored) snapshot every position on that symbol
         # is judged on THIS tick, so two positions on one symbol never read two different quote events
         # (intra-tick cross-position price coherence). Reset at the top of every ``_run_once``.
@@ -1196,8 +1205,8 @@ class ManageExecutionPipeline:
         stale = [key for key in self._add_frame_latch if key[0] not in active_position_ids]
         for key in stale:
             del self._add_frame_latch[key]
-        for position_id in [p for p in self._live_hold_memo if p not in active_position_ids]:
-            del self._live_hold_memo[position_id]
+        for position_id in [p for p in self._hold_window_memo if p not in active_position_ids]:
+            del self._hold_window_memo[position_id]
 
     def _latch_add_frame(self, position_id: str, family: str, frame_id: Optional[str]) -> None:
         """Record that this (position, family) issued its add permission on ``frame_id``.
@@ -1421,10 +1430,21 @@ class ManageExecutionPipeline:
     ) -> ManageExecutionReport:
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("now must be timezone-aware")
-        positions = self._effect_store.read_open_protective_positions()
         snapshots = self._snapshot_source.latest()
-        # One quote event per symbol per tick (see ``_live_tick_cache``).
+        # One quote event per symbol per tick (see ``_live_tick_cache``) — resolved HERE, at the
+        # decision clock, not when a position's turn comes. The live-frame lookahead guard compares
+        # the quote's venue stamp with ``now``; a quote read tens of ms after ``now`` was taken (the
+        # position/funding sqlite reads and the earlier positions' judgments sit in between) is then
+        # already "in the decision clock's future" once the receive delay is shorter than that gap
+        # (this host: clock +18ms ahead of the venue, ~35–55ms one-way, 73–440 quotes/s), and the tick
+        # falls back to the ~45s-old scan mark. Measured 2026-09-06 00:34–01:21Z: the watch lane, which
+        # reads at its own clock, judged 60/60 symbol-ticks live while the manage lane journaled BNB on
+        # the scan mark 22× vs live 15× — the position judged second paid the delay. Reading every
+        # symbol first makes the two lanes agree on what "now" holds.
         self._live_tick_cache = {}
+        for snapshot in snapshots.values():
+            self._live_snapshot(snapshot, now)
+        positions = self._effect_store.read_open_protective_positions()
         phases.mark("funding_reconcile")
         # Exact funding facts can be published after a protective close has already retired the
         # position row.  Reconcile the cached public snapshots before the no-position early return,
@@ -2154,8 +2174,10 @@ class ManageExecutionPipeline:
         digest + routing labels (the dualization boundary — no suppressed/R/directive copy).
 
         Content-idempotent clocks (S1-3): ALL four event clocks are the frame's observation watermark
-        (the decision instant), NOT wall-clock ``now``. A manage decision is a pure function of its
-        frame, so its evidence is available exactly at the watermark; deriving the clocks from it makes
+        (the decision instant), NOT wall-clock ``now``. The ELECTED decision is a pure function of its
+        frame (the record's evidence fields read off the stream plane are not — which is why re-ticks
+        of one window are collapsed before the write, see ``_hold_window_memo``), so its evidence is
+        available exactly at the watermark; deriving the clocks from it makes
         a crash-retry of the SAME decision reproduce the SAME ``event_id`` (idempotent no-op) instead
         of a wall-clock-driven EventConflict — and it is MORE point-in-time correct than the prior
         ``now`` (the information existed at observation, not at the later write).
@@ -2198,13 +2220,12 @@ class ManageExecutionPipeline:
         if plan.directive is None and plan.reason == REASON_EXIT_ALREADY_IN_FLIGHT:
             self._record_stop_no_effect(plan, frame, evaluated_at=evaluated_at)
             return
-        # Live decision frame: collapse identical no-directive re-judgments of ONE scan window into the
-        # first journaled record (the pre-live decision_id collision, restored — see
-        # ``_live_hold_memo``). Effectful decisions never take this exit.
-        live_hold_key = self._live_hold_key(plan, frame)
+        # Collapse the no-directive re-judgments of ONE scan window (per judged basis) into the first
+        # journaled record — see ``_hold_window_memo``. Effectful decisions never take this exit.
+        hold_window_key = self._hold_window_key(plan, frame)
         if (
-            live_hold_key is not None
-            and self._live_hold_memo.get(decision.position_id) == live_hold_key
+            hold_window_key is not None
+            and hold_window_key in self._hold_window_memo.get(decision.position_id, frozenset())
         ):
             return
         # A (honest kill provenance): a KILL_EXIT_REQUIRED flatten is a risk-reducing safety path that
@@ -2419,9 +2440,14 @@ class ManageExecutionPipeline:
                             capture_expectation=capture_expectation.receipt_intent,
                         )
                 self._reconcile_decision_capture(capture_expectation)
-                if live_hold_key is not None:
-                    # Armed only AFTER the durable write: a transient lock retries next tick.
-                    self._live_hold_memo[decision.position_id] = live_hold_key
+                if hold_window_key is not None:
+                    # Armed only AFTER the durable write: a transient lock retries next tick. Keys of
+                    # an OLDER scan window are dropped here (bounded: one window's few variants).
+                    self._hold_window_memo[decision.position_id] = frozenset(
+                        key
+                        for key in self._hold_window_memo.get(decision.position_id, frozenset())
+                        if key[0] == hold_window_key[0]
+                    ) | {hold_window_key}
             except DecisionContextConflict:
                 self._fail_decision_capture(capture_expectation, "context_conflict")
                 # The parent decision is already the content SSOT, but its DC1 child is absent or
@@ -2681,20 +2707,22 @@ class ManageExecutionPipeline:
             )
 
     @staticmethod
-    def _live_hold_key(plan: ManageTickPlan, frame: ManageFrame) -> Optional[tuple]:
-        """The scan-window identity of a no-directive live-frame judgment, or ``None`` (always journal).
+    def _hold_window_key(plan: ManageTickPlan, frame: ManageFrame) -> Optional[tuple]:
+        """The (scan window, judged basis) identity of a no-directive judgment, or ``None`` (always journal).
 
-        ``None`` for: a scan (non-live) frame — its decision_id already collapses re-ticks; any plan that
-        carries an effect (protective directive, ADD intent, rung cancel) — an effect is journaled per
-        tick, exactly as before.
+        ``None`` only for a plan that carries an effect (protective directive, ADD intent, rung
+        cancel) — an effect is journaled per tick, exactly as before. A scan (non-live) frame gets a key
+        too: its decision_id does collapse re-ticks, but the record under it no longer does (the
+        stream-derived evidence fields drift tick to tick — see ``_hold_window_memo``), so the collapse
+        has to happen HERE, before the write, for both frame kinds. The basis bit separates the scan
+        judgment from the live judgment of the same window (each is journaled once).
         """
-        if not is_live_frame(frame.frame_id):
-            return None
         if plan.directive is not None or plan.add_intent is not None or plan.cancel_resting is not None:
             return None
         decision = plan.decision
         return (
             base_frame_id(frame.frame_id),
+            is_live_frame(frame.frame_id),
             decision.position_version,
             decision.situation.value,
             decision.action.value,

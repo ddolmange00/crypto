@@ -2472,9 +2472,13 @@ def test_context_omitted_retries_emit_one_semantic_missing_event(tmp_path, caplo
         assembled.decision_journal.records()[0].decision_id
     ) is not None
 
-    # Simulate a later DC1 assembly outage after an atomic parent+child already exists.
+    # Simulate a later DC1 assembly outage after an atomic parent+child already exists. A retry
+    # under the SAME decision_id only reaches the journal after the hold-window memo let go of the
+    # window (a restart / memo eviction — 2026-09-06: same-window re-ticks are collapsed before the
+    # write), so that is what each retry models.
     pipeline._runtime_config_digest = None
     for seconds in (30, 60):
+        pipeline._hold_window_memo.clear()
         assembled.snapshot_registry.publish(
             _mark_snapshot(
                 intent.symbol, 63500.0, captured_at=_WATERMARK + timedelta(seconds=seconds)
