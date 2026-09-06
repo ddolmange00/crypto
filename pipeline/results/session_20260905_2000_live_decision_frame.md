@@ -417,3 +417,37 @@ census 로 확인" 이 처방이었다. 실코드: classifier 가 STRUCTURAL_INV
 **4차 재기동(05:47Z = 14:47 KST, PID 37760, 종료 시점 포지션 0)으로 census 가동 확인**: 첫 2 스캔 뒤 `near_miss_json` 96행. 계측 무기의 실사유 착륙 — A5 `no_pullback_to_mean` 6 · A6 `h1_trend_against` 6 · B `no_accepted_break` 4 · L1 `gap_not_fresh` 2/`gap_not_touched` 2; 미이식 15무기 = `uninstrumented`(정직 미계측). 부팅 후 신규 WARNING/ERROR 0(DGS10 FRED 502 는 이전 프로세스·외부).
 
 **ACTIVE 로스터 7/7 계측(`accb6b1a`)**: 나머지 활성 무기 BM2·RF3·S 의 패턴 가드도 명명(BM2 no_squeeze/no_band_breakout_with_trend/volume_expansion_below_min… · RF3 crowd_z_below_threshold/crowd_divergence_sign_mismatch/flow_not_flipped/no_reversal_candle… · S no_sweep_reclaim/sweep_volume_or_wick_below_min/reclaim_quality_below_min…). 표적 929 passed · ruff clean. PASSIVE 12무기(`uninstrumented`)는 후속 이식 — 다음 재기동 때 라이브 반영.
+
+## 16. 재기동 자유 루프 — PASSIVE 12무기 가드 명명 이식 → 19/19 계측 + manage 레인 수정 검증 (09-06 23:2x ~ 09-07 00:2x KST, 전부 실측)
+
+**착수 실측(23:28 KST)**: 봇 PID 35828 = **5차 재기동(20:40 KST, capture session `45c5d3ff…`)** — 이 세션에서 ACTIVE 7무기 `uninstrumented` 0 이므로
+`accb6b1a`(BM2·RF3·S)는 이미 라이브였다. PASSIVE 12무기는 전부 `uninstrumented`(현 세션 A 1,508 · BM1 2,624 · BM3 2,724 · C1 8,106 · C2 5,496 · L2/L4/RF4/RF6/R 916 ·
+L3 1,374 · RF1 1,832 프레임).
+
+**manage 레인 수정(`2caca58d`, 3차 재기동 13:54 KST 반영) 사후 검증 — 대표님 측정 요청**: 수정 후 발생한 포지션 = XRP 숏 2건(05:15Z 진입 → 05:36Z 보호스톱 −$57.10 net/−1.212R ·
+07:02Z 진입 → 07:18Z 부분청산 +$8.17 → 09:18Z 보호스톱, 합 −$5.18 net/−0.197R). `manage_decisions` **130행 전부 `mark_basis=quote_mid`**(28/28 · 102/102; 수정 전 BNB 는 scan 22/live 15)
+· 로그 `DIVERGENCE` 3차 재기동 이후 **0건**(전체 이력 412건, 마지막 02:27Z = 수정 전) · 09 원장 `manage.decision_divergence` 0건. 클래스 해소로 판정(표본 2 포지션·130행).
+
+**PASSIVE 12무기 이식(`a721e103`)** — opus 일꾼 4명 병렬(3무기씩, 파일 분리로 충돌 0) + lead 최종 검수:
+- 264 개 `return None` → 184 곳 `abstain(context, "<code>")` 1:1 치환, 78 곳 bare 유지(strategy_id/`usable`/`candles` 공통 경로 + 헬퍼가 이미 명명한 호출부 + 순수 헬퍼 `_adx`/`_ols`/`_stop_band` 는 호출부 명명).
+  헬퍼 4개(`BM1._shape`·`RF1._stop_band`·`RF1._avg_volume`·`R._swing_stop_band`)만 `context` 첫 인자 추가. **가드 순서·병합·임계·반환값 불변.**
+- lead 검수(diff 기계 감사): 비기계적 변경 = import·헬퍼 시그니처·주석뿐. 코드 126개 전부 snake_case·값 없음. 어휘 통일 1건(C2 `insufficient_pivots`→`pivots_insufficient`).
+  판정 2건: 헬퍼측/호출측 명명 혼재 허용(trace 는 detector 스코프라 census 동일) · R 의 한 가드 안 조건부 2코드(`gamma_pin_fact_missing|unusable` · `time_to_expiry_below_min|above_max`) 채택(다이얼이 다름).
+- 가드 도달가능성 테스트 +13 함수(무기당 ≥1, 실제 픽스처로 ≥2 코드 도달·첫 사유 승리).
+- 검수 메모(코드 불변, census 해석 시 주의): ① `atr_unavailable` 이 `candles` 하한으로 **영구 0** 인 무기(C1·L2·L4) — 0 은 시장 관측이 아니라 가드 성질 ② 병합 가드의 복합 코드
+  (`indicators_unavailable`(L4·RF1)·`adx_below_min`(C2)·`h1_trend_too_strong`(RF6)·`adx_above_max`(RF1: ADX None=평탄 테이프도 "추세" 로 셈)·`apex_missing_or_out_of_horizon`(C1)·
+  `no_pullback_reclaim`(A: SWING 레벨 부재 vs 미터치 미분리)·`no_trendline_bounce`(L3: 3개 continue 분기 합산)) → census 물량이 실제로 실리면 분리 ③ C2 `_common` 의 `blocked_overlay`/`adx_below_min` 은
+  4 detector 에 각각 기록(무기 프레임 대비 4×) + `_BLOCKED_OVERLAYS = 전체` 라 지배 가능 ④ C1/C2 롱·숏 거울의 가드 비대칭(measured_move/height) 은 설계 잔재 — 카운트 차이를 버그로 읽지 말 것.
+- ruff 동일 설정 HEAD 78 = 작업트리 78(신규 0). 전체 회귀 = 아래 §16-b.
+
+**6차 재기동(15:09:16Z = 09-07 00:09 KST, PID 36000, 종료 시점 포지션 0)** → 첫 5스캔 `near_miss_json` 96행: **18무기 실사유 착륙·`uninstrumented` 0**(S 는 첫 5스캔에 행 없음 — 레짐 게이트 선차단, 결함 아님).
+착륙 예: A `no_trend_alignment`/`no_pullback_reclaim` · BM1 `no_impulse_breakout` · BM3 `no_supertrend_flip` · C1 `head_not_above_shoulders`/`no_prior_downtrend` · C2 `no_prior_downtrend`/`pole_below_min` ·
+L2 `no_naked_poc_reversal` · L3 `no_trendline_bounce` · L4 `no_band_rejection` · RF1 `no_band_reentry`/`adx_above_max` · RF4 `funding_below_threshold` · RF6 `lsr_not_extreme` · R `gamma_pin_fact_missing`/`no_reversal_candle`.
+부팅 후 WARNING/ERROR 0.
+
+**ACTIVE 7 근접-실패 1차 판독(09-06 부분일, 일일 리포트 dry-run — 임계 수술 후보의 예비 근거, 확정은 만 1일치 후)**: A6 `h1_trend_against` 2,934(숏 구조) + 롱 구조 `no_mean_break` 1,410 ·
+B `no_accepted_break` 2,312 → `volume_ratio_below_min` 1,220 · A5 `no_pullback_to_mean` 2,606 → `no_breakout_past_pullback_bar` 824 · L1 `gap_not_touched` 1,778/`gap_not_fresh` 980/`no_gap_in_lookback` 960 ·
+BM2 `no_squeeze` 1,822(후보 0 — 스퀴즈 비율 0.55 가 첫 후보) · RF3 `crowd_z_below_threshold` 924 · S `no_sweep_reclaim` 868. 공통 관찰 = 대부분 **패턴 전제 부재**(첫 가드)에서 멈추고 두 번째 가드(수량·품질 임계)가 그 다음.
+→ 09-07 00:05 리포트(09-06 일자, PASSIVE 미포함) + 09-08 00:05 리포트(09-07 일자, 19무기 전량)로 **무기×detector×사유 순위**를 뽑아 "두 번째 가드에서 멈춘 물량이 큰 셀"을 임계 수술 후보로 확정.
+
+**다음**: census 1일 판독(09-08 00:05 KST 리포트 = 09-07 일자 19무기 전량) → 임계 수술 후보 확정(데이터 근거·다이얼 = `NUMERIC_TUNING_KEYS`/무기 parameter) → 포지션 발생 시 basis·DIVERGENCE 재검(표본 확대).

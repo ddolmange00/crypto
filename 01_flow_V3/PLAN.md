@@ -252,8 +252,10 @@ V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 
 >    임계 수술 근거가 부재. `DetectionTrace`(detector 별 첫 실패 가드 1개) · `primitives.abstain`(한 줄 가드 유지) · 공용 `usable`/`candles`
 >    사유(19무기 공통) · evaluator → `StrategyOpinion.detector_abstentions`(읽기 전용·정체성 불변) → `ScanDispositionRecord.near_miss` →
 >    `scan_dispositions.near_miss_json`(run 확장 시 {detector:{reason:frames}} 합산·레거시 NULL=미계측·detector 당 16개 초과 `_other`) →
->    일일 리포트 무기별 `near_miss`(frames·uninstrumented·top 8). 패턴 가드 명명 이식 = **ACTIVE 7/7**(L1 4분류·A6·B·A5 + BM2·RF3·S `accb6b1a`), PASSIVE 12무기 = 공통 사유 +
->    `uninstrumented`(후속 이식). 테스트 +22 함수 · ruff clean. ✅ 4차 재기동(14:47 KST, PID 37760)으로 census 가동(첫 2스캔 96행). 증거 = 세션 결과 §15.
+>    일일 리포트 무기별 `near_miss`(frames·uninstrumented·top 8). 패턴 가드 명명 이식 = **ACTIVE 7/7**(L1 4분류·A6·B·A5 + BM2·RF3·S `accb6b1a`) + **PASSIVE 12/12**(`a721e103`: 264 개 `return None` 중
+>    184 곳 명명·78 곳 공통/헬퍼 경로 bare, 헬퍼 4개 context 인자, 가드 순서·임계 불변, 도달가능성 테스트 +13) = **19/19 계측**. 테스트 +22+13 함수 · ruff 신규 0.
+>    ✅ 4차 재기동(14:47 KST, PID 37760)으로 census 가동(첫 2스캔 96행) · ✅ 6차 재기동(09-07 00:09 KST, PID 36000)으로 19무기 실사유 착륙(`uninstrumented` 0). 증거 = 세션 결과 §15·§16.
+>    census 해석 주의(세션 §16): `atr_unavailable` 영구 0 무기(C1·L2·L4) · 병합 가드 복합 코드 7종(물량 실리면 분리) · C2 `_common` 4× 계상. 다음 = 09-08 00:05 리포트(09-07 일자 19무기 전량)로 임계 수술 후보 확정.
 >    같은 턴의 승인 이행: 3차 재기동(PID 27036) · push(53 커밋) · `deepseek-r1:7b` 설치 · 사이즈 하한 = 변경 없음(09-03/04 증거금 포화 한정) ·
 >    유니버스 ⓐ 확정 · 계수 승격 보류.
 >
