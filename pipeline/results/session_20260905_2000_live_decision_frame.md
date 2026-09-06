@@ -440,7 +440,7 @@ L3 1,374 · RF1 1,832 프레임).
   4 detector 에 각각 기록(무기 프레임 대비 4×) + `_BLOCKED_OVERLAYS = 전체` 라 지배 가능 ④ C1/C2 롱·숏 거울의 가드 비대칭(measured_move/height) 은 설계 잔재 — 카운트 차이를 버그로 읽지 말 것.
 - ruff 동일 설정 HEAD 78 = 작업트리 78(신규 0). 전체 회귀 = 아래 §16-b.
 
-**6차 재기동(15:09:16Z = 09-07 00:09 KST, PID 36000, 종료 시점 포지션 0)** → 첫 스캔 `near_miss_json` 96행: **18무기 실사유 착륙·`uninstrumented` 0**(S 는 첫 5스캔에 행 없음 — 레짐 게이트 선차단, 결함 아님).
+**6차 재기동(15:09:16Z = 09-07 00:09 KST, PID 36000, 종료 시점 포지션 0)** → 첫 스캔 `near_miss_json` 96행: **18무기 실사유 착륙·`uninstrumented` 0**(S 는 첫 스캔에 행 없음 — 레짐 게이트 선차단, 결함 아님).
 착륙 예: A `no_trend_alignment`/`no_pullback_reclaim` · BM1 `no_impulse_breakout` · BM3 `no_supertrend_flip` · C1 `head_not_above_shoulders`/`no_prior_downtrend` · C2 `no_prior_downtrend`/`pole_below_min` ·
 L2 `no_naked_poc_reversal` · L3 `no_trendline_bounce` · L4 `no_band_rejection` · RF1 `no_band_reentry`/`adx_above_max` · RF4 `funding_below_threshold` · RF6 `lsr_not_extreme` · R `gamma_pin_fact_missing`/`no_reversal_candle`.
 부팅 후 WARNING/ERROR 0.
