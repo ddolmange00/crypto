@@ -522,3 +522,44 @@ A6 `h4_not_aligned` → `h4_close_not_beyond_ema20 | h4_ema_order_against` · BM
 - 주의: census `relax_admits`(라이브 프레임)와 리플레이 `scan_candidates`(아카이브)는 **다른 모집단** — 보고에서 혼동 금지.
 
 **다음 슬라이스(#25)**: ⓐ+ⓑ 구현(드라이버 exit_review tick · `StrategyBundle.force_state` → `assemble_weapons(force_state=)` · run_id 결속) → RF3 파일럿(ETH, 최근 창, `rf3_z_threshold` 2.0 vs 1.6) 으로 경로 end-to-end 실증 → 결과를 완화 판정 근거의 1차 표본으로.
+
+## 16-e. PLAN #25 파일럿 — 리플레이로 완화 다이얼 채점 경로 end-to-end 실증 (09-07 02:3x ~ 02:4x KST)
+
+**데이터셋**: `auto_trade.replay.dataset --symbol ETHUSDT --days 7 --end 2026-08-31 --skip-series bookTicker` → `ETHUSDT_2026-08-25_2026-08-31_da791360344c`(93파일·missing 0·exchangeInfo 스냅샷). 첫 시도(--end 기본 09-04)는 9월 fundingRate 월 파티션 미발행으로 드라이버가 **정직하게 거부**(`ReplayRefused` — 부분 데이터셋 = 조용한 절단 방지).
+**비용 실측**: 7일 2,016틱(5m) = 기준 런 151s · 완화 런 127s → **틱당 ~0.07s, 30일 ≈ 11분** — 대표님 08-02 보류("컴터 사면")는 5년 전판 배치 기준이며 단일 무기·주 단위 창은 이 기기에서 즉시 가능.
+
+| 런 | run_id | 후보 | abstain | defer | 도달 프레임의 마진 빈(`crowd_z_below_threshold`) |
+|---|---|---|---|---|---|
+| 기준 `rf3_z_threshold` 2.0 | `replay-5340cae0d5b026ff` | **0** | 3,186(`regime_not_allowed` 2,922 · 검출기 도달 264) | 846(워밍업 `required_candles_insufficient:15m`) | `<0.50` 142 · `0.50-0.80` 122 · **0.80 이상 0** |
+| 완화 1.6(bundle `rf3-z-1p6`) | `replay-08412e748fd417dc` | **0** | 3,186 | 846 | `<0.50` 118 · `0.50-0.80` 98 · `0.80-0.95` 46 · `0.95-1.00` 2 |
+
+**판정(데이터 근거)**: ① 마진 빈이 완화 결과를 **정확히 예측**했다(기준 런 0.80 이상 0프레임 → 1.6 완화 통과 0) — census `relax_admits` 를 리플레이가 실증. ② 이 창에서 RF3 의 병목은 z 문턱이 아니라 **레짐 게이트(72%)** 와 z 자체의 낮은 분포(도달 264 중 z ≥ 1.0 인 프레임 122)다 → `rf3_z_threshold` 완화는 **기각**(1.0 이하로 내려야 통과가 생기는데 그건 "군중 극단" 전제의 폐기). ③ 라이브 census(09-06)에서 RF3 는 ETH 숏 후보 26건을 냈고 이 리플레이 창(08-25~31)은 0 — 창·시장이 다르므로 라이브 `relax_admits` 와 리플레이 `scan_candidates` 는 다른 모집단(§16-d 주의 유지).
+**남은 것**: 완화가 통과를 만드는 셀(예: RF6 `lsr_not_extreme` 라이브 `0.95-1.00` 2건, RF1 `adx_above_max` `0.50-0.80`)에 같은 절차 적용 + PASSIVE 는 #25 force_state 심(일꾼 구현 중)이 있어야 채점 가능 + MFE/MAE 는 exit_review tick 배선 후.
+
+## 16-f. PLAN #25 구현(`1a1a6da4`) + 강제-ACTIVE 30일 파일럿 (09-07 02:5x ~ 03:4x KST)
+
+**구현(opus 코더 + lead 감사)**: `StrategyBundle.force_state`(digest 포함, 문서 키 `"force_state":"active"`) → `build_runtime(force_state=)` → `assemble_weapons(force_state=)`(오버라이드와 같은 fail-closed 좁힘, state→parameters 순, `WeaponForcedStateError`) ·
+드라이버 lanes 에 `exit_review` 추가(`run_background` 는 `await asyncio.wrap_future` 로 join 됨 — `ticks.py:418-440` 실확인, 드라이버 flush 불필요) · `quant_report.excursions`(mfe/mae/giveback 분포·`hit_rate_mfe_ge_1r` 는 TP1 대용 프록시로 note 명시·평면 부재/빈/행 3상태) ·
+리포트 `bundle.force_state` + effect `forced_state`. 라이브 조립 거동 불변(테스트). 회귀 `7097 passed, 2 skipped in 502.09s` · ruff 신규 0(코더의 UP006/UP045 14건은 `X | None`/`tuple[...]` 로 정리). 판정: 리포트 버전 미범프(가산·batch 캐시 보존) · `bootstrap.py` 3행 심 허용.
+**정정**: 커밋 메시지의 "파일럿 번들 4개 포함" 은 부정확 — `data/` 가 gitignore 라 미포함. 재현 자료는 아래에 그대로 둔다.
+
+**번들(`data/replay/bundles/*.json`, 재현용 원문)**:
+- `rf3-z-1p6.json`: `{"bundle_id":"rf3-z-1p6","strategy_id":"RF3_crowd_fade_scalp","parameter_overrides":{"rf3_z_threshold":1.6}}`
+- `bm1-forced-active.json`: `{"bundle_id":"bm1-forced-active","strategy_id":"BM1_momentum_burst_scalp","parameter_overrides":{},"force_state":"active"}` (`rf1-forced-active.json` 동형)
+- `bm1-forced-shape-relax20.json`: `{"bundle_id":"bm1-forced-shape-relax20","strategy_id":"BM1_momentum_burst_scalp","parameter_overrides":{"bm1_min_body_ratio":0.48,"bm1_max_trigger_range_atr":4.375},"force_state":"active"}`
+데이터셋: `auto_trade.replay.dataset --symbol ETHUSDT --days 30 --end 2026-08-31 --skip-series bookTicker` → `ETHUSDT_2026-08-02_2026-08-31_02afe139a22d`(392파일·missing 0).
+
+**7일 창(08-25~31) 강제-ACTIVE BM1·RF1**: 후보 0 — BM1 은 관측 4,032 중 **2,754(68%) 가 H1 워밍업 defer**(`required_candles_insufficient:1h`, EMA50 워밍 150봉 ≈ 6.25일) → 7일 창은 H1 무기에 무의미(교훈: 창 ≥ 워밍업+관측 2주).
+
+**30일 창 BM1(틱 8,640 = 런당 ~600s)**:
+| 런 | 후보 | 시나리오 | risk 평가 | 체결 | `impulse_shape_out_of_band` 프레임 (빈 0.80-0.95 / 0.95-1.00) | 다음 가드로 이동 |
+|---|---|---|---|---|---|---|
+| 강제-ACTIVE(`replay-832ab511e83e15f6`) | 3 | **3**(PASSIVE 가 04 통과 — 심 실증) | 0 | 0 | 5,286 (654 / 174) | — |
+| 강제 + 형상 20% 완화(`replay-830489b33598850e`) | 3 | 3 | 0 | 0 | 4,914 (678 / 156) | `no_impulse_breakout` 222→378 · `counter_wick_above_max` 0→252 |
+
+**판정(데이터)**: ① `force_state` 심은 04 까지 실증(라벨 `strategy_filter+forced_state`). ② **형상 밴드 20% 완화 = 후보 +0** — shape 를 통과한 프레임이 다음 가드(임펄스 돌파 없음·역방향 꼬리)에서 다시 멈춤 → BM1 봉 형상 다이얼 완화 **기각**. (완화 폭이 예측 828 보다 작게 먹힌 372 는 `bm1_min_trigger_range_atr`(1.0, 미완화) 몫 — 복합 마진이 3다이얼 중 어느 것인지 말하지 않는 한계.) ③ BM1 은 강제해도 30일간 시나리오 3·05 트리거 발화 0 → 이 무기의 공급 천장은 다이얼이 아니라 셋업 희소성(레짐 게이트 7,752 = 45%). ④ excursion 경로(exit_review → MFE/MAE)는 체결이 없어 미실증 → A6(체결 무기) 30일 기준 런으로 확인(아래).
+
+**A6 30일 기준 런(`replay-e7bd0efa7f73db43`, 511s)**: 후보 21 → 시나리오 21 → risk 허용 1 → 체결 1(08-31 18:55Z ETH long 2.098@2476.68, 23:05Z 부분청산 −0.547R) — 창 끝에 포지션 1 개 열림. `build_quant_report(...).excursions` = `{"available": true, "count": 0}` — 평면은 배선됐고(테이블 존재) 창 안에 **종결·성숙한** 포지션이 없어 행 0 이 정직한 상태. MFE/MAE 실행은 종결 포지션이 나오는 창(더 긴 창 또는 활발한 무기)에서 확인 — 단위 테스트(lane 순서 manage→exit_review→kill·리포트 3상태)는 통과.
+참고: `run_one.py` 는 quant 리포트를 **계산 가능 여부만** 확인하고 파일로 쓰지 않는다(`report.json` 만 드라이버가 씀) — excursions 를 보려면 `build_quant_report` 를 직접 호출(위 방식).
+
+**이 루프가 남긴 것(전부 실측·커밋·push)**: `f440e75d` 복합 코드 분리·리포트 frames · `af8a4b0d` 마진 census(#24) · `f8f52c42` AND 복합 분리 · `1a1a6da4` Replay 심(#25) · 문서 4종. 재기동 7~9차. 다이얼 판정 = RF3 z 완화·BM1 형상 완화 **기각(데이터)**, 나머지 후보는 09-08 00:05 리포트의 `relax_admits` 로 순위 확정 후 같은 절차.

@@ -269,6 +269,11 @@ V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 
 >    `relax_admits`(5%/20%/50% 완화 시 통과 프레임 하한). 코드 키는 그대로(분리 채널). 무기 이식 = 19무기 임계 가드 전수(§3-K). 판정 규칙: 완화는 **마진 분포 + PASSIVE 통과분의
 >    가상 결과(도면 MFE/MAE) 채점** 후에만 — 이 슬라이스는 계측까지. 19무기 79 마진 사이트(L1·L2 임계 가드 없음) · 테스트 +14 코어 + 무기별 정확값 · 전체 회귀 7078 passed.
 >    증거 = 세션 §16-c. 다음 = 09-08 00:05 리포트 `relax_admits` 판독 → 후보 순위 확정 → PASSIVE 통과분 가상 결과 채점 경로 설계.
+> 25. [x] **Replay Lab 로 완화 다이얼·PASSIVE 무기 채점 (09-07 02:2x~03:4x, `1a1a6da4`):** 저장 프레임 재실행은 불가(스냅샷 직렬화 없음, 요약 3일 보존)이고 PASSIVE 는 04 에서
+>    `passive_observe` 거절이라 라이브 원장으로는 가상 결과가 없다 → 리플레이(공개 아카이브 5년·`parameter_overrides`·LATTICE)가 유일 경로. 구현: `StrategyBundle.force_state` → `assemble_weapons(force_state=)`
+>    (fail-closed 좁힘·state→parameters) · 드라이버 `exit_review` lane(MFE/MAE 평면) · `quant_report.excursions`. 파일럿(ETH, 틱당 ~0.07s → 30일 ≈ 10분): RF3 z 2.0→1.6 = 마진 빈 예측대로 후보 +0(**기각**,
+>    병목 = 레짐 게이트 72%) · BM1 강제-ACTIVE 30일 = 시나리오 3·트리거 0, 형상 20% 완화 = 후보 +0(다음 가드로 이동, **기각**). 교훈: 창 ≥ H1 워밍업 6일 + 관측 2주. 증거 = 세션 §16-e/f.
+>    다음 = 라이브 `relax_admits` 에 `0.95-1.00` 빈이 실린 셀(RF6 lsr·A6 ema_touch 등)을 같은 절차로 · 체결 무기 A6 런으로 excursions 실증 · desk_data 번들 생성기에 force_state 노출.
 >
 > **현행 큐(2026-08-18):** P2-D0/I10a 증거 결속·복구 → O6 단일 revision → M7 operational
 > proposal → D1 promotion baseline → 보존 Replay/WFA·holdout → promotion-grade paper-shadow 검증.
