@@ -486,3 +486,25 @@ L3 `no_fitted_trendline` | `trendline_slope_against_side` | `trendline_not_touch
 
 **7차 재기동(16:07:20Z = 09-07 01:07 KST, PID 42164, 종료 시점 포지션 0) 실측**: 첫 5스캔 100행 — 분리 코드 착륙(C1 `pivot_separation_below_min` · RF1 `adx_above_max`), 옛 복합 코드 0, `uninstrumented` 0, 부팅 후 WARNING/ERROR 0(외부 DNS/watermark 제외).
 push `origin/feature/f-axis-flesh` = `f440e75d`. 전체 회귀 인용: `7045 passed, 2 skipped in 506.49s (0:08:26)`.
+
+## 16-c. PLAN #24 — 임계 가드 마진 census 구현 (09-07 01:2x ~ 02:xx KST)
+
+**설계(lead)**: `abstain(context, code, margin=)` — 가드가 비교한 값으로만 `measured/threshold`(min 쪽) 또는 `threshold/measured`(max 쪽), 밴드는 위반한 가장 가까운 경계, 1.0 = 문턱, 분모 양수일 때만.
+`DetectionTrace` 는 **첫 사유에만** 마진을 동반(비유한은 ValueError). 코드 키는 그대로, 마진은 별도 채널: evaluator → `StrategyOpinion.detector_abstention_margins`(정체성 제외, 키 ⊆ abstentions) →
+`ScanDispositionRecord.near_miss_margin`(run 정체성 제외) → `scan_dispositions.near_miss_margin_json` `{detector:{reason:{bin:frames}}}`(고정 5빈 `<0.50 / 0.50-0.80 / 0.80-0.95 / 0.95-1.00 / >1.00`;
+음수 마진은 `<0.50` 에 포함, 정확히 1.00 은 `0.95-1.00`(문턱 위에 앉은 가드 = 정당한 근접), `>1.00` = 계약 위반 신호 보존; run 확장 합산·레거시 NULL=미계측·16개 초과 `_other`) → 일일 리포트 `near_miss.top[].margin_bins` +
+`near_miss.relax_admits`(5%/20%/50% 완화 시 통과 프레임 **하한** = 누적 빈, `over_edge_frames` 포함, 컬럼 부재 = 미계측 별도 플래그).
+
+**구현(opus 일꾼 3명 병렬: A 코어 배관 / B ACTIVE 7 / C PASSIVE 12 + lead 병합 감사)** — 커밋 `af8a4b0d`:
+- 코어: evaluator +8 · models +30 · confluence +5 · scan +6 · scan_disposition +135 · daily_self_review +68, 테스트 +14(trace 첫 사유·비유한 raise / opinion 검증·정체성 불변 / 저장 합산·NULL·`_same_fact` 무시·마이그레이션 / 리포트 빈·relax 산술·미계측).
+- 무기: **19무기 79 마진 사이트**(ACTIVE 21 · PASSIVE 58; L1·L2 는 임계 가드 없음 = 테스트로 "측정된 없음" 고정). 마진 부여 규칙 = 문턱이 **다이얼 × 스케일** 인 가드만(가격 레벨 ± 가산 허용치 류는 비율이 항상 ~1 이라 `0.95-1.00` 빈을 거짓 충전 → 제외; TTL 은 다이얼이라 포함). 무기당 손계산 정확값 테스트(예: RF3 1.6/2.0 · RF4 0.0004/0.0005 · RF6 2.0/2.5·0.4/0.5 · B 1.0/1.5 · L3 100/120).
+- lead 감사: 79 사이트 분모 전수 스캔 → RF6 `lsr` 분모 미가드 1건 수정(`if lsr > 0 else None`) · 테스트 헬퍼 중복(`_s_guard_trace`) 병합 · 일꾼 C 의 "BM1/L2/L4 ATR 0 나눗셈(S2)" 주장은 **기각**(`wilder_atr` 가 비양수 ATR 을 None 으로 반환 — 1차 출처 확인) · 일꾼 B 의 S2(A6 `no_ema_rejection`·BM2 `no_band_breakout_with_trend` 는 AND 복합이라 마진 불가) 는 census 물량 확인 후 후속.
+- ruff 동일 설정 HEAD 341 = 작업트리 341(신규 0). 전체 회귀 = 아래.
+
+**전체 회귀(커밋 직전 실행 인용)**: `7078 passed, 2 skipped in 349.80s (0:05:49)`(RF6 분모 가드 1행 이전 트리) + 그 1행 후 표적 `test_rf6_lsr_flat_funding + test_near_miss_trace` 39 passed.
+**8차 재기동(17:10:36Z = 09-07 02:10 KST, PID 30572, 종료 시점 포지션 0) 실측**: `near_miss_margin_json` 컬럼 생성, 첫 5스캔 102행 중 58행이 마진 보유, `>1.00`(계약 위반) 0, 부팅 후 WARNING/ERROR 0.
+첫 빈 착륙(50분 뒤 정확 판독 아님, 착륙 증거): RF3 `crowd_z_below_threshold` {<0.50: 2, 0.50-0.80: 2} · RF4 `funding_below_threshold` {<0.50: 4} · RF6 `lsr_not_extreme` {<0.50: 2, **0.95-1.00: 2**} ·
+RF1 `adx_above_max` {0.50-0.80: 4} · BM1 `impulse_shape_out_of_band` {<0.50: 8, 0.50-0.80: 4} · L3 `volume_ratio_below_min` {<0.50: 6} · R `displacement_below_min` {0.80-0.95: 2} · S `sweep_volume_below_min` {0.50-0.80: 2}.
+→ 이제 09-08 00:05 리포트의 `relax_admits` 가 "5/20/50% 완화 시 통과 프레임 하한" 을 무기×detector×사유별로 낸다. 완화 판정 규칙(§16-b 판정 유지): 마진 분포 + PASSIVE 통과분 가상 결과 채점 뒤에만.
+
+**다음**: ① 09-08 00:05 리포트(09-07 일자, 19무기 전량 + 마진 빈) 판독 → 임계 수술 후보 순위 확정 ② PASSIVE 통과분 가상 결과 채점 경로 설계(도면 MFE/MAE) ③ A6 `no_ema_rejection`·BM2 `no_band_breakout_with_trend` AND 복합 코드는 census 물량 확인 후 분리 ④ 포지션 발생 시 basis·DIVERGENCE 재검(표본 확대).
