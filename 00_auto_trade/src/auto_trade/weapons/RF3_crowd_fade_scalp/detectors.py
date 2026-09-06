@@ -70,6 +70,7 @@ from auto_trade.strategy.pattern_primitives import (
     wilder_lookback,
 )
 from auto_trade.strategy.primitives import (
+    abstain,
     candles,
     clamp01,
     detection,
@@ -194,7 +195,7 @@ class CrowdTopDivergenceFadeDetector:
         if not usable(context, regimes=_ALLOWED_REGIMES, max_age_seconds=max_age):
             return None
         if gating_overlays(context.snapshot.market_conditions.overlays, _BLOCKED_OVERLAYS):
-            return None
+            return abstain(context, "blocked_overlay")
 
         lookback_15m = integer_parameter(context, "rf3_lookback_15m", 30, lower=1, upper=500)
         atr_period = integer_parameter(context, "rf3_atr_period", 14, lower=5, upper=50)
@@ -212,14 +213,14 @@ class CrowdTopDivergenceFadeDetector:
         z_score = _gated_field_value(context, "crowd_top_divergence_z")
         flow = _bar_flow(context, Timeframe.M15)
         if flow is None or flow.delta_z is None or flow.delta_ratio is None:
-            return None
+            return abstain(context, "bar_flow_unavailable")
         # Recorded, never gated (2026-09-05): the stale 5m bucket the flip used to be read
         # from, kept alongside the bar-aligned reading that replaced it.
         taker_bucket = _recorded_field_value(context, "taker_buy_sell_ratio")
 
         threshold = parameter(context, "rf3_z_threshold", 2.0, lower=0.0, upper=10.0)
         if abs(z_score) < threshold:  # legacy :99 — inclusive z-extreme gate
-            return None
+            return abstain(context, "crowd_z_below_threshold")
 
         # Direction = div (economic signal) sign; z is the extremity gate and must
         # share the div sign (legacy :102-112 — z sign alone can flip against div
@@ -229,7 +230,7 @@ class CrowdTopDivergenceFadeDetector:
         elif divergence < 0 and z_score < 0:
             side = Side.LONG  # crowd over-short -> fade long
         else:
-            return None
+            return abstain(context, "crowd_divergence_sign_mismatch")
 
         # Aggressor flip to the fade side, read BAR-ALIGNED (legacy :119-126 question, new
         # source — see the module docstring). ``delta_z`` is the trigger bar's taker
@@ -244,19 +245,19 @@ class CrowdTopDivergenceFadeDetector:
             context, "rf3_flow_flip_z", 0.0, lower=0.0, upper=10.0, lower_inclusive=True
         )
         if side is Side.SHORT and flow.delta_z >= -flip_z:
-            return None
+            return abstain(context, "flow_not_flipped")
         if side is Side.LONG and flow.delta_z <= flip_z:
-            return None
+            return abstain(context, "flow_not_flipped")
 
         # Directional reversal candle (crowd getting trapped); doji/inside-bar are
         # direction-ambiguous and excluded (legacy :73-75, full parity).
         if not directional_reversal_pattern(bars_15m, side):
-            return None
+            return abstain(context, "no_reversal_candle")
 
         trigger = bars_15m[-1]
         atr = warmed_wilder_atr(available_15m[:-1], atr_period)
         if atr is None or atr <= 0:
-            return None
+            return abstain(context, "atr_unavailable")
 
         buffer = atr * parameter(context, "rf3_stop_atr_mult", 1.30, lower=0.0, upper=5.0)
         wick_buffer = atr * parameter(
@@ -264,7 +265,7 @@ class CrowdTopDivergenceFadeDetector:
         )
         stop = _stop_band(trigger, buffer, wick_buffer, side)
         if stop is None:
-            return None
+            return abstain(context, "stop_nonpositive")
 
         tf_seconds = int((trigger.close_time - trigger.open_time).total_seconds())
         # 검출 수명(봉 수) 다이얼 — 모듈 상수 ``_TIMEFRAME_TTL_BARS`` 를 SPEC 로 승격(N9/N10).
@@ -273,7 +274,7 @@ class CrowdTopDivergenceFadeDetector:
         )
         expires_at = trigger.close_time + timedelta(seconds=tf_seconds * ttl_bars)
         if expires_at <= context.evaluated_at:
-            return None
+            return abstain(context, "trigger_bar_expired")
 
         reliability = parameter(context, "rf3_reliability", 0.55, lower=0.0, upper=1.0)
         excess = (abs(z_score) - threshold) / threshold if threshold > 0 else 0.0

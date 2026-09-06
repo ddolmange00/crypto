@@ -44,6 +44,7 @@ from auto_trade.strategy.pattern_primitives import (
     wilder_lookback,
 )
 from auto_trade.strategy.primitives import (
+    abstain,
     candles,
     clamp01,
     detection,
@@ -197,7 +198,7 @@ def _setup(context: DetectionContext, config: _Config) -> Optional[_Setup]:
     bars = available_m15[-config.lookback_bars_15m:]
     h1 = available_h1[-config.h1_history:]
     if len(bars) < config.lookback_bars_15m or len(h1) < ema_lookback(config.ema_slow_1h):
-        return None
+        return abstain(context, "window_below_minimum")
     prior, trigger = bars[:-1], bars[-1]
     prior_closes = tuple(bar.close for bar in prior)
 
@@ -207,34 +208,32 @@ def _setup(context: DetectionContext, config: _Config) -> Optional[_Setup]:
     )
     band = bollinger_bands(prior_closes, config.bb_period, config.bb_num_std)
     if widths is None or band is None:
-        return None
+        return abstain(context, "bollinger_unavailable")
     current_bandwidth = widths[-1]
     history = widths[:-1]
     avg_bandwidth = sum(history) / len(history)
     if not (avg_bandwidth > 0 and current_bandwidth < config.squeeze_ratio * avg_bandwidth):
-        return None
+        return abstain(context, "no_squeeze")
 
     ema_fast = trend_ema(context, Timeframe.H1, config.ema_fast_1h)
     ema_slow = trend_ema(context, Timeframe.H1, config.ema_slow_1h)
-    if ema_fast is None or ema_slow is None:
-        return None
-    if not ema_slow > 0:
-        return None
+    if ema_fast is None or ema_slow is None or not ema_slow > 0:
+        return abstain(context, "h1_ema_unavailable")
     atr = warmed_wilder_atr(available_m15[:-1], config.atr_period)
     if atr is None or atr <= 0:
-        return None
+        return abstain(context, "atr_unavailable")
 
     if trigger.close > band.upper and ema_fast > ema_slow:
         side = Side.LONG
     elif trigger.close < band.lower and ema_fast < ema_slow:
         side = Side.SHORT
     else:
-        return None
+        return abstain(context, "no_band_breakout_with_trend")
 
     tf_seconds = int((trigger.close_time - trigger.open_time).total_seconds())
     expires_at = trigger.close_time + timedelta(seconds=tf_seconds * config.ttl_bars)
     if expires_at <= context.evaluated_at:
-        return None
+        return abstain(context, "trigger_bar_expired")
 
     return _Setup(
         bars=bars,
@@ -318,7 +317,7 @@ class VolatilityContractionStructureDetector:
         ):
             return None
         if gating_overlays(context.snapshot.market_conditions.overlays, _BLOCKED_OVERLAYS):
-            return None
+            return abstain(context, "blocked_overlay")
         setup = _setup(context, config)
         if setup is None:
             return None
@@ -331,15 +330,15 @@ class VolatilityContractionStructureDetector:
             return None
         rsi = warmed_wilder_rsi(tuple(bar.close for bar in available), config.rsi_period)
         if rsi is None:
-            return None
+            return abstain(context, "rsi_unavailable")
         if setup.side is Side.LONG and rsi >= config.rsi_long_max:
-            return None
+            return abstain(context, "rsi_too_extended")
         if setup.side is Side.SHORT and rsi <= config.rsi_short_min:
-            return None
+            return abstain(context, "rsi_too_extended")
 
         stop = _structural_stop(setup, config)
         if stop is None:
-            return None
+            return abstain(context, "stop_unavailable")
         trigger = setup.trigger
 
         # Entry leg = the break leg from the broken band edge to the trigger close
@@ -477,17 +476,17 @@ class VolatilityContractionFlowDetector:
         ):
             return None
         if gating_overlays(context.snapshot.market_conditions.overlays, _BLOCKED_OVERLAYS):
-            return None
+            return abstain(context, "blocked_overlay")
         setup = _setup(context, config)
         if setup is None:
             return None
 
         baseline = prior_window_mean_volume(setup.bars, config.vol_period)
         if baseline is None or baseline <= 0:
-            return None
+            return abstain(context, "volume_baseline_unavailable")
         trigger = setup.trigger
         if trigger.volume < config.vol_mult * baseline:
-            return None
+            return abstain(context, "volume_expansion_below_min")
         rvol = trigger.volume / baseline
 
         return detection(

@@ -10,6 +10,7 @@ from auto_trade.levels.query import level_precision
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
 from auto_trade.strategy.primitives import (
+    abstain,
     candles,
     clamp01,
     detection,
@@ -70,7 +71,8 @@ def _setup(context: DetectionContext):
         if minimum <= depth <= maximum and reclaim.close < level.lo:
             candidates.append((depth, level, Side.SHORT))
     if not candidates:
-        return None
+        # no range-edge level was swept (depth inside the declared band) and reclaimed
+        return abstain(context, "no_sweep_reclaim")
     # C9: 순위키의 두께 패널티도 무차원이어야 한다 (grok S1). 절대 ``uncertainty`` 를 강도에서
     # 빼면 고가 심볼에서 패널티가 강도를 압도해(BTC unc~10 vs strength<=1) **두꺼운 SWING 이 얇은
     # VPVR 에 상시 패배**한다. ``1 - level_precision`` = 같은 SSOT 로 정규화한 두께 비율이므로
@@ -146,7 +148,7 @@ class SweepReclaimQualityDetector:
         series, sweep, reclaim, level, side, depth = setup
         baseline = median_volume(series[-22:-2])
         if baseline <= 0:
-            return None
+            return abstain(context, "volume_baseline_zero")
         volume_ratio = sweep.volume / baseline
         minimum_volume = parameter(
             context, "sweep_volume_ratio", 1.5, lower=1.0, upper=10.0
@@ -162,9 +164,9 @@ class SweepReclaimQualityDetector:
             context, "sweep_min_rejection_wick_ratio", 0.45, lower=0.0, upper=1.0
         )
         if volume_ratio < minimum_volume or wick_ratio < minimum_wick:
-            return None
+            return abstain(context, "sweep_volume_or_wick_below_min")
         if reclaim.volume >= sweep.volume:
-            return None
+            return abstain(context, "reclaim_volume_not_lower")
         # 품질 혼합 가중(합 1.0 의도) + 위 강도식과 같은 깊이 포화 스케일 — 하드코드
         # 0.35/0.35/0.30/0.02 승격(N9/N10).
         quality = clamp01(
@@ -182,7 +184,7 @@ class SweepReclaimQualityDetector:
             context, "minimum_reclaim_quality", 0.65, lower=0.0, upper=1.0
         )
         if quality < threshold:
-            return None
+            return abstain(context, "reclaim_quality_below_min")
         return detection(
             context,
             detector_id=self.detector_id,
