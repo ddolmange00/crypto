@@ -434,7 +434,7 @@ L3 1,374 · RF1 1,832 프레임).
 - lead 검수(diff 기계 감사): 비기계적 변경 = import·헬퍼 시그니처·주석뿐. 코드 126개 전부 snake_case·값 없음. 어휘 통일 1건(C2 `insufficient_pivots`→`pivots_insufficient`).
   판정 2건: 헬퍼측/호출측 명명 혼재 허용(trace 는 detector 스코프라 census 동일) · R 의 한 가드 안 조건부 2코드(`gamma_pin_fact_missing|unusable` · `time_to_expiry_below_min|above_max`) 채택(다이얼이 다름).
 - 가드 도달가능성 테스트 +13 함수(무기당 ≥1, 실제 픽스처로 ≥2 코드 도달·첫 사유 승리).
-- 검수 메모(코드 불변, census 해석 시 주의): ① `atr_unavailable` 이 `candles` 하한으로 **영구 0** 인 무기(C1·L2·L4) — 0 은 시장 관측이 아니라 가드 성질 ② 병합 가드의 복합 코드
+- 검수 메모(코드 불변, census 해석 시 주의): ① 일꾼 주장 "`atr_unavailable` 이 `candles` 하한으로 영구 0(C1·L2·L4)" 은 **기각** — `observe/indicators.wilder_atr` 는 봉 수 부족뿐 아니라 평활 ATR 이 유한·양수가 아닐 때(무변동 창)도 None 을 반환하므로 도달 가능(1차 출처 확인, §16-b 에서 분리 코드로 정직화) ② 병합 가드의 복합 코드
   (`indicators_unavailable`(L4·RF1)·`adx_below_min`(C2)·`h1_trend_too_strong`(RF6)·`adx_above_max`(RF1: ADX None=평탄 테이프도 "추세" 로 셈)·`apex_missing_or_out_of_horizon`(C1)·
   `no_pullback_reclaim`(A: SWING 레벨 부재 vs 미터치 미분리)·`no_trendline_bounce`(L3: 3개 continue 분기 합산)) → census 물량이 실제로 실리면 분리 ③ C2 `_common` 의 `blocked_overlay`/`adx_below_min` 은
   4 detector 에 각각 기록(무기 프레임 대비 4×) + `_BLOCKED_OVERLAYS = 전체` 라 지배 가능 ④ C1/C2 롱·숏 거울의 가드 비대칭(measured_move/height) 은 설계 잔재 — 카운트 차이를 버그로 읽지 말 것.
@@ -451,3 +451,38 @@ BM2 `no_squeeze` 1,822(후보 0 — 스퀴즈 비율 0.55 가 첫 후보) · RF3
 → 09-07 00:05 리포트(09-06 일자, PASSIVE 미포함) + 09-08 00:05 리포트(09-07 일자, 19무기 전량)로 **무기×detector×사유 순위**를 뽑아 "두 번째 가드에서 멈춘 물량이 큰 셀"을 임계 수술 후보로 확정.
 
 **다음**: census 1일 판독(09-08 00:05 KST 리포트 = 09-07 일자 19무기 전량) → 임계 수술 후보 확정(데이터 근거·다이얼 = `NUMERIC_TUNING_KEYS`/무기 parameter) → 포지션 발생 시 basis·DIVERGENCE 재검(표본 확대).
+
+## 16-b. 남은 위험 전부 해소 + census 예비 판독 → 임계 수술 후보 (09-07 00:5x ~ 01:xx KST, 대표님 "남은 위험요소 전부 해결하고 다음작업 진행해")
+
+**해소 ① 복합 코드 클래스(§3-K 전수 = 19무기 grep `_or_`·병합 None 가드 19곳) → 조건부 단일 코드(커밋 `f440e75d`)**: 가드 구조·순서·임계 불변, `abstain` 인자만 조건식.
+A `no_swing_level`(책에 SWING 부재=공급) | `no_pullback_reclaim`(시장) · BM1 `stoch_out_of_band` | `adx_below_min` · C1 `pivot_separation_below_min` | `pivot_age_above_max` · `shoulder_separation_below_min` | `shoulder_age_above_max` ·
+`apex_missing` | `apex_behind_confirmation` | `apex_beyond_horizon` · C2 `atr_unavailable` | `adx_unavailable` | `adx_below_min` · L4 `bollinger_unavailable` | `atr_unavailable` | `rsi_unavailable` · RF1 `atr_unavailable` | `rsi_unavailable` ·
+`adx_unavailable` | `adx_above_max` · `vwap_band_unavailable` | `atr_unavailable` · RF4/RF6 `h1_adx_unavailable` | `h1_adx_above_max`(RF6 `h1_trend_too_strong` 폐기 — 평탄 테이프를 "추세"로 세던 오류 제거) · S `sweep_volume_below_min` | `sweep_wick_below_min` ·
+L3 `no_fitted_trendline` | `trendline_slope_against_side` | `trendline_not_touched` | `no_directional_reclaim_close`(루프의 세 `continue` 를 도달 단계 불리언 3개로 기록 — 판정 무영향). A6 `no_volume_decay_or_reversal` 은 AND 조건(둘 다 부재)이라 분리 대상 아님. BM1 `momentum_indicators_unavailable` 은 가용성 전용이라 유지.
+**해소 ② 리포트 `frames` 4× 계상**: `near_miss.frames` = detector 별 합의 **최대**(무기가 멈춘 프레임 수의 하한) + `frames_by_detector` 신설(테스트 갱신). **해소 ③ push** = 실행(아래). **해소 ④** 일꾼의 "`atr_unavailable` 영구 0" 주장 기각(§16 정정).
+
+**census 예비 판독(6차 재기동 후 50분 = 115 run, 19무기 전량 · 정확 판독은 09-08 00:05 리포트)** — 무기 프레임 대비 **임계 가드**(전제는 통과했는데 수량·품질 문턱에서 정지)의 점유율과 그 다이얼:
+
+| 무기 · detector | 임계 사유 | 점유 | 다이얼(현재값) | 비고 |
+|---|---|---|---|---|
+| RF3 crowd_top_divergence_fade | `crowd_z_below_threshold` | 100%(09-06 전일도 1,116/1,116) | `rf3_z_threshold` 2.0 | 전제(bar_flow 등) 전부 통과 — z 문턱 단일 병목 |
+| RF4 funding_contrarian_fade | `funding_below_threshold` | 100% | `rf4_funding_overheated` 0.0005 | 펀딩 과열 문턱 단일 병목 |
+| RF6 lsr_flat_funding_fade | `lsr_not_extreme` | 100% | `rf6_lsr_long_extreme` 2.5 / `rf6_lsr_short_extreme` 0.4 | LSR 극단 문턱 단일 병목 |
+| RF1 vwap_sigma_band_reversion | `adx_above_max` | 94% | `rf1_vwap_adx_max` 20 | 레인지 게이트가 거의 항상 차단(분리 후 `adx_unavailable` 0 확인 필요) |
+| BM1 두 detector | `impulse_shape_out_of_band` | 92% | `bm1_min_body_ratio` 0.60 · `bm1_max_trigger_range_atr` 3.5 · `bm1_min_trigger_range_atr` 1.0 | 임펄스 돌파는 있는데(전제 통과) 봉 형상 밴드에서 정지 |
+| L3 trendline_bounce_structure | `volume_ratio_below_min` | 62% | `trendline_volume_ratio` 1.2 | 볼륨 문턱이 추세선 판정보다 **앞**에 있어 추세선 유무를 가림(가드 순서 자체가 관측을 막음 — 분리 후 확인) |
+| C2 bull_flag_structure | `pole_below_min` | 52% | `c2_flag_pole_min_atr` 2.5 | |
+| B breakout_flow_quality | `volume_ratio_below_min` | 44%(전일 29%) | `breakout_volume_ratio` 1.5 | ACTIVE — 전일 632 프레임 |
+| A5 htf_trend_alignment | `htf_separation_below_min` | 33% | `a5_htf_min_separation_atr` 1.0 | |
+| A pullback_structure | `structure_quality_below_min` | 33% | `minimum_structure_quality` 0.60 | |
+| R gex_expiry_pin_fade | `displacement_below_min` | 29% | `gex_min_displacement_frac` 0.005 | 50% 는 `gamma_pin_fact_missing`(옵션체인 없는 심볼 = 정상) |
+| S sweep_reclaim_quality | `reclaim_quality_below_min` | 21% | `minimum_reclaim_quality` 0.65 | ACTIVE |
+| B breakout_acceptance | `acceptance_quality_below_min` | 21%(전일 13%) | acceptance 품질 문턱 | ACTIVE |
+
+전제 부재가 지배하는 무기(임계 수술 무의미, 시장이 셋업을 안 줌): BM2 `no_squeeze` 92% · BM3 `no_supertrend_flip` 100% · L1 `gap_not_touched` 100% · L2/L4 100% · C1 대부분 `no_prior_*trend` / `head_not_above_shoulders` · A6 `h1_trend_against`/`no_ema_rejection`.
+
+**판정(냉정)**: 위 표는 "어느 문턱이 공급을 막나" 이지 "문턱을 낮추면 돈이 되나" 가 아니다. 문턱 완화 = 진입 정책급(0-A: 직관 하드코딩 금지, 근거 = 백테/실측) 이며, census 는 **첫 실패 가드**만 기록해 "문턱에서 얼마나 모자랐나"(마진 분포)가 없다. 따라서 수술 확정에 필요한 다음 계측 =
+**임계 가드의 마진 분포**(문턱 대비 측정값의 비율을 프레임마다 내구 기록 — 코드 키는 그대로, 값은 별도 채널) → "문턱을 x 로 내리면 프레임 n 개가 통과"를 데이터로 낸 뒤, PASSIVE 무기는 observe 전용이라 통과분의 **가상 결과**(scenario 도면 기준 MFE/MAE)로 채점해야 완화 근거가 된다. 이것이 다음 엔지니어링 슬라이스(§16-c 착수).
+
+**7차 재기동(16:07:20Z = 09-07 01:07 KST, PID 42164, 종료 시점 포지션 0) 실측**: 첫 5스캔 100행 — 분리 코드 착륙(C1 `pivot_separation_below_min` · RF1 `adx_above_max`), 옛 복합 코드 0, `uninstrumented` 0, 부팅 후 WARNING/ERROR 0(외부 DNS/watermark 제외).
+push `origin/feature/f-axis-flesh` = `f440e75d`. 전체 회귀 인용: `7045 passed, 2 skipped in 506.49s (0:08:26)`.

@@ -255,7 +255,10 @@ V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 
 >    일일 리포트 무기별 `near_miss`(frames·uninstrumented·top 8). 패턴 가드 명명 이식 = **ACTIVE 7/7**(L1 4분류·A6·B·A5 + BM2·RF3·S `accb6b1a`) + **PASSIVE 12/12**(`a721e103`: 264 개 `return None` 중
 >    184 곳 명명·78 곳 공통/헬퍼 경로 bare, 헬퍼 4개 context 인자, 가드 순서·임계 불변, 도달가능성 테스트 +13) = **19/19 계측**. 테스트 +22+13 함수 · ruff 신규 0.
 >    ✅ 4차 재기동(14:47 KST, PID 37760)으로 census 가동(첫 2스캔 96행) · ✅ 6차 재기동(09-07 00:09 KST, PID 36000)으로 19무기 실사유 착륙(`uninstrumented` 0). 증거 = 세션 결과 §15·§16.
->    census 해석 주의(세션 §16): `atr_unavailable` 영구 0 무기(C1·L2·L4) · 병합 가드 복합 코드 7종(물량 실리면 분리) · C2 `_common` 4× 계상. 다음 = 09-08 00:05 리포트(09-07 일자 19무기 전량)로 임계 수술 후보 확정.
+>    ✅ 잔여 위험 전부 해소(`f440e75d`, 7차 재기동 09-07 01:07 KST): 복합 코드 19곳 → 조건부 단일 코드(§3-K 클래스 전수) · 리포트 `frames` = detector 별 최대(4× 부풀림 제거,
+>    `frames_by_detector`) · "`atr_unavailable` 영구 0" 주장 기각(무변동 창에서 None) · push. **census 예비 판독(50분·115 run, 세션 §16-b 표)**: 임계 가드 단일 병목 = RF3 `rf3_z_threshold`
+>    2.0(100%) · RF4 `rf4_funding_overheated` 0.0005(100%) · RF6 `rf6_lsr_*_extreme`(100%) · RF1 `rf1_vwap_adx_max` 20(94%) · BM1 봉 형상 밴드(92%) · L3 `trendline_volume_ratio` 1.2(62%) ·
+>    B `breakout_volume_ratio` 1.5(44%). 판정: 문턱 완화는 진입 정책급(0-A) — census 는 첫 실패 가드만 있고 **마진 분포**가 없으므로 다음 슬라이스 = 임계 가드 마진 계측(#24) → 09-08 리포트로 순위 확정.
 >    같은 턴의 승인 이행: 3차 재기동(PID 27036) · push(53 커밋) · `deepseek-r1:7b` 설치 · 사이즈 하한 = 변경 없음(09-03/04 증거금 포화 한정) ·
 >    유니버스 ⓐ 확정 · 계수 승격 보류.
 >
