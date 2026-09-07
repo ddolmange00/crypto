@@ -563,3 +563,14 @@ A6 `h4_not_aligned` → `h4_close_not_beyond_ema20 | h4_ema_order_against` · BM
 참고: `run_one.py` 는 quant 리포트를 **계산 가능 여부만** 확인하고 파일로 쓰지 않는다(`report.json` 만 드라이버가 씀) — excursions 를 보려면 `build_quant_report` 를 직접 호출(위 방식).
 
 **이 루프가 남긴 것(전부 실측·커밋·push)**: `f440e75d` 복합 코드 분리·리포트 frames · `af8a4b0d` 마진 census(#24) · `f8f52c42` AND 복합 분리 · `1a1a6da4` Replay 심(#25) · 문서 4종. 재기동 7~9차. 다이얼 판정 = RF3 z 완화·BM1 형상 완화 **기각(데이터)**, 나머지 후보는 09-08 00:05 리포트의 `relax_admits` 로 순위 확정 후 같은 절차.
+
+## 16-g. 잔여 위험 3차 해소 + 매매 빈도 저하 진단 + Codex(gpt-6-astra) 의견 교환 착수 (09-07 18:4x ~ KST)
+
+**해소**: ① BM1 복합 마진 → 구속 다이얼별 3코드(`15ee92fa`, push) ② 번들 미포함 메시지는 §16-f 원문으로 정정 ③ **MFE/MAE 경로 실증**: B_breakout_day ETH 30일 런(`replay-1765ac77eb9121fc`, 767s) — 후보 526 → 06 평가 42(허용 5) → 체결 5 → 종결 5 → `excursions.count 5`
+(MFE min/med/max 0.010/0.101/0.180R · MAE 0.287/0.579/0.739R · giveback med 0.68R · time_to_peak med 1,200s · `hit_rate_mfe_ge_1r` 0.0). 5건 전패 net −3.66R(−$284). 참고 사실: 오늘 09:46·18:35 KST 재기동 2회는 대표님 측(제가 아님).
+
+**매매 빈도 저하(대표님 질문) — 원장 실측**: 진입 21(09-03)·12(09-04) → 1·4·0(09-05~07). 원인 = 09-05 07:37 배치(`31d21e4c`·`a2f66aee`)의 공급 필터 3개 중첩: ① 로스터 19→ACTIVE 7(03 후보 3,207→753/일, `reject:passive_observe` 2,414/일; 09-04 후보 1·2위 A_pullback 1,038·C1 812 가 PASSIVE)
+② 05 `market_view:not_selected` ~2,000/일(ETH long 2,021 = 최대 후보 셀 359 프레임) ③ 06 `reward_to_risk_below_floor`(1.2 = 코드 주석상 "prior, not measurement", 09-05 이후 06 거부 44 중 43). 06 도달 인텐트 132/436 → 14/27/8. 09-03/04 33건 진입 −$601 → 개편은 손실 억제엔 성공, 공급도 잘랐다.
+권장 = 06 RR 하한 마진 census(#24 동형) → 리플레이 채점 → 하한 판정. 03·05 는 정책급(대표님).
+
+**Codex 의견 교환**: `codex` CLI 0.152.1 · 모델 `gpt-6-astra`(xhigh) 로그인 상태 실측. `codex exec -s read-only -C <repo> -m gpt-6-astra` 로 자기완결 브리프(시스템·위 진단표·제약·요구 산출 4항: 판정/재설계안/영향순 5수술/Claude 진단 반박) 전달 — 결과 = §16-h.
