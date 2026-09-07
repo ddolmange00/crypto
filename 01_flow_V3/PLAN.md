@@ -1,7 +1,7 @@
 ---
 type: board
 status: active
-updated: 2026-09-06
+updated: 2026-09-08
 tags: [crypto, flow_v3, plan, checklist, rebuild, aggressive, selectivity]
 ---
 # 01_flow_V3 — V3 세부 실행 계획 (PLAN)
@@ -16,6 +16,18 @@ tags: [crypto, flow_v3, plan, checklist, rebuild, aggressive, selectivity]
 > **시나리오 정수·스키마 SSOT:** [`04_scenario/Goal.md`](04_scenario/Goal.md) · 구현 체크 [`04_scenario/plan.md`](04_scenario/plan.md).
 
 ---
+
+
+## ★ V2 rebuild 실행 큐 (2026-09-08 채택 — 설계 근거 = [DESIGN_V2_REBUILD.md](DESIGN_V2_REBUILD.md) §11·§15)
+
+> 대표님 판정(09-08): 채택 · 위임표 발효 · 루프 착수. 대표님이 정한 위험·안전 수치 계약은 구속 해제(실거래 차단만 절대). 브랜치 `feature/v2-rebuild`. 통합 순서 S01→S02→S03→S04→S05, 이후 §11 표. 각 슬라이스 완료 = 회귀 green + 작성자 외 검수 + 세션 결과 증거 링크.
+
+- [ ] S01 성과·분모·종결 집계 교정 (sol → Claude 검수)
+- [ ] S02 데이터 capability·시간·유효성 계약 (+KST/ET 세션 축)
+- [ ] S03 공통 경제기하·진입 허용영역 (RR·비용 하한 = 측정·목적함수 유도)
+- [ ] S04 다중 심볼·공유 자본 리플레이
+- [ ] S05 거래 생애·실험 검증 하니스
+- [ ] S06 리플레이 프로파일·가속 · S07 상관 인지 기회 배분 · S08 무기 패밀리 정리 · S09~S11 패밀리 ①~④ · S12 총비용 집행 · S13 패밀리별 관리 · S14 승격 증거 · S15 성장 최적 사이징(§15.2, R4) · S16 Desk v2 · S17 관제 위임·keepalive · S18 M2~M4 평가
 
 ## 🎯 최종 목표 · 큰 그림 (기준점 — 2026-07-16)
 

@@ -1,7 +1,7 @@
 ---
 type: checklist
 status: active
-updated: 2026-09-06
+updated: 2026-09-08
 tags: [crypto, flow_v3, owner, command, verification]
 ---
 
@@ -27,6 +27,8 @@ tags: [crypto, flow_v3, owner, command, verification]
 
 | 대표님 지시·의도 | 상태 | 확인 결과 | 상세·증거 |
 |---|---:|---|---|
+| (09-08) "①KST 표시·미국 현지시간 계산 ②일 10%도 뛰어남, fable·astra 의 수학으로 인간 한계 돌파 ③위험·안전계약 싹 무시(실거래만 금지) ④채택 ⑤위임표 항목별 채움 ⑥Codex 일꾼 유지 ⑦설계 보완 후 바로 착수, 루프로 완성까지" | 🟡 | 설계 보완 = 계획서 §15(시간 축·안전 계약 해제 → 성장 최적 리스크 정책·위임표 발효) · Codex R4(리스크 수학) 요청 · 브랜치 `feature/v2-rebuild` · **S01 착수(루프 1회차)**. 진행 = PLAN.md §V2 rebuild 슬라이스 체크 | [계획서 §15](DESIGN_V2_REBUILD.md) · [세션 결과](../pipeline/results/session_20260907_v2_rebuild_joint_plan.md) |
+| (09-07) "V1 기반 V2 완전 재설계 — Claude fable × Codex astra 공동 PM, 일꾼은 opus/Codex sol, 내 개입 없이, +20%/일 안정·최소 +50%/월 플랜 (바로 실행은 말고)" | 🔒 | 계획서 산출 완료(코드·봇 변경 0): 인벤토리 3건(opus) + lead 원장 집계 + WS 프로브 → PM-A 초안 → Codex gpt-6-astra R1(독립 설계·REFUTE·18 슬라이스) → 병합 → R2 **dissent**(오귀속 13건·손실한도 선택지 오류·착수 의존성) → 전건 정정 반영 → R3 **sign-with-edits**(3건) → 반영 완료. 목표 판정 = 현 E[R] −0.42R 에서 두 목표 모두 약속 불가, 측정 사다리 M0~M4 로 역산. 첫 착수 후보 = S01~S05 + Desk 정보구조 설계. **채택·위임 목록·착수는 대표님 §14 판정 5건 대기** | [계획서](DESIGN_V2_REBUILD.md) · [세션 결과](../pipeline/results/session_20260907_v2_rebuild_joint_plan.md) |
 | (09-03) "하루 시드 대비 +30% — UI/브리핑/차트·매매 파이프라인·전략-시나리오·포지션관리 부족한 부분 싹 매꿔라" | 🟡 | 1차 수술 디스크 완료(PLAN §4 #13): 사이징 레그당 발자국·먼지 하한·06 승인 시점 호가 사이징 / trail 0.2R·TARGET_ZONE 부분청산·ADD 윈도/근접 핀 / band_drift 은퇴·심볼 점유 해제 / 확정봉 신선도·워터마크 흡수 / 데스크 위젯·브리핑·렌더. 2렌즈 REFUTE S0 0. **재기동 전 무효·효과 미측정** — 🔒 재기동·공격 티어·일일손실 킬 수치는 대표님 판정 | [세션 결과](../pipeline/results/session_20260903_thirty_percent_campaign.md) · [PLAN #13](PLAN.md#4-뭐부터-하나-작업-순서) |
 | (09-04) "밤 시간대(미장)에 더 활발해야 하는데 낮에 더 거래 — 제대로 진입하고 수익 먹고 나오는 게 먼저 · 관찰 6종목만 매매 · opencode 무료모델로 딥리뷰" | 🟡 | 세션 공급 법의학 → regime 합의 교정(중립/기권 축 defer)·B 종가-수용 진입·기권 계측 정직화(`93f4c0a3`) · 6심볼 집중 · opencode(nemotron/big-pickle) 검수 findings 반영. deep-review 하니스는 API 529 로 미실행 | [세션 결과 §2차 슬라이스](../pipeline/results/session_20260903_thirty_percent_campaign.md) · [PLAN #14](PLAN.md#4-뭐부터-하나-작업-순서) |
 | (09-05) "매매 너무 개판 — 냉철하게 원인 분석 · 3심볼(BTC 고정+상대강도 롱/숏 선별)·6심볼 집중관찰 · 위아래 전부 발라먹기 · 싹 갈아엎어도 됨" + 승인 4건(재기동·keepalive 수동정지 존중·DOGE 제외·노출 예산 상한) + "관리는 유동적으로" + "무기·시나리오·관리·시그널·데이터 전부 미친듯이 파고들어" | 🟡 | 부검(원인 5) → 4렌즈 전수 감사 → 배치 1~3 실구현·재기동(07:38): RR 게이트·시장관(BTC bias·RS 선별·예산 롱2R/숏2R/gross3R)·로스터 7/12·A6/BM2/RF3/B/S/L1·데이터 층·WS 평면·excursion 기반 유동 관리(charter shrinkage)·일일 복기·ctl keepalive(수동 stop 부활 금지)·DOGE 제외. 2렌즈 REFUTE S0 0, accepted 전건 교정(노출 예산 단위 오류 포함). **효과 미측정 — 2주 표본 후 판정** | [부검](../pipeline/results/session_20260905_trading_postmortem_and_redesign.md) · [감사·수술·검수 §4~6](../pipeline/results/session_20260905_full_audit_and_surgery_plan.md) |
