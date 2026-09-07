@@ -242,3 +242,894 @@ LCB(ê) → eligibility only (스킵/강등),  NOT size multiplier
 
 ### 기각 유지 (anti-idea §8)
 11인자 곱연쇄 · 비단조 고정 배수 · full/raw-Kelly master · LCB×slope master.
+
+---
+
+## 2026-09-08 — PM-B(Codex gpt-6-astra) R4: 성장 최적 리스크 정책의 수학 (원문 전문 · V2 rebuild §15.4 근거)
+
+> 요청 = 대표님 09-08 판정(수치 위험 계약 해제, 실거래 차단만 절대) 후 리스크 정책 수학 재설계. 판정 accepted-with-edits. 요지 = `DESIGN_V2_REBUILD.md` §15.4. 아래는 원문 그대로(경로 링크는 작성 시점 로컬 경로).
+
+대표님, **PM-B 판정은 `accepted-with-edits`입니다.** 기존 수치 위험 계약의 구속 해제와 성장 중심 재설계에 동의합니다. 다만 §15의 **“청산=계좌 −100%”**, **“양의 엣지=다음 거래에서 회복”**이라는 설명은 수정해야 합니다.
+
+제안하는 정책은 **불확실성을 반영한 포트폴리오 로그 성장 최적화**입니다. 위험 비율·증거금·레버리지·기회 선별을 함께 계산하고, 탐색도 미래 수익 개선 가치로 평가합니다. 아래 운영점은 **PM-B 제안**이며, 아직 PM-A와 공동 합의되었다고 표시하지 않습니다.
+
+`P/`는 `00_auto_trade/src/auto_trade/`, `T/`는 `tests/auto_trade/`입니다. 저장소는 읽기만 했습니다.
+
+**1. PM-A의 §15.2·15.3 해석 판정**
+
+| 항목 | 판정 | 근거와 필요한 수정 |
+|---|---|---|
+| 실거래 발주·서명·계정 기능 차단 | **accepted** | 대표님이 명시적으로 남긴 절대 경계입니다. [계획서:335](C:/Users/ddolm/orca/crypto/01_flow_V3/DESIGN_V2_REBUILD.md:335) |
+| 일손실 5%, heat 6/4%, 증거금 50%, 레버리지 10, 고정 위험·RR·drift·노출 예산·3심볼 선별 해제 | **accepted** | 기존 값은 비교 실험의 기준 정책으로 사용할 수 있지만, 새 정책을 구속하지 않습니다. [계획서:336](C:/Users/ddolm/orca/crypto/01_flow_V3/DESIGN_V2_REBUILD.md:336) |
+| mutation 단일경로·원자적 reservation·kill epoch·PIT 유지 | **accepted** | 중복 자본 사용·취소된 승인 재사용·미래 정보 유입은 수익 계산 자체를 거짓으로 만듭니다. 실제 승인·체결 경계가 존재하므로 재사용합니다. [effect_store.py:4032](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/infra/effect_store.py:4032), [effect_store.py:8687](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/infra/effect_store.py:8687), [calibration.py:1959](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/learn/calibration.py:1959) |
+| 청산 시뮬레이션 유지 | **accepted** | 청산·강제 축소·수수료·체결 실패를 누락하면 레버리지의 비용을 누락합니다. |
+| “청산 회피는 수익 조건이므로 유지” | **수정** | 청산 비용을 목적함수에 반드시 포함하고, 회피 수준은 최적화합니다. **청산 확률 0을 새로운 절대 제약으로 만들지는 않습니다.** |
+| “섀도우 계좌 청산은 실제 −100%” | **rejected** | 개별 isolated 포지션 청산과 전체 계좌 파산은 다릅니다. 현재 코드도 isolated 모델을 사용합니다. [liquidation.py:20](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/liquidation.py:20), [models.py:674](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/models.py:674) |
+| 수동 kill 존치 | **accepted** | 대표님의 중단 도구로 유지합니다. 현재 수동 축과 자동 축이 분리되어 있습니다. [kill.py:1497](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/infra/kill.py:1497), [kill.py:1554](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/infra/kill.py:1554) |
+| 재무 자동 kill 임계를 두 PM이 설정 | **accepted-with-edits** | 고정 손실률을 다시 정하기보다, **계속 운용의 가치·분포 변화·청산 노출**에서 결정합니다. 단순 손실 발생과 모델 실패를 구분해야 합니다. |
+| 로그 성장 최대화 | **accepted-with-edits** | 셀별 독립 계산에서 끝내지 않고 전체 평가자산·동시 포지션·시간·비용·학습까지 포함해야 합니다. [계획서:338](C:/Users/ddolm/orca/crypto/01_flow_V3/DESIGN_V2_REBUILD.md:338) |
+| 일 10%를 주요 성과, 20%를 확장 목표로 해석 | **accepted** | 대표님 판정과 부합합니다. 다만 평균·복리·목표 달성일 비율을 구분합니다. [계획서:342](C:/Users/ddolm/orca/crypto/01_flow_V3/DESIGN_V2_REBUILD.md:342) |
+| “매매를 잘하면 다음 거래에서 회복”이 양의 엣지의 정의 | **rejected** | 양의 엣지는 반복 시행의 기대값입니다. 다음 거래의 승리나 손실 회복을 보장하지 않습니다. |
+
+청산은 mark price와 유지증거금 조건으로 발생하며, isolated에서는 해당 포지션에 배정한 자본이 계산에 들어갑니다. 실제 청산 가격·비용도 단순 경계가격과 다를 수 있습니다. 따라서 **포지션 청산 손실, 계좌 전체 손실, 계좌 파산을 각각 기록**해야 합니다. [Binance 청산 설명](https://www.binance.com/en/support/faq/detail/360033525271), [USDⓈ-M 청산가격 계산](https://www.binance.com/en/support/faq/detail/b3c689c1f50a44cabb3a84e663b81d93)
+
+회복 산술은 다음과 같습니다.
+
+\[
+\text{낙폭 }D\text{ 이후 필요한 수익률}=\frac{D}{1-D}
+\]
+
+20% 손실은 25%, 50% 손실은 100% 수익이 필요합니다. 다음 거래에서 현재 자산의 \(r\)를 위험에 노출한다면, 한 번에 회복하려면
+
+\[
+R_{\text{next}}\ge \frac{D}{r(1-D)}
+\]
+
+가 필요합니다. **직전 손실액을 다음 거래의 사이징 입력으로 직접 사용하지 않습니다.** 손실이 새 정보라면 분포 추정에 반영하고, 단순 회복 욕구라면 반영하지 않습니다.
+
+시간 해석도 보완합니다. **모든 운영·일별 성과 기준은 KST**, 미국 발표·세션 비교는 `America/New_York` 등 원출처 시간대와 DST를 사용합니다. UTC는 같은 순간을 저장·정렬하는 내부 표현입니다. `UST=UTC`로 해석하지 않습니다. 현재 일 경계는 이미 KST이므로 보존합니다. [계획서:332](C:/Users/ddolm/orca/crypto/01_flow_V3/DESIGN_V2_REBUILD.md:332), [portfolio_reducer.py:341](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/portfolio_reducer.py:341)
+
+또한 §15 이전의 “안전 한도 보존”, “1.2·1.8 먼저 완화 금지”, “일손실 상향 위임 불가”는 새 판정과 충돌합니다. 실행자가 다시 옛 제약을 적용하지 않도록 해당 본문·착수 프롬프트를 함께 고쳐야 합니다. [계획서:152](C:/Users/ddolm/orca/crypto/01_flow_V3/DESIGN_V2_REBUILD.md:152), [계획서:228](C:/Users/ddolm/orca/crypto/01_flow_V3/DESIGN_V2_REBUILD.md:228), [계획서:245](C:/Users/ddolm/orca/crypto/01_flow_V3/DESIGN_V2_REBUILD.md:245), [계획서:270](C:/Users/ddolm/orca/crypto/01_flow_V3/DESIGN_V2_REBUILD.md:270)
+
+**2. 성장 최적 리스크 정책의 수학**
+
+**2-a. 목적함수와 계좌 단위**
+
+시점 \(t\)의 평가자산을 \(W_t\), 정책을 \(\pi\), 지금까지 실제로 가용했던 정보를 \(\mathcal F_t\)라고 정의합니다. 평가자산에는 현금·미실현손익·수수료·실현 펀딩·청산 비용이 일관되게 들어갑니다.
+
+기본 목적은 거래당 R 평균이 아니라 **달력시간당 전체 자산 로그 성장**입니다.
+
+\[
+G_H(\pi)=
+\frac1H
+\mathbb E\left[
+\log\frac{W_{t+H}^{\pi}}{W_t}
+\;\middle|\;\mathcal F_t
+\right]
+\]
+
+\(H\)는 KST 달력일 단위입니다. 보유시간이 다른 scalp·day·swing을 거래당 기대값만으로 비교하지 않습니다.
+
+추정된 분포를 정답으로 취급하지 않기 위해, 현재 증거와 양립하는 **공동 경로 분포 집합** \(\mathcal U_t\)를 사용합니다.
+
+\[
+\underline G_H(\pi)=
+\inf_{Q\in\mathcal U_t}
+\frac1H\mathbb E_Q\left[
+\log\frac{W_{t+H}^{\pi}}{W_t}
+\right]
+\]
+
+\(\mathcal U_t\)에는 다음 불확실성이 들어갑니다.
+
+- 셀의 평균·승률·payoff 추정 오차.
+- 시간 의존성과 동시 손실.
+- 현재 체결비용·크기별 시장충격·펀딩.
+- 손절 관통·청산·미체결 경로.
+- 현재 정책과 과거 정책 사이의 차이.
+
+낙폭은 별도로 정의합니다.
+
+\[
+D_H(\pi)=
+\max_{t\le u\le t+H}
+\left(
+1-\frac{W_u^\pi}{\max_{t\le v\le u}W_v^\pi}
+\right)
+\]
+
+\[
+\overline D_H(\pi)=
+\sup_{Q\in\mathcal U_t}
+\operatorname{CVaR}_{0.95,Q}[D_H(\pi)]
+\]
+
+여기서
+
+\[
+\operatorname{CVaR}_{q}(Z)
+=
+\min_z
+\left[
+z+\frac{1}{1-q}\mathbb E(Z-z)_+
+\right]
+\]
+
+입니다. 정책 탐색에는 다음 형태를 사용할 수 있습니다.
+
+\[
+\max_{\pi}
+\left\{
+\underline G_H(\pi)-\eta\,\overline D_H(\pi)
+\right\}
+\]
+
+**\(\eta\)는 시장에서 저절로 발견되는 상수가 아닙니다.** 성장과 낙폭 사이에서 어디를 선택할지 나타내는 PM의 선호입니다. 실제 선택 규칙은 2-f에 명시합니다.
+
+계좌 전체가 0이 되는 사건에는 \(\log 0=-\infty\)가 적용됩니다. 따라서 전체 파산을 허용하면서 순수 기대 로그 목적을 유지할 수는 없습니다. 파산을 유한한 페널티로 바꾸려면 목적함수 자체를 바꾼 것으로 기록해야 합니다. 시뮬레이터가 파산 직전에 예외로 종료되어 성적표에서 빠지는 것은 허용하지 않습니다.
+
+**2-b. 셀별 사이징과 fractional Kelly의 유도**
+
+셀 \(c\), 진입가 \(e\), 구조·관리 정책이 정한 스톱 \(s\), 수량 \(q\)에 대해
+
+\[
+\Delta=|e-s|,
+\qquad
+r=\frac{q\Delta}{W_t}
+\]
+
+로 정의합니다. \(r\)는 **계획된 가격위험 비율**입니다. 실제 최대손실 비율이라는 뜻은 아닙니다.
+
+비용 후 R은
+
+\[
+X_c(q)=
+\frac{
+\text{가격손익}
++\text{펀딩 수취}
+-\text{수수료}
+-\text{집행비용}
+-\text{청산비용}
+}{q\Delta}
+\]
+
+입니다. 손절 관통과 청산으로 \(X_c<-1\)이 될 수 있습니다. 크기가 커지면 비용이 달라지므로 일반적으로 \(X_c\)는 \(q\)에도 의존합니다.
+
+먼저 분포가 고정된 단일 거래의 경우,
+
+\[
+g_c(r)=\mathbb E[\log(1+rX_c)]
+\]
+
+이며 내부 최적점은
+
+\[
+\mathbb E\left[\frac{X_c}{1+rX_c}\right]=0
+\]
+
+을 만족합니다. 또한
+
+\[
+g_c''(r)=
+-\mathbb E\left[\frac{X_c^2}{(1+rX_c)^2}\right]\le0
+\]
+
+이므로, 허용 구간에서 일차원 해를 안정적으로 찾을 수 있습니다. 비용·체결확률이 크기에 따라 변하면 그 변화까지 목적함수에서 다시 계산합니다.
+
+승리 \(+b\), 패배 \(-a\), 승률 \(p\)인 두 점 모델에서는
+
+\[
+g(r)=p\log(1+br)+(1-p)\log(1-ar)
+\]
+
+\[
+r_K=
+\left[\frac{pb-(1-p)a}{ab}\right]_+
+\]
+
+입니다. 이는 손실이 항상 \(-1R\)인 경우에만 흔히 쓰는 \(p-(1-p)/b\)로 단순화됩니다.
+
+예를 들어 \(p=0.45,b=1.5,a=1\)이면
+
+\[
+r_K=0.083333\ldots
+\]
+
+입니다. 이번 검산에서 직접 수치 탐색 결과도 \(0.08333\)으로 일치했습니다. **이 숫자는 가정 모델의 해이며 현 봇 권장 비율이 아닙니다.**
+
+불확실성이 있을 때의 운영 해는 다음입니다.
+
+\[
+r_c^{\rm robust}
+=
+\arg\max_{r\in\mathcal A_c}
+\inf_{Q\in\mathcal U_c}
+\mathbb E_Q[\log(1+rX_c)]
+\]
+
+소규모 위험의 이차 근사는
+
+\[
+g(r)\approx r\mu-\frac12r^2m_2,
+\qquad m_2=\mathbb E[X^2]
+\]
+
+입니다. 분산만 쓰는 근사가 아니라 **이차 모멘트**를 사용합니다.
+
+평균 하한 \(\mu_L\), 이차 모멘트 상한 \(m_{2,U}\)가 있으면
+
+\[
+r_{\rm quad}
+=
+\frac{[\mu_L]_+}{m_{2,U}}
+\]
+
+를 초기 해로 사용할 수 있습니다. 단순 대입 해 \(\hat r=\hat\mu/\hat m_2\)와 비교하면
+
+\[
+f_{\rm uncertainty}
+=
+\frac{r_{\rm quad}}{\hat r}
+=
+\frac{[\mu_L]_+}{\hat\mu}
+\frac{\hat m_2}{m_{2,U}}
+\]
+
+입니다. 이것이 **평균의 불확실성과 손실 분포의 불확실성에서 유도되는 fractional Kelly**입니다. 고정 ½ Kelly를 관례로 사용하지 않습니다.
+
+다만 이차 근사는 꼬리에서 부정확합니다. 최종 승인에는 전체 분포의 로그 목적함수를 사용하고, 근사는 초기값·진단값으로 남깁니다.
+
+`n_eff`의 역할도 명확히 합니다. 평균 추정치의 표준오차가 \(SE(\hat\mu)\)라면
+
+\[
+n_{\rm eff}\approx
+\frac{s_X^2}{SE(\hat\mu)^2}
+\]
+
+로 정보량을 요약할 수 있습니다. 실제 \(SE\)는 같은 시장충격·보유 중첩·시간 의존성을 반영한 블록 또는 HAC 추정에서 얻습니다. **독립 표본 수를 줄였다는 이유만으로 모든 통계 검정이 정확해지는 것은 아닙니다.**
+
+현재 구현은 1시차 자기상관 조정과 같은 클러스터의 비중첩 포지션 수 중 작은 값을 사용합니다. 출발점으로 재사용하되 일반적인 의존구조 전체를 보장하는 추정량으로 설명하지 않습니다. [effective_n.py:43](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/learn/effective_n.py:43), [effective_n.py:84](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/learn/effective_n.py:84)
+
+수축의 유도 예시는 다음과 같습니다.
+
+\[
+\hat\mu\mid\mu\sim N(\mu,v),\quad
+\mu\sim N(\mu_0,\tau^2),\quad
+v\approx\frac{s^2}{n_{\rm eff}}
+\]
+
+\[
+a_n=\frac{\tau^2}{\tau^2+v}
+=\frac{n_{\rm eff}}{n_{\rm eff}+s^2/\tau^2}
+\]
+
+\[
+m=\mu_0+a_n(\hat\mu-\mu_0),
+\qquad
+v_{\rm post}=a_nv
+\]
+
+따라서 \(k=s^2/\tau^2\)이면 기존 \(n/(n+k)\) 형태가 나옵니다. \(\tau^2\)는 비교 가능한 패밀리·정책의 과거 자료로 추정하고, 현재 평가 구간을 사용하지 않습니다.
+
+\[
+m-z_{1-\alpha}\sqrt{v_{\rm post}}
+\]
+
+는 위 가정하의 **사후 신용하한**입니다. 빈도주의 LCB와 이름·보장을 혼용하지 않습니다.
+
+특히 **“베이지안이면 불확실성만큼 자동으로 Kelly가 줄어든다”도 일반적으로 틀립니다.** 고정 payoff의 이항 문제에서 기대효용은 \(p\)에 선형이므로 사후 평균만 들어갑니다. 추가 축소는 사전분포, 강건 목적, 추정 오차에 대한 별도 기준에서 나와야 합니다. [Baker·McHale 원문](https://www.researchgate.net/profile/Rose-Baker-6/publication/262425087_Optimal_Betting_Under_Parameter_Uncertainty_Improving_the_Kelly_Criterion/links/54abd3ea0cf2ce2df669133d/Optimal-Betting-Under-Parameter-Uncertainty-Improving-the-Kelly-Criterion.pdf)
+
+운영에서는 **수축·LCB·꼬리 불확실성이 이미 포함된 해에 같은 이유의 배수를 다시 곱하지 않습니다.**
+
+또한 다음 정보는 구분합니다.
+
+- **미측정:** 정보 부족입니다.
+- **측정됐지만 불확실:** 가능한 양·음의 엣지가 공존합니다.
+- **측정된 음의 엣지:** 현재 근거로 수익 목적 배분을 하지 않습니다.
+- **탐색 가치가 있는 셀:** 즉시 손익과 미래 정보 가치를 함께 계산합니다.
+
+현재 `lookup()`은 졸업 조건을 만족하지 못하면 `resolve_edge_estimate(None)`으로 돌아가며, 그 결과는 `n_eff=0`입니다. `edge_sizing()`은 이를 다시 기본 위험으로 사이징합니다. **새 정책에서는 측정된 나쁜 증거가 “미측정”으로 지워져서는 안 됩니다.** [calibration.py:2086](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/learn/calibration.py:2086), [calibration.py:2199](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/learn/calibration.py:2199), [edge_policy.py:53](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/edge_policy.py:53)
+
+**2-c. 동시 포지션·5심볼·공유 자본 배분**
+
+동시 포지션은 개별 Kelly의 합으로 처리하지 않습니다. 같은 시간 구간의 단위 위험 손익 벡터를 \(\mathbf X\), 위험 배분을 \(\mathbf r\)라고 하면
+
+\[
+\max_{\mathbf r\in\mathcal A_t}
+\inf_{Q\in\mathcal U_t}
+\mathbb E_Q[\log(1+\mathbf r^\top\mathbf X)]
+\]
+
+를 풉니다.
+
+\(\mathcal A_t\)는 기존 포지션·미체결 주문·예약 자본·거래소 수량 단위·체결 가능 깊이·증거금·청산 경로를 반영합니다. 여러 보유기간을 하나의 종결 R 벡터에 억지로 합치지 않고 **공통 시계의 평가손익 경로**를 사용합니다.
+
+고정 분포의 이차 근사에서는
+
+\[
+g(\mathbf r)\approx
+\boldsymbol\mu^\top\mathbf r
+-\frac12\mathbf r^\top M\mathbf r,
+\qquad
+M=\mathbb E[\mathbf X\mathbf X^\top]
+\]
+
+\[
+\mathbf r_K\approx M^{-1}\boldsymbol\mu
+\]
+
+입니다. 작은 평균에서는 \(M\approx\Sigma\)이므로 공분산 역행렬 형태가 나옵니다. 실제로는 비음수 배분·기존 포지션·체결 제약이 있어 제약 최적화를 풉니다.
+
+상관의 효과를 보여주는 근사 예로, 다섯 기회의 평균·분산이 같고 동일 상관이 \(\rho\)이면 각 배분은 독립 가정 대비 대략
+
+\[
+\frac1{1+4\rho}
+\]
+
+가 됩니다. \(\rho=0.8\)이면 약 \(0.2381\)입니다. 다섯 심볼을 거래한다고 다섯 배의 독립 기회가 생기지 않습니다.
+
+실제 배분에는 다음을 적용합니다.
+
+1. 공분산은 동기화된 손익에서 추정하고 PSD를 유지하도록 수축합니다.
+2. 평시 상관과 급변 시 공동 꼬리를 따로 평가합니다.
+3. 롱·숏 부호와 펀딩·basis 위험을 반영합니다.
+4. 동일 셋업·ADD·부분체결을 새로운 독립 표본으로 세지 않습니다.
+5. BTC bias·RS는 조건부 수익분포의 입력으로 사용하며 3심볼 사전 배제 규칙을 대체합니다.
+
+현재는 `MarketView`의 선별이 후보 조립 전에 작동하고, 이후 arbiter가 LCB 순서로 heat를 차감합니다. 이 두 단계 모두 변경 대상입니다. [opportunity_gate.py:367](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/app/opportunity_gate.py:367), [market_view.py:567](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/observe/market_view.py:567), [arbiter.py:77](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/scenario/arbiter.py:77), [arbiter.py:156](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/scenario/arbiter.py:156)
+
+중요한 구현 조건이 있습니다. **상관을 반영한 배분에서는 한쪽 수량만 줄이는 것이 항상 위험 감소가 아닙니다.** 헤지의 한쪽만 체결되거나 취소되면 공동 위험이 커질 수 있습니다.
+
+따라서 승인에는 다음을 결속합니다.
+
+\[
+(\text{portfolio version},
+\text{allocation version},
+\text{distribution digest},
+\text{quantity vector},
+\text{partial-fill conditions})
+\]
+
+최종 전량 체결 상태뿐 아니라 가능한 부분체결·취소·fallback 상태를 검증합니다. 외부적으로 독립 체결되는 두 주문을 동시에 체결된 것처럼 가정하지 않습니다.
+
+**2-d. 엣지 미측정 셀의 탐색 예산**
+
+탐색 예산을 “작게 걸어도 되므로 0.5%”로 정하지 않습니다.
+
+상태 \(s\), 증거 \(D\), 남은 운용기간 \(h\)에서 학습을 포함한 가치는
+
+\[
+V_h(s,D)
+=
+\max_a
+\mathbb E\left[
+\log\frac{W'}W+
+V_{h-1}(s',D\cup Y_a)
+\right]
+\]
+
+입니다. \(a\)에는 거래·대기·추가 관측이 모두 들어갑니다.
+
+탐색 행동의 추가 정보 가치는, 같은 미래 의사결정 문제를 기준으로
+
+\[
+\operatorname{EVSI}(a)
+=
+\mathbb E_{Y_a}
+\left[
+\max_\pi \mathbb E[V^\pi\mid D,Y_a]
+\right]
+-
+\max_\pi\mathbb E[V^\pi\mid D]
+\]
+
+로 정의합니다. 실행 여부는 대안 행동 \(a_0\)와 비교해
+
+\[
+\mathbb E[\ell(a)-\ell(a_0)]
++\operatorname{EVSI}(a)
+-\text{추가 자본점유·계산 비용}>0
+\]
+
+인지로 판단합니다. 모든 항을 동일한 미래 로그 자산 가치로 환산합니다.
+
+정보량과 후회를 함께 사용하는 방법의 근거는 information-directed sampling입니다. 다만 정보량 자체가 돈은 아니므로, 본 설계는 최종적으로 미래 운용가치에 연결합니다. [Russo·Van Roy](https://arxiv.org/abs/1403.5556)
+
+섀도우에서는 특히 다음 조건이 중요합니다.
+
+- 공개 가격만으로 평가 가능한 의견의 방향·목표 도달은 거래 없이도 관측할 수 있습니다.
+- 같은 결과를 무노출 관측으로 얻는다면, 큰 포지션을 열어도 정보가 증가하지 않습니다.
+- 크기에 따라 달라지는 충격·부분체결·관리 동작을 학습할 때만 크기별 실험 가치가 생깁니다.
+- 동일 시장경로에 정책을 100개 재생해도 시장 표본 100개가 되지 않습니다.
+- 가상 체결 모델이 만든 결과는 그 모델의 특성에 관한 정보이며 실제 체결에 대한 독립 증거가 아닙니다.
+
+따라서
+
+\[
+\frac{\partial\,\operatorname{EVSI}(q)}{\partial q}=0
+\]
+
+이고 같은 정보를 더 작은 비용으로 얻을 수 있으면, 탐색 수량은 **0 또는 동일 정보를 얻는 최소 유효 수량**으로 갑니다. 거래량을 늘려야만 학습되는 것으로 설계하지 않습니다.
+
+최종 탐색 예산은
+
+\[
+B_{\rm explore,t}
+=
+\sum_{a\in\text{선택된 탐색}}q_a\Delta_a
+\]
+
+로 **선택 결과에서 산출**합니다. 미측정 셀 전체에 일괄 지급하지 않습니다. 미래 활용 가능성이 사라졌거나 정보 가치가 비용보다 작아지면 해당 탐색을 종료합니다.
+
+**2-e. 레버리지·증거금·청산 거리**
+
+스톱 거리 비율 \(d=\Delta/e\)이면
+
+\[
+N=qe=\frac{rW}{d},
+\qquad
+M=\frac NL
+\]
+
+입니다. \(N\)은 명목가, \(M\)은 배정 증거금입니다.
+
+**레버리지 \(L\)을 높여도 같은 \(N\)의 가격손익은 늘지 않습니다.** 줄어든 증거금을 다른 기회에 사용해 발생하는 가치와, 가까워진 청산 경계의 비용을 비교해야 합니다.
+
+현재 isolated 근사에 유지증거금 공제액 \(A\), 이미 차감된 순비용 \(F\)를 포함하면, 한 bracket 안에서
+
+\[
+P_{\rm liq,long}
+=
+\frac{qe-M+F-A}{q(1-m)}
+\]
+
+\[
+P_{\rm liq,short}
+=
+\frac{qe+M-F+A}{q(1+m)}
+\]
+
+입니다. \(m\)은 유지증거금률입니다. bracket이 달라지면 해당 구간으로 다시 계산합니다. 가격에 비례하는 청산 수수료·펀딩 변동은 실제 계약대로 추가합니다.
+
+현재 `projected_liquidation_price()`는 `maintenance_amount`를 의도적으로 생략한 보수적 경계입니다. 이를 정확한 청산 시뮬레이터라고 취급하면 안 됩니다. [liquidation.py:24](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/liquidation.py:24)
+
+청산 확률은 종가가 경계를 넘는 확률이 아니라
+
+\[
+p_i^{\rm liq}(q,M)
+=
+P\left(
+\tau_{\rm liquidation}
+<
+\tau_{\rm exit\ completed}
+\mid\mathcal F_t
+\right)
+\]
+
+입니다. mark 경로, 스톱 트리거, 지연, 유동성, 부분체결까지 포함합니다.
+
+증거금의 한계 기회비용을 \(c_M\), 청산 한 건의 조건부 로그 자산 손실을 \(\nu\)라고 하는 단순 국소 근사에서는
+
+\[
+\min_M
+\left\{
+c_MM+\nu p^{\rm liq}(M)
+\right\}
+\]
+
+이고 내부 해는
+
+\[
+c_M=-\nu\frac{\partial p^{\rm liq}}{\partial M}
+\]
+
+을 만족합니다. 증거금을 더 붙여 줄어드는 청산 손실 가치와, 그 자본을 다른 기회에 사용하지 못하는 비용이 같아지는 점입니다.
+
+**청산 확률 상한 \(\epsilon\)도 이 선택에서 정합니다.**
+
+1. 후보 \(\epsilon\)별로 공동 배분·증거금을 최적화합니다.
+2. 각 해의 로그 성장·낙폭·청산 손실·자본 회전을 평가합니다.
+3. 2-f의 운영점 선택 규칙을 적용합니다.
+4. 선택된 \(\epsilon\)과 기간·계좌/포지션 분모를 정책 버전에 봉인합니다.
+5. 별도 평가 자료에서 청산 확률의 상한이 그 기준을 만족하는지 검증합니다.
+
+정확한 숫자를 현재 자료 없이 제시하면 수학으로 유도한 척하는 것입니다. 특히 청산 0건은 확률 0의 증거가 아닙니다. 독립된 동일 조건 시행 \(n\)번에서 청산 0건이면 단측 95% 상한은
+
+\[
+p_U=1-0.05^{1/n}
+\]
+
+입니다.
+
+| 증명하려는 상한 | 청산 0건일 때 필요한 독립 시행 수 |
+|---|---:|
+| \(p<0.001\) | 2,995 |
+| \(p<0.0001\) | 29,956 |
+
+시뮬레이션을 반복하여 이 숫자를 채워도 실제 시장 모형의 오류까지 검증한 것은 아닙니다.
+
+**2-f. 성장–낙폭 곡선에서 선택할 운영점**
+
+PM-B 제안은 다음입니다.
+
+- 기본 계획기간: **90 KST 달력일**.
+- 보조 민감도: 30일 및 더 긴 보유·회복 구간.
+- 후보 중 최대 강건 로그 성장의 **95% 이상**을 확보합니다.
+- 그 안에서 **최악 5% 경로의 평균 최대낙폭이 가장 작은 정책**을 선택합니다.
+- 통계적으로 구분되지 않으면 회전비용과 구현 복잡도가 작은 정책을 선택합니다.
+
+수식으로는
+
+\[
+G_{\max}=\max_{\pi\in\Pi}\underline G_{90}(\pi)
+\]
+
+\[
+\pi^*
+=
+\arg\min_{\pi\in\Pi}\overline D_{90}(\pi)
+\quad\text{s.t.}\quad
+\underline G_{90}(\pi)\ge0.95G_{\max}>0
+\]
+
+입니다. \(G_{\max}\le0\)이면 수익 목적 배분은 0이며, 탐색은 2-d의 정보 가치로 따로 판단합니다.
+
+**95%는 새 손실 한도가 아닙니다.** 최대 성장의 마지막 5%를 얻기 위해 얼마나 많은 낙폭을 추가로 감수하는지 비교하는 PM의 초기 선택입니다. 수학이 인간의 선호를 하나로 결정해 주지는 않습니다.
+
+이 선택의 산술적 근거는 이차 근사에서 볼 수 있습니다. 참 Kelly 해에 비례해 \(\alpha\)만큼 배분하면
+
+\[
+\frac{g(\alpha r_K)}{g(r_K)}
+\approx2\alpha-\alpha^2,
+\qquad
+\frac{\operatorname{Var}(\alpha r_KX)}
+{\operatorname{Var}(r_KX)}
+=\alpha^2
+\]
+
+입니다.
+
+| 참 Kelly 대비 비중 | 최대 성장 대비 | 손익 분산 대비 |
+|---:|---:|---:|
+| 25% | 43.75% | 6.25% |
+| 50% | 75.00% | 25.00% |
+| 75% | 93.75% | 56.25% |
+| **77.64%** | **95.00%** | **60.28%** |
+| 100% | 100.00% | 100.00% |
+
+이 표는 **분산의 관계이며 실제 최대낙폭 보장은 아닙니다.** 또한 운영에서 무조건 `0.7764×Kelly`를 쓰자는 뜻도 아닙니다. 불확실성·비용·비대칭 꼬리가 들어가면 최적 곡선이 달라집니다.
+
+분포가 맞는 이상화된 문제에서는
+
+\[
+\mathbb E[Y_t^{-\lambda}\mid\mathcal F_{t-1}]\le1
+\]
+
+이 초기 자산 대비 하락확률을 제한하는 분석 도구가 됩니다.
+
+\[
+P\left(\inf_tW_t/W_0<a\right)\le a^\lambda
+\]
+
+이는 **초기 자산 기준**입니다. 고점 기준 MDD 보장으로 바꾸어 설명하지 않습니다. 실제 정책의 최대낙폭은 전체 경로로 계산합니다. [Busseti·Ryu·Boyd](https://web.stanford.edu/~boyd/papers/pdf/kelly.pdf)
+
+**2-g. 재무 자동 kill의 정의**
+
+**고정 일손실률 자동 kill은 새 정책의 기본값으로 채택하지 않습니다.** 정상적인 양의 엣지에서도 연패는 발생하기 때문입니다.
+
+대신 다음을 구분합니다.
+
+| 상태 | 동작 |
+|---|---|
+| 한 셀의 수익 가치가 음수 | 해당 셀 배분 축소·제외 |
+| 현재 유효한 기회의 가치가 전부 비양수 | 신규 배분 0, 관측·재계산 계속 |
+| 분포·집행모델이 통계적으로 반증됨 | 해당 모델에 의존한 위험 증가 중단, 재추정 |
+| 계속 보유·운용보다 축소·청산·재추정의 가치가 큼 | 비용을 포함한 최적 축소·청산 |
+| 대표님 수동 kill | 수동 중단 계약 수행 |
+
+재무적 전환의 기준은
+
+\[
+\Delta_t=
+V_H^{\rm continue}(s_t,D_t)
+-
+V_H^{\rm flatten/pause/relearn}(s_t,D_t)
+\]
+
+입니다. 비교에는 청산 수수료, 놓치는 기회, 학습으로 얻는 가치가 포함됩니다.
+
+\[
+\operatorname{UCB}(\Delta_t)<0
+\]
+
+이면 계속 운용하는 쪽의 우위가 반증된 것이므로, 해당 범위의 운용 중단·축소를 선택합니다. LCB가 0 이하라는 이유만으로 모든 기존 포지션을 강제 청산하지 않습니다.
+
+모델 실패 검출에는 누적 검정을 사용합니다. 예측한 꼬리 초과확률이 \(p_0\), 실제 초과 여부가 \(I_t\), 악화 대안이 \(p_1>p_0\)이면
+
+\[
+E_T=
+\prod_{t=1}^{T}
+\left(\frac{p_1}{p_0}\right)^{I_t}
+\left(\frac{1-p_1}{1-p_0}\right)^{1-I_t}
+\]
+
+을 사용합니다. 귀무가설
+
+\[
+P(I_t=1\mid\mathcal F_{t-1})\le p_0
+\]
+
+하에서는 비음수 초마팅게일이므로
+
+\[
+E_T\ge1/\alpha
+\]
+
+를 모델 반증 신호로 삼을 수 있습니다. 기준 \(p_0,p_1\)은 관측 전에 정하며, 단순한 무조건부 빈도에 이 보장을 붙이지 않습니다.
+
+PM-B의 초기 모델 경보 오류예산은 전체 1%로 제안합니다. 여러 검출기·재추정 회차에 분배하고 누적 사용량을 기록합니다. 이는 손실률 한도와 다릅니다. 반복 확인에 대한 보장은 confidence sequence·e-process의 조건을 따라야 합니다. [Howard 외](https://arxiv.org/abs/1810.08240)
+
+중단 이후 재개는 **손실을 회복해야 한다**는 조건으로 만들지 않습니다. 해당 증거 오류를 교정한 정책 버전, 새 가용 자료, 재평가된 운용가치로 결정합니다. 수동 kill은 자동으로 해제하지 않으며, 기존 승인도 새 epoch에서 재사용하지 않습니다.
+
+현재 일손실 조건은 ENTRY·ADD·kill producer 세 곳에 있으므로 함께 바꿔야 합니다. [engine.py:193](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/engine.py:193), [management.py:241](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/management.py:241), [kill.py:510](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/infra/kill.py:510)
+
+**3. 현 코드 위에 얹는 방법과 슬라이스 계약**
+
+가장 먼저 해결할 결합은 **위험 비율이 스톱을 결정하는 구조**입니다.
+
+현재는
+
+\[
+\text{policy stop fraction}
+=
+\frac{\text{policy risk fraction}}
+{\text{target notional fraction}}
+\]
+
+을 계산합니다. 여기에 Kelly 위험 비율만 넣으면 Kelly가 커질수록 스톱과 수익분포까지 바뀝니다. 고정된 분포를 가정해 계산한 Kelly의 전제가 무너집니다. [engine.py:205](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/engine.py:205)
+
+따라서 **구조·노이즈·관리 정책별 스톱 후보를 먼저 정의하고, 각 후보에 조건부인 수익분포와 수량을 공동 평가**해야 합니다.
+
+| 파일·현재 함수 | 확인된 현재 동작 | 갱신할 계약 |
+|---|---|---|
+| [P/risk/models.py:39](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/models.py:39) `RiskLimits` | 고정 trade·heat·margin·leverage·style 값 보유 | 옛 수치는 정책 비교용으로 보존합니다. 활성 입력은 성장 목적·분포 불확실성·운영점·증거 버전으로 교체합니다. `None`·유한성·허용 범위 검증도 함께 개정합니다. |
+| [P/risk/models.py:462](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/models.py:462) `RiskReservation`, [:724](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/models.py:724) `RiskApproval` | 스칼라 cap과 승인 수량·가격·버전 결속 | 공동 배분 버전·모형 digest·증거 cutoff·부분체결 조건을 결속합니다. 승인 수량을 변경하려면 재승인합니다. |
+| [P/risk/edge_policy.py:21](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/edge_policy.py:21) `edge_sizing` | 미졸업은 base R, 졸업은 band 배수 | 전체 분포·정보 가치·공동 배분 결과를 소비합니다. 미측정과 측정된 음의 엣지를 구분합니다. |
+| [P/risk/edge_policy.py:69](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/edge_policy.py:69) `provisional_risk_cash`, `build_risk_budgeted_candidate` | 후보별 임시 heat claim | 후보는 크기별 효용·비용·정보가치 곡선을 제공하고, 공동 최적화 결과로 claim을 확정합니다. |
+| [P/risk/sizing.py:124](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/sizing.py:124) `resolve_leg_sizing` | 고정 한도의 min-combine 후 레버리지·양자화 | 공동 배분 수량을 거래소·집행 계약으로 실현합니다. 양자화·부분체결 후 포트폴리오 적합성을 다시 확인합니다. |
+| [P/risk/sizing.py:298](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/sizing.py:298), [:453](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/sizing.py:453) | per-leg margin 기준으로 최저 필요 레버리지 선택 | 증거금 기회비용과 청산 경로를 함께 최적화한 \(q,M,L\)을 사용합니다. |
+| [P/risk/engine.py:66](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/engine.py:66) `evaluate_entry_intent` | RR·fee·drift·스톱·사이징이 분리 | 최종 체결 좌표의 공통 경제기하와 분포를 한 번 결속합니다. 고정 RR·비용비율을 수익성의 대리 게이트로 사용하지 않습니다. |
+| [P/risk/heat.py:62](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/heat.py:62) `project_heat` | open+reservation의 stop-risk·margin 합산 | 합산 계측은 유지합니다. 승인 가능량은 공동 경로 위험으로 결정하며 기존 6/4%를 숨은 cap으로 남기지 않습니다. |
+| [P/risk/portfolio_reducer.py:221](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/portfolio_reducer.py:221) `current_reduction`, [:276](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/portfolio_reducer.py:276) `_reduce_account` | 일관된 계좌·kill facts·고점·KST 손익 생산 | 공동 배분용 계좌 상태·배정 증거금·자본 흐름·고점·파산 terminal 상태를 제공합니다. 연구 평가가 운영 checkpoint를 미래 정보처럼 사용하지 않도록 분리합니다. |
+| [P/risk/liquidation.py:12](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/liquidation.py:12) `projected_liquidation_price`, [:58](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/liquidation.py:58) `isolated_stop_leverage_cap` | 단일 bracket과 고정 buffer | bracket·공제액·비용·실제 배정 margin의 공통 청산 계산으로 통일하고, 경로 확률·증거금 최적화가 이를 사용합니다. |
+| [P/learn/calibration.py:1521](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/learn/calibration.py:1521) `_statistics` | 평균·정규근사 LCB·고정 k 수축 | 정책·비용 버전별 분포, 표준오차, payoff·손실 꼬리·크기별 비용·불확실성 산출물을 제공합니다. |
+| [P/learn/calibration.py:197](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/learn/calibration.py:197) `derive_shrinkage_k` | raw count로 분산 성분 계산 | 셀 평균의 추정분산·의존구조를 입력받습니다. 단순 raw count 기반 k를 자동 소비하지 않습니다. |
+| [P/learn/calibration.py:2056](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/learn/calibration.py:2056) `lookup`, [:2166](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/learn/calibration.py:2166) `resolve_edge_estimate` | 미졸업이면 영표본 반환 | 관측 정보는 항상 보존하고 배분 자격·불확실성 상태를 따로 반환합니다. 자동 졸업은 성과 인증과 구분합니다. |
+
+추가로 세 가지를 함께 닫아야 합니다.
+
+첫째, 현재 `PositionRisk.initial_margin`은 `quantity×mark/leverage`이며 reducer가 이를 가용자본에서 차감합니다. 새로운 isolated 최적화에는 **실제 배정·증감된 증거금**이 필요합니다. 현재의 마크 기준 계산을 그대로 실증거금으로 사용하지 않습니다. [models.py:380](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/models.py:380), [portfolio_reducer.py:402](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/portfolio_reducer.py:402)
+
+둘째, 계좌가 0 이하이면 현재 reducer는 예외를 발생시킵니다. 활성 사이징 입력의 양수 조건은 유지하되, **파산 결과는 별도 terminal 결과로 원장·리포트에 반드시 남겨야 합니다.** [portfolio_reducer.py:337](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/portfolio_reducer.py:337)
+
+셋째, `risk/`만 바꾸면 충분하지 않습니다. `EffectStore.prepare()`는 기존 reservation에 저장된 cap의 최솟값을 다시 적용합니다. 새 배분을 만들고도 이 계약을 방치하면 과거 cap이 계속 묶거나, 공동 배분 위험을 제대로 검사하지 못합니다. 원자적 예약 검사를 새 배분 계약과 함께 개정해야 합니다. [effect_store.py:4138](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/infra/effect_store.py:4138)
+
+공통 연결은 다음과 같습니다.
+
+\[
+\text{가용시각을 가진 관측·종결결과}
+\rightarrow
+\text{정책별 분포 추정}
+\rightarrow
+\text{후보별 경제기하}
+\rightarrow
+\text{공동 배분}
+\rightarrow
+\text{06 재평가·예약}
+\rightarrow
+\text{07 체결}
+\rightarrow
+\text{09 실제 결과·모형 검증}
+\]
+
+펀딩은 한 번만 반영합니다. 현재 calibration의 `net_r`에는 실현 펀딩이 이미 포함되므로, 새 forward funding을 추가할 때 기존 분포에서 해당 성분을 분리해야 합니다. [calibration.py:2128](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/learn/calibration.py:2128)
+
+슬라이스에는 다음 문장을 반영할 것을 제안합니다.
+
+| 슬라이스 | 계약 갱신 문장 |
+|---|---|
+| **S03** | “진입가·구조 무효화·스톱 후보·목표·수량·전체 비용·R 분모·분포 조건을 공통 경제기하로 결속한다. RR 1.2·비용 0.33·drift 1.8·목표 명목가에서 역산한 스톱을 구속 조건으로 사용하지 않는다. ENTRY·ADD·maker·fallback은 최종 좌표의 로그 효용과 배분 적합성을 다시 평가한다.” |
+| **S07** | “현 5심볼의 유효 후보와 기존 포지션·reservation을 공동 평가한다. BTC/RS 사전 3심볼 배제와 고정 2R/2R/3R 예산을 상관·공동 꼬리·비용·자본점유를 반영한 배분으로 교체한다. 부분체결·취소·체결 순서와 후보 열거 순서의 영향을 검증한다.” |
+| **S15** | “불확실성·추정분포·공통 배분 계약 구현을 앞당긴다. 미측정·불확실·음의 엣지·탐색 가치를 같은 계산 경로에서 처리한다. S14는 추정기·선택 규칙의 성과 증거를 제공하며, S15에서 변경한 정책은 이전 holdout을 최종 평가에 재사용하지 않는다.” |
+| **S17** | “수동 kill과 단일 authority epoch를 유지한다. 고정 일손실 임계를 운용가치·분포 반증·청산 노출에 따른 정책으로 교체하고 ENTRY·ADD·kill producer·flatten·release·복구를 함께 갱신한다. 재개는 자산 회복이 아니라 교정된 증거와 새 정책 버전으로 판정한다.” |
+
+이는 기존 S03·S07·S15·S17의 범위에 반영하며 별도 주문 경로·아키텍처 토글을 만들지 않습니다. [계획서:243](C:/Users/ddolm/orca/crypto/01_flow_V3/DESIGN_V2_REBUILD.md:243), [계획서:262](C:/Users/ddolm/orca/crypto/01_flow_V3/DESIGN_V2_REBUILD.md:262), [계획서:270](C:/Users/ddolm/orca/crypto/01_flow_V3/DESIGN_V2_REBUILD.md:270)
+
+**4. 측정 사다리와 표본·검정**
+
+**측정 단위부터 고정합니다.**
+
+외부 입출금이 없는 경우 KST 일 수익률과 로그 수익률은
+
+\[
+R_d=\frac{W_{d+1,00:00}}{W_{d,00:00}}-1,
+\qquad
+\ell_d=\log(1+R_d)
+\]
+
+입니다. 입출금이 있으면 해당 시점에서 평가 구간을 나눠 시간가중수익률을 계산합니다. 모든 달력일·무거래일·손실일·파산을 포함합니다. 자정 평가값이 미확인이면 0으로 채우지 않습니다.
+
+\[
+\widehat g_{\rm daily}
+=
+\exp\left(\frac1n\sum_d\ell_d\right)-1
+\]
+
+을 일 기하평균으로 사용합니다. 계좌 자본 규모 \(W\)도 성과 조건에 포함합니다. 작은 시드에서의 수익률을 크기가 커진 계좌의 수익률로 외삽하지 않습니다.
+
+| 단계 | 갱신된 통과 기준 | 표본·검정 |
+|---|---|---|
+| **M0 측정 신뢰** | 평가자산·종결·비용·펀딩·파산·PIT·정책 계보 일치 | 통계 표본 수가 아니라 수작업 정답이 있는 생애·회계·시간 경계 검증을 통과해야 합니다. |
+| **M1 양의 성장** | 미사용 평가에서 비용 후 셀 엣지와 전체 계좌 로그 성장의 하한이 양수 | 고유 종결 기회와 공동 시장 블록으로 검정합니다. 고정 \(n=100\)을 보편적 통과선으로 사용하지 않습니다. |
+| **M2 월 +50%** | 실제 KST 월 성과를 제시하고, 반복 월 로그수익의 평균 하한이 \(\log1.5\) 이상 | 겹치지 않는 달력월을 사용합니다. 한 달 달성은 “해당 월 실현”이며 지속수익 통과와 구분합니다. |
+| **M3 일 +10%** | 전체 KST 일 기하평균 하한이 10% 이상 | +3%·+5%는 중간 이정표로 표시합니다. 목표 달성일 비율·하위 분위·MDD·회복기간·용량을 함께 제시합니다. |
+| **M4 일 +20%의 높은 반복성** | 기하평균 하한 20% 이상과 함께 \(P(R_d\ge20\%)\)의 하한 95% 이상 | 95%는 PM-B가 제안하는 반복성의 운영 정의입니다. 문자 그대로 “매일”을 증명한 것으로 표현하지 않습니다. |
+
+기존 사다리가 요구한 전체 달력일 분모와 미사용 holdout은 보존합니다. [계획서:76](C:/Users/ddolm/orca/crypto/01_flow_V3/DESIGN_V2_REBUILD.md:76), [계획서:161](C:/Users/ddolm/orca/crypto/01_flow_V3/DESIGN_V2_REBUILD.md:161)
+
+복리 산술은 다음과 같습니다.
+
+| 일 기하수익률 | 30일 자산 배수 |
+|---:|---:|
+| 3% | 2.4273배 |
+| 5% | 4.3219배 |
+| **10%** | **17.4494배** |
+| 20% | 237.3763배 |
+
+월 50%의 30일 환산은 일 약 1.3607%입니다. 이 표는 고정 수익률의 산술이며 예측이 아닙니다. 일 10%도 장기 유지에는 매우 큰 엣지와 용량이 필요합니다.
+
+**평균 성장 검정**
+
+검정 대상 시계열을 \(Y_b\), 독립에 가깝게 구성한 시장 블록 수를 \(B\), 목표 평균을 \(\theta_0\)라고 하면
+
+\[
+T=
+\frac{\bar Y-\theta_0}{s_Y/\sqrt B}
+\]
+
+\[
+LCB=
+\bar Y-t_{B-1,1-\alpha}\frac{s_Y}{\sqrt B}
+\]
+
+로 정의합니다.
+
+독립·정규 블록이면 t 검정이 정확하며, 그렇지 않으면 의존성을 보존한 studentized block bootstrap 등을 사용합니다. **무제한 꼬리·임의 의존성 아래에서 동일한 유한 표본 보장을 주장하지 않습니다.** 꼬리·의존성 가정이 뒷받침되지 않으면 판정은 `INCONCLUSIVE`입니다.
+
+고정 평가 1회에서 M1~M4의 오류예산을 각각
+
+\[
+\alpha_j=0.05/4=0.0125
+\]
+
+로 둡니다. 반복 확인이 필요하면 예를 들어
+
+\[
+\alpha_{j,k}=\frac{0.0125}{k(k+1)}
+\]
+
+로 회차별 예산을 배분합니다. 합은 단계당 0.0125입니다. 매일 같은 95% 검정을 새 검정처럼 반복하지 않습니다.
+
+M1에서 여러 셀을 개별 승격한다면 그 안에서도 사전 가중치·Holm 등의 다중검정 조정을 적용합니다. 후보 탐색용 FDR이나 DSR 점수를 전체 자산 수익률의 직접 증명으로 대신하지 않습니다.
+
+**필요 표본 수**
+
+검정력 \(1-\beta\), 실제 평균과 목표의 차이 \(\Delta\), 표준편차 \(\sigma\)에 대한 계획식은
+
+\[
+n_{\rm eff}
+\approx
+\left[
+\frac{(z_{1-\alpha}+z_{1-\beta})\sigma}{\Delta}
+\right]^2
+\]
+
+입니다. 정확한 통과 표본 수가 아니라 **실험 규모를 잡는 근사식**입니다. 경계값과 실제 평균이 같으면 표본이 많아져도 높은 확률로 통과할 수 없습니다.
+
+아래는 \(\alpha=0.0125\), 검정력 80%의 **가정 예시**이며 이번에 계산했습니다.
+
+| 대상 | 계획 가정 | 필요한 유효 표본 |
+|---|---|---:|
+| M1 셀 엣지 \(>0\) | 실제 평균 \(+0.2R\), 표준편차 \(1.2R\) | **343개 고유 기회** |
+| M2 월 +50% | 실제 월 기하평균 +80%, 월 로그수익 표준편차 0.30 | **26개월** |
+| 중간 일 +3% | 실제 +4%, 일 로그수익 표준편차 0.08 | **652일** |
+| 중간 일 +5% | 실제 +6%, 일 로그수익 표준편차 0.08 | **678일** |
+| M3 일 +10% | 실제 +12%, 일 로그수익 표준편차 0.10 | **293일** |
+| M4 평균 부분: 일 +20% | 실제 +23%, 일 로그수익 표준편차 0.15 | **351일** |
+
+일 +3·5%를 별도의 공식 달성 주장으로 검정하면 추가 오류예산 배분이 필요합니다. 표본 수는 실제 분산·효과 크기·의존성으로 갱신합니다. 293회의 거래를 293일로 바꾸어 세지 않습니다.
+
+**목표 달성일 비율·하위 5% 분위**
+
+\(I_d=\mathbf1(R_d\ge h)\), 성공일 \(k\), 전체 일수 \(n\)에 대해 독립·동일분포 Bernoulli 조건의 정확한 단측 하한은
+
+\[
+p_L=
+\operatorname{Beta}^{-1}
+(\alpha;k,n-k+1)
+\]
+
+입니다. 전부 성공한 경우에는
+
+\[
+p_L=\alpha^{1/n}
+\]
+
+입니다.
+
+| 목표 달성확률 하한 | 단측 95%, 전부 성공 | 단계 오류예산 1.25%, 전부 성공 |
+|---|---:|---:|
+| 95% | 59일 | **86일** |
+| 99% | 299일 | **437일** |
+
+이는 독립·동일분포 조건입니다. 일수익에 의존성이 있으면 실제 \(n\)을 임의의 `n_eff`로 바꿔 넣고 “정확한 이항검정”이라고 부르지 않습니다.
+
+M4의 \(P(R_d\ge20\%)\ge95\%\)는 하위 5% 분위가 목표 부근 이상인지 평가하는 직접 조건이기도 합니다. MDD와 회복기간은 별도로 전체 경로에서 계산합니다. 미회복 구간은 회복기간 평균에서 제외하지 않고 우측 검열로 보고합니다.
+
+**실험 비교 계약**
+
+같은 시장경로·공유자본·실행모델에서 다음을 비교합니다.
+
+- 기존 고정 위험 정책.
+- 추정치를 그대로 넣은 Kelly.
+- 불확실성을 반영한 셀별 해.
+- 상관·동시 체결을 반영한 공동 해.
+- 정보 가치까지 반영한 정책.
+
+비교 통계량은
+
+\[
+\Delta\ell_d
+=
+\log\frac{W_{d+1}^{A}}{W_d^{A}}
+-
+\log\frac{W_{d+1}^{B}}{W_d^{B}}
+\]
+
+의 paired block 하한과, 낙폭·회복·비용·자본점유·청산 노출입니다. 승자 선택에 쓴 구간은 최종 holdout에서 제외합니다. 비용 모델이 재현하지 못하는 차이는 해당 리플레이로 판정하지 않습니다.
+
+**5. 실패 경로 세 가지와 반증 조건**
+
+| 실패 경로 | 어떻게 실패하는가 | 반증 조건과 처분 |
+|---|---|---|
+| **① 추정 오류를 Kelly가 확대** | 다수 셀·정책 중 운 좋은 승자를 선택하고, 중첩 거래를 독립 표본으로 세며, 잘못 추정한 양의 평균에 큰 비중을 줍니다. | 미사용 paired 평가에서 공동 정책의 \(\Delta\ell\) 상한이 0 이하이면 성장 개선 가설을 기각합니다. 구간이 0을 포함하면 미확정입니다. 예측구간의 실제 coverage가 누적 검정에서 반증되면 모형을 재추정하고 배분을 줄입니다. 현재 고정 z·k 및 raw-count k 경계가 관련됩니다. [calibration.py:231](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/learn/calibration.py:231), [calibration.py:1561](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/learn/calibration.py:1561) |
+| **② 체결·청산·자본을 낙관적으로 모사** | 큰 수량도 작은 수량과 같은 가격으로 체결되고, 손절은 항상 −1R이며, 헤지 두 다리가 동시에 체결되는 것으로 계산합니다. | 수수료·깊이·지연·부분체결·청산 bracket·배정 margin을 반영한 적격 스트레스에서 성장 하한이 비양수가 되면 해당 크기의 수익 가설은 지지되지 않습니다. 실제 가용 데이터의 tail 초과가 예측 상한을 반증하면 모델을 중단·수정합니다. [sizing.py:341](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/sizing.py:341), [liquidation.py:83](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/liquidation.py:83) |
+| **③ 학습·중단·재개가 나쁜 피드백을 형성** | 음의 엣지 셀이 미졸업으로 돌아가 기본 위험을 다시 받고, 거래량 증가를 정보 증가로 오인하거나, 낙폭 kill이 재개를 영구 차단합니다. | 음의 관측 추가 후 근거 없이 기본 위험이 복원되면 계약 실패입니다. 무노출 관측과 같은 정보를 얻는데 비용만 증가하면 탐색 가설을 기각합니다. 재개에 계좌 회복이 필요한 구조, 재시작으로 검정·epoch가 초기화되는 구조도 실패입니다. [calibration.py:2086](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/learn/calibration.py:2086), [edge_policy.py:53](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/edge_policy.py:53), [kill.py:512](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/infra/kill.py:512) |
+
+구현 검증에는 최소한 다음 반례가 필요합니다.
+
+- 두 점 분포의 분석 Kelly 해와 수치 해 일치.
+- 같은 평균에서 불확실성·불리한 꼬리가 커질 때 수익 목적 배분이 증가하지 않는 대응 사례.
+- 미측정·음의 엣지·정보 가치 양수의 구분.
+- ENTRY·ADD·maker·fallback의 같은 경제 좌표와 비용 1회 반영.
+- 5심볼 공동 충격·부분체결·동시 reservation·취소 뒤 자본 중복 사용 0.
+- 청산 bracket 변경·실배정 margin·파산 terminal 결과 보존.
+- KST 자정·미국 DST·가용시각·정책 변경 이후 과거 결정 불변.
+- kill→해제 후 옛 승인 재사용 0, 중단 중 보호·축소 경로 유지.
+
+구현자가 실행할 기존 테스트 범위는 다음과 같습니다. **이번 읽기 전용 검수에서는 실행하지 않았습니다.**
+
+```powershell
+& .\.venv-win\Scripts\python.exe -B -X utf8 -m pytest -q -p no:cacheprovider `
+  tests/auto_trade/risk `
+  tests/auto_trade/learn/test_calibration_store.py `
+  tests/auto_trade/learn/test_calibration_edge.py `
+  tests/auto_trade/learn/test_effective_n.py `
+  tests/auto_trade/app/test_opportunity_gate.py `
+  tests/auto_trade/app/test_manage_add_execution.py `
+  tests/auto_trade/infra/test_authority_kill.py
+```
+
+이번에 실제 수행한 검증은 요청된 Python 파일 **8개의 AST 구문 분석**, Kelly 분석해와 수치 탐색의 일치, 복리·검정력 표본 수·이항 하한·청산 0건 상한의 산술 계산입니다. 코드·원장·다이얼·런타임 변경은 0입니다. 실제 성과 실험은 수행하지 않았으므로 **최적 위험 비율·청산확률·M 단계 통과·일 10% 달성은 미확인**입니다.
+
+END_OF_PMB_R4

@@ -1,7 +1,7 @@
 ---
 type: plan
 status: adopted 2026-09-08 (대표님 판정 5건) — 실행 중
-updated: 2026-09-07
+updated: 2026-09-08
 tags: [crypto, v2-rebuild, joint-pm, claude-fable, codex-astra, roadmap]
 authority: 채택됨 — 실행 큐 권위는 PLAN.md §V2 rebuild, 이 문서는 설계 근거 + §15 대표님 판정 반영본
 authors: PM-A Claude Fable (lead) · PM-B Codex gpt-6-astra (xhigh, 저장소 읽기 전용 3라운드)
@@ -149,12 +149,12 @@ authors: PM-A Claude Fable (lead) · PM-B Codex gpt-6-astra (xhigh, 저장소 �
 
 ## 7. 시나리오·진입·리스크·집행·관리 (S03·S07·S12·S13·S15)
 
-- **공통 경제기하(S03)**: 논지 무효화가·실제 보호 스톱·구조 목표·체결가능가·허용영역·명목/수량/위험액·수수료/펀딩/슬리피지·관측/정책 버전·사유(가능/대기/무효)를 한 계산이 산출하고, **가격·수량·비용의 금액 단위와 R 분모를 함께 결속**한다. 계획·승인·maker 대기·fallback·ADD 의 각 단계에서 최신 입력으로 재평가하되 기존 승인권(06)과 보호 권한(08→07)을 보존한다. 부등식 `e ≤ (TP+ρ·SL)/(1+ρ)` 는 고정 TP·SL 과 비용 0 을 가정한 롱의 gross RR **예시**다. 실제 승인에는 LONG/SHORT 방향, 구조적으로 유효한 가격영역, 비용·수량·무장 스톱을 함께 반영한다. RR 맞추려 근거 없는 먼 TP 금지. 첫 재현 = `sizing_reference` 변경 시 승인 RR 이 같은 좌표로 재평가되는지 + 비용의 R→가격 환산 분모 동일성. 미측정 1.2·1.8 은 먼저 완화하지 않고 측정 후 개정.
+- **공통 경제기하(S03)**: 논지 무효화가·실제 보호 스톱·구조 목표·체결가능가·허용영역·명목/수량/위험액·수수료/펀딩/슬리피지·관측/정책 버전·사유(가능/대기/무효)를 한 계산이 산출하고, **가격·수량·비용의 금액 단위와 R 분모를 함께 결속**한다. 계획·승인·maker 대기·fallback·ADD 의 각 단계에서 최신 입력으로 재평가하되 기존 승인권(06)과 보호 권한(08→07)을 보존한다. 부등식 `e ≤ (TP+ρ·SL)/(1+ρ)` 는 고정 TP·SL 과 비용 0 을 가정한 롱의 gross RR **예시**다. 실제 승인에는 LONG/SHORT 방향, 구조적으로 유효한 가격영역, 비용·수량·무장 스톱을 함께 반영한다. RR 맞추려 근거 없는 먼 TP 금지. 첫 재현 = `sizing_reference` 변경 시 승인 RR 이 같은 좌표로 재평가되는지 + 비용의 R→가격 환산 분모 동일성. RR 1.2·비용 0.33·drift 1.8·목표 명목가 역산 스톱은 **구속 조건이 아니다**(§15.2) — 측정·목적함수에서 유도한 값으로 교체하고 옛 값은 비교 기준 정책으로만 보존.
 - **스톱·사이징 공동 설계**: 구조 무효화∧노이즈 만족 스톱 후보 → 위험·명목·비용 동시 해 → 너무 좁아 비용 불감당/너무 넓어 목표 부족이면 거부. min-combine·레버리지 솔버·양자화 재사용. 스톱 정책 변경은 명시적 개정.
 - **기회 배분(S07)**: 관찰 유니버스(5심볼) ≠ 실행 배분. BTC+RS 상/하위 규칙이 유일 유효 시나리오를 배제하는 사례를 다중 심볼 재생으로 비교. 미선택 틱 수 ≠ 기회 수.
 - **집행(S12)**: 총비용 비교로 maker/taker. 빠르게 소멸하는 돌파와 오래 유효한 reclaim 에 같은 정책 강제 금지. maker 전환 전 가격 허용영역·대기 후 재승인 계약 닫기(현 resolver 는 밴드 안쪽 전제 `P/entry/execution_policy.py:91`).
 - **관리(S13)**: 상태기계 유지. 추세 = 잔여 목표·추세 유지 근거로 보유/추가 · 회귀 = 회복 목표·시간·재이탈 · 이벤트 = 효과 소멸+비용 · 공통 = 부분청산 후 잔여 보호·실비용 기대값·동일 EntryR 귀속. 지나간 MFE 를 소급해 키울 수 없다 — 러너는 진입 후 실제 추가 이동+유효 보유/추가로만.
-- **사이징(S15)**: 불확실성·상관·용량 반영, 고정 위험 대비 배분·낙폭·net 성장 비교. 현 안전 한도 보존, Kelly 자동 채택 금지.
+- **사이징(S15, R4)**: 불확실성·추정분포·공동 배분 계약 구현을 앞당긴다. 미측정·불확실·음의 엣지·탐색 가치를 같은 계산 경로에서 처리한다. S14 는 추정기·선택 규칙의 성과 증거를 제공하며, S15 에서 변경한 정책은 이전 holdout 을 최종 평가에 재사용하지 않는다.
 
 ## 8. 학습·리플레이 랩 (S01·S04·S05·S06·S14) — P0
 
@@ -225,7 +225,7 @@ authors: PM-A Claude Fable (lead) · PM-B Codex gpt-6-astra (xhigh, 저장소 �
 | 자원 경합 | 봇 우선, 리플레이 동시 실행·CPU/RAM/디스크 한도 |
 | 보고·알림 | 기존 수신처·승인된 메시지 종류 |
 
-위임 불가: 실거래·서명·계정 기능, **안전 불변식 완화(일손실 한도 상향 포함)**, 원장 삭제·성과 리셋. 자율화는 control 의 요청 생성→정책 검사→승인 기록→실행→결과 확인 연결(S17)이 선행이다.
+위임 불가: 실거래·서명·계정 기능, 원장 삭제·성과 리셋. (09-08 판정으로 대표님 수치 위험 계약은 해제 — §15.2. 리스크 정책은 R4 수학으로 두 PM 이 정한다.) 자율화는 control 의 요청 생성→정책 검사→승인 기록→실행→결과 확인 연결(S17)이 선행이다.
 
 ## 11. 실행 순서 — 슬라이스 큐 (게이트 구동, 달력 아님 · 규모 S/M/L = 추정)
 
@@ -242,7 +242,7 @@ authors: PM-A Claude Fable (lead) · PM-B Codex gpt-6-astra (xhigh, 저장소 �
 
 ### S03 — 공통 경제기하·진입 허용영역 (L · opus · PM-B + safety 렌즈 · 선행 S01·S02)
 - 확인된 경계: RR 검사 이후 `sizing_reference` 가 승인 사이징 가격에 반영(`P/risk/engine.py:265,309,367`) · feasibility 비용의 R 분모는 논지 무효화 거리인데 소비자는 무장 스톱 거리로 환산(`P/app/entry_execution.py:914`, `P/scenario/feasibility_builder.py:165`, `P/risk/engine.py:266`). 실제 잘못된 승인 빈도·손익 영향은 `미확인`.
-> **착수 프롬프트:** S01·S02 계약이 통합된 세션에서 S03 을 구현하십시오. `scenario/geometry_primitives/structural_target.py`, `scenario/{geometry,feasibility_builder}.py`, `risk/{engine,management}.py`, `entry/execution_policy.py`, `app/{bootstrap,entry_execution,entry_service,opportunity_gate}.py` 를 따라 계획→승인→체결의 가격·수량·비용·R 분모를 추적하고 기존 구조에 하나의 경제기하 계산 계약을 적용하십시오. 먼저 `sizing_reference` 변경 뒤 최종 승인 RR 이 같은 좌표로 재평가되는지와 비용의 R→가격 환산 분모가 동일한지 재현하십시오. 비용 0 의 롱·숏 부등식은 기하 예제로만 사용하고 실제 허용영역에는 구조 무효화·무장 스톱·목표·비용·호가·TTL 을 반영하십시오. ENTRY·ADD·maker 대기·fallback 모두를 연결하되 kill, no-retreat, 청산버퍼, 승인 수량 불증가와 위험 감소의 탈출 권한을 보존하고 1.2·1.8 을 먼저 완화하지 마십시오. `<접두> tests/auto_trade/scenario tests/auto_trade/risk tests/auto_trade/entry/test_execution_policy.py tests/auto_trade/app/test_entry_execution.py tests/auto_trade/app/test_opportunity_gate.py tests/auto_trade/app/test_bootstrap_runtime.py tests/auto_trade/app/test_passive_entry_lifecycle.py tests/auto_trade/app/test_manage_add_execution.py` 를 격리 실행하십시오. 운영 설정·원장·재기동은 건드리지 마십시오.
+> **착수 프롬프트:** S01·S02 계약이 통합된 세션에서 S03 을 구현하십시오. `scenario/geometry_primitives/structural_target.py`, `scenario/{geometry,feasibility_builder}.py`, `risk/{engine,management}.py`, `entry/execution_policy.py`, `app/{bootstrap,entry_execution,entry_service,opportunity_gate}.py` 를 따라 계획→승인→체결의 가격·수량·비용·R 분모를 추적하고 기존 구조에 하나의 경제기하 계산 계약을 적용하십시오. 먼저 `sizing_reference` 변경 뒤 최종 승인 RR 이 같은 좌표로 재평가되는지와 비용의 R→가격 환산 분모가 동일한지 재현하십시오. 비용 0 의 롱·숏 부등식은 기하 예제로만 사용하고 실제 허용영역에는 구조 무효화·무장 스톱·목표·비용·호가·TTL 을 반영하십시오. ENTRY·ADD·maker 대기·fallback 모두를 연결하되 kill epoch, no-retreat, 승인 수량 불증가와 위험 감소의 탈출 권한을 보존하십시오. RR 1.2·비용 0.33·drift 1.8·목표 명목가에서 역산한 스톱은 구속 조건으로 사용하지 말고(§15.2) 옛 값은 비교 기준 정책으로만 남기십시오. 진입가·구조 무효화·스톱 후보·목표·수량·전체 비용·R 분모·분포 조건을 공통 경제기하로 결속하고, 최종 좌표의 로그 효용과 배분 적합성을 다시 평가하십시오(R4 §3). `<접두> tests/auto_trade/scenario tests/auto_trade/risk tests/auto_trade/entry/test_execution_policy.py tests/auto_trade/app/test_entry_execution.py tests/auto_trade/app/test_opportunity_gate.py tests/auto_trade/app/test_bootstrap_runtime.py tests/auto_trade/app/test_passive_entry_lifecycle.py tests/auto_trade/app/test_manage_add_execution.py` 를 격리 실행하십시오. 운영 설정·원장·재기동은 건드리지 마십시오.
 
 ### S04 — 다중 심볼·공유 자본 리플레이 (L · sol/대체 opus · Claude 계열 검수 · 선행 S01~S03)
 - 단일 심볼 제한 삭제만으로는 다중 심볼 재생이 아니다: driver 는 봉 경계만 전진하고 `quarter_cooloff_seconds=0.0` 주입(`P/replay/driver.py:605,697`), 지정 opportunity 테스트 대역은 `heat_budget` 을 버림(`T/app/test_opportunity_gate.py:55`). 추가 영향 = `P/replay/clock.py`, `P/app/{bootstrap,reservation_reader,scan,opportunity_gate}.py`, `P/risk/portfolio_reducer.py`, `P/observe/market_view.py`.
@@ -259,7 +259,7 @@ authors: PM-A Claude Fable (lead) · PM-B Codex gpt-6-astra (xhigh, 저장소 �
 | ID | 목표 | 검증·완료 조건 | 경계 | 담당 | 선행 | 규모 |
 |---|---|---|---|---|---|---|
 | S06 | 리플레이 프로파일·캐시·배치 가속 | `tests/auto_trade/replay`; 동일 입력·경로·결과 digest 와 시간/RAM 비교 | 틱·보호·복기 생략 가속 금지 | sol | S04·S05 | M |
-| S07 | 시나리오 고려 기회 배분 | `app/test_opportunity_gate.py`·`observe/test_market_view.py`; 동일 공유자본 비교 | 5심볼·신규 주문 경로 없음 | opus | S03·S04·S05 | L |
+| S07 | 상관 인지 공동 배분(R4 §2-c): 현 5심볼 유효 후보·기존 포지션·reservation 공동 평가, BTC/RS 사전 3심볼 배제와 고정 2R/2R/3R 예산을 상관·공동 꼬리·비용·자본점유 배분으로 교체 | `app/test_opportunity_gate.py`·`observe/test_market_view.py`; 동일 공유자본 비교 · 부분체결·취소·체결 순서·후보 열거 순서 영향 검증 | 5심볼·신규 주문 경로 없음 | opus | S03·S04·S05 | L |
 | S08 | 19무기의 패밀리·근거·변주 정리(데이터 추가는 S02 판정에 따라) | `tests/auto_trade/strategy`·`weapons`; manifest→의견→기하 매핑 | 이름 변경·정리로 성과 계보 끊지 않음, 소표본은 INCONCLUSIVE | opus | S01·S02·S03 | M |
 | S09 | 패밀리 ①② 구현·검증 | `weapons`·`replay`; 장세·기간·비용별 | 현 5건 승자 확정 승격 금지 | opus | S05·S08 | L |
 | S10 | 패밀리 ③ RS vs lead-lag 분리 실험 | `observe/test_market_view.py`·`replay`; 지연·공통 beta·경합 포함 | 두 가설 동일 취급 금지 | sol | S05·S07·S08 | L |
@@ -267,9 +267,9 @@ authors: PM-A Claude Fable (lead) · PM-B Codex gpt-6-astra (xhigh, 저장소 �
 | S12 | 총비용 기반 maker/taker 배선 | `entry/test_execution_policy.py`·`app/test_passive_entry_lifecycle.py`; 부분체결·TTL·fallback 비용 | 무조건 maker-first·보호 체결 지연 금지 | opus | S02·S03·S05 | L |
 | S13 | 패밀리별 보유·트레일·부분청산·ADD 정책 | `tests/auto_trade/manage`·`app/test_manage_add_execution.py`; 동일 진입 전체 보상 비교 | 미래 MFE 사용·no-retreat 위반 없음 | opus | S03·S05·S08·S12 | L |
 | S14 | 성과 귀속·유효 표본·승격 증거 생산 | `tests/auto_trade/learn`; producer→acceptance·holdout 소비 검증 | 옛 데이터와 새 정책 표본 혼합 금지 | sol | S05·S09~S13 | L |
-| S15 | 불확실성·상관·용량 반영 사이징 | `tests/auto_trade/risk`; 고정 위험 대비 배분·낙폭·net 성장 | 안전 한도 보존·Kelly 자동 채택 금지 · 이전 holdout 재사용 금지 | opus | S07·S14 | L |
+| S15 | 성장 최적 사이징(R4 §2·§3): 강건 로그 성장·불확실성 유도 분수·탐색 EVSI·증거금/청산 최적 · 운영점 95%/최소 MDD · `RiskLimits`→정책 버전, `EffectStore.prepare` cap 재적용 개정, 파산 terminal 원장화 | `tests/auto_trade/risk`·`learn/test_calibration_*`·`test_effective_n.py`·`infra/test_effect_store.py`; 반례 8종(두 점 Kelly 해 일치·불확실성↑ 배분↓·미측정/음의 엣지/EVSI 구분·비용 1회·5심볼 공동 충격·bracket·KST/DST·kill 재사용 0) + 정책 5종 paired 비교 | 대표님 캡 해제(§15.2) · 이전 holdout 재사용 금지 | opus | S03·S07·S14 (착수는 S05 후 병렬 가능) | L |
 | S16 | Desk 정보구조·projection·상시 작업 소유 분리(설계는 즉시 착수) | `tests/test_crypto_desk.py`·`test_desk_active_plans.py`·`test_desk_direction_axes.py`; 키보드·모바일·결측·stale 실브라우저 QA | 조회·차트·봇/앱 수명 분리 보존 | opus | S01·S02·S03 | L |
-| S17 | crypto 관제 위임·배포·복구 통합(승인 큐 배선) | `app/test_shadow_e2e_smoke.py`·`infra/test_authority_kill.py`·control doctor; 승인→실행→확인 추적 | 재기동 승인·타 프로젝트·외부 전송 경계 | sol | S14·S15·S16 | L |
+| S17 | 관제 위임·배포·복구 통합 + 재무 kill 재정의(R4 §2-g): 수동 kill·단일 epoch 유지, 고정 일손실 임계(`engine.py:193`·`management.py:241`·`kill.py:510`)를 운용가치 UCB·e-process 모델 반증·청산 노출 정책으로 교체, 재개 = 교정된 증거·새 정책 버전 | `app/test_shadow_e2e_smoke.py`·`infra/test_authority_kill.py`·control doctor; 승인→실행→확인 추적 · kill→해제 후 옛 승인 재사용 0 | 타 프로젝트·외부 전송 경계 | sol | S14·S15·S16 | L |
 | S18 | 월 +50%·일 +20% 용량·안정성 평가(M2~M4) | 전체 회귀·봉인 캠페인·승인된 paper 실측·별도 보존한 미사용 평가 구간 | 미달을 달성으로 표현·시드 리셋 금지 | 두 PM | S17 | L |
 
 최종 검증 = `python -B scripts/diagnostics/safety_invariant_check.py --paths 00_auto_trade/src/auto_trade --skip-env-keys` + 전체 회귀(`tests/auto_trade tests/test_crypto_desk.py tests/test_daily_self_review.py`) + 행동 검증(kill·재시작·동시 승인·부분체결·보호·미래 데이터 변조). 정적 검사만으로 S0 인증 안 함.
@@ -329,20 +329,31 @@ authors: PM-A Claude Fable (lead) · PM-B Codex gpt-6-astra (xhigh, 저장소 �
 **대표님 원문(09-08):** "1. 모든 시간 기준은 kst사용. kst,ust동시 쓰는데 kst는 화면 노출용 ust는 미국 현지시간에 따른 거래량이나 지표발표 비교할때 계산용도로 사용, 일 전체 시드의 10%수익도 매우 뛰어난 성과. 하지만 난 fable과 astra의 완전한 수학적 계산, 판단으로 인간의 한계를 뛰어넘는것을 보고 싶음. 위험,안전계약 내가 정한거 싹 무시해도 좋음(실거래만 아직 안하면 됨, 그 외에는 섀도우 매매니까 전부 안전계약 무시하고 진짜 그냥 수익을 미친듯이 얻을 방법을 목표로, 그리고 매매를 잘 하면 애초에 손실이 크게 안나오고 나오더라도 다음 매매에서 매꿔질거라 기대됨. 2. 채택 3. 항목별 채움 후 채택 4. 유지 5. … 너희가 다시 고민 후 설계 보완할거 보완하고 알아서 해봐 끝나면 바로 착수 진행해 루프로 처음부터 끝까지 완성까지 시켜놔"
 
 ### 15.1 시간 축 (판정 1)
-- **저장·계산 = UTC**(현행 원장 그대로), **표시 = KST**(Desk·Telegram·일일 리포트·일 단위 성과의 달력일 분모), **세션·거래량·지표발표 비교 축 = 미국 동부 시간(America/New_York, DST 반영)**. 대표님이 쓰신 "ust" 는 이 두 계산 축(UTC 저장 + 미국 현지 세션)으로 해석했다 — 다른 뜻이면 정정 요청. S01(KST 분모)·S02(달력 fetch·세션 창)·S16(표시) 에 반영.
+- **운영·일별 성과 기준 = KST**(Desk·Telegram·일일 리포트·달력일 분모 — 현 일 경계 이미 KST `portfolio_reducer.py:341`, 보존), **미국 발표·세션·거래량 비교 = America/New_York(DST 반영) 등 원출처 시간대**, **UTC = 같은 순간을 저장·정렬하는 내부 표현**(원장 그대로). 대표님이 쓰신 "ust" 는 미국 현지시간 계산 축으로 해석했다(UTC 와 동일시하지 않음, R4) — 다른 뜻이면 정정 요청. S01(KST 분모)·S02(달력 fetch·세션 창)·S16(표시) 에 반영.
 
 ### 15.2 위험·안전 계약 해제 (판정 1) — 리스크 정책은 두 PM 의 수학으로 재설계
 - **절대 유지 1건**: 실거래 발주·서명·계정 코드 0(mainnet 차단). 이것만 대표님이 남기셨다.
 - **대표님이 정한 수치 계약은 구속 해제**: 일손실 킬 5% · 포트 heat 6% · 클러스터 heat 4% · 총증거금 50% · max_leverage 10 · style_base_r 0.5/1/1% · 심볼 명목 2× · max_entry_cost_r 0.33 · min_reward_to_risk 1.2 · max_fill_risk_drift 1.8 · 노출 예산 2R/2R/3R · 유니버스 3심볼 선별 규칙. 이들은 이제 **제약이 아니라 설계 변수**다.
-- **유지하는 것은 "안전"이 아니라 "정확성·수익 조건"이라서 유지한다**: ①mutation 단일경로·kill epoch 일관성·PIT(no-lookahead) = 성적표가 참이기 위한 공학 불변식 ②청산 시뮬레이션·청산 회피 = 섀도우 계좌가 청산당하면 실제 −100% 이벤트이므로 수익 조건 ③수동 kill(`kill-manual`) = 대표님 도구로 존치, 재무 자동 kill 임계는 두 PM 이 수학으로 정함.
+- **유지하는 것은 "안전"이 아니라 "정확성·수익 조건"이라서 유지한다**: ①mutation 단일경로·kill epoch 일관성·PIT(no-lookahead) = 성적표가 참이기 위한 공학 불변식 ②청산 시뮬레이션 유지 — 청산 비용은 목적함수에 포함하고 회피 수준은 최적화한다(청산 확률 0 을 새 절대 제약으로 두지 않음). isolated 포지션 청산 ≠ 계좌 파산이므로 포지션 청산 손실·계좌 손실·파산을 각각 기록한다(R4 §1) ③수동 kill(`kill-manual`) = 대표님 도구로 존치, 재무 자동 kill 임계는 두 PM 이 수학으로 정함.
 - **리스크 정책의 새 정의(설계 변수 → 목적함수)**: 목적 = 전체 평가자산의 **기대 로그 성장률 최대화**(E[log(1+r·R)]), 셀별 엣지 LCB·수익 분포 꼬리·동시 포지션 상관·용량(체결 깊이)을 입력으로 하는 **연속 사이징**(fractional Kelly 계열, 분수는 추정 불확실성으로 유도), 낙폭 제약은 대표님 캡이 아니라 **성장률-낙폭 트레이드오프 곡선에서 두 PM 이 수학으로 선택**. 엣지 미측정 셀은 "캡" 이 아니라 **탐색 예산**(정보 가치)으로 사이징. 세부 = Codex R4(§15.4).
 - 영향 슬라이스: S03(RR·비용 하한을 prior 가 아닌 측정값·목적함수에서 유도) · S07(노출 예산·3심볼 선별 규칙 → 상관 인지 배분) · S15(성장 최적 사이징 — 순서 앞당김, S14 증거 전엔 탐색 예산 모드) · S17(재무 자동 kill 임계 = 두 PM 설정값).
 
 ### 15.3 목표 (판정 1)
-- 대표님 기준: 일 +10% 도 매우 뛰어남. 북극성은 "수학적 계산·판단으로 인간 한계를 넘는 것". 측정 사다리는 유지하되 M3 = 일 +3·5·10% 를 통과 목표로, M4 = +20% 를 연장선으로 둔다. "매매를 잘 하면 손실이 크게 안 나고 다음 매매에서 메꿔진다" = 정확히 양의 엣지 + 성장 최적 사이징의 정의이며, 그것이 §15.2 목적함수다.
+- 대표님 기준: 일 +10% 도 매우 뛰어남. 북극성은 "수학적 계산·판단으로 인간 한계를 넘는 것". 측정 사다리는 유지하되 M3 = 일 +3·5·10% 를 통과 목표로, M4 = +20% 를 연장선으로 둔다. "매매를 잘 하면 손실이 크게 안 나고 다음 매매에서 메꿔진다" 는 성장 최적 사이징의 **결과로 기대되는 것**이지 정의가 아니다 — 양의 엣지는 반복 시행의 기대값이며 다음 거래의 회복을 보장하지 않는다(낙폭 D 회복엔 D/(1−D) 수익 필요). 직전 손실액을 다음 거래의 사이징 입력으로 쓰지 않는다(R4 §1).
 
-### 15.4 PM-B R4 (리스크 정책 수학 재설계 — 요청 중)
-(도착 후 요지 기재 · 원문 = 세션 결과)
+### 15.4 PM-B R4 — 성장 최적 리스크 정책의 수학 (accepted-with-edits · 원문 전문 = [06_risk/research.md §2026-09-08 R4](06_risk/research.md))
+- **목적함수**: KST 달력일 단위 전체 평가자산 로그 성장 G_H = (1/H)·E[log(W_{t+H}/W_t)], 증거와 양립하는 분포 집합 U_t 위의 **강건 하한** Ḡ_H 를 최대화하고 낙폭은 CVaR₀.₉₅ 의 상한 D̄_H 로 별도 평가. 계좌 0 은 log 0 = −∞ → 파산은 유한 페널티로 바꾸지 않고 terminal 결과로 원장에 남긴다.
+- **셀별 사이징**: r = qΔ/W(계획 가격위험), X_c = 비용·펀딩·청산 포함 net R(< −1 가능). g(r)=E[log(1+rX)] 의 내부 최적 E[X/(1+rX)]=0, 두 점 모델 r_K=[(pb−(1−p)a)/(ab)]₊. 운영 해 = U_c 위 강건 최적. 이차 근사 r_quad=[μ_L]₊/m₂,U → **fractional Kelly 분수 = ([μ_L]₊/μ̂)·(m̂₂/m₂,U)** 로 불확실성에서 유도(고정 ½ 관례 금지, 수축·LCB·꼬리 반영 후 같은 이유의 배수 재곱 금지). n_eff ≈ s²/SE(μ̂)²(블록/HAC). 수축 k = s²/τ²(τ² 는 비교 가능 패밀리 과거 자료). 미측정 / 측정됐지만 불확실 / 측정된 음의 엣지 / 탐색 가치 를 구분 — 현 `calibration.lookup` 이 미졸업을 n_eff=0 으로 지우는 경로(`:2086`,`:2199`, `edge_policy.py:53`)는 폐기.
+- **공동 배분**: max_r inf_Q E_Q[log(1+rᵀX)], 이차 근사 r_K ≈ M⁻¹μ(M=E[XXᵀ]). 동일 상관 ρ 인 5기회는 독립 대비 1/(1+4ρ)(ρ=0.8 → 0.24). 승인에 (portfolio version, allocation version, distribution digest, quantity vector, partial-fill 조건) 결속 — 헤지 한쪽만 체결되면 공동 위험이 커질 수 있으므로 부분체결·취소 상태까지 검증. `MarketView` 3심볼 사전 배제·arbiter LCB heat 차감(`opportunity_gate.py:367`, `market_view.py:567`, `arbiter.py:77,156`) 은 조건부 분포 입력으로 대체.
+- **탐색 예산**: 미측정 셀 일괄 지급 금지. EVSI(a) = E_Y[max_π E[V|D,Y]] − max_π E[V|D] 로 정보 가치를 미래 로그 자산으로 환산, 공개 가격만으로 관측 가능한 정보는 무노출 관측으로(∂EVSI/∂q=0 이면 탐색 수량 0 또는 최소 유효 수량). 가상 체결 모델 결과는 그 모델 정보이지 실체결 증거 아님.
+- **레버리지·증거금·청산**: N=rW/d, M=N/L. L↑ 는 손익 불변, 증거금 기회비용 c_M 과 청산 손실 ν·p_liq(M) 의 국소 최적 c_M = −ν ∂p_liq/∂M. 청산 확률 = P(τ_liq < τ_exit) 경로 확률. `projected_liquidation_price` 는 maintenance_amount 생략 보수 경계(`liquidation.py:24`) → bracket·공제액·비용·실배정 margin 공통 계산으로 통일. 청산 0건 n회 → 단측 95% 상한 1−0.05^(1/n)(p<0.001 증명에 2,995회).
+- **운영점(PM-B 제안, PM-A 채택)**: 계획기간 90 KST일, 후보 중 최대 강건 성장의 **95% 이상**을 확보하면서 최악 5% 경로 평균 MDD 최소 정책 선택(구분 안 되면 단순한 쪽). 이차 근사에서 참 Kelly 77.6% 비중 = 성장 95%·분산 60% — 분산 관계이지 MDD 보장 아님, 무조건 0.7764×Kelly 도 아님.
+- **재무 자동 kill**: 고정 일손실률 자동 kill 은 기본값에서 제외(양의 엣지에서도 연패 발생). 대신 Δ_t = V^continue − V^flatten/pause/relearn 의 UCB<0 이면 축소·중단, 모델 실패는 e-process E_T=∏(p₁/p₀)^(I_t)((1−p₁)/(1−p₀))^(1−I_t) ≥ 1/α(초기 오류예산 1%, p₀·p₁ 사전 고정). 재개 조건 = 손실 회복이 아니라 교정된 증거·새 정책 버전. 수동 kill 은 자동 해제 없음. 현 일손실 조건 3곳(`engine.py:193`, `management.py:241`, `kill.py:510`) 함께 교체.
+- **코드 착지**: 위험 비율이 스톱을 결정하는 현 구조(`engine.py:205` stop = risk/target_notional)는 Kelly 전제를 깨므로 스톱 후보를 먼저 정의하고 조건부 분포·수량을 공동 평가. 갱신 함수 = `RiskLimits`·`RiskReservation`/`RiskApproval`·`edge_sizing`·`provisional_risk_cash`·`resolve_leg_sizing`·`evaluate_entry_intent`·`project_heat`·`portfolio_reducer`·`liquidation`·`calibration._statistics/derive_shrinkage_k/lookup/resolve_edge_estimate`. 추가 3건: `PositionRisk.initial_margin`(mark 기준)≠실배정 증거금 · reducer 의 계좌≤0 예외 → 파산 terminal 결과 원장화 · `EffectStore.prepare()` 가 옛 reservation cap 최솟값을 재적용(`effect_store.py:4138`) → 원자 예약 검사 개정. 펀딩은 1회만(현 calibration net_r 에 실현 펀딩 포함 `:2128`).
+- **측정 사다리 갱신**: 단위 = KST 일 로그수익 ℓ_d(전체 달력일·무거래일·파산 포함, 자정 평가 미확인은 0 채움 금지), 일 기하평균 ĝ. M0 측정 신뢰 / M1 미사용 평가에서 셀 엣지·계좌 로그 성장 하한 > 0 / M2 월 로그수익 평균 하한 ≥ log 1.5(비중첩 달력월) / M3 일 기하평균 하한 ≥ 10%(+3·5% 는 이정표) / M4 기하평균 하한 ≥ 20% ∧ P(R_d≥20%) 하한 ≥ 95%. 단계당 오류예산 α=0.0125, 반복 확인은 α/(k(k+1)). 표본 근사식 n_eff ≈ [(z_(1−α)+z_(1−β))σ/Δ]²(예: M1 +0.2R·σ1.2R → 343 고유 기회, M3 +12%·σ0.10 → 293일). 달성일 비율 하한 = Beta⁻¹(α;k,n−k+1)(전부 성공 95% 하한 증명 = 86일@α 1.25%).
+- **비교 계약**: 같은 시장경로·공유자본·실행모델에서 고정 위험 / 대입 Kelly / 불확실성 셀별 / 공동 / 정보 가치 정책을 paired block Δℓ_d 하한·MDD·회복·비용·자본점유·청산 노출로 비교. 승자 선택 구간은 최종 holdout 에서 제외.
+- **실패 경로 3**: ①추정 오류를 Kelly 가 확대(반증: paired Δℓ 상한 ≤ 0) ②체결·청산·자본 낙관 모사(반증: 스트레스 성장 하한 ≤ 0, tail 초과 e-process) ③학습·중단·재개 피드백 오류(음의 엣지 셀이 미졸업으로 돌아가 기본 위험 복원 = 계약 실패).
+- **PM-A 반영**: 채택. §15.2 두 문장 정정, §3·§7·§10·§11 의 옛 제약 문구(안전 한도 보존·1.2/1.8 선완화 금지·일손실 상향 위임 불가) 를 §15.2 로 대체, S03·S07·S15·S17 계약 문장 교체.
 
 ### 15.5 사전 위임표 — 항목별 채움 (판정 3 "항목별 채움 후 채택" — 이 표로 발효, 대표님이 수정 지시하면 즉시 갱신)
 
