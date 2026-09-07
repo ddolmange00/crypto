@@ -23,3 +23,20 @@ component: 11_replay
 - **설계 정정 5(문서 stale)**: SqliteTrialLedger 기존재(신설 금지) · bookDepth 아카이브 실재(SYNTHETIC 강제 과보수) · LSR/taker도 30일 한계(OI만이 아님) · 08 동적 격자 재현 기각(StrategyBundle 확정 — **2026-09-03 (b) 개정: 격자 재현이 리플레이 기본 채점이 됨**, 기각 기록은 역사) · maker/queue_model 기각(프로덕션 taker-only).
 - **재사용 확정(신설 금지)**: simulate_aggressive_fill·simulate_protective_triggers·app/fees·capture+builder watermark·risk/engine·scan_disposition/risk_decisions 분모 plane·SqliteTrialLedger·AcceptanceSpec.
 - **lead 판정 3건 확정**: 패키지=`auto_trade/replay/` 단일 · 매뉴얼 실행기=`manage/playbook.py` 프로덕션 소유 · `ticks.py:312` 수정은 R1-2+2렌즈.
+
+---
+
+## 2026-09-08 — S06 사전 프로파일 (lead, cProfile, ETHUSDT 2026-08-02~31 데이터셋, step 5m, warmup 6048, max_ticks 240, 격리 runs_root)
+
+| 항목 | 값 |
+|---|---|
+| 240 틱 벽시계 | 약 64s (`run_replay` cumtime 64.48s) → **≈ 267 ms/틱**(단일 심볼) |
+| `app/scan.py:_scan_symbol_sync` | 240회 44.0s = 183 ms/틱 (틱당 스캔이 지배) |
+| ├ `observe/capture.py:build_symbol_frame` | 240회 24.1s = 100 ms/틱 (6TF 캔들 프레임 조립) |
+| ├ `app/scan.py:_judge_frame` | 240회 19.6s = 82 ms/틱 |
+| │ └ `levels/book.py:build_level_book` | 273회 15.7s = 58 ms/호출 (레벨북을 매 틱 재계산) |
+| `replay/driver.py:_drive` | 1,681회 25.3s |
+| `app/boot.py:close_store` | 1회 **25.0s**(런 종료 체크포인트 — 짧은 런에서 비중 큼) |
+| asyncio/thread join 대기 | 스레드풀·프로액터 대기가 cumtime 상단을 차지 — 실제 CPU 는 스캔 경로 |
+
+시사점(S06 계약 입력, 결정 아님): ①틱당 비용의 약 2/3 가 프레임 조립+레벨북 재계산 — 확정봉 캐시·증분 레벨북(변경된 봉만 갱신)이 1차 가속 후보 ②`close_store` 25s 는 런당 고정비 — 배치 런에서 store 체크포인트 전략 검토 ③30일 5m = 8,640틱 × 267ms ≈ 38분(멀티심볼이면 심볼 수 배) — S04 멀티심볼 설계 시 심볼별 프레임 조립을 공유 시계에서 병렬화할지 결정 필요. 동일 입력·경로·결과 digest 보존이 가속의 완료 조건(§11 S06).
