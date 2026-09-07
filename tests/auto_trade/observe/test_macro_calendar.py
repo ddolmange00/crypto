@@ -2,21 +2,38 @@
 
 from __future__ import annotations
 
+import inspect
 from datetime import datetime, timedelta, timezone
 
+import auto_trade.observe.macro_calendar as macro_calendar
 from auto_trade.observe.macro_calendar import (
     SCHEDULE_COVERAGE_START,
     EventKind,
+    MacroEvent,
     EventWindow,
     all_events,
     calendar_runway_days,
     is_calendar_exhausting,
     resolve_event_context,
+    LOCAL_SCHEDULE_REVISION,
+    MacroScheduleRevision,
+    resolve_event_context_from_revisions,
 )
 
 
 def _utc(y, m, d, hh, mm=0) -> datetime:
     return datetime(y, m, d, hh, mm, tzinfo=timezone.utc)
+
+
+def test_public_exports_are_unique() -> None:
+    assert len(macro_calendar.__all__) == len(set(macro_calendar.__all__))
+
+
+def test_merge_schedule_doc_acknowledges_its_revision_aware_consumer() -> None:
+    doc = " ".join((inspect.getdoc(macro_calendar.merge_schedule) or "").split())
+
+    assert "unreachable in production" not in doc
+    assert "Revision-aware consumers use this merge path today" in doc
 
 
 def test_schedule_populated_and_sorted() -> None:
@@ -293,3 +310,38 @@ def test_a_2022_replay_instant_now_resolves_a_real_release_window() -> None:
     cpi_ctx = resolve_event_context(_utc(2022, 9, 13, 12, 0))  # CPI D-30min
     assert cpi_ctx.window is EventWindow.RELEASE
     assert cpi_ctx.active_event is not None and cpi_ctx.active_event.kind is EventKind.CPI
+
+
+def test_future_schedule_revision_cannot_replace_the_revision_available_as_of() -> None:
+    old_event = MacroEvent(EventKind.CPI, "CPI old", _utc(2026, 9, 10, 12, 30))
+    revised_event = MacroEvent(EventKind.CPI, "CPI revised", _utc(2026, 9, 11, 12, 30))
+    revisions = (
+        MacroScheduleRevision(
+            source="official_fixture",
+            revision="r1",
+            available_at=_utc(2026, 9, 8, 10, 0),
+            received_at=_utc(2026, 9, 8, 10, 0),
+            events=(old_event,),
+        ),
+        MacroScheduleRevision(
+            source="official_fixture",
+            revision="r2",
+            available_at=_utc(2026, 9, 8, 10, 20),
+            received_at=_utc(2026, 9, 8, 10, 20),
+            events=(revised_event,),
+        ),
+    )
+
+    context = resolve_event_context_from_revisions(
+        _utc(2026, 9, 8, 10, 10), revisions=revisions, base=()
+    )
+    assert context.revision == "r1"
+    assert context.source == "official_fixture"
+    assert context.available_at == _utc(2026, 9, 8, 10, 0)
+    assert context.next_event == old_event
+
+
+def test_local_schedule_carries_an_explicit_revision() -> None:
+    context = resolve_event_context(_utc(2026, 9, 8, 10, 0))
+    assert context.source == "local_schedule"
+    assert context.revision == LOCAL_SCHEDULE_REVISION

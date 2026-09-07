@@ -29,6 +29,10 @@ for _path in (
         sys.path.insert(0, str(_path))
 
 import daily_self_review as review  # noqa: E402
+from auto_trade.observe.us_session import (  # noqa: E402
+    kst_calendar_day as shared_kst_calendar_day,
+    kst_day_bounds as shared_kst_day_bounds,
+)
 
 KST = review.KST
 FIXED_NOW = datetime(2026, 9, 5, 0, 5, tzinfo=KST).astimezone(timezone.utc)
@@ -520,8 +524,12 @@ def test_kst_day_boundary_splits_at_utc_1500(tmp_path: Path) -> None:
     assert _report(data_dir, "2026-09-04")["outcomes"]["closes"] == 1
     assert _report(data_dir, "2026-09-05")["outcomes"]["closes"] == 1
     start, end = review.kst_day_bounds(date(2026, 9, 4))
+    assert review.kst_day_bounds is shared_kst_day_bounds
     assert start == _utc("2026-09-03T15:00:00+00:00")
     assert end == _utc("2026-09-04T15:00:00+00:00")
+    assert review.previous_kst_day(_utc("2026-09-04T15:05:00+00:00")) == (
+        shared_kst_calendar_day(_utc("2026-09-04T15:05:00+00:00")) - timedelta(days=1)
+    )
 
 
 def test_deny_census_carries_the_new_reason_codes(populated: Path) -> None:

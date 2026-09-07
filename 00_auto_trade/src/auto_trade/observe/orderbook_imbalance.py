@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 import math
 
 from auto_trade.observe.models import OrderBookImbalanceFact, OrderBookSnapshot
+from auto_trade.observe.quality import ReceptionStatus
 
 OBI_FORMULA_VERSION = "symmetric_mid_notional_v1"
 OBI_WINDOW_BPS = 10.0
@@ -54,6 +55,11 @@ def unavailable(
     bid_band_covered: bool = False,
     ask_band_covered: bool = False,
     source: str = "rest_depth",
+    book_kind: str | None = None,
+    sync_state: str | None = None,
+    gap_count: int = 0,
+    resync_count: int = 0,
+    reception_status: ReceptionStatus | None = None,
 ) -> OrderBookImbalanceFact:
     received_at = None if book is None else book.received_at
     return OrderBookImbalanceFact(
@@ -79,6 +85,27 @@ def unavailable(
         requested_limit=requested_limit, source=source,
         bid_band_covered=bid_band_covered,
         ask_band_covered=ask_band_covered,
+        book_kind=(
+            book_kind
+            if book_kind is not None
+            else ("unavailable" if source == "none" else "partial_snapshot")
+        ),
+        sync_state=(
+            sync_state
+            if sync_state is not None
+            else ("unavailable" if source == "none" else "snapshot_only")
+        ),
+        gap_count=gap_count,
+        resync_count=resync_count,
+        reception_status=(
+            reception_status
+            if reception_status is not None
+            else (
+                ReceptionStatus.MISSING
+                if received_at is None
+                else ReceptionStatus.DELIVERED
+            )
+        ),
     )
 
 
@@ -91,6 +118,10 @@ def build_orderbook_imbalance(
     max_age_seconds: float = OBI_MAX_AGE_SECONDS,
     requested_limit: int = OBI_DEPTH_LIMIT,
     source: str = "rest_depth",
+    book_kind: str | None = None,
+    sync_state: str | None = None,
+    gap_count: int = 0,
+    resync_count: int = 0,
 ) -> OrderBookImbalanceFact:
     """Measure bid-vs-ask notional in equal bps bands around the quoted mid."""
     if as_of.tzinfo is None or as_of.utcoffset() is None:
@@ -107,22 +138,26 @@ def build_orderbook_imbalance(
         raise ValueError("requested_limit must be a positive integer")
     if book.received_at is None:
         return unavailable(
-            symbol, as_of, REASON_RECEIVE_TIME_MISSING, book=book, requested_limit=requested_limit, source=source
+            symbol, as_of, REASON_RECEIVE_TIME_MISSING, book=book, requested_limit=requested_limit, source=source,
+            book_kind=book_kind, sync_state=sync_state, gap_count=gap_count, resync_count=resync_count,
         )
     if book.received_at > as_of:
         return unavailable(
             symbol, as_of, REASON_FUTURE, book=book, max_age_seconds=max_age_seconds,
             requested_limit=requested_limit, source=source
+            , book_kind=book_kind, sync_state=sync_state, gap_count=gap_count, resync_count=resync_count
         )
     if (as_of - book.received_at).total_seconds() > max_age_seconds:
         return unavailable(
-            symbol, book.received_at, REASON_STALE, book=book,
+            symbol, as_of, REASON_STALE, book=book,
             max_age_seconds=max_age_seconds, requested_limit=requested_limit, source=source
+            , book_kind=book_kind, sync_state=sync_state, gap_count=gap_count, resync_count=resync_count
         )
     if not book.bids or not book.asks:
         return unavailable(
             symbol, book.received_at, REASON_EMPTY_BOOK, book=book,
             max_age_seconds=max_age_seconds, requested_limit=requested_limit, source=source
+            , book_kind=book_kind, sync_state=sync_state, gap_count=gap_count, resync_count=resync_count
         )
     best_bid = book.bids[0].price
     best_ask = book.asks[0].price
@@ -142,6 +177,7 @@ def build_orderbook_imbalance(
             requested_limit=requested_limit, source=source,
             bid_band_covered=bid_band_covered,
             ask_band_covered=ask_band_covered,
+            book_kind=book_kind, sync_state=sync_state, gap_count=gap_count, resync_count=resync_count,
         )
     bids = tuple(level for level in book.bids if level.price >= bid_floor)
     asks = tuple(level for level in book.asks if level.price <= ask_ceiling)
@@ -158,6 +194,7 @@ def build_orderbook_imbalance(
             requested_limit=requested_limit, source=source,
             bid_band_covered=bid_band_covered,
             ask_band_covered=ask_band_covered,
+            book_kind=book_kind, sync_state=sync_state, gap_count=gap_count, resync_count=resync_count,
         )
     return OrderBookImbalanceFact(
         symbol=symbol,
@@ -178,6 +215,19 @@ def build_orderbook_imbalance(
         requested_limit=requested_limit, source=source,
         bid_band_covered=bid_band_covered,
         ask_band_covered=ask_band_covered,
+        book_kind=(
+            book_kind
+            if book_kind is not None
+            else ("incremental_local_book" if source == "local_book" else "partial_snapshot")
+        ),
+        sync_state=(
+            sync_state
+            if sync_state is not None
+            else ("synced" if source == "local_book" else "snapshot_only")
+        ),
+        gap_count=gap_count,
+        resync_count=resync_count,
+        reception_status=ReceptionStatus.DELIVERED,
     )
 
 

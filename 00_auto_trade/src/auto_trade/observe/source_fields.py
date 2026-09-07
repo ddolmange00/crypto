@@ -30,6 +30,7 @@ STREAM_SOURCE_NAME = "binance_usdm_public_ws"
 #: standing in for the mark" — the overlay must never treat its own output as a streamed mark
 #: (and must never replace a genuine streamed mark with a mid), so the two are told apart by source.
 STREAM_QUOTE_MID_SOURCE_NAME = "binance_usdm_public_ws:quote_mid"
+SPOT_STREAM_SOURCE_NAME = "binance_spot_public_ws"
 #: Definition labels for "which price did this consumer actually judge on". The two are NOT the
 #: same number and must never be silently swapped (§3-O② 조용한 대체 금지):
 #:   * ``snapshot_mark`` — the venue's premiumIndex MARK, an INDEX-anchored fair price. This is the
@@ -101,6 +102,73 @@ INDEX_PRICE_FIELD = "index_price"
 
 
 @dataclass(frozen=True)
+class SourceCapability:
+    """Static source identity and authority for one observation capability."""
+
+    field_name: str
+    source: str
+    market: str
+    transport: str
+    authority: str
+    reception_semantics: str
+    coverage: str
+    calculation_version: str = "raw_v1"
+    producer_status: str = "wired"
+
+    def __post_init__(self) -> None:
+        for name in (
+            "field_name",
+            "source",
+            "market",
+            "transport",
+            "authority",
+            "reception_semantics",
+            "coverage",
+            "calculation_version",
+            "producer_status",
+        ):
+            if not str(getattr(self, name)).strip():
+                raise ValueError(f"{name} must be non-empty")
+
+
+_SOURCE_CAPABILITIES = (
+    SourceCapability("kline", SOURCE_NAME, "usdm_futures", "rest", "authoritative", "request_response", "closed_bars"),
+    SourceCapability("mark_price", SOURCE_NAME, "usdm_futures", "rest", "authoritative", "request_response", "point"),
+    SourceCapability("aggregate_trade", SOURCE_NAME, "usdm_futures", "rest", "authoritative", "request_response", "trade_id_range"),
+    SourceCapability("kline_crosscheck", STREAM_SOURCE_NAME, "usdm_futures", "websocket", "crosscheck_only", "expected_cadence", "closed_bars"),
+    SourceCapability("mark_price_crosscheck", STREAM_SOURCE_NAME, "usdm_futures", "websocket", "crosscheck_only", "expected_cadence", "point"),
+    SourceCapability("aggregate_trade_crosscheck", STREAM_SOURCE_NAME, "usdm_futures", "websocket", "crosscheck_only", "expected_cadence", "trade_id_range", producer_status="not_wired"),
+    SourceCapability("spot_aggregate_trade", SPOT_STREAM_SOURCE_NAME, "spot", "websocket", "spot_only", "expected_cadence", "trade_id_range", producer_status="not_wired"),
+    SourceCapability("book_ticker", STREAM_SOURCE_NAME, "usdm_futures", "websocket", "authoritative_when_fresh", "expected_cadence", "top_of_book"),
+    SourceCapability("depth_partial", SOURCE_NAME, "usdm_futures", "rest", "snapshot", "request_response", "partial_depth5_or_limit"),
+    SourceCapability("depth_incremental", STREAM_SOURCE_NAME, "usdm_futures", "websocket", "authoritative_when_synced", "expected_cadence", "sequence_contiguous_local_book"),
+    SourceCapability("force_order", STREAM_SOURCE_NAME, "usdm_futures", "websocket", "authoritative", "event_driven", "closed_minute"),
+)
+
+SOURCE_CAPABILITIES: Mapping[str, SourceCapability] = MappingProxyType(
+    {capability.field_name: capability for capability in _SOURCE_CAPABILITIES}
+)
+
+
+def source_capability(field_name: str) -> SourceCapability:
+    try:
+        return SOURCE_CAPABILITIES[field_name]
+    except KeyError as exc:
+        raise KeyError(f"no source capability registered for field: {field_name}") from exc
+
+
+def validate_source_identity(field_name: str, *, source: str, market: str) -> None:
+    """Reject source/market substitution (notably spot trades posing as futures trades)."""
+
+    capability = source_capability(field_name)
+    if source != capability.source or market != capability.market:
+        raise ValueError(
+            f"source identity mismatch for {field_name}: "
+            f"expected {capability.source}/{capability.market}, got {source}/{market}"
+        )
+
+
+@dataclass(frozen=True)
 class SourceFieldFreshnessPolicy:
     """One produced scalar's freshness ownership and hard age ceilings.
 
@@ -148,8 +216,6 @@ PRODUCED_SOURCE_FIELD_NAMES: Tuple[str, ...] = (
     TOP_LONG_SHORT_RATIO_FIELD,
     CROWD_TOP_DIVERGENCE_FIELD,
     CROWD_TOP_DIVERGENCE_Z_FIELD,
-    CROWD_TOP_ACCOUNT_DIVERGENCE_FIELD,
-    CROWD_TOP_ACCOUNT_DIVERGENCE_Z_FIELD,
     INDEX_PRICE_FIELD,
 )
 
@@ -182,23 +248,6 @@ _FIELD_POLICIES = (
     SourceFieldFreshnessPolicy(
         CROWD_TOP_DIVERGENCE_Z_FIELD,
         CROWD_TOP_DIVERGENCE_Z_FIELD,
-        "consumer",
-        660.0,
-        180.0,
-    ),
-    # The unit-matched pair rides the SAME two /futures/data 5m buckets (crowd account +
-    # top account), so it inherits the identical ceilings — a different number here would
-    # make one of two readings of the same instant expire before the other.
-    SourceFieldFreshnessPolicy(
-        CROWD_TOP_ACCOUNT_DIVERGENCE_FIELD,
-        CROWD_TOP_ACCOUNT_DIVERGENCE_FIELD,
-        "consumer",
-        660.0,
-        180.0,
-    ),
-    SourceFieldFreshnessPolicy(
-        CROWD_TOP_ACCOUNT_DIVERGENCE_Z_FIELD,
-        CROWD_TOP_ACCOUNT_DIVERGENCE_Z_FIELD,
         "consumer",
         660.0,
         180.0,
@@ -256,6 +305,7 @@ __all__ = [
     "QUOTE_MID_BASIS",
     "SNAPSHOT_MARK_BASIS",
     "STREAM_QUOTE_MID_SOURCE_NAME",
+    "SPOT_STREAM_SOURCE_NAME",
     "STREAM_SOURCE_NAME",
     "base_frame_id",
     "is_live_frame",
@@ -264,6 +314,8 @@ __all__ = [
     "PRODUCER_TO_SNAPSHOT_FIELD",
     "SOURCE_FIELD_POLICIES",
     "SourceFieldFreshnessPolicy",
+    "SourceCapability",
+    "SOURCE_CAPABILITIES",
     "INDEX_PRICE_FIELD",
     "CROWD_TOP_ACCOUNT_DIVERGENCE_FIELD",
     "CROWD_TOP_ACCOUNT_DIVERGENCE_Z_FIELD",
@@ -273,4 +325,6 @@ __all__ = [
     "TOP_LONG_SHORT_RATIO_FIELD",
     "field_freshness_policy",
     "mark_max_age_for_scan_cadence",
+    "source_capability",
+    "validate_source_identity",
 ]

@@ -29,12 +29,14 @@ from auto_trade.observe.event_window import (
 )
 from auto_trade.observe.latest_context import LatestMarketContextHolder
 from auto_trade.observe.macro_calendar import (
+    LOCAL_SCHEDULE_REVISION,
     LOCAL_SCHEDULE_SOURCE,
     SCHEDULE_DIGEST,
     SUPPLEMENTED_SCHEDULE_SOURCE,
     EventKind,
     EventWindow,
     MacroEvent,
+    MacroScheduleRevision,
     all_events,
     compute_schedule_digest,
     merge_schedule,
@@ -82,7 +84,59 @@ def test_publisher_needs_no_credential_and_publishes_the_schedule() -> None:
     assert publication.schedule == all_events()
     assert publication.schedule_digest == SCHEDULE_DIGEST
     assert publication.source == LOCAL_SCHEDULE_SOURCE
+    assert publication.schedule_revision == LOCAL_SCHEDULE_REVISION
+    assert publication.schedule_available_at == IN_RELEASE
     assert publication.failure_reason is None
+
+
+def test_publisher_never_applies_a_revision_received_after_the_replay_instant() -> None:
+    original = next(
+        event
+        for event in all_events()
+        if event.kind is EventKind.FOMC and event.scheduled_at == FOMC_AT
+    )
+    corrected = replace(original, scheduled_at=original.scheduled_at + timedelta(hours=3))
+    historical = MacroScheduleRevision(
+        source="official_test_schedule",
+        revision="r1",
+        available_at=IN_RELEASE - timedelta(days=1),
+        received_at=IN_RELEASE - timedelta(days=1),
+        events=(),
+    )
+    future_correction = MacroScheduleRevision(
+        source="official_test_schedule",
+        revision="r2",
+        available_at=IN_RELEASE - timedelta(hours=1),
+        received_at=IN_RELEASE + timedelta(minutes=1),
+        events=(corrected,),
+    )
+    publisher = EventWindowPublisher(
+        sink=lambda publication: None,
+        revision_history=lambda now: (historical, future_correction),
+    )
+
+    before_receipt = publisher.publish(IN_RELEASE)
+    after_receipt = publisher.publish(IN_RELEASE + timedelta(minutes=2))
+
+    assert before_receipt.schedule_revision == "r1"
+    assert original in before_receipt.schedule and corrected not in before_receipt.schedule
+    assert after_receipt.schedule_revision == "r2"
+    assert corrected in after_receipt.schedule and original not in after_receipt.schedule
+    assert after_receipt.schedule_available_at == future_correction.received_at
+
+
+def test_grader_rejects_a_schedule_revision_unavailable_at_the_decision_instant() -> None:
+    publication = _publication(
+        IN_RELEASE,
+        schedule_revision="future-r1",
+        schedule_available_at=IN_RELEASE + timedelta(seconds=1),
+    )
+
+    fact = grade_event_window(publication, available_at=IN_RELEASE, revision=1)
+
+    assert fact.source_status is EventWindowSourceStatus.FUTURE
+    assert fact.fallback_reason == "schedule_revision_available_after_decision_instant"
+    assert fact.schedule_revision == "future-r1"
 
 
 def test_keyless_publication_reaches_a_consumer_as_a_usable_fact() -> None:

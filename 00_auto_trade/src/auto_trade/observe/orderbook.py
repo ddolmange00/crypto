@@ -33,6 +33,19 @@ class BookSyncState(str, Enum):
 
 
 @dataclass(frozen=True)
+class BookSyncEvidence:
+    """Auditable synchronization state for a depth-derived field."""
+
+    state: BookSyncState
+    last_update_id: Optional[int]
+    buffered_events: int
+    gap_count: int
+    resync_count: int
+    last_gap_reason: Optional[str]
+    received_at: Optional[datetime]
+
+
+@dataclass(frozen=True)
 class DepthLevelUpdate:
     price: float
     quantity: float
@@ -97,6 +110,9 @@ class LocalOrderBook:
         self._bids: dict[float, float] = {}
         self._asks: dict[float, float] = {}
         self._buffer: List[DepthEvent] = []
+        self.gap_count = 0
+        self.resync_count = 0
+        self.last_gap_reason: Optional[str] = None
 
     def buffer(self, event: DepthEvent) -> None:
         if self.state is BookSyncState.SYNCED:
@@ -113,6 +129,7 @@ class LocalOrderBook:
         return len(self._buffer)
 
     def apply_snapshot(self, snapshot: DepthSnapshot) -> None:
+        recovering = self.gap_count > self.resync_count
         self.state = BookSyncState.RESYNCING
         self._bids = {level.price: level.quantity for level in snapshot.bids if level.quantity > 0}
         self._asks = {level.price: level.quantity for level in snapshot.asks if level.quantity > 0}
@@ -129,14 +146,29 @@ class LocalOrderBook:
             None,
         )
         if first_index is None:
-            self.state = BookSyncState.GAPPED
-            raise SequenceGapError("no buffered depth event overlaps snapshot update id")
+            reason = "no buffered depth event overlaps snapshot update id"
+            if recovering:
+                self.state = BookSyncState.GAPPED
+                self.last_gap_reason = reason
+            else:
+                self._mark_gap(reason)
+            raise SequenceGapError(reason)
 
         first = pending[first_index]
         self._apply_levels(first)
         self.last_update_id = first.final_update_id
         self.state = BookSyncState.SYNCED
-        self._validate_current()
+        try:
+            self._validate_current()
+        except ValueError as exc:
+            if recovering:
+                self.state = BookSyncState.GAPPED
+                self.last_gap_reason = str(exc)
+            else:
+                self._mark_gap(str(exc))
+            raise
+        if recovering:
+            self.resync_count += 1
         for event in pending[first_index + 1 :]:
             self.apply(event)
 
@@ -146,17 +178,35 @@ class LocalOrderBook:
         if event.final_update_id <= self.last_update_id:
             return
         if event.previous_final_update_id != self.last_update_id:
-            self.state = BookSyncState.GAPPED
-            raise SequenceGapError(
-                f"depth sequence gap: expected pu={self.last_update_id}, got {event.previous_final_update_id}"
+            reason = (
+                f"depth sequence gap: expected pu={self.last_update_id}, "
+                f"got {event.previous_final_update_id}"
             )
+            self._mark_gap(reason)
+            raise SequenceGapError(reason)
         self._apply_levels(event)
         self.last_update_id = event.final_update_id
         try:
             self._validate_current()
-        except ValueError:
-            self.state = BookSyncState.GAPPED
+        except ValueError as exc:
+            self._mark_gap(str(exc))
             raise
+
+    def evidence(self, *, received_at: Optional[datetime] = None) -> BookSyncEvidence:
+        return BookSyncEvidence(
+            state=self.state,
+            last_update_id=self.last_update_id,
+            buffered_events=len(self._buffer),
+            gap_count=self.gap_count,
+            resync_count=self.resync_count,
+            last_gap_reason=self.last_gap_reason,
+            received_at=received_at,
+        )
+
+    def _mark_gap(self, reason: str) -> None:
+        self.state = BookSyncState.GAPPED
+        self.gap_count += 1
+        self.last_gap_reason = reason
 
     def view(
         self, depth: Optional[int] = None, *, received_at: Optional[datetime] = None

@@ -17,6 +17,9 @@ from auto_trade.observe.us_session import (
     nyse_early_close_days,
     nyse_full_holidays,
     session_state,
+    kst_calendar_day,
+    kst_day_bounds,
+    regular_session_window,
 )
 
 
@@ -216,3 +219,23 @@ def test_daily_fresh_degraded_dead() -> None:
 def test_daily_none_is_dead() -> None:
     # The V2 FRED NXDOMAIN case: no value ever arrives -> DEAD, never silent None.
     assert grade_daily_freshness(event_time=None, now=_utc(2026, 7, 22, 15, 0)) is MacroFreshness.DEAD
+
+
+def test_kst_operational_day_uses_the_15_utc_boundary() -> None:
+    assert kst_calendar_day(_utc(2026, 9, 7, 14, 59)) == date(2026, 9, 7)
+    assert kst_calendar_day(_utc(2026, 9, 7, 15, 0)) == date(2026, 9, 8)
+    assert kst_day_bounds(date(2026, 9, 8)) == (
+        _utc(2026, 9, 7, 15, 0),
+        _utc(2026, 9, 8, 15, 0),
+    )
+
+
+def test_regular_session_window_tracks_new_york_dst() -> None:
+    assert regular_session_window(date(2026, 7, 6)) == (
+        _utc(2026, 7, 6, 13, 30),
+        _utc(2026, 7, 6, 20, 0),
+    )
+    assert regular_session_window(date(2026, 1, 5)) == (
+        _utc(2026, 1, 5, 14, 30),
+        _utc(2026, 1, 5, 21, 0),
+    )

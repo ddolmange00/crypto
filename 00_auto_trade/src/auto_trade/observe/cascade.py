@@ -29,6 +29,7 @@ from datetime import datetime
 from typing import Optional, Sequence
 
 from auto_trade.observe.models import CandleBar
+from auto_trade.observe.quality import ReceptionStatus
 from auto_trade.observe.indicators import wilder_lookback
 from auto_trade.observe.sources.binance_ws import (
     CASCADE_NOTIONAL_FLOOR_USDT,
@@ -64,6 +65,13 @@ class LiquidationCascadeFact:
     cascade_side: Optional[str] = None
     #: The dominant side's closed-minute notional (measured, post-cap) — journal/evidence value.
     bucket_liq_usdt: float = 0.0
+    reception_status: ReceptionStatus = ReceptionStatus.MISSING
+    coverage_start: Optional[datetime] = None
+    coverage_end: Optional[datetime] = None
+    last_received_at: Optional[datetime] = None
+    calculation_version: str = "liquidation_cascade_v2"
+    source: str = "unwired"
+    available_at: Optional[datetime] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.reason, str) or not self.reason:
@@ -79,10 +87,35 @@ class LiquidationCascadeFact:
             or self.bucket_liq_usdt < 0.0
         ):
             raise ValueError("bucket_liq_usdt must be finite and non-negative")
+        for name in ("coverage_start", "coverage_end", "last_received_at"):
+            value = getattr(self, name)
+            if value is not None and (value.tzinfo is None or value.utcoffset() is None):
+                raise ValueError(f"{name} must be timezone-aware when present")
+        if self.available_at is not None and (
+            self.available_at.tzinfo is None or self.available_at.utcoffset() is None
+        ):
+            raise ValueError("available_at must be timezone-aware when present")
+        if not self.source.strip() or not self.calculation_version.strip():
+            raise ValueError("source and calculation_version must be non-empty")
 
 
-def _abstain(reason: str) -> LiquidationCascadeFact:
-    return LiquidationCascadeFact(usable=False, active=False, reason=reason)
+def _read_metadata(read: Optional[ForceOrderRead]) -> dict:
+    if read is None:
+        return {}
+    return {
+        "reception_status": read.reception_status,
+        "coverage_start": read.coverage_start,
+        "coverage_end": read.coverage_end,
+        "last_received_at": read.last_received_at,
+        "source": read.source,
+        "available_at": read.available_at,
+    }
+
+
+def _abstain(reason: str, read: Optional[ForceOrderRead] = None) -> LiquidationCascadeFact:
+    return LiquidationCascadeFact(
+        usable=False, active=False, reason=reason, **_read_metadata(read)
+    )
 
 
 def classify_liquidation_cascade(
@@ -102,13 +135,33 @@ def classify_liquidation_cascade(
     if read is None:
         return _abstain("no_feed(collector_unwired)")
     if not read.connected:
-        return _abstain("feed_down(ws_disconnected)")
+        return _abstain("feed_down(ws_disconnected)", read)
     if read.closed_minute_start is None:
         # The collector's coverage epoch says this minute was NOT fully observed (warmup /
         # reconnect / partial gap) — 3채널 REFUTE S1: blind must never read as measured-quiet.
-        return _abstain("feed_gap(minute_unobserved)")
+        return _abstain("feed_gap(minute_unobserved)", read)
+    partially_observed = (
+        read.coverage_start is not None
+        and read.coverage_start > read.closed_minute_start
+    )
+    if read.reception_status is ReceptionStatus.NO_EVENT:
+        return LiquidationCascadeFact(
+            usable=True,
+            active=False,
+            reason="no_liquidation_event",
+            bucket_liq_usdt=0.0,
+            **_read_metadata(read),
+        )
+    long_notional = read.closed_long_liq_notional
+    short_notional = read.closed_short_liq_notional
+    total = long_notional + short_notional
+    # ``!forceOrder`` is server-throttled, so a reconnect-mid-minute bucket is a censored lower
+    # bound. Once that lower bound crosses the floor, missing earlier events cannot reverse the
+    # result; below the floor the minute stays unknown rather than being mislabeled quiet.
+    if partially_observed and total < CASCADE_NOTIONAL_FLOOR_USDT:
+        return _abstain("feed_gap(minute_partially_observed)", read)
     if not candles_1m:
-        return _abstain("window_absent(m1)")
+        return _abstain("window_absent(m1)", read)
     atr = atr_15m
     if (
         atr is None
@@ -117,7 +170,7 @@ def classify_liquidation_cascade(
         or not math.isfinite(atr)
         or atr <= 0.0
     ):
-        return _abstain("atr_unavailable(m15)")
+        return _abstain("atr_unavailable(m15)", read)
 
     # The judged bar = the closed 1m candle covering the read's closed minute. The two clocks come
     # from different sources (WS event time vs kline open_time), so require exact minute identity —
@@ -125,16 +178,13 @@ def classify_liquidation_cascade(
     # pair a bar with another minute's liquidations.
     bar = candles_1m[-1]
     if bar.open_time != read.closed_minute_start:
-        return _abstain("clock_mismatch(m1_vs_bucket)")
+        return _abstain("clock_mismatch(m1_vs_bucket)", read)
 
-    long_notional = read.closed_long_liq_notional
-    short_notional = read.closed_short_liq_notional
     # 퀀트 S2-1 (spec literal 복원): the 5M floor gates the minute's SUM ("누계 |notional|") — a
     # max-dominant gate silently excluded exactly the mixed-liquidation whipsaw minutes the fades
     # most need to see. Dominance picks only the SIDE label (tie -> long, documented). 퀀트 S2-5:
     # the floor is the spec's BTC number; for every other symbol it is UNCALIBRATED
     # (census-pending) and the quiet reason says so.
-    total = long_notional + short_notional
     if total < CASCADE_NOTIONAL_FLOOR_USDT:
         return LiquidationCascadeFact(
             usable=True,
@@ -145,6 +195,7 @@ def classify_liquidation_cascade(
                 else "below_notional_floor(uncalibrated_floor)"
             ),
             bucket_liq_usdt=total,
+            **_read_metadata(read),
         )
     bar_range = bar.high - bar.low
     if bar_range < CASCADE_RANGE_ATR15_MULT * atr:
@@ -153,6 +204,7 @@ def classify_liquidation_cascade(
             active=False,
             reason="range_below_2x_atr15",
             bucket_liq_usdt=total,
+            **_read_metadata(read),
         )
     midpoint = (bar.high + bar.low) / 2.0
     if long_notional >= short_notional:
@@ -167,6 +219,7 @@ def classify_liquidation_cascade(
             active=False,
             reason="no_reversal_close",
             bucket_liq_usdt=total,
+            **_read_metadata(read),
         )
     return LiquidationCascadeFact(
         usable=True,
@@ -174,6 +227,7 @@ def classify_liquidation_cascade(
         reason="cascade_measured",
         cascade_side=cascade_side,
         bucket_liq_usdt=total,
+        **_read_metadata(read),
     )
 
 

@@ -58,7 +58,7 @@ from typing import Optional
 from auto_trade.observe.builder import coherent_watermark
 from auto_trade.observe.capture import builder_requirements
 from auto_trade.observe.models import SymbolSnapshot
-from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
+from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed, ReceptionStatus
 from auto_trade.observe.source_fields import (
     LIVE_FRAME_MARKER,
     MARK_FIELD,
@@ -187,6 +187,10 @@ def overlay_live_quote(
         received_monotonic=float(received_monotonic),
         sequence=None,
         quality=FieldQuality.VALID,
+        available_at=received_time,
+        reception_status=ReceptionStatus.DELIVERED,
+        coverage="top_of_book_mid",
+        calculation_version="quote_mid_v1",
     )
     fields = dict(snapshot.fields)
     fields[MARK_FIELD] = Observed(float(mid), meta)

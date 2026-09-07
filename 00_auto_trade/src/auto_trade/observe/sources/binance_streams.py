@@ -47,7 +47,8 @@ parser fault by replaying canned frames offline through all three folds. So it i
 venue/region/host restriction, not a defect here — and the honest response is neither to keep
 asking for a name this host will never answer nor to pretend the cache is merely quiet. Each
 stream KIND is therefore judged against ITS OWN publication cadence
-(:func:`silence_window_seconds`): a kind that has delivered nothing for longer than that is named
+(:func:`silence_window_seconds`): a kind that has delivered nothing for longer than that across
+ALL subscribed symbols is named
 in ONE warning, dropped from the NEXT reconnect's subscription, and reported in the census as
 ``silent=``. The dropped lane's data keeps coming from REST, which stays its SSOT. The judgment
 is per collector run, never durable — :meth:`MarketStreamCollector.start` clears it, so a restart
@@ -79,19 +80,21 @@ from auto_trade.observe.models import (
     timeframe_seconds,
 )
 from auto_trade.observe.orderbook import (
+    BookSyncEvidence,
     BookSyncState,
     DepthEvent,
     DepthSnapshot,
     LocalOrderBook,
     SequenceGapError,
 )
-from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
+from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed, ReceptionStatus
 from auto_trade.observe.source_fields import (
     INDEX_PRICE_FIELD,
     PRODUCER_MARK_FIELD,
     QUOTE_MID_BASIS,
     SNAPSHOT_MARK_BASIS,
     STREAM_SOURCE_NAME,
+    source_capability,
 )
 from auto_trade.observe.sources.base import CooldownRequired, PublicRestTransport
 from auto_trade.observe.sources.binance_rest import (
@@ -172,6 +175,35 @@ def _stream_kind(label: object) -> Optional[str]:
         return None
     kind = label.split("@", 1)[1]
     return kind if kind in SUBSCRIBED_STREAMS else None
+
+
+_STREAM_CAPABILITY_FIELD: Mapping[str, str] = {
+    MARK_STREAM: "mark_price_crosscheck",
+    BOOK_TICKER_STREAM: "book_ticker",
+    DEPTH_STREAM: "depth_incremental",
+    KLINE_STREAMS[Timeframe.M1]: "kline_crosscheck",
+    KLINE_STREAMS[Timeframe.M15]: "kline_crosscheck",
+}
+
+
+@dataclass(frozen=True)
+class StreamCapabilityCensus:
+    symbol: str
+    stream: str
+    field_name: str
+    source: str
+    market: str
+    transport: str
+    authority: str
+    reception_semantics: str
+    reception_status: ReceptionStatus
+    connected_since: Optional[datetime]
+    last_received_at: Optional[datetime]
+    available_at: datetime
+    deliveries: int
+    coverage: str
+    calculation_version: str
+    isolated: bool
 
 
 #: Preference ceiling for the streamed mark. ``markPrice@1s`` pushes once per second by
@@ -404,7 +436,9 @@ class MarketStreamCache:
         self._connected_since: Optional[datetime] = None
         self._frames = 0
         #: Frames delivered per stream KIND on the CURRENT connection (the silence census input).
-        self._deliveries: Dict[str, int] = {}
+        self._deliveries: Dict[Tuple[str, str], int] = {}
+        self._last_delivery_at: Dict[Tuple[str, str], datetime] = {}
+        self._last_delivery_monotonic: Dict[Tuple[str, str], float] = {}
 
     # ── connection state ─────────────────────────────────────────────────────────────────────
     def mark_connected(self, at: datetime) -> None:
@@ -414,6 +448,8 @@ class MarketStreamCache:
             # A new link is a NEW census. Carrying a dead link's counts forward would let one lucky
             # earlier connection make a permanently silent stream look alive forever.
             self._deliveries = {}
+            self._last_delivery_at = {}
+            self._last_delivery_monotonic = {}
 
     def mark_disconnected(self) -> None:
         """Drop liveness AND every book: a gap in the diff sequence invalidates the local book,
@@ -427,20 +463,57 @@ class MarketStreamCache:
             return self._connected_since is not None
 
     # ── folds (collector thread) ─────────────────────────────────────────────────────────────
-    def record_stream_delivery(self, stream: str) -> None:
+    def record_stream_delivery(
+        self,
+        stream: str,
+        *,
+        symbol: str,
+        received_at: Optional[datetime] = None,
+        received_monotonic: Optional[float] = None,
+    ) -> None:
         """Count ONE frame against its stream KIND — the ONLY input to the silence judgment.
 
         Deliberately counted at INGEST, before any admission rule: a FORMING kline is refused by the
         closed-bar contract yet it is still proof the ``kline_1m`` subscription is alive. Counting
         only admitted frames would grade a working lane as silent whenever its content was filtered.
         """
+        normalized_symbol = str(symbol).strip().upper()
+        if not normalized_symbol:
+            raise ValueError("symbol must be non-empty")
+        key = (normalized_symbol, stream)
         with self._lock:
-            self._deliveries[stream] = self._deliveries.get(stream, 0) + 1
+            self._deliveries[key] = self._deliveries.get(key, 0) + 1
+            if received_at is not None:
+                _aware(received_at, "received_at")
+                self._last_delivery_at[key] = received_at
+            if received_monotonic is not None:
+                if not math.isfinite(received_monotonic) or received_monotonic < 0.0:
+                    raise ValueError("received_monotonic must be finite and non-negative")
+                self._last_delivery_monotonic[key] = received_monotonic
 
     def stream_deliveries(self) -> Dict[str, int]:
         """Frames-per-stream-kind on the current connection (a copy — callers never mutate state)."""
         with self._lock:
-            return dict(self._deliveries)
+            totals: Dict[str, int] = {}
+            for (_, stream), count in self._deliveries.items():
+                totals[stream] = totals.get(stream, 0) + count
+            return totals
+
+    def stream_delivery_census(
+        self,
+    ) -> Tuple[
+        Optional[datetime],
+        Dict[Tuple[str, str], int],
+        Dict[Tuple[str, str], datetime],
+        Dict[Tuple[str, str], float],
+    ]:
+        with self._lock:
+            return (
+                self._connected_since,
+                dict(self._deliveries),
+                dict(self._last_delivery_at),
+                dict(self._last_delivery_monotonic),
+            )
 
     def record_mark(self, read: MarkStreamRead) -> None:
         with self._lock:
@@ -598,11 +671,27 @@ class MarketStreamCache:
             try:
                 return state.book.view(received_at=state.last_received_at)
             except (RuntimeError, ValueError):
-                # A view that cannot be constructed is a corrupt book, not a census: drop it so
-                # the next diff resynchronizes rather than serving a broken shape.
                 logger.warning("local book view failed symbol=%s", symbol, exc_info=True)
                 self._books.pop(symbol, None)
                 return None
+
+    def local_book_status(self, symbol: str) -> BookSyncEvidence:
+        """Current local-book state even when the REST fallback has to supply the value."""
+
+        symbol = symbol.upper()
+        with self._lock:
+            state = self._books.get(symbol)
+            if state is None:
+                return BookSyncEvidence(
+                    state=BookSyncState.EMPTY,
+                    last_update_id=None,
+                    buffered_events=0,
+                    gap_count=0,
+                    resync_count=0,
+                    last_gap_reason=None,
+                    received_at=None,
+                )
+            return state.book.evidence(received_at=state.last_received_at)
 
     def health(self) -> StreamHealth:
         with self._lock:
@@ -645,7 +734,8 @@ class MarketStreamCollector:
     the same lifecycle owner (``AppWorkerGroup``). It differs in three ways: the URL is the
     multiplexed ``/stream?streams=`` form, the depth lane needs a REST snapshot (fetched off the
     event loop through the injected ``depth_snapshot_fetcher``), and the subscription is resolved
-    PER CONNECTION so a stream kind this host has proven mute is dropped from the next reconnect
+    PER CONNECTION so a stream kind this host has proven mute across every subscribed symbol is
+    dropped from the next reconnect
     (:meth:`evaluate_silence` — see the module docstring's SUBSCRIBED != DELIVERED note).
     """
 
@@ -708,11 +798,12 @@ class MarketStreamCollector:
         return active
 
     def evaluate_silence(self, monotonic_now: float) -> Tuple[str, ...]:
-        """Judge which SUBSCRIBED kinds have now delivered nothing for longer than their own window.
+        """Judge kinds silent only after every subscribed symbol exceeds its silence window.
 
         Returns only the kinds judged silent by THIS call, so the caller's warning fires exactly once
-        per kind per run. A kind that has delivered even one frame, or whose window has not elapsed
-        on this connection, is never judged — silence is measured against the CURRENT link only
+        per kind per run. One symbol's delivery keeps the kind subscribed for every symbol; lagging
+        symbols remain visible as ``NO_DELIVERY`` in the capability census. A kind not subscribed
+        on this connection is never judged — silence is measured against the CURRENT link only
         (:meth:`MarketStreamCache.mark_connected` resets the counts).
         """
         connected_at = self._connected_monotonic
@@ -721,16 +812,105 @@ class MarketStreamCollector:
         elapsed = monotonic_now - connected_at
         if elapsed < 0.0:
             return ()
-        deliveries = self._cache.stream_deliveries()
+        _, _, _, last_delivery_monotonic = self._cache.stream_delivery_census()
         newly = tuple(
             stream
             for stream in self._subscribed
             if stream not in self._silent_streams
-            and deliveries.get(stream, 0) == 0
-            and elapsed >= silence_window_seconds(stream)
+            and all(
+                monotonic_now
+                - last_delivery_monotonic.get((symbol, stream), connected_at)
+                >= silence_window_seconds(stream)
+                for symbol in self._symbols
+            )
         )
         self._silent_streams.update(newly)
         return newly
+
+    def capability_census(
+        self, *, available_at: datetime, monotonic_now: float
+    ) -> Tuple[StreamCapabilityCensus, ...]:
+        """Return one auditable row per symbol x stream kind for the current connection."""
+
+        _aware(available_at, "available_at")
+        connected_since, deliveries, last_at, last_monotonic = (
+            self._cache.stream_delivery_census()
+        )
+        connected = connected_since is not None and self._connected_monotonic is not None
+        rows = []
+        for symbol in self._symbols:
+            for stream in SUBSCRIBED_STREAMS:
+                key = (symbol, stream)
+                count = deliveries.get(key, 0)
+                isolated = stream in self._silent_streams or stream not in self._subscribed
+                if not connected:
+                    status = ReceptionStatus.DISCONNECTED
+                elif count == 0:
+                    age = monotonic_now - float(self._connected_monotonic)
+                    status = (
+                        ReceptionStatus.NO_DELIVERY
+                        if isolated or age >= silence_window_seconds(stream)
+                        else ReceptionStatus.CONNECTED
+                    )
+                else:
+                    last = last_monotonic.get(key)
+                    status = (
+                        ReceptionStatus.NO_DELIVERY
+                        if last is not None
+                        and monotonic_now - last >= silence_window_seconds(stream)
+                        else ReceptionStatus.DELIVERED
+                    )
+                capability = source_capability(_STREAM_CAPABILITY_FIELD[stream])
+                rows.append(
+                    StreamCapabilityCensus(
+                        symbol=symbol,
+                        stream=stream,
+                        field_name=capability.field_name,
+                        source=capability.source,
+                        market=capability.market,
+                        transport=capability.transport,
+                        authority=capability.authority,
+                        reception_semantics=capability.reception_semantics,
+                        reception_status=status,
+                        connected_since=connected_since,
+                        last_received_at=last_at.get(key),
+                        available_at=available_at,
+                        deliveries=count,
+                        coverage=capability.coverage,
+                        calculation_version=capability.calculation_version,
+                        isolated=isolated,
+                    )
+                )
+        return tuple(rows)
+
+    def _log_census(self, *, available_at: datetime, monotonic_now: float) -> None:
+        """Emit aggregate health plus the auditable symbol x stream delivery matrix."""
+
+        rows = self.capability_census(
+            available_at=available_at,
+            monotonic_now=monotonic_now,
+        )
+        capabilities = ",".join(
+            f"{row.symbol}:{row.stream}={row.reception_status.value}" for row in rows
+        ) or "-"
+        health = self._cache.health()
+        logger.info(
+            "market stream census frames=%d mark=%d book_ticker=%d bars=%d "
+            "synced=%s unsynced=%s silent=%s max_bar_confirm_lag=%s capabilities=%s",
+            health.frames,
+            health.mark_symbols,
+            health.book_ticker_symbols,
+            health.confirmed_bars,
+            ",".join(health.synced_books) or "-",
+            ",".join(health.unsynced_books) or "-",
+            ",".join(self.silent_streams) or "-",
+            (
+                "n/a"
+                if health.max_confirmation_lag_seconds is None
+                else f"{health.max_confirmation_lag_seconds:.2f}s"
+            ),
+            capabilities,
+        )
 
     @property
     def url(self) -> str:
@@ -907,7 +1087,8 @@ class MarketStreamCollector:
         """One periodic evidence line — the plane must be measurable, not merely running."""
         while not self._stop.is_set():
             await asyncio.sleep(_CENSUS_LOG_INTERVAL_SECONDS)
-            newly_silent = self.evaluate_silence(self._clock()[1])
+            available_at, monotonic_now = self._clock()
+            newly_silent = self.evaluate_silence(monotonic_now)
             if newly_silent:
                 # ONE warning per kind per run — the census line below carries the standing state, so
                 # repeating this every minute would only bury it.
@@ -916,22 +1097,9 @@ class MarketStreamCollector:
                     "from the next reconnect (re-asked on collector restart)",
                     ",".join(newly_silent),
                 )
-            health = self._cache.health()
-            logger.info(
-                "market stream census frames=%d mark=%d book_ticker=%d bars=%d "
-                "synced=%s unsynced=%s silent=%s max_bar_confirm_lag=%s",
-                health.frames,
-                health.mark_symbols,
-                health.book_ticker_symbols,
-                health.confirmed_bars,
-                ",".join(health.synced_books) or "-",
-                ",".join(health.unsynced_books) or "-",
-                ",".join(self.silent_streams) or "-",
-                (
-                    "n/a"
-                    if health.max_confirmation_lag_seconds is None
-                    else f"{health.max_confirmation_lag_seconds:.2f}s"
-                ),
+            self._log_census(
+                available_at=available_at,
+                monotonic_now=monotonic_now,
             )
 
     # ── fold ─────────────────────────────────────────────────────────────────────────────────
@@ -946,10 +1114,15 @@ class MarketStreamCollector:
                 return
             # Delivery census BEFORE any admission rule (see record_stream_delivery): the question it
             # answers is "did this subscription answer at all", not "was the content usable".
+            received_time, received_monotonic = self._clock()
             kind = _stream_kind(frame.get("stream"))
             if kind is not None:
-                self._cache.record_stream_delivery(kind)
-            received_time, received_monotonic = self._clock()
+                self._cache.record_stream_delivery(
+                    kind,
+                    symbol=symbol,
+                    received_at=received_time,
+                    received_monotonic=received_monotonic,
+                )
             event_type = str(data.get("e", ""))
             if event_type == "markPriceUpdate":
                 self._fold_mark(symbol, data, received_time, received_monotonic)
@@ -1231,10 +1404,25 @@ class StreamBackedPublicSource(BinancePublicRestSource):
             logger.warning("local book census failed symbol=%s", symbol, exc_info=True)
             return None
 
-    def premium_index_fields(self, symbol: str) -> Mapping[str, Observed[float]]:
-        """REST premium-index fields with the streamed mark/index overlaid when fresh.
+    def local_book_status(self, symbol: str) -> BookSyncEvidence:
+        try:
+            return self._cache.local_book_status(symbol)
+        except Exception:  # noqa: BLE001
+            logger.warning("local book status failed symbol=%s", symbol, exc_info=True)
+            return BookSyncEvidence(
+                state=BookSyncState.EMPTY,
+                last_update_id=None,
+                buffered_events=0,
+                gap_count=0,
+                resync_count=0,
+                last_gap_reason=None,
+                received_at=None,
+            )
 
-        ``funding_rate`` is deliberately NOT overlaid. The stream's ``r`` and the REST
+    def premium_index_fields(self, symbol: str) -> Mapping[str, Observed[float]]:
+        """REST-authoritative premium-index fields; WS mark/index are cross-check only.
+
+        No WS value is overlaid. The stream's ``r`` and the REST
         ``lastFundingRate`` are the same concept but not provably the same sampling, and funding
         carries a 180s freshness policy — so the overlay would trade a semantic risk for no
         latency the consumers can use. It is cached (:class:`MarkStreamRead`) for the slice that
@@ -1252,9 +1440,26 @@ class StreamBackedPublicSource(BinancePublicRestSource):
             return fields
         if read is None:
             return fields
-        fields[PRODUCER_MARK_FIELD] = _stream_observed(read.mark_price, read.receipt)
-        if read.index_price is not None:
-            fields[INDEX_PRICE_FIELD] = _stream_observed(read.index_price, read.receipt)
+        rest_mark = fields.get(PRODUCER_MARK_FIELD)
+        rest_index = fields.get(INDEX_PRICE_FIELD)
+        if rest_mark is not None and rest_mark.value != read.mark_price:
+            logger.warning(
+                "mark cross-check mismatch symbol=%s rest=%s ws=%s; REST kept",
+                symbol,
+                rest_mark.value,
+                read.mark_price,
+            )
+        if (
+            read.index_price is not None
+            and rest_index is not None
+            and rest_index.value != read.index_price
+        ):
+            logger.warning(
+                "index cross-check mismatch symbol=%s rest=%s ws=%s; REST kept",
+                symbol,
+                rest_index.value,
+                read.index_price,
+            )
         return fields
 
     def book_ticker(self, symbol: str) -> BookTickerQuote:
@@ -1356,6 +1561,7 @@ __all__ = [
     "STREAM_SOURCE_NAME",
     "SUBSCRIBED_STREAMS",
     "StreamBackedPublicSource",
+    "StreamCapabilityCensus",
     "StreamHealth",
     "StreamReceipt",
     "silence_window_seconds",

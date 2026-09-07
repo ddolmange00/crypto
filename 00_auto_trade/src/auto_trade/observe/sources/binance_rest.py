@@ -13,10 +13,9 @@ Response schemas verified against the legacy parser and a live public probe
 - ``/futures/data/takerlongshortRatio`` -> ascending array, rows carry
   ``buySellRatio``/``timestamp`` ms (binance_live_client.py:633-644;
   tests/test_binance_positioning_data.py:5,17-18).
-- ``/futures/data/topLongShortAccountRatio`` -> same wire shape as the two
-  long/short ratio endpoints above (ascending array, ``longShortRatio``/
-  ``timestamp`` ms). It is the top-trader ACCOUNT ratio, i.e. the unit-matched
-  counterpart of ``globalLongShortAccountRatio`` (D-3).
+- ``/futures/data/topLongShortAccountRatio`` remains a parser/replay identifier
+  for historical archives. The live ``positioning_fields`` request plan does
+  not issue this separate leg.
 
 Requests are built exclusively through the allowlist SSOT
 (:class:`auto_trade.infra.market_data.PublicMarketDataRequestBuilder`) and
@@ -31,7 +30,7 @@ import math
 import re
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Callable, List, Mapping, Optional, Sequence, Tuple
 
@@ -47,7 +46,7 @@ from auto_trade.observe.models import (
     Timeframe,
     timeframe_seconds,
 )
-from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
+from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed, ReceptionStatus
 from auto_trade.observe.robust_stats import (
     robust_zscore as _robust_zscore,
 )
@@ -91,6 +90,8 @@ TOP_LSR_PATH = "/futures/data/topLongShortPositionRatio"
 # Top-trader ACCOUNT ratio: same wire shape as the two paths above, different unit
 # (accounts, not notional). It is the leg that makes the divergence unit-coherent with
 # the crowd account ratio (D-3) — see ``positioning_fields``.
+# Historical archive/replay identifier only. ``positioning_fields`` deliberately does
+# not request this separate live leg; replay transport still needs the stable path key.
 TOP_ACCOUNT_LSR_PATH = "/futures/data/topLongShortAccountRatio"
 TAKER_RATIO_PATH = "/futures/data/takerlongshortRatio"
 
@@ -932,7 +933,10 @@ class BinancePublicRestSource:
     def positioning_fields(
         self, symbol: str, period: str = _DEFAULT_RATIO_PERIOD
     ) -> Mapping[str, Observed[float]]:
-        """Crowd LSR + the derived divergence pairs from ONE GET per ratio endpoint (D-2/D-3).
+        """Crowd LSR + crowd/top-position divergence from one GET per live endpoint.
+
+        S02 contract: the live request plan is locked to ``globalLongShortAccountRatio`` and
+        ``topLongShortPositionRatio``; it does not request ``topLongShortAccountRatio``.
 
         The capture seam needs both ``long_short_ratio`` (the newest crowd bucket) and the
         ``crowd_top_divergence`` pair (the rolling window) in the SAME tick. Asking for them
@@ -954,16 +958,6 @@ class BinancePublicRestSource:
         response before the divergence pair is attempted, so the atomic drop stays scoped to the
         derived pair (which genuinely needs both legs) exactly as before.
 
-        D-3 (2026-09-05) adds a THIRD leg and a second derived pair. The historical pair divides
-        the crowd ACCOUNT ratio by the top-trader POSITION ratio, so its logarithm mixes accounts
-        by notional — a unit mismatch that biases the level (and therefore the rolling z baseline)
-        by whatever the two units happen to differ by. Binance publishes the unit-matched leg
-        (``topLongShortAccountRatio``), so this method fetches it once more (one extra weighted GET
-        per symbol per tick) and derives ``crowd_top_account_divergence``/``_z`` from the SAME
-        crowd window through the SAME :meth:`_divergence_pair`. The legacy pair is kept unchanged
-        because its consumers (weapons/RF3) and its z baseline continuity depend on it; the two
-        pairs are independent — a failure on one top leg drops only that pair, and neither can drop
-        ``long_short_ratio``, which needs the crowd leg alone.
         """
         _validate_symbol(symbol)
         _validate_period(period)
@@ -975,13 +969,6 @@ class BinancePublicRestSource:
             # derived pairs included, since each needs the crowd leg.
             fields = {"long_short_ratio": crowd_failure}
             fields.update(self._divergence_failure_pair(crowd_failure))
-            fields.update(
-                self._divergence_failure_pair(
-                    crowd_failure,
-                    divergence_field=CROWD_TOP_ACCOUNT_DIVERGENCE_FIELD,
-                    z_field=CROWD_TOP_ACCOUNT_DIVERGENCE_Z_FIELD,
-                )
-            )
             return fields
         crowd_latest = self._latest_row_observed(
             crowd_payload,
@@ -993,32 +980,18 @@ class BinancePublicRestSource:
         # series either derivation would have built for itself.
         crowd_rows = self._ratio_rows(crowd_payload)
         fields = {"long_short_ratio": crowd_latest}
-        for path, divergence_field, z_field in (
-            (TOP_LSR_PATH, CROWD_TOP_DIVERGENCE_FIELD, CROWD_TOP_DIVERGENCE_Z_FIELD),
-            (
-                TOP_ACCOUNT_LSR_PATH,
-                CROWD_TOP_ACCOUNT_DIVERGENCE_FIELD,
-                CROWD_TOP_ACCOUNT_DIVERGENCE_Z_FIELD,
-            ),
-        ):
-            top_payload, top_response, top_failure = self._ratio_window(
-                path, symbol, period, limit=_DIVERGENCE_HISTORY_LIMIT
-            )
-            if top_failure is not None:
-                fields.update(
-                    self._divergence_failure_pair(
-                        top_failure, divergence_field=divergence_field, z_field=z_field
-                    )
-                )
-                continue
+        top_payload, top_response, top_failure = self._ratio_window(
+            TOP_LSR_PATH, symbol, period, limit=_DIVERGENCE_HISTORY_LIMIT
+        )
+        if top_failure is not None:
+            fields.update(self._divergence_failure_pair(top_failure))
+        else:
             fields.update(
                 self._divergence_pair(
                     crowd_rows,
                     crowd_response,
                     self._ratio_rows(top_payload),
                     top_response,
-                    divergence_field=divergence_field,
-                    z_field=z_field,
                 )
             )
         return fields
@@ -1052,11 +1025,15 @@ class BinancePublicRestSource:
             if crowd_response.received_time <= top_response.received_time
             else top_response
         )
+        available_at = max(crowd_response.received_time, top_response.received_time)
         aligned = _aligned_divergences(crowd_rows, top_rows)
         if not aligned:
             return self._divergence_failure_pair(
                 self._failure(
-                    receive_response, FieldQuality.MISSING, "no_aligned_divergence_bucket"
+                    receive_response,
+                    FieldQuality.MISSING,
+                    "no_aligned_divergence_bucket",
+                    available_at=available_at,
                 ),
                 divergence_field=divergence_field,
                 z_field=z_field,
@@ -1067,7 +1044,10 @@ class BinancePublicRestSource:
         if z_score is None:
             return self._divergence_failure_pair(
                 self._failure(
-                    receive_response, FieldQuality.MISSING, "insufficient_divergence_baseline"
+                    receive_response,
+                    FieldQuality.MISSING,
+                    "insufficient_divergence_baseline",
+                    available_at=available_at,
                 ),
                 divergence_field=divergence_field,
                 z_field=z_field,
@@ -1081,16 +1061,29 @@ class BinancePublicRestSource:
             # quality contract, no dual standard). The earlier receive clock makes
             # this guard the stricter of the two legs.
             return self._divergence_failure_pair(
-                self._failure(receive_response, FieldQuality.INVALID, "future_source_timestamp"),
+                self._failure(
+                    receive_response,
+                    FieldQuality.INVALID,
+                    "future_source_timestamp",
+                    available_at=available_at,
+                ),
                 divergence_field=divergence_field,
                 z_field=z_field,
             )
         return {
             divergence_field: self._valid_observed(
-                divergence_field, current, receive_response, event_time
+                divergence_field,
+                current,
+                receive_response,
+                event_time,
+                available_at=available_at,
             ),
             z_field: self._valid_observed(
-                z_field, z_score, receive_response, event_time
+                z_field,
+                z_score,
+                receive_response,
+                event_time,
+                available_at=available_at,
             ),
         }
 
@@ -1293,7 +1286,10 @@ class BinancePublicRestSource:
         if failure is not None:
             reason = failure.meta.errors[0] if failure.meta.errors else "unavailable"
             raise ValueError(f"agg trades fetch failed for {symbol}: {reason}")
-        return parse_aggregate_trades(payload, symbol=symbol)
+        return tuple(
+            replace(trade, available_at=response.received_time)
+            for trade in parse_aggregate_trades(payload, symbol=symbol)
+        )
 
     # -- internals -----------------------------------------------------------
 
@@ -1422,7 +1418,13 @@ class BinancePublicRestSource:
         }
 
     def _valid_observed(
-        self, name: str, value: float, response: TransportResponse, event_time: datetime
+        self,
+        name: str,
+        value: float,
+        response: TransportResponse,
+        event_time: datetime,
+        *,
+        available_at: Optional[datetime] = None,
     ) -> Observed[float]:
         if name not in PRODUCER_TO_SNAPSHOT_FIELD:
             raise RuntimeError(f"produced field has no freshness policy: {name}")
@@ -1436,6 +1438,18 @@ class BinancePublicRestSource:
                 sequence=None,
                 quality=FieldQuality.VALID,
                 errors=(),
+                available_at=available_at or response.received_time,
+                reception_status=ReceptionStatus.DELIVERED,
+                coverage=(
+                    "rolling_288x5m"
+                    if "divergence" in name
+                    else "point"
+                ),
+                calculation_version=(
+                    "log_divergence_robust_z_v1"
+                    if "divergence" in name
+                    else "raw_v1"
+                ),
             ),
         )
 
@@ -1551,6 +1565,10 @@ class BinancePublicRestSource:
                     sequence=None,
                     quality=FieldQuality.INVALID,
                     errors=("future_source_timestamp",),
+                    available_at=response.received_time,
+                    reception_status=ReceptionStatus.DELIVERED,
+                    coverage="5m_bucket" if "ratio" in name or "divergence" in name else "point",
+                    calculation_version="raw_v1",
                 ),
             )
         return Observed(
@@ -1563,11 +1581,20 @@ class BinancePublicRestSource:
                 sequence=None,
                 quality=FieldQuality.VALID,
                 errors=(),
+                available_at=response.received_time,
+                reception_status=ReceptionStatus.DELIVERED,
+                coverage="5m_bucket" if "ratio" in name or "divergence" in name else "point",
+                calculation_version="raw_v1",
             ),
         )
 
     def _failure(
-        self, response: TransportResponse, quality: FieldQuality, reason: str
+        self,
+        response: TransportResponse,
+        quality: FieldQuality,
+        reason: str,
+        *,
+        available_at: Optional[datetime] = None,
     ) -> Observed[float]:
         return Observed(
             None,
@@ -1579,6 +1606,10 @@ class BinancePublicRestSource:
                 sequence=None,
                 quality=quality,
                 errors=(reason,),
+                available_at=available_at or response.received_time,
+                reception_status=ReceptionStatus.MISSING,
+                coverage="response",
+                calculation_version="raw_v1",
             ),
         )
 

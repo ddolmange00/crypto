@@ -23,7 +23,7 @@ tags: [crypto, flow_v3, plan, checklist, rebuild, aggressive, selectivity]
 > 대표님 판정(09-08): 채택 · 위임표 발효 · 루프 착수. 대표님이 정한 위험·안전 수치 계약은 구속 해제(실거래 차단만 절대). 브랜치 `feature/v2-rebuild`. 통합 순서 S01→S02→S03→S04→S05, 이후 §11 표. 각 슬라이스 완료 = 회귀 green + 작성자 외 검수 + 세션 결과 증거 링크.
 
 - [x] S01 성과·분모·종결 집계 교정 — sol 구현 · lead 회귀 715 passed · opus REFUTE S2 2건 반영(S3 4건 기록) · [증거](../pipeline/results/session_20260908_s01_aggregation_correction.md)
-- [ ] S02 데이터 capability·시간·유효성 계약 (+KST/ET 세션 축)
+- [x] S02 데이터 capability·시간·유효성 계약 (+KST/ET 세션 축) — 필드 provenance/availability/reception/coverage/version · 심볼×WS census · forceOrder no-event/feed-gap · depth gap/resync · KST/NY-DST · macro PIT revision seam · TOP_ACCOUNT live leg 제거 · 실제 metrics header coverage · 요청 회귀 1084 passed · 추가 소비자 71 passed · 작성자 외 REFUTE 4건 반영/1건 의도 판정 · [증거](../pipeline/results/session_20260908_s02_data_capability_time_validity.md)
 - [ ] S03 공통 경제기하·진입 허용영역 (RR·비용 하한 = 측정·목적함수 유도)
 - [ ] S04 다중 심볼·공유 자본 리플레이
 - [ ] S05 거래 생애·실험 검증 하니스

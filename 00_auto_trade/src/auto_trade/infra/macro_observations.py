@@ -60,6 +60,12 @@ class MacroObservationRow:
     event_time: Optional[float]  # epoch seconds of the SOURCE timestamp
     session_state: str
     freshness: str
+    source: str = "legacy_unstamped"
+    received_at: Optional[float] = None
+    available_at: float = 0.0
+    reception_status: str = "delivered"
+    coverage: str = "point"
+    calculation_version: str = "raw_v1"
 
 
 class SqliteMacroObservationStore:
@@ -108,6 +114,28 @@ class SqliteMacroObservationStore:
                 );
                 """
             )
+            columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(macro_observations)")
+            }
+            backfill_available_at = "available_at" not in columns
+            additions = {
+                "source": "TEXT NOT NULL DEFAULT 'legacy_unstamped'",
+                "received_at": "REAL",
+                "available_at": "REAL NOT NULL DEFAULT 0",
+                "reception_status": "TEXT NOT NULL DEFAULT 'delivered'",
+                "coverage": "TEXT NOT NULL DEFAULT 'point'",
+                "calculation_version": "TEXT NOT NULL DEFAULT 'raw_v1'",
+            }
+            for name, declaration in additions.items():
+                if name not in columns:
+                    connection.execute(
+                        f"ALTER TABLE macro_observations ADD COLUMN {name} {declaration}"
+                    )
+            if backfill_available_at:
+                connection.execute(
+                    "UPDATE macro_observations SET available_at = observed_at "
+                    "WHERE available_at = 0"
+                )
 
     # -- write ---------------------------------------------------------------
 
@@ -123,6 +151,12 @@ class SqliteMacroObservationStore:
         freshness: str,
         change_pct: Optional[float] = None,
         prev_close: Optional[float] = None,
+        source: str = "legacy_unstamped",
+        received_at: Optional[datetime] = None,
+        available_at: Optional[datetime] = None,
+        reception_status: str = "delivered",
+        coverage: str = "point",
+        calculation_version: str = "raw_v1",
     ) -> bool:
         """Append one macro observation; return True if a new row was inserted.
 
@@ -137,6 +171,23 @@ class SqliteMacroObservationStore:
         normalized_kind = kind.strip().lower()
         if not normalized_kind:
             raise ValueError("kind must be non-empty")
+        observed_epoch = _epoch(observed_at, "observed_at")
+        available_epoch = _epoch(
+            observed_at if available_at is None else available_at, "available_at"
+        )
+        received_epoch = _epoch(
+            observed_at if received_at is None else received_at, "received_at"
+        )
+        if available_epoch > observed_epoch:
+            raise ValueError("available_at cannot follow observed_at")
+        for name, contract_value in (
+            ("source", source),
+            ("reception_status", reception_status),
+            ("coverage", coverage),
+            ("calculation_version", calculation_version),
+        ):
+            if not str(contract_value).strip():
+                raise ValueError(f"{name} must be non-empty")
         connection = self._connect()
         try:
             cursor = connection.execute(
@@ -144,10 +195,12 @@ class SqliteMacroObservationStore:
                 INSERT OR IGNORE INTO macro_observations (
                     observed_at, kind, symbol, value, change_pct, prev_close,
                     event_time, session_state, freshness
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    , source, received_at, available_at, reception_status, coverage,
+                    calculation_version
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    _epoch(observed_at, "observed_at"),
+                    observed_epoch,
                     normalized_kind,
                     normalized_symbol,
                     _finite_or_none(value),
@@ -156,6 +209,12 @@ class SqliteMacroObservationStore:
                     _epoch(event_time, "event_time") if event_time is not None else None,
                     str(session_state),
                     str(freshness),
+                    str(source),
+                    received_epoch,
+                    available_epoch,
+                    str(reception_status),
+                    str(coverage),
+                    str(calculation_version),
                 ),
             )
             return cursor.rowcount > 0
@@ -175,18 +234,19 @@ class SqliteMacroObservationStore:
             rows = connection.execute(
                 """
                 SELECT observed_at, kind, symbol, value, change_pct, prev_close,
-                       event_time, session_state, freshness
+                       event_time, session_state, freshness, source, received_at,
+                       available_at, reception_status, coverage, calculation_version
                 FROM macro_observations
-                WHERE observed_at <= ?
+                WHERE observed_at <= ? AND available_at <= ?
                   AND observed_at = (
                     SELECT MAX(inner.observed_at) FROM macro_observations AS inner
                     WHERE inner.kind = macro_observations.kind
                       AND inner.symbol = macro_observations.symbol
-                      AND inner.observed_at <= ?
+                      AND inner.observed_at <= ? AND inner.available_at <= ?
                   )
                 ORDER BY kind ASC, symbol ASC
                 """,
-                (ceiling, ceiling),
+                (ceiling, ceiling, ceiling, ceiling),
             ).fetchall()
         return [self._row(row) for row in rows]
 
@@ -198,16 +258,18 @@ class SqliteMacroObservationStore:
             rows = connection.execute(
                 """
                 SELECT observed_at, kind, symbol, value, change_pct, prev_close,
-                       event_time, session_state, freshness
+                       event_time, session_state, freshness, source, received_at,
+                       available_at, reception_status, coverage, calculation_version
                 FROM macro_observations
                 WHERE kind = ? AND symbol = ?
-                  AND observed_at >= ? AND observed_at <= ?
+                  AND observed_at >= ? AND observed_at <= ? AND available_at <= ?
                 ORDER BY observed_at ASC
                 """,
                 (
                     kind.strip().lower(),
                     symbol.strip().upper(),
                     _epoch(since, "since"),
+                    _epoch(as_of, "as_of"),
                     _epoch(as_of, "as_of"),
                 ),
             ).fetchall()
@@ -224,12 +286,13 @@ class SqliteMacroObservationStore:
             rows = connection.execute(
                 """
                 SELECT observed_at, kind, symbol, value, change_pct, prev_close,
-                       event_time, session_state, freshness
+                       event_time, session_state, freshness, source, received_at,
+                       available_at, reception_status, coverage, calculation_version
                 FROM macro_observations
-                WHERE observed_at >= ? AND observed_at <= ?
+                WHERE observed_at >= ? AND observed_at <= ? AND available_at <= ?
                 ORDER BY observed_at ASC, kind ASC, symbol ASC, seq ASC
                 """,
-                (_epoch(since, "since"), _epoch(as_of, "as_of")),
+                (_epoch(since, "since"), _epoch(as_of, "as_of"), _epoch(as_of, "as_of")),
             ).fetchall()
         return [self._row(row) for row in rows]
 
@@ -245,6 +308,12 @@ class SqliteMacroObservationStore:
             event_time=row["event_time"],
             session_state=row["session_state"],
             freshness=row["freshness"],
+            source=row["source"],
+            received_at=row["received_at"],
+            available_at=row["available_at"],
+            reception_status=row["reception_status"],
+            coverage=row["coverage"],
+            calculation_version=row["calculation_version"],
         )
 
     # -- retention -----------------------------------------------------------

@@ -8,7 +8,6 @@ from __future__ import annotations
 import ast
 import inspect
 import json
-import math
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -650,31 +649,20 @@ def test_production_parser_reads_every_metrics_backed_field() -> None:
     assert divergence[CROWD_TOP_DIVERGENCE_Z_FIELD].meta.quality is FieldQuality.VALID
 
 
-def test_top_account_column_round_trips_into_the_unit_matched_pair() -> None:
-    """D-3: ``count_toptrader_long_short_ratio`` 열 → topLongShortAccountRatio 경로 → 파생쌍.
-
-    열↔경로 매핑을 '눈으로 맞춘다'가 아니라 **프로덕션 생산자에 물려서** 잠근다: 리플레이가
-    서빙한 행으로 계산된 divergence 가 그 두 열의 ln 비와 같아야 매핑이 맞는 것이다.
-    """
+def test_top_account_archive_column_remains_raw_evidence_not_a_live_source_leg() -> None:
+    """Historical transport preserves the raw column; the live source no longer requests it."""
     _, transport = _wired()
-    source = BinancePublicRestSource(transport)
-    newest = _metrics_index(0)  # now=00:05 → 닫힌 마지막 버킷 = create_time 00:00
-
-    fields = source.positioning_fields(SYMBOL)
-    divergence = fields[CROWD_TOP_ACCOUNT_DIVERGENCE_FIELD]
-    z_score = fields[CROWD_TOP_ACCOUNT_DIVERGENCE_Z_FIELD]
-
-    # ln(count_long_short_ratio / count_toptrader_long_short_ratio) — 둘 다 '계정 수' 단위.
-    assert divergence.value == pytest.approx(
-        math.log(1.40 + newest / 1000.0) - math.log(1.60 + newest / 1000.0)
+    response = transport.fetch(
+        _request(TOP_ACCOUNT_LSR_PATH, {"symbol": SYMBOL, "period": "5m", "limit": 1})
     )
-    for observed in (divergence, z_score):
-        assert observed.meta.quality is FieldQuality.VALID
-        assert observed.meta.event_time == START + timedelta(minutes=5)
-    # 기존 pair(= sum_toptrader 열)는 다른 값을 읽는다 — 두 pair 가 섞이지 않는다.
-    assert fields[CROWD_TOP_DIVERGENCE_FIELD].value == pytest.approx(
-        math.log(1.40 + newest / 1000.0) - math.log(1.50 + newest / 1000.0)
-    )
+    assert response.status_code == 200
+    assert json.loads(response.body)[0]["longShortRatio"]
+
+    fields = BinancePublicRestSource(transport).positioning_fields(SYMBOL)
+    assert CROWD_TOP_ACCOUNT_DIVERGENCE_FIELD not in fields
+    assert CROWD_TOP_ACCOUNT_DIVERGENCE_Z_FIELD not in fields
+    assert fields["long_short_ratio"].meta.quality is FieldQuality.VALID
+    assert fields[CROWD_TOP_DIVERGENCE_FIELD].meta.quality is FieldQuality.VALID
 
 
 def test_dataset_without_the_top_account_column_is_absent_not_synthesized() -> None:
@@ -696,11 +684,10 @@ def test_dataset_without_the_top_account_column_is_absent_not_synthesized() -> N
     assert response.status_code == 404
     assert "count_toptrader_long_short_ratio" in json.loads(response.body)["replayAbsent"]
 
-    # 등급판정은 프로덕션 소유: 새 pair 만 UNAVAILABLE, 나머지 필드는 그대로 VALID.
+    # The absent archive column is not synthesized, and the retired live leg is not emitted.
     fields = BinancePublicRestSource(transport).positioning_fields(SYMBOL)
     for name in (CROWD_TOP_ACCOUNT_DIVERGENCE_FIELD, CROWD_TOP_ACCOUNT_DIVERGENCE_Z_FIELD):
-        assert fields[name].value is None
-        assert fields[name].meta.quality is FieldQuality.UNAVAILABLE
+        assert name not in fields
     assert fields["long_short_ratio"].meta.quality is FieldQuality.VALID
     assert fields[CROWD_TOP_DIVERGENCE_FIELD].meta.quality is FieldQuality.VALID
 

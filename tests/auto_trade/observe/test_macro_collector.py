@@ -121,11 +121,21 @@ def test_macro_rows_are_pit_visible_only_after_fetch_completion(tmp_path) -> Non
     # The source event remains market provenance. Knowledge availability is the later
     # post-fetch instant, so a historical/replay read during the fetch must see nothing.
     assert context.resolved_at == fetch_finished
+    field = context.us_market.field("SPY")
+    assert field is not None
+    assert field.received_at == fetch_finished
+    assert field.available_at == fetch_finished
     assert store.latest_as_of(cycle_started + timedelta(seconds=1)) == []
     rows = store.latest_as_of(fetch_finished)
     assert len(rows) == 1
     assert rows[0].observed_at == fetch_finished.timestamp()
     assert rows[0].event_time == market_event.timestamp()
+    assert rows[0].source == "unstamped"
+    assert rows[0].received_at == fetch_finished.timestamp()
+    assert rows[0].available_at == fetch_finished.timestamp()
+    assert rows[0].reception_status == "delivered"
+    assert rows[0].coverage == "point"
+    assert rows[0].calculation_version == "raw_v1"
 
 
 def test_one_dead_etf_does_not_sink_the_others(tmp_path) -> None:
@@ -139,6 +149,8 @@ def test_one_dead_etf_does_not_sink_the_others(tmp_path) -> None:
     qqq = next(r for r in rows if r.symbol == "QQQ")
     assert qqq.freshness == "DEAD"
     assert qqq.value is None
+    assert qqq.source == "finnhub_quote"
+    assert qqq.reception_status == "missing"
 
 
 def test_fred_dead_feed_is_dead_not_silent(tmp_path) -> None:

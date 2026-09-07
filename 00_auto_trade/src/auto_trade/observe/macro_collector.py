@@ -52,6 +52,7 @@ from auto_trade.observe.option_gamma import (
     build_gamma_profile,
     grade_chain_freshness,
 )
+from auto_trade.observe.quality import ReceptionStatus
 from auto_trade.observe.sources.deribit_options import DeribitOptionChainSource
 from auto_trade.observe.sources.deribit_transport import DeribitPublicRestTransport
 from auto_trade.observe.sources.macro_sources import (
@@ -371,7 +372,20 @@ class MacroContextCollector:
                     policy=policy,
                     state=state,
                 )
-            regraded[name] = replace(field, freshness=freshness)
+            # A custom/test source may implement the legacy value-only contract. Published fields
+            # still get an honest knowledge clock: never earlier than collection completion. A
+            # failed fetch is also learned only at completion, not at the cycle-start argument.
+            failed = field.reception_status is not ReceptionStatus.DELIVERED
+            regraded[name] = replace(
+                field,
+                freshness=freshness,
+                received_at=(
+                    resolved_at if failed or field.received_at is None else field.received_at
+                ),
+                available_at=(
+                    resolved_at if failed or field.available_at is None else field.available_at
+                ),
+            )
         return regraded
 
     def _news_assessment(self, now: datetime):
@@ -577,7 +591,9 @@ class MacroContextCollector:
         except MacroFetchError as exc:
             logger.warning("macro ETF feed %s DEAD: %s", symbol, exc)
             return MacroField(
-                name=symbol, kind="etf", value=None, event_time=None, freshness=MacroFreshness.DEAD
+                name=symbol, kind="etf", value=None, event_time=None, freshness=MacroFreshness.DEAD,
+                source="finnhub_quote", received_at=now, available_at=now,
+                reception_status="missing", coverage="point",
             )
         freshness = grade_freshness(
             event_time=quote.event_time, now=now, policy=self._policy, state=state
@@ -590,6 +606,9 @@ class MacroContextCollector:
             freshness=freshness,
             change_pct=quote.change_pct,
             prev_close=quote.prev_close,
+            source=quote.source,
+            received_at=quote.received_at,
+            available_at=quote.available_at,
         )
 
     def _level_regimes(self, fields, now: datetime):
@@ -639,6 +658,8 @@ class MacroContextCollector:
             return MacroField(
                 name=symbol, kind="index", value=None, event_time=None,
                 freshness=MacroFreshness.DEAD,
+                source="yahoo_index", received_at=now, available_at=now,
+                reception_status="missing", coverage="point",
             )
         freshness = grade_freshness(
             event_time=quote.event_time, now=now, policy=self._index_policy, state=state
@@ -651,6 +672,9 @@ class MacroContextCollector:
             freshness=freshness,
             change_pct=quote.change_pct,
             prev_close=quote.prev_close,
+            source=quote.source,
+            received_at=quote.received_at,
+            available_at=quote.available_at,
         )
 
     def _fred_field(self, series_id: str, now: datetime) -> MacroField:
@@ -659,7 +683,9 @@ class MacroContextCollector:
         except MacroFetchError as exc:
             logger.warning("macro FRED feed %s DEAD: %s", series_id, exc)
             return MacroField(
-                name=series_id, kind="fred", value=None, event_time=None, freshness=MacroFreshness.DEAD
+                name=series_id, kind="fred", value=None, event_time=None, freshness=MacroFreshness.DEAD,
+                source="fred_series", received_at=now, available_at=now,
+                reception_status="missing", coverage="latest_release",
             )
         freshness = grade_daily_freshness(event_time=observation.event_time, now=now)
         return MacroField(
@@ -668,6 +694,10 @@ class MacroContextCollector:
             value=observation.value,
             event_time=observation.event_time,
             freshness=freshness,
+            source=observation.source,
+            received_at=observation.received_at,
+            available_at=observation.available_at,
+            coverage="latest_release",
         )
 
     def _journal(self, context: MarketContext) -> None:
@@ -686,6 +716,12 @@ class MacroContextCollector:
                     freshness=field.freshness.value,
                     change_pct=field.change_pct,
                     prev_close=field.prev_close,
+                    source=field.source,
+                    received_at=field.received_at,
+                    available_at=field.available_at,
+                    reception_status=field.reception_status.value,
+                    coverage=field.coverage,
+                    calculation_version=field.calculation_version,
                 )
             except Exception:  # noqa: BLE001 - a journal write must never abort the cycle
                 logger.exception("macro observation journal write failed for %s", field.name)

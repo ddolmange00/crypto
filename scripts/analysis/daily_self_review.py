@@ -58,6 +58,12 @@ from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DATA_DIR = PROJECT_ROOT / "data" / "auto_trade_runtime"
 
+_AUTO_TRADE_SRC = PROJECT_ROOT / "00_auto_trade" / "src"
+if str(_AUTO_TRADE_SRC) not in sys.path:
+    sys.path.insert(0, str(_AUTO_TRADE_SRC))
+
+from auto_trade.observe.us_session import kst_calendar_day, kst_day_bounds  # noqa: E402
+
 KST = timezone(timedelta(hours=9))
 
 #: KST 달력일 표현식 — 원장의 TEXT 시각은 tz-aware ISO 이므로 sqlite ``datetime()`` 이 UTC 로
@@ -198,18 +204,12 @@ def _loads(raw: Any) -> Optional[dict]:
     return parsed if isinstance(parsed, dict) else None
 
 
-def kst_day_bounds(kst_day: date) -> tuple[datetime, datetime]:
-    """그 KST 달력일의 [시작, 끝) UTC 경계 — epoch 컬럼 창의 SSOT."""
-    start = datetime(kst_day.year, kst_day.month, kst_day.day, tzinfo=KST)
-    return start.astimezone(timezone.utc), (start + timedelta(days=1)).astimezone(timezone.utc)
-
-
 def previous_kst_day(now: Optional[datetime] = None) -> date:
     """기본 대상일 = 어제(KST). 00:05 KST 실행이 '방금 끝난 하루'를 집계하도록."""
     moment = now or datetime.now(timezone.utc)
     if moment.tzinfo is None or moment.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
-    return (moment.astimezone(KST).date() - timedelta(days=1))
+    return kst_calendar_day(moment) - timedelta(days=1)
 
 
 def _labels() -> dict[str, Mapping[str, str]]:

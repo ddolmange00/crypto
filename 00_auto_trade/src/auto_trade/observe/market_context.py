@@ -27,6 +27,7 @@ from auto_trade.observe.macro_calendar import EventContext
 from auto_trade.observe.level_regime import LevelRegime
 from auto_trade.observe.news_severity import NewsAssessment, NewsSeverity
 from auto_trade.observe.option_gamma import GammaProfile
+from auto_trade.observe.quality import ReceptionStatus
 from auto_trade.observe.us_session import MacroFreshness, UsSessionState
 
 
@@ -47,6 +48,24 @@ class MacroField:
     freshness: MacroFreshness
     change_pct: Optional[float] = None
     prev_close: Optional[float] = None
+    source: str = "unstamped"
+    received_at: Optional[datetime] = None
+    available_at: Optional[datetime] = None
+    reception_status: ReceptionStatus = ReceptionStatus.DELIVERED
+    coverage: str = "point"
+    calculation_version: str = "raw_v1"
+
+    def __post_init__(self) -> None:
+        for name in ("received_at", "available_at"):
+            value = getattr(self, name)
+            if value is not None and (value.tzinfo is None or value.utcoffset() is None):
+                raise ValueError(f"{name} must be timezone-aware when present")
+        if not self.source.strip() or not self.coverage.strip() or not self.calculation_version.strip():
+            raise ValueError("macro source, coverage and calculation_version must be non-empty")
+        if not isinstance(self.reception_status, ReceptionStatus):
+            object.__setattr__(
+                self, "reception_status", ReceptionStatus(self.reception_status)
+            )
 
     @property
     def is_healthy(self) -> bool:

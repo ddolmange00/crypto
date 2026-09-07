@@ -73,16 +73,19 @@ from enum import Enum
 from typing import Callable, Optional, Sequence, Tuple
 
 from auto_trade.observe.macro_calendar import (
+    LOCAL_SCHEDULE_REVISION,
     LOCAL_SCHEDULE_SOURCE,
     SCHEDULE_COVERAGE_START,
     SUPPLEMENTED_SCHEDULE_SOURCE,
     EventKind,
     EventWindow,
     MacroEvent,
+    MacroScheduleRevision,
     all_events,
     compute_schedule_digest,
     merge_schedule,
     resolve_event_context,
+    select_schedule_revision,
 )
 
 logger = logging.getLogger(__name__)
@@ -153,18 +156,27 @@ class EventSchedulePublication:
     schedule_digest: str
     source: str
     failure_reason: Optional[str] = None
+    schedule_revision: str = ""
+    schedule_available_at: Optional[datetime] = None
 
     def __post_init__(self) -> None:
         _require_aware(self.published_at, "published_at")
+        if self.schedule_available_at is not None:
+            _require_aware(self.schedule_available_at, "schedule_available_at")
         if self.failure_reason is None and not self.schedule:
             raise ValueError("a successful publication must carry a schedule")
         if self.failure_reason is not None and self.schedule:
             raise ValueError("a failed publication must not carry a schedule")
 
     @property
-    def content_key(self) -> Tuple[str, str, Optional[str]]:
+    def content_key(self) -> Tuple[str, str, Optional[str], str]:
         """Content identity (publication time excluded) — the holder's re-publication test."""
-        return (self.schedule_digest, self.source, self.failure_reason)
+        return (
+            self.schedule_digest,
+            self.source,
+            self.failure_reason,
+            self.schedule_revision,
+        )
 
 
 @dataclass(frozen=True)
@@ -191,6 +203,8 @@ class EventWindowFact:
     schedule_exhausted: bool = False
     runway_days: Optional[int] = None
     source: str = ""
+    schedule_revision: str = ""
+    schedule_available_at: Optional[datetime] = None
     fallback_reason: Optional[str] = None
 
     def __post_init__(self) -> None:
@@ -207,6 +221,8 @@ class EventWindowFact:
                 raise ValueError(
                     "event window resolved_at must not exceed available_at (lookahead guard)"
                 )
+        if self.schedule_available_at is not None:
+            _require_aware(self.schedule_available_at, "schedule_available_at")
         if self.source_status is EventWindowSourceStatus.OK:
             if self.resolved_at is None:
                 raise ValueError("a usable event window fact must carry resolved_at")
@@ -251,6 +267,8 @@ def unusable_fact(
     schedule_exhausted: bool = False,
     runway_days: Optional[int] = None,
     source: str = "",
+    schedule_revision: str = "",
+    schedule_available_at: Optional[datetime] = None,
 ) -> EventWindowFact:
     """An honest "this axis has no usable reading" fact — the ONLY way a consumer sees an absence."""
     return EventWindowFact(
@@ -263,6 +281,8 @@ def unusable_fact(
         schedule_exhausted=schedule_exhausted,
         runway_days=runway_days,
         source=source,
+        schedule_revision=schedule_revision,
+        schedule_available_at=schedule_available_at,
         fallback_reason=fallback_reason,
     )
 
@@ -297,6 +317,9 @@ def grade_event_window(
         digest = publication.schedule_digest
         source = publication.source
         failure_reason = publication.failure_reason
+        schedule_revision = publication.schedule_revision
+        schedule_available_at = publication.schedule_available_at or published_at
+        _require_aware(schedule_available_at, "schedule_available_at")
         _require_aware(published_at, "published_at")
     except Exception as exc:  # noqa: BLE001 — a malformed publication is a status, not a crash
         return unusable_fact(
@@ -312,11 +335,19 @@ def grade_event_window(
         "published_at": published_at,
         "schedule_digest": digest,
         "source": source,
+        "schedule_revision": schedule_revision,
+        "schedule_available_at": schedule_available_at,
     }
     if published_at > available_at:
         return unusable_fact(
             source_status=EventWindowSourceStatus.FUTURE,
             fallback_reason="publication_stamped_after_decision_instant",
+            **common,
+        )
+    if schedule_available_at > available_at:
+        return unusable_fact(
+            source_status=EventWindowSourceStatus.FUTURE,
+            fallback_reason="schedule_revision_available_after_decision_instant",
             **common,
         )
     if available_at - published_at > timedelta(seconds=max_age_seconds):
@@ -412,13 +443,49 @@ class EventWindowPublisher:
         *,
         sink: Callable[[EventSchedulePublication], None],
         supplement: Optional[Callable[[datetime], Sequence[MacroEvent]]] = None,
+        revision_history: Optional[
+            Callable[[datetime], Sequence[MacroScheduleRevision]]
+        ] = None,
     ) -> None:
         if not callable(sink):
             raise ValueError("sink must be callable")
         if supplement is not None and not callable(supplement):
             raise ValueError("supplement must be callable when provided")
+        if revision_history is not None and not callable(revision_history):
+            raise ValueError("revision_history must be callable when provided")
+        if supplement is not None and revision_history is not None:
+            raise ValueError("supplement and revision_history are mutually exclusive")
         self._sink = sink
         self._supplement = supplement
+        self._revision_history = revision_history
+
+    def _schedule_contract(
+        self, now: datetime
+    ) -> Tuple[Tuple[MacroEvent, ...], str, str, datetime]:
+        base = all_events()
+        if self._revision_history is not None:
+            try:
+                revisions = tuple(self._revision_history(now))
+                selected = select_schedule_revision(revisions, as_of=now)
+                if selected is not None:
+                    return (
+                        merge_schedule(base, selected.events),
+                        selected.source,
+                        selected.revision,
+                        max(selected.available_at, selected.received_at),
+                    )
+            except Exception:  # noqa: BLE001 - a schedule-source fault cannot erase local coverage
+                logger.warning(
+                    "event window revision history failed; using local schedule",
+                    exc_info=True,
+                )
+        schedule, source = self.schedule_for(now)
+        revision = (
+            LOCAL_SCHEDULE_REVISION
+            if source == LOCAL_SCHEDULE_SOURCE
+            else compute_schedule_digest(schedule)
+        )
+        return schedule, source, revision, now
 
     def schedule_for(self, now: datetime) -> Tuple[Tuple[MacroEvent, ...], str]:
         """``(schedule, source)`` for ``now`` — local constant, enriched when a supplement answers."""
@@ -446,12 +513,14 @@ class EventWindowPublisher:
         both grade ERROR with the same reason.
         """
         try:
-            schedule, source = self.schedule_for(now)
+            schedule, source, revision, schedule_available_at = self._schedule_contract(now)
             publication = EventSchedulePublication(
                 published_at=now,
                 schedule=tuple(schedule),
                 schedule_digest=compute_schedule_digest(schedule),
                 source=source,
+                schedule_revision=revision,
+                schedule_available_at=schedule_available_at,
             )
         except Exception as exc:  # noqa: BLE001 — publish the fault, never propagate it
             logger.warning("event window publication failed", exc_info=True)
@@ -461,6 +530,8 @@ class EventWindowPublisher:
                 schedule_digest="",
                 source=LOCAL_SCHEDULE_SOURCE,
                 failure_reason=type(exc).__name__,
+                schedule_revision=LOCAL_SCHEDULE_REVISION,
+                schedule_available_at=now,
             )
         self._sink(publication)
         return publication

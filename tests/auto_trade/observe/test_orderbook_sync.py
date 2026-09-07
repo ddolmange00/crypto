@@ -60,8 +60,17 @@ def test_sequence_gap_marks_book_gapped_and_requires_resync():
         book.apply(_event(102, 103, 999))
 
     assert book.state is BookSyncState.GAPPED
+    assert book.evidence().gap_count == 1
+    assert "expected pu=101" in (book.evidence().last_gap_reason or "")
     with pytest.raises(RuntimeError, match="not synchronized"):
         book.view()
+
+    book.buffer(_event(103, 104, 102))
+    book.apply_snapshot(_snapshot(last=103))
+    evidence = book.evidence(received_at=NOW)
+    assert evidence.state is BookSyncState.SYNCED
+    assert evidence.gap_count == 1
+    assert evidence.resync_count == 1
 
 
 def test_zero_quantity_removes_level_and_quantity_is_absolute():

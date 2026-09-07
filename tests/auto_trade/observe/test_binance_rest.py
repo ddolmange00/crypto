@@ -19,6 +19,7 @@ from auto_trade.observe.models import (
     FundingSettlementFact,
     MarketConditionSet,
     MarketRegime,
+    PublicAggregateTrade,
     Timeframe,
 )
 from auto_trade.observe.quality import FieldQuality, FreshnessPolicy, assess_quality
@@ -1334,9 +1335,11 @@ def test_derived_receive_clock_is_the_earlier_leg_conservative(
     fields = source.positioning_divergence_fields("BTCUSDT")
 
     earliest = min(crowd_received, top_received)
+    latest = max(crowd_received, top_received)
     for observed in fields.values():
         assert observed.meta.quality is FieldQuality.VALID
         assert observed.meta.received_time == earliest
+        assert observed.meta.available_at == latest
 
 
 def test_derived_skew_guard_binds_on_the_earlier_leg() -> None:
@@ -1389,13 +1392,18 @@ def test_positioning_fields_issues_exactly_one_get_per_ratio_endpoint() -> None:
     paths = [urlsplit(request.url).path for request in transport.requests]
     assert paths.count(LSR_PATH) == 1
     assert paths.count(TOP_LSR_PATH) == 1
-    # D-3: the unit-matched leg is one MORE endpoint, still exactly one GET (and the crowd
-    # window it is joined against is the same single fetch, not a second one).
-    assert paths.count(TOP_ACCOUNT_LSR_PATH) == 1
+    assert paths.count(TOP_ACCOUNT_LSR_PATH) == 0
     for request in transport.requests:
         assert request.method == "GET"
         query = dict(parse_qsl(urlsplit(request.url).query))
         assert query["limit"] == "288"
+
+
+def test_positioning_fields_doc_matches_the_two_leg_live_request_contract() -> None:
+    doc = inspect.getdoc(BinancePublicRestSource.positioning_fields) or ""
+
+    assert "THIRD leg" not in doc
+    assert "does not request ``topLongShortAccountRatio``" in doc
 
 
 def test_positioning_fields_lsr_matches_the_dedicated_single_row_producer() -> None:
@@ -1422,8 +1430,6 @@ def test_positioning_fields_returns_the_full_field_set_including_the_pair() -> N
         "long_short_ratio",
         CROWD_TOP_DIVERGENCE_FIELD,
         CROWD_TOP_DIVERGENCE_Z_FIELD,
-        CROWD_TOP_ACCOUNT_DIVERGENCE_FIELD,
-        CROWD_TOP_ACCOUNT_DIVERGENCE_Z_FIELD,
     }
     assert all(observed.meta.quality is FieldQuality.VALID for observed in fields.values())
 
@@ -1450,11 +1456,9 @@ def test_a_top_leg_failure_drops_only_the_pair_not_the_crowd_field() -> None:
     for name in (CROWD_TOP_DIVERGENCE_FIELD, CROWD_TOP_DIVERGENCE_Z_FIELD):
         assert fields[name].meta.quality is not FieldQuality.VALID
         assert fields[name].value is None
-    # D-3: the two pairs are independent legs of the same crowd window — the position leg's
-    # outage must not drop the unit-matched pair with it.
-    for name in (CROWD_TOP_ACCOUNT_DIVERGENCE_FIELD, CROWD_TOP_ACCOUNT_DIVERGENCE_Z_FIELD):
-        assert fields[name].meta.quality is FieldQuality.VALID
-        assert fields[name].value is not None
+    assert TOP_ACCOUNT_LSR_PATH not in {
+        urlsplit(request.url).path for request in transport.requests
+    }
 
 
 def test_a_crowd_leg_failure_grades_every_field_that_reads_it() -> None:
@@ -1477,8 +1481,6 @@ def test_a_crowd_leg_failure_grades_every_field_that_reads_it() -> None:
         "long_short_ratio",
         CROWD_TOP_DIVERGENCE_FIELD,
         CROWD_TOP_DIVERGENCE_Z_FIELD,
-        CROWD_TOP_ACCOUNT_DIVERGENCE_FIELD,
-        CROWD_TOP_ACCOUNT_DIVERGENCE_Z_FIELD,
     }
     for observed in fields.values():
         assert observed.value is None
@@ -1487,117 +1489,21 @@ def test_a_crowd_leg_failure_grades_every_field_that_reads_it() -> None:
     assert [urlsplit(r.url).path for r in transport.requests] == [LSR_PATH]
 
 
-# ── D-3: the unit-matched (account vs account) divergence pair ───────────────
-#
-# The pre-D-3 pair divides the crowd ACCOUNT ratio by the top-trader POSITION ratio, so its
-# logarithm mixes "how many accounts are long" with "how much notional is long". D-3 adds the
-# unit-matched reading from ``topLongShortAccountRatio`` beside it (the old pair is kept: its
-# consumers and its rolling z baseline depend on it).
-
-
-def test_top_account_pair_is_unit_matched_and_reads_the_account_endpoint() -> None:
-    # Three DISTINCT legs, so a pair built from the wrong endpoint cannot pass by coincidence.
+def test_top_account_live_leg_is_retired_but_shared_ratio_legs_remain() -> None:
     crowd = [1.6 + (0.05 if i % 2 else -0.05) for i in range(20)] + [2.4]
-    source, transport = _divergence_source(crowd, [1.9] * 21, account_values=[1.5] * 21)
+    source, transport = _divergence_source(crowd, [1.6] * 21, account_values=[1.5] * 21)
 
     fields = source.positioning_fields("BTCUSDT")
-    divergence = fields[CROWD_TOP_ACCOUNT_DIVERGENCE_FIELD]
-    z_score = fields[CROWD_TOP_ACCOUNT_DIVERGENCE_Z_FIELD]
+    paths = [urlsplit(request.url).path for request in transport.requests]
 
-    # ln(crowd ACCOUNT ratio / top ACCOUNT ratio) — the account leg, not the position leg.
-    assert divergence.value == pytest.approx(math.log(2.4) - math.log(1.5))
-    # ...and the legacy pair still reads the position leg from the same crowd window.
-    assert fields[CROWD_TOP_DIVERGENCE_FIELD].value == pytest.approx(
-        math.log(2.4) - math.log(1.9)
-    )
-    for observed in (divergence, z_score):
-        assert observed.meta.quality is FieldQuality.VALID
-        assert observed.meta.event_time == DERIVED_NOW  # newest common bucket
-        assert observed.meta.received_time == DERIVED_RECEIVED_AT
-        assert observed.value is not None
-
-    account_requests = [
-        request
-        for request in transport.requests
-        if urlsplit(request.url).path == TOP_ACCOUNT_LSR_PATH
-    ]
-    assert len(account_requests) == 1
-    assert account_requests[0].method == "GET"
-    assert account_requests[0].url.startswith("https://fapi.binance.com/")
-    assert dict(parse_qsl(urlsplit(account_requests[0].url).query)) == {
-        "symbol": "BTCUSDT",
-        "period": "5m",
-        "limit": "288",
+    assert set(fields) == {
+        "long_short_ratio",
+        CROWD_TOP_DIVERGENCE_FIELD,
+        CROWD_TOP_DIVERGENCE_Z_FIELD,
     }
-
-
-def test_top_account_z_baseline_excludes_its_own_bucket() -> None:
-    # Lookahead discipline: baseline = rows[:-1], current = rows[-1]. Self-inclusion would
-    # still produce a finite number, so the second assertion proves the first is not vacuous.
-    crowd = [1.6 + (0.05 if i % 2 else -0.05) for i in range(20)] + [2.4]
-    account = [1.5] * 21
-    source, _ = _divergence_source(crowd, [1.6] * 21, account_values=account)
-
-    z_score = source.positioning_fields("BTCUSDT")[CROWD_TOP_ACCOUNT_DIVERGENCE_Z_FIELD]
-
-    divs = _divergences(crowd, account)
-    assert z_score.value == pytest.approx(
-        _robust_zscore(divs[-1], divs[:-1], min_samples=20)
-    )
-    assert z_score.value != pytest.approx(
-        _robust_zscore(divs[-1], divs, min_samples=20)
-    )
-
-
-def test_top_account_pair_future_bucket_beyond_skew_is_invalid_not_valid() -> None:
-    # Same defence-in-depth as the legacy pair: a bucket leading the receive clock by more
-    # than the skew tolerance never grades VALID (value dropped alongside the label).
-    crowd = [1.6 + (0.05 if i % 2 else -0.05) for i in range(20)] + [2.4]
-    source, _ = _divergence_source(
-        crowd,
-        [1.6] * 21,
-        account_values=[1.5] * 21,
-        received_time=DERIVED_NOW - timedelta(seconds=120),
-    )
-
-    fields = source.positioning_fields("BTCUSDT")
-
-    for name in (
-        CROWD_TOP_ACCOUNT_DIVERGENCE_FIELD,
-        CROWD_TOP_ACCOUNT_DIVERGENCE_Z_FIELD,
-    ):
-        assert fields[name].meta.quality is FieldQuality.INVALID
-        assert fields[name].value is None
-        assert "future_source_timestamp" in fields[name].meta.errors
-
-
-def test_top_account_leg_failure_leaves_the_legacy_pair_and_crowd_field_intact() -> None:
-    # The added third leg must not widen any existing atomic drop: its outage is scoped to
-    # its own pair (the legacy pair genuinely needs only the crowd + position legs).
-    crowd = [1.6 + (0.05 if i % 2 else -0.05) for i in range(20)] + [2.4]
-    transport = RecordingTransport(
-        {
-            LSR_PATH: _derived_response(json.dumps(_lsr_history_rows(crowd))),
-            TOP_LSR_PATH: _derived_response(json.dumps(_lsr_history_rows([1.6] * 21))),
-            TOP_ACCOUNT_LSR_PATH: _derived_response("", status=503),
-        }
-    )
-    source = BinancePublicRestSource(transport=transport)
-
-    fields = source.positioning_fields("BTCUSDT")
-
-    assert fields["long_short_ratio"].meta.quality is FieldQuality.VALID
-    assert fields["long_short_ratio"].value == pytest.approx(2.4)
-    for name in (CROWD_TOP_DIVERGENCE_FIELD, CROWD_TOP_DIVERGENCE_Z_FIELD):
-        assert fields[name].meta.quality is FieldQuality.VALID
-        assert fields[name].value is not None
-    for name in (
-        CROWD_TOP_ACCOUNT_DIVERGENCE_FIELD,
-        CROWD_TOP_ACCOUNT_DIVERGENCE_Z_FIELD,
-    ):
-        assert fields[name].meta.quality is FieldQuality.UNAVAILABLE
-        assert fields[name].value is None
-        assert "http_status:503" in fields[name].meta.errors
+    assert paths.count(LSR_PATH) == 1
+    assert paths.count(TOP_LSR_PATH) == 1
+    assert TOP_ACCOUNT_LSR_PATH not in paths
 
 
 def test_top_account_pair_is_absent_from_the_dedicated_divergence_producer() -> None:
@@ -1774,6 +1680,9 @@ def test_agg_trades_page_parses_side_aware_contiguous_tape() -> None:
     assert [t.aggregate_id for t in trades] == [5000, 5001, 5002]
     assert trades[0].buyer_is_maker is True and trades[1].buyer_is_maker is False
     assert trades[0].first_trade_id == 900 and trades[0].last_trade_id == 902
+    assert trades[0].source == "binance_usdm_public_rest"
+    assert trades[0].market == "usdm_futures"
+    assert trades[0].available_at == RECEIVED_AT
     # 요청 표면: allowlist 경로 + fromId 파라미터, 자격증명 표면 0
     request = transport.requests[-1]
     assert urlsplit(request.url).path == AGG_PATH
@@ -1789,6 +1698,22 @@ def test_agg_trades_rejects_a_gapped_tape_fail_closed() -> None:
     source = BinancePublicRestSource(transport=transport)
     with pytest.raises(ValueError, match="contiguous"):
         source.agg_trades("BTCUSDT", from_id=5000)
+
+
+def test_spot_provenance_cannot_masquerade_as_a_futures_aggregate_trade() -> None:
+    with pytest.raises(ValueError, match="source identity mismatch for aggregate_trade"):
+        PublicAggregateTrade(
+            symbol="BTCUSDT",
+            aggregate_id=1,
+            first_trade_id=1,
+            last_trade_id=1,
+            price=100.0,
+            quantity=1.0,
+            event_time=RECEIVED_AT,
+            buyer_is_maker=True,
+            source="binance_spot_public_ws",
+            market="spot",
+        )
 
 
 def test_agg_trades_rejects_malformed_rows_and_seconds_scale_time() -> None:

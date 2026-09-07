@@ -152,23 +152,38 @@ def build_symbol_snapshot(
         )
         for timeframe, series in candles.items()
     }
+
+    def _field_identity(observed: Observed[object]) -> dict:
+        """Hash additive contract metadata only when it differs from legacy defaults."""
+
+        payload = {
+            "value": observed.value,
+            "source": observed.meta.source,
+            "event_time": (
+                observed.meta.event_time.isoformat()
+                if observed.meta.event_time is not None
+                else None
+            ),
+            "received_time": observed.meta.received_time.isoformat(),
+            "sequence": observed.meta.sequence,
+            "quality": observed.meta.quality.value,
+        }
+        if observed.meta.available_at != observed.meta.received_time:
+            payload["available_at"] = observed.meta.available_at.isoformat()
+        if observed.meta.reception_status.value != "delivered":
+            payload["reception_status"] = observed.meta.reception_status.value
+        if observed.meta.coverage != "point":
+            payload["coverage"] = observed.meta.coverage
+        if observed.meta.calculation_version != "raw_v1":
+            payload["calculation_version"] = observed.meta.calculation_version
+        return payload
+
     identity = {
         "symbol": symbol.strip().upper(),
         "captured_at": captured_at.isoformat(),
         "watermark": watermark.isoformat(),
         "fields": {
-            name: {
-                "value": observed.value,
-                "source": observed.meta.source,
-                "event_time": (
-                    observed.meta.event_time.isoformat()
-                    if observed.meta.event_time is not None
-                    else None
-                ),
-                "received_time": observed.meta.received_time.isoformat(),
-                "sequence": observed.meta.sequence,
-                "quality": observed.meta.quality.value,
-            }
+            name: _field_identity(observed)
             for name, observed in sorted(copied_fields.items())
         },
         "candles": {
@@ -241,6 +256,12 @@ def build_symbol_snapshot(
             "requested_limit": orderbook_imbalance.requested_limit,
             "bid_band_covered": orderbook_imbalance.bid_band_covered,
             "ask_band_covered": orderbook_imbalance.ask_band_covered,
+            "book_kind": orderbook_imbalance.book_kind,
+            "sync_state": orderbook_imbalance.sync_state,
+            "gap_count": orderbook_imbalance.gap_count,
+            "resync_count": orderbook_imbalance.resync_count,
+            "coverage": orderbook_imbalance.coverage,
+            "reception_status": orderbook_imbalance.reception_status.value,
         }
     encoded = json.dumps(
         identity, sort_keys=True, separators=(",", ":"), allow_nan=False, default=str

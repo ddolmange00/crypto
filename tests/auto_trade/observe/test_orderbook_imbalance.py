@@ -39,6 +39,7 @@ def test_symmetric_mid_band_measures_signed_notional_without_a_trade_side() -> N
     assert fact.last_update_id == 7
     assert fact.available_at == BASE
     assert fact.fresh_until > BASE
+    assert fact.reception_status.value == "delivered"
 
 
 def test_stale_or_one_sided_book_is_reasoned_not_zero_imbalance() -> None:
@@ -137,10 +138,14 @@ def test_the_fact_records_which_book_it_measured() -> None:
     book = _fine_tick_book(levels=10, tick=0.1, mid=110_000.0)
     default = build_orderbook_imbalance("BTCUSDT", book, as_of=BASE, requested_limit=500)
     assert default.source == "rest_depth"
+    assert default.book_kind == "partial_snapshot"
+    assert default.sync_state == "snapshot_only"
     local = build_orderbook_imbalance(
         "BTCUSDT", book, as_of=BASE, requested_limit=500, source="local_book"
     )
     assert local.source == "local_book" and local.usable
+    assert local.book_kind == "incremental_local_book"
+    assert local.sync_state == "synced"
     # unavailable facts carry the same provenance (the truncated/stale reason is about the book
     # that WAS measured), and "none" is the only source a bookless fact may declare.
     from auto_trade.observe.orderbook_imbalance import unavailable

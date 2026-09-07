@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Tuple
 
-from auto_trade.observe.quality import FieldQuality
+from auto_trade.observe.health import FUTURE_SKEW_TOLERANCE_SECONDS
+from auto_trade.observe.quality import FieldQuality, ReceptionStatus
 from auto_trade.observe.models import candle_cadence_errors
 from auto_trade.observe.indicators import wilder_adx_lookback, wilder_lookback
 from auto_trade.strategy.detector import DetectionContext
@@ -134,8 +135,22 @@ def requirement_disqualifiers(context: DetectionContext) -> Tuple[str, ...]:
                 f"required_field_quality:{requirement.name}:{observed.meta.quality.value}"
             )
             continue
+        if observed.meta.reception_status not in {
+            ReceptionStatus.DELIVERED,
+            ReceptionStatus.NO_EVENT,
+        }:
+            reasons.append(
+                f"required_field_reception:{requirement.name}:"
+                f"{observed.meta.reception_status.value}"
+            )
+            continue
         if observed.meta.source not in requirement.allowed_sources:
             reasons.append(f"required_field_source:{requirement.name}")
+        availability_boundary = receive_reference + timedelta(
+            seconds=FUTURE_SKEW_TOLERANCE_SECONDS
+        )
+        if observed.meta.available_at is None or observed.meta.available_at > availability_boundary:
+            reasons.append(f"required_field_available_time_invalid:{requirement.name}")
         if requirement.value_kind is FieldValueKind.NUMBER and (
             isinstance(observed.value, bool)
             or not isinstance(observed.value, (int, float))

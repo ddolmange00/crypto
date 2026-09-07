@@ -274,6 +274,74 @@ def test_wrong_source_or_stale_field_abstains_before_detector_execution() -> Non
         assert all(item.disposition is OpinionDisposition.ABSTAIN for item in opinions)
 
 
+def test_clock_step_availability_is_accepted_but_real_future_is_rejected() -> None:
+    base = _valid_snapshot()
+    mark = base.fields["mark"]
+    clock_step = replace(
+        base,
+        fields={
+            "mark": replace(
+                mark,
+                meta=replace(
+                    mark.meta,
+                    received_time=NOW + timedelta(milliseconds=100),
+                    available_at=NOW + timedelta(milliseconds=200),
+                ),
+            )
+        },
+    )
+    clock_step_reasons = requirement_disqualifiers(
+        DetectionContext(clock_step, _book(), _spec(), NOW)
+    )
+    assert "required_field_available_time_invalid:mark" not in clock_step_reasons
+
+    snapshot = replace(
+        clock_step,
+        fields={
+            "mark": replace(
+                clock_step.fields["mark"],
+                meta=replace(
+                    clock_step.fields["mark"].meta,
+                    available_at=NOW + timedelta(seconds=60),
+                ),
+            )
+        },
+    )
+    detector = ProbeDetector()
+
+    opinions = StrategyEvaluator({"probe": detector}).evaluate(
+        DetectionContext(snapshot, _book(), _spec(), NOW),
+        situation_hint="requirements",
+    )
+
+    assert detector.calls == 0
+    assert all(
+        "required_field_available_time_invalid:mark" in item.disqualifiers
+        for item in opinions
+    )
+
+
+def test_measured_no_event_is_a_valid_required_field_reception() -> None:
+    base = _valid_snapshot()
+    mark = base.fields["mark"]
+    snapshot = replace(
+        base,
+        fields={
+            "mark": replace(
+                mark,
+                value=0.0,
+                meta=replace(mark.meta, reception_status="no_event"),
+            )
+        },
+    )
+
+    reasons = requirement_disqualifiers(
+        DetectionContext(snapshot, _book(), _spec(), NOW)
+    )
+
+    assert not any(reason.startswith("required_field_reception") for reason in reasons)
+
+
 def test_missing_candle_or_wrong_regime_abstains_before_detector_execution() -> None:
     for snapshot in (
         replace(_valid_snapshot(), candles={}),

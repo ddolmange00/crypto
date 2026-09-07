@@ -16,7 +16,8 @@ from auto_trade.observe.health import (
     DataHealth,
     DataHealthState,
 )
-from auto_trade.observe.quality import Observed
+from auto_trade.observe.quality import Observed, ReceptionStatus
+from auto_trade.observe.source_fields import validate_source_identity
 
 TREND_FACT_VERSION = "trend_fixed_suffix_v2"
 BAR_FLOW_FACT_VERSION = "bar_flow_prior_baseline_v1"
@@ -570,6 +571,10 @@ class OrderBookSnapshot:
 
 #: Which book an OBI census measured — see ``OrderBookImbalanceFact.source``.
 OBI_SOURCES = frozenset({"rest_depth", "local_book", "none"})
+OBI_BOOK_KINDS = frozenset({"partial_snapshot", "incremental_local_book", "unavailable"})
+OBI_SYNC_STATES = frozenset(
+    {"snapshot_only", "empty", "buffering", "synced", "gapped", "resyncing", "unavailable"}
+)
 
 
 @dataclass(frozen=True)
@@ -600,6 +605,12 @@ class OrderBookImbalanceFact:
     # then only the REST fallback size, not what was measured), ``none`` = no book at all (fetch
     # failed). Before this field a consumer could only GUESS from ``bid_levels > requested_limit``.
     source: str = "rest_depth"
+    book_kind: str = "partial_snapshot"
+    sync_state: str = "snapshot_only"
+    gap_count: int = 0
+    resync_count: int = 0
+    coverage: str = "symmetric_price_band"
+    reception_status: ReceptionStatus = ReceptionStatus.DELIVERED
 
     def __post_init__(self) -> None:
         symbol = self.symbol.strip().upper()
@@ -609,13 +620,29 @@ class OrderBookImbalanceFact:
             raise ValueError("OBI symbol, reason and formula_version must be non-empty")
         if self.source not in OBI_SOURCES:
             raise ValueError(f"OBI source must be one of {sorted(OBI_SOURCES)}")
+        if self.book_kind not in OBI_BOOK_KINDS:
+            raise ValueError(f"OBI book_kind must be one of {sorted(OBI_BOOK_KINDS)}")
+        if self.sync_state not in OBI_SYNC_STATES:
+            raise ValueError(f"OBI sync_state must be one of {sorted(OBI_SYNC_STATES)}")
+        if not self.coverage.strip():
+            raise ValueError("OBI coverage must be non-empty")
+        if not isinstance(self.reception_status, ReceptionStatus):
+            object.__setattr__(
+                self, "reception_status", ReceptionStatus(self.reception_status)
+            )
         if not math.isfinite(self.window_bps) or self.window_bps <= 0:
             raise ValueError("OBI window_bps must be finite and positive")
-        for name in ("bid_levels", "ask_levels", "requested_limit"):
+        for name in (
+            "bid_levels",
+            "ask_levels",
+            "requested_limit",
+            "gap_count",
+            "resync_count",
+        ):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int):
                 raise ValueError(f"OBI {name} must be an integer")
-        if min(self.bid_levels, self.ask_levels) < 0 or self.requested_limit <= 0:
+        if min(self.bid_levels, self.ask_levels, self.gap_count, self.resync_count) < 0 or self.requested_limit <= 0:
             raise ValueError("OBI level counts must be non-negative")
         if not isinstance(self.bid_band_covered, bool) or not isinstance(
             self.ask_band_covered, bool
@@ -688,6 +715,9 @@ class PublicAggregateTrade:
     event_time: datetime
     #: True = 매수자가 maker = **매도자가 taker** (seller-aggressor).
     buyer_is_maker: bool
+    source: str = "binance_usdm_public_rest"
+    market: str = "usdm_futures"
+    available_at: Optional[datetime] = None
 
     def __post_init__(self) -> None:
         symbol = self.symbol.strip().upper()
@@ -707,6 +737,11 @@ class PublicAggregateTrade:
         _aware(self.event_time, "event_time")
         if not isinstance(self.buyer_is_maker, bool):
             raise ValueError("buyer_is_maker must be a boolean")
+        validate_source_identity(
+            "aggregate_trade", source=self.source, market=self.market
+        )
+        if self.available_at is not None:
+            _aware(self.available_at, "available_at")
 
 
 _NO_TREND_FACTS: Mapping[Timeframe, "TrendFacts"] = MappingProxyType({})

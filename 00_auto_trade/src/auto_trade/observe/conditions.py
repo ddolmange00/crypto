@@ -321,7 +321,12 @@ _REGIME_BY_LABEL = {
 # EVENT_WINDOW left this map on 2026-07-26 (P2-O6): its feed is the credential-free
 # ``observe/event_window`` publisher, so claiming "no_feed" about a fact we can compute was the
 # false absence the audit named. It is now carried below from the injected EventWindowFact.
-_UNIMPLEMENTED_OVERLAYS = {
+class OverlayProducerContract(NamedTuple):
+    producer_status: str
+    reason: str
+
+
+_UNIMPLEMENTED_OVERLAY_REASONS: Mapping[MarketOverlay, str] = {
     MarketOverlay.CONTAGION: "no_formula_source(await_research)",
     MarketOverlay.DATA_DEGRADED: "duplicate_of_materializer_non_healthy_defer(via_negativa)",
     # LIQUIDATION_CASCADE graduated 2026-07-27 (B1): the !forceOrder@arr collector + the pure
@@ -333,9 +338,13 @@ _UNIMPLEMENTED_OVERLAYS = {
     MarketOverlay.LIQUIDITY_DROUGHT: "no_formula_source(obi_threshold_census_pending)",
     MarketOverlay.EXCHANGE_DEGRADED: "no_feed(exchange_incident_unbuilt)",
 }
+OVERLAY_PRODUCER_CONTRACTS: Mapping[MarketOverlay, OverlayProducerContract] = {
+    overlay: OverlayProducerContract("no_producer", reason)
+    for overlay, reason in _UNIMPLEMENTED_OVERLAY_REASONS.items()
+}
 _UNIMPLEMENTED_COVERAGE: Tuple[str, ...] = tuple(
-    f"{overlay.value} coverage=unimplemented:{reason}"
-    for overlay, reason in _UNIMPLEMENTED_OVERLAYS.items()
+    f"{overlay.value} producer=no_producer coverage=unimplemented:{contract.reason}"
+    for overlay, contract in OVERLAY_PRODUCER_CONTRACTS.items()
 )
 
 
@@ -863,4 +872,9 @@ def classify_market_conditions(
     )
 
 
-__all__ = ["CONDITION_DIAL_DEFAULTS", "classify_market_conditions"]
+__all__ = [
+    "CONDITION_DIAL_DEFAULTS",
+    "OVERLAY_PRODUCER_CONTRACTS",
+    "OverlayProducerContract",
+    "classify_market_conditions",
+]

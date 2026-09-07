@@ -40,6 +40,9 @@ class EtfQuote:
     change_pct: float  # dp (percent change)
     prev_close: float  # pc (previous close)
     event_time: datetime  # t (quote timestamp) — the point-in-time coordinate
+    source: str = "unstamped"
+    received_at: Optional[datetime] = None
+    available_at: Optional[datetime] = None
 
 
 @dataclass(frozen=True)
@@ -49,6 +52,9 @@ class FredObservation:
     series_id: str
     value: float
     event_time: datetime  # observation date (00:00 UTC) — daily, may lag 1-3 days
+    source: str = "fred_series"
+    received_at: Optional[datetime] = None
+    available_at: Optional[datetime] = None
 
 
 @dataclass(frozen=True)
@@ -122,6 +128,9 @@ class FinnhubQuoteSource:
             change_pct=_finite(payload.get("dp", 0.0), f"finnhub quote {normalized} dp"),
             prev_close=_finite(payload.get("pc", 0.0), f"finnhub quote {normalized} pc"),
             event_time=event_time,
+            source="finnhub_quote",
+            received_at=response.received_time,
+            available_at=response.received_time,
         )
 
 
@@ -208,6 +217,9 @@ class YahooIndexSource:
             change_pct=(price - prev_close) / prev_close * 100.0,
             prev_close=prev_close,
             event_time=event_time,
+            source="yahoo_index",
+            received_at=response.received_time,
+            available_at=response.received_time,
         )
 
 
@@ -344,7 +356,14 @@ class FredSeriesSource:
             except ValueError:
                 continue
             event_time = datetime.combine(observation_day, time(0, 0), tzinfo=timezone.utc)
-            return FredObservation(series_id=normalized, value=value, event_time=event_time)
+            return FredObservation(
+                series_id=normalized,
+                value=value,
+                event_time=event_time,
+                source="fred_series",
+                received_at=response.received_time,
+                available_at=response.received_time,
+            )
         raise MacroFetchError(f"fred {normalized}: no observation with a usable value")
 
 

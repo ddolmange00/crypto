@@ -503,7 +503,7 @@ def test_unimplemented_overlays_never_active_but_report_coverage():
     coverage = [e for e in result.evidence if "coverage=unimplemented" in e]
     assert len(coverage) == len(unimplemented)
     assert any(
-        "liquidity_drought coverage=unimplemented:no_formula_source" in line
+            "liquidity_drought producer=no_producer coverage=unimplemented:no_formula_source" in line
         for line in result.evidence
     )
     assert MarketOverlay.EVENT_WINDOW not in unimplemented

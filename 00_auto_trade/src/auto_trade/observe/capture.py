@@ -325,12 +325,27 @@ def build_symbol_frame(
     # band definition and ONE fact shape, only the book it measures gets deeper.
     depth_snapshot = None
     depth_source = "none"   # provenance recorded on the fact (models.OBI_SOURCES)
+    depth_book_kind = "unavailable"
+    depth_sync_state = "unavailable"
+    depth_gap_count = 0
+    depth_resync_count = 0
+    local_book_status = getattr(source, "local_book_status", None)
+    if callable(local_book_status):
+        try:
+            status = local_book_status(symbol)
+            depth_sync_state = status.state.value
+            depth_gap_count = status.gap_count
+            depth_resync_count = status.resync_count
+        except Exception:  # noqa: BLE001
+            logger.warning("local book status read failed symbol=%s", symbol, exc_info=True)
     local_book_census = getattr(source, "local_book_census", None)
     if callable(local_book_census):
         try:
             depth_snapshot = local_book_census(symbol)
             if depth_snapshot is not None:
                 depth_source = "local_book"
+                depth_book_kind = "incremental_local_book"
+                depth_sync_state = "synced"
         except Exception:  # noqa: BLE001 — the observation plane never pre-empts the REST path
             logger.warning("local book census failed symbol=%s", symbol, exc_info=True)
             depth_snapshot = None
@@ -338,6 +353,9 @@ def build_symbol_frame(
         try:
             depth_snapshot = source.depth(symbol, OBI_DEPTH_LIMIT)
             depth_source = "rest_depth"
+            depth_book_kind = "partial_snapshot"
+            if depth_sync_state == "unavailable":
+                depth_sync_state = "snapshot_only"
         except CooldownRequired:
             raise
         except Exception:  # noqa: BLE001 — optional observation plane, fail closed
@@ -356,6 +374,8 @@ def build_symbol_frame(
         orderbook_imbalance = obi_unavailable(
             symbol, captured_at, OBI_REASON_FETCH_FAILED, requested_limit=OBI_DEPTH_LIMIT,
             source="none",
+            book_kind="unavailable", sync_state=depth_sync_state,
+            gap_count=depth_gap_count, resync_count=depth_resync_count,
         )
     else:
         try:
@@ -365,6 +385,10 @@ def build_symbol_frame(
                 as_of=captured_at,
                 requested_limit=OBI_DEPTH_LIMIT,
                 source=depth_source,
+                book_kind=depth_book_kind,
+                sync_state=depth_sync_state,
+                gap_count=depth_gap_count,
+                resync_count=depth_resync_count,
             )
         except (ArithmeticError, ValueError):
             logger.warning("depth census derivation failed symbol=%s", symbol, exc_info=True)
@@ -375,6 +399,10 @@ def build_symbol_frame(
                 book=depth_snapshot,
                 requested_limit=OBI_DEPTH_LIMIT,
                 source=depth_source,
+                book_kind=depth_book_kind,
+                sync_state=depth_sync_state,
+                gap_count=depth_gap_count,
+                resync_count=depth_resync_count,
             )
 
     undeclared = set(produced) - set(SOURCE_FIELD_POLICIES)

@@ -93,6 +93,7 @@ _REGULAR_CLOSE = time(16, 0)
 _EARLY_CLOSE = time(13, 0)
 _AFTER_CLOSE = time(20, 0)
 _EARLY_AFTER_CLOSE = time(17, 0)  # extended hours also end early on half-days
+KST = timezone(timedelta(hours=9), name="Asia/Seoul")
 
 
 @dataclass(frozen=True)
@@ -159,6 +160,34 @@ def _to_et(moment: datetime) -> datetime:
     return moment.astimezone(timezone(timedelta(hours=offset_hours)))
 
 
+def to_new_york(moment: datetime) -> datetime:
+    """Public DST-correct America/New_York conversion used by session consumers."""
+    return _to_et(moment)
+
+
+def new_york_local_to_utc(day: date, local: time) -> datetime:
+    """Convert a New York wall-clock release/session instant to UTC."""
+    if _ET is not None:
+        return datetime.combine(day, local, tzinfo=_ET).astimezone(timezone.utc)
+    naive = datetime.combine(day, local)
+    probe = naive.replace(tzinfo=timezone.utc)
+    offset_hours = -4 if _is_us_dst(probe) else -5
+    return naive.replace(tzinfo=timezone(timedelta(hours=offset_hours))).astimezone(timezone.utc)
+
+
+def kst_calendar_day(moment: datetime) -> date:
+    """Operational/performance calendar day (Asia/Seoul, UTC+09)."""
+    if moment.tzinfo is None or moment.utcoffset() is None:
+        raise ValueError("moment must be timezone-aware")
+    return moment.astimezone(KST).date()
+
+
+def kst_day_bounds(day: date) -> tuple[datetime, datetime]:
+    """UTC half-open bounds for one KST operational day."""
+    start = datetime.combine(day, time.min, tzinfo=KST).astimezone(timezone.utc)
+    return start, start + timedelta(days=1)
+
+
 def _is_us_dst(moment_utc: datetime) -> bool:
     year = moment_utc.year
     mar_first = datetime(year, 3, 1, tzinfo=timezone.utc)
@@ -170,12 +199,7 @@ def _is_us_dst(moment_utc: datetime) -> bool:
 
 def _et_close_to_utc(trading_day: date, close_local: time) -> datetime:
     """The UTC instant of ``close_local`` ET on ``trading_day`` (DST-correct)."""
-    if _ET is not None:
-        return datetime.combine(trading_day, close_local, tzinfo=_ET).astimezone(timezone.utc)
-    naive = datetime.combine(trading_day, close_local)
-    probe = naive.replace(tzinfo=timezone.utc)
-    offset_hours = -4 if _is_us_dst(probe) else -5
-    return naive.replace(tzinfo=timezone(timedelta(hours=offset_hours))).astimezone(timezone.utc)
+    return new_york_local_to_utc(trading_day, close_local)
 
 
 # ---------------------------------------------------------------------------
@@ -281,6 +305,16 @@ def is_trading_day(day: date) -> bool:
 def regular_close_time(day: date) -> time:
     """The regular-session close time for a trading ``day`` (13:00 on early-close days)."""
     return _EARLY_CLOSE if day in nyse_early_close_days(day.year) else _REGULAR_CLOSE
+
+
+def regular_session_window(day: date) -> Optional[tuple[datetime, datetime]]:
+    """DST-correct UTC open/close for a NYSE trading day, else ``None``."""
+    if not is_trading_day(day):
+        return None
+    return (
+        new_york_local_to_utc(day, _REGULAR_OPEN),
+        new_york_local_to_utc(day, regular_close_time(day)),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -414,15 +448,21 @@ def grade_daily_freshness(
 
 
 __all__ = [
+    "KST",
     "MacroFreshness",
     "MacroFreshnessPolicy",
     "UsSessionState",
     "grade_daily_freshness",
     "grade_freshness",
     "is_trading_day",
+    "kst_calendar_day",
+    "kst_day_bounds",
     "last_regular_close",
     "nyse_early_close_days",
     "nyse_full_holidays",
     "regular_close_time",
+    "regular_session_window",
     "session_state",
+    "to_new_york",
+    "new_york_local_to_utc",
 ]

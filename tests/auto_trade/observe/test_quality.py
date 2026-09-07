@@ -9,6 +9,7 @@ from auto_trade.observe.quality import (
     FieldQuality,
     FreshnessPolicy,
     Observed,
+    ReceptionStatus,
     assess_quality,
 )
 
@@ -16,7 +17,15 @@ from auto_trade.observe.quality import (
 NOW = datetime(2026, 7, 16, 0, 0, tzinfo=timezone.utc)
 
 
-def _observed(value=100.0, *, event_time=NOW, received_time=NOW, received_monotonic=10.0):
+def _observed(
+    value=100.0,
+    *,
+    event_time=NOW,
+    received_time=NOW,
+    received_monotonic=10.0,
+    available_at=None,
+    reception_status=ReceptionStatus.DELIVERED,
+):
     return Observed(
         value=value,
         meta=FieldMeta(
@@ -26,6 +35,8 @@ def _observed(value=100.0, *, event_time=NOW, received_time=NOW, received_monoto
             received_monotonic=received_monotonic,
             sequence=1,
             quality=FieldQuality.VALID,
+            available_at=available_at,
+            reception_status=reception_status,
         ),
     )
 
@@ -61,6 +72,52 @@ def test_future_clock_skew_is_invalid():
     observed = _observed(event_time=NOW + timedelta(seconds=3))
     policy = FreshnessPolicy(10.0, 10.0, max_future_skew_seconds=1.0)
     assert assess_quality(observed, policy, now=NOW, monotonic_now=10.0) is FieldQuality.INVALID
+
+
+def test_small_availability_skew_is_allowed_but_real_future_knowledge_is_invalid():
+    offset_step = _observed(
+        event_time=NOW - timedelta(seconds=1),
+        available_at=NOW + timedelta(milliseconds=200),
+    )
+    policy = FreshnessPolicy(10.0, 10.0, max_future_skew_seconds=1.0)
+    assert assess_quality(
+        offset_step, policy, now=NOW, monotonic_now=10.0
+    ) is FieldQuality.VALID
+
+    observed = _observed(
+        event_time=NOW - timedelta(seconds=1),
+        available_at=NOW + timedelta(seconds=60),
+    )
+    assert assess_quality(observed, policy, now=NOW, monotonic_now=10.0) is FieldQuality.INVALID
+
+
+@pytest.mark.parametrize(
+    "status",
+    (
+        ReceptionStatus.CONNECTED,
+        ReceptionStatus.NO_DELIVERY,
+        ReceptionStatus.DISCONNECTED,
+        ReceptionStatus.MISSING,
+    ),
+)
+def test_connection_without_delivery_is_unavailable(status):
+    observed = _observed(reception_status=status)
+    assert (
+        assess_quality(
+            observed, FreshnessPolicy(5.0, 5.0), now=NOW, monotonic_now=10.0
+        )
+        is FieldQuality.UNAVAILABLE
+    )
+
+
+def test_observed_no_event_zero_is_not_missing():
+    observed = _observed(value=0.0, reception_status=ReceptionStatus.NO_EVENT)
+    assert (
+        assess_quality(
+            observed, FreshnessPolicy(5.0, 5.0), now=NOW, monotonic_now=10.0
+        )
+        is FieldQuality.VALID
+    )
 
 
 def test_transport_age_and_cache_age_are_both_enforced():

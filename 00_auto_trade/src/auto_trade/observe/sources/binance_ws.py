@@ -34,7 +34,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Deque, Dict, Optional, Tuple
 
 from auto_trade.infra.endpoints import (
@@ -42,6 +42,8 @@ from auto_trade.infra.endpoints import (
     PublicMarketDataEndpoint,
 )
 from auto_trade.infra.market_data import PublicMarketDataRequestBuilder
+from auto_trade.observe.quality import ReceptionStatus
+from auto_trade.observe.source_fields import STREAM_SOURCE_NAME
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +82,13 @@ class ForceOrderRead:
     closed_minute_start: Optional[datetime]
     closed_long_liq_notional: float
     closed_short_liq_notional: float
+    reception_status: ReceptionStatus = ReceptionStatus.MISSING
+    coverage_start: Optional[datetime] = None
+    coverage_end: Optional[datetime] = None
+    last_received_at: Optional[datetime] = None
+    calculation_version: str = "force_order_closed_minute_v2"
+    source: str = STREAM_SOURCE_NAME
+    available_at: Optional[datetime] = None
 
     def __post_init__(self) -> None:
         for name in ("closed_long_liq_notional", "closed_short_liq_notional"):
@@ -91,6 +100,30 @@ class ForceOrderRead:
                 or value < 0.0
             ):
                 raise ValueError(f"{name} must be finite and non-negative")
+        for name in ("coverage_start", "coverage_end", "last_received_at"):
+            value = getattr(self, name)
+            if value is not None and (value.tzinfo is None or value.utcoffset() is None):
+                raise ValueError(f"{name} must be timezone-aware when present")
+        if self.available_at is None:
+            object.__setattr__(self, "available_at", self.as_of)
+        elif self.available_at.tzinfo is None or self.available_at.utcoffset() is None:
+            raise ValueError("available_at must be timezone-aware")
+        if self.available_at > self.as_of:
+            raise ValueError("force-order availability cannot follow as_of")
+        if (
+            self.coverage_start is not None
+            and self.coverage_end is not None
+            and self.coverage_end < self.coverage_start
+        ):
+            raise ValueError("force-order coverage_end cannot precede coverage_start")
+        if not isinstance(self.reception_status, ReceptionStatus):
+            object.__setattr__(
+                self, "reception_status", ReceptionStatus(self.reception_status)
+            )
+        if not self.calculation_version.strip():
+            raise ValueError("calculation_version must be non-empty")
+        if self.source != STREAM_SOURCE_NAME:
+            raise ValueError("force-order source must retain Binance USD-M WS provenance")
 
 
 def fold_force_order_event(
@@ -168,6 +201,7 @@ class ForceOrderCollector:
         #: Wall-clock second the CURRENT connection has been up since; None while down. The
         #: coverage epoch (REFUTE S1): a minute is observed iff covered_since <= its start.
         self._covered_since_wall: Optional[float] = None
+        self._last_received_at: Dict[str, datetime] = {}
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
@@ -229,6 +263,8 @@ class ForceOrderCollector:
                     backoff = _RECONNECT_BACKOFF_START
                     with self._lock:
                         self._covered_since_wall = time.time()
+                        self._last_received_at.clear()
+                        self._buckets.clear()
 
                     async def watch_stop() -> None:
                         # grok S2/S3: ``async for`` blocks on the next data frame, so a quiet
@@ -291,6 +327,7 @@ class ForceOrderCollector:
                 fold_force_order_event(
                     buckets, side=side, notional=quantity * price, event_ms=event_ms
                 )
+                self._last_received_at[symbol] = datetime.now(timezone.utc)
         except Exception:  # noqa: BLE001 — one malformed frame never kills the stream
             logger.debug("force-order frame ignored (malformed)", exc_info=True)
 
@@ -304,6 +341,7 @@ class ForceOrderCollector:
         minute_start_seconds = closed_minute * 60
         with self._lock:
             covered_since = self._covered_since_wall
+            last_received_at = self._last_received_at.get(symbol)
             connected = covered_since is not None
             long_notional = 0.0
             short_notional = 0.0
@@ -314,20 +352,43 @@ class ForceOrderCollector:
                 if bucket_minute == closed_minute:
                     long_notional, short_notional, found = bucket_long, bucket_short, True
                     break
-        observed = found or (
+        fully_observed = (
             connected and covered_since is not None and covered_since <= minute_start_seconds
+        )
+        observed = found or fully_observed
+        if not connected:
+            reception_status = ReceptionStatus.DISCONNECTED
+        elif found and fully_observed:
+            reception_status = ReceptionStatus.DELIVERED
+        elif found:
+            reception_status = ReceptionStatus.CONNECTED
+        elif observed:
+            reception_status = ReceptionStatus.NO_EVENT
+        else:
+            reception_status = ReceptionStatus.CONNECTED
+        minute_start = datetime.fromtimestamp(minute_start_seconds, tz=timezone.utc)
+        coverage_start = (
+            datetime.fromtimestamp(
+                max(float(covered_since), float(minute_start_seconds)), tz=timezone.utc
+            )
+            if connected and covered_since is not None
+            else None
         )
         return ForceOrderRead(
             symbol=symbol,
             as_of=as_of,
             connected=connected,
             closed_minute_start=(
-                datetime.fromtimestamp(minute_start_seconds, tz=timezone.utc)
+                minute_start
                 if observed
                 else None
             ),
             closed_long_liq_notional=long_notional if observed else 0.0,
             closed_short_liq_notional=short_notional if observed else 0.0,
+            reception_status=reception_status,
+            coverage_start=coverage_start,
+            coverage_end=(minute_start + timedelta(minutes=1)) if connected else None,
+            last_received_at=last_received_at,
         )
 
 

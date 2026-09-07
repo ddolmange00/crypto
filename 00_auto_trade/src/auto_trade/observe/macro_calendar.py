@@ -133,15 +133,9 @@ import hashlib
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from enum import Enum
-from typing import List, Optional, Sequence, Tuple
+from typing import List, Optional, Protocol, Sequence, Tuple
 
-try:  # pragma: no cover - normal path (tzdata present)
-    from zoneinfo import ZoneInfo
-
-    _ET = ZoneInfo("America/New_York")
-except Exception:  # pragma: no cover
-    _ET = None
-
+from auto_trade.observe.us_session import new_york_local_to_utc
 
 # --- Schedule SSOT ---------------------------------------------------------------------
 #
@@ -283,6 +277,8 @@ class EventContext:
     exhausting: bool  # runway < threshold ⇒ alert to refresh the schedule
     schedule_digest: str = ""  # digest of the schedule that produced this read ("" = unstamped)
     source: str = ""  # "local_schedule" / "local_schedule+supplement" ("" = unstamped)
+    revision: str = ""
+    available_at: Optional[datetime] = None
 
     @property
     def schedule_exhausted(self) -> bool:
@@ -315,32 +311,21 @@ class EventContext:
 
 
 def _et_to_utc(day: date, local: time) -> datetime:
-    if _ET is not None:
-        return datetime.combine(day, local, tzinfo=_ET).astimezone(timezone.utc)
-    # Rule-based EST/EDT fallback (tzdata absent). Within an hour of the true boundary —
-    # the event windows are >= 4h wide, so this is safe.
-    naive = datetime.combine(day, local)
-    probe = naive.replace(tzinfo=timezone.utc)
-    year = probe.year
-    mar_first = datetime(year, 3, 1, tzinfo=timezone.utc)
-    mar_second_sun = mar_first + timedelta(days=(6 - mar_first.weekday()) % 7 + 7)
-    nov_first = datetime(year, 11, 1, tzinfo=timezone.utc)
-    nov_first_sun = nov_first + timedelta(days=(6 - nov_first.weekday()) % 7)
-    offset = -4 if mar_second_sun <= probe < nov_first_sun else -5
-    return naive.replace(tzinfo=timezone(timedelta(hours=offset))).astimezone(timezone.utc)
+    """Compatibility alias for the centralized New York/DST conversion contract."""
+    return new_york_local_to_utc(day, local)
 
 
 def _build_events() -> Tuple[MacroEvent, ...]:
     events: List[MacroEvent] = []
     for raw in _FOMC_DATES:
         day = date.fromisoformat(raw)
-        events.append(MacroEvent(EventKind.FOMC, "FOMC", _et_to_utc(day, _FOMC_TIME)))
+        events.append(MacroEvent(EventKind.FOMC, "FOMC", new_york_local_to_utc(day, _FOMC_TIME)))
     for raw in _CPI_DATES:
         day = date.fromisoformat(raw)
-        events.append(MacroEvent(EventKind.CPI, "CPI", _et_to_utc(day, _BLS_TIME)))
+        events.append(MacroEvent(EventKind.CPI, "CPI", new_york_local_to_utc(day, _BLS_TIME)))
     for raw in _NFP_DATES:
         day = date.fromisoformat(raw)
-        events.append(MacroEvent(EventKind.NFP, "Nonfarm Payrolls", _et_to_utc(day, _BLS_TIME)))
+        events.append(MacroEvent(EventKind.NFP, "Nonfarm Payrolls", new_york_local_to_utc(day, _BLS_TIME)))
     events.sort(key=lambda event: event.scheduled_at)
     return tuple(events)
 
@@ -367,6 +352,51 @@ def compute_schedule_digest(events: Sequence[MacroEvent]) -> str:
 
 
 SCHEDULE_DIGEST: str = compute_schedule_digest(_ALL_EVENTS)
+LOCAL_SCHEDULE_REVISION = f"local:{SCHEDULE_DIGEST}"
+
+
+@dataclass(frozen=True)
+class MacroScheduleRevision:
+    """One fetched schedule revision and the instant it became usable."""
+
+    source: str
+    revision: str
+    available_at: datetime
+    received_at: datetime
+    events: Tuple[MacroEvent, ...]
+
+    def __post_init__(self) -> None:
+        if not self.source.strip() or not self.revision.strip():
+            raise ValueError("schedule source and revision must be non-empty")
+        for name in ("available_at", "received_at"):
+            value = getattr(self, name)
+            if value.tzinfo is None or value.utcoffset() is None:
+                raise ValueError(f"{name} must be timezone-aware")
+        if self.available_at > self.received_at:
+            raise ValueError("schedule cannot be available after it was received")
+        if any(not isinstance(event, MacroEvent) for event in self.events):
+            raise ValueError("schedule revision events must be MacroEvent instances")
+
+
+class OfficialMacroScheduleSource(Protocol):
+    """Fetch seam only; S02 intentionally selects no provider or runtime collector."""
+
+    def fetch(self, *, as_of: datetime) -> MacroScheduleRevision: ...
+
+
+def select_schedule_revision(
+    revisions: Sequence[MacroScheduleRevision], *, as_of: datetime
+) -> Optional[MacroScheduleRevision]:
+    """Latest revision both published and received by ``as_of``; future knowledge is invisible."""
+
+    if as_of.tzinfo is None or as_of.utcoffset() is None:
+        raise ValueError("as_of must be timezone-aware")
+    eligible = tuple(
+        revision
+        for revision in revisions
+        if revision.available_at <= as_of and revision.received_at <= as_of
+    )
+    return max(eligible, key=lambda revision: revision.received_at) if eligible else None
 
 
 def all_events() -> Tuple[MacroEvent, ...]:
@@ -388,8 +418,8 @@ def merge_schedule(
     addition, not a replacement — both the stale local date and the vendor's new date remain, so the
     axis would flag two windows where one is real. That is the fail-closed direction (an extra window
     only ever makes sizing smaller, never larger), and date-level reconciliation needs a vendor field
-    that says "this replaces that", which no wired source provides — no supplement is wired at all
-    today, so this path is unreachable in production. Revisit when a real calendar source lands.
+    that says "this replaces that", which no wired source provides. Revision-aware consumers use
+    this merge path today; revisit the identity contract when a replacement-aware source lands.
     """
     merged = {
         (event.kind, event.scheduled_at.astimezone(timezone.utc).date()): event
@@ -450,6 +480,8 @@ def resolve_event_context(
     *,
     events: Optional[Sequence[MacroEvent]] = None,
     source: str = LOCAL_SCHEDULE_SOURCE,
+    revision: Optional[str] = None,
+    available_at: Optional[datetime] = None,
 ) -> EventContext:
     """Resolve the current macro-event window + next event (pure, network-free).
 
@@ -462,6 +494,11 @@ def resolve_event_context(
     """
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
+    if available_at is not None:
+        if available_at.tzinfo is None or available_at.utcoffset() is None:
+            raise ValueError("available_at must be timezone-aware")
+        if available_at > now:
+            raise ValueError("future schedule revision is not available at now")
     schedule = _ALL_EVENTS if events is None else tuple(events)
     if not schedule:
         raise ValueError("event schedule must not be empty")
@@ -505,11 +542,45 @@ def resolve_event_context(
             SCHEDULE_DIGEST if events is None else compute_schedule_digest(schedule)
         ),
         source=source,
+        revision=(
+            LOCAL_SCHEDULE_REVISION
+            if revision is None and events is None
+            else (revision or compute_schedule_digest(schedule))
+        ),
+        available_at=now if available_at is None else available_at,
+    )
+
+
+def resolve_event_context_from_revisions(
+    now: datetime,
+    *,
+    revisions: Sequence[MacroScheduleRevision],
+    base: Optional[Sequence[MacroEvent]] = None,
+) -> EventContext:
+    """Resolve with the latest PIT-safe fetched revision, else the local schedule."""
+
+    selected = select_schedule_revision(revisions, as_of=now)
+    if selected is None:
+        return resolve_event_context(
+            now,
+            events=base,
+            source=LOCAL_SCHEDULE_SOURCE,
+            revision=LOCAL_SCHEDULE_REVISION,
+            available_at=now,
+        )
+    schedule = merge_schedule(all_events() if base is None else base, selected.events)
+    return resolve_event_context(
+        now,
+        events=schedule,
+        source=selected.source,
+        revision=selected.revision,
+        available_at=max(selected.available_at, selected.received_at),
     )
 
 
 __all__ = [
     "LOCAL_SCHEDULE_SOURCE",
+    "LOCAL_SCHEDULE_REVISION",
     "SCHEDULE_COVERAGE_START",
     "SCHEDULE_DIGEST",
     "SUPPLEMENTED_SCHEDULE_SOURCE",
@@ -517,10 +588,14 @@ __all__ = [
     "EventKind",
     "EventWindow",
     "MacroEvent",
+    "MacroScheduleRevision",
+    "OfficialMacroScheduleSource",
     "all_events",
     "calendar_runway_days",
     "compute_schedule_digest",
     "is_calendar_exhausting",
     "merge_schedule",
     "resolve_event_context",
+    "resolve_event_context_from_revisions",
+    "select_schedule_revision",
 ]

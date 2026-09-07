@@ -36,6 +36,7 @@ from auto_trade.replay.dataset import (
     capture_exchange_info,
     download_dataset,
     main,
+    manifest_field_coverage,
     parse_checksum_document,
 )
 
@@ -196,6 +197,75 @@ def test_spec_rejects_unapproved_symbols_intervals_and_inverted_windows() -> Non
     with pytest.raises(ValueError, match="unique"):
         _spec(intervals=("1m", "1m"))
     assert set(ARCHIVE_DAILY_KLINE_INTERVALS) >= {"1m", "1h"}
+
+
+def test_manifest_field_coverage_reads_each_metrics_partitions_actual_columns(
+    tmp_path: Path,
+) -> None:
+    spec = _spec()
+    entries = []
+    for planned in spec.plan():
+        if planned.series == "metrics":
+            columns = [
+                "create_time",
+                "symbol",
+                "sum_open_interest",
+                "sum_open_interest_value",
+                "count_toptrader_long_short_ratio",
+                "sum_toptrader_long_short_ratio",
+                "count_long_short_ratio",
+                "sum_taker_long_short_vol_ratio",
+            ]
+            if planned.partition == "2025-06-02":
+                columns.remove("count_toptrader_long_short_ratio")
+            payload = _zip_body(",".join(columns) + "\n")
+            target = tmp_path / planned.relative_path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(payload)
+            digest = hashlib.sha256(payload).hexdigest()
+            size = len(payload)
+        else:
+            digest = "a" * 64
+            size = 1
+        entries.append(
+            DatasetFile(
+                series=planned.series,
+                interval=planned.interval,
+                partition=planned.partition,
+                relative_path=planned.relative_path,
+                status=FileStatus.PRESENT,
+                sha256=digest,
+                size_bytes=size,
+            )
+        )
+    manifest = DatasetManifest(
+        dataset_id=spec.dataset_id,
+        symbol=spec.symbol,
+        start_date=spec.start_date,
+        end_date=spec.end_date,
+        intervals=spec.intervals,
+        files=tuple(entries),
+    )
+
+    rows = manifest_field_coverage(manifest, dataset_root=tmp_path)
+    metrics = [row for row in rows if row.series == "metrics"]
+
+    assert {row.field for row in metrics} >= {"open_interest", "taker_buy_sell_ratio"}
+    assert all(row.symbol == "BTCUSDT" for row in rows)
+    assert all(row.period_start == date(2025, 6, 1) for row in rows)
+    assert all(row.period_end == date(2025, 6, 2) for row in rows)
+    assert all(row.source.endswith("/metrics") for row in metrics)
+    top_account = next(
+        row for row in metrics if row.field == "top_long_short_account_ratio"
+    )
+    assert top_account.status == "partial"
+    assert top_account.present_partitions == 1
+    assert top_account.coverage_ratio == 0.5
+    assert all(
+        row.status == "complete"
+        for row in metrics
+        if row.field != "top_long_short_account_ratio"
+    )
 
 
 # ── manifest digest = 재현성 계약 ────────────────────────────────────────────────

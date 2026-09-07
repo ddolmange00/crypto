@@ -178,6 +178,10 @@ def test_overlay_re_anchors_mark_and_clocks_and_carries_everything_else() -> Non
     assert mark.meta.event_time == event and mark.meta.received_time == received
     assert mark.meta.received_monotonic == 42.0  # the reading's own coordinate is preferred
     assert mark.meta.quality is FieldQuality.VALID
+    assert mark.meta.available_at == received
+    assert mark.meta.reception_status.value == "delivered"
+    assert mark.meta.coverage == "top_of_book_mid"
+    assert mark.meta.calculation_version == "quote_mid_v1"
     # the frame clock moved WITH the price (PIT-honest), never backwards
     assert live.coherent_watermark == event > snapshot.coherent_watermark
     assert live.captured_at == received >= snapshot.captured_at

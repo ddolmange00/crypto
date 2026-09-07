@@ -38,7 +38,7 @@ from auto_trade.observe.orderbook_imbalance import (
     REASON_OBSERVED,
     build_orderbook_imbalance,
 )
-from auto_trade.observe.quality import FieldQuality
+from auto_trade.observe.quality import FieldQuality, ReceptionStatus
 from auto_trade.observe.source_fields import INDEX_PRICE_FIELD, PRODUCER_MARK_FIELD
 from auto_trade.observe.sources.base import CooldownRequired, TransportResponse
 from auto_trade.observe.sources.binance_rest import BinancePublicRestSource
@@ -306,7 +306,7 @@ def test_closed_bar_mismatch_keeps_the_rest_series_and_warns(caplog) -> None:
 # ── (b) freshness preference with a byte-identical REST fallback ────────────────────────────────
 
 
-def test_fresh_stream_mark_overlays_the_rest_premium_index_fields() -> None:
+def test_stream_mark_is_crosscheck_only_and_rest_remains_authoritative() -> None:
     cache = _live_cache()
     collector = _collector(cache)
     collector._ingest(_mark_frame())
@@ -316,10 +316,10 @@ def test_fresh_stream_mark_overlays_the_rest_premium_index_fields() -> None:
 
     fields = source.premium_index_fields("BTCUSDT")
 
-    assert fields[PRODUCER_MARK_FIELD].value == STREAM_MARK
-    assert fields[PRODUCER_MARK_FIELD].meta.source == STREAM_SOURCE_NAME
+    assert fields[PRODUCER_MARK_FIELD].value == REST_MARK
+    assert fields[PRODUCER_MARK_FIELD].meta.source != STREAM_SOURCE_NAME
     assert fields[PRODUCER_MARK_FIELD].meta.quality is FieldQuality.VALID
-    assert fields[INDEX_PRICE_FIELD].value == STREAM_INDEX
+    assert fields[INDEX_PRICE_FIELD].value == REST_INDEX
     # funding is deliberately NOT overlaid — it stays the REST reading
     assert fields["funding_rate"].meta.source != STREAM_SOURCE_NAME
 
@@ -649,6 +649,18 @@ def test_a_stream_that_delivers_nothing_is_judged_silent_after_its_own_window() 
     # the measured shape on this host: the quote/depth lanes answer, mark/kline never do
     collector._ingest(_book_ticker_frame())
     collector._ingest(_depth_frame())
+    cache.record_stream_delivery(
+        BOOK_TICKER_STREAM,
+        symbol="BTCUSDT",
+        received_at=NOW,
+        received_monotonic=MONOTONIC + 299.0,
+    )
+    cache.record_stream_delivery(
+        DEPTH_STREAM,
+        symbol="BTCUSDT",
+        received_at=NOW,
+        received_monotonic=MONOTONIC + 299.0,
+    )
 
     assert collector.evaluate_silence(MONOTONIC + 1.0) == ()  # no window has elapsed yet
 
@@ -681,6 +693,18 @@ def test_the_next_connection_drops_the_silent_streams_from_the_url() -> None:
     collector = _connected_collector(cache)
     collector._ingest(_book_ticker_frame())
     collector._ingest(_depth_frame())
+    cache.record_stream_delivery(
+        BOOK_TICKER_STREAM,
+        symbol="BTCUSDT",
+        received_at=NOW,
+        received_monotonic=MONOTONIC + 1799.0,
+    )
+    cache.record_stream_delivery(
+        DEPTH_STREAM,
+        symbol="BTCUSDT",
+        received_at=NOW,
+        received_monotonic=MONOTONIC + 1799.0,
+    )
     collector.evaluate_silence(MONOTONIC + 1800.0)
 
     active = collector._active_streams()
@@ -732,7 +756,95 @@ def test_a_forming_kline_still_proves_its_subscription_is_alive() -> None:
 
     assert cache.closed_bars("BTCUSDT", Timeframe.M1) == ()  # refused by the closed-bar contract
     assert cache.stream_deliveries()[KLINE_STREAMS[Timeframe.M1]] == 1  # yet the lane is alive
-    assert KLINE_STREAMS[Timeframe.M1] not in collector.evaluate_silence(MONOTONIC + 1800.0)
+    assert KLINE_STREAMS[Timeframe.M1] not in collector.evaluate_silence(MONOTONIC + 1.0)
+    assert KLINE_STREAMS[Timeframe.M1] in collector.evaluate_silence(MONOTONIC + 1800.0)
+
+
+def test_capability_census_distinguishes_connected_delivered_and_no_delivery() -> None:
+    cache = _live_cache()
+    collector = _connected_collector(cache)
+    collector._ingest(_book_ticker_frame())
+
+    initial = {(row.symbol, row.stream): row for row in collector.capability_census(
+        available_at=NOW, monotonic_now=MONOTONIC + 1.0
+    )}
+    book = initial[("BTCUSDT", BOOK_TICKER_STREAM)]
+    assert book.reception_status is ReceptionStatus.DELIVERED
+    assert book.field_name == "book_ticker"
+    assert book.market == "usdm_futures"
+    assert book.transport == "websocket"
+    assert book.available_at == NOW
+    assert initial[("BTCUSDT", MARK_STREAM)].reception_status is ReceptionStatus.CONNECTED
+
+    collector.evaluate_silence(MONOTONIC + silence_window_seconds(MARK_STREAM))
+    final = {(row.symbol, row.stream): row for row in collector.capability_census(
+        available_at=NOW + timedelta(minutes=5),
+        monotonic_now=MONOTONIC + silence_window_seconds(MARK_STREAM),
+    )}
+    mark = final[("BTCUSDT", MARK_STREAM)]
+    assert mark.reception_status is ReceptionStatus.NO_DELIVERY
+    assert mark.isolated is True
+    assert mark.authority == "crosscheck_only"
+
+
+def test_one_symbols_delivery_keeps_the_stream_kind_subscribed_for_all_symbols() -> None:
+    cache = _live_cache()
+    collector = MarketStreamCollector(
+        ("BTCUSDT", "ETHUSDT"), cache=cache, clock=lambda: (NOW, MONOTONIC)
+    )
+    collector._connected_monotonic = MONOTONIC
+    collector._subscribed = SUBSCRIBED_STREAMS
+    collector._ingest(_book_ticker_frame())
+    cache.record_stream_delivery(
+        BOOK_TICKER_STREAM,
+        symbol="BTCUSDT",
+        received_at=NOW,
+        received_monotonic=MONOTONIC + 299.0,
+    )
+
+    newly = collector.evaluate_silence(MONOTONIC + 300.0)
+    census = {
+        (row.symbol, row.stream): row
+        for row in collector.capability_census(
+            available_at=NOW + timedelta(minutes=5),
+            monotonic_now=MONOTONIC + 300.0,
+        )
+    }
+
+    assert BOOK_TICKER_STREAM not in newly
+    assert BOOK_TICKER_STREAM in collector._active_streams()
+    assert census[("BTCUSDT", BOOK_TICKER_STREAM)].reception_status is ReceptionStatus.DELIVERED
+    assert census[("ETHUSDT", BOOK_TICKER_STREAM)].reception_status is ReceptionStatus.NO_DELIVERY
+    assert census[("ETHUSDT", BOOK_TICKER_STREAM)].isolated is False
+    assert census[("ETHUSDT", BOOK_TICKER_STREAM)].deliveries == 0
+    assert census[("ETHUSDT", BOOK_TICKER_STREAM)].last_received_at is None
+
+
+def test_periodic_census_log_includes_every_symbol_stream_status(caplog) -> None:
+    cache = _live_cache()
+    collector = MarketStreamCollector(
+        ("BTCUSDT", "ETHUSDT"), cache=cache, clock=lambda: (NOW, MONOTONIC)
+    )
+    collector._connected_monotonic = MONOTONIC
+    collector._subscribed = SUBSCRIBED_STREAMS
+    collector._ingest(_book_ticker_frame())
+    cache.record_stream_delivery(
+        BOOK_TICKER_STREAM,
+        symbol="BTCUSDT",
+        received_at=NOW,
+        received_monotonic=MONOTONIC + 299.0,
+    )
+
+    with caplog.at_level("INFO", logger="auto_trade.observe.sources.binance_streams"):
+        collector._log_census(
+            available_at=NOW + timedelta(minutes=5),
+            monotonic_now=MONOTONIC + 300.0,
+        )
+
+    message = caplog.records[-1].message
+    assert "capabilities=" in message
+    assert "BTCUSDT:bookTicker=delivered" in message
+    assert "ETHUSDT:bookTicker=no_delivery" in message
 
 
 def test_a_reconnect_restarts_the_delivery_census() -> None:
@@ -746,6 +858,16 @@ def test_a_reconnect_restarts_the_delivery_census() -> None:
 
     # one lucky earlier link must not make a permanently silent stream look alive forever
     assert cache.stream_deliveries() == {}
+    collector._connected_monotonic = MONOTONIC + 10.0
+    census = {
+        (row.symbol, row.stream): row
+        for row in collector.capability_census(
+            available_at=NOW + timedelta(seconds=10),
+            monotonic_now=MONOTONIC + 11.0,
+        )
+    }
+    assert census[("BTCUSDT", BOOK_TICKER_STREAM)].reception_status is ReceptionStatus.CONNECTED
+    assert census[("BTCUSDT", BOOK_TICKER_STREAM)].last_received_at is None
 
 
 # ── (f) live quote mid: a sub-second TRADEABLE price, labelled, with no REST fallback ────────────

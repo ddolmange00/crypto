@@ -51,6 +51,7 @@ manifest에 sha256으로 묶는다.
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import io
 import json
@@ -732,6 +733,168 @@ class DatasetManifest:
         return cls.from_document(json.loads(path.read_text(encoding="utf-8")))
 
 
+_SERIES_FIELDS: Mapping[str, Tuple[str, ...]] = {
+    KLINES.name: (
+        "open", "high", "low", "close", "volume", "quote_volume", "trade_count",
+        "taker_buy_base_volume", "taker_buy_quote_volume",
+    ),
+    MARK_PRICE_KLINES.name: ("mark_open", "mark_high", "mark_low", "mark_close"),
+    BOOK_TICKER.name: ("bid_price", "bid_quantity", "ask_price", "ask_quantity"),
+    METRICS.name: (
+        "open_interest", "long_short_account_ratio", "top_long_short_position_ratio",
+        "top_long_short_account_ratio", "taker_buy_sell_ratio",
+    ),
+    FUNDING_RATE.name: ("funding_rate",),
+}
+
+_METRICS_FIELD_COLUMNS: Mapping[str, str] = {
+    "open_interest": "sum_open_interest",
+    "long_short_account_ratio": "count_long_short_ratio",
+    "top_long_short_position_ratio": "sum_toptrader_long_short_ratio",
+    "top_long_short_account_ratio": "count_toptrader_long_short_ratio",
+    "taker_buy_sell_ratio": "sum_taker_long_short_vol_ratio",
+}
+
+
+@dataclass(frozen=True)
+class DatasetFieldCoverage:
+    """One source x symbol x period x field coverage row derived from a manifest."""
+
+    source: str
+    symbol: str
+    period_start: date
+    period_end: date
+    series: str
+    interval: str
+    field: str
+    expected_partitions: int
+    present_partitions: int
+    missing_partitions: int
+    coverage_ratio: float
+    status: str
+
+
+def manifest_field_coverage(
+    manifest: DatasetManifest, *, dataset_root: Path
+) -> Tuple[DatasetFieldCoverage, ...]:
+    """Expand a manifest into an auditable source x symbol x period x field table.
+
+    Fixed-schema archive series inherit their field set from the loader contract. ``metrics`` is
+    different: Binance added the top-account column over time, so every PRESENT partition's actual
+    CSV header is inspected. A manifest file row alone therefore cannot overstate that optional
+    field's coverage.
+    """
+
+    full_plan = DatasetSpec(
+        symbol=manifest.symbol,
+        start_date=manifest.start_date,
+        end_date=manifest.end_date,
+        intervals=manifest.intervals,
+    ).plan()
+    actual = {entry.relative_path: entry for entry in manifest.files}
+    groups: Dict[Tuple[str, str], list[DatasetFilePlan]] = {}
+    for planned in full_plan:
+        groups.setdefault((planned.series, planned.interval), []).append(planned)
+
+    rows: list[DatasetFieldCoverage] = []
+    for (series, interval), planned_rows in sorted(
+        groups.items(), key=lambda item: (_SERIES_ORDER[item[0][0]], item[0][1])
+    ):
+        excluded = series in manifest.excluded_series
+        expected = len(planned_rows)
+        field_presence = {field: 0 for field in _SERIES_FIELDS[series]}
+        if not excluded:
+            for planned in planned_rows:
+                entry = actual.get(planned.relative_path)
+                if entry is None or entry.status is not FileStatus.PRESENT:
+                    continue
+                available_fields = (
+                    _metrics_partition_fields(dataset_root, entry)
+                    if series == METRICS.name
+                    else frozenset(_SERIES_FIELDS[series])
+                )
+                for field in available_fields:
+                    if field in field_presence:
+                        field_presence[field] += 1
+        for field in _SERIES_FIELDS[series]:
+            present = 0 if excluded else field_presence[field]
+            missing = 0 if excluded else expected - present
+            if excluded:
+                status = "excluded"
+                ratio = 0.0
+            elif present == expected:
+                status = "complete"
+                ratio = 1.0
+            elif present == 0:
+                status = "missing"
+                ratio = 0.0
+            else:
+                status = "partial"
+                ratio = present / expected
+            rows.append(
+                DatasetFieldCoverage(
+                    source=f"{manifest.source_base_url.rstrip('/')}/{series}",
+                    symbol=manifest.symbol,
+                    period_start=manifest.start_date,
+                    period_end=manifest.end_date,
+                    series=series,
+                    interval=interval,
+                    field=field,
+                    expected_partitions=expected,
+                    present_partitions=present,
+                    missing_partitions=missing,
+                    coverage_ratio=ratio,
+                    status=status,
+                )
+            )
+    return tuple(rows)
+
+
+def _metrics_partition_fields(
+    dataset_root: Path, entry: DatasetFile
+) -> frozenset[str]:
+    """Canonical fields physically present in one metrics archive partition."""
+
+    root = Path(dataset_root).resolve()
+    archive_path = (root / entry.relative_path).resolve()
+    if not archive_path.is_relative_to(root):
+        raise DatasetIntegrityError(
+            f"metrics coverage path escapes the dataset root: {archive_path}"
+        )
+    if not archive_path.is_file():
+        raise DatasetIntegrityError(
+            f"manifest lists metrics as present but it is missing from disk ({archive_path})"
+        )
+    member_fields: list[frozenset[str]] = []
+    try:
+        with zipfile.ZipFile(archive_path) as bundle:
+            members = sorted(bundle.namelist())
+            if not members:
+                raise DatasetIntegrityError(
+                    f"{entry.relative_path} holds no CSV member"
+                )
+            for member in members:
+                with bundle.open(member) as handle:
+                    reader = csv.reader(io.TextIOWrapper(handle, encoding="utf-8", newline=""))
+                    header = next((tuple(cell.strip() for cell in row) for row in reader if row), ())
+                if not header:
+                    raise DatasetIntegrityError(
+                        f"{entry.relative_path}:{member} has no metrics header"
+                    )
+                member_fields.append(
+                    frozenset(
+                        field
+                        for field, column in _METRICS_FIELD_COLUMNS.items()
+                        if column in header
+                    )
+                )
+    except zipfile.BadZipFile as exc:
+        raise DatasetIntegrityError(
+            f"{entry.relative_path} is not a readable zip"
+        ) from exc
+    return member_fields[0].intersection(*member_fields[1:])
+
+
 # ── 아카이브 fetcher (유일한 네트워크 표면 — 공개 zip GET) ───────────────────────
 @dataclass(frozen=True)
 class ArchiveResponse:
@@ -1155,6 +1318,7 @@ __all__ = [
     "DEFAULT_KLINE_INTERVALS",
     "DatasetError",
     "DatasetFile",
+    "DatasetFieldCoverage",
     "DatasetFilePlan",
     "DatasetIntegrityError",
     "DatasetManifest",
@@ -1171,6 +1335,7 @@ __all__ = [
     "capture_exchange_info",
     "download_dataset",
     "main",
+    "manifest_field_coverage",
     "parse_checksum_document",
     "parse_exchange_info_document",
 ]
