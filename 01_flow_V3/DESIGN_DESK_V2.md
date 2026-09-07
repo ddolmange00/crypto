@@ -1,0 +1,262 @@
+---
+type: design
+status: draft
+updated: 2026-09-08
+tags: [crypto, v2-rebuild, desk, s16]
+---
+
+# Desk v2 (S16) — 정보구조 설계 (코드 착수 전 설계본)
+
+> 권위: [DESIGN_V2_REBUILD.md](DESIGN_V2_REBUILD.md) §9(5화면)·§11 S16 행·§15(판정 반영)·§15.4(R4 리스크 수학).
+> 본 문서는 **설계만** 한다 — UI 코드·서버 변경·프로세스 기동은 포함하지 않는다.
+> 현 코드 주장은 전부 `file:line` 로 근거를 단다. 근거 없는 값은 `미확인` 으로 남긴다.
+> 경로 약칭: `D/` = `scripts/ops/`, `P/` = `00_auto_trade/src/auto_trade/`, `T/` = `tests/`.
+
+## 0. 현 자산 실측 (설계 입력)
+
+| 항목 | 실측 | 근거 |
+|---|---|---|
+| UI 단일 파일 | 4,625행, `class="card` 88개(문서 §3 의 "94카드"와 6 차이 — 동적 생성 카드 포함 여부 `미확인`) | `D/desk_ui.html` |
+| 화면 | hub + 5스크린(브리핑·관찰·자동매매·백테스트·자가발전) | `desk_ui.html:919,963,980,996,1046,1072` |
+| 다크 전용 토큰 | `:root` 램프 3단 + 신호색 | `desk_ui.html:16-38` |
+| 차트 스택 | lightweight-charts 5.2.1 핀 + SRI + 캔버스 폴백 + 증분 update | `desk_ui.html:2775,2776,3000` |
+| 터치 타깃 | ≤36rem 에서 `min-height:2.75rem`(44px) | `desk_ui.html:285-287` |
+| 라우팅 | 해시 라우터 `go()` + `LOADERS` + 페이지 폴링 회수 | `desk_ui.html:1335-1365,1571-1575` |
+| 조회 route | GET 22 · POST 9 | `D/crypto_desk.py:1395~1808` |
+| 상시 스레드 | 5개(notifier·direction·llm·hyperliquid·briefing) | `D/crypto_desk.py:1846-1861` |
+| 심볼 | 서버 5(`BTC ETH SOL XRP BNB`), HTML 6(DOGE 잔존) | `P/infra/config.py:14-22` · `D/desk_data.py:78` vs `desk_ui.html:1101` |
+
+## 1. 주 과업과 화면 5개
+
+주 과업 = **① 지금 자산·보호가 어떤 상태인가 ② 왜 거래가 없거나 나쁜가 ③ 다음 검증·승격은 무엇인가.**
+티어: **D=결정 임계**(이 값으로 사람이 개입한다) · **G=진단**(왜 그런지 파고든다) · **C=맥락**(배경, 접힘 허용).
+상태: `가동`(생산자·소비자 모두 존재) · `배선`(생산자 있음·데스크 소비 0) · `미생산`(생산자 자체 없음 → **0 을 지어내지 않고 `미생산(S15)` 로 렌더**).
+
+### 1-1. 운영
+
+| 항상 먼저 | 티어 | 데이터 계약 | 상태 |
+|---|---|---|---|
+| 평가자산·시드 대비 %·오늘 실현손익(KST) | D | `GET /api/trade`(`crypto_desk.py:1585`) → `crypto_reader.v3_account:6050` `performance` | 가동 |
+| kill 상태(사유·발동시각, 수동/자동 분리) | D | `GET /api/status`(`:1554`) `kill_active/kill_reason/kill_tripped_at` | 가동 |
+| 재무 kill — 운용가치 UCB Δ·e-process E_T 누적 | D | 신설 `GET /api/risk_policy` (R4 §재무 kill) | **미생산(S17)** — `e_process`/`ucb` grep 0건. 현행은 고정 일손실(`P/risk/engine.py:193`·`P/risk/management.py:241`·`P/infra/kill.py:510`) |
+| 자동매매 토글·봇 생존·하트비트 | D | `/api/status` `autotrade_enabled·bot_alive` · POST `/api/autotrade`(`:1722`)·`/api/ctl`(`:1714`)·`/api/kill`(`:1725`) | 가동 |
+| 열린 포지션(방향·진행 R·SL/TP 거리·레버리지·마크 출처) | D | `/api/trade` `open_positions`(`:1600-1660`) | 가동 |
+| 관측 지연(마지막 스캔·프레임 신선도) | D | `/api/trade` `liveness`·`stream_plane`(`desk_data.py:6560`) | 가동 |
+| 청산까지 거리 / 증거금 최적점 c_M | D | 신설 `GET /api/risk_policy` | **미생산(S15)** — 현재는 보수 경계식만(`P/risk/liquidation.py:24`, R4) |
+| **상세** | | | |
+| 포지션별 비용·진입 근거·마지막 관리 결정 | G | `/api/trade` `open_positions[].plan_brief` · `desk_data.manage_decision_mix:6930` | 가동 |
+| 성장 곡선·수중(underwater)·MTM 곡선 | G | `GET /api/perf_series`(`:1549`) → `desk_data.perf_series:4493` | 가동 |
+| 90일 강건 성장 하한 G̲ · CVaR₀.₉₅ MDD | D | 신설 `GET /api/growth_policy` | **미생산(S15)** — 입력(일별 손익·곡선)은 `perf_series:4493` 에 있으나 추정기 없음. 현 화면값은 실현 MDD 단일값(`kpi.max_drawdown_pct`)이라 분포가 아니다 |
+| 알림·로그 tail | C | `GET /api/logs`(`:1695`) → `desk_data.logs_tail:2016` | 가동 |
+
+### 1-2. 기회
+
+| 항상 먼저 | 티어 | 데이터 계약 | 상태 |
+|---|---|---|---|
+| 고유 시나리오 타임라인: 03 발화 → 04 물질화 → 05 대기(defer) → 06 승인 → 07 체결 | D | 신설 `GET /api/funnel`(§3). 축 생산자 = `scripts/analysis/daily_self_review.py:1231,1540`, 단계 카운트 = `desk_data.funnel_summary:1606` | 배선(생산자 2개·데스크 소비 0) |
+| 살아 있는 시나리오·leg 상태 | D | `/api/trade` ← `desk_data.trade_extras:1236`·`_active_plans_from_store:2025` | 가동 |
+| 막는 제약 상위 사유 + 임계까지 마진 | D | `desk_data._funnel_scan:1415`(`abstain_top`/`reject_top`)·`gate_reasons_kr:259` | 가동 |
+| **상세** | | | |
+| 심볼 도면(레벨·진입밴드·체결 마커) | G | `GET /api/observe`(`:1468`) → `desk_data.observe_payload:514`·`_fill_markers:2211` | 가동 |
+| 방향 14축·AI 판독 | G | `GET /api/observe/ai`(`:1458`) → `desk_data.direction_panel:5077`·`direction_ai:5812` | 가동 |
+| 재판정 이력(같은 `intent_id` 2회차 이후 06 판정) | G | 신설 `/api/funnel` `redecisions` | 배선 |
+| 시장관·뉴스·GEX 가 그 결정에 영향을 줬으면 **그 결정 상세에** 표시(§9 규칙) | C | `desk_data.market_view_for_symbol:6310`·`markets_payload:1043`·`bot_news:3935` | 가동 |
+
+### 1-3. 포트폴리오
+
+| 항상 먼저 | 티어 | 데이터 계약 | 상태 |
+|---|---|---|---|
+| 방향 노출 예산(R)·현재 점유 | D | `/api/trade` `exposure` ← `desk_data.exposure_budget_payload:6449`·`exposure_from_claims:6414` | 가동 |
+| 증거금 여유 | D | 신설 `GET /api/portfolio` | **미생산(S15)** — §9 가 지목한 현 맹점. `PositionRisk.initial_margin` 은 mark 기준이라 실배정과 다름(R4) |
+| 5심볼 공동 배분 — 상관 ρ̂·공동 꼬리·1/(1+4ρ) 축소율 | D | 신설 `/api/portfolio` | **미생산(S15)** — 상관 생산자 0건 |
+| 부분체결·취소 상태(승인 수량 대비 체결 잔량) | D | 신설 `/api/portfolio` | 배선(부분) — action 계수는 있으나(`desk_data._funnel_fills:1570`) 잔량 축은 미생산 |
+| heat·클러스터 점유 | D | 신설 `/api/portfolio` | **미생산(S15)** — 현재는 거절 사유 라벨만 존재(`desk_data.py:214-218`) |
+| **상세** | | | |
+| 배분 이유·보류된 대안 후보 | G | `/api/trade` `market_view`(`desk_data.market_view_payload:6238`) | 가동 |
+| 호가 압력·깊이 사다리 | G | `/api/trade` `order_books`(`order_book_board:6395`)·`/api/observe` `depth_ladder`(`depth_ladder_payload:6726`) | 가동 |
+| 셀별 사이징 상태 4구분(미측정 / 불확실 / 음의 엣지 / 탐색 EVSI) | D | 신설 `GET /api/sizing_cells` | **미생산(S15)** — 현 `calibration.lookup` 이 미졸업을 n_eff=0 으로 지운다(R4: `learn/calibration.py:2086,2199`·`risk/edge_policy.py:53`). 그 전까지는 `졸업/미졸업` 2치만 표시(`desk_data.graduation_queue:5998`) |
+
+### 1-4. 연구
+
+| 항상 먼저 | 티어 | 데이터 계약 | 상태 |
+|---|---|---|---|
+| 실행 중 실험(진행률·대상 데이터셋) | D | `GET /api/replay/status`(`:1508`)·POST `/api/replay/run`(`:1801`) | 가동 |
+| 데이터 적격성(coverage·결측 구간) | D | 신설 `GET /api/research` | **미생산(S02)** |
+| 비교 기준(채점 축 `batch_version`)·유효 n | D | `/api/replay/entries`(`:1513`)·`/api/replay/compare`(`:1522`) → `desk_data.replay_entries:5674`·`replay_comparison:5691` | 가동 |
+| **상세** | | | |
+| trial 이력·holdout 사용·봉인 상태 | D | 신설 `GET /api/trials` ← `P/learn/trials.py:93,240,305`(봉인 이미 존재) | 배선(데스크 리더 0) |
+| 홀드아웃 분할 성적(IS/OOS) | G | `desk_data._replay_scorecards:4309`(`holdout_*` `:4361-4367`) | 가동 |
+| 다이얼 변주·번들 생성 | G | `/api/replay/dials`(`:1530`)·POST `/api/replay/variation`(`:1777`)·`/api/bundle_generate`(`:1735`) | 가동 |
+| 비용 스트레스(수수료·슬리피지 가정별) | G | 신설 `/api/research` | **미생산(S05·S06)** |
+
+### 1-5. 학습·관제
+
+| 항상 먼저 | 티어 | 데이터 계약 | 상태 |
+|---|---|---|---|
+| 성과 귀속(전략·셀별 ΣR·유효 n·결측 n) | D | `GET /api/roster`(`:1537`) → `desk_data.strategy_roster:4420` + `exit_reviews.payload_json.cell_strategy_id`(S01 귀속 SSOT) | 가동 |
+| 승격 상태(졸업 대기 큐·적용) | D | `GET /api/graduation`(`:1439`)·POST `/api/graduation_apply`(`:1767`) | 가동 |
+| 작업 실패·다음 실행(상시 잡 상태) | D | 신설 `GET /api/jobs` ← control 오케스트레이터 실행 기록(§5-2) | **미생산(S16-c 이후)** |
+| **상세** | | | |
+| MFE/MAE·capture_ratio 분포(결측 보존) | G | `/api/trade` `excursion_census`(`desk_data.excursion_census_payload:6603`) | 가동 |
+| LLM 복기·제안 | G | `/api/llm/reviews`(`:1418`)·`llm_review_panel:4185`·POST `/api/llm/refresh`(`:1731`) | 가동 |
+| 규칙 기반 진단·다이얼 제안 | G | `GET /api/insights`(`:1543`) → `insights_payload:4059` | 가동 |
+| 변경·검수·배포·복구 이력 | C | 신설 `/api/jobs` + `/api/logs`(`:1695`) | 부분(로그만 가동) |
+
+### 1-6. 현 화면 → 신 화면 귀속 (카드 유실 금지)
+
+| 현 화면 | 신 귀속 | 처분 |
+|---|---|---|
+| 브리핑(`pg-brief:963`) | 기회 C 접이식 + 학습·관제 C | 매크로·뉴스·인물·고래 카드는 **삭제하지 않는다**. 결정에 쓰인 근거는 그 결정 상세로 승격(§9) |
+| 관찰(`pg-watch:980`) | 기회 상세(심볼 선택 시) | 차트·레벨·방향축 전량 이전 |
+| 자동매매 ops(`pg-trade:996`) | 운영 + 포트폴리오로 분할 | `trade-market` 밴드(`:1010`)가 포트폴리오의 씨앗 |
+| 자동매매 strat/perf | 학습·관제 / 운영 상세 | roster→학습, perf 곡선→운영 상세 |
+| 백테스트(`pg-btest:1046`) | 연구 | 전량 이전 |
+| 자가발전(`pg-grow:1072`) | 학습·관제 | 전량 이전 |
+
+## 2. 시간 축 규칙 (§15.1)
+
+1. **표시되는 모든 시각은 KST** 이며 라벨에 `KST` 를 붙인다. 현 시계는 이미 KST 단독(`desk_ui.html:1724`) — 이 계약을 전 화면 타임스탬프로 확장한다.
+2. **미국 세션·지표 발표 위젯만** ET 시계를 병기하고 **DST 플래그**(`EST`/`EDT`)를 함께 낸다. 계산은 `America/New_York` 로 하고 "UTC−5 고정" 오프셋 산술을 쓰지 않는다. 대상 = 매크로 달력(`desk_ui.html:1809`)·미국 지수(`desk_data._us_indices:764`)·세션 거래량 비교.
+3. **UTC 는 화면에 표시하지 않는다.** 저장·정렬의 내부 표현으로만 두고(원장 그대로), 디버그 접이식(`<details>` 1개, 기본 접힘) 안에서만 원문 ISO 를 노출한다.
+4. **일 분모 = KST 달력일이며 무거래일도 포함**한다(S01). "N일 평균" 의 분모는 거래일 수가 아니라 달력일 수이고, 그 분모를 툴팁에 명시한다. KST 일 경계 소유자는 `P/risk/portfolio_reducer.py:341`·`desk_data.funnel_summary:1622-1627` — 데스크가 자기 경계를 새로 만들지 않는다.
+5. 상대시각("3분 전")은 절대 KST 시각과 **병기**한다. 상대시각 단독은 멈춘 화면과 구분되지 않는다.
+
+## 3. Funnel 위젯 스펙 (S01 축)
+
+**`후보 수` 라벨 금지.** 현 위반 2곳 = `desk_ui.html:1256`("관측 → 후보 → 도면 → 06 → 체결")·`desk_ui.html:1290`(`row('후보', …)`). 리플레이 성적표의 `후보`(`desk_ui.html:1471-1472`)는 별개 축(데이터셋 내 조건 발생 수)이므로 **`조건 발생` 으로 개명해 분리**한다 — 한 단어로 두 축을 부르지 않는다.
+
+| 축(라벨) | 정의 | 단위 | 생산자 |
+|---|---|---|---|
+| 03 의견 발화 | `scan_dispositions.opinion_fired` | 행 | `daily_self_review.py:1231` `opinion_firings` |
+| 04 시나리오 물질화 | scan `candidate`(물질화 성공) | 행 | 동 `materializations` |
+| 고유 시나리오 | `first_scenario_id` distinct | 시나리오 | 동 `unique_scenarios` |
+| 05 대기/무효 | leg state 분포 | leg | `desk_data._funnel_scenarios:1481` `by_state` |
+| 06 평가 | `risk_decisions` 행 | 행 | 동 `risk_evaluations` |
+| 고유 인텐트 | `intent_id` distinct | 인텐트 | 동 `unique_intents` |
+| 재판정 | 동일 `intent_id` 2회차 이후 평가 | 행 | 동 `redecisions` |
+| 07 체결 | **ENTRY / ADD 분리** | 체결 | `desk_data._funnel_fills:1570` |
+| 종결 | **완전 종결 / 부분청산 후 열림 분리** | 포지션 | `P/replay/driver.py:315,937`·`P/replay/report.py:551,1040` |
+
+규칙 3:
+- **단 사이 비율을 통과율이라 부르지 않는다** — 분모 단위가 셀·행·시나리오로 다르다(`desk_data.py:1651-1654` 의 `unit_note` 를 위젯 문구로 승격).
+- 각 축은 **오늘(KST) / 전기간** 2열을 유지한다(현 `funnel_summary` 계약 유지).
+- **이원화 해소**: 같은 깔때기를 `daily_self_review.decision_funnel`(축 정의 보유)과 `desk_data.funnel_summary`(단계 카운트 보유)가 따로 계산한다. S16 은 **축 정의를 `daily_self_review` 하나로 두고** `funnel_summary` 가 그것을 호출·확장하게 통합한 뒤, 데스크는 통합 결과 하나만 읽는다(세 번째 계산기 신설 금지).
+
+## 4. 결측 표시 규칙
+
+1. 값 없음 = **`— / 계측 없음`** + **유효 n·결측 n 병기**(예: `MAE — / 계측 없음 · 유효 5 / 결측 33`). MAE 결측은 S01 이 보존 대상으로 확정했다.
+2. **`or 0` 로 값을 지어내지 않는다.** 근거 = S01 독립 검수 S2 accepted — `desk_data.py:4369` 의 `add_fills or 0` 이 `batch_version ≤ 7` 행에서 "추가 체결 0" 을 만들어냈다. 현행 교정형이 계약이다: `"adds": (row.get("add_fills") if "add_fills" in row else None)` + `"entries_include_adds"` 플래그(`desk_data.py:4371-4373`). **모든 신규 위젯이 이 형태를 따른다.**
+3. **음수·이상치를 clamp 하지 않는다.** `capture_ratio` 음수 24/34 는 정상 산술(작은 양의 MFE 분모)이므로 값 그대로 + 분포 맥락으로 낸다.
+4. 결측은 **왜 없는지**를 문자열로 낸다(`reason`/`*_blank_reason`). 기존 관례 = `_unavailable(key)`(`crypto_desk.py:573`)·`desk_data._mv_reason_kr:6214`.
+5. **접기·숨기기는 처리가 아니다**(§3-O⑤). 빈 패널은 ①다른 저장소에 내용이 있는가 ②만들 수 있는가 ③정말 불가한가 순으로 판정하고, ③일 때만 사유를 표시한다.
+6. `미생산(S15)`·`미생산(S17)` 은 결측과 **다른 라벨**을 쓴다 — "아직 만들지 않은 것"과 "만들었는데 값이 없는 것"이 구분돼야 다음 작업을 고를 수 있다.
+
+## 5. 마이그레이션 계획
+
+### 5-1. HTML 분할 (서버·차트 교체 없음)
+
+| 유지 | 근거 |
+|---|---|
+| 다크 토큰 세트 | `desk_ui.html:16-38` — 라이트는 추가 구현·대비 검증 대상(§9), S16 범위 밖 |
+| 차트 스택(핀 버전 + SRI + 캔버스 폴백 + 증분 update + primitive 밴드) | `:2775,2776,3000,3065` |
+| 44px 터치 타깃·모바일 압축 표기 | `:285-287,1713-1723` |
+| 해시 라우터·폴링 회수(`clearPageTimers`) | `:1335-1365` |
+| 조회 API·POST 허용목록·안티프레이밍 헤더 | `crypto_desk.py:1714`(`_ALLOWED_CTL`) |
+
+| 바뀌는 것 | 방법 |
+|---|---|
+| 단일 4,625행 파일 | 화면별 5 + 공용 2 모듈로 분할: `D/desk/shell.html`(토큰·셸·라우터·시계) · `ops.js` · `opportunity.js` · `portfolio.js` · `research.js` · `learning.js` · `lib.js`(esc·포맷·차트 래퍼·결측 렌더). 서버는 셸만 서빙하고 모듈은 정적 GET(`crypto_desk.py:1395` 핸들러 확장) |
+| 5화면 라벨·순서 | 브리핑/관찰/자동매매/백테스트/자가발전 → 운영/기회/포트폴리오/연구/학습·관제. 구 해시(`#trade:perf` 등)는 리다이렉트 유지(`desk_ui.html:1336-1341` 선례) |
+| 심볼 목록 | `desk_ui.html:1101` 의 `DOGEUSDT` 제거 — **하드코딩 배열 자체를 폐기**하고 `/api/status` 가 서버 유니버스(`P/infra/config.py:14-22`·`desk_data.py:78`)를 실어 보내 클라이언트는 그것만 쓴다 |
+| `후보` 라벨 | §3 대로 축 분리 |
+
+### 5-2. 상시 스레드 5 → control 잡
+
+현행 5개는 데스크 프로세스 안에 산다(`crypto_desk.py:1846-1861`). 데스크를 껐다 켜면 관측 원장이 끊기므로 **소유권 이전이 서버 교체의 선행조건**(§9). 스키마 = `~/orca/control/ARCHITECTURE.md` §3.2 (B).
+
+| 현 스레드 | 주기 | 정의 | 이전 |
+|---|---|---|---|
+| `direction-recorder` | 300s(`:1316`) | `:1319` | → job |
+| `hyperliquid-cohort` | 15분 | `:319` | → job |
+| `briefing-observations`(매크로) | 동적(`:412`) | `:388` | → job |
+| `briefing-observations`(인물) | 300s(`:427`) | `:388` | → job(레인 분리) |
+| `llm-scheduler` | 1800s(`:78`) | `:566` | → job |
+| `desk-notifier` | 10s(`:66`) | `:1293` | **잡 불가**(cron 최소 1분) — 데스크 상주 유지 또는 봇 알림 계층(`P/infra/notify.py`)으로 이관. S16 은 상주 유지, 이관은 S17 판정 |
+
+선행 조건: 잡의 `command` 는 **실측된 커맨드만** 등록한다(`jobs.json` 주석 계약). 따라서 S16-c 가 얇은 CLI `D/desk_jobs.py <lane> --once` 를 먼저 만들고 1회 실행을 실측한 뒤 아래를 append 한다.
+
+```jsonc
+// ~/orca/control/registry/jobs.json → jobs[] append (doctor 통과 후 발효)
+{ "id":"crypto-direction-record", "project":"crypto",
+  "label":"방향 14축 상시 기록(5분)",
+  "command":[".venv-win/Scripts/python.exe","scripts/ops/desk_jobs.py","direction-record","--once"],
+  "schedule":"*/5 * * * *", "timeout_sec":240,
+  "concurrency":"exclusive-per-project", "approval":null,
+  "on_failure":"record-and-continue" },
+{ "id":"crypto-hyperliquid-cohort", "project":"crypto",
+  "label":"Hyperliquid 검증 코호트 갱신(15분)",
+  "command":[".venv-win/Scripts/python.exe","scripts/ops/desk_jobs.py","hyperliquid-cohort","--once"],
+  "schedule":"*/15 * * * *", "timeout_sec":300,
+  "concurrency":"exclusive-per-project", "approval":null,
+  "on_failure":"record-and-continue" },
+{ "id":"crypto-macro-releases", "project":"crypto",
+  "label":"매크로 지표 발표 수집",
+  "command":[".venv-win/Scripts/python.exe","scripts/ops/desk_jobs.py","macro-releases","--once"],
+  "schedule":"*/10 * * * *", "timeout_sec":300,
+  "concurrency":"exclusive-per-project", "approval":null,
+  "on_failure":"record-and-continue" },
+{ "id":"crypto-public-figures", "project":"crypto",
+  "label":"공개 인물 발화 수집(5분)",
+  "command":[".venv-win/Scripts/python.exe","scripts/ops/desk_jobs.py","public-figures","--once"],
+  "schedule":"*/5 * * * *", "timeout_sec":240,
+  "concurrency":"exclusive-per-project", "approval":null,
+  "on_failure":"record-and-continue" },
+{ "id":"crypto-llm-review", "project":"crypto",
+  "label":"LLM 복기 사이클(30분)",
+  "command":[".venv-win/Scripts/python.exe","scripts/ops/desk_jobs.py","llm-review","--once"],
+  "schedule":"*/30 * * * *", "timeout_sec":900,
+  "concurrency":"exclusive-per-project", "approval":null,
+  "on_failure":"record-and-continue" }
+```
+
+- `requires_health`/`held_by_service` 는 **쓰지 않는다** — 이 레인들은 데스크가 꺼져 있어도 관측을 이어가는 것이 목적이다(`crypto-desk-keepalive` 가 `held_by_service:"dashboard"` 인 것과 대비).
+- 발효 순서 = 레지스트리 append → `control doctor` → 통과 시 자동 반영(ARCHITECTURE §3.3). 잡 1회 성공 기록을 확인한 **뒤에** `serve()` 의 스레드를 제거한다(먼저 제거하면 관측이 끊긴다). 레인별 idempotency 는 `미확인` — 이전 전 실측 대상.
+- 봇 keepalive(`staged_jobs.crypto-shadow-keepalive`)의 활성화는 §15.5 위임 범위이나 S16 대상이 아니다.
+
+## 6. 테스트 계약
+
+기존: `T/test_crypto_desk.py`(2,948행)·`T/test_desk_active_plans.py`·`T/test_desk_direction_axes.py`. 아래를 **추가**한다(기존 삭제 없음).
+
+| # | 테스트 | 내용 | 파일 |
+|---|---|---|---|
+| 1 | **route 계약(뮤테이션)** | 위젯이 읽는 모든 키에 대해, 생산자에서 그 키를 지우면 화면이 값 대신 사유를 낸다 — "생산되지 않는 키를 읽는 위젯" 0 증명. 대상 = 신설 `/api/funnel`·`/api/portfolio`·`/api/trials` + 기존 `/api/trade` 서브섹션 | `T/test_desk_route_contract.py`(신설) |
+| 2 | 결측 렌더 | `add_fills` 부재 행에서 `adds is None` + `entries_include_adds=True` 회귀 잠금(`desk_data.py:4371-4373`) · MAE 결측이 `— / 계측 없음` + 유효 n · 음수 capture 무clamp | `T/test_crypto_desk.py` |
+| 3 | `미생산` vs `결측` | S15/S17 미생산 위젯이 `0` 대신 `미생산(S15)` 라벨을 낸다 | `T/test_desk_route_contract.py` |
+| 4 | 금지 라벨 | 셸·모듈 소스에 `후보 수` 0건, 리플레이 축은 `조건 발생` | `T/test_crypto_desk.py` |
+| 5 | KST/ET | 표시 타임스탬프 전부 KST 라벨 · 매크로 달력만 ET + DST 플래그 · UTC 문자열은 디버그 접이식 안에만 | `T/test_desk_time_axis.py`(신설) |
+| 6 | KST 분모 | 무거래일 포함 달력일 분모 — 3일 창에 1일만 거래면 분모 3 | `T/test_desk_time_axis.py` |
+| 7 | 심볼 유니버스 | 클라이언트 하드코딩 심볼 배열 0건 · `/api/status` 유니버스 = `P/infra/config.CORE_SYMBOLS` · `DOGE` 0건 | `T/test_crypto_desk.py` |
+| 8 | 모바일 375px | 5화면 가로 스크롤 0 · 터치 타깃 ≥44px · 상세 접근 경로 보존 | `T/desk_chart_harness.mjs` 확장 |
+| 9 | 키보드 | 1~5 단축키·ESC 인덱스·`:focus-visible` 도달 · 모듈 분할 후 라우터 계약 유지(`test_desk_hash_routes…` 확장) | `T/test_crypto_desk.py` |
+| 10 | 잡 이전 | `serve()` 잔존 스레드 수 · 이전 레인 CLI `--once` 가 스레드와 같은 원장·스키마로 쓴다 | `T/test_crypto_desk.py` |
+
+## 7. 구현 슬라이스 (S16 하위 5)
+
+| # | 이름 | 파일 | 테스트 | 규모 |
+|---|---|---|---|---|
+| **S16-a** | 깔때기 축 통합 + 신설 `/api/funnel` — `daily_self_review.decision_funnel` 축 정의를 SSOT 로, `funnel_summary` 가 호출·확장, 데스크는 결과 하나만 소비. `후보` 라벨 제거, ENTRY/ADD·부분청산 분리 | `scripts/analysis/daily_self_review.py`(읽기 재사용) · `D/desk_data.py:1415-1657` · `D/crypto_desk.py:692,1585` · `D/desk_ui.html:1251-1300` | §6-1·§6-4 + 기존 회귀 | **M** |
+| **S16-b** | 시간 축 + 결측 규칙 전면 적용 — KST 라벨 통일, 매크로 달력 ET+DST, UTC 디버그 접이식, `or 0` 잔존 전수 제거, `미생산` 라벨 도입 | `D/desk_ui.html`(시각 포맷터·`renderMacroCalendar:1809`) · `D/desk_data.py`(`_kst_iso:6768` 재사용) | §6-2·§6-3·§6-5·§6-6 | **M** |
+| **S16-c** | 상시 레인 소유권 이전 — `D/desk_jobs.py` CLI(5레인 `--once`) 신설 → 1회 실행 실측 → `jobs.json` append → doctor 통과 → `serve()` 스레드 제거(notifier 제외) | `D/desk_jobs.py`(신설) · `D/crypto_desk.py:319,388,566,1319,1846-1861` · `~/orca/control/registry/jobs.json` | §6-10 + control doctor | **M** |
+| **S16-d** | 화면 재편·모듈 분할 — 신 5화면 정보구조, 카드 귀속(§1-6), HTML 7분할, 심볼 하드코딩 폐기, 라우터·폴링 계약 보존 | `D/desk_ui.html` → `D/desk/*` · `D/crypto_desk.py:1395` | §6-4·§6-7·§6-8·§6-9 | **L** |
+| **S16-e** | R4 위젯 자리 확보 — `/api/growth_policy`·`/api/portfolio`·`/api/sizing_cells`·`/api/risk_policy`·`/api/trials` 라우트 골격 + `미생산` 렌더. **값 계산은 하지 않는다**(S15·S17 이 생산자를 만들면 소비만 연결) | `D/crypto_desk.py` · `D/desk_data.py` · `D/desk/*` | §6-1·§6-3 | **S** |
+
+착수 순서 = a → b → c → d → e. a·b 는 현 화면 위에서 끝나 즉시 효과가 나고, c 가 서버 교체의 선행조건을 풀고, d 가 정보구조를 갈아엎고, e 가 S15/S17 소비자를 미리 못박는다. 선행 = S01(완료) · S02·S03(미완 — 연구 화면의 데이터 적격성과 경제기하 좌표 표시는 그 뒤).
+
+## 8. 미해결 · 설계가 정하지 못한 것
+
+| # | 항목 | 상태 |
+|---|---|---|
+| 1 | notifier(10초) 최종 소유자 — 데스크 상주 vs 봇 알림 계층 | S17 판정 |
+| 2 | 이전 레인들의 idempotency(잡 중복 실행 시 원장 중복 여부) | `미확인` — S16-c 착수 시 레인별 실측 |
+| 3 | 라이트 테마 | §9 가 "추가 구현·대비 검증 대상" 으로 유보 — S16 범위 밖 |
+| 4 | 카드 88 vs 문서 94 | 정적 grep 88(`class="card`), 동적 생성분 미포함 가능 — 재편 시 실측 확정 |
