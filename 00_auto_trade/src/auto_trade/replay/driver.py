@@ -120,10 +120,11 @@ _TICK_BUDGET_SECONDS = 86_400.0
 #: ``manage_mode_note``) + 실현-전용 낙폭 개명(``max_realized_drawdown_*`` — 구
 #: ``max_drawdown_*`` 는 미실현 미포함인데 무한정 이름이었다). 판 5 = 관리 권한이 런
 #: 파라미터가 됐다(대표님 (b) 2026-09-03 — 기본 LATTICE = 라이브 거울, ``manage_mode``/
-#: ``manage_mode_note`` 는 이 런이 실제로 쓴 권한을 싣는다). 판 2 이하는 dirty tree 를
+#: ``manage_mode_note`` 는 이 런이 실제로 쓴 권한을 싣는다). 판 6 = ENTRY/ADD 체결과
+#: 부분청산/완전종결 분모를 분리한다. 판 2 이하는 dirty tree 를
 #: 식별할 수 없고, 판 3 이하는 억제 크기를 말하지 않으며, 판 4 이하는 전부 매뉴얼-only
 #: 채점이므로 새(격자) 런과 같은 잣대로 비교하지 않는다.
-REPORT_VERSION = 5
+REPORT_VERSION = 6
 #: 집행 fidelity 등급 (lead 판정 2026-08-01, 11_replay/plan.md "게이트 진행" ⑤):
 #: "진입 집행 = 모델 체결 + fidelity 등급 명시(MODELED)로 우회 — R1-7 리포트에 등급 필수 인용".
 #: 어휘 SSOT 는 모델이 소유한다(등급 문자열이 두 곳에서 갈라지면 리포트가 거짓말한다).
@@ -306,10 +307,12 @@ class ReplayFunnel:
     risk_denied: int
     risk_no_inputs: int
     entry_fills: int
+    add_fills: int
     closing_fills: int
     positions_opened: int
     positions_closed: int
     open_positions_at_end: int
+    partially_closed_open_positions: int
     #: 매뉴얼-only 채점이 **선출 뒤 억제**한 격자 재량 액션의 크기 — ``{액션: 건수}``
     #: (09 저널의 ``manual_only_suppressed:<action>`` 행 집계). 이 필드가 0필드였을 때
     #: 성적표는 "격자를 껐다"고만 말하고 얼마나 껐는지 침묵했다(CR-4 MAJOR-2). 범위의 정직한
@@ -908,7 +911,10 @@ def _funnel(
     )
 
     opened = {fill.position_id for fill in fills if _is_open_action(fill)}
-    closed = {fill.position_id for fill in fills if not _is_open_action(fill)}
+    closing = {fill.position_id for fill in fills if _is_close_action(fill)}
+    open_at_end = {position.position_id for position in account.open_positions}
+    closed = closing - open_at_end
+    partially_closed_open = closing & open_at_end
     return ReplayFunnel(
         ticks=ticks,
         scan_cell_observations=observations,
@@ -922,11 +928,13 @@ def _funnel(
         risk_allowed=verdicts[RiskVerdict.ALLOWED],
         risk_denied=verdicts[RiskVerdict.DENY],
         risk_no_inputs=verdicts[RiskVerdict.NO_INPUTS],
-        entry_fills=sum(1 for fill in fills if _is_open_action(fill)),
-        closing_fills=sum(1 for fill in fills if not _is_open_action(fill)),
+        entry_fills=sum(1 for fill in fills if fill.action is OrderAction.ENTRY),
+        add_fills=sum(1 for fill in fills if fill.action is OrderAction.ADD),
+        closing_fills=sum(1 for fill in fills if _is_close_action(fill)),
         positions_opened=len(opened),
         positions_closed=len(closed),
-        open_positions_at_end=len(account.open_positions),
+        open_positions_at_end=len(open_at_end),
+        partially_closed_open_positions=len(partially_closed_open),
         manage_suppressed_by_action=suppressed_by_action,
     )
 
@@ -939,7 +947,7 @@ def _economics(*, fills: Sequence[object], account) -> ReplayEconomics:
     남아 있으면 그만큼 **덜** 센 값이므로, ``open_positions_at_end`` 를 함께 읽어야 한다
     (funnel 이 그 수를 싣는 이유).
     """
-    closes = [fill for fill in fills if not _is_open_action(fill)]
+    closes = [fill for fill in fills if _is_close_action(fill)]
     # NET-R SSOT (grok T5 S1, 2026-08-04): 성적은 POSITION 단위 — sum(exit net_pnl) /
     # sum(exit initial_risk_cash), attribution/calibration 과 동일식. 구식 fill-grain
     # sum(net_r)은 다구간 청산(playbook partial)에서 리스크 슬라이스 분모가 이중 계상돼
@@ -1080,6 +1088,10 @@ def _fidelity(
 
 def _is_open_action(fill) -> bool:
     return fill.action in (OrderAction.ENTRY, OrderAction.ADD)
+
+
+def _is_close_action(fill) -> bool:
+    return fill.action in (OrderAction.REDUCE, OrderAction.PROTECT)
 
 
 def _run_id(

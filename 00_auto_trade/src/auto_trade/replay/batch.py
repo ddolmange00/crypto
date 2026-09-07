@@ -72,7 +72,8 @@ DEFAULT_HISTORY_ROOT = "data/replay/strategy_history"
 #: 이름이 숨겼다. report_version 4 와 같은 축).
 # 7 = 관리 권한 개정(대표님 (b) 2026-09-03): 기본 채점 = LATTICE(라이브 거울). 판 6 이하는
 # 전부 매뉴얼-only 채점이라 관리 축이 다르다 — 재사용·비교 금지(자동 재실행 대상).
-BATCH_VERSION = 7
+# 8 = S01 체결 분모 교정: ``entry_fills`` 는 ENTRY 만, ``add_fills`` 는 ADD 만 센다.
+BATCH_VERSION = 8
 
 #: 배치 성적표의 **기준 관리 매뉴얼** — 번들이 매뉴얼을 주지 않은 전략은 이것으로 채점된다.
 #:
@@ -355,6 +356,7 @@ def run_batch(
                 "manage_suppressed_by_action": funnel.get("manage_suppressed_by_action"),
                 "candidates": funnel.get("scan_candidates"),
                 "entry_fills": funnel.get("entry_fills"),
+                "add_fills": funnel.get("add_fills"),
                 "closes": economics.get("closes"),
                 "wins": economics.get("wins"),
                 "losses": economics.get("losses"),

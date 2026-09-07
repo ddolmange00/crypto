@@ -49,14 +49,22 @@ def _make_runtime(data_dir: Path, fills=()) -> Path:
     with connection:
         connection.execute(
             "CREATE TABLE shadow_account_fills ("
-            " event_id TEXT PRIMARY KEY, action TEXT, observed_at TEXT,"
-            " fill_risk_drift REAL, slippage_bps REAL)"
+            " event_id TEXT PRIMARY KEY, position_id TEXT, action TEXT, quantity REAL,"
+            " observed_at TEXT, fill_risk_drift REAL, slippage_bps REAL)"
         )
         connection.executemany(
-            "INSERT INTO shadow_account_fills VALUES (?,?,?,?,?)",
+            "INSERT INTO shadow_account_fills VALUES (?,?,?,?,?,?,?)",
             [
-                (f"f{index}", action, observed_at, drift, slippage)
-                for index, (action, observed_at, drift, slippage) in enumerate(fills)
+                (
+                    f"f{index}",
+                    row[4] if len(row) > 4 else f"p{index}",
+                    row[0],
+                    row[5] if len(row) > 5 else 1.0,
+                    row[1],
+                    row[2],
+                    row[3],
+                )
+                for index, row in enumerate(fills)
             ],
         )
     connection.close()
@@ -137,15 +145,22 @@ def _make_risk(data_dir: Path, rows=()) -> Path:
         connection.execute(
             "CREATE TABLE risk_decisions ("
             " seq INTEGER PRIMARY KEY AUTOINCREMENT, lane TEXT, verdict TEXT, strategy_id TEXT,"
-            " evaluated_at REAL, reasons_json TEXT, sizing_outcome TEXT)"
+            " evaluated_at REAL, reasons_json TEXT, sizing_outcome TEXT, intent_id TEXT,"
+            " decision_id TEXT, scenario_id TEXT)"
         )
         connection.executemany(
             "INSERT INTO risk_decisions (lane, verdict, strategy_id, evaluated_at, "
-            "reasons_json, sizing_outcome) VALUES (?,?,?,?,?,?)",
+            "reasons_json, sizing_outcome, intent_id, decision_id, scenario_id) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
             [
-                (lane, verdict, strategy, moment.timestamp(),
-                 json.dumps(list(reasons)), sizing)
-                for lane, verdict, strategy, moment, reasons, sizing in rows
+                (
+                    row[0], row[1], row[2], row[3].timestamp(),
+                    json.dumps(list(row[4])), row[5],
+                    row[6] if len(row) > 6 else f"intent-{index}",
+                    row[8] if len(row) > 8 else f"decision-{index}",
+                    row[7] if len(row) > 7 else f"scenario-{index}",
+                )
+                for index, row in enumerate(rows)
             ],
         )
     connection.close()
@@ -189,7 +204,8 @@ def _make_scans(data_dir: Path, rows=()) -> Path:
             " seq INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT, strategy_id TEXT, side TEXT,"
             " disposition TEXT, reason TEXT, opinion_fired INTEGER,"
             " first_event_time REAL, last_event_time REAL, near_miss_json TEXT,"
-            " near_miss_margin_json TEXT)"
+            " near_miss_margin_json TEXT, first_opinion_id TEXT, first_scenario_id TEXT,"
+            " observation_count INTEGER)"
         )
         # rows: (strategy, disposition, fired, moment[, near_miss[, near_miss_margin]]) — near_miss
         # is the run's {detector: {reason: frames}} counter map (2026-09-06 census column) and
@@ -198,12 +214,16 @@ def _make_scans(data_dir: Path, rows=()) -> Path:
         connection.executemany(
             "INSERT INTO scan_dispositions (symbol, strategy_id, side, disposition, reason,"
             " opinion_fired, first_event_time, last_event_time, near_miss_json,"
-            " near_miss_margin_json) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            " near_miss_margin_json, first_opinion_id, first_scenario_id, observation_count) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             [
                 ("BTCUSDT", row[0], "long", row[1], "r", int(row[2]),
                  row[3].timestamp(), row[3].timestamp(),
                  json.dumps(row[4]) if len(row) > 4 and row[4] else None,
-                 json.dumps(row[5]) if len(row) > 5 and row[5] else None)
+                 json.dumps(row[5]) if len(row) > 5 and row[5] else None,
+                 row[6] if len(row) > 6 else None,
+                 row[7] if len(row) > 7 else None,
+                 row[8] if len(row) > 8 else 1)
                 for row in rows
             ],
         )
@@ -264,26 +284,29 @@ def populated(tmp_path: Path) -> Path:
     data_dir.mkdir()
     # KST 09-04 = UTC 09-03T15:00 ~ 09-04T15:00
     _make_runtime(data_dir, fills=[
-        ("entry", "2026-09-04T01:00:00+00:00", 1.05, 2.0),
-        ("entry", "2026-09-04T02:00:00+00:00", 1.25, 6.0),
-        ("add", "2026-09-04T03:00:00+00:00", 1.15, 4.0),
-        ("reduce", "2026-09-04T04:00:00+00:00", None, 3.0),
-        ("protect", "2026-09-04T05:00:00+00:00", None, 5.0),
+        ("entry", "2026-09-04T01:00:00+00:00", 1.05, 2.0, "p1", 1.0),
+        ("entry", "2026-09-04T02:00:00+00:00", 1.25, 6.0, "p2", 1.0),
+        ("add", "2026-09-04T03:00:00+00:00", 1.15, 4.0, "p1", 0.5),
+        ("reduce", "2026-09-04T04:00:00+00:00", None, 3.0, "p1", 0.3),
+        ("protect", "2026-09-04T05:00:00+00:00", None, 5.0, "p2", 1.0),
         # 창 밖(KST 09-05) — 세어지면 안 된다
-        ("entry", "2026-09-04T16:00:00+00:00", 9.0, 99.0),
+        ("entry", "2026-09-04T16:00:00+00:00", 9.0, 99.0, "p3", 1.0),
     ])
     _make_learning(
         data_dir,
         exits=[
             ("2026-09-04T01:30:00+00:00", 2.0,
              {"exit_channel": "take_profit", "cell_strategy_id": "B_breakout_day",
-              "capture_ratio": 0.8, "holding_seconds": 3600.0}),
+              "capture_ratio": 0.8, "peak_favorable_r": 2.5, "mae_r": 0.25,
+              "review_code_digest": "review-v1", "holding_seconds": 3600.0}),
             ("2026-09-04T02:30:00+00:00", -1.0,
              {"exit_channel": "stop", "cell_strategy_id": "B_breakout_day",
-              "capture_ratio": 0.0, "holding_seconds": 1200.0}),
+              "capture_ratio": -162.0, "peak_favorable_r": 1.0 / 162.0,
+              "review_code_digest": "review-v1", "holding_seconds": 1200.0}),
             ("2026-09-04T03:30:00+00:00", -0.5,
              {"exit_channel": "stop", "cell_strategy_id": "A5_htf_day_pullback",
-              "capture_ratio": 0.1, "holding_seconds": 900.0}),
+              "capture_ratio": -0.1, "peak_favorable_r": 5.0,
+              "review_code_digest": "review-v1", "holding_seconds": 900.0}),
             # 창 밖
             ("2026-09-04T16:30:00+00:00", 5.0, {"exit_channel": "take_profit"}),
         ],
@@ -315,9 +338,10 @@ def populated(tmp_path: Path) -> Path:
         ],
     )
     _make_risk(data_dir, rows=[
-        ("entry", "allowed", "B_breakout_day", _utc("2026-09-04T01:00:00+00:00"), (), "resolved"),
+        ("entry", "allowed", "B_breakout_day", _utc("2026-09-04T01:00:00+00:00"), (),
+         "resolved", "intent-repeat", "scenario-repeat"),
         ("entry", "deny", "B_breakout_day", _utc("2026-09-04T01:10:00+00:00"),
-         ("reward_to_risk_below_floor",), None),
+         ("reward_to_risk_below_floor",), None, "intent-repeat", "scenario-repeat"),
         ("entry", "deny", "A5_htf_day_pullback", _utc("2026-09-04T01:20:00+00:00"),
          ("margin_capacity_exhausted",), "margin_capacity_exhausted"),
         ("entry", "deny", "A5_htf_day_pullback", _utc("2026-09-04T01:30:00+00:00"),
@@ -338,7 +362,8 @@ def populated(tmp_path: Path) -> Path:
         ("ETHUSDT", _utc("2026-09-04T01:01:00+00:00"), "degraded", None),
     ])
     _make_scans(data_dir, rows=[
-        ("B_breakout_day", "candidate", True, _utc("2026-09-04T01:00:00+00:00")),
+        ("B_breakout_day", "candidate", True, _utc("2026-09-04T01:00:00+00:00"),
+         None, None, "opinion-b1", "scenario-b1"),
         # near-miss census(2026-09-06): run 별 {detector: {첫 실패 가드: 프레임 수}} — 두 run 이 합산된다
         ("B_breakout_day", "abstain", False, _utc("2026-09-04T01:05:00+00:00"),
          {"breakout_acceptance": {"no_accepted_break": 40, "acceptance_quality_below_min": 5},
@@ -349,8 +374,13 @@ def populated(tmp_path: Path) -> Path:
           {"acceptance_quality_below_min": {"0.95-1.00": 2, "0.80-0.95": 2, "0.50-0.80": 1}}}),
         ("B_breakout_day", "abstain", False, _utc("2026-09-04T01:20:00+00:00"),
          {"breakout_acceptance": {"no_accepted_break": 10}}),
-        ("L4_scalp3m_mr_scalp", "candidate", True, _utc("2026-09-04T01:10:00+00:00")),
-        ("L4_scalp3m_mr_scalp", "candidate", True, _utc("2026-09-04T01:15:00+00:00")),
+        ("L4_scalp3m_mr_scalp", "candidate", True, _utc("2026-09-04T01:10:00+00:00"),
+         None, None, "opinion-l1", "scenario-l1"),
+        ("L4_scalp3m_mr_scalp", "candidate", True, _utc("2026-09-04T01:15:00+00:00"),
+         None, None, "opinion-l2", "scenario-l1"),
+        # 03 fired, but 04 did not materialize a scenario.
+        ("B_breakout_day", "defer", True, _utc("2026-09-04T01:25:00+00:00"),
+         None, None, "opinion-b2", None),
     ])
     _make_watch(data_dir, rows=[
         # 05 watch 레인 보류 census — 창 안 두 시간버킷(09-04 01:00Z·02:00Z = KST 10·11시)
@@ -417,6 +447,36 @@ def test_outcomes_quote_the_ledger_and_define_payoff_honestly(populated: Path) -
     assert outcomes["r_distribution"]["[-0.5,0)"] == 1
     assert outcomes["r_distribution"][">=2"] == 1
     assert outcomes["r_distribution"]["<-1"] == 0
+    assert outcomes["mae_r"] == {
+        "n": 1,
+        "missing": 2,
+        "field_absent": 2,
+        "median": pytest.approx(0.25),
+        "minimum": pytest.approx(0.25),
+        "maximum": pytest.approx(0.25),
+        "unit": "EntryR",
+        "missing_policy": "preserve_as_missing_never_zero_fill",
+    }
+    capture = outcomes["capture_ratio"]
+    assert capture["n"] == 3 and capture["missing"] == 0
+    assert capture["minimum"] == pytest.approx(-162.0)
+    assert capture["negative"] == 2 and capture["below_minus_one"] == 1
+    assert capture["formula_mismatches"] == 0
+    assert capture["negative_causes"] == [
+        {"code": "negative_realized_net_r_over_positive_peak", "count": 2}
+    ]
+    assert capture["definition"] == {
+        "policy_version": "capture_ratio.v1",
+        "introduced_on": "2026-07-26",
+        "numerator": "realized_net_r",
+        "numerator_unit": "EntryR",
+        "denominator": "peak_favorable_r_when_positive",
+        "denominator_unit": "EntryR",
+        "result_unit": "ratio",
+        "negative_policy": "preserve_unclamped",
+        "policy_cohort_field": "review_code_digest",
+    }
+    assert capture["policy_versions"] == [{"code": "review-v1", "count": 3}]
 
 
 def test_payoff_is_none_with_a_reason_when_there_is_no_loss(tmp_path: Path) -> None:
@@ -434,6 +494,19 @@ def test_fill_drift_median_covers_only_entry_and_add(populated: Path) -> None:
     assert drift["n"] == 3                       # entry 2 + add 1 (창 밖 제외)
     assert drift["median"] == pytest.approx(1.15)
     assert drift["max"] == pytest.approx(1.25)
+
+
+def test_fills_separate_actions_partial_closes_and_full_position_closes(
+    populated: Path,
+) -> None:
+    fills = _report(populated)["fills"]
+    assert (fills["entries"], fills["adds"], fills["closing_fills"]) == (2, 1, 2)
+    assert (
+        fills["partial_closing_fills"],
+        fills["full_closing_fills"],
+        fills["positions_closed"],
+        fills["unclassified_closing_fills"],
+    ) == (1, 1, 1, 0)
 
 
 def test_kst_day_boundary_splits_at_utc_1500(tmp_path: Path) -> None:
@@ -462,6 +535,8 @@ def test_deny_census_carries_the_new_reason_codes(populated: Path) -> None:
     # 다중 사유 행은 사유마다 센다 — 그래서 사유 합 > deny 행 수일 수 있다
     assert risk["deny_reason_total"] == 5
     assert "margin_capacity_exhausted" in risk["census_note"]
+    assert (risk["evaluations"], risk["unique_intents"], risk["redecisions"]) == (5, 4, 1)
+    assert risk["unique_decisions"] == 5
 
 
 def test_market_view_defers_are_read_from_the_watch_census_inside_the_window(populated: Path) -> None:
@@ -544,6 +619,21 @@ def test_weapons_split_active_from_passive(populated: Path) -> None:
         assert buckets["B_breakout_day"] == "ACTIVE"
         assert buckets["L4_scalp3m_mr_scalp"] == "PASSIVE_OBSERVE"
         assert [item["strategy_id"] for item in weapons["passive"]] == ["L4_scalp3m_mr_scalp"]
+    assert (
+        weapons["opinion_firings"],
+        weapons["materializations"],
+        weapons["unique_scenarios"],
+        weapons["unique_opinions"],
+    ) == (4, 3, 2, 4)
+    funnel = _report(populated)["decision_funnel"]
+    assert (
+        funnel["opinion_firings"],
+        funnel["materializations"],
+        funnel["unique_scenarios"],
+        funnel["risk_evaluations"],
+        funnel["unique_intents"],
+        funnel["redecisions"],
+    ) == (4, 3, 2, 5, 4, 1)
 
 
 def test_uptime_gap_threshold_is_derived_from_the_median_interval(populated: Path) -> None:
@@ -603,6 +693,24 @@ def test_sample_sufficiency_needs_two_full_weeks(tmp_path: Path) -> None:
     assert sufficiency["days_with_closes"] == review.SAMPLE_SUFFICIENCY_DAYS
     assert sufficiency["insufficient"] is False
     assert sufficiency["label"] == "표본 충족"
+
+
+def test_calendar_day_denominator_includes_no_trade_days(tmp_path: Path) -> None:
+    data_dir = tmp_path / "runtime"
+    data_dir.mkdir()
+    _make_learning(data_dir, exits=[
+        ("2026-08-21T16:00:00+00:00", 1.0, {}),  # KST 08-22: window first day
+        ("2026-09-04T01:00:00+00:00", -0.3, {}),
+    ])
+
+    sufficiency = _report(data_dir)["sample_sufficiency"]
+
+    assert sufficiency["calendar_days"] == review.SAMPLE_SUFFICIENCY_DAYS
+    assert sufficiency["days_with_closes"] == 2
+    assert sufficiency["days_without_closes"] == 12
+    assert sufficiency["closes_per_calendar_day"] == pytest.approx(2 / 14)
+    assert sufficiency["sum_net_r"] == pytest.approx(0.7)
+    assert sufficiency["mean_net_r_per_calendar_day"] == pytest.approx(0.7 / 14)
 
 
 # ── 조정 후보 = 제안일 뿐 (자동 적용 없음) ───────────────────────────────────────

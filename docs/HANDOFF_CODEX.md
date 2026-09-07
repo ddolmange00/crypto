@@ -70,7 +70,7 @@
 - **manage 계층** = review_priority: manual-only 모드(ManageMode)는 리플레이 전용
   seam — 라이브 조립이 non-LATTICE를 받으면 raise(transport+clock 지문). 건드리면
   2렌즈 REFUTE 필수.
-- 성적표 소비 시: batch_version 7 / report_version 5 / quant v2 기준(2026-09-03 대표님 (b) —
+- 성적표 소비 시: **batch_version 8 / report_version 6**(2026-09-08 S01: ENTRY/ADD 분리 `add_fills` 신설, `positions_closed` = 창 끝 잔량 0 인 완전 종결만, `partially_closed_open_positions` 신설 — 8/6 미만 행의 `entry_fills` 는 ENTRY+ADD 합산이고 `add_fills` 키 부재 = 결측이지 0 아님) / 그 이전 기준 = batch_version 7 / report_version 5 / quant v2(2026-09-03 대표님 (b) —
   5/7 = 관리 권한이 런 파라미터화, **기본 LATTICE = 라이브 거울**·note 모드 의존;
   4/6 = 매뉴얼-only 채점 + 억제 크기 `manage_suppressed_by_action` + 낙폭 개명
   `max_realized_drawdown_*`; report 판 3 = 소스 digest). **축 구분: report_version ≤4 /

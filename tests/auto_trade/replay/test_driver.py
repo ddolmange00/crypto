@@ -1076,7 +1076,7 @@ def test_replay_manage_mode_is_a_run_parameter_and_the_report_says_the_truth(
     assert captured["runtime"].ticks._manage_pipeline._manage_mode is ManageMode.LATTICE
     document = json.loads(report.to_json())
     assert document["manage_mode"] == "lattice"
-    assert document["report_version"] == driver_module.REPORT_VERSION == 5
+    assert document["report_version"] == driver_module.REPORT_VERSION == 6
     assert document["runtime_source_digest"] == report.runtime_source_digest
     assert report.runtime_source_digest == driver_module.runtime_source_content_digest()
     assert document["manage_mode_note"] == driver_module.LATTICE_MANAGE_MODE_NOTE
@@ -1398,6 +1398,11 @@ def test_the_injected_manual_banks_a_declared_step_inside_a_real_run(tmp_path) -
     )
     assert declared.funnel.entry_fills == 1
     assert declared.funnel.closing_fills == 1
+    assert (
+        declared.funnel.closing_fills,
+        declared.funnel.positions_closed,
+        declared.funnel.open_positions_at_end,
+    ) == (1, 0, 1)
 
     store = SqliteEffectStore(
         tmp_path / "runs-declared" / declared.run_id / _MAIN_DB_FILENAME
@@ -1691,6 +1696,35 @@ def test_funnel_counts_manual_only_suppressions_by_action(tmp_path) -> None:
         "partial_exit": 1,
         "tighten_stop": 2,
     }
+
+
+def test_funnel_separates_entry_add_and_partial_close() -> None:
+    """Fill actions and position lifecycle counts are distinct denominator axes."""
+    from types import SimpleNamespace
+
+    runtime = SimpleNamespace(
+        scan_disposition_store=None,
+        risk_decision_store=None,
+        decision_journal=SimpleNamespace(suppression_counts=lambda _prefix: {}),
+    )
+    position_id = "scenario-1:leg1:BTCUSDT:long"
+    fills = tuple(
+        SimpleNamespace(position_id=position_id, action=action)
+        for action in (OrderAction.ENTRY, OrderAction.ADD, OrderAction.REDUCE)
+    )
+    account = SimpleNamespace(
+        open_positions=(SimpleNamespace(position_id=position_id),)
+    )
+
+    funnel = driver_module._funnel(runtime, fills=fills, ticks=3, account=account)
+
+    assert (funnel.entry_fills, funnel.add_fills, funnel.closing_fills) == (1, 1, 1)
+    assert (
+        funnel.positions_opened,
+        funnel.positions_closed,
+        funnel.open_positions_at_end,
+        funnel.partially_closed_open_positions,
+    ) == (1, 0, 1, 1)
 
 
 def test_economics_drawdown_carries_the_realized_only_name() -> None:

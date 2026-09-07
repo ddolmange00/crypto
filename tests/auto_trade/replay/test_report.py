@@ -25,6 +25,7 @@ import sqlite3
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -38,6 +39,7 @@ from auto_trade.learn.risk_decisions import (
     SqliteRiskDecisionStore,
 )
 from auto_trade.replay import report as report_module
+from auto_trade.replay import driver as driver_module
 from auto_trade.learn.calibration import SqliteCalibrationStore
 from auto_trade.learn.excursion_stats import (
     PositionExcursion,
@@ -766,6 +768,77 @@ def test_entry_funnel_counts_only_the_entry_lane(run_dir: Path) -> None:
     assert funnel.positions_closed == 4
     assert funnel.open_positions_at_end == 1
     assert funnel.partially_closed_open_positions == 1
+
+
+def test_driver_and_report_agree_after_partial_remainder_fully_closes(
+    run_dir: Path,
+) -> None:
+    """A close fill is not a closed position until no remainder stays open."""
+
+    def driver_funnel():
+        with sqlite3.connect(run_dir / RUNTIME_DB_FILENAME) as connection:
+            fill_rows = connection.execute(
+                "SELECT position_id, action FROM shadow_account_fills"
+            ).fetchall()
+            open_rows = connection.execute(
+                "SELECT position_id FROM shadow_account_positions"
+            ).fetchall()
+        fills = tuple(
+            SimpleNamespace(position_id=row[0], action=OrderAction(row[1]))
+            for row in fill_rows
+        )
+        account = SimpleNamespace(
+            open_positions=tuple(
+                SimpleNamespace(position_id=row[0]) for row in open_rows
+            )
+        )
+        runtime = SimpleNamespace(
+            scan_disposition_store=None,
+            risk_decision_store=None,
+            decision_journal=SimpleNamespace(suppression_counts=lambda _prefix: {}),
+        )
+        return driver_module._funnel(
+            runtime,
+            fills=fills,
+            ticks=0,
+            account=account,
+        )
+
+    partial_driver = driver_funnel()
+    partial_report = _report(run_dir).funnel
+    assert (
+        partial_driver.closing_fills,
+        partial_driver.positions_closed,
+        partial_driver.open_positions_at_end,
+    ) == (5, 4, 1)
+    assert partial_driver.positions_closed == partial_report.positions_closed
+
+    with sqlite3.connect(run_dir / RUNTIME_DB_FILENAME) as connection:
+        _insert_fill(
+            connection,
+            event_id="p5-final",
+            position_id="scenario-5:leg1:BTCUSDT:long",
+            action=OrderAction.REDUCE,
+            side="long",
+            quantity=1.0,
+            price=109.0,
+            observed_at=_at(17),
+            net_pnl=50.0,
+            net_r=0.5,
+            close_reason="manage:final_target_reached",
+        )
+        connection.execute(
+            "DELETE FROM shadow_account_positions WHERE position_id = ?",
+            ("scenario-5:leg1:BTCUSDT:long",),
+        )
+
+    closed_driver = driver_funnel()
+    closed_report = _report(run_dir).funnel
+    assert (
+        closed_driver.positions_closed,
+        closed_driver.open_positions_at_end,
+    ) == (5, 0)
+    assert closed_driver.positions_closed == closed_report.positions_closed
 
 
 # ── 6. 정직성 (없는 것은 미기록, 합성 금지) ───────────────────────────────────────

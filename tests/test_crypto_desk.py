@@ -663,12 +663,14 @@ def test_replay_comparison_puts_two_scorecards_side_by_side(tmp_path, monkeypatc
     desk_data = _desk_data()
     _batch_file(tmp_path, "a__5m.json", digest="d1", step="5m", rows=[{
         "strategy_id": "A5", "closes": 10, "candidates": 100, "entry_fills": 10,
+        "add_fills": 2,
         "win_rate": 0.4, "net_r_sum": -2.0, "expectancy_r": -0.2, "profit_factor": 0.5,
         "split_consistency": "is+oos-", "split_is_expectancy_r": 0.2,
         "split_oos_expectancy_r": -0.1, "split_oos_closes": 3,
     }])
     _batch_file(tmp_path, "b__5m.json", digest="d1", step="5m", rows=[{
         "strategy_id": "A6", "closes": 14, "candidates": 120, "entry_fills": 14,
+        "add_fills": 3,
         "win_rate": 0.5, "net_r_sum": 1.0, "expectancy_r": 0.07, "profit_factor": 1.2,
     }])
     monkeypatch.setattr(desk_data, "_REPLAY_RUNS_ROOT", tmp_path / "no_runs")
@@ -684,6 +686,8 @@ def test_replay_comparison_puts_two_scorecards_side_by_side(tmp_path, monkeypatc
     assert out["available"] is True
     rows = {r["key"]: r for r in out["rows"]}
     assert rows["closes"]["a"] == 10 and rows["closes"]["b"] == 14 and rows["closes"]["delta"] == 4
+    assert rows["entry_fills"]["a"] == 10 and rows["add_fills"]["a"] == 2
+    assert rows["add_fills"]["delta"] == 1
     assert rows["net_r_sum"]["delta"] == 3.0
     assert rows["win_rate_pct"]["a"] == 40.0 and rows["win_rate_pct"]["b"] == 50.0
     # 홀드아웃은 A 만 측정됐다 — 미기록을 0 으로 위장하지 않고 사유를 단다.

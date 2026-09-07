@@ -80,6 +80,11 @@ _R_BUCKETS: tuple[tuple[str, Optional[float], Optional[float]], ...] = (
 #: 2주 = 자가발전 판정을 걸기 위한 최소 관측 창(대표님 계약: "2주 미만 표본은 표본 부족 라벨").
 SAMPLE_SUFFICIENCY_DAYS = 14
 
+# Exit-review capture semantics. The stored payload remains immutable; this is the reader's
+# explicit interpretation contract and ``review_code_digest`` is the persisted policy cohort axis.
+CAPTURE_RATIO_POLICY_VERSION = "capture_ratio.v1"
+CAPTURE_RATIO_INTRODUCED_ON = "2026-07-26"
+
 # ── 리포트 트리아지 임계 ───────────────────────────────────────────────────────────────
 # 🔴 이 값들은 **매매 다이얼이 아니다.** 어떤 진입·사이징·관리 판정에도 들어가지 않고, 오직
 # "이 숫자를 대표님께 후보로 올릴 만큼 두드러지는가"만 고른다. 그래서 연구합의 근거가 아니라
@@ -271,27 +276,69 @@ def fills_section(runtime_db: Path, kst_day: str) -> dict:
         out = _section("체결(행)")
         day = _kst_day_expr("observed_at")
         rows = connection.execute(
-            "SELECT action, fill_risk_drift, slippage_bps "  # noqa: S608 — 자리표시자만 보간
-            f"FROM shadow_account_fills WHERE {day} = ?",
+            "SELECT event_id, position_id, action, quantity, observed_at, "
+            "fill_risk_drift, slippage_bps, "  # noqa: S608 — 자리표시자만 보간
+            f"{day} AS kst_day FROM shadow_account_fills "
+            f"WHERE {day} <= ? ORDER BY datetime(observed_at), event_id",
             (kst_day,),
         ).fetchall()
         by_action: dict[str, int] = {}
         drifts: list[float] = []
         slippages: list[float] = []
+        remaining: dict[str, float] = {}
+        partial_closing_fills = 0
+        full_closing_fills = 0
+        unclassified_closing_fills = 0
+        positions_closed: set[str] = set()
         for row in rows:
             action = str(row["action"] or "unknown")
-            _bump(by_action, action)
+            position_id = str(row["position_id"] or "")
+            quantities = _numbers([row["quantity"]])
+            quantity = quantities[0] if quantities and quantities[0] > 0.0 else None
+            is_target_day = str(row["kst_day"] or "") == kst_day
+            if is_target_day:
+                _bump(by_action, action)
+                if action in ("entry", "add"):
+                    drifts.extend(_numbers([row["fill_risk_drift"]]))
+                slippages.extend(_numbers([row["slippage_bps"]]))
+            if not position_id or quantity is None:
+                if is_target_day and action in ("reduce", "protect"):
+                    unclassified_closing_fills += 1
+                continue
             if action in ("entry", "add"):
-                drifts.extend(_numbers([row["fill_risk_drift"]]))
-            slippages.extend(_numbers([row["slippage_bps"]]))
+                remaining[position_id] = remaining.get(position_id, 0.0) + quantity
+                continue
+            if action not in ("reduce", "protect"):
+                continue
+            before = remaining.get(position_id)
+            if before is None or before <= 0.0:
+                if is_target_day:
+                    unclassified_closing_fills += 1
+                continue
+            after = max(0.0, before - quantity)
+            remaining[position_id] = after
+            if not is_target_day:
+                continue
+            tolerance = max(1e-12, before * 1e-9)
+            if after <= tolerance:
+                full_closing_fills += 1
+                positions_closed.add(position_id)
+            else:
+                partial_closing_fills += 1
+        target_rows = [row for row in rows if str(row["kst_day"] or "") == kst_day]
         out.update({
             "available": True,
-            "reason": None if rows else "이 날 체결 없음",
-            "rows": len(rows),
+            "reason": None if target_rows else "이 날 체결 없음",
+            "rows": len(target_rows),
             "entries": by_action.get("entry", 0),
             "adds": by_action.get("add", 0),
             "reduces": by_action.get("reduce", 0),
             "protects": by_action.get("protect", 0),
+            "closing_fills": by_action.get("reduce", 0) + by_action.get("protect", 0),
+            "partial_closing_fills": partial_closing_fills,
+            "full_closing_fills": full_closing_fills,
+            "unclassified_closing_fills": unclassified_closing_fills,
+            "positions_closed": len(positions_closed),
             "by_action": _census(by_action),
             "fill_risk_drift": {
                 "n": len(drifts),
@@ -352,7 +399,13 @@ def outcomes_section(learning_db: Path, kst_day: str) -> dict:
         regrets: dict[str, int] = {}
         channels: dict[str, int] = {}
         captures: list[float] = []
+        maes: list[float] = []
         holds: list[float] = []
+        capture_field_absent = 0
+        mae_field_absent = 0
+        capture_negative_causes: dict[str, int] = {}
+        capture_policy_versions: dict[str, int] = {}
+        capture_formula_mismatches = 0
         by_strategy: dict[str, dict] = {}
         unreadable_payloads = 0
         for row in rows:
@@ -364,7 +417,39 @@ def outcomes_section(learning_db: Path, kst_day: str) -> dict:
                 strategy = "unattributed"
             else:
                 _bump(channels, str(payload.get("exit_channel") or "unknown"))
-                captures.extend(_numbers([payload.get("capture_ratio")]))
+                capture_values = _numbers([payload.get("capture_ratio")])
+                if "capture_ratio" not in payload:
+                    capture_field_absent += 1
+                if capture_values:
+                    capture = capture_values[0]
+                    captures.append(capture)
+                    _bump(
+                        capture_policy_versions,
+                        str(payload.get("review_code_digest") or "legacy_unversioned"),
+                    )
+                    if capture < 0.0:
+                        numerator_values = _numbers(
+                            [payload.get("realized_net_r", row["realized_net_r"])]
+                        )
+                        denominator_values = _numbers([payload.get("peak_favorable_r")])
+                        if (
+                            numerator_values
+                            and denominator_values
+                            and numerator_values[0] < 0.0
+                            and denominator_values[0] > 0.0
+                        ):
+                            expected = numerator_values[0] / denominator_values[0]
+                            if math.isclose(capture, expected, rel_tol=1e-9, abs_tol=1e-12):
+                                cause = "negative_realized_net_r_over_positive_peak"
+                            else:
+                                cause = "stored_formula_mismatch"
+                                capture_formula_mismatches += 1
+                        else:
+                            cause = "inputs_missing_or_invalid"
+                        _bump(capture_negative_causes, cause)
+                if "mae_r" not in payload:
+                    mae_field_absent += 1
+                maes.extend(_numbers([payload.get("mae_r")]))
                 holds.extend(_numbers([payload.get("holding_seconds")]))
                 strategy = str(payload.get("cell_strategy_id") or "unattributed")
             cell = by_strategy.setdefault(
@@ -409,6 +494,45 @@ def outcomes_section(learning_db: Path, kst_day: str) -> dict:
             "regret_kinds": _census(regrets),
             "exit_channels": _census(channels),
             "capture_ratio_median": _median(captures),
+            "mae_r_median": _median(maes),
+            "mae_r": {
+                "n": len(maes),
+                "missing": len(rows) - len(maes),
+                "field_absent": mae_field_absent,
+                "median": _median(maes),
+                "minimum": round(min(maes), 6) if maes else None,
+                "maximum": round(max(maes), 6) if maes else None,
+                "unit": "EntryR",
+                "missing_policy": "preserve_as_missing_never_zero_fill",
+            },
+            "capture_ratio": {
+                "n": len(captures),
+                "missing": len(rows) - len(captures),
+                "field_absent": capture_field_absent,
+                "median": _median(captures),
+                "minimum": round(min(captures), 6) if captures else None,
+                "maximum": round(max(captures), 6) if captures else None,
+                "negative": sum(1 for value in captures if value < 0.0),
+                "below_minus_one": sum(1 for value in captures if value < -1.0),
+                "negative_causes": _census(capture_negative_causes),
+                "formula_mismatches": capture_formula_mismatches,
+                "definition": {
+                    "policy_version": CAPTURE_RATIO_POLICY_VERSION,
+                    "introduced_on": CAPTURE_RATIO_INTRODUCED_ON,
+                    "numerator": "realized_net_r",
+                    "numerator_unit": "EntryR",
+                    "denominator": "peak_favorable_r_when_positive",
+                    "denominator_unit": "EntryR",
+                    "result_unit": "ratio",
+                    "negative_policy": "preserve_unclamped",
+                    "policy_cohort_field": "review_code_digest",
+                },
+                "policy_versions": _census(capture_policy_versions),
+                "cause_note": (
+                    "음수는 수익권(MFE>0)을 거친 뒤 손실로 종결된 값이며 보존한다. "
+                    "-1 미만은 작은 양의 MFE 분모보다 실현 손실 절대값이 커서 발생할 수 있다."
+                ),
+            },
             "holding_seconds_median": _median(holds),
             "by_strategy": [
                 {
@@ -430,10 +554,10 @@ def outcomes_section(learning_db: Path, kst_day: str) -> dict:
 
 
 def sample_sufficiency(learning_db: Path, kst_day: str, *, days: int = SAMPLE_SUFFICIENCY_DAYS) -> dict:
-    """직전 ``days`` KST일 중 실제로 청산이 있었던 날 수 — 효과 단정 금지의 근거.
+    """직전 ``days`` KST 달력일의 관측 길이와 성과 분모 — 무거래일도 0으로 포함한다.
 
-    구간이 ``days`` 일에 못 미치면 ``insufficient=True`` 이고, 요약 첫 줄에 ``표본 부족`` 이
-    붙는다. 이 판정은 "성적이 나쁘다/좋다"를 말하지 않고 **말할 수 있는지**만 말한다.
+    원장 최초 종결일 이후의 달력일을 coverage 로 삼는다. 청산 행이 있는 날만 세던 종전 방식은
+    무거래일을 분모에서 지워 일별 성과와 관측 기간을 동시에 부풀렸다.
     """
 
     def run(connection: sqlite3.Connection) -> dict:
@@ -441,27 +565,57 @@ def sample_sufficiency(learning_db: Path, kst_day: str, *, days: int = SAMPLE_SU
         day = _kst_day_expr("closed_at")
         floor = (date.fromisoformat(kst_day) - timedelta(days=days - 1)).isoformat()
         rows = connection.execute(
-            f"SELECT {day} AS kst_day, COUNT(*) AS closes FROM exit_reviews "  # noqa: S608
+            f"SELECT {day} AS kst_day, COUNT(*) AS closes, "  # noqa: S608
+            "SUM(realized_net_r) AS net_r FROM exit_reviews "
             f"WHERE {day} >= ? AND {day} <= ? GROUP BY kst_day",
             (floor, kst_day),
         ).fetchall()
+        first_row = connection.execute(
+            f"SELECT MIN({day}) AS first_kst_day FROM exit_reviews WHERE {day} <= ?",  # noqa: S608
+            (kst_day,),
+        ).fetchone()
         observed_days = [str(row["kst_day"]) for row in rows if row["kst_day"] is not None]
         total = sum(int(row["closes"] or 0) for row in rows)
-        insufficient = len(observed_days) < days
+        net_rs = _numbers([row["net_r"] for row in rows])
+        first_kst_day = (
+            None if first_row is None or first_row["first_kst_day"] is None
+            else date.fromisoformat(str(first_row["first_kst_day"]))
+        )
+        window_start = date.fromisoformat(floor)
+        window_end = date.fromisoformat(kst_day)
+        coverage_start = max(window_start, first_kst_day) if first_kst_day else None
+        calendar_days = (
+            (window_end - coverage_start).days + 1 if coverage_start is not None else 0
+        )
+        days_without_closes = max(0, calendar_days - len(observed_days))
+        sum_net_r = round(sum(net_rs), 6) if net_rs else None
+        insufficient = calendar_days < days or total == 0
         out.update({
             "available": True,
             "reason": None,
             "window_days": days,
             "window_from": floor,
             "window_to": kst_day,
+            "calendar_days": calendar_days,
             "days_with_closes": len(observed_days),
+            "days_without_closes": days_without_closes,
             "closes_in_window": total,
+            "closes_per_calendar_day": (
+                round(total / calendar_days, 6) if calendar_days else None
+            ),
+            "sum_net_r": sum_net_r,
+            "mean_net_r_per_calendar_day": (
+                round(sum(net_rs) / calendar_days, 6)
+                if calendar_days and net_rs else None
+            ),
             "insufficient": insufficient,
             "label": "표본 부족" if insufficient else "표본 충족",
             "note": (
-                f"관측일 {len(observed_days)}/{days} — 효과(개선/악화) 단정 금지"
+                f"KST 달력일 {calendar_days}/{days} (무거래 {days_without_closes}일), "
+                f"종결 {total}건 — 효과(개선/악화) 단정 금지"
                 if insufficient
-                else f"관측일 {len(observed_days)}/{days} — 추세 언급 가능(단정은 여전히 측정 후)"
+                else f"KST 달력일 {calendar_days}/{days} (무거래 {days_without_closes}일), "
+                f"종결 {total}건 — 추세 언급 가능(단정은 여전히 측정 후)"
             ),
         })
         return out
@@ -484,7 +638,8 @@ def risk_census_section(risk_db: Path, start: datetime, end: datetime) -> dict:
     def run(connection: sqlite3.Connection) -> dict:
         out = _section("판정(행)")
         rows = connection.execute(
-            "SELECT lane, verdict, reasons_json, sizing_outcome, strategy_id "
+            "SELECT lane, verdict, reasons_json, sizing_outcome, strategy_id, "
+            "intent_id, decision_id, scenario_id "
             "FROM risk_decisions WHERE evaluated_at >= ? AND evaluated_at < ?",
             (start.timestamp(), end.timestamp()),
         ).fetchall()
@@ -492,10 +647,26 @@ def risk_census_section(risk_db: Path, start: datetime, end: datetime) -> dict:
         deny_reasons: dict[str, int] = {}
         sizing: dict[str, int] = {}
         by_strategy: dict[str, dict[str, int]] = {}
+        intent_ids: set[str] = set()
+        decision_ids: set[str] = set()
+        scenario_ids: set[str] = set()
+        intent_evaluations: dict[str, int] = {}
+        lane_intents: dict[str, set[str]] = {}
         unreadable_reasons = 0
         for row in rows:
             lane = str(row["lane"] or "unknown")
             verdict = str(row["verdict"] or "unknown")
+            intent_id = str(row["intent_id"] or "")
+            decision_id = str(row["decision_id"] or "")
+            scenario_id = str(row["scenario_id"] or "")
+            if intent_id:
+                intent_ids.add(intent_id)
+                lane_intents.setdefault(lane, set()).add(intent_id)
+                _bump(intent_evaluations, intent_id)
+            if decision_id:
+                decision_ids.add(decision_id)
+            if scenario_id:
+                scenario_ids.add(scenario_id)
             _bump(lane_verdict, f"{lane}_{verdict}")
             cell = by_strategy.setdefault(
                 str(row["strategy_id"] or "unattributed"), {"allowed": 0, "deny": 0, "other": 0}
@@ -521,12 +692,21 @@ def risk_census_section(risk_db: Path, start: datetime, end: datetime) -> dict:
             "available": True,
             "reason": None if rows else "이 창에 06 판정 없음",
             "rows": len(rows),
+            "evaluations": len(rows),
+            "unique_intents": len(intent_ids),
+            "unique_decisions": len(decision_ids),
+            "redecisions": sum(max(0, count - 1) for count in intent_evaluations.values()),
+            "unique_scenarios": len(scenario_ids),
+            "missing_intent_ids": sum(1 for row in rows if not row["intent_id"]),
+            "missing_scenario_ids": sum(1 for row in rows if not row["scenario_id"]),
             "allowed": allowed,
             "denied": denied,
             "entry_allowed": lane_verdict.get("entry_allowed", 0),
             "entry_deny": lane_verdict.get("entry_deny", 0),
             "add_allowed": lane_verdict.get("add_allowed", 0),
             "add_deny": lane_verdict.get("add_deny", 0),
+            "entry_unique_intents": len(lane_intents.get("entry", set())),
+            "add_unique_intents": len(lane_intents.get("add", set())),
             "by_lane_verdict": _census(lane_verdict),
             "deny_reasons": _census(deny_reasons),
             "deny_reason_total": sum(deny_reasons.values()),
@@ -860,14 +1040,21 @@ def weapons_section(
         # 임계 마진 census(2026-09-07)는 별도 컬럼 — 사유만 있는 구 DB 에서도 near_miss 절은 그대로 나오고
         # 마진 절만 미계측으로 표기한다(두 컬럼의 가용성은 서로 독립).
         margin_available = "near_miss_margin_json" in columns
+        identity_available = {"first_opinion_id", "first_scenario_id"}.issubset(columns)
         near_miss_select = ", near_miss_json" if near_miss_available else ""
         near_miss_select += ", near_miss_margin_json" if margin_available else ""
+        identity_select = (
+            ", first_opinion_id, first_scenario_id" if identity_available else ""
+        )
         rows = connection.execute(
-            f"SELECT strategy_id, disposition, opinion_fired{near_miss_select} "
+            f"SELECT strategy_id, disposition, opinion_fired{near_miss_select}"
+            f"{identity_select} "
             "FROM scan_dispositions WHERE last_event_time >= ? AND first_event_time < ?",
             (start.timestamp(), end.timestamp()),
         ).fetchall()
         by_strategy: dict[str, dict] = {}
+        all_opinion_ids: set[str] = set()
+        all_scenario_ids: set[str] = set()
         for row in rows:
             strategy = str(row["strategy_id"] or "unattributed")
             cell = by_strategy.setdefault(
@@ -876,6 +1063,9 @@ def weapons_section(
                     "strategy_id": strategy,
                     "cells": 0,
                     "opinions": 0,
+                    "materializations": 0,
+                    "opinion_ids": set(),
+                    "scenario_ids": set(),
                     "dispositions": {},
                     "near_miss": {},
                     "margins": {},
@@ -884,7 +1074,18 @@ def weapons_section(
             cell["cells"] += 1
             if row["opinion_fired"]:
                 cell["opinions"] += 1
-            _bump(cell["dispositions"], str(row["disposition"] or "unknown"))
+                if identity_available and row["first_opinion_id"]:
+                    opinion_id = str(row["first_opinion_id"])
+                    cell["opinion_ids"].add(opinion_id)
+                    all_opinion_ids.add(opinion_id)
+            disposition = str(row["disposition"] or "unknown")
+            if disposition == "candidate":
+                cell["materializations"] += 1
+                if identity_available and row["first_scenario_id"]:
+                    scenario_id = str(row["first_scenario_id"])
+                    cell["scenario_ids"].add(scenario_id)
+                    all_scenario_ids.add(scenario_id)
+            _bump(cell["dispositions"], disposition)
             if near_miss_available and row["near_miss_json"]:
                 # {detector: {reason: frames}} — 프레임 단위 정확 카운트(run 압축과 무관).
                 for detector, reasons in json.loads(row["near_miss_json"]).items():
@@ -986,7 +1187,15 @@ def weapons_section(
                 "state": states.get(strategy, "미확인"),
                 "cells": cell["cells"],
                 "opinions_fired": cell["opinions"],
-                "candidates": cell["dispositions"].get("candidate", 0),
+                "opinion_firings": cell["opinions"],
+                "unique_opinions": (
+                    len(cell["opinion_ids"]) if identity_available else None
+                ),
+                "candidates": cell["materializations"],
+                "materializations": cell["materializations"],
+                "unique_scenarios": (
+                    len(cell["scenario_ids"]) if identity_available else None
+                ),
                 "by_disposition": _census(cell["dispositions"]),
                 "near_miss": near_miss(cell),
             }
@@ -997,6 +1206,16 @@ def weapons_section(
             "available": True,
             "reason": None if rows else "이 창에 스캔 처분 없음",
             "cells": len(rows),
+            "run_rows": len(rows),
+            "opinion_firings": sum(item["opinion_firings"] for item in rendered),
+            "materializations": sum(item["materializations"] for item in rendered),
+            "unique_opinions": len(all_opinion_ids) if identity_available else None,
+            "unique_scenarios": len(all_scenario_ids) if identity_available else None,
+            "identity_available": identity_available,
+            "count_contract": (
+                "03=opinion_fired rows; 04=disposition candidate rows; identities use "
+                "first_opinion_id/first_scenario_id. Fired rows are uncompressed."
+            ),
             "active": [item for item in rendered if item["state"] == "ACTIVE"],
             "passive": [item for item in rendered if item["state"] == "PASSIVE_OBSERVE"],
             "other": [
@@ -1007,6 +1226,31 @@ def weapons_section(
         return out
 
     return _query(scan_db, "스캔 처분 원장", run)
+
+
+def decision_funnel_section(weapons: Mapping[str, Any], risk: Mapping[str, Any]) -> dict:
+    """Expose opportunity supply and repeated 06 judgments as separate count axes."""
+    weapons_available = bool(weapons.get("available"))
+    risk_available = bool(risk.get("available"))
+    missing = []
+    if not weapons_available:
+        missing.append("scan_dispositions")
+    if not risk_available:
+        missing.append("risk_decisions")
+    return {
+        "available": weapons_available and risk_available,
+        "reason": None if not missing else f"원장 부재: {', '.join(missing)}",
+        "opinion_firings": weapons.get("opinion_firings") if weapons_available else None,
+        "materializations": weapons.get("materializations") if weapons_available else None,
+        "unique_scenarios": weapons.get("unique_scenarios") if weapons_available else None,
+        "risk_evaluations": risk.get("evaluations") if risk_available else None,
+        "unique_intents": risk.get("unique_intents") if risk_available else None,
+        "redecisions": risk.get("redecisions") if risk_available else None,
+        "count_contract": (
+            "03 firing=opinion_fired; 04 materialization=scan candidate; "
+            "06 evaluation=row; redecision=evaluations beyond first per intent_id"
+        ),
+    }
 
 
 # ── 절 7. 가동 시간(하트비트) ───────────────────────────────────────────────────────
@@ -1270,7 +1514,7 @@ def build_report(
     moment = generated_at or datetime.now(timezone.utc)
 
     report: dict[str, Any] = {
-        "schema": "daily_self_review.v1",
+        "schema": "daily_self_review.v2",
         "kst_day": day,
         "window_utc": {"from": start.isoformat(), "to": end.isoformat()},
         "generated_at": moment.astimezone(KST).isoformat(),
@@ -1293,6 +1537,9 @@ def build_report(
         "uptime": uptime_section(base / "observations.sqlite3", start, end),
         "data_quality": data_quality_section(base / "observation_snapshots.sqlite3", start, end),
     }
+    report["decision_funnel"] = decision_funnel_section(
+        report["weapons"], report["risk_census"]
+    )
     report["next_adjustments"] = next_adjustments(report, thresholds=dials)
     report["unavailable_sections"] = [
         name
@@ -1371,6 +1618,14 @@ def _blocks(report: Mapping[str, Any]) -> list[str]:
                     if distribution.get(name)
                 )
             )
+        mae = outcomes.get("mae_r") or {}
+        capture = outcomes.get("capture_ratio") or {}
+        lines.append(
+            f"MAE 중앙 {_num(mae.get('median'), 3)}R (n={mae.get('n')}/{outcomes.get('closes')}, "
+            f"결측 {mae.get('missing')}) · capture 중앙 {_num(capture.get('median'), 3)} "
+            f"(n={capture.get('n')}/{outcomes.get('closes')}, 음수 {capture.get('negative')}, "
+            f"<-1 {capture.get('below_minus_one')})"
+        )
         out.append("\n".join(lines))
     else:
         out.append(f"📊 성적 — 미확인: {outcomes.get('reason')}")
@@ -1382,6 +1637,9 @@ def _blocks(report: Mapping[str, Any]) -> list[str]:
         out.append(
             f"🎯 체결 — 진입 {fills.get('entries')} · 추가 {fills.get('adds')}"
             f" · 축소 {fills.get('reduces')} · 보호 {fills.get('protects')}\n"
+            f"청산 체결 {fills.get('closing_fills')} (부분 {fills.get('partial_closing_fills')}"
+            f" · 완전 {fills.get('full_closing_fills')} · 미분류 {fills.get('unclassified_closing_fills')})"
+            f" · 종결 포지션 {fills.get('positions_closed')}\n"
             f"drift 중앙 {_num(drift.get('median'), 3)} (n={drift.get('n')})"
             f" · 슬리피지 중앙 {_num(slip.get('median'), 2, 'bps')}"
         )
@@ -1394,7 +1652,9 @@ def _blocks(report: Mapping[str, Any]) -> list[str]:
         body = [
             f"🚧 06 판정 — 승인 {risk.get('allowed')} · 거부 {risk.get('denied')}"
             f" (진입 {risk.get('entry_allowed')}/{risk.get('entry_deny')}"
-            f" · 추가 {risk.get('add_allowed')}/{risk.get('add_deny')})"
+            f" · 추가 {risk.get('add_allowed')}/{risk.get('add_deny')})",
+            f"평가 {risk.get('evaluations')} · 고유 인텐트 {risk.get('unique_intents')}"
+            f" · 재판정 {risk.get('redecisions')}",
         ]
         if top:
             body.append("거부 사유 " + " · ".join(
@@ -1441,7 +1701,9 @@ def _blocks(report: Mapping[str, Any]) -> list[str]:
                 for item in items[:4]
             ) or "없음"
         out.append(
-            "🔧 무기 (의견발화/셀)\n"
+            f"🔧 무기 — 03 발화 {weapons.get('opinion_firings')} · 04 물질화 "
+            f"{weapons.get('materializations')} · 고유 시나리오 {weapons.get('unique_scenarios')}\n"
+            "(의견발화/셀)\n"
             f"활성 {render(weapons.get('active') or [])}\n"
             f"관측전용 {render(weapons.get('passive') or [])}"
         )

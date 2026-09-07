@@ -4366,7 +4366,11 @@ def _replay_scorecards() -> dict:
                 "holdout_oos_r": row.get("split_oos_expectancy_r"),
                 "holdout_oos_closes": row.get("split_oos_closes"),
                 "candidates": candidates,
+                # batch_version ≤7 rows: entry_fills = ENTRY+ADD 합산이고 add_fills 키가 없다 —
+                # 없는 값을 0 으로 지어내지 않는다(S01 검수 S2: silent_fallback).
                 "entries": row.get("entry_fills") or 0,
+                "adds": (row.get("add_fills") if "add_fills" in row else None),
+                "entries_include_adds": "add_fills" not in row,
                 "closes": closes,
                 "net_r": round(row["net_r_sum"], 2) if row.get("net_r_sum") is not None else None,
                 "win_rate_pct": round(row["win_rate"] * 100, 1) if row.get("win_rate") is not None else None,
@@ -5496,8 +5500,8 @@ _COMPARE_ROWS: tuple[tuple[str, str, str, int, str], ...] = (
     ("깔때기", "scan_candidates", "후보", 0, ""),
     ("깔때기", "scenarios_materialized", "시나리오", 0, ""),
     ("깔때기", "risk_evaluations", "리스크 판정", 0, ""),
-    # entry_fills = 개시 체결(ENTRY+ADD — 격자 채점 판 5부터 ADD 실행이 가능해져 "진입"과 괴리).
-    ("깔때기", "entry_fills", "개시 체결(진입+ADD)", 0, ""),
+    ("깔때기", "entry_fills", "진입 체결", 0, ""),
+    ("깔때기", "add_fills", "추가 체결", 0, ""),
     ("깔때기", "closes", "청산", 0, ""),
     # 억제된 격자 재량 액션 총수 — 의미는 그 런의 manage_mode 가 소유한다(판 5 개정): 매뉴얼-only
     # 런에서는 성적표 자기 한계의 크기(하한 — 생산 지점 폐쇄·스텝 발화 틱 미포함,
@@ -5568,6 +5572,7 @@ def _run_report_entry(run_dir: Path) -> dict | None:
             "scenarios_materialized": _num(funnel.get("scenarios_materialized")),
             "risk_evaluations": _num(funnel.get("risk_evaluations")),
             "entry_fills": _num(funnel.get("entry_fills")),
+            "add_fills": _num(funnel.get("add_fills")),
             "closes": _num(econ.get("closes")),
             "win_rate_pct": None if win_rate is None else round(win_rate * 100, 1),
             "net_r_sum": _num(econ.get("net_r_sum")),
@@ -5637,6 +5642,7 @@ def _batch_entries(path: Path) -> list[dict]:
                 "scenarios_materialized": None,
                 "risk_evaluations": None,
                 "entry_fills": _num(row.get("entry_fills")),
+                "add_fills": _num(row.get("add_fills")),
                 "closes": _num(row.get("closes")),
                 "win_rate_pct": None if win is None else round(win * 100, 1),
                 "net_r_sum": _num(row.get("net_r_sum")),
@@ -6141,10 +6147,10 @@ _CONTEXT_MAX_TOKEN_BUDGET = 64_000
 _CONTEXT_DECISION_LIMIT = 20
 _CONTEXT_ROSTER_LIMIT = 24
 _CONTEXT_REPLAY_LIMIT = 12
-# 현행 배치 채점 축 판 — SSOT = auto_trade/replay/batch.BATCH_VERSION (7 = 격자/라이브 거울,
-# 대표님 (b) 2026-09-03). 런타임 import 로 무거운 replay 그래프를 데스크에 끌어오지 않기 위해
+# 현행 배치 채점 축 판 — SSOT = auto_trade/replay/batch.BATCH_VERSION (8 = 격자/라이브 거울
+# + ENTRY/ADD 분모 분리). 런타임 import 로 무거운 replay 그래프를 데스크에 끌어오지 않기 위해
 # 상수 복제하되, 동기화는 테스트가 잠근다(test_crypto_desk — 드리프트 시 red).
-_CURRENT_BATCH_VERSION = 7
+_CURRENT_BATCH_VERSION = 8
 _CONTEXT_TTL = 15.0
 #: 예산 초과 시 꼬리를 먼저 잃는 순서 — 가장 늦게 잘리는 것이 "지금 상태"(계정·포지션)다.
 _CONTEXT_TRUNCATION_ORDER: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -7146,9 +7152,9 @@ def _context_replay(moment: datetime) -> dict:
             "holdout": best.get("holdout"),
             "holdout_label": best.get("holdout_kr"),
         })
-    # 채점 축 분리 정렬(REFUTE 채택): 현행 축(격자, batch_version 7) 행이 먼저, 구축(<=6 =
-    # 전부 매뉴얼-only) 행은 stale 표기와 함께 뒤로 — 관리 축이 다른 성적을 한 랭킹에 세우지
-    # 않는다(Goal.md §1-B 개정 계약). 같은 그룹 안에서만 net-R 로 정렬한다.
+    # 채점 축 분리 정렬(REFUTE 채택): 현행 축(batch_version 8) 행이 먼저다. 판 7 은 같은
+    # 격자 관리이지만 ENTRY+ADD 분모가 섞였고, 판 <=6 은 매뉴얼-only라 관리 축도 다르므로
+    # 모두 stale 표기한다. 같은 그룹 안에서만 net-R 로 정렬한다.
     for row in rows:
         row["stale_axis"] = (row.get("batch_version") or 0) < _CURRENT_BATCH_VERSION
     rows.sort(key=lambda row: (

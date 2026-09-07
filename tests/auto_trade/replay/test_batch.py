@@ -154,7 +154,7 @@ def test_the_baseline_manual_reaches_the_manage_lane_of_every_scored_run(
     document = json.loads(output.read_text(encoding="utf-8"))
     row = document["rows"][0]
     assert "error" not in row
-    assert document["batch_version"] == 7
+    assert document["batch_version"] == 8
     # 판 7 (대표님 (b) 2026-09-03): 배치 기본 채점 권한 = LATTICE(라이브 거울),
     # 그리고 행은 **런 자신이 말한 값**을 싣는다.
     assert document["manage_mode"] == "lattice"
@@ -163,6 +163,7 @@ def test_the_baseline_manual_reaches_the_manage_lane_of_every_scored_run(
     assert isinstance(row["manage_suppressed_by_action"], dict)
     assert "max_realized_drawdown_fraction" in row
     assert "max_drawdown_fraction" not in row
+    assert "add_fills" in row
     assert _manage_mode(captured) is ManageMode.LATTICE
     assert document["baseline_playbook"] == {
         "playbook_id": "hold_to_scenario_v1",

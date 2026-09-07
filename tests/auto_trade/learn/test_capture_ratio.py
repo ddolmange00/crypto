@@ -38,6 +38,11 @@ def test_capture_ratio_extremes():
     assert capture_ratio(-0.5, 0.43) < 0
 
 
+def test_large_negative_capture_is_preserved_without_clamping():
+    # A tiny positive MFE denominator can legitimately magnify a later loss far below -1.
+    assert capture_ratio(-1.0, 1.0 / 162.0) == pytest.approx(-162.0)
+
+
 # ── capture_ratio: 결측 규율 (0/1 위장 금지) ──────────────────────────────
 
 
