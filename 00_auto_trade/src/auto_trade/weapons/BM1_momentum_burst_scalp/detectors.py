@@ -257,18 +257,20 @@ def _shape(context: DetectionContext, series: Sequence[CandleBar], config: _Conf
     if body_ratio < config.min_body_ratio or not config.min_range_atr <= range_atr <= config.max_range_atr:
         # Compound band: admitting this bar has to clear EVERY violated bound, so the reported
         # margin is the smallest (binding) sub-ratio — a lower bound on "how far from the dials".
+        # Named by the BINDING dial (smallest sub-ratio) so the census reads the three dials apart
+        # (2026-09-07 replay pilot: a 20% relax of body+max_range admitted 372 of the 828 frames the
+        # compound margin predicted — the rest were bound by min_range, which the one code hid).
         shape_ratios = []
         if body_ratio < config.min_body_ratio and config.min_body_ratio > 0:
-            shape_ratios.append(body_ratio / config.min_body_ratio)
+            shape_ratios.append((body_ratio / config.min_body_ratio, "impulse_body_below_min"))
         if range_atr < config.min_range_atr and config.min_range_atr > 0:
-            shape_ratios.append(range_atr / config.min_range_atr)
+            shape_ratios.append((range_atr / config.min_range_atr, "impulse_range_below_min"))
         if range_atr > config.max_range_atr and range_atr > 0:
-            shape_ratios.append(config.max_range_atr / range_atr)
-        return abstain(
-            context,
-            "impulse_shape_out_of_band",
-            margin=min(shape_ratios) if shape_ratios else None,
-        )
+            shape_ratios.append((config.max_range_atr / range_atr, "impulse_range_above_max"))
+        if not shape_ratios:
+            return abstain(context, "impulse_shape_out_of_band")
+        binding_margin, binding_code = min(shape_ratios)
+        return abstain(context, binding_code, margin=binding_margin)
     if trigger.close > origin_high and trigger.close > trigger.open:
         side = Side.LONG
         counter_wick_ratio = (trigger.high - trigger.close) / span

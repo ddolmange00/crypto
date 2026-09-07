@@ -516,7 +516,7 @@ def test_bm1_names_the_guard_that_stopped_it() -> None:
 
     # the setup premise: a widened upper wick pushes the trigger bar out of the controlled-impulse
     # body/range band, so neither detector ever reaches its own evidence
-    assert _guard(trend, _context(Side.LONG, upper_wick=4.0)) == "impulse_shape_out_of_band"
+    assert _guard(trend, _context(Side.LONG, upper_wick=4.0)) == "impulse_body_below_min"
     # the first threshold the flow detector owns: relative volume outside the bounded band
     assert _guard(flow, _context(Side.LONG, trigger_volume=150.0)) == "rvol_out_of_band"
     assert _guard(flow, _context(Side.LONG, trigger_volume=550.0)) == "rvol_out_of_band"
@@ -569,7 +569,7 @@ def test_bm1_reports_how_far_the_rvol_read_was_from_its_band() -> None:
     # the compound shape band reports its BINDING (smallest) sub-ratio, never above the edge
     trend = MomentumBurstTrendDetector()
     shape = _guard_trace(trend, _context(Side.LONG, upper_wick=4.0))
-    assert shape.reason_for(trend.detector_id) == "impulse_shape_out_of_band"
+    assert shape.reason_for(trend.detector_id) == "impulse_body_below_min"
     assert 0.0 < shape.margin_for(trend.detector_id) <= 1.0
 
     # the overlay veto is an absence, not a distance
