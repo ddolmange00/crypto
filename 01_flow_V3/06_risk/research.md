@@ -1175,3 +1175,129 @@ R 분모 3종: **R_thesis** = |밴드 reference − 무효화 경계| · **R_arm
 **제안 계약** `EconomicGeometry`(frozen): side · entry_ref · adverse_entry · sizing_entry · invalidation_price · armed_stop · targets · r_thesis_quote · r_armed_quote · quantity · notional_quote · risk_cash_quote · fee/funding/slippage_quote · cost_r(분모 = r_armed 단일) · gross_rr/net_rr(양 다리 adverse 앵커) · policy_version · verdict{feasible,wait,invalid} · reasons. **복제 금지**: `RiskGeometry`(`P/risk/units.py:16-58`) 를 감싸거나 대체 · `ExecutionFeasibility` 에 `r_denominator_quote` 명시 필드 추가(불일치 b 의 뿌리) · `StructuralTargetPolicy` 를 티어 반영 stop fraction 으로 확장 · `RiskApproval` 이 `EconomicGeometry` digest 를 싣고 체결 시 게이트·ADD 레인이 재유도 대신 그 레코드를 읽음.
 
 미확인: (a)(b) 의 라이브 빈도·손익 영향 · `test_anchor_contract.py` 전량 · `resolve_leg_sizing` 내부 · blueprint 가 `validate_scenario_geometry` 우회하는지.
+
+---
+
+## 2026-09-08 — S03 3렌즈 검수 원문 (safety-auditor opus · quant-reviewer opus · Codex gpt-6-astra dissent) — 교정 배치 입력
+
+### Codex PM-B (모델-독립, dissent)
+
+대표님, **현재 S03 diff에는 `dissent`입니다.** 스톱과 위험 비율의 결합은 제거됐지만, 비용의 필요조건·승인 R 분모·baseline 비교에 확인된 오류가 있습니다. 기준은 `feature/v2-rebuild`, HEAD `79e68e88`의 미커밋 S03 변경이며 S16-a는 제외했습니다. 아래 `P/`는 `00_auto_trade/src/auto_trade/`입니다.
+
+**1. R4 계약 정합 — 스톱 선행은 충족, 조건부 분포·수량 공동 평가는 미충족입니다.**
+
+`planning_stop_distance()`는 정확히 `abs(entry_reference−invalidation_price)`입니다. 노이즈 완충을 직접 계산하지 않고, 생산자가 완충을 반영한 `InvalidationSpec.boundary`를 전달한다고 전제합니다. A5는 구조 극값과 완충 경계를 구분하며, 그 차이를 `noise_buffer`로 기록합니다. 따라서 소비자가 완충을 다시 더하면 중복입니다. 다만 `InvalidationSpec`는 완충과 경계의 관계를 검증하지 않으며, 완충 0도 허용합니다. “모든 후보가 구조 무효화∧노이즈 완충을 충족한다”까지 증명된 것은 아닙니다. [economic_geometry.py:290](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/economic_geometry.py:290), [A5/blueprint.py:104](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/weapons/A5_htf_day_pullback/blueprint.py:104), [scenario/models.py:117](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/scenario/models.py:117)
+
+실제 스톱은 `invalidation_price`, ADD는 `current_stop`입니다. 위험 비율은 더 이상 스톱을 움직이지 않습니다. 수량은 `risk_cash/stop_distance`로 유도하지만, 위험 비율 자체는 아직 미졸업 셀의 `style_base_r`, 졸업 셀의 `base_r×tier_mult`입니다. 조건부 분포와 로그 효용을 최적화하는 공동 해는 아닙니다. [economic_geometry.py:389](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/economic_geometry.py:389), [units.py:61](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/units.py:61), [edge_policy.py:50](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/edge_policy.py:50)
+
+네 다이얼 강등 후에도 수량을 묶는 것은 다음과 같습니다.
+
+| 제약 | 실제 경로 |
+|---|---|
+| 위험·명목·용량 | trade/group risk, portfolio/cluster heat, 심볼 명목, execution/edge capacity, venue 잔여 명목의 최솟값. [sizing.py:346](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/sizing.py:346) |
+| 증거금·레버리지·청산 | 잔여 증거금과 leg footprint를 계산하고, 거래소/정책 leverage 범위에서 `스톱 시 자산 ≥ 유지증거금−공제액+buffer`를 만족하는 해를 찾습니다. [sizing.py:281](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/sizing.py:281), [liquidation.py:81](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/liquidation.py:81) |
+| 최종 수량·ADD | lot 단위 내림과 venue 최소량 검사. ADD는 기존 위험 차감·레버리지 고정·합산 포지션 청산 버퍼 재검사를 수행합니다. [sizing.py:426](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/sizing.py:426), [management.py:373](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/management.py:373), [management.py:423](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/management.py:423) |
+
+**[S1·확정] 공통 계약 안에 R 분모 불일치가 남았습니다.** ENTRY의 LCB는 `|adverse_entry−stop|`로 비용을 나누지만, 수량과 승인 위험액은 `|sizing_entry−stop|`로 계산합니다. ADD 사이징은 후자를 사용하므로 레인 간 계약도 다릅니다. [engine.py:155](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/engine.py:155), [engine.py:277](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/engine.py:277), [management.py:377](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/management.py:377)
+
+실행 반례는 진입 100, 스톱 99, tail 금액 0.5입니다. 판정 앵커는 100.5이므로 비용이 `0.3333R`, 수량 분모에서는 `0.5R`입니다. `gross_lcb=0.4R`일 때 코드가 읽는 LCB는 **+0.0667R**, 수량 분모로 계산하면 **−0.1R**인데 승인됩니다. 승인 수량 90·위험액 90에 대해 **판정 좌표의 위험액은 135**입니다. S15 전에 기준 R과 분포·비용·수량의 환산 계약부터 일치시켜야 합니다.
+
+**2. 두 손익분기의 수학 — 하나는 잘못된 필요조건이고, 다른 하나도 적용 범위가 제한됩니다.**
+
+실제 진입가 \(e\), 스톱 \(S\), 수량 \(q\), 방향 \(s\in\{+1,-1\}\), 계획 거리 \(\Delta=s(e-S)>0\)라 하면,
+
+\[
+r=\frac{q\Delta}{W},\qquad
+X_c=\frac{q\,s(P_{\rm exit}-e)-C_{\rm fees}-C_{\rm funding}-C_{\rm liquidation}}{q\Delta}.
+\]
+
+슬리피지는 실제 진입·청산 가격에 포함하거나 별도 비용으로 계산하되 한 번만 반영해야 합니다. R4의 목적은 생존 영역에서 \(E[\log(1+rX_c)]\)이며, 스톱 거리 대비 비용만으로 부호를 결정할 수 없습니다.
+
+- **[S1·확정] `cost_r >= 1`은 음의 성장의 필요충분조건도, 양의 성장 배제 조건도 아닙니다.** 고정 비용 0.10, 스톱 거리 0.05, 목표 거리 1.00이면 `cost_r=2`지만 순이익은 \(+18R\), 순손실은 \(-3R\)입니다. 승률 50%, \(r=0.01\)에서 기대 로그 성장은  
+  \[
+  0.5\log(1.18)+0.5\log(0.97)=0.0675276>0.
+  \]
+  LONG/SHORT 모두 실제 함수가 이 거래를 거부했습니다. “어떤 승률로도 못 이긴다”는 주석과 해당 게이트는 수정해야 합니다. [economic_geometry.py:441](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/economic_geometry.py:441)
+
+- **`net_reward <= 0`은 단일 목표에서 전량 청산하고, 비용이 정확하며, 다른 양의 현금흐름이 없는 모델에서는 유효한 배제 조건입니다.** 그러나 현재 코드는 TP1 가까운 끝만 읽으며 청산 비중·후속 목표·runner 분포를 읽지 않습니다. 일반적인 부분청산 거래 전체에 대한 R4 필요조건으로 확대할 수 없습니다. 반대로 `net_reward>0`도 승률·꼬리·수량을 모르면 양의 로그 성장을 보장하지 않습니다. [entry/models.py:132](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/entry/models.py:132)
+
+LONG/SHORT 대칭은 진입·청산 수수료율 \(f_i,f_o\), 나머지 단위당 비용 \(c\), 목표 \(T\)에 대해 다음과 같습니다.
+
+\[
+\text{LONG: }(1-f_o)T-(1+f_i)e-c>0,
+\qquad
+\text{SHORT: }(1-f_i)e-(1+f_o)T-c>0.
+\]
+
+현재 `fee_cost_quote=왕복요율×adverse_entry`는 양쪽 체결 명목가를 같다고 보는 근사입니다. 공통 기하에는 forward funding·청산 비용·부분체결 상태가 없습니다. 펀딩은 별도 엣지 LCB에는 존재하므로 “전체 시스템에 펀딩 없음”은 아닙니다. 또한 fill 재검은 tail 전체를 0으로 만드는데, 이미 실현된 진입 슬리피지와 아직 발생하지 않은 청산·gap 비용을 분리하지 않습니다. [economic_geometry.py:383](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/economic_geometry.py:383), [edge.py:163](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/scenario/edge.py:163), [entry_execution.py:1290](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/app/entry_execution.py:1290)
+
+**[S1·확정] 최신 호가의 추가 impact가 목표 산술에서 사라질 수도 있습니다.** builder는 현재 touch→VWAP 비용을 생산하지만, 소비자는 `max(sizing_entry, 옛 reference+tail)`을 사용합니다. [feasibility_builder.py:184](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/scenario/feasibility_builder.py:184), [economic_geometry.py:375](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/economic_geometry.py:375)
+
+반례 가정: reference 100, 스톱 95, 현재 ask 103, 추가 impact 1, 목표 103.5입니다. 함수는 adverse 103·순보상 **+0.397**로 통과하지만, impact를 현재 ask에 적용한 104에서는 순보상이 **−0.604**입니다. 시장 이동과 현재 호가에서의 추가 체결비용을 분리해야 합니다.
+
+**3. 작성자 미해결 ①②③ — 임의 하한 복원보다 아래 조치가 먼저입니다.**
+
+| 항목 | 판정과 S15 이전 필요 조치 |
+|---|---|
+| ① 스톱 폭 하한 소멸 | **제거 방향은 R4와 일치합니다.** 스타일별 고정 하한을 복원하지 않습니다. 후보마다 구조선·완충·스톱 거리, 요청/승인 수량, 명목/W, 위험/W, binding cap, 증거금, leverage, 청산 여유를 기록하고 무기·스타일·변동성별 전후 분포를 비교해야 합니다. 위 R 분모 오류는 측정 전에 수정해야 합니다. |
+| ② `0.33<cost_r<1` 신규 통과 | **구간 자체는 결함이 아닙니다.** 수익성 근거도 아직 아닙니다. `≤0.33`, `(0.33,1)`, `≥1`을 포함해 연속 비용값과 전체 후보 분모를 보존하고, 신규 통과·신규 거부·공통 통과별 비용 후 현금손익·계좌 로그 기여를 비교해야 합니다. 잘못된 `≥1` 배제도 함께 검토해야 합니다. |
+| ③ fill drift 상한 소멸 | **현 상태 그대로 S15까지 이월하는 데 반대합니다.** 목표가 비용을 갚는다는 사실은 최종 수량의 배분·증거금·청산 적합성을 증명하지 않습니다. 예상 fill 및 미체결 잔량을 실제 가격·최신 자본·bracket·합산 포지션으로 재평가해야 합니다. 이미 확정된 체결은 보존하고 잔량만 조정해야 합니다. 승인/실현 위험액·증거금·청산 여유·부분체결 경로를 함께 기록하십시오. |
+
+③의 근거는 fill 재검에 수량·portfolio·bracket 입력이 없다는 점입니다. fallback은 taker 부분 가격을 검사한 뒤 maker와 합산하며, Store의 잔여 예약은 최초 승인 금액에 미체결 비율을 곱합니다. **수량 불증가는 금액 위험 불증가가 아닙니다.** [entry_execution.py:1294](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/app/entry_execution.py:1294), [entry_execution.py:2021](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/app/entry_execution.py:2021), [effect_store.py:8433](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/infra/effect_store.py:8433)
+
+**4. baseline 비교 — 현재 `would_deny`로 A/B census를 만들면 잘못됩니다.**
+
+동일 입력을 HEAD의 ADD 경제분기와 신규 코드에 전달해 양방향 오분류를 확인했습니다.
+
+| 입력: LONG, tail 0, 왕복요율 0.001 | HEAD 결과 | 신규 `would_deny` |
+|---|---|---|
+| ADD `[99.9,100]`, stop 99.8, target 101 | 통과 | `entry_cost_over_fee_floor` |
+| LADDER `[99.7,99.8]`, stop 99, target 101.8, 부모/사다리 기준 100 | `add_rung_reward_under_fee_floor` 거부 | 빈 목록 |
+
+첫 사례는 **ENTRY에만 있던 비용/스톱 게이트를 ADD에도 적용**한 것입니다. 두 번째는 baseline에 부모 가격·사다리 기준 입력이 없어 옛 rung 게이트를 재현하지 못합니다. HEAD 근거는 `79e68e88:P/risk/management.py:300`, `:348`이며, 신규 비교는 [economic_geometry.py:536](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/economic_geometry.py:536)입니다. `max_fill_risk_drift`도 선언만 있고 이 비교 함수에서 평가하지 않습니다.
+
+또한 **[S1·확정] 0.33은 여전히 실제 진입 제약입니다.** `bootstrap → StructuralTargetPolicy → validate_scenario_geometry → materializer`가 `목표수익률 < fee/0.33`인 후보를 DEFER합니다. 단순 목표 선택용이라는 작성자 설명은 범용 거부 경로를 놓쳤습니다. 진입 100·목표 100.2·왕복비용 0.1의 probe에서 06은 순보상 +0.1로 통과했지만 04는 `target_inside_cost_floor`로 거부했습니다. [bootstrap.py:973](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/app/bootstrap.py:973), [structural_target.py:173](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/scenario/geometry_primitives/structural_target.py:173), [geometry.py:102](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/scenario/geometry.py:102), [materializer.py:423](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/scenario/materializer.py:423)
+
+비교기는 **실제 옛 구현 재현**과 **교정된 동일 좌표에 옛 임계만 적용한 정책 비교**를 구별해야 합니다. 레인·단계·스톱·가격 앵커·비용 분모·게이트 집합을 명시하십시오. 현재 durable `RiskDecisionRecord`에는 geometry/baseline이 전달되지 않으므로 데스크 라벨만 추가해서는 census가 생기지 않습니다. [entry_service.py:185](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/app/entry_service.py:185), [risk_decisions.py:229](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/learn/risk_decisions.py:229)
+
+**5. S0 후보 — inspected scope에서 미발견입니다.**
+
+검사 범위는 S03 변경 소스와 연결된 ENTRY·ADD·maker/fallback·Store 체결 경로입니다. 신규 lookahead·kill 우회·외부 주문/서명 코드 후보는 미발견입니다. 체결 트랜잭션 내부의 kill 상태·epoch 재검사와 누적 체결량≤승인 수량 검사는 유지됩니다. 다만 이것이 위 경제·자원 계약 오류를 해소하지는 않습니다. [effect_store.py:8259](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/infra/effect_store.py:8259), [effect_store.py:8687](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/infra/effect_store.py:8687), [lifecycle.py:421](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/execute/lifecycle.py:421)
+
+**6. S04 대조 실험 설계**
+
+S04 착륙 후 고정한 pre-S03 구현 A와 위 오류를 교정한 S03 구현 B를 동일 PIT 데이터·초기자본·공유자본 다중 심볼·후보 처리순서·체결모델·난수 스트림으로 각각 실행합니다. 각 정책이 만든 예약·자본점유 차이는 자체 계좌 상태로 전파하고, 동일 거래만 골라 비교하지 않습니다. 주 통계량은 모든 KST 달력일의 \(\Delta\ell_d=\log(W^B_{d+1}/W^B_d)-\log(W^A_{d+1}/W^A_d)\)이며, 공동 시장 의존성을 보존한 paired block bootstrap으로 평균 차이의 단측 하한·상한을 산출합니다. 사전 고정 평가 1회는 R4의 \(\alpha=0.0125\), 반복 판정은 \(\alpha_k=0.0125/[k(k+1)]\)를 사용합니다. **비교 통과**는 회계·PIT·자본 중복·비용 1회 계약 통과에 더해 \(\Delta\ell\) 하한>0 및 B의 비용 스트레스 로그 성장 하한>0입니다. **기각**은 계약 실패 또는 \(\Delta\ell\) 상한≤0이며, 그 외는 `INCONCLUSIVE`입니다. MDD·최악 5% 경로 평균 MDD·회복기간·비용 성분·자본점유·청산/파산·고유 후보 대비 체결률을 함께 제출하고, 파산은 −∞ terminal로 보존합니다. 결과를 보고 수정한 정책은 같은 구간을 최종 holdout으로 재사용하지 않습니다. [DESIGN_V2_REBUILD.md:345](C:/Users/ddolm/orca/crypto/01_flow_V3/DESIGN_V2_REBUILD.md:345), [DESIGN_V2_REBUILD.md:354](C:/Users/ddolm/orca/crypto/01_flow_V3/DESIGN_V2_REBUILD.md:354)
+
+검증은 `python -B -X utf8 -m pytest -o addopts="" -q -s -p no:cacheprovider`로 `risk/test_engine.py`, `risk/test_management_intent.py`, `risk/test_units_models.py`, `entry/test_execution_policy.py`를 실행해 **154 passed**였습니다. 변경 Python 24개 AST 검사와 위 산술·분모·04 거부·baseline 반례를 실행했습니다. HEAD ADD 비교는 새 필수 digest 필드만 메모리에서 호환했습니다. 파일 변경·봇 가동·운영 원장 쓰기는 0이며, 수익 성과와 라이브 빈도는 미확인입니다.
+
+**PM-B S03: dissent — 비용 필요조건, 승인 R 분모, 최신 호가 비용 반영, 잔존 04 게이트와 baseline 동등성 교정 후 재검수가 필요합니다.**
+
+END_OF_PMB_S03
+### quant-reviewer (opus) 요지
+
+S0 없음. LONG/SHORT 부호 결함 없음. R 분모 항등식(`cost_tail_r_for`) 성립. `planning_stop_distance` = |ref−invalidation|, 스톱은 무효화 너머로 확대되지 않음(✓). 수량→∞ 경로 없음(min-combine 캡). lookahead 없음.
+
+- **S1-1** 손익분기가 수수료만(0.0010) 반영 — 섀도우 체결은 양 다리 지연 λ(2×1bp)도 청구(`app/fees.py:26-34,90-107`), 04 tail 은 진입다리만(`feasibility_builder.py:168-187`). ref 100 에서 진짜 왕복 ≥0.12 vs 모델 0.10 → 진짜 cost_r∈[0.83,1.0) 가 통과. 08 은 이미 `round_trip_cost_fraction`(`bootstrap.py:406-431`, `payoff.py:237-244`) 사용.
+- **S1-2** 스톱 폭 하한 소멸의 유도 임계: day base_r 0.01·심볼 명목 2.0 → 의도 명목 0.01·E/s, cap 2E → s<0.5% 에서 cap 바인딩, 실현/의도 위험 = 200·s; `min_size_fraction_of_intent` 0.25 → s<0.125% 거부. 즉 유효 하한 ≈0.125%(먼지), 0.125~0.5% 구간은 예산 R 의 25% 만 싣고 2×equity 명목 수수료. noise_buffer 0.0 무기(L2/BM2/BM3)가 이 구간. "미측정" 이 아니라 유도 가능.
+- **S2-1** `_baseline_comparison`(`:562-574`) 가 새 adverse(정직 tail+sizing_reference)+옛 스톱 하이브리드. 사전 지도 (b) 재현: 옛 RR 0.923 거부인데 baseline_rr 1.3585 → `would_deny=()` = 반대 부호. `_degenerate` 는 `would_deny=()` 하드코딩.
+- **S2-2** `entry_service.py:270-274` `arming_state` 가 생산자 R 의 tail 로 계산, 06 은 `cost_tail_r_for(r_armed)` — 거기 주석이 금지한 "거짓 감사 기록" 상태. 09 학습 루프 입력.
+- **S2-3** 스톱 확대를 서술하는 4곳(`economic_geometry.py:197-198`, `engine.py:271,276`, `entry_execution.py:912-915,1326`, `test_engine.py:399-401`) vs 구현(비확대 `:386-393`, `:32-37`). `entry_execution.py:1319-1333` fence 논거가 존재하지 않는 확대에 의존.
+- **S2-4** 분모 3개: arbiter `|ref−inval|`(3.0) / 06 판정 `|adverse−stop|`(≈4.09) / 06 사이징 `|sizing−stop|`(4.0). ENTRY LCB 비용은 큰 거리로, 실현 1R 은 작은 거리로 → 비용 과소.
+- **S2-5** 세션 문서 §2 의 테스트 ID 3개가 트리에 없음(실존 = `test_the_execution_tail_price_follows_the_denominator_it_was_produced_with` `test_engine.py:396`).
+- **S2-6** 새 테스트가 사전 지도 수치(RR 1.25→0.50, tail 0.300→0.060, RR 0.923→5.539)를 단언하지 않음.
+- **S3-1** 수수료 `2·rate·adverse` vs 진짜 `rate·(entry+exit)` — LONG 과소·SHORT 과대. **S3-2** targetless ADD 는 실현 cost 재검 없음(`manage_execution.py:6705`). **S3-3** `entry_region_verdict` risk_per_unit 3종(`entry_execution.py:917`·`engine.py:295`·`:1339`). **S3-4** `armed_stop` 을 `sizing_entry` 에만 대조(`:409-412`) — reference 위 무효화가 밴드 안이면 정상 사이징.
+- 권고: ①비용 = fees+2λ ②would_deny 옛 앵커 재현 또는 `baseline_hybrid_*` 개명 ③주석 4곳 정정 ④분모 1개(`stop_distance_quote`).
+
+### safety-auditor (opus) 요지
+
+S0 없음. S1 후보 2건 기각(ADD 스톱 완화 불가 `management.py:300-317,357-361,502` · 체결 게이트 유지 `entry_execution.py:1270-1289`). kill epoch(`engine.py:248,387`, `management.py:242-243,491`)·청산 버퍼/레버리지 캡(`sizing.py:30,378-384,464-467`, `management.py:442-448`)·수량 불증가·위험 감소 경로 무접촉. 새 사유 토큰은 free-form 튜플이라 원장 리더 무영향.
+
+- **S2** ADD 체결 시 재해석이 `intent.target_near_edge is not None` 조건부(`manage_execution.py:6705`) → targetless ADD 는 손익분기 검사 0(옛 1.8 상한은 로그만 `:6797-6811`).
+- **S2** `solve_economic_geometry` 비-total: `__post_init__:226-237` `_positive(r_thesis_quote)`·`:353-354` band_low>band_high 가 ValueError. ADD 에서 `current_stop == worst_fill` 이면 `management.py:286-289` 가 사유 누적 후 `:300` 호출에서 raise(사유 소비는 `:348`). manage 틱 폭발 반경 미확인(`manage_execution.py:6589` try/except 없음).
+- **S2** `geometry_digest` 소비자 0(`engine.py:409`, `management.py:513` 생산 → `ApprovedOrder` 매핑에서 탈락, `RiskDecisionRecord` 부재). `risk/models.py:775-778` 주장 거짓.
+- **S2** `baseline.would_deny` durable sink 없음 → census 생산 불가.
+- **S2** ADD digest 는 `with_sizing` 전(수량 None) vs ENTRY 는 후 — 한 필드 두 의미.
+- **S2(uncertain)** `cost_r` 분모 = `r_armed`(adverse 기준, 큰 쪽) vs 실제 포지션 단위 위험 = sizing 거리 → cost 과소.
+- **S2(uncertain)** `region_span_mult` 가 모듈 상수(4곳)라 `risk.max_fill_risk_drift` 다이얼과 분리 — 지금은 byte-identical, 튜닝 시 이탈.
+- **S3** `management.py:513` `geometry_digest=""` 폴백은 `_text` 가 빈 문자열 거부 → raise. **S3** `GeometryVerdict.WAIT`/`price_outside_entry_region` 도달 불가. 기각: 고아 bootstrap 소비자 없음, 퇴화 밴드 fail-closed(`:396-412`, `feasibility.py:126-127`, `engine.py:155-159`).
+- 권고: targetless ADD 래퍼 제거 · 비-total 경로 INVALID 반환.
