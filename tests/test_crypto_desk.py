@@ -3197,3 +3197,85 @@ def test_engine_perf_uses_the_daily_self_review_win_loss_definition():
     assert perf["expectancy_r"] == perf["avg_net_r"]     # flat 이 있어도 항등 유지
     # 화면도 본전을 숨기지 않는다(승·패만 보여주면 n 과 어긋난다).
     assert "·본전 ${num(x.flat, 0)}" in _ui_source()
+
+
+# ══ S16-b: 결측 + zero fallback census ════════════════════════════════════════
+
+
+def test_missing_funding_is_not_coerced_to_zero_but_observed_zero_is_kept():
+    missing = desk._costs_block({
+        "fees_paid": 2.0,
+        "realized_pnl_gross": 10.0,
+        "funding_pnl": None,
+    })
+    observed_zero = desk._costs_block({
+        "fees_paid": 2.0,
+        "realized_pnl_gross": 10.0,
+        "funding_pnl": 0.0,
+    })
+
+    assert missing["net_after_costs"] is None
+    assert "계측 없음" in missing["net_after_costs_basis"]
+    assert observed_zero["funding_pnl"] == 0.0
+    assert observed_zero["net_after_costs"] == 8.0
+
+
+def test_ui_names_missing_and_preserves_observed_zero():
+    ui = _ui_source()
+
+    assert "const MISSING_DISPLAY = '— / 계측 없음';" in ui
+    assert "function countDisplay(value" in ui and "isNum(value)" in ui
+    assert "function calendarMetricDisplay(" in ui
+    assert "row.observed_zero === true" in ui
+    assert "관측 0" in ui
+    assert "unproducedDisplay(" not in ui
+    assert "brief.today_exit_count === 0" in ui
+    assert "!isNum(brief.today_exit_count)" in ui
+    assert "if (!isNum(used) || !isNum(cap)" in ui
+    assert "countDisplay(today.gate_decisions, '건')" in ui
+
+
+def test_zero_fallbacks_are_limited_to_explicit_counter_initializers():
+    """표시·산술 fallback 0은 금지하고, 카운터·메타데이터 초기값만 allowlist한다."""
+    sources = {
+        path.name: path.read_text(encoding="utf-8")
+        for path in (
+            Path(desk.__file__).with_name("desk_data.py"),
+            Path(desk.__file__),
+            Path(desk.__file__).with_name("desk_ui.html"),
+        )
+    }
+    pattern = re.compile(
+        r"\bor\s+0(?:\.0+)?\b|\|\|\s*0(?:\.0+)?\b|\?\?\s*0(?:\.0+)?\b|"
+        r"\.get\([^\n]*,\s*0(?:\.0+)?\)|\.setdefault\([^\n]*,\s*0(?:\.0+)?\)"
+    )
+    allowed = {
+        "queue_state_counts.get(state_kr, 0)": "시나리오 상태 건수 누적",
+        "counts.get(q, 0)": "품질별 건수 누적",
+        "kinds.get(k, 0)": "아쉬움 유형 건수 누적",
+        'kinds.get("premature_stop", 0)': "관측되지 않은 유형 건수 0",
+        'kinds.get("missed_runner", 0)': "관측되지 않은 유형 건수 0",
+        "queue_count.get(sid, 0)": "전략별 대기 건수 누적",
+        "queue_count.get(spec.strategy_id, 0)": "관측된 전략의 대기 건수 조회",
+        "situations.get(situation_code, 0)": "관리 상황 건수 누적",
+        "actions.get(action_code, 0)": "관리 액션 건수 누적",
+        "verdicts.get(verdict, 0)": "백테스트 판정 건수 누적",
+        'section.setdefault("omitted_count", 0)': "잘린 컨텍스트 건수 메타데이터 초기값",
+    }
+    seen = set()
+    occurrences = []
+    unexpected = []
+    for filename, source in sources.items():
+        for line_number, line in enumerate(source.splitlines(), start=1):
+            if not pattern.search(line):
+                continue
+            matched = [fragment for fragment in allowed if fragment in line]
+            if matched:
+                seen.update(matched)
+                occurrences.append(f"{filename}:{line_number}")
+            else:
+                unexpected.append(f"{filename}:{line_number}: {line.strip()}")
+
+    assert unexpected == []
+    assert seen == set(allowed)
+    assert len(occurrences) == len(allowed) == 11

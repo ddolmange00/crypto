@@ -1075,7 +1075,8 @@ def test_watch_ai_payload_cache_rehydrates_rebuilt_dom() -> None:
     assert "esc(j.text || '').replace" in html  # LLM 문장을 HTML로 직접 주입하지 않는다
     assert "진행봉 preview · 확정봉 병기" in html
     assert "진행봉은 preview이며 방향 점수에 확정 근거처럼 합산하지 않습니다." in html
-    assert "측정 진행 ${Number(m.elapsed_min || 0).toFixed(0)}" in html
+    assert "isNum(m.elapsed_min) && isNum(m.target_min) && isNum(m.progress_pct)" in html
+    assert "` · 측정 진행 ${MISSING_DISPLAY}`" in html
     assert "봇 마지막 저장본" in html
     assert "현재 레벨로 사용하지 않음" in html
     assert "axisQ = { current: '현재', received_only: '수신시각만'" in html

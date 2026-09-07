@@ -24,7 +24,8 @@ import time
 import urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -58,6 +59,7 @@ from auto_trade.observe.models import (
     Timeframe,
 )
 from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
+from auto_trade.observe.us_session import KST, kst_calendar_day, kst_day_bounds, to_new_york
 from auto_trade.observe.sources.binance_rest import BinancePublicRestSource
 from auto_trade.observe.sources.urllib_transport import UrllibPublicRestTransport
 from scripts.llm.ollama_client import (
@@ -672,7 +674,11 @@ def _live_market_snapshot(symbol: str) -> dict:
         "next_funding_at": premium_values.get("next_funding_at") if premium_current else None,
         "open_interest": oi_value if oi_current else None,
         "observed_at": time.time(),
-        "source_time_ms": int(premium.get("time") or 0) or None,
+        "source_time_ms": (
+            int(premium["time"])
+            if isinstance(premium.get("time"), (int, float))
+            else None
+        ),
         "sources": sources,
     }
 
@@ -715,8 +721,6 @@ def _yahoo_quote(ticker: str):
     result = data["chart"]["result"][0]
     meta = result["meta"]
     price = meta.get("regularMarketPrice")
-    offset = meta.get("gmtoffset") or 0
-
     raw_closes = (result.get("indicators", {}).get("quote") or [{}])[0].get("close") or []
     stamps = result.get("timestamp") or []
     pairs = [
@@ -725,7 +729,7 @@ def _yahoo_quote(ticker: str):
     ]
 
     def _day(epoch):
-        return datetime.fromtimestamp(epoch + offset, tz=timezone.utc).date()
+        return to_new_york(datetime.fromtimestamp(epoch, tz=timezone.utc)).date()
 
     last_trade = meta.get("regularMarketTime")
     prev = None
@@ -753,6 +757,7 @@ def _yahoo_quote(ticker: str):
         "change_pct": round(change, 2) if change is not None else None,
         "session_day": session_day,
         "market_open": market_open,
+        "source_time": _desk_time_axis(last_trade),
     }
 
 
@@ -768,7 +773,13 @@ def _us_indices():
         try:
             quote = _yahoo_quote(ticker)
         except Exception:
-            quote = {"price": None, "change_pct": None, "session_day": None, "market_open": None}
+            quote = {
+                "price": None,
+                "change_pct": None,
+                "session_day": None,
+                "market_open": None,
+                "source_time": None,
+            }
         # is_equity = 미장 배너 판정 대상(주식 지수 3종). DXY는 야후가 24h 창(04:00~익일
         # 03:59 UTC)을 regular로 정의해 주말에도 market_open=True — 실측 2026-08-01. 그 값
         # 자체는 참이지만 '미국 주식시장 장중' 판정에 섞으면 배너가 오판한다.
@@ -778,7 +789,11 @@ def _us_indices():
             try:
                 fut = _yahoo_quote(_FUTURES[ticker])
                 if fut.get("price") is not None:
-                    row["futures"] = {"price": fut["price"], "change_pct": fut["change_pct"]}
+                    row["futures"] = {
+                        "price": fut["price"],
+                        "change_pct": fut["change_pct"],
+                        "source_time": fut.get("source_time"),
+                    }
             except Exception:
                 pass
         rows.append(row)
@@ -869,6 +884,7 @@ def _calendar():
             "label": kr.get(e.kind.value, e.label),
             "kind": e.kind.value,
             "at_utc": e.scheduled_at.isoformat(),
+            "time_axis": _desk_time_axis(e.scheduled_at),
             "d_days": round((e.scheduled_at - now).total_seconds() / 86400.0, 1),
         }
         for e in all_events()
@@ -895,7 +911,17 @@ def _news():
                 pub = (item.findtext("pubDate") or "").strip()
                 link = (item.findtext("link") or "").strip()
                 if title:
-                    items.append({"title": title, "published": pub[:16], "link": link, "source": source})
+                    try:
+                        published_at = _desk_time_axis(parsedate_to_datetime(pub))
+                    except (TypeError, ValueError):
+                        published_at = None
+                    items.append({
+                        "title": title,
+                        "published": pub,
+                        "published_time_axis": published_at,
+                        "link": link,
+                        "source": source,
+                    })
                 if len(items) >= 6:
                     break
             if items:
@@ -908,6 +934,8 @@ def _news():
 def _calendar_with_releases(calendar, releases):
     """Decorate local hazard rows with observed facts; never replace ``at_utc``."""
     rows = [dict(row) for row in (calendar or [])]
+    for row in rows:
+        row["time_axis"] = row.get("time_axis") or _desk_time_axis(row.get("at_utc"))
     for release in releases or []:
         kind = str(release.get("kind") or "").lower()
         if kind not in {"cpi", "nfp", "fomc"}:
@@ -946,6 +974,7 @@ def _calendar_with_releases(calendar, releases):
             release_source_url=release.get("source_url"),
             schedule_status=release.get("schedule_status"),
             official_scheduled_at_utc=release.get("official_scheduled_at_utc"),
+            official_time_axis=_desk_time_axis(release.get("official_scheduled_at_utc")),
         )
     return rows or None
 
@@ -984,9 +1013,11 @@ def _macro_surface_rows(releases):
             what_changed = "발표 전 — 공식 실제값을 기다립니다."
         elif consensus is None:
             what_changed = "공식 실제값은 수집됐지만 시장 예상치가 없어 상회·하회 해석을 보류합니다."
+        elif surprise is None:
+            what_changed = "실제값과 시장 예상은 수집됐지만 서프라이즈 값은 계측되지 않았습니다."
         else:
-            direction = "상회" if float(surprise or 0.0) > 0 else (
-                "하회" if float(surprise or 0.0) < 0 else "일치"
+            direction = "상회" if float(surprise) > 0 else (
+                "하회" if float(surprise) < 0 else "일치"
             )
             what_changed = f"실제값이 시장 예상 대비 {direction}했습니다."
         if revision is not None and float(revision) != 0.0:
@@ -1037,6 +1068,11 @@ def _macro_surface_rows(releases):
             "missing_fields": sorted(set(missing)),
             "observational_only": True,
         }
+        row["time_axis"] = _desk_time_axis(
+            row.get("released_at_utc") or row.get("scheduled_at_utc")
+        )
+        row["official_time_axis"] = _desk_time_axis(row.get("official_scheduled_at_utc"))
+        row["received_time_axis"] = _desk_time_axis(row.get("received_at"))
         projected.append(row)
     return projected
 
@@ -1073,6 +1109,7 @@ def markets_payload(reader=None) -> dict:
         macro_releases.get("rows") or []
     )
     calendar = _cached("macro_calendar", 3600.0, _calendar)
+    now = datetime.now(timezone.utc)
     payload = {
         "us_indices": _cached("us_indices", 120.0, _us_indices),
         "macro_capabilities": _macro_capabilities(),
@@ -1087,7 +1124,10 @@ def markets_payload(reader=None) -> dict:
         "public_figures": briefing["public_figures"],
         "briefing_source_health": briefing["source_health"],
         "briefing_as_of": briefing["as_of"],
-        "as_of": datetime.now(timezone.utc).isoformat(),
+        "as_of": now.isoformat(),
+        "as_of_kst": _kst_iso(now),
+        "as_of_time_axis": _desk_time_axis(now),
+        "us_market_time": _desk_time_axis(now),
     }
     failures = {
         section: reason
@@ -1267,7 +1307,7 @@ def trade_extras(reader) -> dict:
         ],
         "recent": [
             {
-                "ts": str(r.get("ts") or "")[11:16],
+                "ts": (_desk_time_axis(r.get("ts")) or {}).get("utc_iso"),
                 "lane": {"entry": "진입", "add": "추매"}.get(r.get("lane"), r.get("lane")),
                 "deny": r.get("verdict") == "deny",
                 "verdict": {"allowed": "승인", "deny": "거절"}.get(r.get("verdict"), r.get("verdict")),
@@ -1295,7 +1335,7 @@ def trade_extras(reader) -> dict:
     }
     recent = [
         {
-            "ts": str(row.get("ts") or "")[:16].replace("T", " "),
+            "ts": (_desk_time_axis(row.get("ts")) or {}).get("utc_iso"),
             "ts_utc": str(row.get("ts") or ""),
             "decision": DECISION_VERDICT_KR.get(row.get("decision"), row.get("decision")),
             "deny": row.get("decision") == "deny",
@@ -1360,7 +1400,7 @@ def trade_extras(reader) -> dict:
     decisions_raw = reader.v3_decisions(10)
     decisions = [
         {
-            "ts": str(row.get("ts") or "")[:16].replace("T", " "),
+            "ts": (_desk_time_axis(row.get("ts")) or {}).get("utc_iso"),
             "symbol": (row.get("position_id") or "").split(":")[2] if (row.get("position_id") or "").count(":") >= 2 else "",
             "situation": SITUATION_KR.get(row.get("situation"), row.get("situation")),
             "action": ACTION_KR.get(row.get("action"), row.get("action")),
@@ -1478,8 +1518,8 @@ def funnel_summary(now: datetime | None = None) -> dict:
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
     now = now.astimezone(timezone.utc)
-    kst_day = daily_review.kst_calendar_day(now)
-    day_start, _day_end = daily_review.kst_day_bounds(kst_day)
+    kst_day = kst_calendar_day(now)
+    day_start, _day_end = kst_day_bounds(kst_day)
     scan_db = _v3_scan_dispositions_db_path()
     risk_db = _v3_risk_decisions_db_path()
     runtime_db = _v3_runtime_db_path()
@@ -1542,21 +1582,21 @@ def funnel_summary(now: datetime | None = None) -> dict:
     first = all_time_snapshot.get("first")
     all_time = all_time_snapshot["window"]
     all_time_computed_at = all_time_snapshot.get("computed_at") or now
-    first_kst_day = daily_review.kst_calendar_day(first) if first is not None else None
+    first_kst_day = kst_calendar_day(first) if first is not None else None
     calendar_days = (kst_day - first_kst_day).days + 1 if first_kst_day is not None else None
     if calendar_days is not None and calendar_days < 1:
         calendar_days = None
     summary = daily_review.decision_funnel_windows(
         today,
         all_time,
-        as_of_kst=now.astimezone(daily_review.KST).isoformat(),
+        as_of_kst=now.astimezone(KST).isoformat(),
         kst_day=kst_day.isoformat(),
         all_time_calendar_days=calendar_days,
         first_observed_kst_day=(first_kst_day.isoformat() if first_kst_day is not None else None),
     )
     summary["all_time_cache"] = {
         "ttl_seconds": _FUNNEL_ALL_TIME_TTL_SECONDS,
-        "as_of_kst": all_time_computed_at.astimezone(daily_review.KST).isoformat(),
+        "as_of_kst": all_time_computed_at.astimezone(KST).isoformat(),
     }
     return summary
 
@@ -1830,8 +1870,9 @@ def briefing_evidence(reader) -> dict:
                     if live_structure_available else "stored_bot_snapshot_fallback"
                 ),
                 "age_minutes": (
-                    round(float(live_structure.get("age_s") or 0.0) / 60.0, 4)
-                    if live_structure_available else _number(snapshot.get("age_min"))
+                    round(float(live_structure["age_s"]) / 60.0, 4)
+                    if live_structure_available and _finite(live_structure.get("age_s"))
+                    else _number(snapshot.get("age_min"))
                 ),
                 "regime": _text(snapshot.get("regime"), 100),
                 "data_health": (
@@ -2517,13 +2558,20 @@ def _zone_item_timeframes(item: dict) -> list[str]:
 
 
 def _zone_item_rank_seconds(item: dict) -> int:
-    """항목이 가진 가장 느린 시간축의 초. 판독 불가는 0(=가장 빠른 쪽)으로 fail-closed."""
-    return max((_tf_seconds(tf) or 0 for tf in _zone_item_timeframes(item)), default=0)
+    """항목이 가진 가장 느린 시간축의 초. 판독 불가는 유효 시간축보다 뒤로 보낸다."""
+    ranks = [rank for tf in _zone_item_timeframes(item) if (rank := _tf_seconds(tf)) is not None]
+    return max(ranks, default=-1)
 
 
 def _zone_representative(members: list[dict]) -> dict:
     """구간의 대표 항목 = 가장 느린 시간축, 동률이면 강도가 큰 쪽(봇 book 의 병합 규칙과 동일)."""
-    return max(members, key=lambda item: (_zone_item_rank_seconds(item), float(item.get("strength") or 0.0)))
+    return max(
+        members,
+        key=lambda item: (
+            _zone_item_rank_seconds(item),
+            float(item["strength"]) if _finite(item.get("strength")) else float("-inf"),
+        ),
+    )
 
 
 def _cluster_live_zones(
@@ -2577,11 +2625,16 @@ def _cluster_live_zones(
             "mid": mid,
             "high": high,
             "distance_pct": round((mid / mark - 1.0) * 100.0, 4),
-            "strength": max(float(item.get("strength") or 0.0) for item in members),
+            "strength": max(
+                (float(item["strength"]) for item in members if _finite(item.get("strength"))),
+                default=None,
+            ),
             # 합류 수 = 근거 개수. 멤버가 이미 교차-TF 병합 레벨이면 그 합류 수를 그대로 더한다.
             "confluence": sum(max(1, int(item.get("confluence") or 1)) for item in members),
-            "timeframes": sorted({tf for item in members for tf in _zone_item_timeframes(item)},
-                                 key=lambda tf: _tf_seconds(tf) or 0),
+            "timeframes": sorted(
+                {tf for item in members for tf in _zone_item_timeframes(item)},
+                key=lambda tf: _tf_seconds(tf) if _tf_seconds(tf) is not None else -1,
+            ),
             "kinds": sorted({str(item.get("kind")) for item in members if item.get("kind")}),
             "source_scopes": sorted({
                 str(item.get("source_scope")) for item in members if item.get("source_scope")
@@ -2615,11 +2668,17 @@ def _live_structure_read(zones: dict, rows_by_tf: dict[str, list[dict]], mark: f
     # 15분 확정봉의 touch/reclaim만 증거로 쓰므로 단기 노이즈가 곧바로 "반등"이 되지 않는다.
     supports = sorted(
         [*(zones.get("micro_supports") or []), *(zones.get("supports") or [])],
-        key=lambda zone: abs(float(zone.get("distance_pct") or 0.0)),
+        key=lambda zone: (
+            abs(float(zone["distance_pct"]))
+            if _finite(zone.get("distance_pct")) else float("inf")
+        ),
     )
     resistances = sorted(
         [*(zones.get("micro_resistances") or []), *(zones.get("resistances") or [])],
-        key=lambda zone: abs(float(zone.get("distance_pct") or 0.0)),
+        key=lambda zone: (
+            abs(float(zone["distance_pct"]))
+            if _finite(zone.get("distance_pct")) else float("inf")
+        ),
     )
     nearest_support = supports[0] if supports else None
     nearest_resistance = resistances[0] if resistances else None
@@ -3093,7 +3152,10 @@ def _direction_inputs_from_klines(rows_by_tf: dict, *, now: float | None = None)
         if value is not None:
             momentum[tf] = value
         target_min = _TF_MINUTES[tf]
-        progress = min(1.0, max(0.0, float(latest.get("progress") or 0.0)))
+        progress = (
+            min(1.0, max(0.0, float(latest["progress"])))
+            if _finite(latest.get("progress")) else None
+        )
         fetched_at = latest.get("fetched_at")
         raw_age_s = now_s - float(fetched_at) if _finite(fetched_at) else None
         age_s = raw_age_s if raw_age_s is not None and math.isfinite(raw_age_s) and raw_age_s >= 0.0 else None
@@ -3115,8 +3177,8 @@ def _direction_inputs_from_klines(rows_by_tf: dict, *, now: float | None = None)
             "closed_value": _rsi14(closed_closes),
             "previous_closed": _rsi14(closed_closes[:-1]) if len(closed_closes) > 15 else None,
             "state": "closed" if latest.get("is_closed") else "forming",
-            "progress_pct": round(progress * 100.0, 1),
-            "elapsed_min": round(progress * target_min, 1),
+            "progress_pct": round(progress * 100.0, 1) if progress is not None else None,
+            "elapsed_min": round(progress * target_min, 1) if progress is not None else None,
             "target_min": target_min,
             "window_start_ms": latest.get("t"),
             "window_end_ms": latest.get("close_ms"),
@@ -3311,9 +3373,13 @@ def _direction_read(momentum: dict, bar_flow: list, levels: dict, plan: dict | N
             closed_basis.add(tf)
         if live_flow:
             state_text = (
-                f"측정 진행 {float(row.get('elapsed_min') or 0.0):.0f}/"
-                f"{float(row.get('target_min') or _TF_MINUTES[tf]):.0f}분 "
-                f"({float(row.get('progress_pct') or 0.0):.0f}%)"
+                (
+                    f"측정 진행 {float(row['elapsed_min']):.0f}/"
+                    f"{float(row['target_min']):.0f}분 "
+                    f"({float(row['progress_pct']):.0f}%)"
+                    if all(_finite(row.get(key)) for key in ("elapsed_min", "target_min", "progress_pct"))
+                    else "측정 진행 — / 계측 없음"
+                )
                 if row.get("state") == "forming"
                 else "확정봉" + (
                     f" · 종료 {float(row['event_age_s']) / 60.0:.1f}분 경과"
@@ -3423,7 +3489,10 @@ def _direction_read(momentum: dict, bar_flow: list, levels: dict, plan: dict | N
             continue
         meta = momentum_meta.get(tf) or {}
         status = (
-            f"진행 {float(meta.get('progress_pct') or 0.0):.0f}%"
+            (
+                f"진행 {float(meta['progress_pct']):.0f}%"
+                if _finite(meta.get("progress_pct")) else "진행 — / 계측 없음"
+            )
             if meta.get("state") == "forming" else "확정"
             if meta.get("state") == "closed" else "시각 미확인"
         )
@@ -3759,8 +3828,8 @@ def observe_extras(symbol: str, reader, tf: str = "15m") -> dict:
     if snapshot:
         bot_regime = REGIME_KR.get(snapshot.get("regime"), snapshot.get("regime"))
     observation_age_min = (
-        float(live_structure.get("age_s") or 0.0) / 60.0
-        if live_structure.get("available") else None
+        float(live_structure["age_s"]) / 60.0
+        if live_structure.get("available") and _finite(live_structure.get("age_s")) else None
     )
     live_quality = live_structure.get("level_book_quality")
     direction = _direction_read(
@@ -3942,8 +4011,8 @@ def _engine_perf(account: dict) -> dict[str, dict]:
             # 본전 건은 기여 0 이므로 승률·패율을 각각 n 으로 나눈다(1−승률 아님) —
             # 그래야 flat 이 있어도 avg_net_r 과의 항등이 유지된다.
             slot["expectancy_r"] = round(
-                (wins / n) * (slot["avg_win_r"] or 0.0)
-                + (losses / n) * (slot["avg_loss_r"] or 0.0), 4,
+                (wins / n) * (slot["avg_win_r"] if wins else 0.0)
+                + (losses / n) * (slot["avg_loss_r"] if losses else 0.0), 4,
             )
             slot["expectancy_note"] = "승률×평균승 + 패율×평균패 — 같은 표본의 분해라 평균 net-R 과 동일값"
         else:
@@ -3980,8 +4049,10 @@ def insights_payload(reader) -> dict:
     # R1 — KILL 래치
     kill = admin.get("kill") or {}
     if kill.get("available") and kill.get("kill_entries"):
+        kill_axis = _desk_time_axis(kill.get("kill_tripped_at"))
+        kill_at = kill_axis["kst_display"] if kill_axis else "— / 계측 없음"
         add("주의", "KILL 래치가 신규 진입을 전부 막고 있습니다",
-            f"사유 {kill.get('kill_reason') or '미확인'} · 발동 {str(kill.get('kill_tripped_at') or '')[:16] or '시각 미확인'} UTC — 이후 게이트 거절이 전부 이 사유로 쌓입니다.",
+            f"사유 {kill.get('kill_reason') or '미확인'} · 발동 {kill_at} — 이후 게이트 거절이 전부 이 사유로 쌓입니다.",
             "해제: manual=자동매매 페이지 '매매 ON' · daily_loss=다음 KST 자정 자동 · 빈도(rate)=윈도 배수 시 자동. (drawdown 축은 2026-08-04 은퇴 — 영구 잠금 설계라 제거)",
             _dials("risk.max_daily_loss_fraction"))
 
@@ -3990,7 +4061,8 @@ def insights_payload(reader) -> dict:
     kinds: dict[str, int] = {}
     for day in (graded.get("recent_days") or []):
         for k, v in (day.get("regret_kinds") or {}).items():
-            kinds[k] = kinds.get(k, 0) + int(v or 0)
+            if isinstance(v, (int, float)):
+                kinds[k] = kinds.get(k, 0) + int(v)
     total_regret = sum(kinds.values())
     if total_regret >= 5:
         premature = kinds.get("premature_stop", 0)
@@ -4009,18 +4081,20 @@ def insights_payload(reader) -> dict:
     # R4 — 게이트 거절 구조
     gate = status.get("gate_telemetry") or {}
     by_reason = [r for r in (gate.get("by_reason") or []) if isinstance(r, dict)]
-    deny_total = sum(int(r.get("count") or 0) for r in by_reason)
-    if by_reason and deny_total:
+    valid_reason_counts = [int(r["count"]) for r in by_reason if isinstance(r.get("count"), (int, float))]
+    deny_total = sum(valid_reason_counts)
+    if by_reason and deny_total and isinstance(by_reason[0].get("count"), (int, float)):
         top = by_reason[0]
         top_kr = gate_reasons_kr(top.get("reasons"))
-        share = int(top.get("count") or 0) / deny_total
+        top_count = int(top["count"])
+        share = top_count / deny_total
         if "symbol_position_exists" in str(top.get("reasons") or "") and share >= 0.5:
             add("제안", "거절의 대부분이 '동일 심볼 포지션 보유' — 후보는 많은데 슬롯이 없습니다",
-                f"누적 거절 {deny_total:,}건 중 {int(top.get('count') or 0):,}건({share * 100:.0f}%)이 이 사유.",
+                f"누적 거절 {deny_total:,}건 중 {top_count:,}건({share * 100:.0f}%)이 이 사유.",
                 "심볼 유니버스 확장 또는 RS 3슬롯 포트폴리오(2026-07-29 확정 설계)의 착수가 진입 기회의 가장 큰 레버입니다.")
         elif "edge_not_selectable" in str(top.get("reasons") or ""):
             add("제안", "거절 1위가 기대값 미달 — 임계 대비 후보 질이 낮습니다",
-                f"누적 거절 {deny_total:,}건 중 {int(top.get('count') or 0):,}건({share * 100:.0f}%) = {top_kr}.",
+                f"누적 거절 {deny_total:,}건 중 {top_count:,}건({share * 100:.0f}%) = {top_kr}.",
                 "기대값 셀 표본이 쌓이기 전 과차단인지 확인할 가치가 있습니다.",
                 _dials("risk.edge_slope"))
 
@@ -4107,7 +4181,7 @@ def llm_review_panel() -> dict:
     rows = reviews.get("reviews") or []
     aggregate = sorted(
         (a for a in (reviews.get("signal_aggregate") or []) if isinstance(a, dict)),
-        key=lambda a: -(a.get("n") or 0),
+        key=lambda a: -a["n"] if isinstance(a.get("n"), (int, float)) else float("inf"),
     )
     out["reviews"] = {
         "count": len(rows),
@@ -4119,20 +4193,24 @@ def llm_review_panel() -> dict:
         ),
     }
 
-    total = shadow.get("total") or 0
-    agree = ((shadow.get("success") or {}).get("true") or 0)
-    fallback = ((shadow.get("fallback") or {}).get("true") or 0)
+    total = shadow.get("total")
+    agree = (shadow.get("success") or {}).get("true")
+    fallback = (shadow.get("fallback") or {}).get("true")
     out["manage_shadow"] = {
         "total": total,
         # 동의율 = 봇의 결정론적 액션과 LLM 제안이 같았던 비율. 낮다고 봇이 틀린 것이 아니다
         # (봇 = 안전선 포함 판정, LLM = 무권한 관측) — 화면 문구가 그 사실을 들고 다닌다.
-        "agree_pct": round(agree / total * 100, 1) if total else None,
+        "agree_pct": (
+            round(agree / total * 100, 1)
+            if isinstance(total, (int, float)) and total > 0 and isinstance(agree, (int, float))
+            else None
+        ),
         "clamp_blocked": fallback,
         "by_action": shadow.get("by_action") or [],
         "by_tier": shadow.get("by_tier") or [],
         "recent": shadow.get("recent") or [],
         "producer": "scripts/llm/ollama_manage_shadow.py → ollama_manage_shadow.sqlite3",
-        "blank_reason": None if total else (
+        "blank_reason": None if isinstance(total, (int, float)) and total > 0 else (
             "관리 섀도우 표본 없음 — 열린 포지션의 관리 판정이 쌓여야 LLM 이 사후 논평합니다."
         ),
     }
@@ -4233,13 +4311,15 @@ def _replay_scorecards() -> dict:
             sid = row.get("strategy_id")
             if not sid:
                 continue
-            closes = row.get("closes") or 0
-            candidates = row.get("candidates") or 0
+            closes = row.get("closes")
+            candidates = row.get("candidates")
             # batch_version 6 개명(실현 청산 곡선 낙폭 — 미실현 미포함). 구판 행은 구 키 폴백.
             dd_fraction = row.get(
                 "max_realized_drawdown_fraction", row.get("max_drawdown_fraction")
             )
-            if closes:
+            if not isinstance(closes, (int, float)) or not isinstance(candidates, (int, float)):
+                verdict = "unmeasured"
+            elif closes:
                 verdict = "measured"
             elif candidates:
                 verdict = "no_entry"     # 후보는 있었으나 트리거/게이트 미통과
@@ -4272,7 +4352,7 @@ def _replay_scorecards() -> dict:
                 "candidates": candidates,
                 # batch_version ≤7 rows: entry_fills = ENTRY+ADD 합산이고 add_fills 키가 없다 —
                 # 없는 값을 0 으로 지어내지 않는다(S01 검수 S2: silent_fallback).
-                "entries": row.get("entry_fills") or 0,
+                "entries": row.get("entry_fills"),
                 "adds": (row.get("add_fills") if "add_fills" in row else None),
                 "entries_include_adds": "add_fills" not in row,
                 "closes": closes,
@@ -4286,7 +4366,12 @@ def _replay_scorecards() -> dict:
     # 재현성 계약상 벽시계를 싣지 않으므로 "최신" 대신 축 판을 정렬 키로 쓴다. 소비자 둘
     # (전략 카드 last_backtest = backtests[0] · LLM 컨텍스트 best = entries[0])이 이 순서를 믿는다.
     for entries in out.values():
-        entries.sort(key=lambda e: -(e.get("batch_version") or 0))
+        entries.sort(
+            key=lambda e: (
+                -e["batch_version"]
+                if isinstance(e.get("batch_version"), (int, float)) else float("inf")
+            )
+        )
     return out
 
 
@@ -4383,7 +4468,13 @@ def strategy_roster(reader) -> dict:
             "history": history.get(spec.strategy_id) or [],
         })
     # 성적순(표본 있는 것 먼저 net-R 내림차순), 무표본은 이름순 뒤
-    rows.sort(key=lambda r: (r["net_r"] is None, -(r["net_r"] or 0), r["id"]))
+    rows.sort(
+        key=lambda r: (
+            r["net_r"] is None,
+            -r["net_r"] if isinstance(r.get("net_r"), (int, float)) else float("inf"),
+            r["id"],
+        )
+    )
     return {"available": True, "count": len(rows), "rows": rows,
             "note": "무기 매니페스트 SSOT 인용 · 성적 = 실체결 net-R 합계(먼지 제외) · 대기 = 시나리오 큐(활성+대기)",
             "perf_note": (
@@ -4398,10 +4489,11 @@ def perf_series(reader) -> dict:
     account = reader.v3_account(50)
     if not account.get("available"):
         return {"available": False}
-    daily = [
+    raw_daily = [
         {"date": d.get("date"), "pnl": d.get("pnl"), "cumulative": d.get("cumulative"), "segment": d.get("segment")}
         for d in (account.get("daily") or [])
     ]
+    daily = kst_calendar_pnl_days(raw_daily, limit=120)
     growth = account.get("growth") or {}
     mtm = account.get("mtm") or {}
     mtm_meta = mtm.get("meta") or {}
@@ -4409,7 +4501,11 @@ def perf_series(reader) -> dict:
     recon = (mtm.get("reconstruction_check") or {})
     return {
         "available": True,
-        "daily": daily[-120:],
+        "daily": daily,
+        "daily_denominator": {
+            "calendar_days": len(daily),
+            "basis": "KST 달력일(무거래일 포함)",
+        },
         "growth_curve": (growth.get("curve") or [])[-240:],
         "growth_benchmark": (growth.get("benchmark_btc") or [])[-240:],
         "underwater": (growth.get("underwater") or [])[-240:],
@@ -4953,7 +5049,8 @@ def _tod_volatility_axis(symbol: str):
     profile = _tod_gk_profile(bars)
     if not profile:
         return []
-    hour = datetime.now(timezone.utc).hour
+    now = datetime.now(timezone.utc)
+    hour = now.hour
     current = profile.get(hour)
     if not _finite(current):
         return []
@@ -4962,13 +5059,23 @@ def _tod_volatility_axis(symbol: str):
         return []
     level = "높은" if raw >= 70 else "낮은" if raw <= 30 else "평범한"
     peak_hour = max(profile, key=lambda h: profile[h])
+    current_axis = _desk_time_axis(now)
+    peak_axis = _desk_time_axis(now.replace(hour=peak_hour, minute=0, second=0, microsecond=0))
+    current_display = (
+        f"{current_axis['kst_display']} · {current_axis['et_display']} {current_axis['et_zone']} · "
+        f"{current_axis['dst_label']}"
+    )
+    peak_display = (
+        f"{peak_axis['kst_display']} · {peak_axis['et_display']} {peak_axis['et_zone']} · "
+        f"{peak_axis['dst_label']}"
+    )
     read = (
-        f"최근 30일 1시간봉의 Garman-Klass 분산을 UTC 시각 24버킷으로 평균한 프로파일에서 "
-        f"현재 {hour:02d}시(UTC)는 {level} 변동성 구간(백분위 {raw:.0f}) · 이 심볼의 최고 변동 "
-        f"시각 = {peak_hour:02d}시 UTC · 문헌 정점 16-17 UTC(Eross 2019 · Hansen 2024, 미국 장중) "
+        f"최근 30일 1시간봉의 Garman-Klass 분산을 내부 24시간 버킷으로 평균한 프로파일에서 "
+        f"현재 {current_display}는 {level} 변동성 구간(백분위 {raw:.0f}) · 이 심볼의 최고 변동 "
+        f"시각 = {peak_display} · 문헌상 미국 장중 정점과 대조 "
         "· 변동성은 방향이 아니라 크기 — 기울기 집계에 넣지 않는다(중립 고정)"
     )
-    return [_axis("시간대 변동성(30d)", f"{hour:02d}시 UTC · 백분위 {raw:.0f}",
+    return [_axis("시간대 변동성(30d)", f"{current_display} · 백분위 {raw:.0f}",
                   read, "neutral", raw=raw,
                   event_time=bars[-1]["close_ms"] / 1000.0,
                   window_start=bars[0]["t"] / 1000.0,
@@ -5124,15 +5231,15 @@ def record_direction_feed(symbol: str, panel: dict) -> int:
 def direction_feed_stats() -> dict:
     """기록 현황(관찰탭 표시용) — 총 행수·최근 기록 시각."""
     if not _DIRECTION_FEED_DB.exists():
-        return {"rows": 0, "last_at": None}
+        return {"available": False, "rows": None, "last_at": None, "reason": "방향 기록 DB — / 계측 없음"}
     conn = sqlite3.connect(f"file:{_DIRECTION_FEED_DB}?mode=ro", uri=True, timeout=2.0)
     try:
         total, last = conn.execute(
             "SELECT COUNT(*), MAX(observed_at) FROM direction_axes"
         ).fetchone()
-        return {"rows": int(total or 0), "last_at": last}
-    except sqlite3.OperationalError:
-        return {"rows": 0, "last_at": None}
+        return {"available": True, "rows": int(total), "last_at": last}
+    except sqlite3.OperationalError as exc:
+        return {"available": False, "rows": None, "last_at": None, "reason": f"방향 기록 읽기 실패: {exc}"}
     finally:
         conn.close()
 
@@ -6670,7 +6777,165 @@ def _utc_now() -> datetime:
 
 
 def _kst_iso(moment: datetime) -> str:
-    return moment.astimezone(timezone(timedelta(hours=9))).isoformat(timespec="seconds")
+    return moment.astimezone(KST).isoformat(timespec="seconds")
+
+
+def _coerce_desk_instant(value) -> datetime | None:
+    """Normalize a source instant to aware UTC; missing/invalid stays missing."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        instant = value
+    elif isinstance(value, (int, float)):
+        try:
+            instant = datetime.fromtimestamp(float(value), tz=timezone.utc)
+        except (OSError, OverflowError, ValueError):
+            return None
+    else:
+        text = str(value).strip()
+        if not text:
+            return None
+        try:
+            instant = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if instant.tzinfo is None or instant.utcoffset() is None:
+        instant = instant.replace(tzinfo=timezone.utc)
+    return instant.astimezone(timezone.utc)
+
+
+def _desk_time_axis(value) -> dict | None:
+    """One Desk time contract: KST display, NY civil time/DST, UTC audit only."""
+    instant = _coerce_desk_instant(value)
+    if instant is None:
+        return None
+    kst = instant.astimezone(KST)
+    et = to_new_york(instant)
+    dst_active = bool(et.dst())
+    return {
+        "kst_iso": kst.isoformat(timespec="seconds"),
+        "kst_display": kst.strftime("%Y-%m-%d %H:%M KST"),
+        "et_iso": et.isoformat(timespec="seconds"),
+        "et_display": et.strftime("%Y-%m-%d %H:%M"),
+        "et_zone": et.tzname(),
+        "dst": dst_active,
+        "dst_label": "DST 적용" if dst_active else "DST 미적용",
+        "utc_iso": instant.isoformat(timespec="seconds"),
+    }
+
+
+def kst_calendar_performance_days(
+    rows: list[dict] | tuple[dict, ...],
+    *,
+    end_day: date | str | None = None,
+    days: int = 7,
+) -> list[dict]:
+    """Return a KST window, separating pre-ledger missing days from observed zeroes."""
+    if days < 1:
+        raise ValueError("days must be positive")
+    if end_day is None:
+        resolved_end = kst_calendar_day(_utc_now())
+    elif isinstance(end_day, date):
+        resolved_end = end_day
+    else:
+        resolved_end = date.fromisoformat(str(end_day))
+    by_day = {}
+    for row in rows:
+        if not isinstance(row, dict) or not row.get("date"):
+            continue
+        try:
+            day = date.fromisoformat(str(row["date"]))
+        except ValueError:
+            continue
+        if day <= resolved_end:
+            by_day[day] = row
+    first_observed_day = min(by_day) if by_day else None
+    result = []
+    for offset in range(days):
+        day = resolved_end - timedelta(days=offset)
+        source = by_day.get(day)
+        if source is None:
+            observed = first_observed_day is not None and day >= first_observed_day
+            result.append({
+                "date": day.isoformat(),
+                "count": 0 if observed else None,
+                "net_r_sum": 0.0 if observed else None,
+                "observed_zero": observed,
+            })
+        else:
+            count = source.get("count")
+            net_r_sum = source.get("net_r_sum")
+            result.append({
+                "date": day.isoformat(),
+                "count": count,
+                "net_r_sum": net_r_sum,
+                "observed_zero": count == 0 and net_r_sum == 0,
+            })
+    return result
+
+
+def kst_calendar_pnl_days(
+    rows: list[dict] | tuple[dict, ...],
+    *,
+    end_day: date | str | None = None,
+    limit: int = 120,
+) -> list[dict]:
+    """Fill internal gaps and trailing no-trade days in a KST daily PnL series."""
+    if limit < 1:
+        raise ValueError("limit must be positive")
+    if end_day is None:
+        resolved_end = kst_calendar_day(_utc_now())
+    elif isinstance(end_day, date):
+        resolved_end = end_day
+    else:
+        resolved_end = date.fromisoformat(str(end_day))
+    parsed = []
+    for row in rows:
+        if not isinstance(row, dict) or not row.get("date"):
+            continue
+        try:
+            day = date.fromisoformat(str(row["date"]))
+        except ValueError:
+            continue
+        if day <= resolved_end:
+            parsed.append((day, row))
+    if not parsed:
+        return []
+    by_day = {day: row for day, row in parsed}
+    start = max(min(by_day), resolved_end - timedelta(days=limit - 1))
+    carry = next(
+        (
+            row.get("cumulative")
+            for day, row in sorted(parsed, key=lambda item: item[0], reverse=True)
+            if day < start and isinstance(row.get("cumulative"), (int, float))
+        ),
+        None,
+    )
+    result = []
+    day = start
+    while day <= resolved_end:
+        source = by_day.get(day)
+        if source is None:
+            result.append({
+                "date": day.isoformat(),
+                "pnl": 0.0,
+                "cumulative": carry,
+                "segment": None,
+                "observed_zero": True,
+            })
+        else:
+            cumulative = source.get("cumulative")
+            if isinstance(cumulative, (int, float)):
+                carry = cumulative
+            result.append({
+                "date": day.isoformat(),
+                "pnl": source.get("pnl"),
+                "cumulative": cumulative,
+                "segment": source.get("segment"),
+                "observed_zero": source.get("pnl") == 0,
+            })
+        day += timedelta(days=1)
+    return result
 
 
 def _symbol_of_position(position_id) -> str | None:
@@ -6844,7 +7109,7 @@ def manage_decision_mix(*, now: datetime | None = None, learning_db: Path | None
     """
     db = Path(learning_db) if learning_db is not None else _LEARNING_DB
     moment = now or _utc_now()
-    kst_day = moment.astimezone(timezone(timedelta(hours=9))).date().isoformat()
+    kst_day = kst_calendar_day(moment).isoformat()
     out: dict = {"available": False, "reason": None, "kst_day": kst_day,
                  "total": 0, "by_situation": [], "by_action": []}
     if not db.exists():
@@ -6871,11 +7136,14 @@ def manage_decision_mix(*, now: datetime | None = None, learning_db: Path | None
     actions: dict[str, int] = {}
     total = 0
     for situation, action, count in rows:
-        total += int(count or 0)
+        if not isinstance(count, (int, float)):
+            continue
+        count_value = int(count)
+        total += count_value
         situation_code = "unreadable" if situation is None else str(situation)
         action_code = "unreadable" if action is None else str(action)
-        situations[situation_code] = situations.get(situation_code, 0) + int(count or 0)
-        actions[action_code] = actions.get(action_code, 0) + int(count or 0)
+        situations[situation_code] = situations.get(situation_code, 0) + count_value
+        actions[action_code] = actions.get(action_code, 0) + count_value
     unreadable = "판독 불가(손상 기록)"
     out.update({
         "available": True,
@@ -7060,9 +7328,15 @@ def _context_replay(moment: datetime) -> dict:
     # 격자 관리이지만 ENTRY+ADD 분모가 섞였고, 판 <=6 은 매뉴얼-only라 관리 축도 다르므로
     # 모두 stale 표기한다. 같은 그룹 안에서만 net-R 로 정렬한다.
     for row in rows:
-        row["stale_axis"] = (row.get("batch_version") or 0) < _CURRENT_BATCH_VERSION
+        row["stale_axis"] = (
+            not isinstance(row.get("batch_version"), (int, float))
+            or row["batch_version"] < _CURRENT_BATCH_VERSION
+        )
     rows.sort(key=lambda row: (
-        row["stale_axis"], row["net_r"] is None, -(row["net_r"] or 0.0), str(row["id"]),
+        row["stale_axis"],
+        row["net_r"] is None,
+        -row["net_r"] if isinstance(row.get("net_r"), (int, float)) else float("inf"),
+        str(row["id"]),
     ))
     stale_rows = sum(1 for row in rows if row["stale_axis"])
     return {

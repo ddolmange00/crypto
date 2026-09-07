@@ -825,6 +825,11 @@ textarea { border-radius: 2px; background: var(--surface-3); font-size: .76rem; 
    공통 규약: 값이 없으면 API 가 실은 *_reason 을 그 자리에 적는다(빈칸·'—' 로 숨기지 않는다).
    그래서 "사유" 자체가 1급 표시 요소이고 아래 .why 가 그 슬롯이다. */
 .why { color: var(--tertiary); font: .61rem/1.4 var(--sans); font-style: normal; }
+.missing { color: var(--tertiary); font-style: normal; }
+.observed-zero { color: var(--secondary); font-size: .82em; }
+.time-audit { margin-top: .35rem; color: var(--tertiary); font: .58rem/1.45 var(--mono); }
+.time-audit > summary { cursor: pointer; }
+.time-audit .audit-body { margin-top: .25rem; padding-left: .5rem; border-left: 1px solid var(--sep); }
 td .why, .kv .why { display: inline-block; max-width: 24ch; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 .sub { color: var(--tertiary); font: .61rem/1.3 var(--mono); }
@@ -1102,27 +1107,28 @@ const SYMS = ['BTCUSDT','ETHUSDT','SOLUSDT','XRPUSDT','BNBUSDT','DOGEUSDT'];
 const TF_KR = { '1m': '1분', '3m': '3분', '5m': '5분', '15m': '15분', '1h': '1시간', '4h': '4시간' };
 const TF_MS = { '1m': 60000, '3m': 180000, '5m': 300000, '15m': 900000, '1h': 3600000, '4h': 14400000 };
 const TV_INTERVAL = { '1m': '1', '3m': '3', '5m': '5', '15m': '15', '1h': '60', '4h': '240' };
+const MISSING_DISPLAY = '— / 계측 없음';
 
 function toast(msg) {
   const el = $('toast'); el.textContent = msg; el.classList.add('on');
   clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('on'), 3600);
 }
 function pct(x, digits = 2) {
-  if (x === null || x === undefined || isNaN(x)) return '—';
+  if (x === null || x === undefined || isNaN(x)) return MISSING_DISPLAY;
   const n = Number(x); const cls = n > 0 ? 'r' : (n < 0 ? 'f' : '');
   return `<span class="${cls}">${n > 0 ? '+' : ''}${n.toFixed(digits)}%</span>`;
 }
 function num(x, digits = 2) {
-  return (x === null || x === undefined || isNaN(x)) ? '—'
+  return (x === null || x === undefined || isNaN(x)) ? MISSING_DISPLAY
     : Number(x).toLocaleString(undefined, { maximumFractionDigits: digits });
 }
 function fmtR(x) {
-  if (x === null || x === undefined) return '—';
+  if (x === null || x === undefined) return MISSING_DISPLAY;
   const n = Number(x); const cls = n > 0 ? 'r' : (n < 0 ? 'f' : '');
   return `<span class="${cls}">${n > 0 ? '+' : ''}${n.toFixed(2)}R</span>`;
 }
 function fmtQuote(x) {
-  if (x === null || x === undefined) return '미확인';
+  if (x === null || x === undefined) return MISSING_DISPLAY;
   const n = Number(x); const cls = n > 0 ? 'r' : (n < 0 ? 'f' : '');
   return `<span class="${cls}">${n > 0 ? '+' : ''}${n.toLocaleString(undefined, { maximumFractionDigits: 2 })}</span>`;
 }
@@ -1138,32 +1144,42 @@ function cell(k, v, hero) {
   return `<div class="cell"><span class="k">${k}</span><span class="v${hero ? ' hero' : ''}">${v}</span></div>`;
 }
 function fmtTtl(m) {
-  if (m == null) return '—';
+  if (m == null) return MISSING_DISPLAY;
   if (m < 0) return '<span class="f">만료</span>';
   if (m > 100000) return '무기한';
   return Math.round(m) + '분';
 }
-function pad2(n) { return String(n).padStart(2, '0'); }
-function fmtUtcShort(iso) {
-  // 표시 = KST (2026-09-03 대표님: "시간도 한국시간 기준으로"). 함수명은 호출부 보존용.
-  // 무TZ 문자열은 원장 규약상 UTC 다(리더가 observed_at UTC 를 'YYYY-MM-DD HH:MM' 로 자름).
-  if (!iso) return '';
-  const s = String(iso);
-  const hasTz = /Z$|[+-]\d{2}:?\d{2}$/.test(s);
-  const t = Date.parse(hasTz ? s : s.replace(' ', 'T') + 'Z');
-  if (!isFinite(t)) return s.slice(0, 16).replace('T', ' ') + ' UTC';
-  const d = new Date(t + 9 * 3600 * 1000);
-  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())} ` +
-    `${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())} KST`;
+function fmtDeskTime(value, options) {
+  options = options || {};
+  if (value === null || value === undefined || value === '') return MISSING_DISPLAY;
+  let source = value;
+  if (typeof source === 'number' && Math.abs(source) < 1e12) source *= 1000;
+  if (typeof source === 'string') {
+    source = source.trim();
+    if (!/(?:Z|[+-]\d{2}:?\d{2})$/i.test(source)) return MISSING_DISPLAY;
+    source = source.replace(' ', 'T');
+  }
+  const instant = new Date(source);
+  if (!isFinite(instant.getTime())) return MISSING_DISPLAY;
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: options.seconds ? '2-digit' : undefined,
+    hourCycle: 'h23',
+  }).formatToParts(instant).map(part => [part.type, part.value]));
+  const date = `${parts.year}-${parts.month}-${parts.day}`;
+  if (options.dateOnly) return `${date} KST`;
+  const clock = `${parts.hour}:${parts.minute}${options.seconds ? ':' + parts.second : ''}`;
+  if (options.timeOnly) return `${clock} KST`;
+  return `${date} ${clock} KST`;
 }
-function minsSinceUtc(iso) {
+function minsSince(iso) {
   if (!iso) return null;
   const t = Date.parse(iso);
   if (!isFinite(t)) return null;
   return Math.max(0, Math.round((Date.now() - t) / 60000));
 }
 function fmtHeld(min) {
-  if (min == null) return '미확인';
+  if (min == null) return MISSING_DISPLAY;
   if (min < 60) return min + '분';
   const h = Math.floor(min / 60);
   if (h < 48) return h + '시간';
@@ -1177,9 +1193,32 @@ function emptyState(title, body, ctaHtml) {
    API 는 못 만든 칸마다 ``*_reason`` 을 함께 싣는다. 화면은 그 사유를 **그대로 보여준다** —
    '—'·빈칸으로 접으면 "왜 없는지"가 사라지고 조용한 폴백이 된다(§3-O②⑤). */
 function whyText(reason, fallback) {
-  return `<span class="why" title="${esc(reason || fallback || '사유 미기재')}">${esc(reason || fallback || '사유 미기재')}</span>`;
+  const detail = reason || fallback || '사유 미기재';
+  return `<span class="why missing" title="${esc(detail)}">${MISSING_DISPLAY} · ${esc(detail)}</span>`;
 }
 function isNum(x) { return x !== null && x !== undefined && isFinite(Number(x)); }
+function countDisplay(value, suffix = '') {
+  return isNum(value) ? `${num(value, 0)}${suffix}` : `<span class="missing">${MISSING_DISPLAY}</span>`;
+}
+function calendarMetricDisplay(row, key, formatter) {
+  if (!row) return `<span class="missing">${MISSING_DISPLAY}</span>`;
+  if (row.observed_zero === true) {
+    return `${formatter(0)} <span class="observed-zero">관측 0</span>`;
+  }
+  return isNum(row[key]) ? formatter(row[key]) : `<span class="missing">${MISSING_DISPLAY}</span>`;
+}
+function timeAxisText(axis) {
+  if (!axis || !axis.kst_display || !axis.et_display || !axis.et_zone || !axis.dst_label) {
+    return `<span class="missing">${MISSING_DISPLAY}</span>`;
+  }
+  return `${esc(axis.kst_display)} · ${esc(axis.et_display)} ${esc(axis.et_zone)} · ${esc(axis.dst_label)}`;
+}
+function timeAuditFold(axis, source) {
+  const raw = axis && axis.utc_iso ? esc(axis.utc_iso) : MISSING_DISPLAY;
+  return `<details class="time-audit" data-fold="time-audit-${esc(source || 'unknown')}"><summary>원천·시각·결측 감사</summary>` +
+    `<div class="audit-body">원천 ${esc(source || '미기재')} · UTC 원문 ${raw} · ` +
+    `KST ${axis && axis.kst_iso ? esc(axis.kst_iso) : MISSING_DISPLAY} · ET ${axis && axis.et_iso ? esc(axis.et_iso) : MISSING_DISPLAY}</div></details>`;
+}
 /* |R| 이 이 값을 넘으면 per_unit_risk(R 분모)가 극소인 '먼지' 포지션 신호다 — 계산 오류가
    아니라 데이터 해석이므로 값을 숨기지 않고 배지로 읽는 법을 같이 준다. */
 const R_DUST_LIMIT = 20;
@@ -1198,7 +1237,7 @@ function distCell(pctValue, rValue, reason) {
   if (!isNum(pctValue) && !isNum(rValue)) return whyText(reason, '거리 미산출');
   const p = isNum(pctValue)
     ? `<span class="${Number(pctValue) < 0 ? 'f' : ''}">${Number(pctValue) > 0 ? '+' : ''}${Number(pctValue).toFixed(2)}%</span>`
-    : '<span class="sub">%미산출</span>';
+    : `<span class="sub">${MISSING_DISPLAY} · % 미산출</span>`;
   const r = isNum(rValue) ? fmtR(rValue) : whyText(reason, 'R 환산 불가');
   return `${p} <span class="sub">${r}</span>`;
 }
@@ -1252,8 +1291,8 @@ function costsCard(costs, tier) {
 function funnelMetric(metric) {
   metric = metric || {};
   const shown = metric.display || '— / 계측 없음';
-  const valid = metric.valid_n == null ? '—' : num(metric.valid_n, 0);
-  const missing = metric.missing_n == null ? '—' : num(metric.missing_n, 0);
+  const valid = metric.valid_n == null ? MISSING_DISPLAY : num(metric.valid_n, 0);
+  const missing = metric.missing_n == null ? MISSING_DISPLAY : num(metric.missing_n, 0);
   const reason = metric.reason ? ` · ${esc(metric.reason)}` : '';
   return `<span>${esc(shown)}</span><i>유효 n ${valid} · 결측 n ${missing}${reason}</i>`;
 }
@@ -1274,13 +1313,14 @@ function funnelCard(fn, opts) {
   const denominator = fn.calendar_day_denominator || {};
   const span = [
     fn.kst_day ? `오늘 ${esc(fn.kst_day)} KST` : '',
-    fn.as_of_kst ? `집계 ${esc(String(fn.as_of_kst).slice(0, 16).replace('T', ' '))} KST` : '',
+    fn.as_of_kst ? `집계 ${esc(fmtDeskTime(fn.as_of_kst))}` : '',
     `전기간 분모 ${esc(denominator.all_time_display || '— / 계측 없음')}일 · ${esc(denominator.basis || 'KST 달력일')}`,
   ]
     .filter(Boolean).join(' · ');
   return `<div class="card ${opts.tier || 't2'}"><h3>${head}</h3>` +
     `<div class="funnel">${cells.join('')}</div>` +
-    `<div class="fnote">${esc(fn.unit_note || '')}${span ? '<br>' + span : ''}</div></div>`;
+    `<div class="fnote">${esc(fn.unit_note || '')}${span ? '<br>' + span : ''}<br>` +
+    `결측 표시: <span class="missing">${MISSING_DISPLAY}</span></div></div>`;
 }
 
 /* ── routing: 허브 시작 + 페이지 셸 ── */
@@ -1395,7 +1435,12 @@ async function loadRoster() {
       cell('가동 중', rows.filter(x => x.active).length + '종') +
       cell('성적 표본 보유', withPerf.length + '종') +
       (best ? cell('기여 1위', `<span style="font-size:14px">${esc(best.name)}</span> ${fmtR(best.net_r)}`) : '') +
-      cell('대기 도면', rows.reduce((a, x) => a + (x.queued || 0), 0) + '건');
+      cell('대기 도면', (() => {
+        const measured = rows.filter(x => isNum(x.queued));
+        return measured.length === rows.length
+          ? measured.reduce((sum, x) => sum + Number(x.queued), 0) + '건'
+          : `${MISSING_DISPLAY} (${measured.length}/${rows.length}건 유효)`;
+      })());
     const btCells = (bts) => {
       if (!bts || !bts.length) return '<span style="color:var(--tertiary)">배치 성적 없음 — Replay Lab에서 전략 배치를 돌리면 여기에 붙습니다.</span>';
       // 어떤 관리로 채점된 성적인가 — 매뉴얼 id(+스텝 수)와 채점 권한. 매뉴얼은 있는데 모드가 없는
@@ -1423,7 +1468,7 @@ async function loadRoster() {
       return bts.map(t => {
         if (t.verdict === 'measured') {
           const warn = (t.warnings || []).includes('small_sample') ? ' <span style="color:var(--tertiary)">·표본부족</span>' : '';
-          return `<div class="line"><span style="font-family:var(--mono);font-size:11px;color:var(--tertiary)">${esc(t.dataset)}</span> — ${esc(t.closes)}청산 · 승률 ${t.win_rate_pct != null ? esc(t.win_rate_pct) + '%' : '—'} · ${fmtR(t.net_r)} · PF ${t.profit_factor != null ? Number(t.profit_factor).toFixed(2) : '—'}${t.max_dd_pct != null ? ' · MDD ' + esc(t.max_dd_pct) + '%' : ''}${warn}${manualLabel(t)}${holdoutLabel(t)}</div>`;
+          return `<div class="line"><span style="font-family:var(--mono);font-size:11px;color:var(--tertiary)">${esc(t.dataset)}</span> — ${esc(t.closes)}청산 · 승률 ${t.win_rate_pct != null ? esc(t.win_rate_pct) + '%' : MISSING_DISPLAY} · ${fmtR(t.net_r)} · PF ${t.profit_factor != null ? Number(t.profit_factor).toFixed(2) : MISSING_DISPLAY}${t.max_dd_pct != null ? ' · MDD ' + esc(t.max_dd_pct) + '%' : ''}${warn}${manualLabel(t)}${holdoutLabel(t)}</div>`;
         }
         if (t.verdict === 'no_entry')
           return `<div class="line"><span style="font-family:var(--mono);font-size:11px;color:var(--tertiary)">${esc(t.dataset)}</span> — <span style="color:var(--secondary)">조건 발생 ${esc(t.candidates)}건, 진입 0 (트리거·게이트 미통과)</span></div>`;
@@ -1441,7 +1486,7 @@ async function loadRoster() {
           h.manage_mode === 'playbook_only' ? '매뉴얼 전용'
             : (h.manage_mode || '채점모드 미기재(구 기록)'),
         ].filter(Boolean).join(' · ');
-        return `<div class="line"><span style="font-family:var(--mono);font-size:11px;color:var(--tertiary)">${esc((h.at || '').slice(0, 16).replace('T', ' '))} · 코드 ${esc(h.source_sha)}</span> — ${esc(h.dataset)}${h.step ? ' · ' + esc(h.step) + '틱' : ''} — ${perf} <span style="font-size:11px;color:var(--tertiary)">· ${esc(scoring)}</span></div>`;
+        return `<div class="line"><span style="font-family:var(--mono);font-size:11px;color:var(--tertiary)">${esc(fmtDeskTime(h.at))} · 코드 ${esc(h.source_sha)}</span> — ${esc(h.dataset)}${h.step ? ' · ' + esc(h.step) + '틱' : ''} — ${perf} <span style="font-size:11px;color:var(--tertiary)">· ${esc(scoring)}</span></div>`;
       }).join('');
     };
     const briefRow = (x) => {
@@ -1473,19 +1518,19 @@ async function loadRoster() {
       <td><div style="font-weight:600">${esc(x.name)} <span style="color:var(--tertiary);font-size:11px">▸</span></div><div style="font-family:var(--mono);font-size:10.5px;color:var(--tertiary)">${esc(x.id)}</div></td>
       <td>${esc(x.family)}</td><td>${esc(x.style)}</td><td style="white-space:nowrap">${esc(x.sides)}</td>
       <td style="color:var(--secondary)">${esc(x.regimes)}</td>
-      <td>${x.n ? x.n + '건' + (x.low_sample ? '<span style="color:var(--tertiary)"> ·표본부족</span>' : '') : '<span style="color:var(--tertiary)">—</span>'}</td>
-      <td>${x.win_pct != null ? x.win_pct + '%' : '—'}</td>
+      <td>${countDisplay(x.n, '건')}${x.n > 0 && x.low_sample ? '<span style="color:var(--tertiary)"> ·표본부족</span>' : ''}</td>
+      <td>${x.win_pct != null ? x.win_pct + '%' : MISSING_DISPLAY}</td>
       <td>${x.n ? `<span class="r">${num(x.wins, 0)}</span><span class="sub">·</span><span class="f">${num(x.losses, 0)}</span>`
               + (x.flat ? `<span class="sub" title="본전 청산(net-R 0) — 승도 패도 아니라 평균 승/패에서 제외">·본전 ${num(x.flat, 0)}</span>` : '')
-            : '<span class="sub">—</span>'}</td>
-      <td>${x.net_r != null ? fmtR(x.net_r) : '—'}</td>
+            : `<span class="sub">${MISSING_DISPLAY}</span>`}</td>
+      <td>${x.net_r != null ? fmtR(x.net_r) : MISSING_DISPLAY}</td>
       <td>${isNum(x.avg_net_r) ? fmtR(x.avg_net_r) : whyText(x.perf_reason, '표본 0건')}</td>
       <td>${isNum(x.payoff) ? Number(x.payoff).toFixed(2)
               : (x.payoff_reason ? whyText(x.payoff_reason)
                  : `<span class="why" title="${esc(x.perf_reason || '표본 0건')}">동일 사유</span>`)}</td>
       <td${x.expectancy_note ? ` title="${esc(x.expectancy_note)}"` : ''}>${isNum(x.expectancy_r) ? fmtR(x.expectancy_r)
               : `<span class="why" title="${esc(x.perf_reason || '표본 0건')}">동일 사유</span>`}</td>
-      <td>${x.queued ? x.queued + '건' : '—'}</td>
+      <td>${countDisplay(x.queued, '건')}</td>
       <td>${x.active ? '<span class="chip good">가동</span>'
           : x.observe_only ? '<span class="chip" title="PASSIVE_OBSERVE — 탐지·원장 기록은 계속, 진입만 하지 않음(2026-09-05 로스터)">관측 전용</span>'
           : `<span class="chip dim" title="${esc(x.disabled_reason || '')}">비활성</span>`}</td></tr>` + briefRow(x)).join('');
@@ -1580,11 +1625,11 @@ function renderStatus(s) {
     }
     return;
   }
-  const bot = s.bot_alive === null ? '미확인' : (s.bot_alive ? '가동' : '정지');
-  const botFull = s.bot_alive === null ? '미확인' : (s.bot_alive ? '가동 중' : '정지');
+  const bot = s.bot_alive == null ? MISSING_DISPLAY : (s.bot_alive ? '가동' : '정지');
+  const botFull = s.bot_alive == null ? MISSING_DISPLAY : (s.bot_alive ? '가동 중' : '정지');
   // kill_active === null = "미확인"(판독 실패) — '해제'로 위장하지 않는다 (codex T2 S1, statusChips와 동일 계약).
-  const kill = s.kill_active === null ? '미확인' : (s.kill_active ? (s.kill_reason || '활성') : '해제');
-  const pos = s.open_positions === null ? '?' : s.open_positions;
+  const kill = s.kill_active == null ? MISSING_DISPLAY : (s.kill_active ? (s.kill_reason || '활성') : '해제');
+  const pos = s.open_positions == null ? null : s.open_positions;
   // 자동매매 토글 = 봇 수명주기의 SSOT. 버튼은 "다음에 무엇이 일어나는가"가 아니라 "지금 무엇인가"를
   // 보여준다 — ON 인데 봇이 정지면 그 불일치를 숨기지 않고 그대로 띄운다(다음 앱 기동이 복원한다).
   const at = document.getElementById('autotrade-toggle');
@@ -1603,7 +1648,7 @@ function renderStatus(s) {
     hubSt.innerHTML =
       `<span>봇 <b>${esc(botFull)}</b></span>` +
       `<span>KILL ${s.kill_active ? '<span class="bad">' + esc(kill) + '</span>' : '<b>' + esc(kill) + '</b>'}</span>` +
-      `<span>포지션 <b>${esc(pos === '?' ? '미확인' : pos + '개')}</b></span>`;
+      `<span>포지션 <b>${pos == null ? MISSING_DISPLAY : esc(pos + '개')}</b></span>`;
   }
   if (topSt) {
     topSt.innerHTML = `<span class="atlas-mode">PAPER-SHADOW</span>` +
@@ -1616,10 +1661,10 @@ function renderStatus(s) {
   let severe = false;
   if (s.kill_active) {
     severe = true;
-    const held = minsSinceUtc(s.kill_tripped_at);
+    const held = minsSince(s.kill_tripped_at);
     parts.push(`<span class="tag">KILL</span>`);
     parts.push(`<span>${esc(s.kill_reason || '활성')}${held != null ? ' · ' + esc(fmtHeld(held)) + ' 유지' : ''}</span>`);
-    if (s.kill_tripped_at) parts.push(`<span class="muted">${esc(fmtUtcShort(s.kill_tripped_at))}</span>`);
+    if (s.kill_tripped_at) parts.push(`<span class="muted">${esc(fmtDeskTime(s.kill_tripped_at))}</span>`);
   }
   if (s.bot_alive === false) {
     severe = true;
@@ -1644,12 +1689,12 @@ function renderStatus(s) {
   void severe;
 }
 function statusChips(s) {
-  if (!s) return '<span class="chip dim">상태 미확인</span>';
-  const bot = s.bot_alive === null ? '<span class="chip dim">봇 미확인</span>'
+  if (!s) return `<span class="chip dim">상태 ${MISSING_DISPLAY}</span>`;
+  const bot = s.bot_alive == null ? `<span class="chip dim">봇 ${MISSING_DISPLAY}</span>`
     : (s.bot_alive ? '<span class="chip good">봇 가동</span>' : '<span class="chip dim">봇 정지</span>');
-  const kill = s.kill_active === null ? '<span class="chip dim">KILL 미확인</span>'
+  const kill = s.kill_active == null ? `<span class="chip dim">KILL ${MISSING_DISPLAY}</span>`
     : (s.kill_active ? `<span class="chip bad">KILL ${esc(s.kill_reason || '활성')}</span>` : '<span class="chip">KILL 해제</span>');
-  const pos = `<span class="chip">포지션 ${esc(s.open_positions === null ? '미확인' : s.open_positions + '개')}</span>`;
+  const pos = `<span class="chip">포지션 ${s.open_positions == null ? MISSING_DISPLAY : esc(s.open_positions + '개')}</span>`;
   return bot + ' ' + kill + ' ' + pos;
 }
 async function refresh() {
@@ -1665,8 +1710,7 @@ setInterval(whenVisible(refresh), 7000);
    임계 근거: /api/status 폴링 7초 → ≤20초(≈2주기+여유)=실시간 · ≤60초=지연 · 초과=두절. */
 let lastFetchOkAt = null;
 function tickKstClock() {
-  const now = new Date(Date.now() + 9 * 3600 * 1000);
-  const hh = `${pad2(now.getUTCHours())}:${pad2(now.getUTCMinutes())}:${pad2(now.getUTCSeconds())}`;
+  const hh = fmtDeskTime(new Date(), {timeOnly:true, seconds:true});
   const age = lastFetchOkAt == null ? null : Math.round((Date.now() - lastFetchOkAt) / 1000);
   // 폰 폭(≤36rem)은 topbar 에 칩·워드마크와 공존할 자리가 없어 압축 표기(390px 실측).
   const compact = typeof window.matchMedia === 'function'
@@ -1679,7 +1723,7 @@ function tickKstClock() {
       ? `<span class="fresh${cls}">·${age}초</span>`
       : `<span class="fresh${cls}">${word} · ${age}초 전</span>`;
   }
-  document.querySelectorAll('[data-kst-clock]').forEach(el => { el.innerHTML = `KST ${hh} ${fresh}`; });
+  document.querySelectorAll('[data-kst-clock]').forEach(el => { el.innerHTML = `${hh} ${fresh}`; });
 }
 setInterval(whenVisible(tickKstClock), 1000);
 tickKstClock();
@@ -1768,22 +1812,22 @@ function renderMacroCalendar(events, guide) {
   guide = guide || {};
   const list = events || [];
   const now = new Date();
-  const base = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + calOffset, 1));
-  const y = base.getUTCFullYear(), mo = base.getUTCMonth(); // UTC 월 (일정 at_utc 정합)
+  const todayKst = fmtDeskTime(now, {dateOnly:true}).slice(0, 10);
+  const [todayY, todayM, todayD] = todayKst.split('-').map(Number);
+  const base = new Date(Date.UTC(todayY, todayM - 1 + calOffset, 1));
+  const y = base.getUTCFullYear(), mo = base.getUTCMonth();
   const first = new Date(Date.UTC(y, mo, 1));
   const startPad = first.getUTCDay(); // 0=일
   const daysIn = new Date(Date.UTC(y, mo + 1, 0)).getUTCDate();
   const prevDays = new Date(Date.UTC(y, mo, 0)).getUTCDate();
   const byDay = {};
   for (const e of list) {
-    const t = Date.parse(e.at_utc);
-    if (!isFinite(t)) continue;
-    const d = new Date(t);
-    if (d.getUTCFullYear() !== y || d.getUTCMonth() !== mo) continue;
-    const day = d.getUTCDate();
+    const dateText = e.time_axis && e.time_axis.kst_iso ? e.time_axis.kst_iso.slice(0, 10) : '';
+    const [eventY, eventM, day] = dateText.split('-').map(Number);
+    if (eventY !== y || eventM !== mo + 1 || !day) continue;
     (byDay[day] = byDay[day] || []).push(e);
   }
-  const monthLabel = `${y}년 ${mo + 1}월 (UTC)`;
+  const monthLabel = `${y}년 ${mo + 1}월 KST`;
   const dow = ['일','월','화','수','목','금','토'].map(d => `<div class="dow">${d}</div>`).join('');
   let cells = '';
   const total = Math.ceil((startPad + daysIn) / 7) * 7;
@@ -1792,7 +1836,7 @@ function renderMacroCalendar(events, guide) {
     if (i < startPad) { dayNum = prevDays - startPad + i + 1; out = true; }
     else if (i >= startPad + daysIn) { dayNum = i - (startPad + daysIn) + 1; out = true; }
     else dayNum = i - startPad + 1;
-    const isToday = !out && dayNum === now.getUTCDate() && mo === now.getUTCMonth() && y === now.getUTCFullYear();
+    const isToday = !out && dayNum === todayD && mo === todayM - 1 && y === todayY;
     const evs = (!out && byDay[dayNum]) ? byDay[dayNum] : [];
     const evHtml = evs.slice(0, 2).map(e => {
       const soon = (e.d_days != null && e.d_days <= 2);
@@ -1803,22 +1847,21 @@ function renderMacroCalendar(events, guide) {
   }
   // 표시 월의 이벤트 목록 — 각 행을 펼치면 지표 해설(뭔지·호재/악재 조건·읽는 법)이 나온다.
   const monthEvents = list.filter(e => {
-    const t = Date.parse(e.at_utc);
-    if (!isFinite(t)) return false;
-    const d = new Date(t);
-    return d.getUTCFullYear() === y && d.getUTCMonth() === mo;
-  }).sort((a, b) => Date.parse(a.at_utc) - Date.parse(b.at_utc));
+    const dateText = e.time_axis && e.time_axis.kst_iso ? e.time_axis.kst_iso.slice(0, 10) : '';
+    return dateText.startsWith(`${y}-${String(mo + 1).padStart(2, '0')}-`);
+  }).sort((a, b) => String(a.time_axis.kst_iso).localeCompare(String(b.time_axis.kst_iso)));
   const evList = monthEvents.map(c => {
     const d = c.d_days != null ? Math.floor(c.d_days) : null;
     const past = d != null && c.d_days < 0;
     const chip = past ? '<span class="chip dim">지남</span>'
-      : (d != null && d <= 2 ? `<span class="chip warn">D-${d}</span>` : `<span class="chip dim">D-${d ?? '?'}</span>`);
+      : (d != null && d <= 2 ? `<span class="chip warn">D-${d}</span>`
+        : (d != null ? `<span class="chip dim">D-${d}</span>` : `<span class="chip missing">${MISSING_DISPLAY}</span>`));
     const g = guide[c.kind] || null;
     const observed = (c.actual != null || c.survey_consensus != null || c.model_nowcast != null)
-      ? `<div class="line"><span style="color:var(--tertiary)">관측</span> — 실제 ${esc(c.actual ?? '—')} · 시장예상 ${esc(c.survey_consensus ?? '—')} · 모델예상 ${esc(c.model_nowcast ?? '—')} ${esc(c.unit || '')}</div>`
+      ? `<div class="line"><span style="color:var(--tertiary)">관측</span> — 실제 ${esc(c.actual ?? MISSING_DISPLAY)} · 시장예상 ${esc(c.survey_consensus ?? MISSING_DISPLAY)} · 모델예상 ${esc(c.model_nowcast ?? MISSING_DISPLAY)} ${esc(c.unit || '')}</div>`
       : '';
     const mismatch = c.schedule_status === 'SCHEDULE_MISMATCH'
-      ? `<div class="line" style="color:var(--warn)">SCHEDULE_MISMATCH — 공식 ${esc(fmtUtcShort(c.official_scheduled_at_utc) || '미확인')} · 로컬 hazard 일정 유지</div>`
+      ? `<div class="line" style="color:var(--warn)">SCHEDULE_MISMATCH — 공식 ${timeAxisText(c.official_time_axis)} · 로컬 hazard 일정 유지</div>`
       : '';
     const detail = g ? `
       <div class="line"><span style="color:var(--tertiary)">무엇</span> — ${esc(g.what)}</div>
@@ -1828,9 +1871,10 @@ function renderMacroCalendar(events, guide) {
       : '<div class="line" style="color:var(--secondary)">해설 없음</div>';
     return `<details class="fold"><summary style="display:flex;justify-content:space-between;gap:8px;padding:6px 0;cursor:pointer">
         <span>${esc(c.label)} <span style="color:var(--tertiary);font-size:11px">▸ 설명</span></span>
-        <span>${chip} <span style="color:var(--secondary)">${fmtUtcShort(c.at_utc)}</span></span></summary>${detail}</details>`;
+        <span>${chip} <span style="color:var(--secondary)">${timeAxisText(c.time_axis)}</span></span></summary>${detail}` +
+        `${timeAuditFold(c.time_axis, c.label || c.kind)}</details>`;
   }).join('');
-  return `<div class="card t1"><h3>경제지표 달력 <span class="note">해당 일정 누르면 지표 설명</span></h3>
+  return `<div class="card t1"><h3>경제지표 달력 <span class="note">KST 운영일 · 미국 발표는 ET/DST 병기</span></h3>
     <div class="cal-head">
       <button class="btn mini" onclick="calNav(-1)" aria-label="이전 달">◀</button>
       <span class="title">${monthLabel}${calOffset !== 0 ? ` <button class="btn mini" onclick="calNav(0)" style="margin-left:6px">오늘</button>` : ''}</span>
@@ -1899,15 +1943,15 @@ async function loadBrief() {
   // 몇 건이 섞였는지 붙여 읽는 법을 준다(§3-O⑤ 숨김 금지).
   const posCell = tradeFail ? whyText(tradeFail)
     : (openPos.length
-        ? `${openPos.length}개 <span class="sub">${rHave ? fmtR(rSum) + (rHave < openPos.length ? ` (${rHave}/${openPos.length}건 합산)` : '') : '진행 R 미확인'}</span>` +
+        ? `${openPos.length}개 <span class="sub">${rHave ? fmtR(rSum) + (rHave < openPos.length ? ` (${rHave}/${openPos.length}건 합산)` : '') : `진행 R ${MISSING_DISPLAY}`}</span>` +
           (rDust ? ` <span class="chip warn" title="R 분모(per_unit_risk)가 극소인 먼지 포지션 ${rDust}건이 합계를 지배합니다">먼지 ${rDust}건 포함</span>` : '')
         : '0개');
   const equityPct = (isNum(kpi.final_equity) && isNum(kpi.seed) && Number(kpi.seed) > 0)
     ? 100 * (Number(kpi.final_equity) / Number(kpi.seed) - 1) : null;
   const equityCell = isNum(kpi.final_equity)
-    ? `${equityPct != null ? pct(equityPct) : '<span class="sub">시드 미확인</span>'} <span style="font-size:.72rem;color:var(--secondary)">${num(kpi.final_equity)}</span>`
+    ? `${equityPct != null ? pct(equityPct) : `<span class="sub">시드 ${MISSING_DISPLAY}</span>`} <span style="font-size:.72rem;color:var(--secondary)">${num(kpi.final_equity)}</span>`
     : whyText(perfFail, '시가평가 자산(실현+미실현)을 만들지 못했습니다');
-  const mAgeMin = minsSinceUtc(markets && markets.as_of);
+  const mAgeMin = minsSince(markets && markets.as_of);
   const freshCell = mAgeMin == null ? whyText(null, '시세 갱신 시각 미확인')
     : `<span class="${mAgeMin > 15 ? 'f' : ''}">${mAgeMin}분 전</span>`;
   // 스트립 6슬롯 — 히어로는 '내 자산' 하나뿐(경합하는 큰 수치를 두지 않는다).
@@ -1915,12 +1959,12 @@ async function loadBrief() {
     cell('내 자산 (시가평가)', equityCell, true) +
     cell('오늘 실현', tradeFail ? whyText(tradeFail) : fmtQuoteWithPct(tperf.today_realized, tperf.seed)) +
     cell('열린 포지션 · 진행 R', posCell) +
-    cell('BTC 24h', btc ? `${num(btc.last, 0)} <span style="font-size:.8rem">${pct(btc.change_pct)}</span>` : '미확인') +
+    cell('BTC 24h', btc ? `${num(btc.last, 0)} <span style="font-size:.8rem">${pct(btc.change_pct)}</span>` : MISSING_DISPLAY) +
     `<div class="cell"><span class="k">KILL · 봇</span><span class="v sm">${statusChips(lastStatus)}</span></div>` +
     cell('데이터 나이', freshCell);
   $('brief-lenses').innerHTML = renderBriefLenses();
   lastMarkets = markets;   // 캘린더 월 네비(calNav)가 재렌더에 쓴다
-  const mAsOf = markets && markets.as_of ? fmtUtcShort(markets.as_of) : '';
+  const mAsOf = markets && markets.as_of_kst ? fmtDeskTime(markets.as_of_kst) : '';
   $('brief-meta').textContent = [brief.kst_day ? brief.kst_day + ' KST' : '', mAsOf ? '시세 ' + mAsOf : '']
     .filter(Boolean).join(' · ');
 
@@ -1934,34 +1978,42 @@ async function loadBrief() {
   const caps = m.macro_capabilities || {};
   const capLabel = {configured:'설정됨', missing_credential:'키 없음', keyless_available:'무키 사용 가능'};
   const capLine = ['finnhub','fred','yahoo','deribit'].map(k =>
-    `<span class="chip ${caps[k] === 'missing_credential' ? 'dim' : 'good'}">${k.toUpperCase()} ${capLabel[caps[k]] || '미확인'}</span>`
+    `<span class="chip ${caps[k] === 'missing_credential' ? 'dim' : 'good'}">${k.toUpperCase()} ${capLabel[caps[k]] || MISSING_DISPLAY}</span>`
   ).join(' ');
   const idx = us.map(r0 =>
     `<div class="c"><div class="k">${r0.name}</div><div class="v">${num(r0.price)}<span class="d">${pct(r0.change_pct)}</span></div>` +
     (r0.futures ? `<div style="font-size:10.5px;color:var(--tertiary);margin-top:2px">선물 ${num(r0.futures.price)} ${pct(r0.futures.change_pct)}</div>` : '') +
     `</div>`).join('');
+  const usSourceAudits = us.map(r0 =>
+    `<div class="note">${esc(r0.name || '미국 시장 행')} 원천 ${timeAxisText(r0.source_time)}` +
+    `${timeAuditFold(r0.source_time, r0.name || '미국 시장 행')}</div>`).join('');
   const cr = (m.crypto || []).map(r0 =>
-    `<tr><td>${r0.symbol}</td><td>${num(r0.last, 4)}</td><td>${pct(r0.change_pct)}</td><td style="color:var(--secondary)">${r0.volume_quote ? num(r0.volume_quote / 1e6, 0) + 'M' : '—'}</td></tr>`).join('');
+    `<tr><td>${r0.symbol}</td><td>${num(r0.last, 4)}</td><td>${pct(r0.change_pct)}</td><td style="color:var(--secondary)">${isNum(r0.volume_quote) ? num(r0.volume_quote / 1e6, 0) + 'M' : MISSING_DISPLAY}</td></tr>`).join('');
   const g = m.global;
   const hRows = ((cohort || {}).rows || []).filter(row =>
     !String(row.asset || '').toLowerCase().startsWith('xyz:')).slice().sort((a,b) =>
-    ((b.long_notional || 0) + (b.short_notional || 0)) -
-    ((a.long_notional || 0) + (a.short_notional || 0))).slice(0, 8);
+    (isNum(b.long_notional) && isNum(b.short_notional) ? Number(b.long_notional) + Number(b.short_notional) : Number.NEGATIVE_INFINITY) -
+    (isNum(a.long_notional) && isNum(a.short_notional) ? Number(a.long_notional) + Number(a.short_notional) : Number.NEGATIVE_INFINITY)).slice(0, 8);
   const hBody = hRows.map(r0 => {
-    const ratio = r0.notional_long_ratio == null ? '—' : `${Math.round(r0.notional_long_ratio * 100)}%`;
-    return `<tr><td>${esc(r0.asset)}</td><td>${r0.wallet_count ?? 0}</td>` +
-      `<td>${ratio}</td><td>${num((r0.long_notional || 0) - (r0.short_notional || 0), 0)}</td></tr>`;
+    const ratio = r0.notional_long_ratio == null ? MISSING_DISPLAY : `${Math.round(r0.notional_long_ratio * 100)}%`;
+    const netNotional = isNum(r0.long_notional) && isNum(r0.short_notional)
+      ? Number(r0.long_notional) - Number(r0.short_notional) : null;
+    return `<tr><td>${esc(r0.asset)}</td><td>${countDisplay(r0.wallet_count)}</td>` +
+      `<td>${ratio}</td><td>${num(netNotional, 0)}</td></tr>`;
   }).join('');
   const cohortCard = `<div class="card t2"><h3>공개 지갑 모집단 ` +
-    `<span class="note">고래 ${(cohort?.cohort_counts || {}).whale || 0} · 지속성과 ${(cohort?.cohort_counts || {}).proven_trader || 0} · 관측 전용</span></h3>` +
+    `<span class="note">고래 ${countDisplay((cohort?.cohort_counts || {}).whale)} · 지속성과 ${countDisplay((cohort?.cohort_counts || {}).proven_trader)} · 관측 전용</span></h3>` +
     (hBody ? `<table><tr><th>자산</th><th>지갑</th><th>롱 비중</th><th>순명목 USD</th></tr>${hBody}</table>` :
       `<div class="line" style="color:var(--secondary)">${esc((cohort || {}).reason || '첫 공개 지갑 수집 대기')}</div>`) +
     `<div class="note" style="margin-top:7px">리더보드 닉네임은 실명으로 쓰지 않으며 이 집계는 매매 신호가 아닙니다. ` +
-      `수집 ${(cohort || {}).successful_wallets || 0}/${(cohort || {}).attempted_wallets || 0}</div></div>`;
+      `수집 ${countDisplay((cohort || {}).successful_wallets)}/${countDisplay((cohort || {}).attempted_wallets)}</div></div>`;
   const recent = (brief.recent_days || []);
-  const recentCard = recent.length ? `<div class="card t2"><h3>최근 7일</h3><table>
+  const recentBasis = (brief.recent_days_denominator || {}).basis || 'KST 달력일(무거래일 포함)';
+  const recentCard = recent.length ? `<div class="card t2"><h3>최근 7 KST 달력일 <span class="note">${esc(recentBasis)}</span></h3><table>
       <tr><th>날짜</th><th>청산</th><th>합계 net-R</th></tr>` +
-    recent.map(d => `<tr><td>${d.date || ''}</td><td>${d.count ?? ''}건</td><td>${fmtR(d.net_r_sum)}</td></tr>`).join('') +
+    recent.map(d => `<tr><td>${esc(d.date || MISSING_DISPLAY)} KST</td>` +
+      `<td>${calendarMetricDisplay(d, 'count', value => num(value, 0) + '건')}</td>` +
+      `<td>${calendarMetricDisplay(d, 'net_r_sum', fmtR)}</td></tr>`).join('') +
     `</table></div>` : '';
 
   // 데스크 브리핑 서사 = 페이지의 메인(대표님: "시장 분위기·크립토 분위기·BTC 유력 시나리오가
@@ -1978,7 +2030,7 @@ async function loadBrief() {
   const llmLabel = lc.ready ? '로컬 AI 연결됨' : `로컬 AI 연결 안 됨 · ${lc.reason || '상태 확인 중'}`;
   const aiModel = ai && ai.model ? ai.model : (lc.model || '모델 미확인');
   const aiFreshness = ai && ai.stale === true ? '<span class="chip warn">STALE</span>'
-    : ai && ai.stale === false ? '<span class="chip good">CURRENT</span>' : '<span class="chip dim">시각 미확인</span>';
+    : ai && ai.stale === false ? '<span class="chip good">CURRENT</span>' : `<span class="chip dim">시각 ${MISSING_DISPLAY}</span>`;
   const aiSections = ai ? [
     ['크립토 현재', ai.crypto_state],
     ['구조 · 레벨', ai.structure_read],
@@ -1997,7 +2049,7 @@ async function loadBrief() {
     `<button class="btn mini grow" onclick="refreshLlm(this)">지금 갱신</button></h3>` +
     (ai.thesis
       ? `<div class="dx-verdict"><b>${esc(ai.thesis)}</b></div>` + aiSections + aiEvidence + aiLastError +
-        `<div class="note" style="margin-top:8px">${aiFreshness} · ${esc(aiModel)} · 근거 ${esc(fmtUtcShort(ai.evidence_as_of) || '미확인')} · 생성 ${esc(fmtUtcShort(ai.generated_at) || '미확인')}</div>` +
+        `<div class="note" style="margin-top:8px">${aiFreshness} · ${esc(aiModel)} · 근거 ${esc(fmtDeskTime(ai.evidence_as_of))} · 생성 ${esc(fmtDeskTime(ai.generated_at))}</div>` +
         (ai.caveats ? `<div class="line" style="color:var(--tertiary);font-size:12px">주의: ${esc(ai.caveats)}</div>` : '')
       : `<div class="line" style="color:var(--secondary)">${esc(ai.blank_reason || '미생성')}</div>`) + `</div>` : '';
 
@@ -2021,7 +2073,11 @@ async function loadBrief() {
         : (scanDetail.reason || '사유 집계 없음'));
     why.push({ t: `오늘 진입 체결 0건 — ${cause}`, go: '#trade:ops', label: '06 판정 census' });
   }
-  if ((brief.today_exit_count ?? 0) === 0) why.push({ t: '오늘 채점 청산 0건', go: '#trade:perf', label: '성과' });
+  if (brief.today_exit_count === 0) {
+    why.push({ t: '오늘 채점 청산 0건', go: '#trade:perf', label: '성과' });
+  } else if (!isNum(brief.today_exit_count)) {
+    why.push({ t: `오늘 채점 청산 ${MISSING_DISPLAY}`, go: '#trade:perf', label: '성과' });
+  }
   const conclusion = `<div class="card t2"><h3>봇 오늘 <span class="note">경보와 그 사유로 가는 길</span></h3>
     ${why.length ? why.map(w => `<div class="line">${esc(w.t)} <a class="chip" href="${esc(w.go)}">${esc(w.label)} →</a></div>`).join('')
                  : '<div class="line" style="color:var(--secondary)">특이 경보 없음.</div>'}
@@ -2058,10 +2114,12 @@ async function loadBrief() {
     .sort((a, b) => Date.parse(a.at_utc) - Date.parse(b.at_utc));
   const catalystCard = `<div class="card t2"><h3>오늘의 촉매 <span class="note">D-0 · D-1 만</span></h3>` +
     (soonEvents.length
-      ? soonEvents.map(e => `<div class="line"><span class="chip ${Math.floor(e.d_days) <= 0 ? 'bad' : 'warn'}">D-${Math.floor(e.d_days)}</span> ${esc(e.label || '')} <span class="sub">${esc(fmtUtcShort(e.at_utc))}</span></div>`).join('')
+      ? soonEvents.map(e => `<div class="line"><span class="chip ${Math.floor(e.d_days) <= 0 ? 'bad' : 'warn'}">D-${Math.floor(e.d_days)}</span> ${esc(e.label || '')} <span class="sub">${timeAxisText(e.time_axis)}</span></div>`).join('') +
+        timeAuditFold(soonEvents[0].time_axis, '오늘의 촉매')
       : '<div class="line" style="color:var(--secondary)">오늘·내일 예정된 등록 일정이 없습니다 — 전체 일정은 우측 경제지표 달력에 있습니다.</div>') + `</div>`;
-  const usCard = `<div class="card t3"><h3>미국 시장 <span class="note">${usNote}</span></h3>
+  const usCard = `<div class="card t3"><h3>미국 시장 <span class="note">${usNote} · 조회 시각 ${timeAxisText(m.us_market_time)}</span></h3>
     <div class="cellgrid">${idx || '<div class="line" style="color:var(--secondary)">미장 시세를 불러오지 못했습니다.' + (secFail.us_indices ? ' — ' + esc(secFail.us_indices) : '') + '</div>'}</div>
+    ${usSourceAudits}
     ${(dv.market && dv.market.length) ? dv.market.map(t => `<div class="line" style="color:var(--secondary)">${esc(t)}</div>`).join('') : ''}
     <div class="fnote">수집 capability ${capLine}</div></div>`;
   // ①-b 코어 5 테이프 (2026-09-05, 참고: 거래소 터미널 상단 tape + 관제 데스크 tape) — 가격·24h 는
@@ -2076,15 +2134,15 @@ async function loadBrief() {
     const chg = Number(c.change_pct);
     const obCell = (ob && ob.available && isNum(ob.bid_share_pct))
       ? `<div class="obi-bar" role="img" aria-label="${s} 매수 ${Number(ob.bid_share_pct).toFixed(0)}%"><i class="bid" style="width:${Number(ob.bid_share_pct).toFixed(1)}%"></i><i class="ask" style="width:${(100 - Number(ob.bid_share_pct)).toFixed(1)}%"></i></div>`
-      : `<span class="sub">${esc((ob && (ob.reason_kr || ob.reason)) || (tradeFail ? '매매 표면 미확인' : '호가 미확인'))}</span>`;
+      : `<span class="sub">${MISSING_DISPLAY} · ${esc((ob && (ob.reason_kr || ob.reason)) || (tradeFail ? '매매 표면 미확인' : '호가 미확인'))}</span>`;
     const uni = (mvs.anchor ? '<span class="sub">앵커</span>' : '') +
       (mvs.long ? '<span class="chip r">롱</span>' : '') + (mvs.short_side ? '<span class="chip f">숏</span>' : '') +
       (isNum(mvs.rank) ? `<span class="sub">RS ${mvs.rank}</span>` : (mvB.available && !mvs.anchor ? '<span class="sub">선별 밖</span>' : ''));
     return `<div class="tape-row"><span class="sym">${s}</span>` +
-      `<span class="px">${isNum(c.last) ? num(c.last, Number(c.last) >= 100 ? 1 : 4) : '—'} <span class="${chg > 0 ? 'r' : (chg < 0 ? 'f' : 'sub')}">${isNum(chg) ? pct(chg) : ''}</span></span>` +
-      `<div class="tape-ob">${obCell}</div><span class="uni">${uni || '<span class="sub">—</span>'}</span></div>`;
+      `<span class="px">${isNum(c.last) ? num(c.last, Number(c.last) >= 100 ? 1 : 4) : MISSING_DISPLAY} <span class="${chg > 0 ? 'r' : (chg < 0 ? 'f' : 'sub')}">${isNum(chg) ? pct(chg) : ''}</span></span>` +
+      `<div class="tape-ob">${obCell}</div><span class="uni">${uni || `<span class="sub">${MISSING_DISPLAY}</span>`}</span></div>`;
   }).join('');
-  const tapeCard = `<div class="card t2"><h3>코어 5 테이프 <span class="note">가격·24h · 호가 압력 ±10bp · 시장관 ${esc(mvB.available ? mvB.bias_kr : (tradeFail ? '미확인' : '미기록'))}</span>` +
+  const tapeCard = `<div class="card t2"><h3>코어 5 테이프 <span class="note">가격·24h · 호가 압력 ±10bp · 시장관 ${mvB.available ? esc(mvB.bias_kr) : MISSING_DISPLAY}</span>` +
     `<a class="chip grow" href="#trade:ops" style="margin-left:auto">시장관 →</a></h3>${tapeRows}` +
     `<div class="fnote">바 = 매수 vs 매도 명목(±10bp) · RS = BTC 대비 상대강도 순위 · 롱/숏 = 이 틱의 진입 유니버스</div></div>`;
   const todayLeft = seatCard + tapeCard + btcCard + cryptoCard + catalystCard + usCard + aiCard + cohortCard;
@@ -2097,7 +2155,7 @@ async function loadBrief() {
       (sec.lines || []).map(t => `<div class="line">${esc(t)}</div>`).join('') + `</div>`;
   }).join('');
   const news = ((m.news) || []).slice(0, 5).map(n0 =>
-    `<div class="line">${n0.link ? safeLink(n0.link, n0.title) : esc(n0.title)} <span style="color:var(--tertiary);font-size:11px">· ${esc(n0.source || '')}${n0.published ? ' · ' + esc(n0.published) : ''}</span></div>`).join('');
+    `<div class="line">${n0.link ? safeLink(n0.link, n0.title) : esc(n0.title)} <span style="color:var(--tertiary);font-size:11px">· ${esc(n0.source || '')}${n0.published_time_axis ? ' · ' + esc(fmtDeskTime(n0.published_time_axis.kst_iso)) : ''}</span></div>`).join('');
   // ── 우열 = 봇 관제 ──────────────────────────────────────────────────────────
   // ①오늘 깔때기 ②봇 오늘(경보+딥링크) ③성적·놓친것·패턴 ④최근 7일 ⑤비용 축 ⑥뉴스 ⑦달력(접기)
   // 달력은 월 그리드라 세로를 크게 먹는데 매일 보는 축이 아니다 → 접기로 강등(내용 손실 0).
@@ -2106,7 +2164,7 @@ async function loadBrief() {
   // 봇 결정 피드 (2026-09-05, 참고: 오픈소스 AI 트레이딩 터미널의 "recent decisions" 피드) — 관리
   // 판정 저널 최근 6건을 그대로 인용한다(매매 표면 소유, 여기서는 읽기만).
   const feedRows = ((tradeNow && tradeNow.decisions) || []).slice(0, 6).map(d0 =>
-    `<div class="feed-row"><span class="ts">${esc(String(d0.ts || '').slice(11, 16))}</span><span><b>${esc(String(d0.symbol || '').replace('USDT', ''))}</b></span>` +
+    `<div class="feed-row"><span class="ts">${esc(fmtDeskTime(d0.ts, {timeOnly:true}))}</span><span><b>${esc(String(d0.symbol || '').replace('USDT', ''))}</b></span>` +
     `<span style="color:var(--secondary)">${esc(d0.situation || '')}</span><span class="act">${esc(d0.action || '')}</span></div>`).join('');
   const feedCard = `<div class="card t2"><h3>봇 결정 피드 <span class="note">관리 판정 저널 · 최근 6</span><a class="chip grow" href="#trade:ops" style="margin-left:auto">저널 →</a></h3>` +
     (feedRows || `<div class="line" style="color:var(--secondary)">${tradeFail ? esc(tradeFail) : '오늘 관리 판정 기록 없음'}</div>`) + `</div>`;
@@ -2118,14 +2176,14 @@ async function loadBrief() {
   const releaseSection = m.macro_releases || {};
   const releaseRows = (releaseSection.rows || []).slice(0, 12);
   const obsValue = (value, unit) => {
-    if (value == null) return '—';
+    if (value == null) return MISSING_DISPLAY;
     const shown = typeof value === 'number'
       ? value.toLocaleString('ko-KR', {maximumFractionDigits: 4})
       : String(value);
     return `${esc(shown)}${unit ? ' ' + esc(unit) : ''}`;
   };
   const reactionValue = value => {
-    if (value == null) return '<span style="color:var(--tertiary)">미수집</span>';
+    if (value == null) return `<span class="missing">${MISSING_DISPLAY}</span>`;
     if (typeof value === 'number') return `${value > 0 ? '+' : ''}${esc(value.toLocaleString('ko-KR', {maximumFractionDigits:4}))}%`;
     if (typeof value === 'object') {
       const t30 = value.t30m ?? value.T30M ?? value.return_30m_pct;
@@ -2141,11 +2199,11 @@ async function loadBrief() {
     if (components && typeof components === 'object' && Object.keys(components).length) {
       return Object.entries(components).map(([key,value]) => `${esc(key)} ${esc(value)}`).join(' · ');
     }
-    return '<span style="color:var(--tertiary)">세부지표 미수집 — headline/core/고용 행은 분리 표시</span>';
+    return `<span class="missing">${MISSING_DISPLAY} · 세부지표 미수집</span>`;
   };
   const releaseCards = releaseRows.map(row => {
     const unit = row.unit || '';
-    const when = row.released_at_utc || row.scheduled_at_utc;
+    const timeAxis = row.time_axis;
     const source = row.source_url ? safeLink(row.source_url, row.actual_source || '원문') : esc(row.actual_source || '출처 미확인');
     const analysis = row.analysis || {};
     const reactions = analysis.reactions || {};
@@ -2156,7 +2214,7 @@ async function loadBrief() {
       'reaction.NQ':'NQ 반응', 'reaction.DXY':'DXY 반응'
     };
     const missing = (analysis.missing_fields || []).map(key => missingLabels[key] || key);
-    return `<div class="card t1"><h3>${esc(row.kind || row.event_id)} <span class="note">${fmtUtcShort(when) || '시각 미확인'} · ${source}</span></h3>` +
+    return `<div class="card t1"><h3>${esc(row.kind || row.event_id)} <span class="note">${timeAxisText(timeAxis)} · ${source}</span></h3>` +
       `<div class="cellgrid"><div class="c"><div class="k">실제</div><div class="v">${obsValue(row.actual, unit)}</div></div>` +
       `<div class="c"><div class="k"><span class="chip">설문</span> 예상</div><div class="v">${obsValue(row.survey_consensus, unit)}</div></div>` +
       `<div class="c"><div class="k"><span class="chip dim">모델</span> 예상</div><div class="v">${obsValue(row.model_nowcast, unit)}</div></div>` +
@@ -2164,22 +2222,23 @@ async function loadBrief() {
       `<div class="c"><div class="k">이전 수정</div><div class="v">${obsValue(row.previous_revised, unit)}</div></div>` +
       `<div class="c"><div class="k">서프라이즈</div><div class="v">${obsValue(row.surprise, unit)}</div></div>` +
       `<div class="c"><div class="k">수정폭</div><div class="v">${obsValue(row.revision, unit)}</div></div></div>` +
-      `<div class="sect"><div class="sl">관측 해석</div><div class="line">${esc(analysis.what_changed || '실제값 기반 해석 미생성')}</div>` +
+      `<div class="sect"><div class="sl">관측 해석</div><div class="line">${analysis.what_changed ? esc(analysis.what_changed) : MISSING_DISPLAY + ' · 실제값 기반 해석 미생성'}</div>` +
       `<div class="line"><span style="color:var(--tertiary)">세부지표</span> — ${componentLine(analysis.components)}</div></div>` +
       `<div class="sect"><div class="sl">발표 후 반응</div><div class="cellgrid">` +
       ['BTC','ETH','NQ','DXY'].map(asset => `<div class="c"><div class="k">${asset}</div><div class="v">${reactionValue(reactions[asset])}</div></div>`).join('') +
-      `</div><div class="line"><span style="color:var(--tertiary)">확인 방향</span> — ${esc(analysis.confirmation || '미확인')}</div></div>` +
-      `<div class="line"><span style="color:var(--warn)">반대 시나리오</span> — ${esc(analysis.counter_case || '미생성')}</div>` +
-      `<div class="line"><span style="color:var(--tertiary)">무효화/보류선</span> — ${esc(analysis.invalidates_at || '미확인')}</div>` +
+      `</div><div class="line"><span style="color:var(--tertiary)">확인 방향</span> — ${analysis.confirmation ? esc(analysis.confirmation) : MISSING_DISPLAY}</div></div>` +
+      `<div class="line"><span style="color:var(--warn)">반대 시나리오</span> — ${analysis.counter_case ? esc(analysis.counter_case) : MISSING_DISPLAY}</div>` +
+      `<div class="line"><span style="color:var(--tertiary)">무효화/보류선</span> — ${analysis.invalidates_at ? esc(analysis.invalidates_at) : MISSING_DISPLAY}</div>` +
       (missing.length ? `<div class="line" style="color:var(--warn)">데이터 결측 — ${esc(missing.join(' · '))}</div>` : '') +
       (row.schedule_status === 'SCHEDULE_MISMATCH'
-        ? `<div class="line" style="color:var(--warn)">SCHEDULE_MISMATCH · 공식 ${esc(fmtUtcShort(row.official_scheduled_at_utc) || '미확인')} · 로컬 hazard 일정은 변경하지 않음</div>` : '') +
-      `<div class="note" style="margin-top:8px">${esc(row.quality || '품질 미확인')} · ${esc(analysis.reaction_quality || '반응 품질 미확인')} · 수신 ${fmtUtcShort(row.received_at_utc) || '미확인'} · 관측 전용</div></div>`;
+        ? `<div class="line" style="color:var(--warn)">SCHEDULE_MISMATCH · 공식 ${timeAxisText(row.official_time_axis)} · 로컬 hazard 일정은 변경하지 않음</div>` : '') +
+      `<div class="note" style="margin-top:8px">${row.quality ? esc(row.quality) : MISSING_DISPLAY} · ${analysis.reaction_quality ? esc(analysis.reaction_quality) : MISSING_DISPLAY} · 수신 ${timeAxisText(row.received_time_axis)} · 관측 전용</div>` +
+      `${timeAuditFold(timeAxis, row.event_id || row.kind)}</div>`;
   }).join('');
   const guideRows = Object.entries(m.calendar_guide || {}).map(([kind,g0]) => {
     const next = (m.calendar || []).filter(e => e.kind === kind && Date.parse(e.at_utc) >= Date.now())
       .sort((a,b) => Date.parse(a.at_utc) - Date.parse(b.at_utc))[0];
-    return `<div class="card t1"><h3>${esc(g0.name || kind)} <span class="note">${next ? fmtUtcShort(next.at_utc) : '다음 일정 미등록'}</span></h3>` +
+    return `<div class="card t1"><h3>${esc(g0.name || kind)} <span class="note">${next ? timeAxisText(next.time_axis) : '다음 일정 미등록'}</span></h3>` +
       `<div class="line"><span style="color:var(--tertiary)">무엇</span> — ${esc(g0.what || '')}</div>` +
       `<div class="line"><span style="color:var(--good)">우호 조건</span> — ${esc(g0.good || '')}</div>` +
       `<div class="line"><span style="color:var(--rise)">부담 조건</span> — ${esc(g0.bad || '')}</div>` +
@@ -2191,16 +2250,16 @@ async function loadBrief() {
   const publicSection = m.public_figures || {};
   const publicRows = (publicSection.rows || []).slice(0, 20);
   const peopleCards = publicRows.map(row => `<div class="card t1"><h3>${esc(row.display_name || row.person_id)} ` +
-    `<span class="note">${esc(row.platform || '')} · ${fmtUtcShort(row.published_at_utc) || '시각 미확인'} · 검증 ${esc(row.verification || '')}</span></h3>` +
+    `<span class="note">${esc(row.platform || '')} · ${fmtDeskTime(row.published_at_utc)} · 검증 ${esc(row.verification || '')}</span></h3>` +
     `<div class="line">${esc(row.title || row.claim || '')}</div>` +
     (row.excerpt ? `<div class="line" style="color:var(--secondary)">${esc(row.excerpt)}</div>` : '') +
-    `<div class="note" style="margin-top:7px">${safeLink(row.url, '원문 열기')} · 자산 ${esc((row.mapped_assets || []).join(' · '))} · 수집 ${fmtUtcShort(row.collected_at_utc) || '미확인'}</div></div>`).join('');
+    `<div class="note" style="margin-top:7px">${safeLink(row.url, '원문 열기')} · 자산 ${esc((row.mapped_assets || []).join(' · '))} · 수집 ${fmtDeskTime(row.collected_at_utc)}</div></div>`).join('');
   const peopleEmpty = `<div class="card t1"><h3>인물 레이더 <span class="note">읽기 전용 · 유명도는 매매점수 미반영</span></h3>` +
     `<div class="empty"><h3>검증된 공개 게시물 대기</h3><p>${esc(publicSection.blank_reason || '공식기관 RSS와 검증 계정 수집 결과가 아직 없습니다.')}</p></div></div>`;
   const sourceHealth = (m.briefing_source_health || []);
   const sourceHealthCard = `<div class="card t2"><h3>원천 상태 <span class="note">키·토큰 비노출</span></h3>` +
     (sourceHealth.length ? `<table><tr><th>원천</th><th>상태</th><th>행</th><th>마지막 성공</th></tr>` +
-      sourceHealth.map(row => `<tr><td>${esc(row.source)}</td><td><span class="chip ${row.status === 'OK' && !row.stale ? 'good' : 'dim'}">${esc(row.stale ? 'STALE' : row.status)}</span></td><td>${row.row_count ?? 0}</td><td>${fmtUtcShort(row.last_success_at) || '없음'}</td></tr>`).join('') + `</table>` :
+      sourceHealth.map(row => `<tr><td>${esc(row.source)}</td><td><span class="chip ${row.status === 'OK' && !row.stale ? 'good' : 'dim'}">${esc(row.stale ? 'STALE' : row.status)}</span></td><td>${countDisplay(row.row_count)}</td><td>${fmtDeskTime(row.last_success_at)}</td></tr>`).join('') + `</table>` :
       `<div class="line" style="color:var(--secondary)">수집기 상태 영수증이 아직 없습니다.</div>`) + `</div>`;
   const flowLeft = `<div class="card"><h3>크로스마켓 흐름</h3><div class="cellgrid">${idx || '<div class="line">미장 시세 없음</div>'}</div></div>` +
     `<div class="card"><h3>크립토 24시간</h3>${cr ? `<table><tr><th>심볼</th><th>가격</th><th>24h</th><th>대금</th></tr>${cr}</table>` : '<div class="line">시세 없음</div>'}</div>` + deskCard;
@@ -2230,8 +2289,10 @@ async function loadBrief() {
    생산자(observe/market_view · 04 노출 예산 · OBI 로컬 호가북 · WS 평면)의 첫 화면 소비자.
    값과 이름만 그린다 — 해석·주장은 봇 판정(게이트 사유)이 말한다. 빈 값은 사유와 함께. */
 function budgetBar(label, used, cap) {
+  if (!isNum(used) || !isNum(cap) || Number(cap) <= 0) {
+    return `<div class="budget"><div class="budget-h"><span class="k">${esc(label)}</span><span class="v sub">${MISSING_DISPLAY}</span></div></div>`;
+  }
   const u = Number(used), c = Number(cap);
-  if (!isNum(u) || !isNum(c) || c <= 0) return `<div class="budget"><div class="budget-h"><span class="k">${esc(label)}</span><span class="v sub">미확인</span></div></div>`;
   const share = Math.min(100, Math.max(0, u / c * 100));
   const tone = u > c ? 'over' : (share >= 75 ? 'warm' : '');
   return `<div class="budget"><div class="budget-h"><span class="k">${esc(label)}</span>` +
@@ -2241,17 +2302,17 @@ function budgetBar(label, used, cap) {
 function obiRow(ob) {
   const sym = esc((ob && ob.short) || '');
   if (!ob || !ob.available || !isNum(ob.bid_share_pct)) {
-    return `<div class="obi-row"><span class="sym">${sym}</span><span class="why" style="grid-column:2 / -1;text-align:left">${esc((ob && (ob.reason_kr || ob.reason)) || '호가북 미확인')}</span></div>`;
+    return `<div class="obi-row"><span class="sym">${sym}</span><span class="why missing" style="grid-column:2 / -1;text-align:left">${MISSING_DISPLAY} · ${esc((ob && (ob.reason_kr || ob.reason)) || '호가북 미확인')}</span></div>`;
   }
   const bid = Number(ob.bid_share_pct), ask = 100 - bid;
   const imb = Number(ob.imbalance) * 100;
   const tone = imb > 10 ? 'r' : (imb < -10 ? 'f' : '');
-  const age = isNum(ob.age_s) ? Math.round(ob.age_s) + '초' : '—';
+  const age = isNum(ob.age_s) ? Math.round(ob.age_s) + '초' : MISSING_DISPLAY;
   return `<div class="obi-row" title="±${esc(String(ob.window_bps))}bp 명목 · 매수 ${bid.toFixed(0)}% / 매도 ${ask.toFixed(0)}% · ${esc(ob.source || '')}">` +
     `<span class="sym">${sym}</span>` +
     `<div class="obi-bar" role="img" aria-label="${sym} 매수 ${bid.toFixed(0)}% 매도 ${ask.toFixed(0)}%"><i class="bid" style="width:${bid.toFixed(1)}%"></i><i class="ask" style="width:${ask.toFixed(1)}%"></i></div>` +
     `<span class="v ${tone}">${imb > 0 ? '+' : ''}${imb.toFixed(0)}%</span>` +
-    `<span class="sub">${isNum(ob.spread_bps) ? Number(ob.spread_bps).toFixed(1) + 'bp' : '—'} · ${age}</span></div>`;
+    `<span class="sub">${isNum(ob.spread_bps) ? Number(ob.spread_bps).toFixed(1) + 'bp' : MISSING_DISPLAY} · ${age}</span></div>`;
 }
 function renderMarketBand(j) {
   const host = $('trade-market');
@@ -2262,27 +2323,27 @@ function renderMarketBand(j) {
     ? names.map(s => `<span class="chip ${side === 'long' ? 'r' : 'f'}${s === mv.anchor_short ? ' anchor' : ''}">${esc(s)}</span>`).join('')
     : '<span class="sub">비어 있음</span>';
   const mvBody = mv.available
-    ? `<div class="mv-bias ${esc(mv.bias || '')}">${esc(mv.bias_kr || '')} <span class="sub">BTC 편향 · rev ${mv.revision ?? '—'} · ${isNum(mv.age_s) ? Math.round(mv.age_s) + '초 전' : '시각 미확인'}</span>` +
+    ? `<div class="mv-bias ${esc(mv.bias || '')}">${esc(mv.bias_kr || '')} <span class="sub">BTC 편향 · rev ${mv.revision ?? MISSING_DISPLAY} · ${isNum(mv.age_s) ? Math.round(mv.age_s) + '초 전' : `시각 ${MISSING_DISPLAY}`}</span>` +
         (mv.stale ? ` <span class="chip warn">낡음 — 04 게이트 fail-open</span>` : '') + `</div>` +
       `<div class="mv-uni"><span class="k">롱 유니버스</span>${uni(mv.long_short_names, 'long')}</div>` +
       `<div class="mv-uni"><span class="k">숏 유니버스</span>${uni(mv.short_short_names, 'short')}</div>` +
       `<div class="mv-ranks"><span class="k">상대강도</span>${(mv.ranks || []).map(r => `<span class="rank"><b>${r.rank}</b>${esc(r.short)}</span>`).join('') || '<span class="sub">순위 없음</span>'}</div>` +
       `<div class="fnote">1h·4h 초과수익 / 자기 변동성 · BTC 고정 + 강 1·약 1 선별${(mv.reasons_kr || []).length ? ' · ' + mv.reasons_kr.map(esc).join(' · ') : ''}</div>`
-    : `<div class="line" style="color:var(--secondary)">${esc(mv.reason || '시장관 미확인')}</div>`;
+    : `<div class="line missing">${MISSING_DISPLAY} · ${esc(mv.reason || '시장관 미확인')}</div>`;
   const exBody = ex.available
     ? budgetBar('롱', ex.long_r, ex.max_side_r) + budgetBar('숏', ex.short_r, ex.max_side_r) + budgetBar('합계(gross)', ex.gross_r, ex.max_gross_r) +
       `<div class="fnote">1R = 자본 ${(Number(ex.unit_r_fraction) * 100).toFixed(1)}% = ${num(ex.unit_cash, 0)} USDT · 자본 ${num(ex.equity, 0)} · 청구 ${(ex.claims || []).length}건(${esc(ex.basis_kr || '')}${ex.reservation_count ? ` · 예약 ${ex.reservation_count}` : ''})</div>`
-    : `<div class="line" style="color:var(--secondary)">${esc(ex.reason || '노출 예산 미확인')}</div>`;
+    : `<div class="line missing">${MISSING_DISPLAY} · ${esc(ex.reason || '노출 예산 미확인')}</div>`;
   const spBody = sp.available
-    ? `<div class="kv" style="margin-top:6px;border-top:1px solid var(--sep)"><span class="k">WS 프레임</span><span class="v">${isNum(sp.frames_per_s) ? num(sp.frames_per_s, 0) + '/s' : '—'} <span class="sub">누적 ${num(sp.frames_total, 0)}</span></span></div>` +
-      `<div class="kv"><span class="k">로컬 호가북 동기</span><span class="v ${(sp.synced || []).length === sp.symbols_total ? '' : 'f'}">${(sp.synced || []).length}/${sp.symbols_total ?? '—'}${(sp.unsynced || []).length ? ' <span class="sub">미동기 ' + sp.unsynced.map(s => esc(s.replace('USDT', ''))).join(',') + '</span>' : ''}</span></div>` +
+    ? `<div class="kv" style="margin-top:6px;border-top:1px solid var(--sep)"><span class="k">WS 프레임</span><span class="v">${isNum(sp.frames_per_s) ? num(sp.frames_per_s, 0) + '/s' : MISSING_DISPLAY} <span class="sub">누적 ${num(sp.frames_total, 0)}</span></span></div>` +
+      `<div class="kv"><span class="k">로컬 호가북 동기</span><span class="v ${(sp.synced || []).length === sp.symbols_total ? '' : 'f'}">${(sp.synced || []).length}/${sp.symbols_total ?? MISSING_DISPLAY}${(sp.unsynced || []).length ? ' <span class="sub">미동기 ' + sp.unsynced.map(s => esc(s.replace('USDT', ''))).join(',') + '</span>' : ''}</span></div>` +
       `<div class="kv"><span class="k">침묵 스트림</span><span class="v sub">${(sp.silent || []).length ? sp.silent.map(esc).join(', ') + ' → REST' : '없음'}</span></div>` +
-      `<div class="fnote">${esc(sp.host_note || '')} · census ${isNum(sp.age_s) ? Math.round(sp.age_s) + '초 전' : '—'}</div>`
-    : `<div class="line" style="color:var(--secondary);margin-top:6px">${esc(sp.reason || 'WS 평면 미확인')}</div>`;
+      `<div class="fnote">${esc(sp.host_note || '')} · census ${isNum(sp.age_s) ? Math.round(sp.age_s) + '초 전' : MISSING_DISPLAY}</div>`
+    : `<div class="line missing" style="margin-top:6px">${MISSING_DISPLAY} · ${esc(sp.reason || 'WS 평면 미확인')}</div>`;
   host.innerHTML = `<div class="mv-grid">
     <div class="card t2"><h3>시장관 <span class="note">BTC 편향 + 상대강도 선별 · 04 유니버스</span></h3>${mvBody}</div>
     <div class="card t2"><h3>방향 노출 예산 <span class="note">포지션 + 활성 예약 · R = 기준 트레이드 1건</span></h3>${exBody}</div>
-    <div class="card t2"><h3>호가 압력 ±10bp <span class="note">매수 vs 매도 명목 · 코어 ${books.length}</span></h3>${books.map(obiRow).join('') || '<div class="line" style="color:var(--secondary)">호가북 미확인</div>'}${spBody}</div>
+    <div class="card t2"><h3>호가 압력 ±10bp <span class="note">매수 vs 매도 명목 · 코어 ${books.length}</span></h3>${books.map(obiRow).join('') || `<div class="line missing">${MISSING_DISPLAY} · 호가북 미확인</div>`}${spBody}</div>
   </div>`;
 }
 function renderOrderBookCard(j) {
@@ -2293,17 +2354,17 @@ function renderOrderBookCard(j) {
   const mvLine = mv.available
     ? `<div class="kv"><span class="k">시장관</span><span class="v sm">${esc(mv.bias_kr || '')}${mv.anchor ? ' · 앵커(BTC)' : (isNum(mv.rank) ? ` · 상대강도 ${mv.rank}/${mv.rank_of}` : '')}` +
       `${mv.long ? ' · <span class="r">롱 유니버스</span>' : ''}${mv.short_side ? ' · <span class="f">숏 유니버스</span>' : ''}${(!mv.long && !mv.short_side && !mv.anchor) ? ' · 선별 밖' : ''}</span></div>`
-    : `<div class="kv"><span class="k">시장관</span><span class="v sub">${esc(mv.reason || '미확인')}</span></div>`;
+    : `<div class="kv"><span class="k">시장관</span><span class="v sub">${MISSING_DISPLAY} · ${esc(mv.reason || '미확인')}</span></div>`;
   if (!ob.available || !isNum(ob.bid_share_pct)) {
     setIfChanged('side-orderbook', `<div class="card t2"><h3>호가북 ±10bp <span class="note">불균형 census</span></h3>
-      <div class="line" style="color:var(--secondary)">${esc(ob.reason_kr || ob.reason || '호가북 미확인')}</div>${mvLine}</div>`);
+      <div class="line missing">${MISSING_DISPLAY} · ${esc(ob.reason_kr || ob.reason || '호가북 미확인')}</div>${mvLine}</div>`);
     return;
   }
   const bid = Number(ob.bid_share_pct), ask = 100 - bid, imb = Number(ob.imbalance) * 100;
-  setIfChanged('side-orderbook', `<div class="card t2"><h3>호가북 ±10bp <span class="note">${esc(ob.source_kind === 'local_book' ? '로컬 호가북(WS 전량)' : '출처 미구분')} · ${isNum(ob.age_s) ? Math.round(ob.age_s) + '초 전' : '시각 미확인'}</span></h3>
+  setIfChanged('side-orderbook', `<div class="card t2"><h3>호가북 ±10bp <span class="note">${esc(ob.source_kind === 'local_book' ? '로컬 호가북(WS 전량)' : '출처 미구분')} · ${isNum(ob.age_s) ? Math.round(ob.age_s) + '초 전' : MISSING_DISPLAY}</span></h3>
     <div class="obi-bar big" role="img" aria-label="매수 ${bid.toFixed(0)}% 매도 ${ask.toFixed(0)}%"><i class="bid" style="width:${bid.toFixed(1)}%"></i><i class="ask" style="width:${ask.toFixed(1)}%"></i></div>
     <div class="obi-legend"><span><b class="r">매수 ${bid.toFixed(0)}%</b> ${num(ob.bid_notional, 0)}</span><span class="${imb > 10 ? 'r' : (imb < -10 ? 'f' : '')}"><b>${imb > 0 ? '+' : ''}${imb.toFixed(1)}%</b> 불균형</span><span>${num(ob.ask_notional, 0)} <b class="f">매도 ${ask.toFixed(0)}%</b></span></div>
-    <div class="kv"><span class="k">스프레드</span><span class="v">${isNum(ob.spread_bps) ? Number(ob.spread_bps).toFixed(2) + ' bp' : '—'}</span></div>
+    <div class="kv"><span class="k">스프레드</span><span class="v">${isNum(ob.spread_bps) ? Number(ob.spread_bps).toFixed(2) + ' bp' : MISSING_DISPLAY}</span></div>
     <div class="kv"><span class="k">밴드 내 레벨</span><span class="v">매수 ${num(ob.bid_levels, 0)} · 매도 ${num(ob.ask_levels, 0)}${(ob.bid_band_covered && ob.ask_band_covered) ? '' : ' <span class="chip warn">밴드 미충족</span>'}</span></div>
     ${mvLine}
     ${ladderHtml(j.depth_ladder || {})}
@@ -2313,7 +2374,7 @@ function renderOrderBookCard(j) {
    아래 = 매수(가까운→먼). 행 배경 바 = 양측 공통 최대 누적 명목 대비 누적 비율, ◆ = 벽. */
 function ladderHtml(lad) {
   if (!lad || !lad.available) {
-    return `<div class="line" style="color:var(--secondary);font-size:12px">호가 사다리 미확인 — ${esc((lad && lad.reason) || '조회 전')}</div>`;
+    return `<div class="line missing" style="font-size:12px">${MISSING_DISPLAY} · 호가 사다리 · ${esc((lad && lad.reason) || '조회 전')}</div>`;
   }
   const digits = Number(lad.mid) >= 1000 ? 1 : (Number(lad.mid) >= 10 ? 3 : 4);
   const fmtN = (v) => (v >= 1e6 ? (v / 1e6).toFixed(2) + 'M' : (v >= 1e3 ? (v / 1e3).toFixed(0) + 'k' : v.toFixed(0)));
@@ -2324,7 +2385,7 @@ function ladderHtml(lad) {
   return `<div class="ladder" role="table" aria-label="호가 사다리 상위 ${lad.levels} 레벨">
     <div class="lhead" role="row"><span>가격</span><span>수량</span><span>누적 명목</span></div>
     ${asks}
-    <div class="lmid"><b>${num(lad.mid, digits)}</b><span class="sub">mid · 스프레드 ${Number(lad.spread_bps).toFixed(2)}bp · ${isNum(lad.age_s) ? Math.round(lad.age_s) + '초 전' : '시각 미확인'}</span></div>
+    <div class="lmid"><b>${num(lad.mid, digits)}</b><span class="sub">mid · 스프레드 ${isNum(lad.spread_bps) ? Number(lad.spread_bps).toFixed(2) + 'bp' : MISSING_DISPLAY} · ${isNum(lad.age_s) ? Math.round(lad.age_s) + '초 전' : MISSING_DISPLAY}</span></div>
     ${bids}
     <div class="fnote">${esc(lad.source || '')} · 바 = 누적 명목 비율 · ◆ = 그 쪽 중앙값 ${lad.wall_mult}배 초과 주문(사실 표기, 방향 해석 아님)</div></div>`;
 }
@@ -2355,20 +2416,20 @@ async function loadTrade() {
       : (reason.startsWith('entry_rate:') || reason.startsWith('add_rate:')) ? ' · 해제 = 창 배수 시 자동'
       : ' · 해제 = 운영 축(kill-clear --metric)';
     const killLine = kill.available === false
-      ? '<span class="chip dim">KILL 미확인</span>'
+      ? `<span class="chip dim">KILL ${MISSING_DISPLAY}</span>`
       : (kill.kill_entries
-          ? `<span class="chip bad">KILL — ${esc(kill.kill_reason || '활성')}</span> <span style="color:var(--tertiary);font-size:11.5px">${esc(fmtUtcShort(kill.kill_tripped_at) || '')}${releaseHint}</span>`
+          ? `<span class="chip bad">KILL — ${esc(kill.kill_reason || '활성')}</span> <span style="color:var(--tertiary);font-size:11.5px">${esc(fmtDeskTime(kill.kill_tripped_at))}${releaseHint}</span>`
           : '<span class="chip">KILL 해제 — 진입 허용</span>');
     const bot = (j.processes || {}).bot || {};
     const today = j.today || {};
     const todayZero = ['gate_decisions', 'fills', 'manage_decisions'].every(k => today[k] === 0);
     const perf = j.performance || {};
     $('trade-strip').innerHTML =
-      cell('봇', bot.verdict ? `<b>${esc(bot.verdict)}</b>` : '미확인', true) +
+      cell('봇', bot.verdict ? `<b>${esc(bot.verdict)}</b>` : MISSING_DISPLAY, true) +
       cell('오늘 실현', fmtQuoteWithPct(perf.today_realized, perf.seed)) +
-      cell('게이트(오늘)', num(today.gate_decisions, 0) + '건') +
-      cell('체결(오늘)', num(today.fills, 0) + '건') +
-      cell('관리(오늘)', num(today.manage_decisions, 0) + '건') +
+      cell('게이트(오늘)', countDisplay(today.gate_decisions, '건')) +
+      cell('체결(오늘)', countDisplay(today.fills, '건')) +
+      cell('관리(오늘)', countDisplay(today.manage_decisions, '건')) +
       `<div class="cell"><span class="k">KILL</span><span class="v sm">${killLine}</span></div>` +
       (kill.kill_entries && lastStatus && lastStatus.bot_alive
         ? `<div class="cell"><span class="k">모드</span><span class="v sm"><span class="chip warn">관측 모드 — 진입 차단 · 관측/시나리오 가동</span> <span style="color:var(--tertiary);font-size:11px">매매 시작 = 매매 ON</span></span></div>` : '') +
@@ -2379,14 +2440,14 @@ async function loadTrade() {
     const posRows = positions.map(p => {
       const dir = p.direction === 'LONG' || p.direction === 'long' ? '롱'
         : (p.direction === 'SHORT' || p.direction === 'short' ? '숏' : (p.direction || ''));
-      const hold = p.hold_min != null ? Math.round(p.hold_min) + '분' : '—';
+      const hold = p.hold_min != null ? Math.round(p.hold_min) + '분' : MISSING_DISPLAY;
       // 합성 PnL 출처(마크·미실현 basis)는 계획 문구 유무와 무관하게 항상 표기한다 —
       // 조건부였을 땐 계획 없는 포지션의 합성값이 원장 원문처럼 보였다(codex T2 S2).
       const provenance = `${p.mark_source ? ' · 마크: ' + p.mark_source : ''}${p.unrealized_basis ? ' · 미실현=표시합성' : ''}` +
-        `${p.current_r_at ? ' · 진행 R 기준 ' + fmtUtcShort(p.current_r_at) : ''}${p.mae_r_basis ? ' · MAE 기준: ' + p.mae_r_basis : ''}`;
+        `${p.current_r_at ? ' · 진행 R 기준 ' + fmtDeskTime(p.current_r_at) : ''}${p.mae_r_basis ? ' · MAE 기준: ' + p.mae_r_basis : ''}`;
       const brief0 = (p.plan_brief || p.add_plan_note || provenance)
         ? `<tr><td colspan="16" style="color:var(--tertiary);font-size:11px;padding-top:0">${esc(p.plan_brief || '')}${p.add_plan_note ? ' · ' + esc(p.add_plan_note) : ''}${esc(provenance)}</td></tr>` : '';
-      const lev = p.leverage != null ? num(p.leverage, 1) + 'x' : '—';
+      const lev = p.leverage != null ? num(p.leverage, 1) + 'x' : MISSING_DISPLAY;
       // MFE/MAE 는 한 칸에 최고/최악을 같이 — 둘 중 하나만 없어도 그쪽 사유만 그 자리에 남는다.
       const excursion = `${rCell(p.mfe_r, p.mfe_r_reason, '최고 도달 R 미확인', p.per_unit_risk)}` +
         ` <span class="sub">/</span> ${rCell(p.mae_r, p.mae_r_reason, '최악 역행 R 미확인', p.per_unit_risk)}` +
@@ -2394,7 +2455,7 @@ async function loadTrade() {
       return `<tr><td><b>${esc(p.symbol || '')}</b></td><td>${esc(dir)}</td>` +
         `<td>${lev}</td>` +
         `<td>${num(p.entry_price, 4)}</td><td>${num(p.mark_price, 4)}</td>` +
-        `<td>${p.unrealized_pnl_usdt != null ? fmtQuote(p.unrealized_pnl_usdt) : '—'}</td><td>${p.roe_pct != null ? pct(p.roe_pct) : '—'}</td>` +
+        `<td>${p.unrealized_pnl_usdt != null ? fmtQuote(p.unrealized_pnl_usdt) : MISSING_DISPLAY}</td><td>${p.roe_pct != null ? pct(p.roe_pct) : MISSING_DISPLAY}</td>` +
         `<td>${rCell(p.current_r, p.current_r_reason, '진행 R 미확인', p.per_unit_risk)}</td>` +
         `<td class="stack">${excursion}</td>` +
         `<td>${num(p.stop_loss, 4)}</td>` +
@@ -2407,7 +2468,7 @@ async function loadTrade() {
 
     const gate = j.gate || {};
     const gateRows = (gate.recent || []).map(g =>
-      `<tr><td style="color:var(--tertiary)">${esc(fmtUtcShort(g.ts))}</td><td>${g.deny ? '<span class="f">거절</span>' : '<span class="r">승인</span>'}</td>` +
+      `<tr><td style="color:var(--tertiary)">${esc(fmtDeskTime(g.ts))}</td><td>${g.deny ? '<span class="f">거절</span>' : '<span class="r">승인</span>'}</td>` +
       `<td>${esc(g.strategy || '')}</td><td>${esc(g.regime || '')}</td><td style="color:var(--secondary)">${esc(g.reasons || '')}</td></tr>`).join('');
     const topReasons = (gate.top_reasons || []).map(t =>
       `<div class="kv"><span class="k">${esc(t.label)}</span><span class="v">${num(t.count, 0)}건</span></div>`).join('');
@@ -2443,7 +2504,7 @@ async function loadTrade() {
               : emptyState('표시할 시나리오 없음', scenarioFilter === 'live' ? '대기·활성 도면이 없습니다. 전체가 만료 잔존일 수 있습니다.' : '원장에 시나리오가 없습니다.', '')}`;
 
     const gatePanel = `
-      <div style="font-size:11px;color:var(--tertiary);margin-bottom:6px">${esc(gate.recent_scope || '최근 8건')} · 시각 UTC</div>
+      <div style="font-size:11px;color:var(--tertiary);margin-bottom:6px">${esc(gate.recent_scope || '최근 8건')} · 시각 KST</div>
       ${gateRows ? `<table><tr><th>시각</th><th>판정</th><th>전략</th><th>레짐</th><th>사유</th></tr>${gateRows}</table>`
                  : '<div class="line" style="color:var(--secondary)">판정 기록 없음</div>'}
       ${topReasons ? `<div style="margin-top:10px"><div style="font-size:11px;color:var(--warn);margin-bottom:4px">${esc(gate.top_reasons_scope || '원장 누적(전체 기간)')}</div>${topReasons}</div>` : ''}`;
@@ -2477,11 +2538,12 @@ async function loadTrade() {
     }
 
     const decRows = (j.decisions || []).map(d0 =>
-      `<tr><td style="color:var(--tertiary)">${esc(String(d0.ts).slice(5))}</td><td>${esc(d0.symbol || '')}</td><td>${esc(d0.situation || '')}</td><td>${esc(d0.action || '')}</td><td style="color:var(--secondary)">${esc(d0.verdict || '')}</td></tr>`).join('');
+      `<tr><td style="color:var(--tertiary)">${esc(fmtDeskTime(d0.ts))}</td><td>${esc(d0.symbol || '')}</td><td>${esc(d0.situation || '')}</td><td>${esc(d0.action || '')}</td><td style="color:var(--secondary)">${esc(d0.verdict || '')}</td></tr>`).join('');
     const signals = ((j.liveness || {}).signals || []);
     const sigRows = signals.map(sg => {
       const age = sg.age_min == null ? (sg.error ? '오류' : '기록 없음') : sg.age_min + '분 전';
-      return `<div class="kv"><span class="k">${esc(sg.label)} <span style="color:var(--tertiary)">· ${esc(sg.lane)}</span></span><span class="v">${esc(age)}</span></div>`;
+      const absolute = sg.last ? ` · ${fmtDeskTime(sg.last)}` : '';
+      return `<div class="kv"><span class="k">${esc(sg.label)} <span style="color:var(--tertiary)">· ${esc(sg.lane)}</span></span><span class="v">${esc(age)}${absolute}</span></div>`;
     }).join('');
     const rec = j.recurrence || {};
     const checks = (rec.checks || []).map(c => {
@@ -2520,12 +2582,12 @@ async function loadTrade() {
       return bits.length ? bits.join(' · ') : '<span class="sub">사이징 기록 없음</span>';
     };
     const rkRows = (rk.recent || []).map(r =>
-      `<tr><td style="color:var(--tertiary)">${esc(r.ts)}</td><td>${esc(r.lane)}</td>` +
+      `<tr><td style="color:var(--tertiary)">${esc(fmtDeskTime(r.ts))}</td><td>${esc(r.lane)}</td>` +
       `<td>${r.deny ? '<span class="f">거절</span>' : '<span class="r">승인</span>'}</td>` +
       `<td>${esc(r.symbol)}</td><td style="color:var(--secondary)">${esc(r.reasons || '')}</td>` +
       `<td style="color:var(--secondary)">${rkSizing(r)}</td></tr>`).join('');
-    const rkSpan = [rk.first_decision_at ? '최초 ' + esc(fmtUtcShort(rk.first_decision_at)) : '',
-                    rk.last_decision_at ? '최근 ' + esc(fmtUtcShort(rk.last_decision_at)) : ''].filter(Boolean).join(' · ');
+    const rkSpan = [rk.first_decision_at ? '최초 ' + esc(fmtDeskTime(rk.first_decision_at)) : '',
+                    rk.last_decision_at ? '최근 ' + esc(fmtDeskTime(rk.last_decision_at)) : ''].filter(Boolean).join(' · ');
     const rkPanel = rk.available
       ? `<div class="tabs" id="risk-window">
            <button type="button" class="${riskWindow === 'today' ? 'on' : ''}" data-rw="today">오늘(KST)</button>
@@ -2540,7 +2602,7 @@ async function loadTrade() {
       ${costsCard(tradeCosts, 't2')}
       ${funnelCard(j.funnel, { tier: 't2' })}
       <div class="card"><h3>재발 감사 <span class="note">${esc(rec.verdict || '')}</span></h3>
-        ${checks || `<div class="line">${esc(rec.verdict || '미확인')}</div>`}
+        ${checks || `<div class="line">${rec.verdict ? esc(rec.verdict) : MISSING_DISPLAY}</div>`}
         ${rec.note ? `<div class="line" style="color:var(--tertiary);font-size:11.5px">${esc(rec.note)}</div>` : ''}</div>
       <div class="card t2"><h3>리스크 판정 <span class="note">06 사이징 인과 — 기준일 ${esc(rk.kst_day || '')} KST</span></h3>${rkPanel}</div>
       <div class="card t2"><h3>관리 판정 저널 <span class="note">최근 10</span></h3>
@@ -2549,8 +2611,8 @@ async function loadTrade() {
       <div class="card t3"><h3>레인 심장박동</h3>${sigRows || '<div class="line">기록 없음</div>'}</div>
       ${(() => {
         const xc = j.excursion_census || {};
-        if (!xc.available) return `<div class="card t3"><h3>유동 관리 표본 <span class="note">excursion 원장</span></h3><div class="line" style="color:var(--secondary)">${esc(xc.reason || '미확인')}</div></div>`;
-        const rows = (xc.coefficient_rows || []).map(c => `<tr><td>${esc(c.strategy || '')}</td><td>${esc(c.regime || '')}</td><td>${esc(c.side || '')}</td><td>${num(c.sample_count, 0)}</td><td>${isNum(c.n_eff) ? Number(c.n_eff).toFixed(1) : '—'}</td><td>${isNum(c.peak_giveback_q75_r) ? Number(c.peak_giveback_q75_r).toFixed(2) : '—'}</td><td>${isNum(c.shrinkage_k) ? Number(c.shrinkage_k).toFixed(0) : '—'}</td></tr>`).join('');
+        if (!xc.available) return `<div class="card t3"><h3>유동 관리 표본 <span class="note">excursion 원장</span></h3><div class="line missing">${MISSING_DISPLAY} · ${esc(xc.reason || '사유 미기재')}</div></div>`;
+        const rows = (xc.coefficient_rows || []).map(c => `<tr><td>${esc(c.strategy || '')}</td><td>${esc(c.regime || '')}</td><td>${esc(c.side || '')}</td><td>${num(c.sample_count, 0)}</td><td>${isNum(c.n_eff) ? Number(c.n_eff).toFixed(1) : MISSING_DISPLAY}</td><td>${isNum(c.peak_giveback_q75_r) ? Number(c.peak_giveback_q75_r).toFixed(2) : MISSING_DISPLAY}</td><td>${isNum(c.shrinkage_k) ? Number(c.shrinkage_k).toFixed(0) : MISSING_DISPLAY}</td></tr>`).join('');
         return `<div class="card t3"><h3>유동 관리 표본 <span class="note">청산 excursion ${num(xc.excursions, 0)}건${(xc.by_style || []).length ? ' · ' + xc.by_style.map(s => esc(s.style || '?') + ' ' + s.count).join(' · ') : ''}</span></h3>
           ${rows ? `<div class="xscroll"><table class="zb"><tr><th>전략</th><th>레짐</th><th>방향</th><th>n</th><th>n_eff</th><th>반납 q75(R)</th><th>k</th></tr>${rows}</table></div>` : ''}
           <div class="line" style="color:var(--secondary);font-size:12px">${esc(xc.note || '')}</div></div>`;
@@ -2672,13 +2734,13 @@ async function loadPerf() {
       `<tr><td>${esc(x.symbol || '')}</td><td>${esc(x.side || '')}</td><td>${fmtR(x.net_r)}</td>` +
       `<td>${verdictChip(x)}</td>` +
       `<td style="color:var(--secondary)">${esc(x.reason || '')}${x.is_dust ? ' <span style="color:var(--tertiary)">(먼지)</span>' : ''}</td>` +
-      `<td style="color:var(--tertiary)">${esc(String(x.closed_at || '').slice(5, 16).replace('T', ' '))}</td></tr>`).join('');
+      `<td style="color:var(--tertiary)">${esc(fmtDeskTime(x.closed_at))}</td></tr>`).join('');
     const regrets = (j.regret_items || []).map(g =>
       `<div class="line">${esc(g.symbol || '')} — <b>${esc(g.regret_label || '')}</b> · 실현 ${fmtR(g.realized_net_r)}` +
       `${g.markout_final_r != null ? ' · 청산 후 ' + fmtR(g.markout_final_r) : ''}` +
-      ` <span style="color:var(--tertiary)">${esc(String(g.closed_at || '').slice(11, 16))}</span></div>`).join('');
+      ` <span style="color:var(--tertiary)">${esc(fmtDeskTime(g.closed_at, {timeOnly:true}))}</span></div>`).join('');
     setIfChanged('perf-left', `
-      <div class="card"><h3>최근 청산 <span class="note">실 ${s.real_closed ?? '—'} · 먼지 ${s.dust_closed ?? '—'} · 열림 ${j.open_count ?? '—'} · 복기=봇 판정</span></h3>
+      <div class="card"><h3>최근 청산 <span class="note">실 ${s.real_closed ?? MISSING_DISPLAY} · 먼지 ${s.dust_closed ?? MISSING_DISPLAY} · 열림 ${j.open_count ?? MISSING_DISPLAY} · 복기=봇 판정</span></h3>
         ${fills ? `<table><tr><th>심볼</th><th>방향</th><th>net-R</th><th>복기</th><th>사유</th><th>시각</th></tr>${fills}</table>`
                 : emptyState('청산 기록 없음', '표본이 쌓이면 여기에 복기와 함께 표시됩니다.', '')}</div>`);
     const costs = j.costs || {};
@@ -2689,11 +2751,11 @@ async function loadPerf() {
     // strip filled also by charts KPI — base here. 비용 축 4셀은 운영 탭 카드와 **같은 값**
     // (같은 _costs_block producer)이며, 근거 문장(basis)은 우측 비용 축 카드가 들고 있다.
     window._perfBaseStrip =
-      cell('누적 수익률', a.return_pct != null ? pct(a.return_pct) : '미확인', true) +
-      cell('잔고', a.balance != null ? num(a.balance) : '미확인') +
+      cell('누적 수익률', a.return_pct != null ? pct(a.return_pct) : MISSING_DISPLAY, true) +
+      cell('잔고', a.balance != null ? num(a.balance) : MISSING_DISPLAY) +
       cell('누적 실현', fmtQuoteWithPct(a.total_realized_net, a.seed)) +
       cell('오늘 실현', fmtQuoteWithPct(a.today_realized, a.seed)) +
-      cell('승률 · 평균 R', `${s.win_rate_real != null ? Number(s.win_rate_real).toFixed(1) + '%' : '—'}${s.avg_r_real != null ? ' · ' + Number(s.avg_r_real).toFixed(2) + 'R' : ''}`) +
+      cell('승률 · 평균 R', `${s.win_rate_real != null ? Number(s.win_rate_real).toFixed(1) + '%' : MISSING_DISPLAY}${s.avg_r_real != null ? ' · ' + Number(s.avg_r_real).toFixed(2) + 'R' : ''}`) +
       `<div class="cell"><span class="k">누적 수수료</span><span class="v${isNum(costs.fees_paid) ? '' : ' sm'}">${isNum(costs.fees_paid) ? num(costs.fees_paid, 2) : whyText(costs.fees_reason || costs.reason, '수수료 누계 미확인')}</span></div>` +
       `<div class="cell"><span class="k">펀딩</span><span class="v${isNum(costs.funding_pnl) ? '' : ' sm'}">${isNum(costs.funding_pnl) ? fmtQuote(costs.funding_pnl) : whyText(costs.funding_reason || costs.reason, '펀딩 누계 미확인')}</span></div>` +
       `<div class="cell"><span class="k">수수료/실현손실</span><span class="v${isNum(costs.fee_share_of_realized_loss) ? '' : ' sm'}">${isNum(costs.fee_share_of_realized_loss) ? Number(costs.fee_share_of_realized_loss).toFixed(1) + '%' : whyText(costs.fee_share_reason || costs.reason, '비율 정의 불가')}</span></div>` +
@@ -2801,15 +2863,15 @@ function watchChartLevels(st, lastPx, showMicro) {
     const b = isFinite(Number(z.high)) ? Number(z.high) : mid;
     const role = mid > lastPx ? 'resistance' : 'support';
     const conf = Number(z.confluence) || 1;
-    const touches = Number(z.touch_count) || 0;
+    const touches = isNum(z.touch_count) ? Number(z.touch_count) : null;
     const tfs = (z.timeframes || []).join('+');
     const meta = [tfs || 'TF 미확인'];
     const short = [tfs || 'TF?'];
     if (conf >= 2) { meta.push(conf + '중 합류'); short.push(conf + '중'); }
-    if (touches) { meta.push(touches + '회 확인'); short.push(touches + '회'); }
+    if (touches !== null && touches > 0) { meta.push(touches + '회 확인'); short.push(touches + '회'); }
     items.push({
       price: mid, low: Math.min(a, b), high: Math.max(a, b), role, layer,
-      weight: (conf >= 2 || touches >= 3) ? 2 : 1,
+      weight: (conf >= 2 || (touches !== null && touches >= 3)) ? 2 : 1,
       head: LV_ROLE_KR[role], sub: short.join(' ·'),
       label: `${LV_ROLE_KR[role]} · ${meta.join(' · ')}`,
     });
@@ -2914,7 +2976,9 @@ function renderWatchLwc(lib, host, candles, markers, st, plan, tfMs, showMicro) 
     if (!isFinite(t) || t <= prevT || c.o == null || c.h == null || c.l == null || c.c == null) continue;
     prevT = t;
     bars.push({ time: t, open: c.o, high: c.h, low: c.l, close: c.c });
-    vols.push({ time: t, value: Number(c.v) || 0, color: c.c >= c.o ? 'rgba(255,69,58,0.28)' : 'rgba(10,132,255,0.28)' });
+  if (isNum(c.v)) {
+    vols.push({ time: t, value: Number(c.v), color: c.c >= c.o ? 'rgba(255,69,58,0.28)' : 'rgba(10,132,255,0.28)' });
+  }
   }
   if (bars.length < 2) throw new Error(`유효 캔들 ${bars.length}개 — 시간축 조립 불가`);
 
@@ -3192,8 +3256,7 @@ function lwcSeriesTip(id, param) {
     return v == null ? null : `${s.name ? s.name + ' ' : ''}${Number(v).toFixed(2)}`;
   }).filter(Boolean);
   if (!bits.length) { tip.classList.remove('on'); return; }
-  const day = new Date(Number(param.time) * 1000);
-  tip.textContent = (isFinite(day.getTime()) ? day.toISOString().slice(0, 10) + ' · ' : '') + bits.join(' · ');
+  tip.textContent = `${fmtDeskTime(Number(param.time), {dateOnly:true})} · ${bits.join(' · ')}`;
   tip.classList.add('on');
   tip.style.left = Math.max(8, param.point.x + 12) + 'px';
   tip.style.top = Math.max(8, param.point.y - 28) + 'px';
@@ -3208,6 +3271,10 @@ function chartCard(id, title, legend) {
 function sliceSeries(arr, period, dateKey) {
   if (!arr || !arr.length || period === 'all') return arr || [];
   const days = period === '7' ? 7 : 30;
+  // 일별 시리즈는 서버가 현재 KST 날까지 무거래일을 채운 연속 달력이다. ``현재-168h``로
+  // 자르면 DST/실행시각 때문에 7일 또는 8일이 될 수 있으므로 행 개수로 KST 달력일을 자른다.
+  const dateOnly = arr.every(x => x && /^\d{4}-\d{2}-\d{2}$/.test(String(x[dateKey] || x.date || '')));
+  if (dateOnly) return arr.slice(-days);
   // try date field
   const withDate = arr.filter(x => x && (x[dateKey] || x.date || x.ts));
   if (withDate.length) {
@@ -3331,7 +3398,7 @@ function renderPerfCharts(s, rebuild) {
   const host = $('perf-charts');
   if (rebuild || perfChartsHost !== host || !host.querySelector('#ch-daily-lwc')) {
     host.innerHTML = `<div class="cols half">
-    <div class="col">${chartCard('ch-daily', '일별 실현손익 (USDT)', '막대 · 빨강 이익 · 파랑 손실')}
+    <div class="col">${chartCard('ch-daily', 'KST 달력일별 실현손익 (USDT)', '무거래일 포함 · 막대 · 빨강 이익 · 파랑 손실')}
       ${chartCard('ch-growth', '성장 vs BTC (%)', '실선 내 성장 · 점선 BTC')}</div>
     <div class="col">${chartCard('ch-mtm', '시가평가 자산 (%)', '실현+미실현 · 회색=실현만')}
       ${chartCard('ch-uw', '언더워터 (고점 대비 %)', '')}</div></div>`;
@@ -3341,7 +3408,7 @@ function renderPerfCharts(s, rebuild) {
     paintSeriesChart('ch-daily', [
       { data: daily.map(d => d.pnl), bars: true, name: '일 PnL' },
       { data: daily.map(d => d.cumulative), color: 'rgba(245,245,247,0.55)', width: 1.5, name: '누적' },
-    ], { zero: true, labels: daily.map(d => d.date), times: daily.map(d => chartDaySec(d.date)), digits: 0 });
+    ], { zero: true, labels: daily.map(d => d.date + (d.observed_zero === true ? ' · 관측 0' : '')), times: daily.map(d => chartDaySec(d.date)), digits: 0 });
     paintSeriesChart('ch-mtm', [
       { data: mtm.map(p => p.equity_pct), color: '#FF453A', name: '시가%' },
       { data: mtm.map(p => p.realized_pct), color: '#8E8E93', width: 1.5, name: '실현%' },
@@ -3375,10 +3442,10 @@ function loadPerfCharts() {
     const mtmPct = (k.final_equity != null && k.seed) ? 100 * (k.final_equity / k.seed - 1) : null;
     window._perfExtraStrip =
       cell('시가평가', k.final_equity != null
-        ? `${num(k.final_equity)}${mtmPct != null ? ' ' + pct(mtmPct) : ''}` : '미확인') +
+        ? `${num(k.final_equity)}${mtmPct != null ? ' ' + pct(mtmPct) : ''}` : MISSING_DISPLAY) +
       cell('미실현', fmtQuoteWithPct(k.unrealized_now, k.seed)) +
-      cell('최대 낙폭', k.max_drawdown_pct != null ? pct(k.max_drawdown_pct) : '미확인') +
-      cell('BTC 알파', k.alpha_vs_btc_pct != null ? pct(k.alpha_vs_btc_pct) : `<span style="font-size:11px;color:var(--tertiary)">${k.alpha_blank_reason || '미확인'}</span>`) +
+      cell('최대 낙폭', k.max_drawdown_pct != null ? pct(k.max_drawdown_pct) : MISSING_DISPLAY) +
+      cell('BTC 알파', k.alpha_vs_btc_pct != null ? pct(k.alpha_vs_btc_pct) : `<span class="missing" style="font-size:11px">${MISSING_DISPLAY} · ${esc(k.alpha_blank_reason || '사유 미기재')}</span>`) +
       `<div class="cell"><span class="k">원장 검증</span><span class="v sm">${badge}</span></div>`;
     paintPerfStrip();
     renderPerfCharts(s);
@@ -3597,8 +3664,7 @@ function fillWatch(j, silent) {
     && Number.isFinite(Number(live.low))
     && Number.isFinite(Number(live.volume_quote));
   const fundingOk = live.funding_rate != null && Number.isFinite(Number(live.funding_rate));
-  const oiOk = live.open_interest != null
-    && Number.isFinite(Number(live.open_interest)) && Number(live.open_interest) > 0;
+  const oiOk = live.open_interest != null && Number.isFinite(Number(live.open_interest));
   const o = j.observed || {};
   const liveStructure = j.live_structure || {};
   const historyStructure = liveStructure.history || {};
@@ -3606,16 +3672,16 @@ function fillWatch(j, silent) {
   const structureRead = liveStructure.read || {};
   const liveEye = liveStructure.available
     ? `<b>${esc(structureRead.label || '현재 구조 계산됨')}</b> · ${esc(liveStructure.quality === 'current' ? '공개 확정봉 현재' : '부분 결측')}`
-    : `<span class="chip warn">구조 미확인 · ${esc(liveStructure.reason || '공개봉 없음')}</span>`;
+    : `<span class="chip warn">구조 ${MISSING_DISPLAY} · ${esc(liveStructure.reason || '공개봉 없음')}</span>`;
   const botEye = o.available
-    ? `${esc(o.age_min ?? '?')}분 전 · 레짐 <b>${esc(o.regime || '미확인')}</b>${o.level_quality ? ' · 레벨 ' + esc(o.level_quality) : ''}`
+    ? `${isNum(o.age_min) ? esc(o.age_min) + '분 전' : MISSING_DISPLAY} · 레짐 <b>${o.regime ? esc(o.regime) : MISSING_DISPLAY}</b>${o.level_quality ? ' · 레벨 ' + esc(o.level_quality) : ''}`
     : '<span class="chip dim">봇 눈 감김' + (lastStatus && lastStatus.bot_alive === false ? ' · 프로세스 정지' : '') + '</span>';
   const stripHtml =
-    cell(j.name || curSym, `<span id="w-price">${livePriceOk ? num(livePrice, 4) : '—'}</span> <span style="font-size:14px">${livePriceOk ? pct(live.change_pct) : ''}</span>`, true) +
-    cell('24h 고/저', tickerOk ? `${num(live.high, 4)} / ${num(live.low, 4)}` : '미확인') +
-    cell('거래대금', tickerOk ? num(live.volume_quote / 1e6, 0) + 'M' : '미확인') +
-    cell('펀딩(8h)', fundingOk ? pct(live.funding_rate * 100, 4) : '미확인') +
-    cell('OI', oiOk ? num(live.open_interest, 0) : '미확인') +
+    cell(j.name || curSym, `<span id="w-price">${livePriceOk ? num(livePrice, 4) : MISSING_DISPLAY}</span> <span style="font-size:14px">${livePriceOk ? pct(live.change_pct) : ''}</span>`, true) +
+    cell('24h 고/저', tickerOk ? `${num(live.high, 4)} / ${num(live.low, 4)}` : MISSING_DISPLAY) +
+    cell('거래대금', tickerOk && isNum(live.volume_quote) ? num(live.volume_quote / 1e6, 0) + 'M' : MISSING_DISPLAY) +
+    cell('펀딩(8h)', fundingOk ? pct(live.funding_rate * 100, 4) : MISSING_DISPLAY) +
+    cell('OI', oiOk ? num(live.open_interest, 0) : MISSING_DISPLAY) +
     `<div class="cell"><span class="k">실시간 구조</span><span class="v sm">${liveEye}</span></div>`;
   if (silent) flashSet('watch-strip', stripHtml); else setIfChanged('watch-strip', stripHtml);
   // 심볼 설명 전문 — 심볼(스트립) 바로 아래(대표님 2026-08-01: "뭐하는 코인인지 설명 누락 복구")
@@ -3637,11 +3703,11 @@ function fillWatch(j, silent) {
     const detailRows = (label, rows) => (rows || []).length
       ? `<div style="font-size:11px;color:var(--tertiary);margin-top:6px"><b>${label}</b> · ${(rows || []).map(esc).join(' · ')}</div>` : '';
     const cal = d.calibration || {};
-    const balance = Number(d.evidence_balance || 0);
-    const balanceLabel = `${balance > 0 ? '+' : ''}${balance.toFixed(2)}`;
+    const balance = isNum(d.evidence_balance) ? Number(d.evidence_balance) : null;
+    const balanceLabel = balance === null ? MISSING_DISPLAY : `${balance > 0 ? '+' : ''}${balance.toFixed(2)}`;
     setIfChanged('side-direction', `<div class="card t1" style="height:100%"><h3>근거 기반 방향 해석 <span class="note">${esc(d.target_horizon || '')} · 읽기 전용</span></h3>
       <div style="display:flex;align-items:baseline;gap:12px;padding:4px 0 8px">${vChip}
-        <span style="font-size:12px;color:var(--tertiary)">근거 균형 ${balanceLabel} · 독립 기여 ${d.decisive_group_count || 0}그룹</span></div>
+        <span style="font-size:12px;color:var(--tertiary)">근거 균형 ${balanceLabel} · 독립 기여 ${countDisplay(d.decisive_group_count, '그룹')}</span></div>
       ${rl || '<div class="line" style="color:var(--secondary)">현재 공개 관측 근거가 아직 없습니다.</div>'}
       <details style="margin-top:4px"><summary style="cursor:pointer;color:var(--tertiary);font-size:11px">근거·모순·무효화 전문</summary>
         <div style="font-size:11px;color:var(--secondary);margin:6px 0">${esc(cal.note || '검증 신뢰도 미산출')}</div>
@@ -3665,24 +3731,24 @@ function fillWatch(j, silent) {
       || refs.find(x => x.role === role);
     const sup = pick('support'), res = pick('resistance');
     const zPrice = (z) => z ? Number(z.mid ?? z.price) : null;
-    const zBand = (z) => !z ? '미관측' : (z.low != null && z.high != null
+    const zBand = (z) => !z ? MISSING_DISPLAY : (z.low != null && z.high != null
       ? `${num(z.low, 2)}–${num(z.high, 2)}` : num(z.price, 2));
     const zoneCell = (z, role, label) => `<div class="zone"><div class="role">${label}</div>
       <div class="price ${role === 'support' ? 'f' : 'r'}">${zBand(z)}</div>
-      <div class="why">${z ? `${Number(z.distance_pct).toFixed(2)}% · ${z.historical ? '상장 이력 ' : ''}${esc((z.timeframes || []).join('+') || z.label || '참조')} ${z.touch_count ? `· ${z.touch_count}회 확인` : (z.confluence ? `· ${z.confluence}중 합류` : '')}` : '확정 근거 없음'}</div></div>`;
-    const sourceAge = liveStructure.as_of ? Math.max(0, (Date.now() / 1000 - Number(liveStructure.as_of))).toFixed(0) : null;
+      <div class="why">${z ? `${isNum(z.distance_pct) ? Number(z.distance_pct).toFixed(2) + '%' : MISSING_DISPLAY} · ${z.historical ? '상장 이력 ' : ''}${esc((z.timeframes || []).join('+') || z.label || '참조')} ${isNum(z.touch_count) ? `· ${countDisplay(z.touch_count, '회 확인')}` : (isNum(z.confluence) ? `· ${countDisplay(z.confluence, '중 합류')}` : '')}` : '확정 근거 없음'}</div></div>`;
+    const sourceAge = isNum(liveStructure.as_of) ? Math.max(0, (Date.now() / 1000 - Number(liveStructure.as_of))).toFixed(0) : null;
     const historyMeta = historyStructure.available
-      ? `상장 이후 일봉 ${Number(historyStructure.bar_count || 0).toLocaleString()}개 · ${new Date(Number(historyStructure.first_open_at) * 1000).toLocaleDateString('ko-KR')}~${new Date(Number(historyStructure.last_closed_at) * 1000).toLocaleDateString('ko-KR')}${historyStructure.price_discovery ? ' · Binance 선물 가격 발견' : ''}`
-      : `상장 이력 미확인${historyStructure.reason ? ' · ' + esc(historyStructure.reason) : ''}`;
+      ? `상장 이후 일봉 ${countDisplay(historyStructure.bar_count, '개')} · ${fmtDeskTime(historyStructure.first_open_at, {dateOnly:true})}~${fmtDeskTime(historyStructure.last_closed_at, {dateOnly:true})}${historyStructure.price_discovery ? ' · Binance 선물 가격 발견' : ''}`
+      : `상장 이력 ${MISSING_DISPLAY}${historyStructure.reason ? ' · ' + esc(historyStructure.reason) : ''}`;
     setIfChanged('side-levelmap', `<div class="watch-zone-map"><div class="watch-zone-head"><h3>현재 구간 지도</h3>
         <span class="state">${esc(structureRead.label || '판독 보류')}</span></div>
       <div class="watch-zone-verdict">${esc(structureRead.evidence || liveStructure.reason || '확정 구조를 계산하지 못했습니다.')}</div>
       ${structureRead.next_check ? `<div class="watch-zone-checks"><b>다음</b> ${esc(structureRead.next_check)}${structureRead.invalidation ? `<br><b>무효</b> ${esc(structureRead.invalidation)}` : ''}</div>` : ''}
-      <div class="watch-range"><span class="edge lo">하단 ${sup ? Number(sup.distance_pct).toFixed(2) + '%' : '—'}</span>
+      <div class="watch-range"><span class="edge lo">하단 ${sup ? Number(sup.distance_pct).toFixed(2) + '%' : MISSING_DISPLAY}</span>
         <span class="mark">${planReferencePrice != null ? num(planReferencePrice, 2) : '현재가 —'}</span>
-        <span class="edge hi">상단 ${res ? '+' + Math.abs(Number(res.distance_pct)).toFixed(2) + '%' : '미관측'}</span></div>
+        <span class="edge hi">상단 ${res ? '+' + Math.abs(Number(res.distance_pct)).toFixed(2) + '%' : MISSING_DISPLAY}</span></div>
       <div class="watch-zone-list">${zoneCell(sup, 'support', '가까운 하단')}${zoneCell(res, 'resistance', '가까운 상단')}</div>
-      <div class="watch-live-meta">${esc(liveStructure.source || '공개 원천 미확인')} · ${sourceAge == null ? '수신시각 미확인' : sourceAge + '초 전'} · 표시 전용 / 주문 capability 0<br>${historyMeta}<br>봇 저장본: ${botEye}</div></div>`);
+      <div class="watch-live-meta">${esc(liveStructure.source || '공개 원천 미확인')} · ${sourceAge == null ? `수신시각 ${MISSING_DISPLAY}` : sourceAge + '초 전 · ' + fmtDeskTime(liveStructure.as_of)} · 표시 전용 / 주문 capability 0<br>${historyMeta}<br>봇 저장본: ${botEye}</div></div>`);
   }
 
   // 방향 데이터 패널 — 풀폭 축 타일 그리드(2026-08-04 가독성 개편). 한 타일 = 한 축의 전부:
@@ -3738,7 +3804,7 @@ function fillWatch(j, silent) {
       const lean = a.lean === 'long' || a.lean === 'short' ? a.lean : 'neutral';
       return `<div class="glance-axis" title="${esc((a.read || '') + ' · ' + (a.source || '원천 미표기'))}">
       <div class="hd"><span class="dot ${lean}"></span><span class="lb">${esc(a.label || '')}</span></div>
-      <div class="vl">${esc(a.value == null ? '—' : a.value)}${sideTx(lean)}</div>
+      <div class="vl">${esc(a.value == null ? MISSING_DISPLAY : a.value)}${sideTx(lean)}</div>
       ${meterHtml(a)}
       <div class="rd">${esc(a.read || '')}</div>
       <div style="font-size:9px;color:var(--tertiary);margin-top:3px">${esc(axisQ[a.quality] || a.quality || '품질 미표기')}</div></div>`;
@@ -3754,8 +3820,8 @@ function fillWatch(j, silent) {
     const primaryAxes = ordered.filter(a => a.label !== '시간대 변동성(30d)');
     const grid = primaryAxes.map(tile).join('');
     const volatilityContext = volatilityAxis
-      ? `변동성 맥락 ${esc(volatilityAxis.value == null ? '—' : volatilityAxis.value)} · ${esc(axisQ[volatilityAxis.quality] || volatilityAxis.quality || '품질 미표기')}`
-      : '변동성 맥락 미수집';
+      ? `변동성 맥락 ${esc(volatilityAxis.value == null ? MISSING_DISPLAY : volatilityAxis.value)} · ${esc(axisQ[volatilityAxis.quality] || volatilityAxis.quality || '품질 미표기')}`
+      : `변동성 맥락 ${MISSING_DISPLAY} · 미수집`;
     const t = dp.tally || { long: 0, short: 0, neutral: 0 };
     const tot = Math.max(1, t.long + t.short + t.neutral);
     const fails = (dp.failures || []).length
@@ -3769,7 +3835,7 @@ function fillWatch(j, silent) {
           <span style="color:var(--tertiary)">롱 ${t.long} · 중립 ${t.neutral} · 숏 ${t.short}</span>
         </span></h3>
       <div class="axes watch-glance">${grid}</div>${fails}
-      <div class="watch-axis-foot" style="font-size:11px;color:var(--tertiary);margin-top:8px">${dp.note || ''}${dp.feed && dp.feed.rows ? ` · <b>영구 기록 중</b> — 누적 ${dp.feed.rows.toLocaleString()}행(6심볼 × 5분)` : ' · 영구 기록 대기(수집 데몬 첫 주기 전)'}</div></div>`);
+      <div class="watch-axis-foot" style="font-size:11px;color:var(--tertiary);margin-top:8px">${dp.note || ''}${dp.feed && dp.feed.available ? ` · <b>영구 기록 중</b> — 누적 ${countDisplay(dp.feed.rows, '행')}(6심볼 × 5분)` : ` · ${esc((dp.feed && dp.feed.reason) || `영구 기록 ${MISSING_DISPLAY}`)}`}</div></div>`);
   } else if ($('side-dirpanel')) {
     // 전 축 실패여도 서버는 failures[] 로 사유를 준다 — 패널을 지워 실패를 숨기지 않는다(T2 검수).
     const fails = (dp && dp.failures && dp.failures.length)
@@ -3793,15 +3859,14 @@ function fillWatch(j, silent) {
         : n < 86400 ? `${(n / 60).toFixed(1)}분 전`
         : `${(n / 86400).toFixed(1)}일 전`;
     };
-    const at = (v) => v == null || !isFinite(v) ? '미확인'
-      : new Date(Number(v) * 1000).toLocaleString('ko-KR', { hour12:false, month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit' });
+    const at = (v) => isNum(v) ? fmtDeskTime(Number(v)) : MISSING_DISPLAY;
     const clock = (x) => {
       const window = x.window_start != null || x.window_end != null
         ? ` · 창 ${at(x.window_start)}~${at(x.window_end)}` : '';
       return `event ${age(x.event_age_s)} · 수신 ${age(x.received_age_s)}${window}`;
     };
     const state = (x) => x.status === 'forming'
-      ? `형성 ${Number(x.progress_pct || 0).toFixed(0)}%`
+      ? (isNum(x.progress_pct) ? `형성 ${Number(x.progress_pct).toFixed(0)}%` : `형성 ${MISSING_DISPLAY}`)
       : ({ closed: '확정', point: '현재값', published: '발표값', rolling_24h: '24h 이동창',
           closed_facts: '확정 사실' }[x.status] || x.status || '상태 없음');
     const block = (g, idx) => {
@@ -3809,15 +3874,18 @@ function fillWatch(j, silent) {
         <td><b>${esc(x.label || '')}</b><div style="font-size:10px;color:var(--tertiary)">${esc(x.role || '')}</div></td>
         <td>${esc(x.source || '')}<div style="font-size:10px;color:var(--tertiary)">${esc(x.endpoint || '')}</div></td>
         <td>${esc(state(x))}<div style="font-size:10px;color:var(--tertiary)">${esc(clock(x))}</div></td>
-        <td><span class="chip ${x.quality === 'current' ? 'good' : (x.quality === 'provisional' || x.quality === 'received_only' ? 'dim' : 'warn')}">${esc(qkr[x.quality] || x.quality || '미확인')}</span>
+        <td><span class="chip ${x.quality === 'current' ? 'good' : (x.quality === 'provisional' || x.quality === 'received_only' ? 'dim' : 'warn')}">${x.quality ? esc(qkr[x.quality] || x.quality) : MISSING_DISPLAY}</span>
           ${x.quality_reason ? `<div style="font-size:10px;color:var(--tertiary)">${esc(x.quality_reason)}</div>` : ''}</td></tr>`).join('');
       return `<details ${idx === 0 ? 'open' : ''}><summary style="cursor:pointer;padding:7px 0;color:var(--secondary)">${esc(g)} · ${items.filter(x => (x.group || '기타') === g).length}개</summary>
         <table class="zb"><tr><th>항목·용도</th><th>원천</th><th>창·시계</th><th>품질</th></tr>${rows}</table></details>`;
     };
     const c = catalog.counts || {};
+    const problemCounts = [c.stale, c.unusable, c.missing];
+    const problemTotal = problemCounts.every(isNum)
+      ? problemCounts.reduce((sum, value) => sum + Number(value), 0) : null;
     setIfChanged('side-datahealth', `<div class="card t2"><h3>관측 데이터 검증표
       <span class="note">원천·사건시각·수신시각·봉 상태를 분리</span>
-      <span class="grow" style="font-size:11px;color:var(--tertiary)">현재 ${c.current || 0} · 진행 ${c.provisional || 0} · 시각제한 ${c.received_only || 0} · 문제 ${(c.stale || 0) + (c.unusable || 0) + (c.missing || 0)}</span></h3>
+      <span class="grow" style="font-size:11px;color:var(--tertiary)">현재 ${countDisplay(c.current)} · 진행 ${countDisplay(c.provisional)} · 시각제한 ${countDisplay(c.received_only)} · 문제 ${countDisplay(problemTotal)}</span></h3>
       ${groups.map(block).join('')}<div style="font-size:10.5px;color:var(--tertiary);margin-top:7px">${esc(catalog.note || '')}</div></div>`);
   }
   loadWatchAi();
@@ -3829,8 +3897,8 @@ function fillWatch(j, silent) {
     const t0 = candles[0].t, t1 = candles[candles.length - 1].t + TF_MS[curTf];
     return markers.filter(m => { const ts = Date.parse(m.ts); return ts >= t0 && ts <= t1; }).length;
   })();
-  const structureClock = liveStructure.available && liveStructure.as_of
-    ? ` · 구조 ${Math.max(0, Math.round(Date.now() / 1000 - Number(liveStructure.as_of)))}초 전`
+  const structureClock = liveStructure.available && isNum(liveStructure.as_of)
+    ? ` · 구조 ${Math.max(0, Math.round(Date.now() / 1000 - Number(liveStructure.as_of)))}초 전 · ${fmtDeskTime(liveStructure.as_of)}`
     : ` · 구조 미확인${liveStructure.reason ? ' (' + liveStructure.reason + ')' : ''}`;
   $('chart-note').textContent = `${TF_KR[curTf]} · 공개봉 실시간 · 마커 창안 ${inWin}/${markers.length}${structureClock}`;
   setIfChanged('chart-legend',
@@ -3851,19 +3919,21 @@ function fillWatch(j, silent) {
     `<td><span class="chip dim">${esc((x.timeframes || []).join('+') || x.timeframe || '?')}</span>` +
     `${(x.confluence || 1) >= 2 ? `<span class="sub"> ${Number(x.confluence)}중</span>` : ''}</td>` +
     `<td style="color:var(--secondary)">${esc(x.kind || '')}</td>` +
-    `<td>${x.distance_pct == null ? '—' : pct(x.distance_pct, 2)}</td><td>${x.strength != null ? (x.strength * 100).toFixed(0) + '%' : '—'}</td></tr>`;
+    `<td>${x.distance_pct == null ? MISSING_DISPLAY : pct(x.distance_pct, 2)}</td><td>${x.strength != null ? (x.strength * 100).toFixed(0) + '%' : MISSING_DISPLAY}</td></tr>`;
   const mkTable = (rows) => rows.length
-    ? `<table class="zb"><tr><th>역할</th><th>가격</th><th>TF</th><th>종류</th><th>거리</th><th>강도</th></tr>${rows.sort((a, b) => (b.price || 0) - (a.price || 0)).map(lvRow).join('')}</table>`
+    ? `<table class="zb"><tr><th>역할</th><th>가격</th><th>TF</th><th>종류</th><th>거리</th><th>강도</th></tr>${rows.sort((a, b) => (isNum(b.price) ? Number(b.price) : Number.NEGATIVE_INFINITY) - (isNum(a.price) ? Number(a.price) : Number.NEGATIVE_INFINITY)).map(lvRow).join('')}</table>`
     : '<div class="line" style="color:var(--secondary)">기록 없음</div>';
   const zoneBand = (z) => {
     const role = z.role === 'support' ? 'support' : 'resistance';
     const band = z.low != null && z.high != null ? `${num(z.low, 2)}–${num(z.high, 2)}` : num(z.mid, 2);
     const evidenceAt = z.historical ? z.historical_confirmed_at : z.source_close_at;
-    const at = evidenceAt ? new Date(Number(evidenceAt) * 1000).toLocaleString('ko-KR', {hour12:false, month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit'}) : '근거시각 미확인';
+    const at = isNum(evidenceAt) ? fmtDeskTime(Number(evidenceAt)) : MISSING_DISPLAY;
+    const strengthWidth = isNum(z.strength)
+      ? Math.max(4, Math.min(100, Number(z.strength) * 100)) : null;
     return `<div class="zone-band ${role}"><div class="top"><span class="chip ${role === 'support' ? 'dim' : 'warn'}">${roleKr[role]}</span>
       <b>${band}</b><span class="dist ${role === 'support' ? 'f' : 'r'}">${Number(z.distance_pct).toFixed(2)}%</span></div>
-      <div class="bar"><i style="width:${Math.max(4, Math.min(100, Number(z.strength || 0) * 100))}%"></i></div>
-      <div class="meta">${z.historical ? '상장 이후 일봉 전체 · ' : ''}${esc((z.timeframes || []).join('+') || 'TF 미확인')} · ${esc((z.kinds || []).join(' + ') || '종류 미확인')} · ${z.touch_count ? z.touch_count + '회 확인' : (z.confluence || 1) + '중 합류'} · ${esc(at)}</div></div>`;
+      ${strengthWidth === null ? `<div class="missing">강도 ${MISSING_DISPLAY}</div>` : `<div class="bar"><i style="width:${strengthWidth}%"></i></div>`}
+      <div class="meta">${z.historical ? '상장 이후 일봉 전체 · ' : ''}${esc((z.timeframes || []).join('+') || 'TF 미확인')} · ${esc((z.kinds || []).join(' + ') || '종류 미확인')} · ${isNum(z.touch_count) ? countDisplay(z.touch_count, '회 확인') : (isNum(z.confluence) ? countDisplay(z.confluence, '중 합류') : MISSING_DISPLAY)} · ${esc(at)}</div></div>`;
   };
   const structuralBands = [...(liveZones.resistances || []), ...(liveZones.supports || [])]
     .sort((a, b) => Math.abs(Number(a.distance_pct)) - Math.abs(Number(b.distance_pct)));
@@ -3889,56 +3959,58 @@ function fillWatch(j, silent) {
     const col = v == null ? 'var(--tertiary)' : (v >= 70 ? 'var(--rise)' : (v <= 30 ? 'var(--fall)' : 'var(--secondary)'));
     const tag = v == null ? '' : (v >= 70 ? ' 과매수권' : (v <= 30 ? ' 과매도권' : ''));
     const clockBase = m.state === 'forming'
-      ? ` · 측정 진행 ${Number(m.elapsed_min || 0).toFixed(0)}/${Number(m.target_min || 0).toFixed(0)}분 (${Number(m.progress_pct || 0).toFixed(0)}%)`
+      ? (isNum(m.elapsed_min) && isNum(m.target_min) && isNum(m.progress_pct)
+          ? ` · 측정 진행 ${Number(m.elapsed_min).toFixed(0)}/${Number(m.target_min).toFixed(0)}분 (${Number(m.progress_pct).toFixed(0)}%)`
+          : ` · 측정 진행 ${MISSING_DISPLAY}`)
       : (m.state === 'closed' ? ' · 확정봉' : '');
-    const clock = clockBase + (m.age_s != null ? ` · 관측 ${Number(m.age_s).toFixed(0)}초 전` : '');
+    const clock = clockBase + (isNum(m.age_s) ? ` · 관측 ${Number(m.age_s).toFixed(0)}초 전` : '');
     return `<div class="kv"><span class="k" style="white-space:nowrap">${TF_KR[tf]}</span>
       <span class="v" style="display:flex;align-items:center;gap:8px;min-width:170px;justify-content:flex-end">
         <span style="flex:0 0 90px;height:3px;border-radius:2px;background:var(--surface-2);position:relative;overflow:hidden">
           <span style="position:absolute;left:0;top:0;bottom:0;width:${w}%;background:${col}"></span></span>
-        <span style="color:${col}">${v == null ? '—' : v}${tag}</span></span></div>
-        <div style="font-size:10.5px;color:var(--tertiary);text-align:right;margin-top:-4px">${clock || '관측 시각 미확인'}</div>`;
+        <span style="color:${col}">${v == null ? MISSING_DISPLAY : v}${tag}</span></span></div>
+        <div style="font-size:10.5px;color:var(--tertiary);text-align:right;margin-top:-4px">${clock || `관측 시각 ${MISSING_DISPLAY}`}</div>`;
   }).join('') + `<div style="font-size:10.5px;color:var(--tertiary);margin-top:7px">RSI는 단독 롱·숏 표가 아닙니다. 평균회귀 반전, 재진입 확인, 과열 추격 차단처럼 전략별 동반조건과 함께 해석합니다.</div>`);
 
   const liveFlows = j.live_bar_flow || [];
-  const liveFlowCard = (f) => `<div class="pulse"><div class="k">${esc(f.tf)} 체결/가격 · ${esc(f.state === 'forming' ? `진행 ${Number(f.progress_pct || 0).toFixed(0)}%` : '확정')}</div>
-    <div class="v">${f.delta_ratio == null ? '체결 —' : `체결 ${pct(Number(f.delta_ratio) * 100, 1)}`} · ${f.price_return == null ? '가격 —' : `가격 ${pct(Number(f.price_return) * 100, 2)}`}</div></div>`;
-  setIfChanged('side-livepulse', `<div class="watch-pulse"><h3>지금 시장 펄스 <span class="note">공개봉 · ${esc(j.direction?.regime || '레짐 미확인')}</span></h3>
-    <div class="watch-pulse-grid">${liveFlows.map(liveFlowCard).join('') || '<div class="pulse"><div class="k">수급</div><div class="v">미확인</div></div>'}
-      <div class="pulse"><div class="k">구조 반응</div><div class="v">${esc(structureRead.label || '미확인')}</div></div>
-      <div class="pulse"><div class="k">데이터 품질</div><div class="v">${esc(liveStructure.quality || '미확인')}</div></div></div></div>`);
+  const liveFlowCard = (f) => `<div class="pulse"><div class="k">${esc(f.tf)} 체결/가격 · ${esc(f.state === 'forming' ? (isNum(f.progress_pct) ? `진행 ${Number(f.progress_pct).toFixed(0)}%` : `진행 ${MISSING_DISPLAY}`) : '확정')}</div>
+    <div class="v">${f.delta_ratio == null ? `체결 ${MISSING_DISPLAY}` : `체결 ${pct(Number(f.delta_ratio) * 100, 1)}`} · ${f.price_return == null ? `가격 ${MISSING_DISPLAY}` : `가격 ${pct(Number(f.price_return) * 100, 2)}`}</div></div>`;
+  setIfChanged('side-livepulse', `<div class="watch-pulse"><h3>지금 시장 펄스 <span class="note">공개봉 · ${j.direction?.regime ? esc(j.direction.regime) : MISSING_DISPLAY}</span></h3>
+    <div class="watch-pulse-grid">${liveFlows.map(liveFlowCard).join('') || `<div class="pulse"><div class="k">수급</div><div class="v">${MISSING_DISPLAY}</div></div>`}
+      <div class="pulse"><div class="k">구조 반응</div><div class="v">${structureRead.label ? esc(structureRead.label) : MISSING_DISPLAY}</div></div>
+      <div class="pulse"><div class="k">데이터 품질</div><div class="v">${liveStructure.quality ? esc(liveStructure.quality) : MISSING_DISPLAY}</div></div></div></div>`);
   renderOrderBookCard(j);
 
   const flowRows = liveFlows.map(f =>
-    `<tr><td>${esc(f.tf)}</td><td>${esc(f.state === 'forming' ? `진행 ${Number(f.progress_pct || 0).toFixed(0)}%` : '확정')}</td>` +
-    `<td>${f.delta_ratio != null ? pct(f.delta_ratio * 100, 1) : '—'}</td>` +
-    `<td>${f.price_return != null ? pct(f.price_return * 100, 2) : '—'}</td>` +
-    `<td>${f.last_closed?.delta_ratio != null ? pct(f.last_closed.delta_ratio * 100, 1) : '—'}</td>` +
-    `<td>${f.age_s != null ? Number(f.age_s).toFixed(0) + '초' : '—'}</td></tr>`).join('');
+    `<tr><td>${esc(f.tf)}</td><td>${esc(f.state === 'forming' ? (isNum(f.progress_pct) ? `진행 ${Number(f.progress_pct).toFixed(0)}%` : `진행 ${MISSING_DISPLAY}`) : '확정')}</td>` +
+    `<td>${f.delta_ratio != null ? pct(f.delta_ratio * 100, 1) : MISSING_DISPLAY}</td>` +
+    `<td>${f.price_return != null ? pct(f.price_return * 100, 2) : MISSING_DISPLAY}</td>` +
+    `<td>${f.last_closed?.delta_ratio != null ? pct(f.last_closed.delta_ratio * 100, 1) : MISSING_DISPLAY}</td>` +
+    `<td>${f.age_s != null ? Number(f.age_s).toFixed(0) + '초' : MISSING_DISPLAY}</td></tr>`).join('');
   setIfChanged('side-flow', flowRows
     ? `<table class="zb"><tr><th>TF</th><th>상태</th><th>체결 델타</th><th>가격 반응</th><th>직전 확정 델타</th><th>수신</th></tr>${flowRows}</table>
        <div style="font-size:10.5px;color:var(--tertiary);margin-top:6px">진행봉은 preview이며 방향 점수에 확정 근거처럼 합산하지 않습니다.</div>`
     : '<div class="line" style="color:var(--secondary)">현재 공개봉 수급을 확인하지 못했습니다.</div>');
   const archivedFlowRows = (o.bar_flow || []).map(f =>
-    `<tr><td>${esc(f.tf)}</td><td>${f.delta_ratio != null ? pct(f.delta_ratio * 100, 1) : '—'}</td>` +
-    `<td>${f.delta_z != null ? Number(f.delta_z).toFixed(2) : '—'}</td><td>${f.cvd_slope != null ? Number(f.cvd_slope).toFixed(3) : '—'}</td>` +
-    `<td>${f.divergence != null ? Number(f.divergence).toFixed(3) : '—'}</td></tr>`).join('');
-  setIfChanged('side-archive-flow', archivedFlowRows ? `<div class="card t3"><h3>저장 수급 감사본 <span class="note">${esc(o.age_min ?? '?')}분 전 · 현재 판단 미사용</span></h3>
+    `<tr><td>${esc(f.tf)}</td><td>${f.delta_ratio != null ? pct(f.delta_ratio * 100, 1) : MISSING_DISPLAY}</td>` +
+    `<td>${f.delta_z != null ? Number(f.delta_z).toFixed(2) : MISSING_DISPLAY}</td><td>${f.cvd_slope != null ? Number(f.cvd_slope).toFixed(3) : MISSING_DISPLAY}</td>` +
+    `<td>${f.divergence != null ? Number(f.divergence).toFixed(3) : MISSING_DISPLAY}</td></tr>`).join('');
+  setIfChanged('side-archive-flow', archivedFlowRows ? `<div class="card t3"><h3>저장 수급 감사본 <span class="note">${isNum(o.age_min) ? esc(o.age_min) + '분 전' : MISSING_DISPLAY} · 현재 판단 미사용</span></h3>
     <table class="zb"><tr><th>TF</th><th>순매수</th><th>z</th><th>CVD 기울기</th><th>괴리</th></tr>${archivedFlowRows}</table></div>` : '');
 
   const volRows = (o.range_vol || []).map(x => `<tr><td>${esc(x.tf)}</td>
-    <td>${x.gk_vol == null ? '—' : Number(x.gk_vol).toFixed(5)}</td>
-    <td>${x.rs_vol == null ? '—' : Number(x.rs_vol).toFixed(5)}</td>
-    <td>${x.gk_pct == null ? '—' : Number(x.gk_pct).toFixed(1)}</td>
-    <td>${x.samples ?? '—'}/${x.baseline_bars ?? '—'}/${x.window_bars ?? '—'}</td></tr>`).join('');
+    <td>${x.gk_vol == null ? MISSING_DISPLAY : Number(x.gk_vol).toFixed(5)}</td>
+    <td>${x.rs_vol == null ? MISSING_DISPLAY : Number(x.rs_vol).toFixed(5)}</td>
+    <td>${x.gk_pct == null ? MISSING_DISPLAY : Number(x.gk_pct).toFixed(1)}</td>
+    <td>${countDisplay(x.samples)}/${countDisplay(x.baseline_bars)}/${countDisplay(x.window_bars)}</td></tr>`).join('');
   const trendRows = (o.trend || []).map(x => {
-    const emas = Object.entries(x.ema || {}).map(([p, v]) => `E${esc(p)} ${v == null ? '—' : num(v, 4)}`).join(' · ');
-    return `<tr><td>${esc(x.tf)}</td><td>${emas || '—'}</td>
-      <td>${x.slope_atr_per_bar == null ? '—' : Number(x.slope_atr_per_bar).toFixed(4)}</td>
-      <td>${x.slope_lookback ?? '—'}/${x.window_bars ?? '—'}</td></tr>`;
+    const emas = Object.entries(x.ema || {}).map(([p, v]) => `E${esc(p)} ${v == null ? MISSING_DISPLAY : num(v, 4)}`).join(' · ');
+    return `<tr><td>${esc(x.tf)}</td><td>${emas || MISSING_DISPLAY}</td>
+      <td>${x.slope_atr_per_bar == null ? MISSING_DISPLAY : Number(x.slope_atr_per_bar).toFixed(4)}</td>
+      <td>${countDisplay(x.slope_lookback)}/${countDisplay(x.window_bars)}</td></tr>`;
   }).join('');
   setIfChanged('side-facts', (volRows || trendRows) ? `<div class="card t3"><h3>저장 파생 팩트
-      <span class="note">봇 coherent 확정봉 계산 · 스냅샷 ${o.age_min != null ? esc(o.age_min) + '분 전' : '시각 미확인'}</span></h3>
+      <span class="note">봇 coherent 확정봉 계산 · 스냅샷 ${o.age_min != null ? esc(o.age_min) + '분 전' : MISSING_DISPLAY}</span></h3>
     ${volRows ? `<div style="font-size:11px;color:var(--secondary);margin:4px 0">범위 변동성</div><table class="zb"><tr><th>TF</th><th>GK</th><th>RS</th><th>GK 백분위</th><th>표본/기준/창</th></tr>${volRows}</table>` : ''}
     ${trendRows ? `<div style="font-size:11px;color:var(--secondary);margin:9px 0 4px">추세 팩트</div><table class="zb"><tr><th>TF</th><th>EMA</th><th>기울기(ATR/봉)</th><th>기울기창/전체창</th></tr>${trendRows}</table>` : ''}
     <div style="font-size:10.5px;color:var(--tertiary);margin-top:6px">현재 전략 판정이 아니라 저장된 관측 사실입니다. null은 0이 아니라 해당 계산의 기권입니다.</div></div>` : '');
@@ -3959,10 +4031,10 @@ function fillWatch(j, silent) {
     ${j.plan.ttl_min != null ? `<div class="kv"><span class="k">TTL</span><span class="v">${fmtTtl(j.plan.ttl_min)}</span></div>` : ''}</div>` : '');
 
   const liveSourceAge = (live.sources || []).map(x => x.received_age_s).filter(x => x != null && isFinite(x));
-  setIfChanged('side-deriv', `<div class="card t3"><h3>현재 파생 <span class="note">공개 GET · ${liveSourceAge.length ? Math.max(...liveSourceAge).toFixed(0) + '초 전' : '수신시각 미확인'}</span></h3>
-    <div class="kv"><span class="k">OI</span><span class="v">${oiOk ? num(live.open_interest, 0) : '—'}</span></div>
-    <div class="kv"><span class="k">펀딩</span><span class="v">${fundingOk ? pct(live.funding_rate * 100, 4) : '—'}</span></div>
-    <div class="kv"><span class="k">마크/지수 괴리</span><span class="v">${live.mark != null && live.index ? pct((Number(live.mark) / Number(live.index) - 1) * 100, 3) : '—'}</span></div></div>`);
+  setIfChanged('side-deriv', `<div class="card t3"><h3>현재 파생 <span class="note">공개 GET · ${liveSourceAge.length ? Math.max(...liveSourceAge).toFixed(0) + '초 전' : MISSING_DISPLAY}</span></h3>
+    <div class="kv"><span class="k">OI</span><span class="v">${oiOk ? num(live.open_interest, 0) : MISSING_DISPLAY}</span></div>
+    <div class="kv"><span class="k">펀딩</span><span class="v">${fundingOk ? pct(live.funding_rate * 100, 4) : MISSING_DISPLAY}</span></div>
+    <div class="kv"><span class="k">마크/지수 괴리</span><span class="v">${live.mark != null && live.index != null && Number(live.index) !== 0 ? pct((Number(live.mark) / Number(live.index) - 1) * 100, 3) : MISSING_DISPLAY}</span></div></div>`);
 
   setIfChanged('side-evidence', (o.evidence || []).map(t => `<div class="line">${esc(t)}</div>`).join('')
     || '<div class="line" style="color:var(--secondary)">기록 없음</div>');
@@ -3977,10 +4049,12 @@ function drawCandles(canvas, candles, markers, st, plan, tfMs, showMicro) {
   const { lo, hi } = watchChartRange(candles, kept, plan);
   const X = (i) => (i / (candles.length - 1)) * (W - PADR - 16) + 8;
   const Y = (v) => priceH - ((v - lo) / (hi - lo)) * (priceH - 20) - 10;
-  const vmax = Math.max(...candles.map(c => c.v || 0), 1);
+  const measuredVolumes = candles.filter(c => isNum(c.v)).map(c => Number(c.v));
+  const vmax = Math.max(...measuredVolumes, 1);
   const bw = Math.max(2, (W - PADR - 24) / candles.length * 0.62);
   candles.forEach((c, i) => {
-    const h = ((c.v || 0) / vmax) * (volH - 4);
+    if (!isNum(c.v)) return;
+    const h = (Number(c.v) / vmax) * (volH - 4);
     ctx.fillStyle = c.c >= c.o ? 'rgba(255,69,58,0.28)' : 'rgba(10,132,255,0.28)';
     ctx.fillRect(X(i) - bw / 2, Hh - h - 2, bw, h);
   });
@@ -4089,9 +4163,9 @@ function mountTv(tvSymbol) {
 /* ══ 백테스트 ══ */
 let btSetup = null, btPollTimer = null;
 function btProgressNote(st) {
-  const fmtDur = (s) => s == null ? '—' : (s >= 3600 ? Math.floor(s / 3600) + '시간 ' + Math.round((s % 3600) / 60) + '분' : s >= 60 ? Math.round(s / 60) + '분' : s + '초');
-  if (st.progress_pct == null || !st.total_ticks) return '진행 상황 집계 중… (이 화면은 자동 갱신됩니다)';
-  return `${st.progress_pct}% — ${(st.ticks_done || 0).toLocaleString()} / ${st.total_ticks.toLocaleString()}틱 · 경과 ${fmtDur(st.elapsed_seconds)} · 예상 잔여 ${fmtDur(st.eta_seconds)}`;
+  const fmtDur = (s) => s == null ? MISSING_DISPLAY : (s >= 3600 ? Math.floor(s / 3600) + '시간 ' + Math.round((s % 3600) / 60) + '분' : s >= 60 ? Math.round(s / 60) + '분' : s + '초');
+  if (st.progress_pct == null || !isNum(st.total_ticks)) return esc(st.reason || `진행 상황 ${MISSING_DISPLAY}`);
+  return `${st.progress_pct}% — ${countDisplay(st.ticks_done)} / ${countDisplay(st.total_ticks)}틱 · 경과 ${fmtDur(st.elapsed_seconds)} · 예상 잔여 ${fmtDur(st.eta_seconds)}`;
 }
 async function loadBtest() {
   try {
@@ -4246,14 +4320,16 @@ function btRenderReport(rep) {
         : (rep.manage_mode === 'lattice' ? '해당 없음(격자 실행 — 억제 게이트 미가동)' : '0건'));
     return `<div class="kv"><span class="k">격자 억제</span><span class="v" style="font-size:12px" title="${(rep.manage_mode_note || '').replace(/"/g, '&quot;')}">${body}</span></div>`;
   })();
-  const winRate = (e.wins + e.losses) > 0 ? (e.wins / (e.wins + e.losses) * 100).toFixed(1) + '%' : '—';
+  const winRate = isNum(e.wins) && isNum(e.losses) && (Number(e.wins) + Number(e.losses)) > 0
+    ? (Number(e.wins) / (Number(e.wins) + Number(e.losses)) * 100).toFixed(1) + '%'
+    : MISSING_DISPLAY;
   return `<div class="card t1"><h3>백테스트 결과 <span class="note">run ${rep.run_id || ''} · 데이터 digest ${(ds.digest || '').slice(0, 12)} · 체결 등급 ${fi.execution || ''} · 관리 ${mode}</span></h3>
     <div class="strip" style="padding:4px 0 10px">
-      ${cell('창', `${String(ds.window_start || '').slice(5, 16)} ~ ${String(ds.window_end || '').slice(5, 16)}`)}
-      ${cell('청산 체결(부분 포함)', (e.closes ?? '—') + '건', true)}
+      ${cell('창', `${fmtDeskTime(ds.window_start, {dateOnly:true})} ~ ${fmtDeskTime(ds.window_end, {dateOnly:true})}`)}
+      ${cell('청산 체결(부분 포함)', countDisplay(e.closes, '건'), true)}
       ${cell('승률(포지션)', winRate, true)}
       ${cell('실현손익', fmtQuote(e.realized_pnl))}
-      ${cell('수익률', e.return_fraction != null ? pct(e.return_fraction * 100) : '—')}
+      ${cell('수익률', e.return_fraction != null ? pct(e.return_fraction * 100) : MISSING_DISPLAY)}
       ${cell('수수료', num(e.fees_paid))}
     </div>
     <div class="kv"><span class="k">깔때기</span><span class="v" style="font-size:12px">틱 ${num(f.ticks, 0)} → 관측 ${num(f.scan_cell_observations, 0)} → 시나리오 ${num(f.scenarios_materialized, 0)} → 리스크판정 ${num(f.risk_evaluations, 0)} → 청산 ${num(e.closes, 0)}</span></div>
@@ -4273,8 +4349,8 @@ function btRenderQuant(q, err) {
     full: '전체', in_sample: '학습 구간(IS)', out_of_sample: '홀드아웃(OOS)',
   };
   const bRow = (x) => `<tr><td>${secKR[x.label] || x.label}</td><td>${x.trades}건${x.small_sample ? '<span style="color:var(--tertiary)">·표본부족</span>' : ''}</td>
-    <td>${x.win_rate != null ? (x.win_rate * 100).toFixed(1) + '%' : '—'}</td><td>${fmtR(x.net_r_sum)}</td>
-    <td>${x.profit_factor != null ? Number(x.profit_factor).toFixed(2) : '—'}</td></tr>`;
+    <td>${x.win_rate != null ? (x.win_rate * 100).toFixed(1) + '%' : MISSING_DISPLAY}</td><td>${fmtR(x.net_r_sum)}</td>
+    <td>${x.profit_factor != null ? Number(x.profit_factor).toFixed(2) : MISSING_DISPLAY}</td></tr>`;
   const bTable = (title, rows, note) => (rows && rows.length)
     ? `<div class="card t3"><h3>${title} ${note ? `<span class="note">${note}</span>` : ''}</h3>
        <table><tr><th>구간</th><th>표본</th><th>승률</th><th>합계 net-R</th><th>PF</th></tr>${rows.map(bRow).join('')}</table></div>` : '';
@@ -4296,34 +4372,34 @@ function btRenderQuant(q, err) {
   // 낙폭 열은 **R 공간**이다: 견적 낙폭%는 그 구간의 복리 자본 규모를 타서 IS/OOS 를 나란히
   // 비교할 수 없다(quant REFUTE F1). 금액 감각용 %는 괄호 안에 '재시작 기준'이라 적어 둔다.
   const splitRow = (x) => `<tr><td>${secKR[x.label] || x.label}</td><td>${x.trades}건${x.net_r_samples != null && x.net_r_samples !== x.trades ? `<span style="color:var(--tertiary)">(R ${x.net_r_samples})</span>` : ''}${x.small_sample ? '<span style="color:var(--tertiary)">·표본부족</span>' : ''}</td>
-    <td>${x.win_rate != null ? (x.win_rate * 100).toFixed(1) + '%' : '—'}</td><td>${fmtR(x.net_r_sum)}</td>
-    <td>${x.net_r_average != null ? Number(x.net_r_average).toFixed(2) + 'R' : '—'}</td>
-    <td>${x.profit_factor != null ? Number(x.profit_factor).toFixed(2) : '—'}</td>
-    <td>${x.max_drawdown_r != null ? '−' + Number(x.max_drawdown_r).toFixed(2) + 'R' : '—'}
+    <td>${x.win_rate != null ? (x.win_rate * 100).toFixed(1) + '%' : MISSING_DISPLAY}</td><td>${fmtR(x.net_r_sum)}</td>
+    <td>${x.net_r_average != null ? Number(x.net_r_average).toFixed(2) + 'R' : MISSING_DISPLAY}</td>
+    <td>${x.profit_factor != null ? Number(x.profit_factor).toFixed(2) : MISSING_DISPLAY}</td>
+    <td>${x.max_drawdown_r != null ? '−' + Number(x.max_drawdown_r).toFixed(2) + 'R' : MISSING_DISPLAY}
       <span style="font-size:11px;color:var(--tertiary)">${x.max_drawdown_pct_seed_restarted != null ? `(${Number(x.max_drawdown_pct_seed_restarted).toFixed(2)}% 재시작기준·비교불가)` : ''}</span></td></tr>`;
   const splitCard = !q.split ? ''
     : (!sp.available
       ? `<div class="card t3"><h3>홀드아웃 분할 <span class="note">불가 — ${sp.reason || '미측정'}</span></h3>
          <div class="line" style="color:var(--secondary)">데이터셋 창을 인용하지 못해 경계를 정하지 않았습니다(지어내지 않음) — 이 성적표는 과적합 가드 없는 단일 창 성적입니다.</div></div>`
-      : `<div class="card t3"><h3>홀드아웃 분할 <span class="note">마지막 ${(sp.fraction * 100).toFixed(0)}% = OOS · 경계 ${String(sp.boundary_at || '').slice(0, 16).replace('T', ' ')} · 배정 = 진입 체결 시각(경계를 걸친 포지션은 진입 쪽) · 학습 ${learnKR}</span></h3>
+      : `<div class="card t3"><h3>홀드아웃 분할 <span class="note">마지막 ${(sp.fraction * 100).toFixed(0)}% = OOS · 경계 ${fmtDeskTime(sp.boundary_at)} · 배정 = 진입 체결 시각(경계를 걸친 포지션은 진입 쪽) · 학습 ${learnKR}</span></h3>
          <div class="line">두 구간 일관성 — <b>${consText}</b> <span style="font-size:11px;color:var(--tertiary)">· 라벨 ${cons.label}${cons.in_sample_expectancy_r != null && cons.out_of_sample_expectancy_r != null ? ` · 기대값 ${Number(cons.in_sample_expectancy_r).toFixed(2)}R / ${Number(cons.out_of_sample_expectancy_r).toFixed(2)}R` : ''} · 파라미터 독립이지 경로 독립이 아닙니다(자본·슬롯·열린 포지션이 경계를 넘습니다) · 통과 기준 미확정(관찰 전용)</span></div>
          <table><tr><th>구간</th><th>표본</th><th>승률</th><th>합계 net-R</th><th>기대값</th><th>PF</th><th>최대낙폭(R)</th></tr>
          ${[sp.full, sp.in_sample, sp.out_of_sample].filter(Boolean).map(splitRow).join('')}</table></div>`);
   // 낙폭 키는 max_drawdown_pct 다(report.py CapitalSimulation). 없는 키(_fraction)를 읽던
   // 기존 코드는 최대 낙폭을 **항상 '—'** 로 렌더했다 — 조용한 빈칸(A6 작업 중 발견·봉합).
   return `
-    <div class="card t2"><h3>퀀트 성적표 <span class="note">표본 ${o.trades ?? '—'}건 · 완전 청산만 집계(생존편향 차단)</span></h3>
+    <div class="card t2"><h3>퀀트 성적표 <span class="note">표본 ${countDisplay(o.trades, '건')} · 완전 청산만 집계(생존편향 차단)</span></h3>
       <div class="strip" style="padding:4px 0 10px">
-        ${cell('기대값', d.expectancy_r != null ? Number(d.expectancy_r).toFixed(2) + 'R' : '—', true)}
-        ${cell('Profit Factor', o.profit_factor != null ? Number(o.profit_factor).toFixed(2) : '—', true)}
-        ${cell('평균 승/패', `${d.average_win_r != null ? '+' + Number(d.average_win_r).toFixed(2) : '—'} / ${d.average_loss_r != null ? Number(d.average_loss_r).toFixed(2) : '—'}R`)}
-        ${cell('최대 낙폭(실현 청산)', cap.max_drawdown_pct != null ? pct(-cap.max_drawdown_pct) : '—')}
-        ${cell('최고/최악', `${d.best_net_r != null ? '+' + Number(d.best_net_r).toFixed(2) : '—'} / ${d.worst_net_r != null ? Number(d.worst_net_r).toFixed(2) : '—'}R`)}
-        ${cell('평균 보유', d.holding_seconds_average != null ? Math.round(d.holding_seconds_average / 60) + '분' : '—')}
+        ${cell('기대값', d.expectancy_r != null ? Number(d.expectancy_r).toFixed(2) + 'R' : MISSING_DISPLAY, true)}
+        ${cell('Profit Factor', o.profit_factor != null ? Number(o.profit_factor).toFixed(2) : MISSING_DISPLAY, true)}
+        ${cell('평균 승/패', `${d.average_win_r != null ? '+' + Number(d.average_win_r).toFixed(2) + 'R' : MISSING_DISPLAY} / ${d.average_loss_r != null ? Number(d.average_loss_r).toFixed(2) + 'R' : MISSING_DISPLAY}`)}
+        ${cell('최대 낙폭(실현 청산)', cap.max_drawdown_pct != null ? pct(-cap.max_drawdown_pct) : MISSING_DISPLAY)}
+        ${cell('최고/최악', `${d.best_net_r != null ? '+' + Number(d.best_net_r).toFixed(2) + 'R' : MISSING_DISPLAY} / ${d.worst_net_r != null ? Number(d.worst_net_r).toFixed(2) + 'R' : MISSING_DISPLAY}`)}
+        ${cell('평균 보유', d.holding_seconds_average != null ? Math.round(d.holding_seconds_average / 60) + '분' : MISSING_DISPLAY)}
       </div>${warns}</div>
     ${splitCard}
     ${bTable('시장 방향별 — 하락장 대비', b.by_market_direction, '보유 구간의 심볼 등락 기준 · 전체 평균은 위 종합 카드')}
-    ${bTable('연도별', b.by_year, '청산 시각 UTC 기준 — 장기 백테스트의 시기 분해')}
+    ${bTable('연도별', b.by_year, '청산 시각 KST 기준 — 장기 백테스트의 시기 분해')}
     ${bTable('레짐별', b.by_regime, '진입 시점 봇 판정')}
     ${bTable('전략별', b.by_strategy)}
     ${bTable('청산 계열별', b.by_exit_family)}`;
@@ -4436,10 +4512,10 @@ async function btCompare() {
   try {
     const j = await (await fetch(`/api/replay/compare?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`)).json();
     if (!j.available) { body.innerHTML = `<div class="line" style="color:var(--secondary)">${esc(j.reason || '비교 실패')}</div>`; return; }
-    const fmt = (v, digits, unit) => v == null ? '<span style="color:var(--tertiary)">미기록</span>'
+    const fmt = (v, digits, unit) => v == null ? `<span class="missing">${MISSING_DISPLAY}</span>`
       : Number(v).toFixed(digits) + (unit ? ' ' + esc(unit) : '');
     const fmtDelta = (v, digits, unit) => {
-      if (v == null) return '<span style="color:var(--tertiary)">—</span>';
+      if (v == null) return `<span style="color:var(--tertiary)">${MISSING_DISPLAY}</span>`;
       const cls = v > 0 ? 'r' : (v < 0 ? 'f' : '');
       return `<span class="${cls}">${v > 0 ? '+' : ''}${Number(v).toFixed(digits)}${unit ? ' ' + esc(unit) : ''}</span>`;
     };
@@ -4537,34 +4613,34 @@ async function loadLlmReviews() {
     const rv = j.reviews || {}, ms = j.manage_shadow || {};
     const aggRows = (rv.by_strategy || []).map(a =>
       `<tr><td style="font-family:var(--mono);font-size:11px">${esc(a.signal || '')}</td><td>${num(a.n, 0)}건</td>` +
-      `<td>${a.avg_signal_quality != null ? a.avg_signal_quality : '—'}</td>` +
-      `<td>${a.avg_exit_timing != null ? a.avg_exit_timing : '—'}</td>` +
+      `<td>${a.avg_signal_quality != null ? a.avg_signal_quality : MISSING_DISPLAY}</td>` +
+      `<td>${a.avg_exit_timing != null ? a.avg_exit_timing : MISSING_DISPLAY}</td>` +
       `<td>${fmtR(a.total_pnl)}</td></tr>`).join('');
     const recentRows = (rv.recent || []).map(x => {
       const rev = x.review || {};
       return `<div class="line"><b>${esc(x.symbol || '')}</b> ${esc(x.direction || '')} · ${fmtR(x.pnl)}
-        <span class="chip dim">신호 ${rev.signal_quality_score != null ? rev.signal_quality_score : '—'}</span>
-        <span class="chip dim">청산타이밍 ${rev.exit_timing_score != null ? rev.exit_timing_score : '—'}</span>
+        <span class="chip dim">신호 ${rev.signal_quality_score != null ? rev.signal_quality_score : MISSING_DISPLAY}</span>
+        <span class="chip dim">청산타이밍 ${rev.exit_timing_score != null ? rev.exit_timing_score : MISSING_DISPLAY}</span>
         ${rev.lesson ? `<div style="color:var(--secondary);font-size:12px;margin-top:3px">${esc(rev.lesson)}</div>` : ''}</div>`;
     }).join('');
     const actRows = (ms.by_action || []).map(a =>
       `<tr><td>${esc(a.action || '')}</td><td>${num(a.count, 0)}건</td>` +
-      `<td>${a.avg_confidence != null ? Number(a.avg_confidence).toFixed(2) : '—'}</td>` +
-      `<td>${a.success_rate != null ? a.success_rate + '%' : '—'}</td></tr>`).join('');
+      `<td>${a.avg_confidence != null ? Number(a.avg_confidence).toFixed(2) : MISSING_DISPLAY}</td>` +
+      `<td>${a.success_rate != null ? a.success_rate + '%' : MISSING_DISPLAY}</td></tr>`).join('');
     const msRecent = (ms.recent || []).slice(0, 6).map(x =>
       `<div class="line"><span class="chip ${x.success ? 'good' : 'warn'}">${x.success ? '봇 동의' : '봇 불일치'}</span>
         <b>${esc(x.symbol || '')}</b> → ${esc(x.action || '')}
         <span style="color:var(--tertiary);font-size:11px">${esc(String(x.tier || ''))}</span>
         <div style="color:var(--secondary);font-size:12px;margin-top:3px">${esc(x.reason || '')}</div></div>`).join('');
     body.innerHTML = `
-      <div class="card t2"><h3>LLM 청산 복기 <span class="note">${rv.count || 0}건 채점 · 표시 전용(봇 매매 미사용)</span></h3>
+      <div class="card t2"><h3>LLM 청산 복기 <span class="note">${countDisplay(rv.count, '건')} 채점 · 표시 전용(봇 매매 미사용)</span></h3>
         ${aggRows ? `<table class="zb"><tr><th>전략</th><th>표본</th><th>신호</th><th>청산타이밍</th><th>합계 net-R</th></tr>${aggRows}</table>`
                   : `<div class="line" style="color:var(--secondary)">${esc(rv.blank_reason || '')}</div>`}
         ${recentRows ? `<div style="margin-top:8px">${recentRows}</div>` : ''}
         <div class="line" style="color:var(--tertiary);font-size:11px">생산자 ${esc(rv.producer || '')}</div></div>
-      <div class="card t2"><h3>AI 관리 섀도우 <span class="note">${ms.total || 0}건 · 봇 판정과 비교(제안 실행 0)</span></h3>
+      <div class="card t2"><h3>AI 관리 섀도우 <span class="note">${countDisplay(ms.total, '건')} · 봇 판정과 비교(제안 실행 0)</span></h3>
         ${ms.total ? `
-          <div class="kv"><span class="k">봇과 일치</span><span class="v">${ms.agree_pct != null ? ms.agree_pct + '%' : '—'}</span></div>
+          <div class="kv"><span class="k">봇과 일치</span><span class="v">${ms.agree_pct != null ? ms.agree_pct + '%' : MISSING_DISPLAY}</span></div>
           <div class="kv"><span class="k">안전 clamp 가 막은 제안</span><span class="v">${num(ms.clamp_blocked, 0)}건</span></div>
           ${actRows ? `<table class="zb" style="margin-top:6px"><tr><th>LLM 액션</th><th>건수</th><th>평균확신</th><th>봇 동의율</th></tr>${actRows}</table>` : ''}
           ${msRecent}

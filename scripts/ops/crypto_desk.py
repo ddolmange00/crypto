@@ -668,6 +668,14 @@ def _costs_block(account: dict | None) -> dict:
     gross = _num(account.get("realized_pnl_gross"))
     funding = _num(account.get("funding_pnl"))
     settlements = account.get("funding_settlements") or {}
+    missing_net_parts = [
+        label for label, value in (
+            ("실현손익", gross),
+            ("수수료", fees),
+            ("펀딩", funding),
+        )
+        if value is None
+    ]
     share = None
     share_reason = None
     if fees is None:
@@ -692,12 +700,14 @@ def _costs_block(account: dict | None) -> dict:
         "funding_settlements_reason": settlements.get("reason"),
         "realized_pnl_gross": gross,
         "net_after_costs": (
-            None if (gross is None or fees is None)
-            else round(gross - fees + (funding or 0.0), 6)
+            None if (gross is None or fees is None or funding is None)
+            else round(gross - fees + funding, 6)
         ),
         "net_after_costs_basis": (
-            "실현손익(수수료 前) − 수수료 + 펀딩 — 펀딩이 미확인이면 0 으로 두고 계산"
-            if funding is None else "실현손익(수수료 前) − 수수료 + 펀딩"
+            "실현손익(수수료 前) − 수수료 + 펀딩 — "
+            + ", ".join(missing_net_parts)
+            + " 계측 없음으로 net 미산출"
+            if missing_net_parts else "실현손익(수수료 前) − 수수료 + 펀딩"
         ),
         "fee_share_of_realized_loss": share,
         "fee_share_reason": share_reason,
@@ -785,12 +795,17 @@ def _briefing() -> dict:
     """일일 브리핑 — daily_review를 **읽을 수 있는 한국어 문장**으로 조립 (대표님 2026-08-01:
     "저장된 파일내용 그대로 읽는게 아니라 한글로 알아볼 수 있게"). 값은 전부 봇 원장 인용 —
     문장은 포장일 뿐 재판정·가공 수치 없음. 실키 대조 = daily_review 실측 shape(2026-08-01)."""
+    import desk_data
+
     raw = _cached("daily_review", lambda: _reader().daily_review())
     if raw is None:
         return _unavailable("daily_review")
 
     def _r(x):  # net-R 표기
         return f"{x:+.2f}R" if isinstance(x, (int, float)) else "미확인"
+
+    def _count(x):
+        return str(x) if isinstance(x, (int, float)) else "— / 계측 없음"
 
     sections = []
 
@@ -799,15 +814,17 @@ def _briefing() -> dict:
     lines = []
     if not graded.get("available"):
         lines.append(f"채점 데이터를 읽지 못했습니다 — {graded.get('reason') or '사유 미확인'}.")
-    elif not today.get("count"):
+    elif today.get("count") is None:
+        lines.append("오늘 청산 건수는 — / 계측 없음입니다.")
+    elif today.get("count") == 0:
         lines.append("오늘 채점된 청산이 없습니다. 봇이 돌기 시작하면 청산마다 잘함/아쉬움이 여기 쌓입니다.")
     else:
         lines.append(
-            f"청산 {today['count']}건 채점 — 잘한 청산 {today.get('good', 0)}건 · "
-            f"아쉬운 청산 {today.get('regret', 0)}건 · 판정 불가 {today.get('unevaluable', 0)}건."
+            f"청산 {today['count']}건 채점 — 잘한 청산 {_count(today.get('good'))}건 · "
+            f"아쉬운 청산 {_count(today.get('regret'))}건 · 판정 불가 {_count(today.get('unevaluable'))}건."
         )
         if today.get("net_r_sum") is not None:
-            lines.append(f"오늘 합계 { _r(today['net_r_sum']) } (표본 {today.get('net_r_n', 0)}건).")
+            lines.append(f"오늘 합계 { _r(today['net_r_sum']) } (표본 {_count(today.get('net_r_n'))}건).")
         kinds = today.get("regret_kinds") or {}
         if kinds:
             top = sorted(kinds.items(), key=lambda kv: -kv[1])[:3]
@@ -819,7 +836,9 @@ def _briefing() -> dict:
     lines = []
     if not entries.get("available"):
         lines.append(f"진입 데이터를 읽지 못했습니다 — {entries.get('reason') or '사유 미확인'}.")
-    elif not etoday.get("count"):
+    elif etoday.get("count") is None:
+        lines.append("오늘 진입 건수는 — / 계측 없음입니다.")
+    elif etoday.get("count") == 0:
         lines.append("오늘 진입이 없습니다.")
     else:
         symbols = etoday.get("symbols") or {}
@@ -855,18 +874,20 @@ def _briefing() -> dict:
     by_symbol = ((graded.get("today") or {}).get("by_symbol") or {})
     if by_symbol:
         lines = [
-            f"{sym}: 청산 {v.get('count', 0)}건 · net {v.get('net_r_sum'):+.2f}R" if isinstance(v.get("net_r_sum"), (int, float))
-            else f"{sym}: 청산 {v.get('count', 0)}건"
+            f"{sym}: 청산 {_count(v.get('count'))}건 · net {v.get('net_r_sum'):+.2f}R" if isinstance(v.get("net_r_sum"), (int, float))
+            else f"{sym}: 청산 {_count(v.get('count'))}건"
             for sym, v in sorted(by_symbol.items())
             if isinstance(v, dict)
         ]
         sections.append({"title": "심볼별 성적", "lines": lines})
 
-    recent = [
-        {"date": d.get("date"), "count": d.get("count"), "net_r_sum": d.get("net_r_sum")}
-        for d in (graded.get("recent_days") or [])[:7]
-        if isinstance(d, dict)
-    ]
+    recent = (
+        desk_data.kst_calendar_performance_days(
+            graded.get("recent_days") or [], end_day=raw.get("kst_day"), days=7
+        )
+        if graded.get("available") and raw.get("kst_day")
+        else []
+    )
 
     # AI 데스크 해석 — 로컬 LLM(ollama_desk_brief) 관측 해석 store 인용(봇 매매 미사용, caveats
     # 라벨 필수 — 대시보드 이식 인벤토리의 desk_brief 항목). 미생성이면 blank_reason 정직 표기.
@@ -906,7 +927,6 @@ def _briefing() -> dict:
     # 데스크 서사(시장·크립토·BTC 시나리오 — 헤지펀드 브리프의 메인 본문)
     desk_view = None
     try:
-        import desk_data
         desk_view = _cached("desk_view", lambda: desk_data.desk_view(_reader()))
     except Exception:
         desk_view = None
@@ -930,6 +950,10 @@ def _briefing() -> dict:
         "kst_day": raw.get("kst_day"),
         "sections": sections,
         "recent_days": recent,
+        "recent_days_denominator": {
+            "calendar_days": 7 if recent else None,
+            "basis": "KST 달력일(무거래일 포함)",
+        },
         "today_net_r": today.get("net_r_sum"),
         "today_exit_count": today.get("count"),
         "costs": costs,
@@ -983,10 +1007,14 @@ def _replay_progress() -> dict:
     (desk 는 동시 1런 계약). 총 틱 = 데이터셋 일수 × 86400 / step초.
     """
     state = dict(_REPLAY_STATE)
-    if state.get("status") != "running" or not state.get("total_ticks"):
+    if state.get("status") != "running":
         return {}
+    if not isinstance(state.get("total_ticks"), (int, float)):
+        return {"available": False, "reason": "총 틱 수 — / 계측 없음", "progress_pct": None}
     runs_root = PROJECT_ROOT / "data" / "replay" / "runs"
-    started = state.get("started_epoch") or 0
+    started = state.get("started_epoch")
+    if not isinstance(started, (int, float)):
+        return {"available": False, "reason": "시작 시각 — / 계측 없음", "progress_pct": None}
     newest = None
     if runs_root.is_dir():
         for entry in runs_root.iterdir():
@@ -997,10 +1025,10 @@ def _replay_progress() -> dict:
             if mt >= started - 5 and (newest is None or mt > newest[0]):
                 newest = (mt, entry)
     if newest is None:
-        return {"progress_pct": 0.0}
+        return {"available": False, "reason": "진행 런 디렉터리 — / 계측 없음", "progress_pct": None}
     db = newest[1] / "observations.sqlite3"
     if not db.exists():
-        return {"progress_pct": 0.0}
+        return {"available": False, "reason": "관측 DB — / 계측 없음", "progress_pct": None}
     try:
         con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1.0)
         try:
@@ -1008,7 +1036,7 @@ def _replay_progress() -> dict:
         finally:
             con.close()
     except Exception:
-        return {"progress_pct": 0.0}
+        return {"available": False, "reason": "진행 카운트 — / 계측 없음", "progress_pct": None}
     total = max(int(state["total_ticks"]), 1)
     pct = min(99.9, round(done / total * 100, 1))
     elapsed = max(time.time() - started, 1.0)
@@ -1394,7 +1422,13 @@ class DeskHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _read_body(self) -> dict:
-        length = int(self.headers.get("Content-Length") or 0)
+        raw_length = self.headers.get("Content-Length")
+        if raw_length is None:
+            return {}
+        try:
+            length = int(raw_length)
+        except ValueError:
+            return {}
         if length <= 0 or length > 65536:
             return {}
         try:
