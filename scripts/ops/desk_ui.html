@@ -839,14 +839,13 @@ td .why, .kv .why { display: inline-block; max-width: 24ch; overflow: hidden;
 .metrics .m .n { margin-top: .16rem; color: var(--tertiary); font-size: .6rem; line-height: 1.4; }
 @media (max-width: 36rem) { .metrics { grid-template-columns: minmax(0, 1fr); } }
 
-/* 깔때기 — 단계(행) × 창(오늘·전기간) 2열. 단 사이 비율은 통과율이 아니다(단위가 다르다). */
+/* 깔때기 — 단계(행) × 창(오늘·전기간) 2열. 단위가 달라 단 사이 비율은 만들지 않는다. */
 .funnel { display: grid; grid-template-columns: minmax(0, 1fr) 4.6rem 4.6rem; }
 .funnel > div { min-width: 0; padding: .28rem .4rem; border-bottom: 1px solid var(--sep); }
 .funnel > div:nth-last-child(-n+3) { border-bottom: 0; }
 .funnel .hd { color: var(--tertiary); font: 550 .61rem/1.35 var(--mono); letter-spacing: .015em; text-align: right; }
 .funnel .hd:first-child { text-align: left; }
 .funnel .st { color: var(--label); font-size: .68rem; line-height: 1.4; }
-.funnel .st.sub2 { padding-left: .7rem; color: var(--secondary); }
 .funnel .st i { display: block; color: var(--tertiary); font: .59rem/1.4 var(--sans); font-style: normal; }
 .funnel .n { color: var(--label); font: 620 .72rem/1.4 var(--mono); text-align: right;
   font-variant-numeric: tabular-nums; }
@@ -1247,78 +1246,37 @@ function costsCard(costs, tier) {
           : costsMetrics(c)) + `</div>`;
 }
 
-/* ── 관측 → 진입 깔때기 ───────────────────────────────────────────────────────
-   스캔 셀 → 후보 → 시나리오 → leg 상태 → 06 승인·거절 → 체결·청산 을 오늘(KST)/전기간
-   두 창으로 나란히 놓는다. **단 사이를 나눈 값을 통과율로 읽지 않는다** — 스캔만 셀 단위이고
-   나머지는 행 단위라 분모가 다르다(그 사실 = unit_note, 카드 하단에 그대로 싣는다). */
+/* ── 결정 깔때기 9축 ──────────────────────────────────────────────────────────
+   daily_self_review가 정의한 9축을 오늘(KST)/전기간 두 창으로 그대로 그린다. 축마다 단위가
+   다르므로 단 사이 비율은 만들지 않고, 각 셀의 유효 n·결측 n과 사유를 함께 보인다. */
+function funnelMetric(metric) {
+  metric = metric || {};
+  const shown = metric.display || '— / 계측 없음';
+  const valid = metric.valid_n == null ? '—' : num(metric.valid_n, 0);
+  const missing = metric.missing_n == null ? '—' : num(metric.missing_n, 0);
+  const reason = metric.reason ? ` · ${esc(metric.reason)}` : '';
+  return `<span>${esc(shown)}</span><i>유효 n ${valid} · 결측 n ${missing}${reason}</i>`;
+}
 function funnelCard(fn, opts) {
   opts = opts || {};
-  const head = '오늘 → 전기간 깔때기 <span class="note">관측 → 후보 → 도면 → 06 → 체결</span>';
-  if (!fn || fn.available === false) {
+  const head = '오늘 → 전기간 깔때기 <span class="note">03 발화 → 04 물질화 → 05 대기 → 06 평가 → 07 ENTRY·ADD → 종결</span>';
+  const axes = fn && Array.isArray(fn.axes) ? fn.axes : [];
+  if (!fn || fn.available === false || axes.length !== 9) {
     return `<div class="card ${opts.tier || 't2'}"><h3>${head}</h3>` +
       `<div class="line" style="color:var(--secondary)">${esc((fn && fn.reason) || '깔때기 집계를 만들지 못했습니다(사유 미기재).')}</div></div>`;
   }
-  const T = fn.today || {}, A = fn.all_time || {};
   const cells = [`<div class="hd">단계</div><div class="hd">오늘</div><div class="hd">전기간</div>`];
-  const n0 = (v) => (v == null ? '—' : num(v, 0));
-  const row = (label, note, tv, av, sub) =>
-    cells.push(`<div class="st${sub ? ' sub2' : ''}">${label}${note ? `<i>${note}</i>` : ''}</div>` +
-      `<div class="n${sub ? ' dim' : ''}">${tv}</div><div class="n${sub ? ' dim' : ''}">${av}</div>`);
-  const gone = (label, stage) =>
-    cells.push(`<div class="st">${label}<i>${esc((stage && stage.reason) || '단 집계 없음')}</i></div>` +
-      `<div class="n dim">—</div><div class="n dim">—</div>`);
-  // 최상위 탈락 사유 1줄 — 오늘이 비면 전기간으로 되돌아가고 그 사실을 말한다.
-  const top = (todayList, allList, prefix) => {
-    const t = (todayList || [])[0], a = (allList || [])[0];
-    if (t) return `${prefix} ${esc(t.label || t.reason || t.code)} ${num(t.count, 0)}`;
-    if (a) return `${prefix} ${esc(a.label || a.reason || a.code)} ${num(a.count, 0)} (전기간)`;
-    return '';
-  };
-  // 한쪽 창만 실패해도 그 사유를 그 단에 적는다 — 다른 창이 살아 있다고 침묵하지 않는다.
-  const stageNote = (key, base) => {
-    const parts = base ? [base] : [];
-    const t = T[key] || {}, a = A[key] || {};
-    if (t.reason) parts.push(`오늘: ${esc(t.reason)}`);
-    if (a.reason && a.reason !== t.reason) parts.push(`전기간: ${esc(a.reason)}`);
-    return parts.join(' · ');
-  };
-  // 01→03 스캔
-  if (T.scan && T.scan.available === false && A.scan && A.scan.available === false) gone('스캔 셀', T.scan);
-  else {
-    row('스캔 셀', stageNote('scan', esc((T.scan || {}).unit || '셀(심볼×전략×방향)')),
-      n0((T.scan || {}).cells), n0((A.scan || {}).cells));
-    row('후보', top((T.scan || {}).abstain_top, (A.scan || {}).abstain_top, '최다 관망'),
-      n0((T.scan || {}).candidate), n0((A.scan || {}).candidate), true);
-    row('관망 · 보류 · 기각', top((T.scan || {}).reject_top, (A.scan || {}).reject_top, '최다 기각'),
-      `${n0((T.scan || {}).abstain)}·${n0((T.scan || {}).defer)}·${n0((T.scan || {}).reject)}`,
-      `${n0((A.scan || {}).abstain)}·${n0((A.scan || {}).defer)}·${n0((A.scan || {}).reject)}`, true);
-  }
-  // 04→05 시나리오 · leg 상태
-  if (T.scenario && T.scenario.available === false && A.scenario && A.scenario.available === false) gone('시나리오', T.scenario);
-  else {
-    row('시나리오(도면)', stageNote('scenario', `leg ${n0((T.scenario || {}).legs)}건 / 전기간 ${n0((A.scenario || {}).legs)}건`),
-      n0((T.scenario || {}).scenarios), n0((A.scenario || {}).scenarios));
-    const LEG_KR = { waiting: '대기', approaching: '접근', armed: '무장', intent_emitted: '의도 발행', invalidated: '무효화' };
-    const ts = (T.scenario || {}).by_state || {}, as = (A.scenario || {}).by_state || {};
-    Object.keys(LEG_KR).forEach(k => row(`leg ${LEG_KR[k]}`, '', n0(ts[k]), n0(as[k]), true));
-  }
-  // 06 리스크 판정
-  if (T.risk && T.risk.available === false && A.risk && A.risk.available === false) gone('06 판정', T.risk);
-  else {
-    row('06 진입 승인', stageNote('risk', ''), n0((T.risk || {}).entry_allowed), n0((A.risk || {}).entry_allowed));
-    row('06 진입 거절', top(opts.denyTop, opts.denyTopAll, '최다 사유'),
-      n0((T.risk || {}).entry_deny), n0((A.risk || {}).entry_deny));
-    row('06 추매 승인 · 거절', '', `${n0((T.risk || {}).add_allowed)}·${n0((T.risk || {}).add_deny)}`,
-      `${n0((A.risk || {}).add_allowed)}·${n0((A.risk || {}).add_deny)}`, true);
-  }
-  // 07 체결
-  if (T.fills && T.fills.available === false && A.fills && A.fills.available === false) gone('체결', T.fills);
-  else {
-    row('체결 · 진입', stageNote('fills', ''), n0((T.fills || {}).entries), n0((A.fills || {}).entries));
-    row('체결 · 추가', '', n0((T.fills || {}).adds), n0((A.fills || {}).adds), true);
-    row('청산 · 보호', '', n0((T.fills || {}).exits), n0((A.fills || {}).exits), true);
-  }
-  const span = [fn.kst_day ? `오늘 ${esc(fn.kst_day)} KST` : '', fn.as_of ? `집계 ${esc(fmtUtcShort(fn.as_of))}` : '']
+  axes.forEach(axis => {
+    cells.push(`<div class="st">${esc(axis.label)}<i>${esc(axis.unit)}</i></div>` +
+      `<div class="n">${funnelMetric(axis.today)}</div>` +
+      `<div class="n">${funnelMetric(axis.all_time)}</div>`);
+  });
+  const denominator = fn.calendar_day_denominator || {};
+  const span = [
+    fn.kst_day ? `오늘 ${esc(fn.kst_day)} KST` : '',
+    fn.as_of_kst ? `집계 ${esc(String(fn.as_of_kst).slice(0, 16).replace('T', ' '))} KST` : '',
+    `전기간 분모 ${esc(denominator.all_time_display || '— / 계측 없음')}일 · ${esc(denominator.basis || 'KST 달력일')}`,
+  ]
     .filter(Boolean).join(' · ');
   return `<div class="card ${opts.tier || 't2'}"><h3>${head}</h3>` +
     `<div class="funnel">${cells.join('')}</div>` +
@@ -1468,8 +1426,8 @@ async function loadRoster() {
           return `<div class="line"><span style="font-family:var(--mono);font-size:11px;color:var(--tertiary)">${esc(t.dataset)}</span> — ${esc(t.closes)}청산 · 승률 ${t.win_rate_pct != null ? esc(t.win_rate_pct) + '%' : '—'} · ${fmtR(t.net_r)} · PF ${t.profit_factor != null ? Number(t.profit_factor).toFixed(2) : '—'}${t.max_dd_pct != null ? ' · MDD ' + esc(t.max_dd_pct) + '%' : ''}${warn}${manualLabel(t)}${holdoutLabel(t)}</div>`;
         }
         if (t.verdict === 'no_entry')
-          return `<div class="line"><span style="font-family:var(--mono);font-size:11px;color:var(--tertiary)">${esc(t.dataset)}</span> — <span style="color:var(--secondary)">후보 ${esc(t.candidates)}건, 진입 0 (트리거·게이트 미통과)</span></div>`;
-        return `<div class="line"><span style="font-family:var(--mono);font-size:11px;color:var(--tertiary)">${esc(t.dataset)}</span> — <span style="color:var(--tertiary)">후보 0 · 판정불가(이 심볼·구간에선 조건 미발생 — 전략 결함 아님)</span></div>`;
+          return `<div class="line"><span style="font-family:var(--mono);font-size:11px;color:var(--tertiary)">${esc(t.dataset)}</span> — <span style="color:var(--secondary)">조건 발생 ${esc(t.candidates)}건, 진입 0 (트리거·게이트 미통과)</span></div>`;
+        return `<div class="line"><span style="font-family:var(--mono);font-size:11px;color:var(--tertiary)">${esc(t.dataset)}</span> — <span style="color:var(--tertiary)">조건 발생 0 · 판정불가(이 심볼·구간에선 조건 미발생 — 전략 결함 아님)</span></div>`;
       }).join('');
     };
     const histCells = (hs) => {
@@ -2056,9 +2014,11 @@ async function loadBrief() {
   const zeroFills = ((todayZeroBrief.fills || {}).entries === 0);
   if (zeroFills) {
     const topDeny = (tradeRisk.deny_top || [])[0] || (tradeRisk.deny_top_all_time || [])[0];
-    const topAbstain = ((todayZeroBrief.scan || {}).abstain_top || [])[0];
+    const scanDetail = todayZeroBrief.scan || {};
+    const topAbstain = (scanDetail.abstain_top || [])[0];
     const cause = topDeny ? `06 거절 1위 ${topDeny.labeled ? topDeny.label : topDeny.code} ${topDeny.count}건`
-      : (topAbstain ? `스캔 관망 1위 ${topAbstain.label || topAbstain.reason} ${topAbstain.count}건` : '사유 집계 없음');
+      : (topAbstain ? `03 기권 1위 ${topAbstain.label || topAbstain.reason} ${topAbstain.count}건`
+        : (scanDetail.reason || '사유 집계 없음'));
     why.push({ t: `오늘 진입 체결 0건 — ${cause}`, go: '#trade:ops', label: '06 판정 census' });
   }
   if ((brief.today_exit_count ?? 0) === 0) why.push({ t: '오늘 채점 청산 0건', go: '#trade:perf', label: '성과' });
@@ -2151,7 +2111,7 @@ async function loadBrief() {
   const feedCard = `<div class="card t2"><h3>봇 결정 피드 <span class="note">관리 판정 저널 · 최근 6</span><a class="chip grow" href="#trade:ops" style="margin-left:auto">저널 →</a></h3>` +
     (feedRows || `<div class="line" style="color:var(--secondary)">${tradeFail ? esc(tradeFail) : '오늘 관리 판정 기록 없음'}</div>`) + `</div>`;
   const todayRight =
-    funnelCard(brief.funnel, { tier: 't2', denyTop: tradeRisk.deny_top, denyTopAll: tradeRisk.deny_top_all_time }) +
+    funnelCard(brief.funnel, { tier: 't2' }) +
     conclusion + feedCard + cards + recentCard + costsCard(brief.costs, 't2') +
     `<div class="card t2"><h3>최근 뉴스</h3>${news || '<div class="line" style="color:var(--secondary)">뉴스 없음</div>'}</div>` +
     calFold;
@@ -2578,7 +2538,7 @@ async function loadTrade() {
       : `<div class="line" style="color:var(--secondary)">${esc(rk.reason || '기록 없음')}</div>`;
     setIfChanged('trade-right', `
       ${costsCard(tradeCosts, 't2')}
-      ${funnelCard(j.funnel, { tier: 't2', denyTop: rk.deny_top, denyTopAll: rk.deny_top_all_time })}
+      ${funnelCard(j.funnel, { tier: 't2' })}
       <div class="card"><h3>재발 감사 <span class="note">${esc(rec.verdict || '')}</span></h3>
         ${checks || `<div class="line">${esc(rec.verdict || '미확인')}</div>`}
         ${rec.note ? `<div class="line" style="color:var(--tertiary);font-size:11.5px">${esc(rec.note)}</div>` : ''}</div>

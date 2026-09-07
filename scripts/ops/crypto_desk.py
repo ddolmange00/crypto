@@ -8,7 +8,7 @@
 
 * GET  ``/``            — 앱 UI(``desk_ui.html``: 로딩→홈/브리핑/자동매매/성과/백테스트).
 * GET  ``/api/status``  — 봇(프로세스 프로브)·kill·포지션 요약.
-* GET  ``/api/trade`` · ``/api/overview`` · ``/api/briefing`` — 구 대시보드 내용의 앱 자체 데이터면.
+* GET  ``/api/trade`` · ``/api/overview`` · ``/api/briefing`` · ``/api/funnel`` — 앱 자체 데이터면.
 * GET  ``/api/context`` — LLM 컨텍스트 단일 표면(스키마 버전·섹션별 as_of·토큰 예산·절단 선언).
 * GET  ``/api/llm/reviews`` — LLM 복기 2면(청산 채점 집계 · 관리 섀도우 비교 — 표시 전용).
 * GET  ``/api/replay/entries`` · ``/api/replay/compare`` — 완료 성적 목록 / A vs B 비교(차이 열).
@@ -298,10 +298,16 @@ if str(PROJECT_ROOT) not in _sys.path:
     _sys.path.insert(0, str(PROJECT_ROOT))
 
 _READER = None
-# RLock 필수: _cached가 락을 쥔 채 producer→_reader()로 재진입한다(2026-08-01 self-deadlock 실사고).
+# Reader 초기화만 직렬화한다. 캐시 producer는 이 락 밖에서 실행해 느린 집계가 다른 API 읽기를 막지 않는다.
 _READER_LOCK = threading.RLock()
 _CACHE: dict = {}
 _CACHE_TTL_SECONDS = 5.0
+_CACHE_LOCK = threading.RLock()
+_CACHE_KEY_LOCKS = tuple(threading.RLock() for _ in range(64))
+
+
+def _cache_key_lock(key: str):
+    return _CACHE_KEY_LOCKS[hash(key) % len(_CACHE_KEY_LOCKS)]
 
 
 def _reader():
@@ -438,26 +444,36 @@ def _cached(key: str, producer):
     삼키면 호출부·UI 가 '미생성'과 '읽기 실패'를 구분할 수 없다 — 사유 소멸 금지).
     """
     now = time.monotonic()
-    hit = _CACHE.get(key)
+    with _CACHE_LOCK:
+        hit = _CACHE.get(key)
     if hit is not None and now - hit[0] < _CACHE_TTL_SECONDS:
         return hit[1]
-    with _READER_LOCK:
-        hit = _CACHE.get(key)
+    # 같은 key만 단일비행으로 묶는다. producer는 sqlite/공개 GET/전기간 funnel을 포함할 수 있으므로
+    # reader 전역 락 밖에서 계산하고, 공유 상태 대입만 짧게 잠근다.
+    with _cache_key_lock(key):
+        with _CACHE_LOCK:
+            hit = _CACHE.get(key)
         if hit is not None and time.monotonic() - hit[0] < _CACHE_TTL_SECONDS:
             return hit[1]
         try:
             value = producer()
-            _CACHE_REASONS.pop(key, None)
+            reason = None
         except Exception as exc:
             value = None
-            _CACHE_REASONS[key] = f"{type(exc).__name__}: {exc}"
-        _CACHE[key] = (time.monotonic(), value)
+            reason = f"{type(exc).__name__}: {exc}"
+        with _CACHE_LOCK:
+            if reason is None:
+                _CACHE_REASONS.pop(key, None)
+            else:
+                _CACHE_REASONS[key] = reason
+            _CACHE[key] = (time.monotonic(), value)
         return value
 
 
 def _cache_reason(key: str) -> str | None:
     """key 의 마지막 producer 실패 사유(성공 시 None)."""
-    return _CACHE_REASONS.get(key)
+    with _CACHE_LOCK:
+        return _CACHE_REASONS.get(key)
 
 
 def _section(key: str, producer) -> dict:
@@ -690,15 +706,10 @@ def _costs_block(account: dict | None) -> dict:
 
 
 def _funnel() -> dict:
-    """관측→진입 깔때기 집계(desk_data 소유) — 실패는 사유와 함께(빈 dict 로 삼키지 않는다)."""
+    """공통 9축 깔때기 — 실패는 사유와 함께 반환한다(빈 dict 로 삼키지 않는다)."""
     import desk_data
 
-    payload = _cached("funnel", desk_data.funnel_summary)
-    if payload is None:
-        return {"available": False, "reason": (
-            _cache_reason("funnel") or "깔때기 집계 실패(사유 미기록)"
-        )}
-    return payload
+    return _section("funnel", desk_data.funnel_summary)
 
 
 def _overview() -> dict:
@@ -1409,6 +1420,9 @@ class DeskHandler(BaseHTTPRequestHandler):
         if self.path == "/api/overview":
             self._json(200, _overview())
             return
+        if self.path == "/api/funnel":
+            self._json(200, _funnel())
+            return
         if self.path == "/api/briefing":
             self._json(200, _briefing())
             return
@@ -1654,8 +1668,8 @@ class DeskHandler(BaseHTTPRequestHandler):
                 },
                 "recurrence": admin.get("recurrence"),
                 "open_positions": positions,
-                # 관측 → 후보 → 시나리오 → 06 → 체결 단계별 잔존 수(오늘·전기간). 어느 단으로
-                # 갈수록 무엇이 얼마나 깎이는지가 이 페이지의 분모다.
+                # 03 발화→04 물질화→05 대기→06 평가→07 체결→종결의 공통 9축(오늘·전기간).
+                # 축마다 단위가 다르므로 단 사이 비율은 계산하지 않는다.
                 "funnel": _funnel(),
                 # 2026-09-05 캠페인 3차 생산자들의 첫 화면 소비자(§3-O①): 시장관(BTC 편향·상대강도
                 # 선별) · 방향 노출 예산(R 단위) · 코어 심볼 호가 압력 · WS 관측 평면 · 유동 관리 표본.

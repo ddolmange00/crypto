@@ -509,8 +509,9 @@ def test_fills_separate_actions_partial_closes_and_full_position_closes(
         fills["partial_closing_fills"],
         fills["full_closing_fills"],
         fills["positions_closed"],
+        fills["partially_closed_open_positions"],
         fills["unclassified_closing_fills"],
-    ) == (1, 1, 1, 0)
+    ) == (1, 1, 1, 1, 0)
 
 
 def test_kst_day_boundary_splits_at_utc_1500(tmp_path: Path) -> None:
@@ -1082,3 +1083,36 @@ def test_weapons_relax_admits_is_unmeasured_when_only_the_margin_column_is_absen
     assert "margin_bins" not in census["top"][0]
     assert census["relax_admits"]["available"] is False
     assert "컬럼" in census["relax_admits"]["reason"]
+
+
+def test_weapons_skips_one_corrupt_diagnostic_json_without_losing_funnel_counts(
+    tmp_path: Path,
+) -> None:
+    """손상 near-miss JSON 한 행은 그 상세만 결측이고 03 발화·기권 집계를 죽이지 않는다."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    path = _make_scans(data_dir, rows=[
+        ("B_breakout_day", "abstain", True, _utc("2026-09-04T01:05:00+00:00")),
+    ])
+    connection = _connect(path)
+    with connection:
+        connection.execute("UPDATE scan_dispositions SET near_miss_json = '{broken'")
+    connection.close()
+
+    section = review.weapons_section(
+        path, _utc("2026-09-04T00:00:00+00:00"), _utc("2026-09-05T00:00:00+00:00"),
+        states={},
+    )
+    assert section["available"] is True
+    assert section["opinion_firings"] == 1
+    assert section["abstain_top"] == [{"reason": "r", "label": "r", "count": 1}]
+    assert section["unparsable_diagnostic_fields"] == 1
+    (item,) = section["active"] + section["passive"] + section["other"]
+    assert item["near_miss"]["missing_n"] == 1
+    assert "손상" in item["near_miss"]["reason"]
+
+
+def test_structured_funnel_measurement_requires_an_explicit_display() -> None:
+    """dict/list repr가 운영 UI에 그대로 새지 않도록 구조값은 표시 포맷을 강제한다."""
+    with pytest.raises(ValueError, match="display"):
+        review._axis_measurement({"approved": 1}, available=True, valid_n=1)

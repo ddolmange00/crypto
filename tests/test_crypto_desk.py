@@ -849,6 +849,40 @@ def test_the_backtest_page_renders_comparison_and_variation(desk_server):
     assert ui.count("host.removeAttribute('data-sig')") == 2
 
 
+def test_replay_compare_server_payload_never_emits_the_banned_candidate_label(
+    desk_server, monkeypatch,
+):
+    """금지 라벨은 HTML뿐 아니라 서버가 직렬화한 비교 응답 전체에서도 사라져야 한다."""
+    desk_data = _desk_data()
+    metrics = {key: 1 for _group, key, _label, _digits, _unit in desk_data._COMPARE_ROWS}
+
+    def entry(entry_id, value):
+        return {
+            "id": entry_id,
+            "source": "run",
+            "source_kr": "격리 런",
+            "label": entry_id,
+            "dataset_digest": "same",
+            "step_interval": 1,
+            "manage_mode": "LATTICE",
+            "holdout": None,
+            "holdout_kr": None,
+            "missing_note": None,
+            "metrics": {key: value for key in metrics},
+        }
+
+    monkeypatch.setattr(desk_data, "replay_entries", lambda: [entry("run:a", 1), entry("run:b", 2)])
+    with urllib.request.urlopen(
+        desk_server + "/api/replay/compare?a=run%3Aa&b=run%3Ab", timeout=20
+    ) as resp:
+        payload = json.loads(resp.read())
+
+    assert payload["available"] is True
+    scan_row = next(row for row in payload["rows"] if row["key"] == "scan_candidates")
+    assert scan_row["label"] == "조건 발생"
+    assert "후보" not in json.dumps(payload, ensure_ascii=False)
+
+
 def test_the_desk_layout_contract_reaches_every_page():
     """레이아웃 계약(KPI 스트립 + 관제 그리드)이 전 페이지에 있다 — DESK_UI_CRITIQUE §8 P0."""
     from pathlib import Path
@@ -1946,7 +1980,8 @@ def _seed_v3_stores(tmp_path, monkeypatch, *, realized=-100.0, fees=40.0, fundin
           peak_favorable_price REAL, conformance_trough REAL);
         CREATE TABLE shadow_account_fills (event_id TEXT PRIMARY KEY, client_order_id TEXT,
           position_id TEXT, action TEXT, side TEXT, quantity REAL, price REAL, realized_pnl REAL,
-          net_pnl REAL, net_r REAL, fee_quote REAL, observed_at TEXT, initial_risk_cash REAL);
+          net_pnl REAL, net_r REAL, fee_quote REAL, observed_at TEXT, initial_risk_cash REAL,
+          fill_risk_drift REAL, slippage_bps REAL);
         CREATE TABLE execution_order_facts (client_order_id TEXT PRIMARY KEY, scenario_id TEXT,
           leg_id TEXT, symbol TEXT, position_side TEXT, leverage INTEGER, style TEXT,
           strategy_id TEXT, order_kind TEXT, stop_price REAL, take_profit_price REAL,
@@ -1997,7 +2032,7 @@ def _seed_v3_stores(tmp_path, monkeypatch, *, realized=-100.0, fees=40.0, fundin
     )
     con.execute(
         "INSERT INTO shadow_account_fills VALUES ('ev1','co-entry',?,'entry','long',0.5,100.0,"
-        "0.0,NULL,NULL,0.2,?,5.0)",
+        "0.0,NULL,NULL,0.2,?,5.0,1.0,0.2)",
         (pid, today_iso),
     )
     con.execute(
@@ -2044,23 +2079,23 @@ def _seed_v3_stores(tmp_path, monkeypatch, *, realized=-100.0, fees=40.0, fundin
     con = _sqlite3.connect(str(risk_db))
     con.execute(
         "CREATE TABLE risk_decisions (seq INTEGER PRIMARY KEY, lane TEXT, verdict TEXT, "
-        "symbol TEXT, strategy_id TEXT, evaluated_at REAL, reasons_json TEXT, "
-        "sizing_outcome TEXT, quantity REAL, notional REAL, risk_cash REAL, leverage REAL, "
-        "bindings_json TEXT)"
+          "symbol TEXT, strategy_id TEXT, evaluated_at REAL, reasons_json TEXT, "
+          "sizing_outcome TEXT, quantity REAL, notional REAL, risk_cash REAL, leverage REAL, "
+          "bindings_json TEXT, intent_id TEXT, decision_id TEXT, scenario_id TEXT)"
     )
     con.executemany(
-        "INSERT INTO risk_decisions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO risk_decisions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         [
             (1, "entry", "allowed", "BTCUSDT", "A5",
              (day_start + timedelta(minutes=5)).timestamp(), "[]", "resolved",
-             0.5, 5000.0, 25.0, 10.0, '["margin_capacity"]'),
+             0.5, 5000.0, 25.0, 10.0, '["margin_capacity"]', "intent-1", "decision-1", "sc-1"),
             (2, "entry", "deny", "ETHUSDT", "A6",
              (day_start + timedelta(minutes=6)).timestamp(), '["brand_new_reason_code"]',
-             None, None, None, None, None, None),
+             None, None, None, None, None, None, "intent-2", "decision-2", "sc-2"),
             # 오늘 창 밖(이틀 전) — all_time 에만 잡혀야 한다.
             (3, "add", "deny", "BTCUSDT", "A5",
              (day_start - timedelta(days=2)).timestamp(), '["kill_entries"]',
-             None, None, None, None, None, None),
+             None, None, None, None, None, None, "intent-old", "decision-old", "sc-old"),
         ],
     )
     con.commit()
@@ -2070,21 +2105,45 @@ def _seed_v3_stores(tmp_path, monkeypatch, *, realized=-100.0, fees=40.0, fundin
     con = _sqlite3.connect(str(scan_db))
     con.execute(
         "CREATE TABLE scan_dispositions (seq INTEGER PRIMARY KEY, symbol TEXT, strategy_id TEXT, "
-        "side TEXT, disposition TEXT, reason TEXT, first_event_time REAL, last_event_time REAL)"
+        "side TEXT, disposition TEXT, reason TEXT, opinion_fired INTEGER, "
+        "first_opinion_id TEXT, first_scenario_id TEXT, first_event_time REAL, last_event_time REAL)"
     )
     con.executemany(
-        "INSERT INTO scan_dispositions VALUES (?,?,?,?,?,?,?,?)",
+        "INSERT INTO scan_dispositions VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         [
-            (1, "BTCUSDT", "A5", "long", "candidate", "scenario_materialized",
+            (1, "BTCUSDT", "A5", "long", "candidate", "scenario_materialized", 1,
+             "opinion-1", "sc-1",
              (day_start + timedelta(minutes=1)).timestamp(),
              (day_start + timedelta(minutes=2)).timestamp()),
-            (2, "ETHUSDT", "A6", "short", "abstain", "missing_required_evidence",
+            (2, "ETHUSDT", "A6", "short", "abstain", "missing_required_evidence", 0,
+             None, None,
              (day_start + timedelta(minutes=1)).timestamp(),
              (day_start + timedelta(minutes=2)).timestamp()),
             # 나흘 전 run — all_time 에만.
-            (3, "SOLUSDT", "A6", "long", "reject", "unsupported_side",
+            (3, "SOLUSDT", "A6", "long", "reject", "unsupported_side", 1,
+             "opinion-old", None,
              (day_start - timedelta(days=4)).timestamp(),
              (day_start - timedelta(days=4)).timestamp()),
+        ],
+    )
+    con.commit()
+    con.close()
+
+    watch = tmp_path / "watch_dispositions.sqlite3"
+    con = _sqlite3.connect(str(watch))
+    con.execute(
+        "CREATE TABLE watch_dispositions (scenario_id TEXT, leg_id TEXT, symbol TEXT, "
+        "strategy_id TEXT, side TEXT, stage TEXT, code TEXT, bucket_start REAL, count INTEGER)"
+    )
+    con.executemany(
+        "INSERT INTO watch_dispositions VALUES (?,?,?,?,?,?,?,?,?)",
+        [
+            ("sc-1", "leg1", "BTCUSDT", "A5", "long", "watch",
+             "quarter_boundary_cooloff", (day_start + timedelta(minutes=3)).timestamp(), 2),
+            ("sc-1", "leg1", "BTCUSDT", "A5", "long", "event",
+             "leg_approached", (day_start + timedelta(minutes=4)).timestamp(), 1),
+            ("sc-old", "leg1", "SOLUSDT", "A6", "long", "gate",
+             "market_view:not_selected", (day_start - timedelta(days=3)).timestamp(), 5),
         ],
     )
     con.commit()
@@ -2105,6 +2164,7 @@ def _seed_v3_stores(tmp_path, monkeypatch, *, realized=-100.0, fees=40.0, fundin
     monkeypatch.setenv("CRYPTO_V3_LEARNING_DB", str(learning))
     monkeypatch.setenv("CRYPTO_V3_RISK_DECISIONS_DB", str(risk_db))
     monkeypatch.setenv("CRYPTO_V3_SCAN_DISPOSITIONS_DB", str(scan_db))
+    monkeypatch.setenv("CRYPTO_V3_WATCH_DISPOSITIONS_DB", str(watch))
     monkeypatch.setenv("CRYPTO_V3_OBSERVATIONS_DB", str(obs))
     return pid
 
@@ -2251,31 +2311,207 @@ def test_unlabeled_deny_reason_shows_the_raw_code(tmp_path, monkeypatch):
     assert known["label"] == "KILL 스위치 활성" and known["labeled"] is True
 
 
-def test_funnel_counts_every_stage_in_both_windows(tmp_path, monkeypatch):
-    """관측→후보→시나리오→06→체결 5단이 오늘·전기간 두 창으로 나온다(창 밖 행은 all_time 에만)."""
+def _assert_funnel_widget_contract(payload):
+    """UI가 읽는 공통 키를 실제 생산자가 전 축·두 창에 제공하는지 잠근다."""
+    assert payload["schema_version"] == "decision_funnel.v2"
+    assert payload["axis_count"] == 9
+    assert payload["axis_order"] == [axis["key"] for axis in payload["axes"]]
+    for axis in payload["axes"]:
+        assert set(axis) >= {"key", "label", "unit", "today", "all_time"}
+        for window in ("today", "all_time"):
+            assert set(axis[window]) >= {
+                "available", "value", "display", "valid_n", "missing_n", "reason",
+            }
+    for window in ("today", "all_time"):
+        assert set(payload[window]["scan"]) >= {
+            "available", "reason", "abstain_total", "abstain_top",
+        }
+
+
+def test_funnel_counts_all_nine_ssot_axes_in_both_windows(tmp_path, monkeypatch):
+    """S01의 9축이 오늘(KST)·전기간 두 창에 그대로 나오고 무거래일도 분모에 남는다."""
     _seed_v3_stores(tmp_path, monkeypatch)
     desk_data = _desk_data()
     funnel = desk_data.funnel_summary()
 
+    _assert_funnel_widget_contract(funnel)
     assert funnel["available"] is True and funnel["kst_day"]
+    assert funnel["as_of_kst"].endswith("+09:00")
+    assert funnel["axis_order"] == [
+        "opinion_firings", "materializations", "unique_scenarios", "entry_watch",
+        "risk_evaluations", "unique_intents", "redecisions", "fills", "closures",
+    ]
     today, all_time = funnel["today"], funnel["all_time"]
 
-    assert today["scan"]["candidate"] == 1 and today["scan"]["abstain"] == 1
-    assert today["scan"]["reject"] == 0            # 나흘 전 reject 는 오늘 창 밖
-    assert all_time["scan"]["reject"] == 1         # 전 기간에는 잡힌다
-    assert today["scan"]["abstain_top"][0]["reason"] == "missing_required_evidence"
-
+    assert today["opinion_firings"] == 1 and all_time["opinion_firings"] == 2
+    assert today["materializations"] == 1 and today["unique_scenarios"] == 1
+    assert today["scan"]["abstain_top"][0] == {
+        "reason": "missing_required_evidence",
+        "label": "필수 근거 부족(관측 미충족)",
+        "count": 1,
+    }
     assert today["scenario"]["by_state"]["waiting"] == 1
     assert today["scenario"]["by_state"]["invalidated"] == 0
     assert all_time["scenario"]["by_state"]["invalidated"] == 1
-    for state in ("waiting", "approaching", "armed", "intent_emitted", "invalidated"):
-        assert state in today["scenario"]["by_state"]   # 5종 키는 0이라도 항상 존재
+    from auto_trade.entry.lifecycle import LegState
 
-    assert today["risk"]["entry_allowed"] == 1 and today["risk"]["entry_deny"] == 1
-    assert today["risk"]["add_deny"] == 0 and all_time["risk"]["add_deny"] == 1
+    assert set(today["scenario"]["by_state"]) == {state.value for state in LegState}
 
-    assert today["fills"]["entries"] == 1 and today["fills"]["exits"] == 0
-    assert funnel["unit_note"]                      # 단위가 섞였다는 사실을 항상 동봉
+    assert today["risk_evaluations"] == 2 and all_time["risk_evaluations"] == 3
+    assert today["unique_intents"] == 2 and today["redecisions"] == 0
+    assert today["fills"]["entries"] == 1 and today["fills"]["adds"] == 0
+    assert today["closures"]["fully_closed_positions"] == 0
+    assert today["closures"]["partially_closed_open_positions"] == 0
+
+    denominator = funnel["calendar_day_denominator"]
+    assert denominator["basis"] == "KST 달력일(무거래일 포함)"
+    assert denominator["today"] == 1
+    assert denominator["all_time"] == 5             # 나흘 전 첫 행부터 오늘까지, 무거래일 포함
+    assert "후보" not in json.dumps(funnel, ensure_ascii=False)
+    assert "통과율" not in json.dumps(funnel, ensure_ascii=False)
+
+
+def test_funnel_contract_test_detects_a_removed_producer_key(tmp_path, monkeypatch):
+    """축 정의 생산자에서 한 축을 제거하는 mutation을 응답 계약이 실제로 잡는다."""
+    _seed_v3_stores(tmp_path, monkeypatch)
+    from scripts.analysis import daily_self_review as daily_review
+
+    monkeypatch.setattr(
+        daily_review,
+        "DECISION_FUNNEL_AXES",
+        daily_review.DECISION_FUNNEL_AXES[1:],
+    )
+    mutated = _desk_data().funnel_summary()
+    with pytest.raises(AssertionError):
+        _assert_funnel_widget_contract(mutated)
+
+
+def test_funnel_accounts_post_intent_leg_states_instead_of_reporting_zeroes(
+    tmp_path, monkeypatch,
+):
+    """기존 5종 밖의 정식 LegState만 있어도 05 축에 전량 계상되어야 한다."""
+    import sqlite3
+
+    _seed_v3_stores(tmp_path, monkeypatch)
+    runtime = tmp_path / "runtime.sqlite3"
+    connection = sqlite3.connect(str(runtime))
+    connection.execute("DELETE FROM scenario_legs")
+    connection.executemany(
+        "INSERT INTO scenario_legs VALUES ('sc-1', ?, ?, 1)",
+        [
+            ("leg-approved", json.dumps({"state": "approved"})),
+            ("leg-working", json.dumps({"state": "working"})),
+            ("leg-filled", json.dumps({"state": "filled"})),
+        ],
+    )
+    connection.commit()
+    connection.close()
+
+    funnel = _desk_data().funnel_summary()
+    by_state = funnel["today"]["scenario"]["by_state"]
+    assert (by_state["approved"], by_state["working"], by_state["filled"]) == (1, 1, 1)
+    axis = next(item for item in funnel["axes"] if item["key"] == "entry_watch")["today"]
+    assert axis["value"]["leg_states"]["approved"] == 1
+    assert axis["value"]["leg_states"]["working"] == 1
+    assert axis["value"]["leg_states"]["filled"] == 1
+    assert axis["missing_n"] == 0
+
+
+def test_funnel_watch_store_honors_the_explicit_env_override(tmp_path, monkeypatch):
+    """비표준 배치의 watch 원장은 runtime DB의 sibling으로 강제하지 않는다."""
+    _seed_v3_stores(tmp_path, monkeypatch)
+    custom_watch = tmp_path / "custom-watch.sqlite3"
+    (tmp_path / "watch_dispositions.sqlite3").rename(custom_watch)
+    monkeypatch.setenv("CRYPTO_V3_WATCH_DISPOSITIONS_DB", str(custom_watch))
+
+    funnel = _desk_data().funnel_summary()
+    assert funnel["today"]["watch"]["available"] is True
+    assert funnel["today"]["watch"]["rows"] == 2
+
+
+def test_funnel_all_time_window_has_a_long_cache_while_today_refreshes(
+    tmp_path, monkeypatch,
+):
+    """15초 폴링은 오늘 창만 새로 읽고, 전기간의 무거운 스캔은 60초 이상 재사용한다."""
+    _seed_v3_stores(tmp_path, monkeypatch)
+    desk_data = _desk_data()
+    from scripts.analysis import daily_self_review as daily_review
+
+    real_window = daily_review.decision_funnel_window
+    calls = []
+
+    def counted_window(**kwargs):
+        calls.append(kwargs.get("include_weapon_diagnostics"))
+        return real_window(**kwargs)
+
+    monkeypatch.setattr(daily_review, "decision_funnel_window", counted_window)
+    now = datetime.now(timezone.utc)
+    first = desk_data.funnel_summary(now)
+    second = desk_data.funnel_summary(now + timedelta(seconds=5))
+
+    assert calls == [False, True, False]
+    assert first["all_time_cache"]["ttl_seconds"] >= 60
+    assert second["all_time_cache"]["as_of_kst"] == first["all_time_cache"]["as_of_kst"]
+
+
+def test_crypto_desk_cache_runs_producers_outside_the_reader_lock():
+    """느린 funnel 생산 중에도 다른 reader 키가 전역 락에 막히지 않는다."""
+    key = "test:producer-outside-reader-lock"
+    desk._CACHE.pop(key, None)
+    acquired = []
+
+    def producer():
+        def probe():
+            got = desk._READER_LOCK.acquire(timeout=0.2)
+            acquired.append(got)
+            if got:
+                desk._READER_LOCK.release()
+
+        thread = threading.Thread(target=probe)
+        thread.start()
+        thread.join(timeout=1.0)
+        return {"available": True}
+
+    assert desk._cached(key, producer) == {"available": True}
+    assert acquired == [True]
+
+
+def test_funnel_separates_entry_add_full_close_and_partial_open(tmp_path, monkeypatch):
+    """07 체결과 종결을 합치지 않는다: ENTRY/ADD, 완전 종결/부분청산 후 열림은 별도다."""
+    import sqlite3
+
+    _seed_v3_stores(tmp_path, monkeypatch)
+    runtime = tmp_path / "runtime.sqlite3"
+    connection = sqlite3.connect(str(runtime))
+    observed_at = connection.execute(
+        "SELECT observed_at FROM shadow_account_fills WHERE event_id='ev1'"
+    ).fetchone()[0]
+    connection.executemany(
+        "INSERT INTO shadow_account_fills VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        [
+            ("ev2", "co-add", "sc-1:leg1:BTCUSDT:long", "add", "long", 0.2, 101.0,
+             0.0, None, None, 0.1, observed_at, 2.0, 1.0, 0.2),
+            ("ev3", "co-reduce", "sc-1:leg1:BTCUSDT:long", "reduce", "long", 0.3, 102.0,
+             0.0, None, None, 0.1, observed_at, 3.0, None, 0.2),
+            ("ev4", "co-entry-2", "position-2", "entry", "long", 0.4, 100.0,
+             0.0, None, None, 0.1, observed_at, 4.0, 1.0, 0.2),
+            ("ev5", "co-protect-2", "position-2", "protect", "long", 0.4, 99.0,
+             0.0, None, None, 0.1, observed_at, 4.0, None, 0.2),
+        ],
+    )
+    connection.commit()
+    connection.close()
+
+    funnel = _desk_data().funnel_summary()
+    today = funnel["today"]
+    assert (today["fills"]["entries"], today["fills"]["adds"]) == (2, 1)
+    assert today["closures"] == {
+        "fully_closed_positions": 1,
+        "partially_closed_open_positions": 1,
+    }
+    axes = {axis["key"]: axis for axis in funnel["axes"]}
+    assert axes["fills"]["today"]["display"] == "ENTRY 2 · ADD 1"
+    assert axes["closures"]["today"]["display"] == "완전 종결 1 · 부분청산 후 열림 1"
 
 
 def test_funnel_names_a_missing_ledger_instead_of_hiding_the_stage(tmp_path, monkeypatch):
@@ -2286,9 +2522,12 @@ def test_funnel_names_a_missing_ledger_instead_of_hiding_the_stage(tmp_path, mon
     funnel = desk_data.funnel_summary()
 
     assert funnel["available"] is True                       # 나머지 단이 살아 있다
-    assert funnel["today"]["scan"]["available"] is False
-    assert "absent_scan.sqlite3" in funnel["today"]["scan"]["reason"]
-    assert funnel["today"]["risk"]["available"] is True       # 다른 단은 무사
+    axis = next(item for item in funnel["axes"] if item["key"] == "opinion_firings")
+    assert axis["today"]["display"] == "— / 계측 없음"
+    assert axis["today"]["valid_n"] == 0 and axis["today"]["missing_n"] > 0
+    assert "absent_scan.sqlite3" in axis["today"]["reason"]
+    risk_axis = next(item for item in funnel["axes"] if item["key"] == "risk_evaluations")
+    assert risk_axis["today"]["available"] is True           # 다른 단은 무사
 
 
 def test_engine_perf_adds_distribution_metrics():
@@ -2359,6 +2598,15 @@ def test_desk_serves_the_new_axes_on_its_endpoints(desk_server):
             assert row["current_r"] is not None or row["current_r_reason"]
             assert row["sl_distance_r"] is not None or row["sl_distance_reason"]
 
+    with urllib.request.urlopen(desk_server + "/api/funnel", timeout=60) as resp:
+        funnel = json.loads(resp.read())
+    _assert_funnel_widget_contract(funnel)
+
+    server_source = Path("scripts/ops/crypto_desk.py").read_text(encoding="utf-8")
+    assert 'if self.path == "/api/funnel"' in server_source
+    assert 'funnel = _funnel()' in server_source and '"funnel": funnel' in server_source
+    assert '"funnel": _funnel()' in server_source            # /api/briefing · /api/trade 동일 생산자
+
 
 def test_desk_batch_axis_version_tracks_replay_ssot():
     """desk_data._CURRENT_BATCH_VERSION 은 replay 그래프를 데스크 런타임에 끌어오지 않으려는
@@ -2417,15 +2665,18 @@ def test_costs_funnel_and_roster_widgets_are_wired_into_their_surfaces():
     assert ui.count("costsCard(") >= 4          # 정의 1 + 자동매매·성과·브리핑 3
     assert "costsCard(brief.costs" in ui and "costsCard(tradeCosts" in ui
     assert "누적 수수료" in ui and "비용 차감 net" in ui
-    # ② 깔때기 — 단계별 잔존 수 + 단위 주의문(단 사이 비율을 통과율로 읽지 않게)
+    # ② 깔때기 — 9축 + 단위 주의문(단 사이 비율 자체를 만들지 않음)
     assert "function funnelCard(" in ui and 'class="funnel"' in ui
     assert "fn.unit_note" in ui
     assert "funnelCard(j.funnel" in ui and "funnelCard(brief.funnel" in ui
-    for key in (".cells", ".candidate", ".abstain_top", ".reject_top", ".by_state",
-                ".entry_allowed", ".entry_deny", ".add_allowed", ".add_deny",
-                ".entries", ".adds", ".exits"):
+    for key in ("fn.axes", "axis.label", "axis.unit", "axis.today", "axis.all_time",
+                 "metric.display", "metric.valid_n", "metric.missing_n", "metric.reason",
+                 "fn.calendar_day_denominator", "fn.as_of_kst", "todayZeroBrief.scan",
+                 "topAbstain"):
         assert key in ui, f"깔때기 카드가 생산된 단계 키를 읽지 않습니다: {key}"
-    assert "intent_emitted" in ui and "approaching" in ui   # leg 상태 5종
+    assert "03 발화" in ui and "ENTRY·ADD" in ui
+    assert "후보" not in ui
+    assert "통과율" not in ui
     # ③ 전략 성적표 분포 지표
     # 본전(net-R 0)은 승도 패도 아니다(일일 자가복기 정의) — 열 이름이 그 사실을 말한다.
     for th in ("<th>승·패·본전</th>", "<th>평균 net-R</th>", "<th>손익비</th>"):

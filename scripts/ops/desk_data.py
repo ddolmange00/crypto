@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 import sqlite3
 import sys
@@ -1395,16 +1396,13 @@ def trade_extras(reader) -> dict:
 
 # ── 관측 → 진입 깔때기 (2026-09-03) ──────────────────────────────────────────────
 # "왜 진입이 이것뿐인가"는 단 하나의 카운트로 답할 수 없다 — 스캔에서 걸러진 것, 시나리오까지 갔다가
-# 트리거를 못 만난 것, 06 이 거절한 것, 실제로 체결된 것이 각각 다른 원장에 산다. 네 원장을 같은
+# 트리거를 못 만난 것, 06 이 거절한 것, 실제로 체결된 것이 각각 다른 원장에 산다. 다섯 원장을 같은
 # 창(KST 오늘 / 전 기간)으로 잘라 한 페이로드에 싣는다.
 #
 # 단위 주의: 스캔 원장은 run(스팬) 압축 append-only 라 **셀(심볼×전략×방향)** 이 단위이고
-# (crypto_reader._daily_funnel_from_store 와 동일 술어), 나머지 셋은 **행** 단위다. 서로 나눈 비율을
-# "통과율"이라 부르지 않는다 — 분모가 다른 수를 나누면 거짓말이 된다.
-_FUNNEL_TOP = 5
-#: scenario_legs.runtime_json.state 의 05 진입 lifecycle 상태(entry/lifecycle.py 어휘).
-#: 원장에 이 밖의 상태가 나타나면 그 원문 키를 그대로 추가한다(숨기지 않는다).
-_FUNNEL_LEG_STATES = ("waiting", "approaching", "armed", "intent_emitted", "invalidated")
+# (crypto_reader._daily_funnel_from_store 와 동일 술어), 나머지 원장은 **행** 단위다. 서로 나눈 비율을
+# 단계 성과로 해석하지 않는다 — 분모가 다른 수를 나누면 거짓말이 된다.
+_FUNNEL_ALL_TIME_TTL_SECONDS = 60.0
 
 
 def _funnel_conn(path: Path):
@@ -1412,204 +1410,64 @@ def _funnel_conn(path: Path):
     return sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
 
 
-def _funnel_scan(path: Path, since_epoch: float | None, now_epoch: float) -> dict:
-    """01→03 스캔 처분(scan_dispositions.sqlite3) — 셀별 최신 상태."""
-    from dashboard.crypto_reader import _FUNNEL_REASON_LABEL
-
-    out = {"available": False, "reason": None, "unit": "셀(심볼×전략×방향)",
-           "cells": 0, "candidate": 0, "abstain": 0, "defer": 0, "reject": 0,
-           "abstain_top": [], "reject_top": [], "universe": []}
-    if not Path(path).exists():
-        out["reason"] = f"스캔 원장 없음: {Path(path).name}"
-        return out
-    where, params = "", ()
-    if since_epoch is not None:
-        where = "WHERE last_event_time >= ? AND first_event_time <= ? "
-        params = (since_epoch, now_epoch)
+def _coerce_funnel_instant(raw, *, epoch: bool) -> datetime | None:
+    if raw is None:
+        return None
     try:
-        con = _funnel_conn(path)
-        try:
-            rows = con.execute(
-                "SELECT symbol, strategy_id, side, disposition, reason, MAX(seq) "
-                f"FROM scan_dispositions {where}"  # noqa: S608 - 리터럴 술어 + 자리표시자
-                "GROUP BY symbol, strategy_id, side",
-                params,
-            ).fetchall()
-        finally:
-            con.close()
-    except (sqlite3.Error, OSError) as exc:
-        out["reason"] = f"스캔 원장 읽기 실패: {exc}"
-        return out
-    universe: set[str] = set()
-    per_disposition: dict[str, int] = {}
-    abstain: dict[str, int] = {}
-    rejects: dict[str, int] = {}
-    for symbol, _strategy, _side, disposition, reason, _seq in rows:
-        universe.add(str(symbol or "").upper())
-        code = str(reason or "")
-        key = str(disposition or "")
-        per_disposition[key] = per_disposition.get(key, 0) + 1
-        if key == "abstain":
-            abstain[code] = abstain.get(code, 0) + 1
-        elif key in ("defer", "reject", "error"):
-            rejects[key + ":" + code if key != "reject" else code] = (
-                rejects.get(key + ":" + code if key != "reject" else code, 0) + 1
-            )
-
-    def _cards(counts: dict[str, int]) -> list[dict]:
-        return [
-            {"reason": c, "label": _FUNNEL_REASON_LABEL.get(c, c), "count": n}
-            for c, n in sorted(counts.items(), key=lambda kv: -kv[1])[:_FUNNEL_TOP]
-        ]
-
-    out.update({
-        "available": True,
-        "reason": None if rows else "이 창과 겹치는 스캔 run 없음",
-        "cells": len(rows),
-        "candidate": per_disposition.get("candidate", 0),
-        "abstain": per_disposition.get("abstain", 0),
-        "defer": per_disposition.get("defer", 0),
-        "reject": per_disposition.get("reject", 0),
-        "by_disposition": per_disposition,
-        "abstain_top": _cards(abstain),
-        "reject_top": _cards(rejects),
-        "universe": sorted(universe),
-    })
-    return out
+        if epoch:
+            return datetime.fromtimestamp(float(raw), tz=timezone.utc)
+        parsed = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
+    except (OSError, OverflowError, TypeError, ValueError):
+        return None
 
 
-def _funnel_scenarios(path: Path, since_iso: str | None) -> dict:
-    """04→05 시나리오 leg 상태(runtime.sqlite3 scenarios ⋈ scenario_legs)."""
-    out = {"available": False, "reason": None, "unit": "leg(행)", "legs": 0,
-           "scenarios": 0, "by_state": {s: 0 for s in _FUNNEL_LEG_STATES}}
-    if not Path(path).exists():
-        out["reason"] = f"시나리오 원장 없음: {Path(path).name}"
-        return out
-    where, params = "", ()
-    if since_iso is not None:
-        where = "WHERE s.created_at >= ? "
-        params = (since_iso,)
-    try:
-        con = _funnel_conn(path)
-        try:
-            rows = con.execute(
-                "SELECT s.scenario_id, l.runtime_json FROM scenarios s "
-                f"JOIN scenario_legs l ON l.scenario_id = s.scenario_id {where}",  # noqa: S608
-                params,
-            ).fetchall()
-        finally:
-            con.close()
-    except (sqlite3.Error, OSError) as exc:
-        out["reason"] = f"시나리오 원장 읽기 실패: {exc}"
-        return out
-    by_state = {s: 0 for s in _FUNNEL_LEG_STATES}
-    scenarios: set[str] = set()
-    unparsable = 0
-    for scenario_id, runtime_json in rows:
-        scenarios.add(str(scenario_id))
-        try:
-            state = str((json.loads(runtime_json or "{}") or {}).get("state") or "")
-        except (TypeError, ValueError):
-            unparsable += 1
+def _first_funnel_instant(
+    *, scan_db: Path, risk_db: Path, runtime_db: Path, watch_db: Path
+) -> datetime | None:
+    """Earliest persisted funnel fact, used only for the KST calendar-day denominator."""
+    probes = (
+        (scan_db, "SELECT MIN(first_event_time) FROM scan_dispositions", True),
+        (risk_db, "SELECT MIN(evaluated_at) FROM risk_decisions", True),
+        (watch_db, "SELECT MIN(bucket_start) FROM watch_dispositions", True),
+        (runtime_db, "SELECT MIN(created_at) FROM scenarios", False),
+        (runtime_db, "SELECT MIN(observed_at) FROM shadow_account_fills", False),
+    )
+    instants = []
+    for path, statement, epoch in probes:
+        if not path.exists():
             continue
-        if not state:
-            unparsable += 1
+        try:
+            connection = _funnel_conn(path)
+            try:
+                instant = _coerce_funnel_instant(
+                    connection.execute(statement).fetchone()[0],
+                    epoch=epoch,
+                )
+            finally:
+                connection.close()
+        except (sqlite3.Error, OSError):
             continue
-        # 사전에 없는 상태도 원문 키로 그대로 센다(원장 어휘가 늘면 화면이 먼저 안다).
-        by_state[state] = by_state.get(state, 0) + 1
-    out.update({
-        "available": True,
-        "reason": (
-            None if rows else "이 창에 생성된 시나리오 없음"
-        ),
-        "legs": len(rows),
-        "scenarios": len(scenarios),
-        "by_state": by_state,
-        "unparsable_legs": unparsable,
-    })
-    return out
+        if instant is not None:
+            instants.append(instant.astimezone(timezone.utc))
+    return min(instants) if instants else None
 
 
-def _funnel_risk(path: Path, since_epoch: float | None) -> dict:
-    """06 리스크 판정(risk_decisions.sqlite3) — 레인×판정 카운트."""
-    out = {"available": False, "reason": None, "unit": "판정(행)",
-           "entry_allowed": 0, "entry_deny": 0, "add_allowed": 0, "add_deny": 0}
-    if not Path(path).exists():
-        out["reason"] = f"06 판정 원장 없음: {Path(path).name}"
-        return out
-    where, params = "", ()
-    if since_epoch is not None:
-        where = "WHERE evaluated_at >= ? "
-        params = (since_epoch,)
-    try:
-        con = _funnel_conn(path)
-        try:
-            rows = con.execute(
-                "SELECT lane, verdict, COUNT(*) FROM risk_decisions "  # noqa: S608
-                f"{where}GROUP BY lane, verdict",
-                params,
-            ).fetchall()
-        finally:
-            con.close()
-    except (sqlite3.Error, OSError) as exc:
-        out["reason"] = f"06 판정 원장 읽기 실패: {exc}"
-        return out
-    counts = {f"{lane}_{verdict}": int(n) for lane, verdict, n in rows}
-    out.update({
-        "available": True,
-        "reason": None if rows else "이 창에 06 판정 없음",
-        "entry_allowed": counts.get("entry_allowed", 0),
-        "entry_deny": counts.get("entry_deny", 0),
-        "add_allowed": counts.get("add_allowed", 0),
-        "add_deny": counts.get("add_deny", 0),
-        "by_lane_verdict": counts,
-    })
-    return out
-
-
-def _funnel_fills(path: Path, since_iso: str | None) -> dict:
-    """07 체결(runtime.sqlite3 shadow_account_fills) — 진입/추가/청산 건수."""
-    out = {"available": False, "reason": None, "unit": "체결(행)",
-           "entries": 0, "adds": 0, "exits": 0}
-    if not Path(path).exists():
-        out["reason"] = f"체결 원장 없음: {Path(path).name}"
-        return out
-    where, params = "", ()
-    if since_iso is not None:
-        where = "WHERE observed_at >= ? "
-        params = (since_iso,)
-    try:
-        con = _funnel_conn(path)
-        try:
-            rows = con.execute(
-                "SELECT action, COUNT(*) FROM shadow_account_fills "  # noqa: S608
-                f"{where}GROUP BY action",
-                params,
-            ).fetchall()
-        finally:
-            con.close()
-    except (sqlite3.Error, OSError) as exc:
-        out["reason"] = f"체결 원장 읽기 실패: {exc}"
-        return out
-    counts = {str(a): int(n) for a, n in rows}
-    out.update({
-        "available": True,
-        "reason": None if rows else "이 창에 체결 없음",
-        "entries": counts.get("entry", 0),
-        "adds": counts.get("add", 0),
-        "exits": counts.get("reduce", 0) + counts.get("protect", 0),
-        "by_action": counts,
-    })
-    return out
+def _v3_watch_dispositions_db_path(runtime_db: Path) -> Path:
+    """V3 05 watch 원장 — risk/scan 경로와 같은 명시적 env override 계약."""
+    override = os.environ.get("CRYPTO_V3_WATCH_DISPOSITIONS_DB")
+    if override:
+        return Path(override)
+    return runtime_db.parent / "watch_dispositions.sqlite3"
 
 
 def funnel_summary(now: datetime | None = None) -> dict:
-    """관측 → 후보 → 시나리오 → 06 → 체결 깔때기 — KST 오늘 + 전 기간 두 창.
+    """Return the shared nine-axis decision funnel for KST today and all persisted time.
 
-    경로는 리더의 path 해석기(env override 포함)를 그대로 쓴다 — 데스크가 DB 위치를 따로 알지
-    않는다(이원화 금지). 각 단은 독립 fail-soft: 한 원장이 없거나 깨져도 나머지 단은 나오고,
-    빈 단은 **왜 비었는지**를 들고 나온다(숨김 금지 §3-O⑤).
+    Axis definitions and calculations live in ``daily_self_review``.  This adapter only resolves
+    the Desk's configured store paths, supplies the two windows, and adds the calendar denominator.
     """
+    from scripts.analysis import daily_self_review as daily_review
     from dashboard.crypto_reader import (
         _v3_risk_decisions_db_path,
         _v3_runtime_db_path,
@@ -1619,42 +1477,88 @@ def funnel_summary(now: datetime | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
-    kst = timezone(timedelta(hours=9))
-    day_start = now.astimezone(kst).replace(hour=0, minute=0, second=0, microsecond=0)
-    since_epoch = day_start.timestamp()
-    # 원장의 텍스트 타임스탬프는 전부 UTC(+00:00) 이라 UTC ISO 문자열 비교가 안전하다
-    # (실측 2026-09-03: shadow_account_fills·scenarios 의 offset distinct = '+00:00' 하나).
-    since_iso = day_start.astimezone(timezone.utc).isoformat()
+    now = now.astimezone(timezone.utc)
+    kst_day = daily_review.kst_calendar_day(now)
+    day_start, _day_end = daily_review.kst_day_bounds(kst_day)
     scan_db = _v3_scan_dispositions_db_path()
     risk_db = _v3_risk_decisions_db_path()
     runtime_db = _v3_runtime_db_path()
+    watch_db = _v3_watch_dispositions_db_path(runtime_db)
+    today = daily_review.decision_funnel_window(
+        scan_db=scan_db,
+        risk_db=risk_db,
+        runtime_db=runtime_db,
+        watch_db=watch_db,
+        start=day_start,
+        end=now,
+        include_weapon_diagnostics=False,
+    )
 
-    def _slice(epoch, iso) -> dict:
+    # 전기간은 scan_dispositions의 큰 JSON blob까지 전 행 읽는다. 15초 UI 폴링의 5초 외부
+    # 캐시가 만료될 때마다 이 작업을 반복하지 않도록 경로×KST일별 60초 단일비행으로 분리한다.
+    # 오늘 창은 위에서 매 호출 새로 읽되, funnel에 불필요한 near-miss JSON은 SELECT하지 않는다.
+    cache_identity = "|".join(
+        str(path.resolve()) for path in (scan_db, risk_db, runtime_db, watch_db)
+    )
+    cache_digest = hashlib.sha256(cache_identity.encode("utf-8")).hexdigest()[:16]
+    all_time_cache_key = f"decision_funnel:all_time:{kst_day.isoformat()}:{cache_digest}"
+
+    def build_all_time() -> dict:
+        first_observed = _first_funnel_instant(
+            scan_db=scan_db,
+            risk_db=risk_db,
+            runtime_db=runtime_db,
+            watch_db=watch_db,
+        )
+        all_time_start = first_observed or datetime(1970, 1, 1, tzinfo=timezone.utc)
         return {
-            "scan": _funnel_scan(scan_db, epoch, now.timestamp()),
-            "scenario": _funnel_scenarios(runtime_db, iso),
-            "risk": _funnel_risk(risk_db, epoch),
-            "fills": _funnel_fills(runtime_db, iso),
+            "first": first_observed,
+            "computed_at": now,
+            "window": daily_review.decision_funnel_window(
+                scan_db=scan_db,
+                risk_db=risk_db,
+                runtime_db=runtime_db,
+                watch_db=watch_db,
+                start=all_time_start,
+                end=now,
+                include_weapon_diagnostics=True,
+            ),
         }
 
-    today = _slice(since_epoch, since_iso)
-    all_time = _slice(None, None)
-    stages_ok = [
-        stage.get("available")
-        for window in (today, all_time) for stage in window.values()
-    ]
-    return {
-        "available": any(stages_ok),
-        "reason": None if any(stages_ok) else "네 원장 모두 읽지 못했습니다(각 단 사유 참조).",
-        "as_of": now.isoformat(),
-        "kst_day": day_start.date().isoformat(),
-        "unit_note": (
-            "스캔 단만 셀(심볼×전략×방향) 단위이고 시나리오·06·체결은 행 단위다 — "
-            "단 사이를 나눈 비율은 통과율이 아니다(분모가 다르다)."
-        ),
-        "today": today,
-        "all_time": all_time,
+    all_time_snapshot = _cached(
+        all_time_cache_key,
+        _FUNNEL_ALL_TIME_TTL_SECONDS,
+        build_all_time,
+    )
+    if not isinstance(all_time_snapshot, dict):
+        all_time_snapshot = {
+            "first": None,
+            "computed_at": now,
+            "window": daily_review.decision_funnel_section({}, {}),
+        }
+        all_time_snapshot["window"]["reason"] = (
+            _cached_reason(all_time_cache_key) or "전기간 깔때기 캐시 생성 실패(사유 미기록)"
+        )
+    first = all_time_snapshot.get("first")
+    all_time = all_time_snapshot["window"]
+    all_time_computed_at = all_time_snapshot.get("computed_at") or now
+    first_kst_day = daily_review.kst_calendar_day(first) if first is not None else None
+    calendar_days = (kst_day - first_kst_day).days + 1 if first_kst_day is not None else None
+    if calendar_days is not None and calendar_days < 1:
+        calendar_days = None
+    summary = daily_review.decision_funnel_windows(
+        today,
+        all_time,
+        as_of_kst=now.astimezone(daily_review.KST).isoformat(),
+        kst_day=kst_day.isoformat(),
+        all_time_calendar_days=calendar_days,
+        first_observed_kst_day=(first_kst_day.isoformat() if first_kst_day is not None else None),
+    )
+    summary["all_time_cache"] = {
+        "ttl_seconds": _FUNNEL_ALL_TIME_TTL_SECONDS,
+        "as_of_kst": all_time_computed_at.astimezone(daily_review.KST).isoformat(),
     }
+    return summary
 
 
 def briefing_evidence(reader) -> dict:
@@ -5497,7 +5401,7 @@ _REPLAY_BATCHES_ROOT = PROJECT_ROOT / "data" / "replay" / "batches"
 _COMPARE_ROWS: tuple[tuple[str, str, str, int, str], ...] = (
     ("깔때기", "ticks", "틱", 0, ""),
     ("깔때기", "scan_cell_observations", "관측 셀", 0, ""),
-    ("깔때기", "scan_candidates", "후보", 0, ""),
+    ("깔때기", "scan_candidates", "조건 발생", 0, ""),
     ("깔때기", "scenarios_materialized", "시나리오", 0, ""),
     ("깔때기", "risk_evaluations", "리스크 판정", 0, ""),
     ("깔때기", "entry_fills", "진입 체결", 0, ""),

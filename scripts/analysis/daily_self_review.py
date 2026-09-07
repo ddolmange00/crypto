@@ -63,6 +63,7 @@ if str(_AUTO_TRADE_SRC) not in sys.path:
     sys.path.insert(0, str(_AUTO_TRADE_SRC))
 
 from auto_trade.observe.us_session import kst_calendar_day, kst_day_bounds  # noqa: E402
+from auto_trade.entry.lifecycle import LegState  # noqa: E402
 
 KST = timezone(timedelta(hours=9))
 
@@ -90,6 +91,22 @@ SAMPLE_SUFFICIENCY_DAYS = 14
 # explicit interpretation contract and ``review_code_digest`` is the persisted policy cohort axis.
 CAPTURE_RATIO_POLICY_VERSION = "capture_ratio.v1"
 CAPTURE_RATIO_INTRODUCED_ON = "2026-07-26"
+
+# Decision-funnel axis names and order are shared by the daily report and Desk.  Keep labels,
+# units, and binding keys here so another surface cannot silently invent a different funnel.
+DECISION_FUNNEL_SCHEMA_VERSION = "decision_funnel.v2"
+DECISION_FUNNEL_MISSING_DISPLAY = "— / 계측 없음"
+DECISION_FUNNEL_AXES: tuple[tuple[str, str, str], ...] = (
+    ("opinion_firings", "03 의견 발화", "행"),
+    ("materializations", "04 시나리오 물질화", "행"),
+    ("unique_scenarios", "고유 시나리오", "시나리오"),
+    ("entry_watch", "05 leg 상태·watch 보류", "leg / 5초 틱"),
+    ("risk_evaluations", "06 평가", "행"),
+    ("unique_intents", "고유 인텐트", "인텐트"),
+    ("redecisions", "재판정", "행"),
+    ("fills", "07 체결 ENTRY·ADD", "체결"),
+    ("closures", "종결 상태", "포지션"),
+)
 
 # ── 리포트 트리아지 임계 ───────────────────────────────────────────────────────────────
 # 🔴 이 값들은 **매매 다이얼이 아니다.** 어떤 진입·사이징·관리 판정에도 들어가지 않고, 오직
@@ -148,7 +165,7 @@ def _query(path: Path, missing: str, run: Callable[[sqlite3.Connection], dict]) 
         return {"available": False, "reason": f"{missing} 열기 실패: {exc}"}
     try:
         return run(connection)
-    except sqlite3.Error as exc:
+    except (sqlite3.Error, ValueError) as exc:
         return {"available": False, "reason": f"{missing} 읽기 실패: {exc}"}
     finally:
         connection.close()
@@ -264,6 +281,100 @@ def _weapon_states() -> dict:
 # ── 절 1. 체결(07) — 진입 수 · drift · 슬리피지 ────────────────────────────────────────
 
 
+def _summarize_fill_rows(
+    rows: Sequence[sqlite3.Row], *, is_target: Callable[[sqlite3.Row], bool]
+) -> dict:
+    """Summarize fill actions and position closure state once for every consumer.
+
+    Rows before the target window are intentionally retained: they reconstruct the quantity that
+    a reduce/protect fill acts on.  Counts and drift/slippage samples include target rows only.
+    """
+    by_action: dict[str, int] = {}
+    drifts: list[float] = []
+    slippages: list[float] = []
+    remaining: dict[str, float] = {}
+    partial_closing_fills = 0
+    full_closing_fills = 0
+    unclassified_closing_fills = 0
+    unknown_action_rows = 0
+    positions_closed: set[str] = set()
+    partially_reduced_in_window: set[str] = set()
+    target_rows = 0
+    for row in rows:
+        action = str(row["action"] or "unknown")
+        position_id = str(row["position_id"] or "")
+        quantities = _numbers([row["quantity"]])
+        quantity = quantities[0] if quantities and quantities[0] > 0.0 else None
+        target = is_target(row)
+        if target:
+            target_rows += 1
+            _bump(by_action, action)
+            if action in ("entry", "add"):
+                drifts.extend(_numbers([row["fill_risk_drift"]]))
+            slippages.extend(_numbers([row["slippage_bps"]]))
+            if action not in ("entry", "add", "reduce", "protect"):
+                unknown_action_rows += 1
+        if not position_id or quantity is None:
+            if target and action in ("reduce", "protect"):
+                unclassified_closing_fills += 1
+            continue
+        if action in ("entry", "add"):
+            remaining[position_id] = remaining.get(position_id, 0.0) + quantity
+            continue
+        if action not in ("reduce", "protect"):
+            continue
+        before = remaining.get(position_id)
+        if before is None or before <= 0.0:
+            if target:
+                unclassified_closing_fills += 1
+            continue
+        after = max(0.0, before - quantity)
+        remaining[position_id] = after
+        tolerance = max(1e-12, before * 1e-9)
+        if after <= tolerance:
+            partially_reduced_in_window.discard(position_id)
+            if target:
+                full_closing_fills += 1
+                positions_closed.add(position_id)
+        elif target:
+            partial_closing_fills += 1
+            partially_reduced_in_window.add(position_id)
+
+    partially_closed_open_positions = sum(
+        1
+        for position_id in partially_reduced_in_window
+        if remaining.get(position_id, 0.0) > 1e-12
+    )
+    return {
+        "rows": target_rows,
+        "entries": by_action.get("entry", 0),
+        "adds": by_action.get("add", 0),
+        "reduces": by_action.get("reduce", 0),
+        "protects": by_action.get("protect", 0),
+        "closing_fills": by_action.get("reduce", 0) + by_action.get("protect", 0),
+        "partial_closing_fills": partial_closing_fills,
+        "full_closing_fills": full_closing_fills,
+        "unclassified_closing_fills": unclassified_closing_fills,
+        "unknown_action_rows": unknown_action_rows,
+        "positions_closed": len(positions_closed),
+        "fully_closed_positions": len(positions_closed),
+        "partially_closed_open_positions": partially_closed_open_positions,
+        "by_action": _census(by_action),
+        "fill_risk_drift": {
+            "n": len(drifts),
+            "median": _median(drifts),
+            "mean": _mean(drifts),
+            "max": round(max(drifts), 6) if drifts else None,
+            "reason": None if drifts else "진입/추가 체결에 drift 기록 없음",
+        },
+        "slippage_bps": {
+            "n": len(slippages),
+            "median": _median(slippages),
+            "reason": None if slippages else "체결에 슬리피지 기록 없음",
+        },
+    }
+
+
 def fills_section(runtime_db: Path, kst_day: str) -> dict:
     """그 날 체결된 행 — 진입/추가/청산 건수 + 체결 리스크 drift·슬리피지 중앙값.
 
@@ -282,76 +393,115 @@ def fills_section(runtime_db: Path, kst_day: str) -> dict:
             f"WHERE {day} <= ? ORDER BY datetime(observed_at), event_id",
             (kst_day,),
         ).fetchall()
-        by_action: dict[str, int] = {}
-        drifts: list[float] = []
-        slippages: list[float] = []
-        remaining: dict[str, float] = {}
-        partial_closing_fills = 0
-        full_closing_fills = 0
-        unclassified_closing_fills = 0
-        positions_closed: set[str] = set()
-        for row in rows:
-            action = str(row["action"] or "unknown")
-            position_id = str(row["position_id"] or "")
-            quantities = _numbers([row["quantity"]])
-            quantity = quantities[0] if quantities and quantities[0] > 0.0 else None
-            is_target_day = str(row["kst_day"] or "") == kst_day
-            if is_target_day:
-                _bump(by_action, action)
-                if action in ("entry", "add"):
-                    drifts.extend(_numbers([row["fill_risk_drift"]]))
-                slippages.extend(_numbers([row["slippage_bps"]]))
-            if not position_id or quantity is None:
-                if is_target_day and action in ("reduce", "protect"):
-                    unclassified_closing_fills += 1
-                continue
-            if action in ("entry", "add"):
-                remaining[position_id] = remaining.get(position_id, 0.0) + quantity
-                continue
-            if action not in ("reduce", "protect"):
-                continue
-            before = remaining.get(position_id)
-            if before is None or before <= 0.0:
-                if is_target_day:
-                    unclassified_closing_fills += 1
-                continue
-            after = max(0.0, before - quantity)
-            remaining[position_id] = after
-            if not is_target_day:
-                continue
-            tolerance = max(1e-12, before * 1e-9)
-            if after <= tolerance:
-                full_closing_fills += 1
-                positions_closed.add(position_id)
-            else:
-                partial_closing_fills += 1
-        target_rows = [row for row in rows if str(row["kst_day"] or "") == kst_day]
+        summary = _summarize_fill_rows(
+            rows,
+            is_target=lambda row: str(row["kst_day"] or "") == kst_day,
+        )
         out.update({
             "available": True,
-            "reason": None if target_rows else "이 날 체결 없음",
-            "rows": len(target_rows),
-            "entries": by_action.get("entry", 0),
-            "adds": by_action.get("add", 0),
-            "reduces": by_action.get("reduce", 0),
-            "protects": by_action.get("protect", 0),
-            "closing_fills": by_action.get("reduce", 0) + by_action.get("protect", 0),
-            "partial_closing_fills": partial_closing_fills,
-            "full_closing_fills": full_closing_fills,
-            "unclassified_closing_fills": unclassified_closing_fills,
-            "positions_closed": len(positions_closed),
-            "by_action": _census(by_action),
-            "fill_risk_drift": {
-                "n": len(drifts),
-                "median": _median(drifts),
-                "mean": _mean(drifts),
-                "max": round(max(drifts), 6) if drifts else None,
-                "reason": None if drifts else "진입/추가 체결에 drift 기록 없음",
-            },
-            "slippage_bps": {
-                "n": len(slippages),
-                "median": _median(slippages),
-                "reason": None if slippages else "체결에 슬리피지 기록 없음",
-            },
+            "reason": None if summary["rows"] else "이 날 체결 없음",
+            **summary,
+        })
+        return out
+
+    return _query(runtime_db, "체결 원장", run)
+
+
+_FUNNEL_LEG_STATES = tuple(state.value for state in LegState)
+_FUNNEL_LEG_STATE_LABELS = {
+    "waiting": "대기",
+    "approaching": "접근",
+    "armed": "무장",
+    "intent_emitted": "의도 발행",
+    "risk_denied": "리스크 거절",
+    "approved": "승인",
+    "submission_pending": "제출 대기",
+    "working": "주문 대기",
+    "partially_filled": "부분 체결",
+    "filled": "체결",
+    "cancel_pending": "취소 대기",
+    "cancelled": "취소",
+    "rejected": "주문 거절",
+    "invalidated": "무효화",
+    "expired": "만료",
+    "protective_reconcile_required": "보호 정합 필요",
+}
+
+
+def scenario_leg_section(runtime_db: Path, start: datetime, end: datetime) -> dict:
+    """04 scenarios and 05 leg lifecycle state inside an explicit point-in-time window."""
+    if any(moment.tzinfo is None or moment.utcoffset() is None for moment in (start, end)):
+        raise ValueError("start and end must be timezone-aware")
+
+    def run(connection: sqlite3.Connection) -> dict:
+        out = _section("leg(행)")
+        rows = connection.execute(
+            "SELECT s.scenario_id, l.runtime_json FROM scenarios s "
+            "JOIN scenario_legs l ON l.scenario_id = s.scenario_id "
+            "WHERE datetime(s.created_at) >= datetime(?) AND datetime(s.created_at) < datetime(?)",
+            (start.astimezone(timezone.utc).isoformat(), end.astimezone(timezone.utc).isoformat()),
+        ).fetchall()
+        by_state = {state: 0 for state in _FUNNEL_LEG_STATES}
+        scenarios: set[str] = set()
+        unparsable = 0
+        unknown_states: dict[str, int] = {}
+        for row in rows:
+            scenarios.add(str(row["scenario_id"]))
+            try:
+                state = str((json.loads(row["runtime_json"] or "{}") or {}).get("state") or "")
+            except (TypeError, ValueError):
+                unparsable += 1
+                continue
+            if not state:
+                unparsable += 1
+                continue
+            if state not in by_state:
+                unparsable += 1
+                _bump(unknown_states, state)
+                continue
+            by_state[state] += 1
+        out.update({
+            "available": True,
+            "reason": None if rows else "이 창에 생성된 시나리오 없음",
+            "legs": len(rows),
+            "scenarios": len(scenarios),
+            "by_state": by_state,
+            "unparsable_legs": unparsable,
+            "unknown_states": _census(unknown_states),
+        })
+        return out
+
+    return _query(runtime_db, "시나리오 원장", run)
+
+
+def funnel_fills_section(runtime_db: Path, start: datetime, end: datetime) -> dict:
+    """07 ENTRY/ADD and closure axes for an arbitrary window using the daily fill arithmetic."""
+    if any(moment.tzinfo is None or moment.utcoffset() is None for moment in (start, end)):
+        raise ValueError("start and end must be timezone-aware")
+
+    def run(connection: sqlite3.Connection) -> dict:
+        out = _section("체결(행)")
+        columns = {
+            str(row[1]) for row in connection.execute("PRAGMA table_info(shadow_account_fills)")
+        }
+        drift_sql = "fill_risk_drift" if "fill_risk_drift" in columns else "NULL"
+        slippage_sql = "slippage_bps" if "slippage_bps" in columns else "NULL"
+        start_iso = start.astimezone(timezone.utc).isoformat()
+        end_iso = end.astimezone(timezone.utc).isoformat()
+        rows = connection.execute(
+            "SELECT event_id, position_id, action, quantity, observed_at, "
+            f"{drift_sql} AS fill_risk_drift, {slippage_sql} AS slippage_bps, "
+            "CASE WHEN datetime(observed_at) >= datetime(?) "
+            "AND datetime(observed_at) < datetime(?) THEN 1 ELSE 0 END AS in_window "
+            "FROM shadow_account_fills WHERE datetime(observed_at) < datetime(?) "
+            "ORDER BY datetime(observed_at), event_id",
+            (start_iso, end_iso, end_iso),
+        ).fetchall()
+        summary = _summarize_fill_rows(rows, is_target=lambda row: bool(row["in_window"]))
+        out.update({
+            "available": True,
+            "reason": None if summary["rows"] else "이 창에 체결 없음",
+            **summary,
         })
         return out
 
@@ -1021,7 +1171,12 @@ def _policy_version_cohort(connection: sqlite3.Connection, kst_day: str) -> dict
 
 
 def weapons_section(
-    scan_db: Path, start: datetime, end: datetime, *, states: Mapping[str, str]
+    scan_db: Path,
+    start: datetime,
+    end: datetime,
+    *,
+    states: Mapping[str, str],
+    include_diagnostics: bool = True,
 ) -> dict:
     """무기별 스캔 셀 처분 — 활성(ACTIVE)과 관측전용(PASSIVE_OBSERVE)을 **분리**해서 낸다.
 
@@ -1036,10 +1191,10 @@ def weapons_section(
         columns = {
             row[1] for row in connection.execute("PRAGMA table_info(scan_dispositions)")
         }
-        near_miss_available = "near_miss_json" in columns
+        near_miss_available = include_diagnostics and "near_miss_json" in columns
         # 임계 마진 census(2026-09-07)는 별도 컬럼 — 사유만 있는 구 DB 에서도 near_miss 절은 그대로 나오고
         # 마진 절만 미계측으로 표기한다(두 컬럼의 가용성은 서로 독립).
-        margin_available = "near_miss_margin_json" in columns
+        margin_available = include_diagnostics and "near_miss_margin_json" in columns
         identity_available = {"first_opinion_id", "first_scenario_id"}.issubset(columns)
         near_miss_select = ", near_miss_json" if near_miss_available else ""
         near_miss_select += ", near_miss_margin_json" if margin_available else ""
@@ -1047,7 +1202,7 @@ def weapons_section(
             ", first_opinion_id, first_scenario_id" if identity_available else ""
         )
         rows = connection.execute(
-            f"SELECT strategy_id, disposition, opinion_fired{near_miss_select}"
+            f"SELECT strategy_id, disposition, reason, opinion_fired{near_miss_select}"
             f"{identity_select} "
             "FROM scan_dispositions WHERE last_event_time >= ? AND first_event_time < ?",
             (start.timestamp(), end.timestamp()),
@@ -1055,6 +1210,10 @@ def weapons_section(
         by_strategy: dict[str, dict] = {}
         all_opinion_ids: set[str] = set()
         all_scenario_ids: set[str] = set()
+        missing_opinion_ids = 0
+        missing_scenario_ids = 0
+        abstain_reasons: dict[str, int] = {}
+        unparsable_diagnostic_fields = 0
         for row in rows:
             strategy = str(row["strategy_id"] or "unattributed")
             cell = by_strategy.setdefault(
@@ -1069,6 +1228,7 @@ def weapons_section(
                     "dispositions": {},
                     "near_miss": {},
                     "margins": {},
+                    "unparsable_diagnostic_fields": 0,
                 },
             )
             cell["cells"] += 1
@@ -1078,33 +1238,64 @@ def weapons_section(
                     opinion_id = str(row["first_opinion_id"])
                     cell["opinion_ids"].add(opinion_id)
                     all_opinion_ids.add(opinion_id)
+                elif identity_available:
+                    missing_opinion_ids += 1
             disposition = str(row["disposition"] or "unknown")
+            if disposition == "abstain":
+                _bump(abstain_reasons, str(row["reason"] or ""))
             if disposition == "candidate":
                 cell["materializations"] += 1
                 if identity_available and row["first_scenario_id"]:
                     scenario_id = str(row["first_scenario_id"])
                     cell["scenario_ids"].add(scenario_id)
                     all_scenario_ids.add(scenario_id)
+                elif identity_available:
+                    missing_scenario_ids += 1
             _bump(cell["dispositions"], disposition)
             if near_miss_available and row["near_miss_json"]:
-                # {detector: {reason: frames}} — 프레임 단위 정확 카운트(run 압축과 무관).
-                for detector, reasons in json.loads(row["near_miss_json"]).items():
-                    bucket = cell["near_miss"].setdefault(str(detector), {})
-                    for reason, frames in reasons.items():
-                        bucket[str(reason)] = bucket.get(str(reason), 0) + int(frames)
+                try:
+                    # {detector: {reason: frames}} — 프레임 단위 정확 카운트(run 압축과 무관).
+                    document = json.loads(row["near_miss_json"])
+                    if not isinstance(document, Mapping):
+                        raise ValueError("near_miss_json must be an object")
+                    for detector, reasons in document.items():
+                        if not isinstance(reasons, Mapping):
+                            raise ValueError("near_miss_json detector value must be an object")
+                        bucket = cell["near_miss"].setdefault(str(detector), {})
+                        for reason, frames in reasons.items():
+                            bucket[str(reason)] = bucket.get(str(reason), 0) + int(frames)
+                except (TypeError, ValueError):
+                    cell["unparsable_diagnostic_fields"] += 1
+                    unparsable_diagnostic_fields += 1
             if margin_available and row["near_miss_margin_json"]:
-                # {detector: {reason: {bin: frames}}} — 문턱 대비 거리 분포(가드가 비교한 값으로만).
-                for detector, reasons in json.loads(row["near_miss_margin_json"]).items():
-                    by_reason = cell["margins"].setdefault(str(detector), {})
-                    for reason, bins in reasons.items():
-                        bucket = by_reason.setdefault(str(reason), {})
-                        for label, frames in bins.items():
-                            bucket[str(label)] = bucket.get(str(label), 0) + int(frames)
+                try:
+                    # {detector: {reason: {bin: frames}}} — 문턱 대비 거리 분포(가드가 비교한 값으로만).
+                    document = json.loads(row["near_miss_margin_json"])
+                    if not isinstance(document, Mapping):
+                        raise ValueError("near_miss_margin_json must be an object")
+                    for detector, reasons in document.items():
+                        if not isinstance(reasons, Mapping):
+                            raise ValueError("near_miss_margin_json detector value must be an object")
+                        by_reason = cell["margins"].setdefault(str(detector), {})
+                        for reason, bins in reasons.items():
+                            if not isinstance(bins, Mapping):
+                                raise ValueError("near_miss_margin_json reason value must be an object")
+                            bucket = by_reason.setdefault(str(reason), {})
+                            for label, frames in bins.items():
+                                bucket[str(label)] = bucket.get(str(label), 0) + int(frames)
+                except (TypeError, ValueError):
+                    cell["unparsable_diagnostic_fields"] += 1
+                    unparsable_diagnostic_fields += 1
 
         def near_miss(cell: dict) -> dict:
             """무기의 detector 별 '첫 실패 가드' 분포 — 임계 수술의 근거(어느 가드가 공급을 막나)."""
             if not near_miss_available:
-                return {"available": False, "reason": "near_miss_json 컬럼 없음(신 코드 첫 기동 전)"}
+                reason = (
+                    "상세 진단 생략(깔때기 경량 창)"
+                    if not include_diagnostics
+                    else "near_miss_json 컬럼 없음(신 코드 첫 기동 전)"
+                )
+                return {"available": False, "reason": reason}
             flat = [
                 {"detector": detector, "reason": reason, "frames": frames}
                 for detector, reasons in cell["near_miss"].items()
@@ -1125,7 +1316,7 @@ def weapons_section(
                 bins = cell["margins"].get(item["detector"], {}).get(item["reason"])
                 if bins:
                     item["margin_bins"] = dict(sorted(bins.items()))
-            return {
+            result = {
                 "available": True,
                 "frames": max(by_detector.values(), default=0),
                 "frames_by_detector": dict(sorted(by_detector.items())),
@@ -1133,6 +1324,14 @@ def weapons_section(
                 "top": top,
                 "relax_admits": relax_admits(cell),
             }
+            if cell["unparsable_diagnostic_fields"]:
+                result.update({
+                    "missing_n": cell["unparsable_diagnostic_fields"],
+                    "reason": (
+                        f"손상 near-miss JSON {cell['unparsable_diagnostic_fields']}개 필드 건너뜀"
+                    ),
+                })
+            return result
 
         def relax_admits(cell: dict) -> dict:
             """문턱을 5%/20%/50% 완화했다면 통과했을 프레임 수 — 임계 수술의 유일한 정량 근거.
@@ -1202,6 +1401,19 @@ def weapons_section(
 
         rendered = [render(key, value) for key, value in by_strategy.items()]
         rendered.sort(key=lambda item: (-item["opinions_fired"], item["strategy_id"]))
+        try:
+            from dashboard.crypto_reader import _FUNNEL_REASON_LABEL as funnel_reason_labels
+        except Exception:  # noqa: BLE001 — 라벨 로드 실패 시 원문 코드는 보존한다
+            funnel_reason_labels = {}
+
+        def abstain_card(code: str, count: int) -> dict:
+            label = funnel_reason_labels.get(code, code or "사유 미기록")
+            return {"reason": code, "label": label, "count": count}
+
+        abstain_top = [
+            abstain_card(code, count)
+            for code, count in sorted(abstain_reasons.items(), key=lambda item: (-item[1], item[0]))[:8]
+        ]
         out.update({
             "available": True,
             "reason": None if rows else "이 창에 스캔 처분 없음",
@@ -1211,7 +1423,12 @@ def weapons_section(
             "materializations": sum(item["materializations"] for item in rendered),
             "unique_opinions": len(all_opinion_ids) if identity_available else None,
             "unique_scenarios": len(all_scenario_ids) if identity_available else None,
+            "missing_opinion_ids": missing_opinion_ids if identity_available else None,
+            "missing_scenario_ids": missing_scenario_ids if identity_available else None,
             "identity_available": identity_available,
+            "abstain_total": sum(abstain_reasons.values()),
+            "abstain_top": abstain_top,
+            "unparsable_diagnostic_fields": unparsable_diagnostic_fields,
             "count_contract": (
                 "03=opinion_fired rows; 04=disposition candidate rows; identities use "
                 "first_opinion_id/first_scenario_id. Fired rows are uncompressed."
@@ -1228,28 +1445,516 @@ def weapons_section(
     return _query(scan_db, "스캔 처분 원장", run)
 
 
-def decision_funnel_section(weapons: Mapping[str, Any], risk: Mapping[str, Any]) -> dict:
-    """Expose opportunity supply and repeated 06 judgments as separate count axes."""
-    weapons_available = bool(weapons.get("available"))
-    risk_available = bool(risk.get("available"))
-    missing = []
-    if not weapons_available:
-        missing.append("scan_dispositions")
-    if not risk_available:
-        missing.append("risk_decisions")
+def _axis_measurement(
+    value: Any,
+    *,
+    available: bool,
+    valid_n: int,
+    missing_n: int = 0,
+    reason: Optional[str] = None,
+    display: Optional[str] = None,
+) -> dict:
+    """Normalize one funnel cell without manufacturing a numeric zero for missing data."""
+    measured = available and value is not None
+    if measured and display is None and isinstance(value, (Mapping, list, tuple, set)):
+        raise ValueError("structured funnel measurement requires an explicit display")
     return {
-        "available": weapons_available and risk_available,
-        "reason": None if not missing else f"원장 부재: {', '.join(missing)}",
-        "opinion_firings": weapons.get("opinion_firings") if weapons_available else None,
-        "materializations": weapons.get("materializations") if weapons_available else None,
-        "unique_scenarios": weapons.get("unique_scenarios") if weapons_available else None,
-        "risk_evaluations": risk.get("evaluations") if risk_available else None,
-        "unique_intents": risk.get("unique_intents") if risk_available else None,
-        "redecisions": risk.get("redecisions") if risk_available else None,
-        "count_contract": (
-            "03 firing=opinion_fired; 04 materialization=scan candidate; "
-            "06 evaluation=row; redecision=evaluations beyond first per intent_id"
+        "available": measured,
+        "value": value if measured else None,
+        "display": (
+            display if measured and display is not None
+            else (str(value) if measured else DECISION_FUNNEL_MISSING_DISPLAY)
         ),
+        "valid_n": max(0, int(valid_n)) if measured else 0,
+        "missing_n": max(0, int(missing_n)) if measured else max(1, int(missing_n)),
+        "reason": None if measured and not reason else reason,
+    }
+
+
+def _count_field(source: Mapping[str, Any], key: str) -> Optional[int]:
+    """Return a non-negative count only when the producer supplied a usable field."""
+    raw = source.get(key)
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if value >= 0 else None
+
+
+def _census_total(rows: Any) -> tuple[Optional[int], int]:
+    """Return (total, malformed rows); an absent census is missing, not a zero."""
+    if not isinstance(rows, Sequence) or isinstance(rows, (str, bytes)):
+        return None, 1
+    total = 0
+    missing = 0
+    for row in rows:
+        count = _count_field(row, "count") if isinstance(row, Mapping) else None
+        if count is None:
+            missing += 1
+        else:
+            total += count
+    return total, missing
+
+
+def decision_funnel_section(
+    weapons: Mapping[str, Any],
+    risk: Mapping[str, Any],
+    *,
+    scenario: Optional[Mapping[str, Any]] = None,
+    watch: Optional[Mapping[str, Any]] = None,
+    fills: Optional[Mapping[str, Any]] = None,
+) -> dict:
+    """Build the nine decision-funnel axes shared by daily review and Desk."""
+    scenario = scenario or {}
+    watch = watch or {}
+    fills = fills or {}
+    weapons_available = weapons.get("available") is True
+    risk_available = risk.get("available") is True
+    scenario_available = scenario.get("available") is True
+    watch_available = watch.get("available") is True
+    fills_available = fills.get("available") is True
+
+    weapon_rows = _count_field(weapons, "run_rows") if weapons_available else None
+    risk_rows = _count_field(risk, "rows") if risk_available else None
+    opinion_firings = _count_field(weapons, "opinion_firings") if weapons_available else None
+    materializations = _count_field(weapons, "materializations") if weapons_available else None
+    identity_available = weapons_available and weapons.get("identity_available") is True
+    unique_scenarios = _count_field(weapons, "unique_scenarios") if identity_available else None
+    scenario_missing_ids = (
+        _count_field(weapons, "missing_scenario_ids") if identity_available else None
+    )
+
+    raw_leg_states = scenario.get("by_state") if scenario_available else None
+    leg_states = None
+    leg_state_missing = 0
+    leg_tracked_n = 0
+    if isinstance(raw_leg_states, Mapping):
+        measured_states = {}
+        for state in _FUNNEL_LEG_STATES:
+            count = _count_field(raw_leg_states, state)
+            if count is None:
+                leg_state_missing += 1
+            else:
+                measured_states[state] = count
+        if not leg_state_missing:
+            leg_states = measured_states
+            leg_tracked_n = sum(measured_states.values())
+    elif scenario_available:
+        leg_state_missing = len(_FUNNEL_LEG_STATES)
+    watch_defers = watch.get("watch_defers") if watch_available else None
+    gate_holds = watch.get("gate_holds") if watch_available else None
+    watch_defer_total, watch_defer_missing = _census_total(watch_defers)
+    gate_hold_total, gate_hold_missing = _census_total(gate_holds)
+    scenario_legs = _count_field(scenario, "legs") if scenario_available else None
+    unparsable_legs = (
+        _count_field(scenario, "unparsable_legs") if scenario_available else None
+    )
+    watch_rows = _count_field(watch, "rows") if watch_available else None
+    entry_watch_value = {
+        "leg_states": leg_states,
+        "watch_defers": watch_defer_total,
+        "gate_holds": gate_hold_total,
+    }
+    entry_watch_parts = []
+    entry_watch_reasons = []
+    if scenario_available and leg_states is not None:
+        nonzero_states = [
+            (code, count) for code, count in leg_states.items() if count
+        ]
+        entry_watch_parts.append(
+            "leg " + (
+                " · ".join(
+                    f"{_FUNNEL_LEG_STATE_LABELS.get(code, code)} {count}"
+                    for code, count in nonzero_states
+                )
+                if nonzero_states else f"전체 0 ({len(_FUNNEL_LEG_STATES)}상태 계상)"
+            )
+        )
+        if scenario.get("reason"):
+            entry_watch_reasons.append(str(scenario["reason"]))
+    else:
+        entry_watch_parts.append(f"leg {DECISION_FUNNEL_MISSING_DISPLAY}")
+        if scenario.get("reason"):
+            entry_watch_reasons.append(str(scenario["reason"]))
+        elif scenario_available:
+            entry_watch_reasons.append("leg 상태 생산 키 없음")
+    if watch_available and watch_defer_total is not None and gate_hold_total is not None:
+        entry_watch_parts.append(f"watch 보류 {watch_defer_total}")
+        entry_watch_parts.append(f"gate 보류 {gate_hold_total}")
+        if watch.get("reason"):
+            entry_watch_reasons.append(str(watch["reason"]))
+    else:
+        entry_watch_parts.append(f"watch {DECISION_FUNNEL_MISSING_DISPLAY}")
+        if watch.get("reason"):
+            entry_watch_reasons.append(str(watch["reason"]))
+        elif watch_available:
+            entry_watch_reasons.append("watch 보류 생산 키 없음")
+    entry_watch_available = (
+        (scenario_available and leg_states is not None)
+        or (
+            watch_available
+            and watch_defer_total is not None
+            and gate_hold_total is not None
+        )
+    )
+
+    entries = _count_field(fills, "entries") if fills_available else None
+    adds = _count_field(fills, "adds") if fills_available else None
+    fill_value = {
+        "entry": entries,
+        "add": adds,
+    }
+    fully_closed = _count_field(fills, "fully_closed_positions") if fills_available else None
+    partially_closed_open = (
+        _count_field(fills, "partially_closed_open_positions") if fills_available else None
+    )
+    closure_value = {
+        "fully_closed_positions": fully_closed,
+        "partially_closed_open_positions": partially_closed_open,
+    }
+    fills_complete = fills_available and entries is not None and adds is not None
+    closure_complete = (
+        fills_available and fully_closed is not None and partially_closed_open is not None
+    )
+    missing_intent_ids = _count_field(risk, "missing_intent_ids") if risk_available else None
+    risk_evaluations = _count_field(risk, "evaluations") if risk_available else None
+    unique_intents = _count_field(risk, "unique_intents") if risk_available else None
+    redecisions = _count_field(risk, "redecisions") if risk_available else None
+    full_closing_fills = _count_field(fills, "full_closing_fills") if fills_available else None
+    partial_closing_fills = _count_field(fills, "partial_closing_fills") if fills_available else None
+    unclassified_closing_fills = (
+        _count_field(fills, "unclassified_closing_fills") if fills_available else None
+    )
+    unknown_action_rows = _count_field(fills, "unknown_action_rows") if fills_available else None
+    raw_abstain_top = weapons.get("abstain_top") if weapons_available else None
+    scan_abstain_total = _count_field(weapons, "abstain_total") if weapons_available else None
+    scan_abstain_top = (
+        [dict(row) for row in raw_abstain_top if isinstance(row, Mapping)]
+        if isinstance(raw_abstain_top, Sequence) and not isinstance(raw_abstain_top, (str, bytes))
+        else []
+    )
+    scan_detail_available = (
+        weapons_available
+        and scan_abstain_total is not None
+        and isinstance(raw_abstain_top, Sequence)
+        and not isinstance(raw_abstain_top, (str, bytes))
+    )
+    scan_detail = {
+        "available": scan_detail_available,
+        "reason": (
+            weapons.get("reason")
+            if not weapons_available
+            else (None if scan_detail_available else "03 기권 사유 생산 키 없음")
+        ),
+        "abstain_total": scan_abstain_total if scan_detail_available else None,
+        "abstain_top": scan_abstain_top,
+    }
+
+    measurements = {
+        "opinion_firings": _axis_measurement(
+            opinion_firings,
+            available=weapons_available and opinion_firings is not None,
+            valid_n=weapon_rows if weapon_rows is not None else 0,
+            missing_n=0 if weapon_rows is not None else 1,
+            reason=(
+                weapons.get("reason")
+                if not weapons_available or opinion_firings is not None
+                else "opinion_firings 생산 키 없음"
+            ),
+        ),
+        "materializations": _axis_measurement(
+            materializations,
+            available=weapons_available and materializations is not None,
+            valid_n=weapon_rows if weapon_rows is not None else 0,
+            missing_n=0 if weapon_rows is not None else 1,
+            reason=(
+                weapons.get("reason")
+                if not weapons_available or materializations is not None
+                else "materializations 생산 키 없음"
+            ),
+        ),
+        "unique_scenarios": _axis_measurement(
+            unique_scenarios,
+            available=identity_available and unique_scenarios is not None,
+            valid_n=(
+                materializations - scenario_missing_ids
+                if materializations is not None and scenario_missing_ids is not None
+                else 0
+            ),
+            missing_n=scenario_missing_ids if scenario_missing_ids is not None else 1,
+            reason=(
+                weapons.get("reason")
+                if not weapons_available
+                else (
+                    "first_scenario_id 계측 없음"
+                    if not identity_available
+                    else (None if unique_scenarios is not None else "unique_scenarios 생산 키 없음")
+                )
+            ),
+        ),
+        "entry_watch": _axis_measurement(
+            entry_watch_value if entry_watch_available else None,
+            available=entry_watch_available,
+            valid_n=(
+                leg_tracked_n
+                + (watch_rows if watch_rows is not None else 0)
+            ),
+            missing_n=(
+                leg_state_missing
+                + watch_defer_missing
+                + gate_hold_missing
+                + (unparsable_legs if unparsable_legs is not None else 0)
+                + (1 if scenario_available and scenario_legs is None else 0)
+                + (1 if scenario_available and unparsable_legs is None else 0)
+                + (1 if watch_available and watch_rows is None else 0)
+                + (0 if scenario_available else 1)
+                + (0 if watch_available else 1)
+            ),
+            reason=" · ".join(dict.fromkeys(entry_watch_reasons)) or None,
+            display=" · ".join(entry_watch_parts),
+        ),
+        "risk_evaluations": _axis_measurement(
+            risk_evaluations,
+            available=risk_available and risk_evaluations is not None,
+            valid_n=risk_rows if risk_rows is not None else 0,
+            missing_n=0 if risk_rows is not None else 1,
+            reason=(
+                risk.get("reason")
+                if not risk_available or risk_evaluations is not None
+                else "evaluations 생산 키 없음"
+            ),
+        ),
+        "unique_intents": _axis_measurement(
+            unique_intents,
+            available=risk_available and unique_intents is not None,
+            valid_n=(
+                risk_rows - missing_intent_ids
+                if risk_rows is not None and missing_intent_ids is not None
+                else 0
+            ),
+            missing_n=missing_intent_ids if missing_intent_ids is not None else 1,
+            reason=(
+                risk.get("reason")
+                if not risk_available
+                else (
+                    "unique_intents 생산 키 없음"
+                    if unique_intents is None
+                    else (None if missing_intent_ids is not None else "missing_intent_ids 생산 키 없음")
+                )
+            ),
+        ),
+        "redecisions": _axis_measurement(
+            redecisions,
+            available=risk_available and redecisions is not None,
+            valid_n=(
+                risk_rows - missing_intent_ids
+                if risk_rows is not None and missing_intent_ids is not None
+                else 0
+            ),
+            missing_n=missing_intent_ids if missing_intent_ids is not None else 1,
+            reason=(
+                risk.get("reason")
+                if not risk_available
+                else (
+                    "redecisions 생산 키 없음"
+                    if redecisions is None
+                    else (None if missing_intent_ids is not None else "missing_intent_ids 생산 키 없음")
+                )
+            ),
+        ),
+        "fills": _axis_measurement(
+            fill_value if fills_complete else None,
+            available=fills_complete,
+            valid_n=entries + adds if entries is not None and adds is not None else 0,
+            missing_n=unknown_action_rows if unknown_action_rows is not None else 1,
+            reason=(
+                fills.get("reason")
+                if not fills_available
+                else (
+                    "ENTRY·ADD 생산 키 없음"
+                    if not fills_complete
+                    else (None if unknown_action_rows is not None else "unknown_action_rows 생산 키 없음")
+                )
+            ),
+            display=(
+                f"ENTRY {entries} · ADD {adds}"
+                if fills_complete else None
+            ),
+        ),
+        "closures": _axis_measurement(
+            closure_value if closure_complete else None,
+            available=closure_complete,
+            valid_n=(
+                full_closing_fills + partial_closing_fills
+                if full_closing_fills is not None and partial_closing_fills is not None
+                else 0
+            ),
+            missing_n=(
+                unclassified_closing_fills
+                if unclassified_closing_fills is not None
+                else 1
+            ),
+            reason=(
+                fills.get("reason")
+                if not fills_available
+                else (
+                    "종결 상태 계측 필드 없음"
+                    if not closure_complete
+                    else (
+                        None
+                        if unclassified_closing_fills is not None
+                        else "unclassified_closing_fills 생산 키 없음"
+                    )
+                )
+            ),
+            display=(
+                f"완전 종결 {int(closure_value['fully_closed_positions'])} · "
+                f"부분청산 후 열림 {int(closure_value['partially_closed_open_positions'])}"
+                if closure_complete else None
+            ),
+        ),
+    }
+    axes = [
+        {"key": key, "label": label, "unit": unit, **measurements[key]}
+        for key, label, unit in DECISION_FUNNEL_AXES
+    ]
+    available = any(axis["available"] for axis in axes)
+    missing_sources = [
+        name
+        for name, source_available in (
+            ("scan_dispositions", weapons_available),
+            ("risk_decisions", risk_available),
+            ("scenario_legs", scenario_available),
+            ("watch_dispositions", watch_available),
+            ("shadow_account_fills", fills_available),
+        )
+        if not source_available
+    ]
+    return {
+        "schema_version": DECISION_FUNNEL_SCHEMA_VERSION,
+        "available": available,
+        "reason": None if available else f"계측 원장 부재: {', '.join(missing_sources)}",
+        "opinion_firings": measurements["opinion_firings"]["value"],
+        "materializations": measurements["materializations"]["value"],
+        "unique_scenarios": measurements["unique_scenarios"]["value"],
+        "risk_evaluations": measurements["risk_evaluations"]["value"],
+        "unique_intents": measurements["unique_intents"]["value"],
+        "redecisions": measurements["redecisions"]["value"],
+        "scan": scan_detail,
+        "scenario": dict(scenario),
+        "watch": dict(watch),
+        "risk": dict(risk),
+        "fills": dict(fills),
+        "closures": closure_value,
+        "axes": axes,
+        "count_contract": (
+            "03 firing=opinion_fired row; 04 materialization=scan disposition candidate row; "
+            "identity=distinct persisted id; 06 evaluation=row; redecision=evaluations after "
+            "the first per intent_id; ENTRY and ADD remain separate; closure state remains separate"
+        ),
+    }
+
+
+def decision_funnel_window(
+    *,
+    scan_db: Path,
+    risk_db: Path,
+    runtime_db: Path,
+    watch_db: Path,
+    start: datetime,
+    end: datetime,
+    states: Optional[Mapping[str, str]] = None,
+    include_weapon_diagnostics: bool = True,
+) -> dict:
+    """Read one time window through the shared daily-review calculation path."""
+    weapons = weapons_section(
+        scan_db,
+        start,
+        end,
+        states=states or {},
+        include_diagnostics=include_weapon_diagnostics,
+    )
+    risk = risk_census_section(risk_db, start, end)
+    scenario = scenario_leg_section(runtime_db, start, end)
+    watch = watch_defer_counts(watch_db, start, end)
+    fills = funnel_fills_section(runtime_db, start, end)
+    return decision_funnel_section(
+        weapons,
+        risk,
+        scenario=scenario,
+        watch=watch,
+        fills=fills,
+    )
+
+
+def decision_funnel_windows(
+    today: Mapping[str, Any],
+    all_time: Mapping[str, Any],
+    *,
+    as_of_kst: str,
+    kst_day: str,
+    all_time_calendar_days: Optional[int],
+    first_observed_kst_day: Optional[str],
+) -> dict:
+    """Combine two calculated windows into the single API/report payload."""
+    by_window = {}
+    for name, window in (("today", today), ("all_time", all_time)):
+        by_window[name] = {
+            str(axis.get("key")): axis
+            for axis in (window.get("axes") or [])
+            if isinstance(axis, Mapping) and axis.get("key")
+        }
+    axes = []
+    for key, label, unit in DECISION_FUNNEL_AXES:
+        missing = _axis_measurement(
+            None,
+            available=False,
+            valid_n=0,
+            missing_n=1,
+            reason=f"{key} 생산 키 없음",
+        )
+        axes.append({
+            "key": key,
+            "label": label,
+            "unit": unit,
+            "today": dict(by_window["today"].get(key, missing)),
+            "all_time": dict(by_window["all_time"].get(key, missing)),
+        })
+        for cell in (axes[-1]["today"], axes[-1]["all_time"]):
+            cell.pop("key", None)
+            cell.pop("label", None)
+            cell.pop("unit", None)
+    available = any(
+        axis[window]["available"] for axis in axes for window in ("today", "all_time")
+    )
+    return {
+        "schema_version": DECISION_FUNNEL_SCHEMA_VERSION,
+        "available": available,
+        "reason": None if available else "깔때기 계측 원장을 읽지 못했습니다(축별 사유 참조).",
+        "as_of_kst": as_of_kst,
+        "kst_day": kst_day,
+        "axis_count": len(DECISION_FUNNEL_AXES),
+        "axis_order": [key for key, _label, _unit in DECISION_FUNNEL_AXES],
+        "axes": axes,
+        "calendar_day_denominator": {
+            "basis": "KST 달력일(무거래일 포함)",
+            "today": 1,
+            "all_time": all_time_calendar_days,
+            "all_time_display": (
+                str(all_time_calendar_days)
+                if all_time_calendar_days is not None
+                else DECISION_FUNNEL_MISSING_DISPLAY
+            ),
+            "valid_n": 1 if all_time_calendar_days is not None else 0,
+            "missing_n": 0 if all_time_calendar_days is not None else 1,
+            "first_observed_kst_day": first_observed_kst_day,
+        },
+        "missing_display": DECISION_FUNNEL_MISSING_DISPLAY,
+        "unit_note": "축마다 단위가 다르므로 단 사이 비율은 산출·표시하지 않습니다.",
+        "today": dict(today),
+        "all_time": dict(all_time),
     }
 
 
@@ -1538,7 +2243,11 @@ def build_report(
         "data_quality": data_quality_section(base / "observation_snapshots.sqlite3", start, end),
     }
     report["decision_funnel"] = decision_funnel_section(
-        report["weapons"], report["risk_census"]
+        report["weapons"],
+        report["risk_census"],
+        scenario=scenario_leg_section(base / "runtime.sqlite3", start, end),
+        watch=(report["market_view"].get("candidate_defer_counts") or {}),
+        fills=report["fills"],
     )
     report["next_adjustments"] = next_adjustments(report, thresholds=dials)
     report["unavailable_sections"] = [
