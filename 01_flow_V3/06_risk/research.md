@@ -1133,3 +1133,45 @@ M4의 \(P(R_d\ge20\%)\ge95\%\)는 하위 5% 분위가 목표 부근 이상인지
 이번에 실제 수행한 검증은 요청된 Python 파일 **8개의 AST 구문 분석**, Kelly 분석해와 수치 탐색의 일치, 복리·검정력 표본 수·이항 하한·청산 0건 상한의 산술 계산입니다. 코드·원장·다이얼·런타임 변경은 0입니다. 실제 성과 실험은 수행하지 않았으므로 **최적 위험 비율·청산확률·M 단계 통과·일 10% 달성은 미확인**입니다.
 
 END_OF_PMB_R4
+
+---
+
+## 2026-09-08 — S03 사전 지도: 경제기하 코드 경로 (opus researcher, 읽기 전용 · `P/`=`00_auto_trade/src/auto_trade/`, `T/`=`tests/auto_trade/`)
+
+R 분모 3종: **R_thesis** = |밴드 reference − 무효화 경계| · **R_armed** = |entry_reference − protective_stop| = stop_fraction × entry_reference · **R_pos** = |worst_fill − position.current_stop|.
+
+| # | 사이트 | 함수/입력 | R 분모 | 소비자 |
+|---|---|---|---|---|
+| 1 | `P/scenario/feasibility_builder.py:165,182` | `build_execution_feasibility(risk_per_unit=…)` → spread_r·expected_impact_r·impact_tail_r | 호출자 공급 | `ExecutionFeasibility.conservative_cost_tail_r`(`P/scenario/feasibility.py:95-101`) |
+| 2 | `P/app/entry_execution.py:914 → :1025-1036` | 진입 레인 feasibility | **R_thesis** | 06 `evaluate_entry_intent`(`P/app/entry_service.py:223-268` 경유) |
+| 3 | `P/app/opportunity_gate.py:743 → :761-772` | 04 후보 feasibility | **R_thesis** | arbiter `edge.net_lcb_after_execution_cost`(`P/scenario/edge.py:163-169`) |
+| 4 | `P/app/manage_execution.py:6509 → :6519-6526` | ADD 레인 feasibility | **R_pos** | `P/risk/management.py:289,332` |
+| 5 | `P/risk/engine.py:214-216` | `edge_sizing().risk_fraction` = min(max_trade_risk, style_base_r×tier_mult)(`P/risk/edge_policy.py:50-66`) | — | 스톱 정책(#6) |
+| 6 | `P/risk/engine.py:221,231-241` | `policy_stop_fraction = risk_fraction/target_notional_fraction`; `stop_fraction = max(policy, invalidation_fraction)`; `protective_stop` | **R_armed 정의** | RR 게이트·geometry·`RiskApproval.stop_price:505` |
+| 7 | `P/risk/engine.py:265-278` | `execution_tail_price = conservative_cost_tail_r × R_armed`; `adverse_entry = max(band.high, ref+tail)` | R_thesis 로 생산된 tail 을 **R_armed 로 소비** | fee floor `:283-289`, RR `:309-320` |
+| 8 | `P/risk/engine.py:279-289` | `StructuralTargetPolicy` target fee floor | adverse_entry 비율 | deny `target_reward_under_fee_floor` |
+| 9 | `P/risk/engine.py:309-320` | RR = (target_near − adverse_entry)/(adverse_entry − protective_stop) vs `min_reward_to_risk` | adverse 앵커 R_armed | deny `reward_to_risk_below_floor` |
+| 10 | `P/risk/engine.py:344-379` | `sizing_entry = max(band_sizing_edge, sizing_reference)` — **#9 뒤 57줄** | 새 앵커 | `risk_geometry:380-384`, `approved_entry_price:504` |
+| 11 | `P/risk/engine.py:389-400` | passive `fill_risk_drift` vs `max_fill_risk_drift` | sizing 앵커 | deny `passive_limit_risk_drift_exceeded` |
+| 12 | `P/risk/engine.py:416-419` | `entry_cost_r = round_trip_fee/stop_fraction`(reference 앵커 의도 `:409-415`) | R_armed/reference | deny `entry_cost_over_fee_floor` |
+| 13 | `P/risk/units.py:47-73` | `risk_geometry`·`quantity_from_risk`: qty = risk_cash/stop_distance | sizing 앵커 | `resolve_leg_sizing` |
+| 14 | `P/risk/management.py:287-325` | ADD adverse_entry = worst_fill ± tail×R_pos, fee floor·RR vs `current_stop` | R_pos(자기일관) | deny 동일 |
+| 15 | `P/risk/management.py:330-353,367-372` | 사다리 rung 재가격·`risk_geometry(worst_fill,current_stop)` | R_pos | `add_rung_reward_under_fee_floor` |
+| 16 | `P/entry/execution_policy.py:169-214` | `entry_region_verdict` reclaim far edge = stop ± max_fill_risk_drift×risk_per_unit | R_thesis(호출자 `entry_execution.py:914,978`·`opportunity_gate.py:655,669`) | BAND_DRIFTED hold·심볼 점유 |
+| 17 | `P/entry/execution_policy.py:91-156` | `resolve_entry_execution` post-only join 을 entry_band 안으로 클램프 | — | 06 `execution_plan`·TTL `:453-458` |
+| 18 | `P/scenario/geometry.py:99-103` | 물질화 범용 게이트: worst 밴드 edge 대비 **fee floor 만** | 밴드 edge 비율 | `BlueprintCannotMaterialize("target_inside_cost_floor", defer)` |
+| 19 | `P/app/bootstrap.py:381-403 → :997-1005` | `stop_fraction_by_style = style_base_r/target_notional_fraction` → `StructuralTargetPolicy` + `min_reward_to_risk` | 04 의 R_armed 대리(티어 없음) | 무기 blueprint `nearest_target_clearing_cost`(`structural_target.py:254-291`) |
+| 20 | `P/app/entry_execution.py:1256-1257,1300-1330` | 체결 시 재검사: target fee floor + `fill_risk_drift`(durable 승인, `effect_store.py:9110`) | durable 승인 기하 | 체결 포기 |
+
+**확정 불일치 (a)** — `sizing_reference` 가 앵커를 옮긴 뒤 RR 재평가 없음. 재현: 밴드 [99,101]·ref 100·무효화 97 → protective_stop 97, tail 0.09 → adverse 101, target 106 → RR 1.25 승인 → `sizing_reference` 103 → approved_entry 103, 진짜 RR (106−103)/(103−97) = **0.50**. fee 게이트 `:417` 도 reference stop_fraction 0.03 을 읽음(geometry 0.0583 아님). `T/risk/test_engine.py:1572` 가 이 비대칭을 의도로 잠금.
+**확정 불일치 (b)** — feasibility 생산자(`entry_execution.py:914`) 는 R_thesis 로 정규화, 소비자(`engine.py:265-266`) 는 R_armed 로 역정규화. `stop_fraction = max(policy, invalidation)` 이라 R_armed ≥ R_thesis → tail 이 항상 **부풀려짐**. 수치: ref 100·무효화 99.8(R_thesis 0.20), day base_r 0.01/target_notional 1.0 → R_armed 1.00(5×). tail_r 0.30 → 진짜 비용 0.060, 엔진 0.300 → adverse 100.30(정직 100.06) → target 101.5·stop 99.0 에서 정직 RR 1.358(통과) vs 계산 0.923(**거부**). 같은 부풀린 tail 이 `engine.py:126-133`(졸업 셀)·04 arbiter(`opportunity_gate.py:761-783`, 미보정) 에도 흐름 → 04 는 R_thesis 단위로 랭킹, 06 은 R_armed 단위로 판정. ADD 레인(#4/#14) 은 자기일관.
+
+**latent_coupling(S2)**: `structural_target.py:186` 은 티어 없는 `style_base_r/target_notional` 을 04 스톱 대리로 쓰나 06 실제 risk fraction 은 tier_mult 0.6~1.4(`edge_policy.py:62`) → 04 floor ±40% 오차 · `geometry.py:102` 범용 게이트(fee only) vs 무기 blueprint 스타일 floor → 한 축에 floor 2개 · `engine.py:409-415` fee 게이트는 reference 앵커, 사이징은 adverse 앵커 — 통합 시 두 앵커를 이름으로 분리 유지 필요 · `execution_policy.py:995-1000` DOC-LOCK: passive resolver 밴드 클램프가 mid-in-band 가정(reclaim 인텐트에선 거짓, 현재 전 무기 AGGRESSIVE_REQUIRED 라 미도달) — S12 maker 전환 전 S03 이 닫아야 · `max_fill_risk_drift` 가 위험 상한(`engine.py:398`,`entry_execution.py:1323`)과 reclaim 진입영역 스팬(`execution_policy.py:201`) 두 역할 — 기준값 강등 시 진입영역이 조용히 바뀜.
+
+**다이얼 인벤토리**: `risk.min_reward_to_risk`(config `:243`, (0,10], 기본 1.2 `models.py:115` "prior") · `risk.target_notional_fraction`(`:207`, (0,5], 1.0) · `risk.style_base_r_*`(`:220-222`, (0,0.5], .005/.01/.01) · `risk.max_fill_risk_drift`(`:237`, (1,2], 1.8 UNMEASURED) · `execution.taker_fee_rate`(`:269`, 0.0005) · `execution.latency_adverse_move_bps`(`:271`, 1.0) · `risk.min_size_fraction_of_intent`(`:230`, .25) · `risk.min_add_fraction_of_open`(`:226`, .25) · **`max_entry_cost_r` 0.33 = 미등록 하드코딩**(`models.py:95`; 소비 `engine.py:281,416-419`·`management.py:298,341`·`structural_target.py:103,174`·`bootstrap.py:999,1031`·`ladder.py:117`) → 기준값 강등엔 소스 수정 필요.
+
+**테스트 분류** — 계약(유지): `T/risk/test_engine.py:411`(targetless 비게이트)·`:1659`(sizing_reference 불가 fail-closed)·`:1542`(사이징이 스톱 안 옮김)·`:1523` · `test_entry_execution.py:920/950/973`(승인 스톱 관통 체결 포기) · `test_manage_add_execution.py:691,753` · `test_bootstrap_runtime.py:143,208`(fee SSOT) · `test_structural_target.py:96,104,247,254,268,283,297,307,317,321,328` · `test_management_intent.py:415-416` · `test_execution_policy.py:61,68,83,103` · `test_opportunity_gate.py:360,378` · `test_passive_entry_lifecycle.py:110,278,308,423` · `test_entry_execution.py:586,742,762`. 기준값(재표현): `test_engine.py:324,340,354,374,401`(RR floor, `:337,370,407` 단일 reason 등식)·`:190,456,1675`(cost floor)·`:215,243`·`:432`·`:1483,1504,1554,1572,1603,1622,1641`(E-1/E-4 사이징 앵커)·`:1220`(drift 1.8)·`:1156,1188` · `test_structural_target.py:61,134,143,157,199,220,231` · `test_management_intent.py:459`(`_FEE_FLOOR_ONLY`)·`:490~` · `test_entry_execution.py:1986,2003,2022`(reclaim drift) · `test_opportunity_gate.py:460` · `test_entry_event_axis.py:120`.
+
+**제안 계약** `EconomicGeometry`(frozen): side · entry_ref · adverse_entry · sizing_entry · invalidation_price · armed_stop · targets · r_thesis_quote · r_armed_quote · quantity · notional_quote · risk_cash_quote · fee/funding/slippage_quote · cost_r(분모 = r_armed 단일) · gross_rr/net_rr(양 다리 adverse 앵커) · policy_version · verdict{feasible,wait,invalid} · reasons. **복제 금지**: `RiskGeometry`(`P/risk/units.py:16-58`) 를 감싸거나 대체 · `ExecutionFeasibility` 에 `r_denominator_quote` 명시 필드 추가(불일치 b 의 뿌리) · `StructuralTargetPolicy` 를 티어 반영 stop fraction 으로 확장 · `RiskApproval` 이 `EconomicGeometry` digest 를 싣고 체결 시 게이트·ADD 레인이 재유도 대신 그 레코드를 읽음.
+
+미확인: (a)(b) 의 라이브 빈도·손익 영향 · `test_anchor_contract.py` 전량 · `resolve_leg_sizing` 내부 · blueprint 가 `validate_scenario_geometry` 우회하는지.
