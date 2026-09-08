@@ -4839,11 +4839,15 @@ _WEAPON_KR = {
     "R_gex_reversal_scalp": "옵션 만기 맥스페인 페이드",
     "S_sweep_reversal_swing": "레인지 유동성 스윕 반전 스윙",
 }
+# 엣지 패밀리 한글 라벨 — 키 = ``StrategyFamily`` 값 전수(S08, DESIGN §6 4패밀리 + 연구가설).
+# 구 10종 문자열(trend_pullback/momentum/level/… )은 그 개편으로 폐기됐다. 새 패밀리가 생기면
+# tests/test_crypto_desk.py 의 라벨 전수 테스트가 먼저 깨진다(누락 시 영어 원값 노출 방지).
 _FAMILY_KR = {
-    "trend_pullback": "추세 눌림", "trend_breakdown": "추세 붕괴", "momentum": "모멘텀",
-    "momentum_burst": "변동성 돌파", "breakout": "돌파", "chart_pattern": "차트 패턴",
-    "level": "레벨·매물대", "positioning_fade": "포지셔닝 역추세",
-    "options_positioning": "옵션 포지셔닝", "liquidity_reversal": "유동성 반전",
+    "trend_continuation_expansion": "추세 지속·변동성 확장",
+    "structure_reclaim_failed_break": "구조 회복·실패한 돌파",
+    "cross_symbol_relative": "심볼 간 상대 움직임",
+    "positioning_funding_imbalance": "포지셔닝·펀딩 불균형",
+    "execution_research": "집행 연구 가설",
 }
 _STYLE_KR = {"scalp": "단타", "day": "데이", "swing": "스윙"}
 

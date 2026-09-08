@@ -4,7 +4,14 @@ from auto_trade.observe.indicators import wilder_adx_lookback
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup, Side
-from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
+from auto_trade.strategy.spec import (
+    CandleRequirement,
+    EvidenceStatus,
+    GapPolicy,
+    StrategyFamily,
+    StrategySpec,
+    StrategyState,
+)
 from auto_trade.weapons.C2_bear_continuation_swing.blueprint import BearContinuationSwingBlueprint
 from auto_trade.weapons.C2_bear_continuation_swing.detectors import (
     AscendingTriangleStructureDetector,
@@ -21,7 +28,12 @@ from auto_trade.weapons.C2_bear_continuation_swing.evaluators import (
 SPEC = StrategySpec(
     strategy_id="C2_bear_continuation_swing",
     label="Direction-symmetric continuation chart patterns",
-    family="chart_pattern",
+    family=StrategyFamily.TREND_CONTINUATION_EXPANSION,
+    variant="continuation_pattern_retest",
+    mechanism=(
+        "플래그·삼각수렴 같은 지속 패턴의 이탈 후 리테스트는 직전 추세의 재개를 패턴 어휘로 표현한 것이다."
+    ),
+    evidence_status=EvidenceStatus.OPERATIONAL,
     style="swing",
     detector_ids=(
         "c2_bear_flag_structure",

@@ -23,6 +23,8 @@ def _spec():
         strategy_id="L2_naked_poc_magnet_scalp",
         label="Untouched session POC magnet",
         family="level",
+        variant="naked_poc_magnet",
+        mechanism="테스트 픽스처 — 실 무기가 아니다.",
         style="scalp",
         detector_ids=("naked_poc_magnet_reversal",),
         blueprint_id="L2_NAKED_POC_MAGNET_SCALP_V1",

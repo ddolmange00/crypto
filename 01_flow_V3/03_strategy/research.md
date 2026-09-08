@@ -735,3 +735,42 @@ S08 read-only inventory: 19 weapons → manifest facts, family assignment, struc
 - `family` 문자열 10종의 소비자는 Desk 표시 1곳뿐으로 보이나, 전수 grep은 `.py` 대상만 수행 — HTML/JS 소비는 미조사.
 - 8 boot invariant에 `family`/`style` 검증이 없다는 것은 `manifest.py:119-367` 정독으로 확인했으나, `style` 문자열의 런타임 소비자(`risk/sizing`의 `style_base_r_<style>`, materializer exit style)는 `R_gex manifest.py:74-76` 주석 인용으로만 확인 — 실코드 대조 미수행.
 - §1.1 원장 수치는 문서 인용이며 본인이 sqlite로 재확인하지 않았다(도구 없음).
+
+---
+
+## 2026-09-08 — S08 확정 (구현 슬라이스 산출 · 실코드 대조 완료)
+
+사전 지도(위 절)의 제안을 실코드로 검증해 확정한 결과다. 상세 증거·pytest 요약 =
+[pipeline/results/session_20260908_s08_weapon_families.md](../../pipeline/results/session_20260908_s08_weapon_families.md).
+
+### 1. 사전 지도 `Uncertain / 미확인` 4건 판정
+
+| # | 사전 지도의 미확인 | 판정 | 실코드 근거 |
+|---|---|---|---|
+| 1 | BM1·L2·L4 가 `structural_target` 을 안 쓰는 이유(설계 vs 누락) | **설계 선택 — 누락 아님** | 셋 다 TP 좌표를 **detector 가 만든 micro anchor** 에서 뽑는다: BM1 `MEASURED_MOVE`(`blueprint.py:57,67,75`), L2 `NAKED_POC`(`:42`), L4 `BOLLINGER_ENVELOPE` 중심(`:55,65`). 레벨북 `structural_target` 을 겹쳐 놓으면 TP 소스가 둘이 되어 이원화된다 |
+| 2 | `family` 문자열 10종의 소비자 — HTML/JS 미조사 | **소비자는 총 2곳, JS 는 서버가 이미 한글로 바꾼 값만 그린다** | 라이브 트리 전수 grep(`.py`/`.js`/`.html`/`.json`): ①`app/scan.py:1301` `situation_hint=spec.family` ②`scripts/ops/desk_data.py:5032` `_FAMILY_KR.get(...)`. JS 는 `desk/learning.js:95`·`desk/research.js:130` 에서 `x.family`/`s.family` 를 그대로 출력만 한다(맵핑·분기 0). 재배선 후 구 10종 문자열 잔존 참조 **0** |
+| 3 | 8 boot invariant 에 `family`/`style` 검증 없음 + `style` 런타임 소비자 | **둘 다 확인** | 구 invariant 1~8 은 id·앵커·트리거·무효화만 본다(`manifest.py:130-376` 정독) → S08 이 **invariant 9** 로 family 를 처음 잠갔다. `style` 실소비자 = `risk/edge_policy.py:51` `limits.style_base_r[edge.style]` · `risk/engine.py:135,214` · `risk/management.py:231` · `risk/models.py:372-387`(`tier_mult` 키 일치 강제) · calibration 셀 키 `CellKey(strategy_id, regime, side, style)`(`learn/calibration.py:346`). **`style` 동결이 계보 보존의 필요조건**임이 실코드로 확인됨 |
+| 4 | §1.1 원장 수치(exit_reviews 38건)를 sqlite 로 재확인 안 함 | **여전히 미확인 — 본 슬라이스 경계 밖** | `data/auto_trade_runtime/**` 는 S08 지시의 금지 경로다. 따라서 19무기 전부 `evidence_status=OPERATIONAL` 로 두고 상향은 근거 파일이 붙을 때로 미룬다(invariant 9 가 근거 없는 상향을 부팅에서 막는다) |
+
+### 2. 확정된 계약
+
+- **값 도메인** = `strategy/spec.py::StrategyFamily` 5값. 구 문자열 10종 폐기.
+- **선언 필드 4개** = `variant`(패밀리 안 유일)·`mechanism`(1문장)·`evidence_status`·`evidence_ref`.
+  `variant`/`mechanism` 은 `StrategySpec.__post_init__` 의 `_required` 루프가 빈 문자열을 거부한다.
+- **boot invariant 9** = 도메인 밖 family(무기 단위) · 근거 없는 `RESEARCH_ADOPTED` 이상(무기 단위) ·
+  같은 패밀리 안 중복 variant(무기고 단위).
+- **조회** = `StrategyRegistry.specs_in_family()` 1개(새 클래스 없음, 상태 미필터, 도메인 밖은 `KeyError`).
+- **동결 유지 확인** = `strategy_id`·`blueprint_id`·`detector_id`·폴더명·`style`·다이얼 키·abstain 코드명·
+  `migration_manifest.py` 매핑 전부 무변경. `family` 는 `_opinion_id` 페이로드에도 없다
+  (`confluence.py:79-82` — strategy_id·blueprint_id·frame_id·side·disposition·evidence·exclusions·organ만).
+
+### 3. 구조 중복 병합 2건 (동작 불변)
+
+| 병합 | 결과 |
+|---|---|
+| RF4/RF6 `_stop_band` 복제 2벌 → `primitives.close_referenced_stop_band` | 본문이 주석 참조(legacy 파일명)만 다른 완전 동일본이었다. RF1/RF3 의 `_stop_band` 는 밴드 엣지·윅을 함께 보는 **다른 위험거리**라 병합 대상이 아니다(무접촉) |
+| BM2 `VolatilityContractionFlowDetector` ≡ BM3 `SupertrendFlipVolumeDetector` → `primitives.volume_expansion_flow` | 다이얼 접두(`bm2_`/`bm3_`)·`vol_mult`(1.5/1.2)·facts `event`·`reason`·`invalidation_hint`·`detector_id` 는 **호출부가 인자로 넘겨 동결**. 다이얼 **읽기**(`parameter(context, "bm2_flow_strength_base", 0.55, ...)`)도 무기 파일에 남겼다 — `test_promoted_parameters.py` 의 AST 인구조사가 무기 파일만 스캔하므로 primitives 로 옮기면 테스트는 초록인 채 **커버리지가 조용히 줄기** 때문이다(거짓 안심 방지) |
+
+`B_breakout_day::BreakoutFlowQualityDetector` 는 같은 볼륨확장 계열이나 이번엔 무접촉(후보로만 기록).
+C1/C2 의 가격축 미러 detector(C1 `DoubleBottom`·`InverseH&S`·`FallingWedge`, C2 `BullFlag`·`AscendingTriangle`)
+병합은 **S09 소유**로 이번 슬라이스 제외.

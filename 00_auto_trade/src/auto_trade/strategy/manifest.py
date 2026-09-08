@@ -1,7 +1,15 @@
-"""Weapon assembly contracts and eight boot invariants.
+"""Weapon assembly contracts and nine boot invariants.
 
 Invariant 7 (weapon-to-weapon import isolation) is intentionally deferred to
 the R1b import-lint slice because it cannot be proven from manifest values.
+
+Invariant 9 (S08) is the family declaration: the ``family`` value must be inside
+:class:`~auto_trade.strategy.spec.StrategyFamily`, ``variant`` must be unique
+*within* its family across the whole arsenal, and any ``evidence_status`` above
+``OPERATIONAL`` must carry an ``evidence_ref``. It is a boot check rather than a
+constructor check on purpose: a weapon may be constructed standalone in a unit
+test, but the assembled arsenal is where "two weapons claim the same variant"
+and "this weapon claims research adoption with no reference" become visible.
 """
 
 from __future__ import annotations
@@ -14,7 +22,7 @@ from auto_trade.levels.models import LevelKind
 from auto_trade.scenario.blueprint import ScenarioBlueprint
 from auto_trade.strategy.detector import Detector
 from auto_trade.strategy.models import AnchorKind, EvidenceGroup
-from auto_trade.strategy.spec import StrategySpec
+from auto_trade.strategy.spec import EvidenceStatus, StrategyFamily, StrategySpec
 
 
 EvaluatorKey = Tuple[str, str]
@@ -22,6 +30,9 @@ Evaluator = Callable[..., object]
 _LEVEL_SOURCED_ANCHOR_KINDS = frozenset(
     kind.value for kind in LevelKind
 ) - frozenset(kind.value for kind in AnchorKind)
+#: Invariant 9 의 패밀리 값 도메인. ``StrategySpec`` 은 ``family`` 를 정규화된 문자열로 굳히므로
+#: (str Enum 을 넘겨도 값 문자열이 남는다) 비교 대상도 값 집합이다.
+_STRATEGY_FAMILY_VALUES = frozenset(item.value for item in StrategyFamily)
 
 
 @dataclass(frozen=True)
@@ -364,6 +375,28 @@ def _collect_weapon_violations(manifest: WeaponManifest) -> Tuple[WeaponViolatio
             )
         )
 
+    if isinstance(spec, StrategySpec):
+        if spec.family not in _STRATEGY_FAMILY_VALUES:
+            violations.append(
+                _violation(
+                    manifest,
+                    9,
+                    f"family is outside the declared domain: {spec.family!r}",
+                )
+            )
+        if not isinstance(spec.evidence_status, EvidenceStatus):
+            violations.append(
+                _violation(manifest, 9, "evidence_status must be an EvidenceStatus")
+            )
+        elif spec.evidence_status is not EvidenceStatus.OPERATIONAL and not spec.evidence_ref:
+            violations.append(
+                _violation(
+                    manifest,
+                    9,
+                    f"evidence status {spec.evidence_status.value!r} requires an evidence_ref",
+                )
+            )
+
     return tuple(violations)
 
 
@@ -392,7 +425,13 @@ def validate_arsenal(manifests: Iterable[WeaponManifest]) -> None:
     strategy_owners = {}
     blueprint_owners = {}
     detector_owners = {}
+    family_variant_owners = {}
     for manifest in copied:
+        spec = manifest.spec
+        if isinstance(spec, StrategySpec):
+            family_variant_owners.setdefault(
+                (spec.family, spec.variant), []
+            ).append(manifest)
         strategy_id = (
             manifest.strategy_id.strip()
             if isinstance(manifest.strategy_id, str)
@@ -424,6 +463,16 @@ def validate_arsenal(manifests: Iterable[WeaponManifest]) -> None:
         if len(owners) > 1:
             violations.extend(
                 _violation(owner, 3, f"duplicate arsenal detector id: {value!r}")
+                for owner in owners
+            )
+    for (family, variant), owners in family_variant_owners.items():
+        if len(owners) > 1:
+            violations.extend(
+                _violation(
+                    owner,
+                    9,
+                    f"duplicate family variant: {family!r}/{variant!r}",
+                )
                 for owner in owners
             )
 

@@ -4,7 +4,14 @@ from auto_trade.observe.indicators import wilder_lookback
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
-from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
+from auto_trade.strategy.spec import (
+    CandleRequirement,
+    EvidenceStatus,
+    GapPolicy,
+    StrategyFamily,
+    StrategySpec,
+    StrategyState,
+)
 
 from .blueprint import Scalp3mMeanReversionBlueprint
 from .detectors import Scalp3mMeanReversionDetector
@@ -14,7 +21,12 @@ from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 SPEC = StrategySpec(
     strategy_id="L4_scalp3m_mr_scalp",
     label="Native 3m closed-rejection mean reversion",
-    family="level",
+    family=StrategyFamily.STRUCTURE_RECLAIM_FAILED_BREAK,
+    variant="scalp3m_band_rejection",
+    mechanism=(
+        "3m 볼린저 외곽 밴드 이탈이 종가로 거부되면 확장 실패이고 가격은 밴드 중심으로 회귀한다."
+    ),
+    evidence_status=EvidenceStatus.OPERATIONAL,
     style="scalp",
     detector_ids=("scalp3m_closed_band_rejection",),
     blueprint_id="L4_SCALP3M_MR_SCALP_V1",

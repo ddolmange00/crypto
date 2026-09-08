@@ -54,7 +54,12 @@ from auto_trade.strategy.manifest import (
     validate_weapon,
 )
 from auto_trade.strategy.models import EvidenceGroup, Side
-from auto_trade.strategy.spec import StrategySpec, StrategyState
+from auto_trade.strategy.spec import (
+    EvidenceStatus,
+    StrategyFamily,
+    StrategySpec,
+    StrategyState,
+)
 from tests.auto_trade.scenario.test_materializer import (
     _book as _scenario_book,
     _book_at_mark as _scenario_book_at_mark,
@@ -128,17 +133,25 @@ def _spec(
     detector_ids: tuple[str, ...] = ("detector",),
     blueprint_id: str = "BLUEPRINT_V1",
     supported_sides: frozenset[Side] = frozenset({Side.LONG, Side.SHORT}),
+    family: StrategyFamily | str = StrategyFamily.TREND_CONTINUATION_EXPANSION,
+    variant: str = "fixture_variant",
+    evidence_status: EvidenceStatus = EvidenceStatus.OPERATIONAL,
+    evidence_ref: str = "",
 ) -> StrategySpec:
     return StrategySpec(
         strategy_id=strategy_id,
         label="Strategy",
-        family="fixture",
+        family=family,
         style="day",
         detector_ids=detector_ids,
         blueprint_id=blueprint_id,
         required_evidence=frozenset({EvidenceGroup.STRUCTURE}),
         state=StrategyState.ACTIVE,
         supported_sides=supported_sides,
+        variant=variant,
+        mechanism="테스트 픽스처 — 실 무기가 아니다.",
+        evidence_status=evidence_status,
+        evidence_ref=evidence_ref,
     )
 
 
@@ -449,6 +462,186 @@ def test_invariant_8_requires_typed_callable_invalidation_evaluators() -> None:
         _manifest(invalidation_evaluators={INVALIDATION_RULE: object()}),
         8,
     )
+
+
+def test_invariant_9_rejects_a_family_outside_the_declared_domain() -> None:
+    """패밀리는 자유 문자열이 아니다 — 도메인 밖 값은 부팅에서 죽는다.
+
+    구 10 종 문자열(``"level"``·``"momentum_burst"`` 등)이 살아남으면 패밀리 단위 감사·실험이
+    "그 패밀리엔 무기가 0 개"라는 조용한 거짓을 낸다. 생성자가 아니라 부팅에서 잡는 이유는
+    ``StrategySpec`` 이 무기 아닌 픽스처에도 쓰이기 때문이다(무기고만 이 계약을 진다).
+    """
+    error = _assert_violation(_manifest(spec=_spec(family="momentum_burst")), 9)
+    assert any(
+        "family is outside the declared domain" in item.item
+        for item in error.violations
+    )
+    _assert_violation(_manifest(spec=_spec(family="fixture")), 9)
+
+
+def test_invariant_9_requires_an_evidence_ref_above_operational() -> None:
+    """"연구 채택"·"성과 승격"은 근거 파일 없이는 선언할 수 없다 — 상향이 곧 주장이다."""
+    error = _assert_violation(
+        _manifest(spec=_spec(evidence_status=EvidenceStatus.RESEARCH_ADOPTED)),
+        9,
+    )
+    assert any("requires an evidence_ref" in item.item for item in error.violations)
+    _assert_violation(
+        _manifest(spec=_spec(evidence_status=EvidenceStatus.PERFORMANCE_PROMOTED)),
+        9,
+    )
+    # 근거를 달면 통과한다(선언 자체를 막는 게 아니라 근거 없는 선언을 막는다).
+    validate_weapon(
+        _manifest(
+            spec=_spec(
+                evidence_status=EvidenceStatus.RESEARCH_ADOPTED,
+                evidence_ref="pipeline/results/session_20260908_s08_weapon_families.md",
+            )
+        )
+    )
+    # ``OPERATIONAL`` 은 근거 칸이 비어도 정상이다 — 가장 약한 주장이다.
+    validate_weapon(_manifest())
+
+
+def test_invariant_9_rejects_a_duplicate_variant_inside_one_family() -> None:
+    """같은 패밀리 안에서 변주명이 겹치면 "무엇을 비교 중인지"가 사라진다 — 무기고 단위 검사."""
+    first = _manifest(
+        strategy_id="first",
+        spec=_spec(strategy_id="first", detector_ids=("first_detector",)),
+        detectors=(_Detector(detector_id="first_detector", strategy_id="first"),),
+        blueprint=_blueprint(blueprint_id="BLUEPRINT_V1", owner_strategy_id="first"),
+    )
+    second = _manifest(
+        strategy_id="second",
+        spec=_spec(
+            strategy_id="second",
+            detector_ids=("second_detector",),
+            blueprint_id="BLUEPRINT_V2",
+        ),
+        detectors=(_Detector(detector_id="second_detector", strategy_id="second"),),
+        blueprint=_blueprint(blueprint_id="BLUEPRINT_V2", owner_strategy_id="second"),
+    )
+    with pytest.raises(WeaponInvariantError) as exc_info:
+        validate_arsenal((first, second))
+    violations = [item for item in exc_info.value.violations if item.invariant == 9]
+    assert {item.strategy_id for item in violations} == {"first", "second"}
+    assert all("duplicate family variant" in item.item for item in violations)
+
+    # 같은 변주명이라도 패밀리가 다르면 통과한다 — 유일성은 패밀리 **안에서**만 요구된다.
+    validate_arsenal(
+        (
+            first,
+            _manifest(
+                strategy_id="second",
+                spec=_spec(
+                    strategy_id="second",
+                    detector_ids=("second_detector",),
+                    blueprint_id="BLUEPRINT_V2",
+                    family=StrategyFamily.POSITIONING_FUNDING_IMBALANCE,
+                ),
+                detectors=(
+                    _Detector(detector_id="second_detector", strategy_id="second"),
+                ),
+                blueprint=_blueprint(
+                    blueprint_id="BLUEPRINT_V2", owner_strategy_id="second"
+                ),
+            ),
+        )
+    )
+
+
+#: 19 무기 배정 전량(S08). 값은 **분류 라벨**이지 식별자가 아니다 — ``strategy_id``·``style`` 은
+#: 동결이므로 이 표를 고쳐도 calibration 셀 키·exit_reviews 계보는 끊기지 않는다. 반대로 배정이
+#: 조용히 바뀌면 패밀리 단위 실험(S09~S11)이 다른 모집단을 재는 것이 되므로 여기서 잠근다.
+WEAPON_FAMILY_ASSIGNMENT: dict[str, tuple[str, str]] = {
+    "B_breakout_day": ("trend_continuation_expansion", "breakout_acceptance"),
+    "A5_htf_day_pullback": ("trend_continuation_expansion", "htf_day_pullback"),
+    "A6_breakdown_short_swing": (
+        "trend_continuation_expansion",
+        "breakdown_short_structure",
+    ),
+    "A_pullback_swing": ("trend_continuation_expansion", "pullback_structure"),
+    "L3_trendline_bounce_day": ("trend_continuation_expansion", "trendline_bounce"),
+    "BM1_momentum_burst_scalp": (
+        "trend_continuation_expansion",
+        "momentum_burst_flow",
+    ),
+    "BM2_vol_contraction_scalp": (
+        "trend_continuation_expansion",
+        "vol_contraction_flow",
+    ),
+    "BM3_day5m_transition_day": (
+        "trend_continuation_expansion",
+        "supertrend_flip_flow",
+    ),
+    "C2_bear_continuation_swing": (
+        "trend_continuation_expansion",
+        "continuation_pattern_retest",
+    ),
+    "L1_fvg_reclaim_day": ("structure_reclaim_failed_break", "fvg_reclaim"),
+    "S_sweep_reversal_swing": (
+        "structure_reclaim_failed_break",
+        "liquidity_sweep_reclaim",
+    ),
+    "L2_naked_poc_magnet_scalp": (
+        "structure_reclaim_failed_break",
+        "naked_poc_magnet",
+    ),
+    "L4_scalp3m_mr_scalp": (
+        "structure_reclaim_failed_break",
+        "scalp3m_band_rejection",
+    ),
+    "RF1_band_fade_scalp": (
+        "structure_reclaim_failed_break",
+        "keltner_vwap_band_fade",
+    ),
+    "C1_topping_reversal_swing": (
+        "structure_reclaim_failed_break",
+        "reversal_pattern_retest",
+    ),
+    "RF3_crowd_fade_scalp": (
+        "positioning_funding_imbalance",
+        "crowd_top_divergence_fade",
+    ),
+    "RF4_funding_fade_scalp": ("positioning_funding_imbalance", "funding_contrarian"),
+    "RF6_lsr_flat_funding_scalp": (
+        "positioning_funding_imbalance",
+        "lsr_flat_funding",
+    ),
+    "R_gex_reversal_scalp": ("positioning_funding_imbalance", "gex_expiry_pin_fade"),
+}
+
+
+def test_the_arsenal_family_assignment_is_exactly_the_declared_table() -> None:
+    discovered = {
+        manifest.strategy_id: manifest.spec for manifest in discover_weapon_manifests()
+    }
+
+    assert {
+        strategy_id: (spec.family, spec.variant)
+        for strategy_id, spec in discovered.items()
+    } == WEAPON_FAMILY_ASSIGNMENT
+    # 배정된 패밀리는 도메인 안이고, (family, variant) 쌍은 무기고 전체에서 유일하다.
+    values = frozenset(item.value for item in StrategyFamily)
+    assert {family for family, _ in WEAPON_FAMILY_ASSIGNMENT.values()} <= values
+    assert len(set(WEAPON_FAMILY_ASSIGNMENT.values())) == len(WEAPON_FAMILY_ASSIGNMENT)
+    # ③ 상대 움직임과 연구 가설은 현재 무기 0 이다(§6) — "무기가 있는 척"을 잠근다.
+    assigned = {family for family, _ in WEAPON_FAMILY_ASSIGNMENT.values()}
+    assert StrategyFamily.CROSS_SYMBOL_RELATIVE.value not in assigned
+    assert StrategyFamily.EXECUTION_RESEARCH.value not in assigned
+
+
+def test_every_weapon_declares_a_mechanism_and_claims_only_operational_evidence() -> None:
+    """§1.1 원장은 무기당 n<=6(체결 0 이 8 무기)이라 연구채택 이상을 뒷받침할 근거가 없다.
+
+    상향은 근거 파일과 함께 와야 하고(invariant 9), 그 전까지 19 무기는 전부 "동작 검증"이다 —
+    소표본은 INCONCLUSIVE 이지 승격 사유도 삭제 사유도 아니다(DESIGN §6·§12-3).
+    """
+    for manifest in discover_weapon_manifests():
+        spec = manifest.spec
+        assert spec.mechanism, spec.strategy_id
+        assert spec.evidence_status is EvidenceStatus.OPERATIONAL, spec.strategy_id
+        assert spec.evidence_ref == "", spec.strategy_id
 
 
 def _factual_materialization_case(strategy_id: str):

@@ -3,7 +3,14 @@
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
-from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
+from auto_trade.strategy.spec import (
+    CandleRequirement,
+    EvidenceStatus,
+    GapPolicy,
+    StrategyFamily,
+    StrategySpec,
+    StrategyState,
+)
 
 from .blueprint import SweepReversalSwingBlueprint
 from .detectors import RangeEdgeSweepDetector, SweepReclaimQualityDetector
@@ -13,7 +20,12 @@ from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 SPEC = StrategySpec(
     strategy_id="S_sweep_reversal_swing",
     label="Range liquidity sweep reversal",
-    family="liquidity_reversal",
+    family=StrategyFamily.STRUCTURE_RECLAIM_FAILED_BREAK,
+    variant="liquidity_sweep_reclaim",
+    mechanism=(
+        "레인지 엣지의 유동성 스윕이 곧바로 리클레임되면 돌파가 아니라 실패한 돌파이고 레인지 안으로 회귀한다."
+    ),
+    evidence_status=EvidenceStatus.OPERATIONAL,
     style="swing",
     detector_ids=("range_edge_sweep", "sweep_reclaim_quality"),
     blueprint_id="S_SWEEP_REVERSAL_SWING_V1",

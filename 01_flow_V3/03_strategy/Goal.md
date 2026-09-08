@@ -54,7 +54,10 @@ reference_live: trade/strategy/** · engines · families/*/roster.py
 | `label` | 사람용 성격 이름 |
 | `engines` | frozenset 엔진 이름 전수 |
 | `blueprint_id` | 04가 소유한 고유 Blueprint ID. 전략과 전단사 |
-| `family` | A_trend / B_breakout / … |
+| `family` | 엣지 패밀리 — `StrategyFamily` Enum 5값(S08, DESIGN §6). 자유 문자열 아님 |
+| `variant` | 그 패밀리 안에서 이 무기가 무엇을 달리 하는가 (패밀리 안 유일) |
+| `mechanism` | 엣지 메커니즘 1문장 (사람이 읽는 가설 선언) |
+| `evidence_status` | 동작검증 / 연구채택 / 성과승격 — 상향은 `evidence_ref` 필수 |
 | `trade_style` | scalp/day/swing |
 | `default_situation` | S1…S9 (04 Goal 카탈로그) |
 | `regime_condition` | 언제 의견 허용 |
@@ -84,10 +87,31 @@ StrategyOpinion:
 - 보편적인 탐지기 개수 문턱은 없다. 전략 spec이 요구하는 핵심 evidence가 충족되면 단일 고품질 탐지도 candidate가 될 수 있고, 여러 상관 탐지는 그룹당 상한으로 중복 감쇠한다.
 - `grade`만으로 size/leverage를 정하는 경로는 금지한다. 04 이후 `net_edge_lcb > 0`, execution capacity, 06 hard ceiling의 최소값만 최종 예산을 정한다.
 
-### 2.4 패밀리 (조직)
+### 2.4 패밀리 (엣지 가설 축 — S08 재정의 2026-09-08)
 
-로스터는 패밀리 폴더로 나누되, **시나리오 기하의 정본은 04 situation 카탈로그**.
-패밀리 = 관리·집계·기본 situation 매핑용.
+패밀리는 **폴더 조직이 아니라 엣지 가설의 축**이다(구 서술 "로스터를 패밀리 폴더로 나눈다"는
+폐기 — 폴더는 `weapons/<strategy_id>/` 1무기 1폴더이고 discovery 계약이 그것을 강제한다).
+시나리오 기하의 정본은 여전히 04 situation 카탈로그다.
+
+값 도메인 = `strategy/spec.py`의 `StrategyFamily` 5값(DESIGN §6):
+
+| 패밀리 | 메커니즘 | 현 무기 (19) |
+|---|---|---|
+| `TREND_CONTINUATION_EXPANSION` ① | 방향 지속·확장 구간에서 비용보다 큰 이동 | B·A5·A6·A·L3·BM1·BM2·BM3·C2 (9) |
+| `STRUCTURE_RECLAIM_FAILED_BREAK` ② | 이탈 후 회복 = 지속 실패 | L1·S·L2·L4·RF1·C1 (6) |
+| `CROSS_SYMBOL_RELATIVE` ③ | BTC/동종 대비 상대 움직임의 후속 정보 | **0** (RS·시장관은 `observe/market_view.py` 기회 배분에만 있고 detector 없음 — S10) |
+| `POSITIONING_FUNDING_IMBALANCE` ④ | 과밀 포지션·비용·청산 압력의 조건부 기회 | RF3·RF4·RF6·R (4) |
+| `EXECUTION_RESEARCH` (연구 가설) | 호가 불균형 마이크로 | **0** (집행 개선 근거로만 — S12) |
+
+규율 셋:
+
+- **재분류는 계보를 끊지 않는다.** durable key 는 `strategy_id`·`blueprint_id`·`detector_id`·`style`
+  이고(calibration 셀 키 = `(strategy_id, regime, side, style)`), `family` 는 그 어디에도 없다.
+  그래서 라벨만 갈아도 과거 성적표·near-miss census 는 그대로다.
+- **부팅 fail-closed(invariant 9).** 도메인 밖 `family` · 같은 패밀리 안 중복 `variant` ·
+  근거(`evidence_ref`) 없는 `RESEARCH_ADOPTED` 이상은 조립에서 죽는다(`strategy/manifest.py`).
+- **조회는 `StrategyRegistry.specs_in_family()` 하나.** 상태(ACTIVE/PASSIVE)를 섞지 않는다 —
+  권한을 물을 때만 `entering_specs` 와 교집합을 취한다.
 
 ### 2.5 외부 데이터 슬롯
 

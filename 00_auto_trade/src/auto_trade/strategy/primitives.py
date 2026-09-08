@@ -7,7 +7,7 @@ import statistics
 import hashlib
 import json
 from datetime import datetime, timedelta
-from typing import Optional, Sequence
+from typing import Callable, Optional, Sequence
 
 from auto_trade.levels.models import LevelBookQuality
 from auto_trade.observe.health import DataHealthState
@@ -18,7 +18,14 @@ from auto_trade.observe.indicators import (
 )
 from auto_trade.observe.models import CandleBar, MarketRegime, Timeframe
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
-from auto_trade.strategy.models import EvidenceGroup, MicroAnchor, Side, SignalDetection
+from auto_trade.strategy.models import (
+    AnchorBand,
+    EvidenceGroup,
+    MicroAnchor,
+    Side,
+    SignalDetection,
+)
+from auto_trade.strategy.pattern_primitives import prior_window_mean_volume
 from auto_trade.strategy.spec import OrganCutoffPolicy
 
 
@@ -181,6 +188,105 @@ def clamp01(value: float) -> float:
     return max(0.0, min(1.0, value))
 
 
+def close_referenced_stop_band(
+    trigger_close: float, buffer: float, side: Side
+) -> Optional[AnchorBand]:
+    """Legacy fade stop anchored on the entry close itself (SL = close -/+ k x ATR).
+
+    Band mid carries the extreme, the far edge carries the boundary (the RF1
+    ``PRIOR_STOP`` shape). Parity sources: ``funding_contrarian_signal.py:104,:140``
+    (RF4) and ``long_short_ratio_signal.py:89,:123`` (RF6) — two byte-identical
+    copies of this function lived in those two weapons until S08 merged them here.
+    ``None`` when a LONG stop would land at or below zero.
+
+    Deliberately NOT the RF1/RF3 stop: those take the farther of a band edge or the
+    trigger wick, which is a different risk distance, so they keep their own helpers.
+    """
+    if side is Side.LONG:
+        boundary = trigger_close - buffer
+        if boundary <= 0:
+            return None
+        return AnchorBand(boundary, trigger_close, trigger_close)
+    return AnchorBand(trigger_close, trigger_close, trigger_close + buffer)
+
+
+def volume_expansion_flow(
+    context: DetectionContext,
+    *,
+    detector_id: str,
+    side: Side,
+    group: EvidenceGroup,
+    bars: Sequence[CandleBar],
+    trigger: CandleBar,
+    vol_period: int,
+    vol_mult: float,
+    strength_base: Callable[[], float],
+    strength_span: Callable[[], float],
+    reliability: float,
+    event: str,
+    reason_template: str,
+    invalidation_hint: str,
+    expires_at: datetime,
+) -> Optional[SignalDetection]:
+    """Prior-window relative-volume expansion on the trigger bar — the shared VOLUME_FLOW organ.
+
+    BM2 (``bm2_squeeze_volume_expansion``) and BM3 (``bm3_flip_volume_expansion``) ran
+    line-for-line identical bodies against different dials until S08 merged them here.
+    Everything that carries lineage stays weapon-owned and is passed IN, never derived
+    here: the ``detector_id``, the guard code names (``volume_baseline_unavailable`` /
+    ``volume_expansion_below_min`` — the near-miss census counts these per weapon), the
+    ``event`` / ``reason`` / ``invalidation_hint`` strings, and the dial values. The dial
+    READS stay at the call site too (``parameter(context, "bm2_flow_strength_base", ...)``)
+    so the weapon-file AST census keeps seeing every accessor default.
+
+    ``margin`` on the below-min guard is ``measured / threshold`` (min-side guard): the
+    trigger bar's volume over the required ``vol_mult`` x prior-window mean, 1.0 = the floor.
+
+    ``strength_base`` / ``strength_span`` are zero-arg callables, not values: the pre-merge
+    bodies read (and range-validated) those dials only AFTER the volume gate, so a frame
+    below the floor abstained even when the dial was out of range. Reading them eagerly at
+    the call site would turn that abstention into ``DetectorConfigurationError`` (Codex S08
+    review, S2) — the callables keep the evaluation order a byte-exact mirror.
+    """
+    baseline = prior_window_mean_volume(bars, vol_period)
+    if baseline is None or baseline <= 0:
+        return abstain(context, "volume_baseline_unavailable")
+    volume_minimum = vol_mult * baseline
+    if trigger.volume < volume_minimum:
+        return abstain(
+            context,
+            "volume_expansion_below_min",
+            margin=trigger.volume / volume_minimum if volume_minimum > 0 else None,
+        )
+    rvol = trigger.volume / baseline
+
+    return detection(
+        context,
+        detector_id=detector_id,
+        side=side,
+        group=group,
+        strength=clamp01(
+            strength_base() + strength_span() * min((rvol - vol_mult) / vol_mult, 1.0)
+        ),
+        reliability=reliability,
+        facts={
+            "event": event,
+            "volume_baseline": baseline,
+            "volume_baseline_statistic": "prior_window_mean",
+            "volume_baseline_bars": vol_period,
+            "volume_baseline_excludes_trigger": True,
+            "trigger_volume": trigger.volume,
+            "rvol": rvol,
+            "volume_mult": vol_mult,
+            "trigger_close_time": trigger.close_time.isoformat(),
+        },
+        reason=reason_template.format(rvol=rvol),
+        anchor_id=None,
+        invalidation_hint=invalidation_hint,
+        expires_at=expires_at,
+    )
+
+
 def detection(
     context: DetectionContext,
     *,
@@ -248,6 +354,7 @@ __all__ = [
     "EMA_WARMUP_FACTOR",
     "candles",
     "clamp01",
+    "close_referenced_stop_band",
     "detection",
     "ema",
     "ema_lookback",
@@ -256,4 +363,5 @@ __all__ = [
     "parameter",
     "trend_ema",
     "usable",
+    "volume_expansion_flow",
 ]

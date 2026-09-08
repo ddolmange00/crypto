@@ -32,6 +32,8 @@ def _spec() -> StrategySpec:
         strategy_id="L4_scalp3m_mr_scalp",
         label="Native 3m closed-rejection mean reversion",
         family="level",
+        variant="scalp3m_band_rejection",
+        mechanism="테스트 픽스처 — 실 무기가 아니다.",
         style="scalp",
         detector_ids=("scalp3m_closed_band_rejection",),
         blueprint_id="L4_SCALP3M_MR_SCALP_V1",

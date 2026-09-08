@@ -8,9 +8,11 @@ from auto_trade.strategy.primitives import ema_lookback
 from auto_trade.strategy.spec import (
     CandleRequirement,
     DerivedOrgan,
+    EvidenceStatus,
     GapPolicy,
     OrganCutoffPolicy,
     OrganRequirement,
+    StrategyFamily,
     StrategySpec,
     StrategyState,
 )
@@ -31,7 +33,12 @@ _M15_REQUIRED_BARS = max(_KELTNER_EMA_BARS, wilder_adx_lookback(14) + 1)
 SPEC = StrategySpec(
     strategy_id="RF1_band_fade_scalp",
     label="Range band-fade scalp (Keltner/RSI re-entry + VWAP sigma reversion)",
-    family="level",
+    family=StrategyFamily.STRUCTURE_RECLAIM_FAILED_BREAK,
+    variant="keltner_vwap_band_fade",
+    mechanism=(
+        "켈트너/VWAP ±2σ 밴드 밖 확장이 소진되어 밴드 안으로 재진입하면 그 확장은 실패이고 기준가로 회귀한다."
+    ),
+    evidence_status=EvidenceStatus.OPERATIONAL,
     style="scalp",
     detector_ids=(
         "rf1_keltner_rsi_band_reentry",

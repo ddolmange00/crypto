@@ -52,6 +52,51 @@ class FieldValueKind(str, Enum):
     NUMBER = "number"
 
 
+class StrategyFamily(str, Enum):
+    """무기가 노리는 **엣지 패밀리** — DESIGN_V2_REBUILD §6 의 4 패밀리 + 연구 가설 1.
+
+    이 값은 "무엇을 노리는 무기인가"를 말하는 **분류 라벨**이지 식별자가 아니다. 성과 계보를
+    지는 durable key 는 ``strategy_id``·``blueprint_id``·``detector_id``·``style`` 이고
+    (calibration 셀 키 = ``(strategy_id, regime, side, style)``, ``learn/calibration.py``),
+    ``family`` 는 그 어느 키에도 들어가지 않는다 — 그래서 재분류가 과거 성적표를 끊지 않는다.
+
+    구 문자열 10 종(breakout/momentum/momentum_burst/trend_pullback/trend_breakdown/
+    chart_pattern/level/positioning_fade/options_positioning/liquidity_reversal)은 이 도메인으로
+    폐기·흡수됐다: 그 10 종은 "무기 이름을 한 번 더 쓴 것"에 가까워 패밀리 단위 가설·실험을
+    지지하지 못했다(같은 메커니즘이 3~4 개 라벨로 흩어짐).
+
+    ``EXECUTION_RESEARCH`` 는 현재 무기 0 개다(§6 "연구 가설" 행 — 호가 불균형 마이크로).
+    도메인에 미리 두는 이유는 S12 집행 개선 근거가 무기로 승격될 때 라벨을 새로 만들지 않기
+    위해서다.
+    """
+
+    #: ① 추세 지속·변동성 확장 — 방향 지속·확장 구간에서 비용보다 큰 이동.
+    TREND_CONTINUATION_EXPANSION = "trend_continuation_expansion"
+    #: ② 구조 회복·실패한 돌파의 회귀 — 이탈 후 회복 = 지속 실패.
+    STRUCTURE_RECLAIM_FAILED_BREAK = "structure_reclaim_failed_break"
+    #: ③ 심볼 간 상대 움직임 — BTC/동종 대비 상대 움직임의 후속 정보. (현재 무기 0)
+    CROSS_SYMBOL_RELATIVE = "cross_symbol_relative"
+    #: ④ 포지셔닝·펀딩 불균형 — 과밀 포지션·비용·청산 압력의 조건부 기회.
+    POSITIONING_FUNDING_IMBALANCE = "positioning_funding_imbalance"
+    #: (연구 가설) 호가 불균형 마이크로 — 집행 개선 근거로만 제한. (현재 무기 0)
+    EXECUTION_RESEARCH = "execution_research"
+
+
+class EvidenceStatus(str, Enum):
+    """무기 선언이 **어디까지 증명된 것인지** — DESIGN_V2_REBUILD §6 의 3 구분.
+
+    올려 적는 것이 곧 거짓 보고이므로 상향은 증거 파일(``evidence_ref``)을 요구한다
+    (boot invariant 9). 소표본은 INCONCLUSIVE 이지 승격도 삭제 사유도 아니다(§12-3).
+    """
+
+    #: 동작 검증 — 계약·배선·단위 테스트가 통과했다. 성과 주장 없음.
+    OPERATIONAL = "operational"
+    #: 연구 채택 — 문헌·리플레이 실험이 가설을 지지해 채택했다. 라이브 성과 주장 아님.
+    RESEARCH_ADOPTED = "research_adopted"
+    #: 성과 승격 — 보존된 평가 구간의 실측 성적으로 승격됐다.
+    PERFORMANCE_PROMOTED = "performance_promoted"
+
+
 class DerivedOrgan(str, Enum):
     TREND = "trend"
     BAR_FLOW = "bar_flow"
@@ -284,9 +329,26 @@ class StrategySpec:
     # reinterpret its final ``disabled_reason`` argument as a macro declaration.
     macro_requirements: Tuple[MacroRequirement, ...] = ()
     organ_requirements: Tuple[OrganRequirement, ...] = ()
+    #: 패밀리 안에서 이 무기가 무엇을 달리 하는가 (S08). 같은 패밀리 안에서 유일해야 한다
+    #: (boot invariant 9) — 두 무기가 같은 변주명을 달면 "무엇을 비교 중인지"가 사라진다.
+    variant: str = ""
+    #: 엣지 메커니즘 1 문장. 사람이 읽는 가설 선언이지 런타임이 분기하는 값이 아니다.
+    mechanism: str = ""
+    #: 이 선언이 어디까지 증명된 것인가. 기본값은 가장 약한 주장(동작 검증)이다.
+    evidence_status: EvidenceStatus = EvidenceStatus.OPERATIONAL
+    #: ``OPERATIONAL`` 을 넘는 주장의 근거 경로(세션 결과 파일). 상향 시 필수(invariant 9).
+    evidence_ref: str = ""
 
     def __post_init__(self) -> None:
-        for name in ("strategy_id", "label", "family", "style", "blueprint_id"):
+        for name in (
+            "strategy_id",
+            "label",
+            "family",
+            "style",
+            "blueprint_id",
+            "variant",
+            "mechanism",
+        ):
             object.__setattr__(self, name, _required(getattr(self, name), name))
         detector_ids = tuple(_required(value, "detector_id") for value in self.detector_ids)
         if not detector_ids:
@@ -336,6 +398,10 @@ class StrategySpec:
             raise ValueError(
                 "macro_requirements and CROSS_ASSET_MACRO required_evidence must be declared together"
             )
+        if not isinstance(self.evidence_status, EvidenceStatus):
+            raise ValueError("evidence_status must be an EvidenceStatus")
+        if not isinstance(self.evidence_ref, str):
+            raise ValueError("evidence_ref must be a string")
         if not isinstance(self.disabled_reason, str):
             raise ValueError("disabled_reason must be a string")
         disabled_reason = self.disabled_reason.strip()
@@ -383,16 +449,19 @@ class StrategySpec:
         object.__setattr__(self, "macro_requirements", macro_requirements)
         object.__setattr__(self, "organ_requirements", organ_requirements)
         object.__setattr__(self, "disabled_reason", disabled_reason)
+        object.__setattr__(self, "evidence_ref", self.evidence_ref.strip())
 
 
 __all__ = [
     "CandleRequirement",
     "DerivedOrgan",
+    "EvidenceStatus",
     "FieldValueKind",
     "GapPolicy",
     "MacroRequirement",
     "OrganCutoffPolicy",
     "OrganRequirement",
+    "StrategyFamily",
     "StrategyFieldRequirement",
     "StrategySpec",
     "StrategyState",

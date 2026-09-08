@@ -4,7 +4,14 @@ from auto_trade.observe.indicators import wilder_lookback
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
-from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
+from auto_trade.strategy.spec import (
+    CandleRequirement,
+    EvidenceStatus,
+    GapPolicy,
+    StrategyFamily,
+    StrategySpec,
+    StrategyState,
+)
 
 from .blueprint import TrendlineBounceDayBlueprint
 from .detectors import TrendlineBounceDetector
@@ -14,7 +21,12 @@ from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 SPEC = StrategySpec(
     strategy_id="L3_trendline_bounce_day",
     label="Projected trendline bounce and retest",
-    family="level",
+    family=StrategyFamily.TREND_CONTINUATION_EXPANSION,
+    variant="trendline_bounce",
+    mechanism=(
+        "투영 추세선 밴드에서 거부되고 볼륨이 받쳐 주면 그 추세선이 정의한 방향의 이동이 재개된다."
+    ),
+    evidence_status=EvidenceStatus.OPERATIONAL,
     style="day",
     detector_ids=("trendline_bounce_structure",),
     blueprint_id="L3_TRENDLINE_BOUNCE_DAY_V1",

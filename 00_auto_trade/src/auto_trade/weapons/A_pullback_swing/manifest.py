@@ -7,8 +7,10 @@ from auto_trade.strategy.primitives import ema_lookback
 from auto_trade.strategy.spec import (
     CandleRequirement,
     DerivedOrgan,
+    EvidenceStatus,
     GapPolicy,
     OrganRequirement,
+    StrategyFamily,
     StrategySpec,
     StrategyState,
 )
@@ -28,7 +30,12 @@ _TREND_SLOW_EMA_BARS = ema_lookback(_TREND_SLOW_EMA)
 SPEC = StrategySpec(
     strategy_id="A_pullback_swing",
     label="Trend pullback swing",
-    family="trend_pullback",
+    family=StrategyFamily.TREND_CONTINUATION_EXPANSION,
+    variant="pullback_structure",
+    mechanism=(
+        "추세 안의 눌림이 구조 품질을 유지한 채 끝나면 추세는 같은 방향으로 지속된다."
+    ),
+    evidence_status=EvidenceStatus.OPERATIONAL,
     style="swing",
     detector_ids=("pullback_structure", "trend_continuation_quality"),
     blueprint_id="A_PULLBACK_SWING_V1",

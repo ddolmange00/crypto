@@ -4,7 +4,14 @@ from auto_trade.observe.indicators import wilder_lookback
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
-from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
+from auto_trade.strategy.spec import (
+    CandleRequirement,
+    EvidenceStatus,
+    GapPolicy,
+    StrategyFamily,
+    StrategySpec,
+    StrategyState,
+)
 
 from .blueprint import NakedPocMagnetScalpBlueprint
 from .detectors import NakedPocMagnetDetector
@@ -14,7 +21,12 @@ from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 SPEC = StrategySpec(
     strategy_id="L2_naked_poc_magnet_scalp",
     label="Untouched UTC-session POC magnet",
-    family="level",
+    family=StrategyFamily.STRUCTURE_RECLAIM_FAILED_BREAK,
+    variant="naked_poc_magnet",
+    mechanism=(
+        "미방문 세션 POC 는 미체결 거래가 남은 자석이라 그 쪽으로 이탈한 가격이 반전봉과 함께 회귀한다."
+    ),
+    evidence_status=EvidenceStatus.OPERATIONAL,
     style="scalp",
     detector_ids=("naked_poc_magnet_reversal",),
     blueprint_id="L2_NAKED_POC_MAGNET_SCALP_V1",

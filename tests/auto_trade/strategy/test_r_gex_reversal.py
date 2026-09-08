@@ -36,7 +36,7 @@ from auto_trade.strategy.confluence import combine_detections
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
 from auto_trade.strategy.manifest import validate_arsenal
 from auto_trade.strategy.models import AnchorKind, Side
-from auto_trade.strategy.spec import StrategyState
+from auto_trade.strategy.spec import StrategyFamily, StrategyState
 from auto_trade.weapons.R_gex_reversal_scalp.blueprint import GexReversalScalpBlueprint
 from auto_trade.weapons.R_gex_reversal_scalp import (
     MIN_SECONDS_TO_EXPIRY,
@@ -602,7 +602,10 @@ def test_the_spec_declares_no_field_requirement_for_the_pin() -> None:
     """The pin is a typed FACT, not an Observed field — declaring one would fail every cell."""
     spec = assembly().strategy_registry.require("R_gex_reversal_scalp")
     assert spec.field_requirements == ()
-    assert spec.family == "options_positioning"
+    # S08 재분류: 구 "options_positioning" 은 ④ 포지셔닝·펀딩 불균형에 흡수됐다(같은 메커니즘 —
+    # 만기 옵션 포지셔닝이 만드는 조건부 되돌림). strategy_id/style 은 동결이라 계보는 그대로다.
+    assert spec.family == StrategyFamily.POSITIONING_FUNDING_IMBALANCE.value
+    assert spec.variant == "gex_expiry_pin_fade"
     # style = the HOLDING HORIZON (up to a 24h option clock), not the legacy id's "scalp".
     assert spec.style == "day"
     assert spec.allowed_regimes == frozenset({MarketRegime.RANGE, MarketRegime.TRANSITION})

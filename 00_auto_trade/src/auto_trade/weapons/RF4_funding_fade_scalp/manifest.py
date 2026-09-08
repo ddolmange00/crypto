@@ -23,9 +23,11 @@ from auto_trade.strategy.primitives import ema_lookback
 from auto_trade.strategy.spec import (
     CandleRequirement,
     DerivedOrgan,
+    EvidenceStatus,
     FieldValueKind,
     GapPolicy,
     OrganRequirement,
+    StrategyFamily,
     StrategyFieldRequirement,
     StrategySpec,
     StrategyState,
@@ -45,7 +47,12 @@ _H1_EMA_BARS = ema_lookback(_EMA_SLOW_PERIOD)
 SPEC = StrategySpec(
     strategy_id="RF4_funding_fade_scalp",
     label="Extreme-funding contrarian fade scalp (weak 1h trend)",
-    family="positioning_fade",
+    family=StrategyFamily.POSITIONING_FUNDING_IMBALANCE,
+    variant="funding_contrarian",
+    mechanism=(
+        "펀딩이 극단인데 1h 추세가 약하면 그 비용은 추세 대가가 아니라 과밀 포지션의 대가이므로 과밀측을 페이드한다."
+    ),
+    evidence_status=EvidenceStatus.OPERATIONAL,
     style="scalp",
     detector_ids=("rf4_funding_contrarian_fade",),
     blueprint_id="RF4_FUNDING_FADE_SCALP_V1",

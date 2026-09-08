@@ -450,3 +450,23 @@ def test_bm2_threshold_guards_state_how_far_the_frame_was_from_the_dial() -> Non
     band = _guard_trace(structure, _context(inside, _vols(), _RISING_H1))
     assert band.reason_for(structure.detector_id) == "no_band_close_beyond_edge"
     assert band.margin_for(structure.detector_id) is None
+
+
+def test_bm2_volume_gate_is_judged_before_the_strength_dials_are_read() -> None:
+    """Codex S08 review (S2): the merged VOLUME_FLOW organ must keep the pre-merge evaluation
+    order — a trigger bar below the volume floor abstains with ``volume_expansion_below_min``
+    even when the strength dial is out of range (0.0 is excluded by the open lower bound).
+    Reading the dial first would raise ``DetectorConfigurationError`` instead of abstaining,
+    changing the census and the detector's contract for the same frame."""
+    from auto_trade.strategy.detector import DetectorConfigurationError
+
+    flow = VolatilityContractionFlowDetector()
+    bad_dial = _spec(bm2_flow_strength_base=0.0)
+    below_floor = _guard_trace(flow, _context(_long_closes(), _vols(110.0), _RISING_H1, spec=bad_dial))
+    assert below_floor.reason_for(flow.detector_id) == "volume_expansion_below_min"
+    assert below_floor.margin_for(flow.detector_id) == pytest.approx(110.0 / (1.5 * 100.0))
+
+    # once the gate passes, the same out-of-range dial is still refused — the order changed, not
+    # the validation
+    with pytest.raises(DetectorConfigurationError):
+        flow.evaluate(_context(_long_closes(), _vols(320.0), _RISING_H1, spec=bad_dial))

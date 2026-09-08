@@ -4,7 +4,14 @@ from auto_trade.observe.indicators import wilder_lookback
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
-from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
+from auto_trade.strategy.spec import (
+    CandleRequirement,
+    EvidenceStatus,
+    GapPolicy,
+    StrategyFamily,
+    StrategySpec,
+    StrategyState,
+)
 
 from .blueprint import FVGReclaimDayBlueprint
 from .detectors import FVGReclaimDetector
@@ -14,7 +21,12 @@ from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 SPEC = StrategySpec(
     strategy_id="L1_fvg_reclaim_day",
     label="Closed-candle FVG reclaim",
-    family="level",
+    family=StrategyFamily.STRUCTURE_RECLAIM_FAILED_BREAK,
+    variant="fvg_reclaim",
+    mechanism=(
+        "미소진 FVG 를 이탈했다가 종가로 되찾으면 그 이탈이 실패였다는 뜻이고 가격은 되찾은 쪽으로 회귀한다."
+    ),
+    evidence_status=EvidenceStatus.OPERATIONAL,
     style="day",
     detector_ids=("fvg_reclaim_structure",),
     blueprint_id="L1_FVG_RECLAIM_DAY_V1",

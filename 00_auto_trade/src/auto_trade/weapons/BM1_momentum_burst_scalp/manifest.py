@@ -8,8 +8,10 @@ from auto_trade.strategy.models import EvidenceGroup
 from auto_trade.strategy.spec import (
     CandleRequirement,
     DerivedOrgan,
+    EvidenceStatus,
     GapPolicy,
     OrganRequirement,
+    StrategyFamily,
     StrategySpec,
     StrategyState,
 )
@@ -22,7 +24,12 @@ from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 SPEC = StrategySpec(
     strategy_id="BM1_momentum_burst_scalp",
     label="Controlled M15 momentum impulse",
-    family="momentum",
+    family=StrategyFamily.TREND_CONTINUATION_EXPANSION,
+    variant="momentum_burst_flow",
+    mechanism=(
+        "봉 형상 밴드 안에서 절제된 15m 임펄스는 흐름이 실릴 때 임펄스 방향으로 확장을 이어간다."
+    ),
+    evidence_status=EvidenceStatus.OPERATIONAL,
     style="scalp",
     detector_ids=("bm1_m15_trend_momentum", "bm1_m15_volume_flow"),
     blueprint_id="BM1_MOMENTUM_BURST_SCALP_V1",

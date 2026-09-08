@@ -2,7 +2,7 @@ import pytest
 
 from auto_trade.strategy.models import EvidenceGroup
 from auto_trade.strategy.registry import StrategyRegistry
-from auto_trade.strategy.spec import StrategySpec, StrategyState
+from auto_trade.strategy.spec import StrategyFamily, StrategySpec, StrategyState
 from tests.auto_trade.weapon_fixtures import all_blueprints, assembly
 
 
@@ -10,7 +10,9 @@ def _spec(**overrides):
     values = {
         "strategy_id": "A_pullback_swing",
         "label": "Trend pullback swing",
-        "family": "A_trend",
+        "family": StrategyFamily.TREND_CONTINUATION_EXPANSION,
+        "variant": "pullback_structure",
+        "mechanism": "테스트 픽스처 — 실 무기가 아니다.",
         "style": "swing",
         "detector_ids": ("pullback_structure",),
         "blueprint_id": "A_PULLBACK_SWING_V1",
@@ -112,3 +114,68 @@ def test_discovered_rosters_have_exact_strategy_blueprint_pairs() -> None:
     assert {spec.strategy_id: spec.blueprint_id for spec in strategies.specs} == expected
     for strategy_id, blueprint_id in expected.items():
         assert blueprints.require_exact(strategy_id, blueprint_id).blueprint_id == blueprint_id
+
+
+def test_specs_in_family_groups_the_roster_and_fails_closed_on_an_unknown_family() -> None:
+    """패밀리 조회는 상태를 섞지 않고, 도메인 밖 값에는 빈 결과가 아니라 예외를 낸다 (S08)."""
+    strategies = assembly().strategy_registry
+
+    continuation = strategies.specs_in_family(
+        StrategyFamily.TREND_CONTINUATION_EXPANSION
+    )
+    reclaim = strategies.specs_in_family(StrategyFamily.STRUCTURE_RECLAIM_FAILED_BREAK)
+    positioning = strategies.specs_in_family(
+        StrategyFamily.POSITIONING_FUNDING_IMBALANCE
+    )
+
+    assert {spec.strategy_id for spec in continuation} == {
+        "B_breakout_day",
+        "A5_htf_day_pullback",
+        "A6_breakdown_short_swing",
+        "A_pullback_swing",
+        "L3_trendline_bounce_day",
+        "BM1_momentum_burst_scalp",
+        "BM2_vol_contraction_scalp",
+        "BM3_day5m_transition_day",
+        "C2_bear_continuation_swing",
+    }
+    assert {spec.strategy_id for spec in reclaim} == {
+        "L1_fvg_reclaim_day",
+        "S_sweep_reversal_swing",
+        "L2_naked_poc_magnet_scalp",
+        "L4_scalp3m_mr_scalp",
+        "RF1_band_fade_scalp",
+        "C1_topping_reversal_swing",
+    }
+    assert {spec.strategy_id for spec in positioning} == {
+        "RF3_crowd_fade_scalp",
+        "RF4_funding_fade_scalp",
+        "RF6_lsr_flat_funding_scalp",
+        "R_gex_reversal_scalp",
+    }
+    # 4 패밀리가 로스터 전수를 정확히 덮는다(누락·중복 0).
+    assert len(continuation) + len(reclaim) + len(positioning) == len(strategies.specs)
+
+    # 무기 0 인 패밀리는 정상적으로 빈 튜플, 도메인 밖 값은 조용한 빈 결과가 아니라 실패다.
+    assert strategies.specs_in_family(StrategyFamily.CROSS_SYMBOL_RELATIVE) == ()
+    assert strategies.specs_in_family(StrategyFamily.EXECUTION_RESEARCH) == ()
+    assert strategies.specs_in_family("trend_continuation_expansion") == continuation
+    with pytest.raises(KeyError, match="unknown strategy family"):
+        strategies.specs_in_family("momentum_burst")
+
+
+def test_specs_in_family_does_not_filter_by_state() -> None:
+    """패밀리는 분류축이지 권한축이 아니다 — 관측 전용 무기가 조용히 빠지면 감사가 거짓이 된다."""
+    strategies = assembly().strategy_registry
+    entering = {spec.strategy_id for spec in strategies.entering_specs}
+    passive = {spec.strategy_id for spec in strategies.passive_specs}
+
+    continuation = {
+        spec.strategy_id
+        for spec in strategies.specs_in_family(
+            StrategyFamily.TREND_CONTINUATION_EXPANSION
+        )
+    }
+
+    assert continuation & entering
+    assert continuation & passive

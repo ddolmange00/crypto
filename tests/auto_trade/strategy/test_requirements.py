@@ -41,6 +41,8 @@ def _spec(**overrides) -> StrategySpec:
         "strategy_id": "requirements",
         "label": "Requirements",
         "family": "test",
+        "variant": "test_variant",
+        "mechanism": "테스트 픽스처 — 실 무기가 아니다.",
         "style": "day",
         "detector_ids": ("probe",),
         "blueprint_id": "REQUIREMENTS_V1",

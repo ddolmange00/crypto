@@ -46,7 +46,6 @@ from auto_trade.strategy.models import (
     SignalDetection,
 )
 from auto_trade.strategy.pattern_primitives import (
-    prior_window_mean_volume,
     supertrend_lookback,
     warmed_supertrend,
     warmed_wilder_atr,
@@ -62,6 +61,7 @@ from auto_trade.strategy.primitives import (
     parameter,
     trend_ema,
     usable,
+    volume_expansion_flow,
 )
 
 
@@ -430,45 +430,34 @@ class SupertrendFlipVolumeDetector:
         if setup is None:
             return None
 
-        baseline = prior_window_mean_volume(setup.bars, config.vol_period)
-        if baseline is None or baseline <= 0:
-            return abstain(context, "volume_baseline_unavailable")
-        trigger = setup.trigger
-        volume_minimum = config.vol_mult * baseline
-        if trigger.volume < volume_minimum:
-            return abstain(
-                context,
-                "volume_expansion_below_min",
-                margin=trigger.volume / volume_minimum if volume_minimum > 0 else None,
-            )
-        rvol = trigger.volume / baseline
-
-        return detection(
+        # 공용 VOLUME_FLOW 장기(S08 병합, BM2 와 1:1 동일 본문이었다). 계보를 지는 것은 전부
+        # 여기서 인자로 넘어간다 — detector_id · 가드 코드명(primitives 안에 그대로 고정) ·
+        # facts/reason/invalidation 문자열 · 다이얼. strength 형상(바닥 + 초과 RVOL) 다이얼은
+        # 무기 파일에서 읽는다(하드코드 0.55/0.45 승격 N9/N10 · AST 인구조사 가시성 유지 ·
+        # fingerprint 결정론 때문에 _Config 밖에서 읽는다).
+        return volume_expansion_flow(
             context,
             detector_id=self.detector_id,
             side=setup.side,
             group=self.evidence_group,
-            # strength 형상(바닥 + 초과 RVOL) 다이얼 — 하드코드 0.55/0.45 승격(N9/N10,
-            # fingerprint 결정론 때문에 _Config 밖에서 읽는다).
-            strength=clamp01(
-                parameter(context, "bm3_flow_strength_base", 0.55, lower=0.0, upper=1.0)
-                + parameter(context, "bm3_flow_strength_span", 0.45, lower=0.0, upper=1.0)
-                * min((rvol - config.vol_mult) / config.vol_mult, 1.0)
+            bars=setup.bars,
+            trigger=setup.trigger,
+            vol_period=config.vol_period,
+            vol_mult=config.vol_mult,
+            # lazy: read after the volume gate (pre-merge order) — below-floor frames abstain
+            # before an out-of-range dial can raise.
+            strength_base=lambda: parameter(
+                context, "bm3_flow_strength_base", 0.55, lower=0.0, upper=1.0
+            ),
+            strength_span=lambda: parameter(
+                context, "bm3_flow_strength_span", 0.45, lower=0.0, upper=1.0
             ),
             reliability=config.flow_reliability,
-            facts={
-                "event": "closed_5m_supertrend_flip_volume_expansion",
-                "volume_baseline": baseline,
-                "volume_baseline_statistic": "prior_window_mean",
-                "volume_baseline_bars": config.vol_period,
-                "volume_baseline_excludes_trigger": True,
-                "trigger_volume": trigger.volume,
-                "rvol": rvol,
-                "volume_mult": config.vol_mult,
-                "trigger_close_time": trigger.close_time.isoformat(),
-            },
-            reason=f"the Supertrend flip bar expanded volume {rvol:.2f}x above the prior-window baseline",
-            anchor_id=None,
+            event="closed_5m_supertrend_flip_volume_expansion",
+            reason_template=(
+                "the Supertrend flip bar expanded volume {rvol:.2f}x above the "
+                "prior-window baseline"
+            ),
             invalidation_hint="the Supertrend flip lacks confirming relative volume",
             expires_at=setup.expires_at,
         )

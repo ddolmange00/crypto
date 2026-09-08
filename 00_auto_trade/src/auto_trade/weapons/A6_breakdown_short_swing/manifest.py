@@ -24,9 +24,11 @@ from auto_trade.strategy.primitives import ema_lookback
 from auto_trade.strategy.spec import (
     CandleRequirement,
     DerivedOrgan,
+    EvidenceStatus,
     FieldValueKind,
     GapPolicy,
     OrganRequirement,
+    StrategyFamily,
     StrategyFieldRequirement,
     StrategySpec,
     StrategyState,
@@ -54,7 +56,12 @@ _LOOKBACK_4H = max(50, ema_lookback(_EMA_SLOW_4H))
 SPEC = StrategySpec(
     strategy_id="A6_breakdown_short_swing",
     label="Direction-symmetric EMA pullback rejection and continuation",
-    family="trend_breakdown",
+    family=StrategyFamily.TREND_CONTINUATION_EXPANSION,
+    variant="breakdown_short_structure",
+    mechanism=(
+        "1h 추세 방향으로 15m EMA 가 거부된 뒤의 종가 이탈은 그 추세의 재개다(부호대칭이라 롱·숏 같은 커널)."
+    ),
+    evidence_status=EvidenceStatus.OPERATIONAL,
     style="swing",
     detector_ids=("a6_breakdown_short_structure", "a6_breakout_long_structure"),
     blueprint_id="A6_BREAKDOWN_SHORT_SWING_V1",

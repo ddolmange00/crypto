@@ -6,7 +6,10 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Tuple
 
-from auto_trade.strategy.spec import StrategySpec, StrategyState
+from auto_trade.strategy.spec import StrategyFamily, StrategySpec, StrategyState
+
+
+_FAMILY_VALUES = frozenset(item.value for item in StrategyFamily)
 
 
 @dataclass(frozen=True)
@@ -81,6 +84,22 @@ class StrategyRegistry:
         return tuple(
             spec for spec in self.specs if spec.state is StrategyState.DISABLED_MAINTENANCE
         )
+
+    def specs_in_family(self, family: StrategyFamily | str) -> Tuple[StrategySpec, ...]:
+        """이 패밀리에 속한 spec 전부 — 상태 무관, 선언 순서 그대로 (S08).
+
+        패밀리는 "무엇을 노리는 무기인가"의 분류축이므로 상태(ACTIVE/PASSIVE)로 미리 거르지
+        않는다. 진입 권한을 묻는 자리는 :attr:`entering_specs` 와 교집합을 취한다 — 여기서
+        상태를 섞으면 패밀리 단위 실험이 관측 중인 무기를 조용히 빠뜨린다(C8 와 같은 함정).
+
+        빈 튜플은 정상이다(``CROSS_SYMBOL_RELATIVE`` 는 현재 무기 0). 반대로 도메인 밖 값은
+        조용한 빈 결과가 아니라 즉시 실패다 — 오타 하나가 "그 패밀리엔 무기가 없다"로 둔갑하면
+        패밀리 감사가 통째로 거짓이 된다.
+        """
+        value = family.value if isinstance(family, StrategyFamily) else str(family).strip()
+        if value not in _FAMILY_VALUES:
+            raise KeyError(f"unknown strategy family: {value!r}")
+        return tuple(spec for spec in self.specs if spec.family == value)
 
     def require(self, strategy_id: str) -> StrategySpec:
         try:

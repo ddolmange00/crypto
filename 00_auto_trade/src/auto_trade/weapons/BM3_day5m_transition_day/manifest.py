@@ -7,8 +7,10 @@ from auto_trade.strategy.pattern_primitives import supertrend_lookback, wilder_l
 from auto_trade.strategy.spec import (
     CandleRequirement,
     DerivedOrgan,
+    EvidenceStatus,
     GapPolicy,
     OrganRequirement,
+    StrategyFamily,
     StrategySpec,
     StrategyState,
 )
@@ -27,7 +29,12 @@ from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 SPEC = StrategySpec(
     strategy_id="BM3_day5m_transition_day",
     label="5m Supertrend transition (day)",
-    family="momentum_burst",
+    family=StrategyFamily.TREND_CONTINUATION_EXPANSION,
+    variant="supertrend_flip_flow",
+    mechanism=(
+        "5m 슈퍼트렌드 전환이 1h EMA 정렬과 볼륨 확장을 동반하면 그 방향으로 새 확장 구간이 열린다."
+    ),
+    evidence_status=EvidenceStatus.OPERATIONAL,
     style="day",
     detector_ids=("bm3_supertrend_flip_structure", "bm3_flip_volume_expansion"),
     blueprint_id="BM3_DAY5M_TRANSITION_DAY_V1",

@@ -4,7 +4,14 @@ from auto_trade.observe.indicators import wilder_lookback
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
-from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
+from auto_trade.strategy.spec import (
+    CandleRequirement,
+    EvidenceStatus,
+    GapPolicy,
+    StrategyFamily,
+    StrategySpec,
+    StrategyState,
+)
 
 from .blueprint import _ATR_PERIOD, BreakoutDayBlueprint
 from .detectors import (
@@ -18,7 +25,12 @@ from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 SPEC = StrategySpec(
     strategy_id="B_breakout_day",
     label="Accepted breakout retest",
-    family="breakout",
+    family=StrategyFamily.TREND_CONTINUATION_EXPANSION,
+    variant="breakout_acceptance",
+    mechanism=(
+        "레벨을 넘어선 뒤 그 위에서 수용(acceptance)된 돌파는 되돌림 리테스트에서 같은 방향으로 확장을 이어간다."
+    ),
+    evidence_status=EvidenceStatus.OPERATIONAL,
     style="day",
     detector_ids=("breakout_acceptance", "breakout_flow_quality"),
     blueprint_id="B_BREAKOUT_DAY_V1",

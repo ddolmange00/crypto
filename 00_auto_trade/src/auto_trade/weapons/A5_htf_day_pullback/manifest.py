@@ -8,9 +8,11 @@ from auto_trade.strategy.primitives import ema_lookback
 from auto_trade.strategy.spec import (
     CandleRequirement,
     DerivedOrgan,
+    EvidenceStatus,
     GapPolicy,
     OrganCutoffPolicy,
     OrganRequirement,
+    StrategyFamily,
     StrategySpec,
     StrategyState,
 )
@@ -36,7 +38,12 @@ _H1_EMA_BARS = ema_lookback(_EMA_SLOW_1H)
 SPEC = StrategySpec(
     strategy_id="A5_htf_day_pullback",
     label="HTF-aligned 15m pullback continuation (day)",
-    family="trend_pullback",
+    family=StrategyFamily.TREND_CONTINUATION_EXPANSION,
+    variant="htf_day_pullback",
+    mechanism=(
+        "1h EMA20/50 이 정렬된 추세에서 15m EMA20 되돌림이 끝나는 종가 돌파는 상위TF 방향의 지속 구간이다."
+    ),
+    evidence_status=EvidenceStatus.OPERATIONAL,
     style="day",
     detector_ids=("a5_pullback_breakout_structure", "a5_htf_trend_alignment"),
     blueprint_id="A5_HTF_DAY_PULLBACK_V1",

@@ -55,7 +55,9 @@ from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
 from auto_trade.strategy.spec import (
     CandleRequirement,
+    EvidenceStatus,
     GapPolicy,
+    StrategyFamily,
     StrategySpec,
     StrategyState,
 )
@@ -68,7 +70,12 @@ from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 SPEC = StrategySpec(
     strategy_id="R_gex_reversal_scalp",
     label="Expiry max-pain fade (sign-free options positioning)",
-    family="options_positioning",
+    family=StrategyFamily.POSITIONING_FUNDING_IMBALANCE,
+    variant="gex_expiry_pin_fade",
+    mechanism=(
+        "만기 근처 옵션 포지셔닝(max-pain)은 비패닉 변위를 핀 가격으로 되돌리는 압력을 만든다."
+    ),
+    evidence_status=EvidenceStatus.OPERATIONAL,
     # HOLDING HORIZON, honestly labelled: the thesis runs to the option's settlement — up to
     # ``gex_expiry_max_hours`` = 24h, i.e. ~96 M15 bars — which is a DAY horizon, not a scalp.
     # The label is load-bearing: ``risk/sizing`` reads ``style_base_r_<style>`` (scalp 0.005 vs day

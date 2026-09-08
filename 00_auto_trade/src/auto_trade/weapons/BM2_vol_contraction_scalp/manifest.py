@@ -11,8 +11,10 @@ from auto_trade.strategy.models import EvidenceGroup
 from auto_trade.strategy.spec import (
     CandleRequirement,
     DerivedOrgan,
+    EvidenceStatus,
     GapPolicy,
     OrganRequirement,
+    StrategyFamily,
     StrategySpec,
     StrategyState,
 )
@@ -31,7 +33,12 @@ from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 SPEC = StrategySpec(
     strategy_id="BM2_vol_contraction_scalp",
     label="Bollinger squeeze breakout scalp",
-    family="momentum_burst",
+    family=StrategyFamily.TREND_CONTINUATION_EXPANSION,
+    variant="vol_contraction_flow",
+    mechanism=(
+        "볼린저 스퀴즈(변동성 수축)가 상위TF 정렬 방향으로 종가 돌파되고 볼륨이 확장되면 변동성 확장 구간이 된다."
+    ),
+    evidence_status=EvidenceStatus.OPERATIONAL,
     style="scalp",
     detector_ids=("bm2_squeeze_breakout_structure", "bm2_squeeze_volume_expansion"),
     blueprint_id="BM2_VOL_CONTRACTION_SCALP_V1",

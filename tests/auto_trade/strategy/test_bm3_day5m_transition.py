@@ -503,3 +503,19 @@ def test_bm3_reports_how_far_the_volume_expansion_was_from_the_dial() -> None:
     absent = _guard_trace(structure, _context(_no_flip_m5(), _RISING_H1))
     assert absent.reason_for(structure.detector_id) == "no_supertrend_flip"
     assert absent.margin_for(structure.detector_id) is None
+
+
+def test_bm3_volume_gate_is_judged_before_the_strength_dials_are_read() -> None:
+    """Codex S08 review (S2): same contract as BM2 — the shared VOLUME_FLOW organ reads the
+    strength dials only after the volume floor, so a 110 < 1.2 x 100 frame abstains even when
+    ``bm3_flow_strength_base`` is out of range, and the dial is refused once the gate passes."""
+    from auto_trade.strategy.detector import DetectorConfigurationError
+
+    volume = SupertrendFlipVolumeDetector()
+    bad_dial = _spec(bm3_flow_strength_base=0.0)
+    assert (
+        _guard(volume, _context(_long_m5(110.0), _RISING_H1, spec=bad_dial))
+        == "volume_expansion_below_min"
+    )
+    with pytest.raises(DetectorConfigurationError):
+        volume.evaluate(_context(_long_m5(), _RISING_H1, spec=bad_dial))

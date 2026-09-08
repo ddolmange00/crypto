@@ -23,8 +23,10 @@ from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
 from auto_trade.strategy.spec import (
     CandleRequirement,
+    EvidenceStatus,
     FieldValueKind,
     GapPolicy,
+    StrategyFamily,
     StrategyFieldRequirement,
     StrategySpec,
     StrategyState,
@@ -38,7 +40,12 @@ from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 SPEC = StrategySpec(
     strategy_id="RF6_lsr_flat_funding_scalp",
     label="LSR crowd-extreme fade scalp (extracted funding-flat +EV pocket)",
-    family="positioning_fade",
+    family=StrategyFamily.POSITIONING_FUNDING_IMBALANCE,
+    variant="lsr_flat_funding",
+    mechanism=(
+        "롱숏비가 극단인데 펀딩이 평탄하면 그 편중은 비용으로 정산되지 않은 군중 편향이라 되돌림 대상이 된다."
+    ),
+    evidence_status=EvidenceStatus.OPERATIONAL,
     style="scalp",
     detector_ids=("rf6_lsr_flat_funding_fade",),
     blueprint_id="RF6_LSR_FLAT_FUNDING_SCALP_V1",

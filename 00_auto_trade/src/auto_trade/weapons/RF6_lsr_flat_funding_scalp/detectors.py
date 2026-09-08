@@ -47,6 +47,7 @@ from auto_trade.strategy.primitives import (
     abstain,
     candles,
     clamp01,
+    close_referenced_stop_band,
     detection,
     integer_parameter,
     parameter,
@@ -99,18 +100,6 @@ def _body_band(trigger: CandleBar) -> AnchorBand:
         trigger.close,
         max(trigger.open, trigger.close),
     )
-
-
-def _stop_band(trigger_close: float, buffer: float, side: Side) -> Optional[AnchorBand]:
-    # Legacy stop anchor is the entry close itself (SL = close -/+ k x ATR,
-    # long_short_ratio_signal.py:89,:123) — band mid carries the extreme, the
-    # far edge carries the boundary (RF1 PRIOR_STOP shape).
-    if side is Side.LONG:
-        boundary = trigger_close - buffer
-        if boundary <= 0:
-            return None
-        return AnchorBand(boundary, trigger_close, trigger_close)
-    return AnchorBand(trigger_close, trigger_close, trigger_close + buffer)
 
 
 @dataclass(frozen=True)
@@ -231,7 +220,7 @@ class LsrFlatFundingFadeDetector:
             excess = (short_extreme - lsr) / short_extreme
 
         buffer = atr * parameter(context, "rf6_stop_atr_mult", 1.0, lower=0.0, upper=5.0)
-        stop = _stop_band(trigger.close, buffer, side)
+        stop = close_referenced_stop_band(trigger.close, buffer, side)
         if stop is None:
             return abstain(context, "stop_nonpositive")
 

@@ -3456,3 +3456,31 @@ def test_zero_fallbacks_are_limited_to_explicit_counter_initializers():
     assert unexpected == []
     assert seen == set(allowed)
     assert len(occurrences) == len(allowed) == 11
+
+
+# ── 엣지 패밀리 라벨 (S08) — 데스크가 영어 원값을 노출하지 않는지 ──
+
+
+def test_every_strategy_family_has_a_korean_desk_label() -> None:
+    """``_FAMILY_KR`` 은 ``StrategyFamily`` 전수를 덮어야 한다.
+
+    ``strategy_roster`` 는 ``_FAMILY_KR.get(spec.family, spec.family)`` 로 읽으므로 키가 하나만
+    빠져도 화면에 영어 원값(``trend_continuation_expansion``)이 조용히 새어 나온다 — 라벨 사전은
+    한글 전용 계약이다(_WEAPON_KR 과 같은 규율). 반대로 폐기된 구 10 종 문자열이 남아 있으면
+    "그 패밀리가 아직 있다"는 거짓 정보가 된다.
+    """
+    import sys
+
+    sys.path.insert(0, "scripts/ops")
+    import desk_data
+
+    from auto_trade.app.composition import discover_weapon_manifests
+    from auto_trade.strategy.spec import StrategyFamily
+
+    declared = {item.value for item in StrategyFamily}
+    assert set(desk_data._FAMILY_KR) == declared
+    assert all(label.strip() for label in desk_data._FAMILY_KR.values())
+
+    # 실제 무기고가 선언한 패밀리도 전부 라벨을 얻는다(폴백 0).
+    for manifest in discover_weapon_manifests():
+        assert manifest.spec.family in desk_data._FAMILY_KR, manifest.strategy_id

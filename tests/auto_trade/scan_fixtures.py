@@ -333,6 +333,8 @@ def _fake_spec(strategy_id: str, detector_id: str, blueprint_id: str, *, family:
         strategy_id=strategy_id,
         label="Fake",
         family=family,
+        variant="fake_variant",
+        mechanism="테스트 픽스처 — 실 무기가 아니다.",
         style="swing",
         detector_ids=(detector_id,),
         blueprint_id=blueprint_id,

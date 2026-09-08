@@ -32,6 +32,8 @@ def _spec(
         strategy_id="A_pullback_swing",
         label="Trend pullback",
         family="A_trend",
+        variant="pullback_structure",
+        mechanism="테스트 픽스처 — 실 무기가 아니다.",
         style="swing",
         detector_ids=detector_ids,
         blueprint_id="A_PULLBACK_SWING_V1",

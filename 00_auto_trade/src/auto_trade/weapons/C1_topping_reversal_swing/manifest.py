@@ -4,7 +4,14 @@ from auto_trade.observe.indicators import wilder_lookback
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup, Side
-from auto_trade.strategy.spec import CandleRequirement, GapPolicy, StrategySpec, StrategyState
+from auto_trade.strategy.spec import (
+    CandleRequirement,
+    EvidenceStatus,
+    GapPolicy,
+    StrategyFamily,
+    StrategySpec,
+    StrategyState,
+)
 from auto_trade.weapons.C1_topping_reversal_swing.blueprint import ToppingReversalSwingBlueprint
 from auto_trade.weapons.C1_topping_reversal_swing.detectors import (
     DoubleBottomStructureDetector,
@@ -23,7 +30,12 @@ from auto_trade.weapons.C1_topping_reversal_swing.evaluators import (
 SPEC = StrategySpec(
     strategy_id="C1_topping_reversal_swing",
     label="Direction-symmetric reversal chart patterns",
-    family="chart_pattern",
+    family=StrategyFamily.STRUCTURE_RECLAIM_FAILED_BREAK,
+    variant="reversal_pattern_retest",
+    mechanism=(
+        "쌍봉·헤드앤숄더·웻지의 넥라인 이탈 후 리테스트는 추세 지속의 실패를 패턴 어휘로 표현한 것이다."
+    ),
+    evidence_status=EvidenceStatus.OPERATIONAL,
     style="swing",
     detector_ids=(
         "c1_double_top_structure",

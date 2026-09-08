@@ -36,9 +36,11 @@ from auto_trade.strategy.models import EvidenceGroup
 from auto_trade.strategy.spec import (
     CandleRequirement,
     DerivedOrgan,
+    EvidenceStatus,
     FieldValueKind,
     GapPolicy,
     OrganRequirement,
+    StrategyFamily,
     StrategyFieldRequirement,
     StrategySpec,
     StrategyState,
@@ -75,7 +77,12 @@ _POSITIONING_FRESHNESS = dict(
 SPEC = StrategySpec(
     strategy_id="RF3_crowd_fade_scalp",
     label="Crowd<->smart-money divergence fade scalp (robust-z extreme + taker flip)",
-    family="positioning_fade",
+    family=StrategyFamily.POSITIONING_FUNDING_IMBALANCE,
+    variant="crowd_top_divergence_fade",
+    mechanism=(
+        "군중과 스마트머니의 포지셔닝 괴리가 robust-z 극단에 닿고 테이커 흐름이 뒤집히면 과밀한 군중 쪽이 밀린다."
+    ),
+    evidence_status=EvidenceStatus.OPERATIONAL,
     style="scalp",
     detector_ids=("rf3_crowd_top_divergence_fade",),
     blueprint_id="RF3_CROWD_FADE_SCALP_V1",

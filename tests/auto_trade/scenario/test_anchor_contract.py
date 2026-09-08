@@ -50,6 +50,8 @@ def _spec() -> StrategySpec:
         strategy_id="L1_fvg_reclaim_day",
         label="FVG reclaim",
         family="level",
+        variant="fvg_reclaim",
+        mechanism="테스트 픽스처 — 실 무기가 아니다.",
         style="day",
         detector_ids=("fvg_structure",),
         blueprint_id="L1_FVG_RECLAIM_DAY_V1",
