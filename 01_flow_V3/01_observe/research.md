@@ -512,3 +512,132 @@ untouched holdout 전에는 이번 출력을 정확도 향상이나 매매 신�
   완료 증거는 repo에 남은 fixed-suffix prefix 독립성·부족 이력 기권·경계 테스트다. 시장 성과와
   적정 warm-up의 최종 경험적 평가는 Stage 2에서 한다.
 
+---
+
+## 2026-09-09 — S10 사전 지도: 패밀리 ③ RS vs lead-lag 분리 실험 (opus researcher, 읽기 전용 · HEAD `6990bde8`)
+
+# S10 사전 지도 — 패밀리 ③ RS vs lead-lag 분리 실험 (read-only, 코드 변경 0)
+
+**도구 제약 고지:** 이 세션은 Bash 비활성 → `git` 실행 불가. **HEAD `6990bde8`·브랜치 `feature/v2-rebuild` 는 미확인**(지시문 신뢰, 자체 검증 못 함). 아래 행번호는 전부 Read/Grep 실측이며, 동시 작업자 소유 경로(`P/replay/**`·`P/observe/builder.py`·`P/entry/**`·`P/weapons/**`·`P/app/{bootstrap,entry_execution,fees}.py`·`P/risk/models.py`)의 행번호는 **유동**으로 취급했다.
+
+**권위 확인:** `PHASE.md:21`(V2 rebuild 실행 중) → `01_flow_V3/PLAN.md:29-30`(S05 ✅ · S07 ✅ · S08 ✅ · S09 ✅ · **S10 미착수**) · 계약 = `DESIGN_V2_REBUILD.md:144`(패밀리 ③ 행) · `:269`(S10 행) · `:357`(§15.4 측정 사다리·Δℓ_d·α=0.0125).
+
+---
+
+## 1. S07 이후의 RS 기관 — 생산자→소비자 전수
+
+| # | 단계 | file:line | 사실 |
+|---|---|---|---|
+| 1 | 심볼 5 | `P/infra/config.py:14-21` | BTC/ETH/SOL/XRP/**BNB**, DOGE 제외 |
+| 2 | 심볼별 추출 | `P/observe/market_view.py:253-292` `build_market_view_input` | closed H1 봉 수익(1·4봉)·`gk_vol`(H1 GK)·H1/H4 EMA20/50 구조·taker delta |
+| 3 | 앵커 편향 | `:363-412` `resolve_bias` | H1∧H4 EMA 순서+기울기 일치 ∧ regime≠RANGE ∧ taker 부호 비모순 → up/down, 아니면 `neutral`+사유 |
+| 4 | RS 랭킹 | `:415-505` `relative_strength` | 값 = `(own_ret − anchor_ret)/gk_vol_own`, 지평 `RS_HORIZON_BARS=(1,4)` **H1 봉**(`:95`), 지평별 독립 랭킹→**프랙셔널 랭크 평균**, **전 지평 참여 심볼만**(`:486-497`), 봉 정렬 불일치·`gk_vol` 부재는 **제외**(`:470-475`) |
+| 5 | 앵커 고정 | `:81` `ANCHOR_SYMBOL="BTCUSDT"` | 다이얼 아님(주석 `:78-80`) |
+| 6 | 조립 | `:540-576` `build_market_view` | `MarketView(btc_bias, rs_rank, inputs_active, reasons, revision, rs_inputs)` — **선별 표 폐기됨**(`:549-553`, 구 표는 A/B 용 `LegacyMembershipPolicy.selected` 에만) |
+| 7 | durable 원장 | `rs_inputs` = `:508-537` → `market_view_json` (`P/infra/observation_snapshots.py:147,218,285,306-332`) | 심볼별 `returns{1,4}`·`gk_vol`·`h1_close_time`(ISO) + 제외 심볼도 기록 = **S10 회귀 입력의 좌표가 이미 durable** |
+| 8 | 발행 seam | `:582-623` 홀더 + `SHARED_MARKET_VIEW_HOLDER` | 프로세스 1개 최신 view |
+| 9 | 소비 = **μ tilt 뿐** | `P/app/opportunity_gate.py:674-717` `_resolve_market_view`(**fail-open**, `None`=tilt 없음) → `P/risk/joint_allocation.py:1579-1616` | 멤버십 배제·고정 예산 **없음**(S07 폐기) |
+| 10 | 계수 | `P/risk/joint_allocation.py:1436-1500` `conditional_mu_adjustment` · 기본 0.0 (`:1571`) · 다이얼 등록 `P/infra/config.py:302`, 범위 `[-1,1]` `:521`, 주입 `P/app/bootstrap.py:1580-1581` | 방향점수 ∈[-1,+1] = rank→`1−2(rank−1)/(peers−1)` × side부호, 앵커는 bias 부호. **스케일만 미측정 → S10 지목**(주석 `:1471`) |
+| 11 | Desk·리포트 소비자 | `scripts/ops/crypto_desk.py:1728-1730,1910` · `scripts/ops/desk_data.py:192` · `scripts/ops/desk/opportunity.js:391,1085` · `scripts/analysis/daily_self_review.py:961-1024,2141-2158,2460-2476`(임계 `MARKET_VIEW_INPUTS_FLOOR=0.5` `:123,133`) | tilt 계수를 0 이 아닌 값으로 바꾸면 **표시 계약은 안 깨지나**(구 defer 코드는 이미 폐기), "RS 가 배분을 움직인다"는 서술이 처음 참이 된다 |
+| 12 | 관리층 | `P/manage/disqualifiers.py:91,205,509` · `P/manage/service.py:781` | `structure_direction`/`held_structure_direction` **헬퍼만** 재사용 — bias·RS 소비 0 |
+
+---
+
+## 2. lead-lag 기관 — 현존 부품과 부재
+
+| 항목 | 판정 | 근거 |
+|---|---|---|
+| BTC→알트 **지연 교차상관** | **부재**(검사 범위: `P/**` grep `lead|lag|pearson|corr`) | 유일한 lag 코드는 매크로 전용(아래) |
+| 2변량 Pearson+β+최적 lag | **존재하나 매크로↔심볼 전용** | `P/observe/macro_relation.py:130-141`(`_pearson`), `:144-195`(`_estimate`: β=cov/var, 잔차 z, `best_lag`) · 입력 = `MacroObservationRow`×crypto mark 페어(`:121-128`), 창 3일·최소표본 20·`DEFAULT_MAX_LAG_STEPS=3`(`:28-30`) |
+| ⚠️ 그 lag 선택식의 결함 | **S10 이 그대로 베끼면 안 됨** | `:173-181` — `max|corr|` 로 lag 선택, **선택 보정·CI·유의성 없음**. 격자 K개에서 최대치를 고르면 편향(§15.4 다중시험) |
+| 심볼 간 **동기 패널** 생성기 | **존재(재사용)** | `P/risk/joint_allocation.py:199-239` `synchronized_samples`(모든 심볼이 읽힌 좌표만, 결측 보간 0, 중복 raise) |
+| **공통 beta 제거** 부품 | **부분 존재** | Σ̂ = `:423-533` `estimate_covariance`(Ledoit-Wolf 2004 원식 + PSD 투영 `:699`) → `covariance(i,BTC)/covariance(BTC,BTC)` 로 β 산출 가능. **회귀·잔차 산출기는 부재** — 매크로판(`macro_relation.py:164-171`)은 심볼쌍에 배선돼 있지 않다 |
+| 표본 자기상관 할인 | **존재** | `:242-283` `effective_sample_size`(AR(1) `n(1−a)/(1+a)`) — CI 분모로 재사용 |
+| 라이브 mark 패널 | **존재·PIT 정직** | `P/infra/observation_snapshots.py:417-460` `marks_by_tick`(`tick_as_of` 동일 좌표 + `captured_at ≤ until` 이중 절단) |
+| 라이브 창 한계 | **3일** | `observation_snapshots.py:65` `retention_window_sec=259200.0` · 프룬 `P/app/scan.py:1846-1850,1941-1945` · 상시 Σ̂ 창 `P/app/bootstrap.py:655`(NORMAL 3d) / `:667`(STRESS 6h, **선언값·미측정** 주석 `:659-666`) |
+| 리플레이 아카이브 | **적합**(§6) | 4심볼×6TF×5년 |
+
+---
+
+## 3. 두 가설의 조작적 정의 (기존 수량만으로)
+
+| 축 | **H_RS** (횡단면 상대강도) | **H_LL** (BTC 선행·알트 지연) |
+|---|---|---|
+| 문장 | t 시점 RS 랭크가 이후 h 구간 **상대**수익(앵커·동종 대비)을 예측한다 | 공통 beta 제거 후, `r_BTC(t−k)` 가 `r_alt(t)` 를 예측한다 |
+| 신호 값 | `(r_i − r_BTC)/gk_vol_i`, 지평 (1,4) H1 봉 — `market_view.py:424,477`; 랭크 = 프랙셔널 평균 `:479-505` | `r_alt,t − β_i·r_BTC,t` 의 예측식; β_i = Σ̂ 원소비(`joint_allocation.py:344-350`) 또는 창 내 OLS(신설) |
+| 입력 출처 | ① 라이브 `rs_inputs` durable(`:508-537`, **3일**) ② 아카이브 klines 로 **동일 공식 재계산**(권장) | 아카이브 klines(1m~4h) — 라이브 mark 패널은 3일이라 lag 격자 검정력 부족 |
+| 지원 지평/격자 | h ∈ {1,4,12,24 H1 봉} (1h/4h 아카이브 존재) · RS 계산 지평은 코드 상수 (1,4)라 **격자 확장은 재계산 필요** | k ∈ {1..60분}(1m), {1..12}(5m), {1..8}(15m) — 아카이브 interval `1m,3m,5m,15m,1h,4h`(manifest `:214081-214088`) |
+| 동기화 규칙 | 봉 close_time 동일성(`market_view.py:470`)·전 지평 참여(`:486-497`) 준수 | `synchronized_samples`(`joint_allocation.py:199`) 공통 패널 + **결측 틱 건너뛴 스텝 제외**(라이브 판 계약 `bootstrap.py:638-644`) |
+| 1차 채점 단위 | **신호-수익 통계**(IC/스프레드 수익, 블록 부트스트랩 + `effective_sample_size` 할인) — 거래를 만들지 않고 채점 | 동일. `macro_relation` 식은 참고만, lag 선택은 격자 전량 보고 |
+| 2차(정책) 채점 | 계좌 Δℓ_d: `P/learn/paired_block.py:179`(α `:68`=0.0125, `minimum_sign_resolution_days` `:88`→7일, 파산 terminal) · W_d 생산 = `P/replay/report.py:1359-1403` `reconstruct_daily_equity`(완전 KST 일만·첫 자정 기준선) | 동일 |
+| 계보 | `P/learn/trials.py:209` `append_trial`(연구) · `open_final_holdout`(1회·데이터 내용 digest `replay/universe.py:105`) | 동일 |
+| ⚠️ 다중시험 보정 | **DSR/PBO 산출기 부재** — `P/learn/acceptance.py:360` 이 명시("no producer … DSR / PBO / BH-q"). trial 원장은 **분모만** 보존(`P/replay/batch.py:328`·`driver.py:1103`) → S10 은 지평×lag×심볼 격자 수를 trial 행으로 남기고 보정식은 **직접 산출하거나 INCONCLUSIVE** |
+
+---
+
+## 4. 경합 — ③ 의견은 어디로 들어가야 하나
+
+| 사실 | 근거 |
+|---|---|
+| 패밀리 ③ **무기 0** (라벨만 존재) | `P/strategy/spec.py:79` `CROSS_SYMBOL_RELATIVE` · `P/strategy/registry.py:92`("빈 튜플은 정상") · 잠금 테스트 `T/strategy/test_weapon_manifest.py:630,948`·`T/strategy/test_registry.py:160` · `01_flow_V3/03_strategy/Goal.md:102` |
+| ③ 는 현재 **배분 tilt 경로만** 존재하고 그 계수는 0 | `joint_allocation.py:1571`·`bootstrap.py:1580` |
+| 무기를 만들면 즉시 **공유자본 경합**에 참여 | 06 공동 배분 `joint_allocation.solve_allocation:923` → `allocated_r` 상한, arbiter heat 차감 `P/scenario/arbiter.py`(S07 standalone 유지) |
+
+**권고(최소 정직 설계):** S10 은 **무기를 만들지 않는다.** 순서 = ①오프라인으로 H_RS·H_LL 각각의 예측력과 **tilt 계수 CI** 측정 → ②계수가 CI 하한>0 일 때만 `allocation.conditional_tilt_r` 를 측정값으로 설정(리플레이 A/B 로 Δℓ_d 확인) → ③ H_LL 이 **RS 로 설명되지 않는 잔차 예측력**을 보일 때만 무기 승격을 S11 이후 슬라이스로 제안. 근거: 무기는 시나리오·기하·집행 계약을 전부 요구하는데(§7 S03), ③ 의 엣지는 아직 **부호도 미측정**이다. tilt 는 이미 배선·테스트 완료라 계수 하나로 즉시 소비된다(생산자만 만들고 멈추는 실패가 구조적으로 불가).
+
+---
+
+## 5. 현 거동을 잠그는 테스트
+
+| 파일 | 잠그는 것 |
+|---|---|
+| `T/observe/test_market_view.py` | RS 정규화 `:193` · 부호 `:212` · 봉 미정렬 제외 `:223` · 부분 지평 탈락 `:239` · `gk_vol` 부재 `:257` · 중립 앵커도 전랭킹 `:278` · **폐기된 멤버십 표면 부재** `:314` · fail-open `:336,345` · digest/payload `:352` · `rs_inputs` 기록 `:500,529` |
+| `T/risk/test_joint_allocation.py` | `:765` 계수 0 = tilt 0 · `:780` 랭크·side 방향성 · `:797` 앵커 bias · **`:805` 계수 주입 시 배분이 실제로 움직임** · `:825` 비활성 view = tilt 제거 |
+| `T/strategy/test_weapon_manifest.py:630,948` · `T/strategy/test_registry.py:160` | ③ 무기 0 |
+| `tests/test_daily_self_review.py`(§S07 지도 인용) · `scripts/analysis/daily_self_review.py:2143` | `inputs_active_rate` 임계 0.5 |
+| 리플레이 | `market_view` 직접 assert **없음**(`P/replay` 내 언급 = `driver.py:1041` 주석·`report.py:657` census 뿐) |
+
+---
+
+## 6. 데이터 현실
+
+| 자산 | 실측 | 함의 |
+|---|---|---|
+| 아카이브 데이터셋 | `data/replay/datasets/` — **BTC 2021-08-01~2026-07-30**, ETH/SOL/XRP **2021-12-01~2026-07-30**(각 `manifest.json:5,214091-214092`) + ETH 단기 3종 | 4심볼 공통창 = 2021-12-01~2026-07-30 |
+| interval | `1m,3m,5m,15m,1h,4h` (BTC manifest `:214081-214088`) | H_LL lag 격자·H_RS h 격자 모두 가능 |
+| 시리즈 | `klines`·`markPriceKlines`(일 파티션)·`fundingRate`(월 파티션) 존재 — BTC 매니페스트에 mark+funding 행 11,010건 · `bookTicker` **제외**(`:11-13`) | 호가·스프레드 기반 비용 실측은 아카이브로 불가(모델북) |
+| **BNBUSDT** | **데이터셋 없음**(glob 0건) — 그러나 라이브 유니버스엔 포함(`config.py:19`) | 아카이브 실험은 **4심볼**, 랭크 모집단이 라이브(5)와 다르다 → 랭크→[-1,1] 사상(`joint_allocation.py:1499`)이 peers 수에 의존하므로 **계수 이식 시 명시 보정·기록 필요** |
+| 라이브 관측 원장 | 3일 retention(`observation_snapshots.py:65`) | **S10 측정은 아카이브가 SSOT**, 라이브 `rs_inputs` 는 공식 일치 검증(스팟체크)용 |
+| 오프라인 로더 | `P/replay/loader.py:464` `load_dataset` → `:428` `provider(SeriesKey)`(지연 파싱·sha256 이중 검증) | 드라이버 없이 klines 직독 가능 = **런타임 미기동 연구**가 가능 |
+| 리플레이 정책축 | `run_replay(..., config=…)` `P/replay/driver.py:595` · `allocation_policy=` `:610` | 다이얼 A/B 는 드라이버 수준에선 **이미 가능** |
+| ⚠️ 실험 러너 갭 | `P/replay/experiment.py:197-213` 자식 스크립트가 넘기는 인자 = datasets·bundle·runs_root·step·warmup·max_ticks **뿐** — `config`(numeric_tuning)·`allocation_policy` 축 **없음** | tilt 계수 A/B 를 기존 러너로 돌리려면 **arm 축 1개 추가 필요**. 그런데 `P/replay/**` 는 **S06 작성자 소유** → 직렬 통합 또는 S10 은 `run_replay` 직접 호출 러너로 우회 |
+
+---
+
+## 7. 권장 쓰기 집합 · 경계 · A+ 기준
+
+**쓰기 집합(동시 작업자 목록과 비중첩):**
+
+| 파일 | 성격 | 충돌 |
+|---|---|---|
+| `scripts/analysis/rs_leadlag_study.py`(신설) | 오프라인 측정 러너 — 아카이브 klines → 두 가설 격자 채점 → JSON(격자 전량·CI·n_eff·trial 행) | 없음(같은 디렉터리에 14개 선례) |
+| `P/learn/cross_symbol_predictive.py`(신설) | **순수 함수**: 공통 beta 제거 잔차·지연 상관·랭크-수익 IC·블록 부트스트랩 CI. `synchronized_samples`·`effective_sample_size` 재사용(중복 신설 금지) | `P/learn/**` 는 S06/S12 목록 밖 — **다만 S05 산출물 밀집 영역**이라 신규 파일만 |
+| `P/observe/market_view.py` | 지평 격자 확장이 **측정으로 정당화될 때만** `RS_HORIZON_BARS`(`:95`) 개정 | S07 종료·자유 |
+| `P/risk/joint_allocation.py` | 계수 소비는 이미 완비 → **코드 변경 0 이 기본**. 측정 결과가 랭크 사상 개정을 요구할 때만 `:1499` | 자유 |
+| `config/runtime_tuning.json` 예시 + `P/infra/config.py:302,521` | 측정된 계수 등재(범위 이미 `[-1,1]`) | `config.py` 는 다이얼 SSOT — 값 변경은 1줄 |
+| `T/learn/test_cross_symbol_predictive.py`·`T/observe/test_market_view.py`·`T/risk/test_joint_allocation.py` | 신규·보강 | 자유 |
+| (조건부) `P/replay/experiment.py` arm 축 | tilt A/B 를 기존 러너로 돌릴 때만 — **S06 소유** | 직렬 합의 필수 |
+
+**경계(건드리지 않음):** `P/execute/**` · `P/infra/kill.py` · `P/observe/sources/**`·`P/observe/builder.py`(S06) · `P/entry/**`·`P/weapons/**`·`P/execution_costs.py`·`P/app/{fees,entry_execution,bootstrap}.py`·`P/risk/models.py`(S12) · `P/replay/**`·`P/levels/**`(S06) · 신규 무기 0 · 신규 주문 경로 0 · 운영 DB·재기동·외부 자격정보 0 · mutation 단일경로·승인 수량 불증가·PIT(`available_at`/`captured_at`) 규약.
+
+**A+ 기준(검증 가능):**
+
+1. **두 가설이 별개 산출로 채점된다** — H_RS(랭크→상대수익 IC, h 격자)와 H_LL(공통 beta 제거 잔차→BTC lag k 격자)이 각각 점추정·양측 CI·n_eff·표본창을 싣고, **격자 전량**(선택된 최고만이 아니라)이 산출 JSON과 trial 원장(`learn/trials.py:209`)에 남는다. `macro_relation.py:173-181` 식 `max|corr|` 단일값 복제 0.
+2. **공통 beta 제거가 실증된다** — 합성 패널(알트 = β·BTC + 독립잡음, 진짜 lead-lag 0)에서 β 제거 전 유의, 제거 후 **0 을 품는 CI** 를 내는 단위 테스트 ≥1건. 반대로 인위적 k-지연을 심은 패널에서 그 k 를 회수하는 테스트 ≥1건.
+3. **lookahead 0** — 모든 특징이 `close_time ≤ t` 의 마감봉만 사용하고, 시각 좌표를 하루 앞으로 밀면 결과가 달라지는(=미래를 안 썼다는) 뮤테이션 테스트가 실패로 잡는다. 라이브 대조 시 `captured_at ≤ until` 이중 절단(`observation_snapshots.py:434-436`) 유지.
+4. **계수는 측정값 아니면 0 유지** — `allocation.conditional_tilt_r` 는 CI 하한>0 인 추정치에서만 설정하고, 그렇지 않으면 **0.0 유지 + INCONCLUSIVE 기록**(`acceptance.py:351-368` 부분 평가 사용, 임의 통과값 0). 설정 시 근거(창·n_eff·격자 수·보정 방식)를 세션 증거와 다이얼 주석에 결속.
+5. **정책 효과는 계좌 단위로만 주장** — tilt on/off 리플레이 A/B 는 `reconstruct_daily_equity`(`report.py:1359`) → `paired_block_bootstrap`(`paired_block.py:179`, α 0.0125, 최소 7일 `:88`)로 판정하고 **7일 미만·표본 부족은 INCONCLUSIVE 로 낸다**. BNB 부재(4심볼) 사실을 산출물에 명시.
+
+**착수 전 미확인 3건(추정 금지 항목):** ① 아카이브 4심볼의 **분 단위 결측 파티션 수**(매니페스트에 `status:"missing"` 검색 0건이나 전 4개 파일 전수 확인은 미실시) ② 5년 창에서 `synchronized_samples` 통과 표본 수·RAM(실행 필요) ③ S06 이 `replay/loader.py` 내부 계약을 바꿀지 여부(현재 `provider` 시그니처 기준으로만 설계).
+
+END_OF_S10_PREMAP
