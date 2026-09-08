@@ -424,3 +424,14 @@ case2 +76 — 정확히 일치). 구 A/B 가 보고했던 `scan_rejects 12→10`
 - **마감축의 상한** — 좌표는 살아있는 상태의 만료 시각에서만 나오고 창 밖으로 넘지 않지만,
   시나리오가 많은 창에서는 그 수가 시나리오 수에 비례한다. 상한을 코드로 걸지 않았다(조용한
   절단이 더 나쁘다) — 대신 리포트가 그 수를 싣는다.
+
+
+## §9 Codex astra R3 확인 검수 (커밋 `923bebda` 격리 워크트리, read-only) — sign
+
+> 대표님, 단일 레인 순서와 이벤트·마감축 유지, 잔여 오차의 정직한 기재를 확인했습니다(`P/replay/driver.py:641,873,882`; `pipeline/results/session_20260908_s04_multi_symbol_replay.md:274`).
+> 승인 동등성 테스트는 통과했습니다. 실런 스파이는 읽기 전용 환경의 임시 디렉터리 생성 불가로 실행하지 못했습니다: **1 passed, 1 setup error**(`tests/auto_trade/replay/test_driver.py:1199,1327`).
+> 라이브 등록은 kill→exit_review이며 기본 주기는 entry/manage 5초·kill 10초입니다. kill 선관측도 가능하지만, “가능한 순서 하나 고정” 계약상 신규 S1 이상은 발견하지 못했습니다(`P/app/worker_group.py:225,264`; `P/app/types.py:51`; `P/app/supervisor.py:155`).
+> PM-B S04 R3: sign
+> END_OF_PMB_S04_R3
+
+lead 주: 실런 스파이 테스트 1건은 Codex 샌드박스의 임시 디렉터리 생성 불가로 setup error(코드 결함 아님) — lead 워크트리 전체 회귀에서 별도 확인.
