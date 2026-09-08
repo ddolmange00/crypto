@@ -225,6 +225,7 @@ def test_reservation_and_approval_are_bound_to_identity_versions():
         issued_at=NOW,
         expires_at=NOW + timedelta(seconds=5),
         policy_version="risk-v1",
+        geometry_digest="geometry-digest-1",
     )
     assert approval.intent_payload_digest == reservation.intent_payload_digest
     names = {field.name for field in fields(RiskApproval)}

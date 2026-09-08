@@ -31,7 +31,6 @@ the REST source; every fill is a public-book shadow simulation.
 from __future__ import annotations
 
 import logging
-import math
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -80,6 +79,7 @@ from auto_trade.entry.watcher import ENTRY_QUARTER_COOLOFF_SECONDS_KEY
 from auto_trade.infra.config import (
     APP_SCAN_INTERVAL_KEY,
     ENTRY_BAND_DRIFT_MAX_HOLDS_KEY,
+    ENTRY_RECLAIM_REGION_SPAN_MULT_KEY,
     EXECUTION_PASSIVE_CANCELLATION_CREDIT_RATIO_KEY,
     EXECUTION_PASSIVE_MAX_WAIT_KEY,
     EXECUTION_PASSIVE_MIN_SPREAD_BPS_KEY,
@@ -163,6 +163,10 @@ from auto_trade.observe.sources.exchange_clock import ExchangeClock
 from auto_trade.observe.sources.urllib_transport import UrllibPublicRestTransport
 from auto_trade.risk.models import RiskLimits
 from auto_trade.risk.portfolio_reducer import SqlitePortfolioSnapshotStore
+from auto_trade.risk.economic_geometry import (
+    DEFAULT_RECLAIM_REGION_SPAN_MULT,
+    EntryGeometryPolicy,
+)
 from auto_trade.scenario.geometry_primitives.structural_target import StructuralTargetPolicy
 from auto_trade.strategy.spec import StrategyState
 
@@ -321,7 +325,13 @@ def _correlation_clusters(config: RuntimeConfig) -> Mapping[str, str]:
 
 
 def _risk_limits_from_tuning(
-    config: RuntimeConfig, *, round_trip_fee_fraction: float
+    config: RuntimeConfig,
+    *,
+    round_trip_fee_fraction: float,
+    # S03: 다리당 지연 슬리피지. 기본값은 consumer(``RiskLimits``)가 소유하는 그 값이고
+    # (이 모듈의 "키/범위는 config, 기본값은 consumer" 규약), 프로덕션은 ``app.fees`` 가 해석한
+    # 값을 명시 주입한다 — 그 주입은 test_bootstrap_runtime 이 잠근다.
+    latency_leg_cost_fraction: float = RiskLimits().latency_leg_cost_fraction,
 ) -> RiskLimits:
     """Build :class:`RiskLimits` from the registered sizing dials (대표님 2026-07-26 설정화).
 
@@ -340,7 +350,14 @@ def _risk_limits_from_tuning(
     """
     tuning = config.numeric_tuning
     defaults = RiskLimits()
-    overrides: dict[str, object] = {"round_trip_fee_fraction": round_trip_fee_fraction}
+    overrides: dict[str, object] = {
+        "round_trip_fee_fraction": round_trip_fee_fraction,
+        # S03: 06/ADD 의 손익분기는 수수료가 아니라 **왕복 집행 비용**(수수료 + 양 다리 지연)을
+        # 쓴다. 지연 몫은 08 관리층이 이미 쓰던 그 SSOT(``app.fees``)에서 해석해 같이 내려보낸다 —
+        # ``limits.round_trip_cost_fraction == resolve_round_trip_cost_fraction(...)`` 이 성립하고
+        # 그 항등식은 test_bootstrap_runtime 이 잠근다.
+        "latency_leg_cost_fraction": latency_leg_cost_fraction,
+    }
     for field_name, key in (
         ("target_notional_fraction", "risk.target_notional_fraction"),
         ("max_total_margin_fraction", "risk.max_total_margin_fraction"),
@@ -376,31 +393,6 @@ def _risk_limits_from_tuning(
     if style_dirty:
         overrides["style_base_r"] = style_base_r
     return RiskLimits(**overrides)  # type: ignore[arg-type]
-
-
-def _stop_fraction_by_style(limits: RiskLimits) -> dict:
-    """스타일별 **무장되는 스톱 폭** = ``style_base_r / target_notional_fraction`` (2026-09-05).
-
-    04 의 목표 선택이 06 의 RR 게이트와 같은 자를 쓰게 하는 주입값이다. 06 은 도면의 논지 무효화가
-    아니라 이 사이즈-정책 스톱으로 RR 을 판정하므로(risk/engine.py), 04 가 수수료 하한만 넘긴 목표를
-    고르면 그 시나리오는 태어나자마자 ``reward_to_risk_below_floor`` 로 죽는다.
-
-    ``target_notional_fraction`` 은 ``RiskLimits.__post_init__`` 이 **검증하지 않는 유일한 분모**다
-    (06 이 런타임에 ``<= 0`` 을 ``notional_policy_unusable`` 로 거부한다 — risk/engine.py:217).
-    다이얼 경로는 안전하다(``NUMERIC_TUNING_BOUNDS`` 가 lower-EXCLUSIVE 라 0·비유한을 부팅에서
-    거부한다). 남는 경로는 **직접 조립**(테스트·``hazard_sizing_policy`` 의 replace)이므로 여기서
-    0 나눗셈 대신 RR 항 비활성(빈 매핑 = 수수료 하한만)으로 내려앉고 경고한다 — 그 구성은 06 이
-    어차피 전 진입을 거부하는 상태라 04 가 조용히 넓히는 것이 아니다.
-    """
-    notional = limits.target_notional_fraction
-    if not math.isfinite(notional) or notional <= 0:
-        logger.warning(
-            "target_notional_fraction=%s is unusable — 04 target selection falls back to the fee "
-            "floor (06 will refuse entries as notional_policy_unusable)",
-            notional,
-        )
-        return {}
-    return {style: base_r / notional for style, base_r in limits.style_base_r.items()}
 
 
 @dataclass(frozen=True)
@@ -992,16 +984,33 @@ def build_runtime(
     # consumes. Inject it into scan/materialization before any candidate is born; no scenario
     # module imports app/risk configuration, and a runtime fee override cannot drift by layer.
     limits = _risk_limits_from_tuning(
-        config, round_trip_fee_fraction=fee_stores.taker_fee_rate * 2.0
+        config,
+        round_trip_fee_fraction=fee_stores.taker_fee_rate * 2.0,
+        latency_leg_cost_fraction=resolve_latency_adverse_move_bps(config) / 10_000.0,
     )
     target_policy = StructuralTargetPolicy(
         round_trip_fee_fraction=limits.round_trip_fee_fraction,
         max_cost_to_reward=limits.max_entry_cost_r,
-        # 2026-09-05: 06 의 RR 하한과 그 하한이 재는 스톱을 같이 내려보낸다. 이 둘이 없으면 04 는
-        # 수수료 하한만 넘긴 목표를 골라 06 에서 ``reward_to_risk_below_floor`` 로 죽는다(최근 24h
-        # 실측 12건). 값의 출처는 06 이 소비하는 그 ``limits`` 하나뿐이다(이원화 없음).
-        min_reward_to_risk=limits.min_reward_to_risk,
-        stop_fraction_by_style=_stop_fraction_by_style(limits),
+        # S03: 04 의 **거부** 하한(``min_cost_recovery_reward_fraction``)이 읽는 값 = 06 이 읽는
+        # 그 왕복 비용. 구 코드는 이 자리에도 목표 선택 배수(fee / 0.33)를 써서 04 가 06 보다 3 배
+        # 빡빡했고, 06 이 순보상 > 0 으로 통과시킬 후보를 04 가 DEFER 로 죽였다(Codex REFUTE 4).
+        latency_leg_cost_fraction=limits.latency_leg_cost_fraction,
+        # S03(2026-09-08): RR 하한 주입을 **거둔다**. 06 의 ``reward_to_risk_below_floor`` 게이트가
+        # 기준값으로 강등됐으므로(§15.2), 04 가 계속 1.2 로 목표를 밀면 04 가 06 보다 빡빡해져
+        # 살릴 수 있는 목표를 버리게 된다. 06 의 스톱도 더 이상 ``style_base_r /
+        # target_notional_fraction`` 이 아니라 **구조 무효화∧노이즈 완충 경계 그 자체**라, 스타일별
+        # 스톱 폭 주입은 가리키는 대상 자체가 없어졌다(``_stop_fraction_by_style`` 은 그래서 제거).
+        # 04 에 남는 하한 = 수수료 하한(비용에 먹히는 목표를 애초에 안 고르는 층).
+    )
+    # S03: 진입 허용영역 스팬의 단일 소유자. 진입 tick(pre-claim·체결 fence) · 04 기회 게이트 ·
+    # 06 maker resting 검사가 **같은 객체**를 읽어야 네 지점이 같은 영역을 잰다. 기본 *값*은
+    # consumer(``risk/economic_geometry``)가 소유하고 등록 다이얼이 덮는다.
+    entry_geometry_policy = EntryGeometryPolicy(
+        reclaim_region_span_mult=float(
+            config.numeric_tuning.get(
+                ENTRY_RECLAIM_REGION_SPAN_MULT_KEY, DEFAULT_RECLAIM_REGION_SPAN_MULT
+            )
+        )
     )
     # C5' (2026-07-26): what counts as TWO structures comes from the SAME resolved fee. Peaks closer
     # than one round trip are one peak (the gap between them is cost, not information), and a window
@@ -1221,6 +1230,8 @@ def build_runtime(
         # manage threshold reads it yet (behaviour diff 0 is the slice's completion condition).
         charter_book=_charter_book(manage_configs),
         capture_manifest=capture_manifest,
+        # S03: 이 파이프라인의 pre-claim 게이트·체결 fence·(entry_service 경유) 06 이 한 정책을 읽는다.
+        geometry_policy=entry_geometry_policy,
     )
 
     # The exit lane shares the entry lane's effect-outbox owner (they are reducer-serialized,
@@ -1357,6 +1368,8 @@ def build_runtime(
         # entry tick 과 동일한 hazard-scaled limits 로 heat 청구(정적 limits 청구는
         # hazard 구간에서 최대 2배 과청구 = 정상 후보 기아).
         limits_resolver=entry_pipeline.scaled_limits,
+        # S03: 심볼 점유 판정이 진입 tick 과 같은 영역을 재게 하는 그 정책(같은 객체).
+        geometry_policy=entry_geometry_policy,
         # V-3/V-4: the cross-symbol universe (BTC anchor + RS long/short picks) and the directional
         # R budget (대표님 승인 2026-09-05: 롱 ≤ 2R · 숏 ≤ 2R · gross ≤ 3R, R = one unit trade's
         # risk = ``max(style_base_r)`` — the same number 06's fixed-fractional sizing calls one

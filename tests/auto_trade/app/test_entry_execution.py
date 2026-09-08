@@ -22,7 +22,11 @@ from auto_trade.entry.idempotency import build_entry_intent
 from auto_trade.entry.idempotency import expected_entry_intent_payload_digest
 from auto_trade.entry.lifecycle import EntryEvent, EntryEventType, LegState, reduce_leg
 from auto_trade.execute.lifecycle import ExecutionStatus
-from auto_trade.infra.effect_store import EffectState, SqliteEffectStore
+from auto_trade.infra.effect_store import (
+    EffectState,
+    SqliteEffectStore,
+    position_identity,
+)
 from auto_trade.infra.ownership import SqliteOwnershipStore
 from auto_trade.infra.scenario_store import (
     INTENT_READY,
@@ -31,7 +35,12 @@ from auto_trade.infra.scenario_store import (
 )
 from auto_trade.observe.models import BookLevel, OrderBookSnapshot
 from auto_trade.observe.sources.binance_rest import BookTickerQuote
-from auto_trade.risk.models import PositionRisk, ReservationState, RiskLimits
+from auto_trade.risk.models import (
+    PositionRisk,
+    ReservationState,
+    RiskLimits,
+    RiskReservation,
+)
 from auto_trade.scenario.models import PriceBand
 from auto_trade.strategy.models import Side
 from tests.auto_trade.entry.test_models_idempotency import (
@@ -50,6 +59,10 @@ from tests.auto_trade.risk.test_engine import (
 
 _TAKER_FEE_RATE = 0.0004
 _LATENCY_ADVERSE_MOVE_BPS = 1.0
+#: ``_intent()`` 가 여는 포지션의 원장 정체 — 증거금 블렌드/되더하기의 범위(교정 3차 B).
+#: 원장과 같은 함수로 만들고, 그 방언(``scenario:leg:symbol:side``)을 리터럴로 잠근다.
+_ENTRY_POSITION_ID = position_identity("scenario-1", "leg1", "BTCUSDT", "long")
+assert _ENTRY_POSITION_ID == "scenario-1:leg1:BTCUSDT:long"
 
 
 # ── fakes ──
@@ -583,25 +596,30 @@ def test_ready_intent_flows_to_filled_protected_and_consumed(tmp_path) -> None:
     assert harness.scenario_store.read_ready_intents() == ()
 
 
-def test_execution_fill_that_falls_under_the_target_fee_floor_is_abandoned(tmp_path) -> None:
-    """06 may pass, but the later execution book/latency must be rechecked before commit."""
-    base = _intent()
-    # 하한 0.3030%(왕복 0.10%/0.33): 06 의 adverse entry 101.00 은 >=101.306 이면 통과하지만,
-    # 실제 체결가(adverse book 101.1 + 지연)는 >=101.417 을 요구한다 — 그 사이의 목표.
+def test_execution_fill_that_cannot_pay_its_round_trip_is_abandoned(tmp_path) -> None:
+    """06 may pass, but the later execution book/latency must be rechecked before commit.
+
+    S03 재표현: 체결 시점 경제 재검의 임계가 수수료 하한 배수(0.303%)에서 **손익분기**로 바뀌었다.
+    06 의 판정 앵커(밴드 상단 101 + 터치 위 추가 체결비용 ~0.75 = 101.75)에서 목표 102.50 은
+    순보상 +0.63 으로 승인되지만, 실제 체결가(103.1 + 지연)에서는 순보상 -0.73 이라 커밋 전에
+    포기된다.
+
+    **closed-reclaim 확정 intent** 를 쓰는 이유(검수 반영 후 필수): 판정 앵커가 밴드 상단 위
+    체결비용까지 이미 문 뒤로는, 밴드 **안** 체결은 정의상 그 앵커보다 유리하다 — 그러니 이
+    게이트가 발화할 수 있는 좌표는 "허용 영역이 밴드 밖으로 열려 있는" reclaim 확정뿐이다.
+    그 자리가 정확히 이 재검이 존재하는 이유이기도 하다(밴드 밖 체결 = 승인 시점에 없던 정보).
+    """
+    base = _reclaim_confirmed(_intent())
     near = replace(
         base.payoff.targets[0],
-        band=replace(base.payoff.targets[0].band, low=101.35, high=101.42, reference=101.385),
+        band=replace(base.payoff.targets[0].band, low=102.50, high=103.00, reference=102.50),
     )
     intent = replace(base, payoff=replace(base.payoff, targets=(near,)))
     intent = replace(intent, payload_digest=expected_entry_intent_payload_digest(intent))
     harness = _build(
         tmp_path,
         intent=intent,
-        depth_books=[_deep_book(), _adverse_execution_book(NOW + timedelta(seconds=5))],
-        # 2026-09-05: 06 RR 하한(기본 1.2) 도입 — 이 픽스처(목표 101.35: 보상 0.35 / 리스크 6.0 =
-        # RR 0.058, 두 다리 모두 불리한 진입가 101 기준)는 체결시점 수수료 재검사 계약만 잠그므로
-        # RR 축은 명시적으로 그 아래로 낮춘다(기하 불변).
-        limits=RiskLimits(min_reward_to_risk=0.05),
+        depth_books=[_deep_book(), _drift_book(103.1, NOW + timedelta(seconds=5))],
     )
 
     report = harness.pipeline.run_once(NOW)
@@ -621,7 +639,7 @@ def test_execution_fill_that_falls_under_the_target_fee_floor_is_abandoned(tmp_p
             "SELECT state FROM risk_reservations"
         ).fetchone()[0]
     assert state == "denied"
-    assert reason == "target_reward_under_fee_floor_at_fill"
+    assert reason == "entry_geometry_invalid_at_fill"
     assert reservation_state == "released"
     denial = harness.effect_store.read_binding_telemetry()[-1]
     assert denial.decision == "deny"
@@ -759,18 +777,18 @@ def test_a_fill_inside_the_risk_budget_is_unchanged_and_records_its_drift(tmp_pa
     assert drift < 1.0  # every in-band fill is inside the budget by construction now
 
 
-def test_a_fill_that_drifts_past_the_risk_budget_is_atomically_abandoned(tmp_path) -> None:
-    """The S1-1 defect: 06 approved the size, the fill landed 1.15x+ farther from the armed stop."""
-    # 1.0 unit at ask 100.9 then an air pocket to 102.6: the book MID is 100.8 (inside the 99-101
-    # band, so the band fence passes) but the 15-unit taker walk averages 102.4969 ->
-    # |102.4969 - 95| / 6.0 = 1.2495. The payoff target is the fixture's own 109-111 band, so the
-    # target fee floor (checked BEFORE this guard) passes with room — the denial can only come
-    # from the drift ceiling.
-    # 가드 거동은 기본값이 아니라 명시 캡에서 검증한다(기본 1.8은 07-29 백필 정정 — 이 좌표는
-    # 원 설계 캡 1.15를 기준으로 만든 것이라 캡을 그대로 고정 주입).
+def test_a_fill_past_the_old_drift_ceiling_now_fills_and_records_its_drift(tmp_path) -> None:
+    """S03 재표현 — 고정 1.8 배 drift 상한(``max_fill_risk_drift``)은 기준값으로 강등됐다(§15.2).
+
+    좌표는 그대로다: 1.0 unit at ask 100.9 다음 102.6 까지의 air pocket → 15 unit 테이커 walk 평균
+    102.4969 → ``|102.4969 - 95| / 6.0 = 1.2495``. 옛 레인은 이 배수만 보고 포기했지만, 그 좌표에서
+    목표(픽스처 109~111 밴드)는 여전히 왕복 비용을 충분히 갚는다 — 예산의 1.25 배로 체결됐다는
+    사실 하나로 좋은 거래를 버리지 않는다는 것이 강등의 내용이다. 실현 배수는 원장에 관측치로
+    남아 재보정 근거가 된다.
+    """
     harness = _build(
         tmp_path,
-        limits=RiskLimits(max_fill_risk_drift=1.15),
+        limits=RiskLimits(max_fill_risk_drift=1.15),  # 옛 캡을 명시해도 판정에 닿지 않는다
         depth_books=[
             _deep_book(),
             _walk_book(100.9, 1.0, 102.6, NOW + timedelta(seconds=3)),
@@ -779,29 +797,11 @@ def test_a_fill_that_drifts_past_the_risk_budget_is_atomically_abandoned(tmp_pat
 
     report = harness.pipeline.run_once(NOW)
 
-    assert report.filled == 0
-    assert report.partially_filled == 0
-    assert report.claim_denied == 1
+    assert report.filled == 1
     assert report.consumed == 1
-    projection = harness.effect_store.read_projection(harness.client_order_id)
-    assert projection.status is ExecutionStatus.PREPARED
-    with sqlite3.connect(harness.path) as connection:
-        state, reason = connection.execute(
-            "SELECT state, reason FROM effect_outbox WHERE client_order_id = ?",
-            (harness.client_order_id,),
-        ).fetchone()
-        reservation_state = connection.execute(
-            "SELECT state FROM risk_reservations"
-        ).fetchone()[0]
-    assert state == "denied"
-    assert reason == "entry_risk_drift_exceeded_at_fill"
-    # Fail-closed all the way: the capacity is returned, no position exists, and no fee was paid for
-    # a trade that never happened.
-    assert reservation_state == "released"
-    assert harness.effect_store.read_shadow_account().open_positions == ()
-    assert harness.effect_store.read_shadow_account().fees_paid == 0.0
-    assert _recorded_fill_drift(harness.path, harness.client_order_id) is None
-    assert harness.scenario_store.read_ready_intents() == ()
+    drift = _recorded_fill_drift(harness.path, harness.client_order_id)
+    assert drift == pytest.approx(1.2494859, abs=1e-6)
+    assert drift > harness.pipeline._limits.max_fill_risk_drift
 
 
 def test_a_fill_just_under_the_ceiling_still_fills(tmp_path) -> None:
@@ -827,11 +827,12 @@ def test_a_fill_just_under_the_ceiling_still_fills(tmp_path) -> None:
     assert drift < 1.15
 
 
-def test_the_ceiling_is_inclusive_so_a_fill_exactly_at_the_cap_is_kept(tmp_path) -> None:
-    """``drift > cap`` (not >=): a fill sitting exactly ON the budget is not a budget breach.
+def test_the_drift_dial_no_longer_moves_the_fill_verdict(tmp_path) -> None:
+    """강등의 정의 — 다이얼을 실현 배수 아래로 내려도 체결 판정은 같다.
 
-    The boundary is taken from the lane's OWN recorded measurement rather than re-derived here, so
-    the test cannot drift away from the production formula it is pinning.
+    옛 계약은 ``drift > cap`` 경계(포함/배제)를 잠갔다. 그 경계 자체가 사라졌으므로 여기서
+    잠그는 것은 "이 다이얼은 더 이상 판정 입력이 아니다"이다 — 실현 배수보다 낮은 캡을 줘도
+    체결되고, 배수는 그대로 기록된다.
     """
     def _run(name, cap):
         directory = tmp_path / name
@@ -848,29 +849,20 @@ def test_the_ceiling_is_inclusive_so_a_fill_exactly_at_the_cap_is_kept(tmp_path)
     exact = _recorded_fill_drift(permissive.path, permissive.client_order_id)
     assert exact is not None and exact > 1.0
 
-    _at_cap, at_cap_report = _run("at-cap", exact)
-    assert at_cap_report.filled == 1
-
-    just_below_cap, report = _run("below-cap", math.nextafter(exact, 1.0))
-    assert report.filled == 0 and report.claim_denied == 1
-    with sqlite3.connect(just_below_cap.path) as connection:
-        reason = connection.execute(
-            "SELECT reason FROM effect_outbox WHERE client_order_id = ?",
-            (just_below_cap.client_order_id,),
-        ).fetchone()[0]
-    assert reason == "entry_risk_drift_exceeded_at_fill"
+    below_cap, below_report = _run("below-cap", math.nextafter(exact, 1.0))
+    assert below_report.filled == 1
+    assert _recorded_fill_drift(below_cap.path, below_cap.client_order_id) == pytest.approx(
+        exact
+    )
 
 
-def test_a_short_entry_is_gated_on_the_same_scale_as_a_long(tmp_path) -> None:
-    """Mirror geometry (stop 105 ABOVE, budget 6.0): the adverse side is DOWN, the ceiling is one.
+def test_a_short_fill_past_the_old_ceiling_is_measured_on_the_same_scale(tmp_path) -> None:
+    """SHORT 대칭 — 강등도 방향 대칭이다(스톱 105 위, 예산 6.0, 불리한 쪽은 아래).
 
-    E-1 sizes a SHORT on the band BOTTOM (99), so its budget is |99 - 105| = 6.0 — the same number
-    the LONG carries from |101 - 95|. The mirror is the point of the test.
+    1.0 unit at bid 99.1 다음 97.4 까지의 air pocket → 15 unit walk 평균 97.5036 →
+    ``|97.5036 - 105| / 6.0 = 1.2494``. 89~91 목표가 그 좌표에서도 왕복 비용을 갚으므로 체결되고,
+    배수는 LONG 과 **하나의 척도**로 기록된다.
     """
-    # 1.0 unit at bid 99.1 then an air pocket to 97.4: mid 99.2 is inside the band, the 15-unit
-    # walk averages 97.5036 (1 bp latency, adverse = downward for a SHORT) ->
-    # |97.5036 - 105| / 6.0 = 1.2494 > 1.15. The 89-91 target sits far below the fill, so the fee
-    # floor passes.
     harness = _build(
         tmp_path,
         intent=_short_intent(),
@@ -884,15 +876,10 @@ def test_a_short_entry_is_gated_on_the_same_scale_as_a_long(tmp_path) -> None:
 
     report = harness.pipeline.run_once(NOW)
 
-    assert report.filled == 0
-    assert report.claim_denied == 1
-    with sqlite3.connect(harness.path) as connection:
-        state, reason = connection.execute(
-            "SELECT state, reason FROM effect_outbox WHERE client_order_id = ?",
-            (harness.client_order_id,),
-        ).fetchone()
-    assert (state, reason) == ("denied", "entry_risk_drift_exceeded_at_fill")
-    assert harness.effect_store.read_shadow_account().open_positions == ()
+    assert report.filled == 1
+    drift = _recorded_fill_drift(harness.path, harness.client_order_id)
+    assert drift == pytest.approx(1.2494, abs=1e-3)
+    assert harness.effect_store.read_shadow_account().open_positions != ()
 
 
 def test_a_short_entry_inside_its_budget_still_fills(tmp_path) -> None:
@@ -1059,11 +1046,11 @@ def test_crash_after_fill_economics_deny_resumes_at_durable_deny(tmp_path) -> No
     path = tmp_path / "entry-exec.sqlite3"
     real_scenario_store = SqliteScenarioStore(path)
     flaky = _FlakyConsumeStore(real_scenario_store)
-    base = _intent()
-    # 06 통과 / 체결가 재검사 탈락 구간 (위 테스트와 같은 기하 — 하한 0.3030%).
+    base = _reclaim_confirmed(_intent())
+    # 06 통과 / 체결가 재검사 탈락 구간 (위 테스트와 같은 기하 — 손익분기).
     near = replace(
         base.payoff.targets[0],
-        band=replace(base.payoff.targets[0].band, low=101.35, high=101.42, reference=101.385),
+        band=replace(base.payoff.targets[0].band, low=102.50, high=103.00, reference=102.50),
     )
     intent = replace(base, payoff=replace(base.payoff, targets=(near,)))
     intent = replace(intent, payload_digest=expected_entry_intent_payload_digest(intent))
@@ -1071,11 +1058,9 @@ def test_crash_after_fill_economics_deny_resumes_at_durable_deny(tmp_path) -> No
         tmp_path,
         intent=intent,
         scenario_store=flaky,
-        depth_books=[_deep_book(), _adverse_execution_book()],
-        # 2026-09-05: 06 RR 하한(기본 1.2) 도입 — 이 픽스처(목표 101.35: 보상 0.35 / 리스크 6.0 =
-        # RR 0.058, 두 다리 모두 불리한 진입가 101 기준)는 체결시점 수수료 재검사 계약만 잠그므로
-        # RR 축은 명시적으로 그 아래로 낮춘다(기하 불변).
-        limits=RiskLimits(min_reward_to_risk=0.05),
+        depth_books=[_deep_book(), _drift_book(103.1)],
+        # S03: RR 하한은 기준값으로 강등돼 판정에 참여하지 않는다 — 이 픽스처는 체결 시점 경제
+        # 재검(손익분기)의 crash-resume 계약만 잠근다.
     )
 
     first = harness.pipeline.run_once(NOW)
@@ -1984,12 +1969,17 @@ def test_a_reclaim_confirmed_short_just_past_its_band_is_not_held(tmp_path):
 
 
 def test_a_reclaim_confirmed_long_past_the_drift_ceiling_is_still_held(tmp_path):
-    """영역은 무제한이 아니다 — 상한은 체결 게이트가 이미 집행하는 바로 그 max_fill_risk_drift
-    다(새 상수 없음). 천장(95 + 1.8*5 = 104) 밖이면 종전과 같은 BAND_DRIFTED 보류·재시도."""
+    """영역은 무제한이 아니다 — 천장은 ``reclaim_region_span_mult`` x **단일 R** 이다.
+
+    S03 검수 반영: 그 R 은 세 판정 지점이 공유하는 |밴드 손실측 끝 − 무장 스톱| = |101 − 95| = 6
+    이라 천장은 95 + 1.8*6 = **105.8** 이다(구 코드는 여기서만 |reference − 무효화| = 5 로 재
+    104 였고, 체결 fence 는 승인 좌표로 재고 있었다 — 같은 트리거의 영역이 지점마다 달랐다).
+    천장 밖이면 종전과 같은 BAND_DRIFTED 보류·재시도.
+    """
     harness = _quoted(
         _build(tmp_path, intent=_reclaim_confirmed(_intent())),
-        bid=104.4,
-        ask=104.6,  # mid 104.5 > 104
+        bid=105.9,
+        ask=106.1,  # mid 106.0 > 105.8
     )
 
     report = harness.pipeline.run_once(NOW)
@@ -2007,8 +1997,8 @@ def test_a_reclaim_confirmed_short_past_the_drift_ceiling_is_still_held(tmp_path
             intent=_reclaim_confirmed(_short_intent()),
             edge=_edge(side=Side.SHORT),
         ),
-        bid=95.4,
-        ask=95.6,  # mid 95.5 < 105 - 1.8*5 = 96
+        bid=93.9,
+        ask=94.1,  # mid 94.0 < 105 - 1.8*|99 - 105| = 94.2 (단일 R = 밴드 손실측 끝 기준)
     )
 
     report = harness.pipeline.run_once(NOW)
@@ -2406,3 +2396,659 @@ def test_band_drift_max_holds_rejects_booleans_and_non_positive_ints(tmp_path, b
     # retire" (nemotron REFUTE). Reject it like every other dial does, along with 0/negative/non-int.
     with pytest.raises(ValueError, match="band_drift_max_holds"):
         _build(tmp_path, band_drift_max_holds=bad)
+
+
+# ── S03 검수 반영(항목 9, Codex REFUTE ③): 체결 시 배분 적합성 재평가 ─────────────────────
+#
+# "목표가 비용을 갚는다"는 사실은 최종 수량의 증거금·청산 적합성을 증명하지 않는다. 06 이 승인한
+# **수량**이 그대로여도 불리하게 체결되면 명목가·증거금·스톱 폭이 전부 커진다 — 수량 불증가는
+# 금액 위험 불증가가 아니다. 그래서 실현 좌표에서 06 과 **같은 솔버**를 다시 푼다.
+
+
+def test_a_realized_fill_that_breaks_the_liquidation_buffer_is_abandoned(tmp_path) -> None:
+    """승인 레버리지가 실현 좌표에서 더 이상 버퍼를 지탱하지 못하면 체결을 포기한다.
+
+    사라진 고정 1.8 배 drift 상한의 자리를 **실제 자원 제약**이 대신한다: 스톱까지의 거리가
+    커지면 ``equity_at_stop`` 이 유지증거금+버퍼 아래로 내려가고, 그때 그 레버리지는 이 포지션을
+    존재시킬 수 없다.
+    """
+    harness = _build(tmp_path)
+    pipeline = harness.pipeline
+    # 승인 레버리지 10 배 = 증거금 10%. 스톱이 진입가에서 20% 떨어져 있으면 스톱에 닿기 전에
+    # 증거금이 먼저 소진되므로 어떤 유지증거금 요구에도 버퍼가 남지 않는다.
+    reason = pipeline._fill_allocation_reason(
+        _intent(),
+        average_price=100.0,
+        filled_quantity=1.0,
+        approved_stop=80.0,
+        approved_leverage=10.0,
+        budgeted_risk_per_unit=6.0,
+        drift=3.33,
+        now=NOW,
+    )
+    assert reason == "entry_fill_allocation_unfit"
+
+
+def test_a_realized_fill_inside_its_resources_is_not_abandoned(tmp_path) -> None:
+    """같은 축의 반대편: 자원이 남으면 예산의 몇 배로 체결됐든 이 축은 통과시킨다.
+
+    (경제 조건은 앞선 ``entry_geometry_invalid_at_fill`` 축이 따로 본다 — 두 축은 다른 질문이다.)
+    """
+    harness = _build(tmp_path)
+    reason = harness.pipeline._fill_allocation_reason(
+        _intent(),
+        average_price=100.0,
+        filled_quantity=1.0,
+        approved_stop=99.0,
+        approved_leverage=2.0,
+        budgeted_risk_per_unit=6.0,
+        drift=0.17,
+        now=NOW,
+    )
+    assert reason is None
+
+
+def test_the_allocation_recheck_blends_the_same_position_identity(tmp_path) -> None:
+    """합산 포지션: isolated 포지션은 레버리지가 하나이고 청산가는 **블렌드 진입가**에서 다시
+    계산된다 — 레그 하나만 보면 그 상호작용이 사라진다(Codex ③).
+
+    합산 범위는 원장의 포지션 정체(``scenario:leg:symbol:side``)다(교정 3차 B). 같은 정체의
+    포지션이 훨씬 나쁜 평단으로 열려 있으면(부분체결 뒤 잔여 taker) 이 레그 단독으로는 통과하던
+    좌표가 블렌드 좌표에서는 버퍼를 깨뜨린다.
+    """
+    parent = PositionRisk(
+        position_id=_ENTRY_POSITION_ID,
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        quantity=9.0,
+        entry_price=120.0,
+        mark_price=100.0,
+        stop_price=99.0,
+        leverage=10,
+        correlation_cluster="btc-beta",
+    )
+    solo = _build(tmp_path)
+    assert solo.pipeline._fill_allocation_reason(
+        _intent(),
+        average_price=100.0,
+        filled_quantity=1.0,
+        approved_stop=99.0,
+        approved_leverage=10.0,
+        budgeted_risk_per_unit=6.0,
+        drift=0.17,
+        now=NOW,
+    ) is None
+
+    blended_dir = tmp_path / "blended"
+    blended_dir.mkdir()
+    blended = _build(blended_dir, portfolio=_portfolio(positions=(parent,)))
+    assert blended.pipeline._fill_allocation_reason(
+        _intent(),
+        average_price=100.0,
+        filled_quantity=1.0,
+        approved_stop=99.0,
+        approved_leverage=10.0,
+        budgeted_risk_per_unit=6.0,
+        drift=0.17,
+        now=NOW,
+    ) == "entry_fill_allocation_unfit"
+
+    # 반대편(교정 3차 B): **정체가 다른** 레그는 같은 심볼·방향이어도 이 체결의 좌표에 섞이지
+    # 않는다 — 남의 평단으로 내 청산가를 계산하면 실제로 존재하는 체결이 죽는다.
+    sibling_dir = tmp_path / "sibling"
+    sibling_dir.mkdir()
+    sibling = _build(
+        sibling_dir,
+        portfolio=_portfolio(
+            positions=(
+                dataclasses.replace(parent, position_id="scenario-1:leg9:BTCUSDT:long"),
+            )
+        ),
+    )
+    assert sibling.pipeline._fill_allocation_reason(
+        _intent(),
+        average_price=100.0,
+        filled_quantity=1.0,
+        approved_stop=99.0,
+        approved_leverage=10.0,
+        budgeted_risk_per_unit=6.0,
+        drift=0.17,
+        now=NOW,
+    ) is None
+
+
+# ── S03 교정 2차(항목 4): 체결 시 자본 검사와 판독 실패 fail-closed ────────────────────────
+#
+# 첫 판은 필요 증거금을 그대로 "가용 증거금"으로 넘겨 항진명제를 검사했고(Codex probe: 가용 100 ·
+# 필요 100.5 통과), bracket 판독 실패는 None 으로 통과시켜 판독 실패가 자원 게이트의 우회로가 됐다.
+
+
+def test_a_fill_that_needs_more_margin_than_is_available_is_abandoned(tmp_path) -> None:
+    """Codex 반례: 가용 증거금 100 · 필요 증거금 100.5 -> 이 체결은 존재할 수 없다.
+
+    청산 버퍼 솔버는 명목가만 잘라내므로(캡이 작아지면 버퍼는 오히려 쉬워진다) 이 부족을 잡지
+    못한다 — 자본 부등식이 따로 있어야 한다.
+    """
+    thin = dataclasses.replace(_portfolio(), available_balance=100.0)
+    harness = _build(tmp_path, portfolio=thin)
+
+    # 명목 100.5 를 레버리지 1 로 들면 증거금 100.5 가 필요한데 가용은 100.0 이다.
+    assert harness.pipeline._fill_allocation_reason(
+        _intent(),
+        average_price=100.0,
+        filled_quantity=1.005,
+        approved_stop=99.0,
+        approved_leverage=1.0,
+        budgeted_risk_per_unit=1.0,
+        drift=1.0,
+        now=NOW,
+    ) == "entry_fill_allocation_unfit"
+
+    # 0.5 만 더 있으면 같은 체결이 통과한다 — 판정이 자본에 실제로 반응한다는 대조군.
+    enough_dir = tmp_path / "enough"
+    enough_dir.mkdir()
+    enough = _build(
+        enough_dir,
+        portfolio=dataclasses.replace(_portfolio(), available_balance=101.0),
+    )
+    assert enough.pipeline._fill_allocation_reason(
+        _intent(),
+        average_price=100.0,
+        filled_quantity=1.005,
+        approved_stop=99.0,
+        approved_leverage=1.0,
+        budgeted_risk_per_unit=1.0,
+        drift=1.0,
+        now=NOW,
+    ) is None
+
+
+def test_another_intents_active_reservation_is_subtracted_from_available_margin(
+    tmp_path,
+) -> None:
+    """타 예약은 아직 체결되지 않은 약속이므로 가용에서 빠진다(자기 예약은 체결분으로 치환).
+
+    ``available_balance`` 는 열린 포지션 증거금만 차감하므로, 예약을 세지 않으면 두 레그가 같은
+    돈을 각각 다 쓸 수 있다고 판정한다.
+    """
+    from auto_trade.risk.models import ReservationState, RiskReservation
+
+    foreign = RiskReservation(
+        reservation_id="res-other",
+        group_id="group-other",
+        intent_id="intent-other",
+        intent_payload_digest="digest-other",
+        portfolio_version=3,
+        version=1,
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        correlation_cluster="btc-beta",
+        risk_cash=1.0,
+        notional=50.0,
+        initial_margin=50.0,
+        state=ReservationState.RESERVED,
+        created_at=NOW - timedelta(seconds=5),
+        expires_at=NOW + timedelta(minutes=5),
+        allocation_frac=1.0,
+    )
+    portfolio = dataclasses.replace(
+        _portfolio(reservations=(foreign,)), available_balance=100.0
+    )
+    harness = _build(tmp_path, portfolio=portfolio)
+
+    # 명목 80 / 레버리지 1 = 증거금 80. 예약 50 을 빼면 가용은 50 뿐이다.
+    assert harness.pipeline._fill_allocation_reason(
+        _intent(),
+        average_price=100.0,
+        filled_quantity=0.8,
+        approved_stop=99.0,
+        approved_leverage=1.0,
+        budgeted_risk_per_unit=1.0,
+        drift=1.0,
+        now=NOW,
+    ) == "entry_fill_allocation_unfit"
+
+
+def test_unreadable_allocation_inputs_abandon_instead_of_passing(tmp_path) -> None:
+    """판독 실패는 통과가 아니라 포기다 — 같은 체결이 정상 bracket 에서 거부되는데 예외에서
+    통과하면 판독 실패가 자원 게이트의 우회로가 된다(Codex REFUTE R2 항목 4)."""
+
+    class _Exploding:
+        def current(self, *args, **kwargs):
+            raise RuntimeError("venue bracket read failed")
+
+    harness = _build(tmp_path)
+    harness.pipeline._bracket_port = _Exploding()
+    assert harness.pipeline._fill_allocation_reason(
+        _intent(),
+        average_price=100.0,
+        filled_quantity=1.0,
+        approved_stop=99.0,
+        approved_leverage=2.0,
+        budgeted_risk_per_unit=6.0,
+        drift=0.17,
+        now=NOW,
+    ) == "entry_fill_allocation_unreadable"
+
+
+# ── S03 교정 3차(Codex R3 A·B): 예약 잔량 수명주기 · 증거금 귀속 범위 ────────────────────
+#
+# A. 자기 예약을 "체결 **금액**"으로 깎던 첫 판은 원장 수명주기와 어긋났다 — 전량 체결과 X6 단발은
+#    예약을 CONSUMED 로 **종결**하므로 남는 잔량이 없는데, 금액 산술은 잔량을 남겨 통과해야 할
+#    체결을 거부했다.
+# B. 되더하는 증거금의 범위가 필요 증거금의 범위와 달랐다 — 원장 정체는 ``scenario:leg:symbol:side``
+#    이고, 심볼·방향만 같은 별도 LEG 는 다른 증거금 주머니다.
+
+
+def _own_reservation(*, initial_margin: float, notional: float):
+    """이 intent 자신의 활성 예약 한 건(승인 10@100 · L10 = 증거금 100)."""
+    return RiskReservation(
+        reservation_id="res-own",
+        group_id=_intent().reservation_group_id,
+        intent_id=_intent().intent_id,
+        intent_payload_digest=_intent().payload_digest,
+        portfolio_version=3,
+        version=1,
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        correlation_cluster="btc-beta",
+        risk_cash=10.0,
+        notional=notional,
+        initial_margin=initial_margin,
+        state=ReservationState.RESERVED,
+        created_at=NOW - timedelta(seconds=5),
+        expires_at=NOW + timedelta(minutes=5),
+        allocation_frac=1.0,
+    )
+
+
+def test_a_full_fill_does_not_keep_holding_its_own_reservation(tmp_path) -> None:
+    """Codex 반례 A-1: 승인 10@100 · L10(예약 증거금 100) → 전량 10@99 · 가용 99.5.
+
+    필요 증거금은 990/10 = 99 이고 가용은 99.5 다. 전량 체결은 예약을 종결시키므로(원장
+    ``CONSUMED``) 남길 잔량이 없다 — 체결 금액(990/10 = 99)을 예약 100 에서 빼 잔량 1 을 남기던
+    첫 판은 가용을 98.5 로 만들어 이 체결을 거부했다.
+    """
+    portfolio = dataclasses.replace(
+        _portfolio(reservations=(_own_reservation(initial_margin=100.0, notional=1000.0),)),
+        available_balance=99.5,
+    )
+    harness = _build(tmp_path, portfolio=portfolio)
+
+    assert harness.pipeline._fill_allocation_reason(
+        _intent(),
+        average_price=99.0,
+        filled_quantity=10.0,
+        approved_stop=98.0,
+        approved_leverage=10.0,
+        budgeted_risk_per_unit=1.0,
+        drift=1.0,
+        now=NOW,
+    ) is None
+
+    # 대조군: 가용이 필요 증거금 아래로 내려가면 같은 체결이 거부된다(자본에 실제로 반응).
+    thin_dir = tmp_path / "thin"
+    thin_dir.mkdir()
+    thin = _build(
+        thin_dir,
+        portfolio=dataclasses.replace(portfolio, available_balance=98.5),
+    )
+    assert thin.pipeline._fill_allocation_reason(
+        _intent(),
+        average_price=99.0,
+        filled_quantity=10.0,
+        approved_stop=98.0,
+        approved_leverage=10.0,
+        budgeted_risk_per_unit=1.0,
+        drift=1.0,
+        now=NOW,
+    ) == "entry_fill_allocation_unfit"
+
+
+def test_a_single_shot_partial_fill_releases_its_whole_reservation(tmp_path) -> None:
+    """Codex 반례 A-2: 같은 승인의 X6 단발 5@100 · 가용 60 → 필요 50 ≤ 60.
+
+    X6 은 잔여를 반복하지 않으므로(``_fill_entry``) 원장은 working passive row 가 없는 partial 을
+    ``CONSUMED`` 로 종결한다 — 잔여 주문은 존재하지 않는다. 잔량 50 을 남기던 첫 판은 가용을 10 으로
+    만들어 거부했다.
+    """
+    portfolio = dataclasses.replace(
+        _portfolio(reservations=(_own_reservation(initial_margin=100.0, notional=1000.0),)),
+        available_balance=60.0,
+    )
+    harness = _build(tmp_path, portfolio=portfolio)
+
+    assert harness.pipeline._fill_allocation_reason(
+        _intent(),
+        average_price=100.0,
+        filled_quantity=5.0,
+        approved_stop=99.0,
+        approved_leverage=10.0,
+        budgeted_risk_per_unit=1.0,
+        drift=1.0,
+        now=NOW,
+    ) is None
+
+
+def test_a_separate_open_leg_is_not_re_levered_into_this_fills_margin(tmp_path) -> None:
+    """Codex 반례 B-1: 기존 LEG1 ``1@100·L1`` + 신규 LEG2 ``1@100·L10`` · W105 · 가용 5.
+
+    두 레그는 원장에서 **다른 포지션**(``scenario:leg:symbol:side``)이고 각자 자기 증거금을 문다 —
+    실제 필요는 100(기존, 그대로) + 10(신규) = 110 > 105 다. 기존분을 새 레버리지로 다시 계산하고
+    그 증거금을 가용에 되더하던 첫 판은 필요 20 · 가용 105 로 통과시켰다.
+    """
+    other_leg = PositionRisk(
+        position_id="scenario-1:leg9:BTCUSDT:long",  # 같은 심볼·방향, **다른 레그**
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        quantity=1.0,
+        entry_price=100.0,
+        mark_price=100.0,
+        stop_price=None,
+        leverage=1,
+        correlation_cluster="btc-beta",
+    )
+    portfolio = dataclasses.replace(
+        _portfolio(positions=(other_leg,)),
+        equity=105.0,
+        available_balance=5.0,  # 105 − 기존 레그 증거금 100
+    )
+    harness = _build(tmp_path, portfolio=portfolio)
+
+    assert harness.pipeline._fill_allocation_reason(
+        _intent(),
+        average_price=100.0,
+        filled_quantity=1.0,
+        approved_stop=99.0,
+        approved_leverage=10.0,
+        budgeted_risk_per_unit=1.0,
+        drift=1.0,
+        now=NOW,
+    ) == "entry_fill_allocation_unfit"
+
+    # 대조군: 같은 돈이 자기 포지션(같은 정체)에 묶여 있으면 그것은 이 체결의 재원이 맞다.
+    same_dir = tmp_path / "same"
+    same_dir.mkdir()
+    same = _build(
+        same_dir,
+        portfolio=dataclasses.replace(
+            portfolio,
+            positions=(dataclasses.replace(other_leg, position_id=_ENTRY_POSITION_ID),),
+        ),
+    )
+    assert same.pipeline._fill_allocation_reason(
+        _intent(),
+        average_price=100.0,
+        filled_quantity=1.0,
+        approved_stop=99.0,
+        approved_leverage=10.0,
+        budgeted_risk_per_unit=1.0,
+        drift=1.0,
+        now=NOW,
+    ) is None
+
+
+# ── S03 교정 4차(Codex R4 S1): venue bracket 상한만은 **심볼 전체 노출** ────────────────────
+#
+# 교정 3차 B 는 증거금·청산 블렌드를 포지션 정체로 좁혔는데, 그 합산을 bracket 명목 상한 검사에까지
+# 그대로 썼다. 브래킷은 포지션이 아니라 **심볼**에 걸리는 거래소 사실이고 06 도 같은 범위로 예산을
+# 짠다(``resolve_leg_sizing`` 의 ``venue_bracket`` = ``max_notional − 같은 심볼 전체 노출``) — 범위가
+# 갈리면 심볼 상한이 포지션별 상한으로 축소된다.
+
+
+def _capped_bracket_port(max_notional: float):
+    return _FakeBracketPort(_bracket(max_notional=max_notional))
+
+
+def test_the_venue_bracket_ceiling_counts_the_whole_symbol_not_just_this_position(
+    tmp_path,
+) -> None:
+    """Codex 반례 R4: 기존 별도 LEG ``5@100`` + 이 체결 ``5@101`` · 상한 1000.
+
+    실제 심볼 노출은 500 + 505 = 1005 > 1000 인데, 포지션 정체로 좁힌 블렌드(505)만 보던 판정은
+    ``None`` 으로 통과시켰다. 증거금·청산 축은 여전히 정체 단위다(위 B 반례가 그 축을 잠근다) —
+    이 축만 06 과 같은 심볼 범위다.
+    """
+    other_leg = PositionRisk(
+        position_id="scenario-1:leg9:BTCUSDT:long",  # 같은 심볼, **다른 포지션**
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        quantity=5.0,
+        entry_price=100.0,
+        mark_price=100.0,
+        stop_price=None,
+        leverage=10,
+        correlation_cluster="btc-beta",
+    )
+    portfolio = dataclasses.replace(
+        _portfolio(positions=(other_leg,)),
+        equity=10_000.0,
+        available_balance=9_950.0,  # 10,000 − 기존 레그 증거금 50 (자본 축은 넉넉하다)
+    )
+    harness = _build(tmp_path, portfolio=portfolio)
+    harness.pipeline._bracket_port = _capped_bracket_port(1_000.0)
+
+    assert harness.pipeline._fill_allocation_reason(
+        _intent(),
+        average_price=101.0,
+        filled_quantity=5.0,
+        approved_stop=99.0,
+        approved_leverage=10.0,
+        budgeted_risk_per_unit=2.0,
+        drift=1.0,
+        now=NOW,
+    ) == "entry_fill_allocation_unfit"
+
+    # 대조군: 같은 노출 1005 가 상한 아래면 통과한다 — 판정을 가른 것은 오직 상한과의 대소다
+    # (자기 블렌드 505 만 보던 판정은 상한 1000 에서도 통과했다).
+    under_dir = tmp_path / "under-cap"
+    under_dir.mkdir()
+    under = _build(under_dir, portfolio=portfolio)
+    under.pipeline._bracket_port = _capped_bracket_port(1_010.0)
+    assert under.pipeline._fill_allocation_reason(
+        _intent(),
+        average_price=101.0,
+        filled_quantity=5.0,
+        approved_stop=99.0,
+        approved_leverage=10.0,
+        budgeted_risk_per_unit=2.0,
+        drift=1.0,
+        now=NOW,
+    ) is None
+
+
+# ── S03 교정 5차(Codex R5 S1 ×2): bracket 축은 06 의 집계와 **글자 그대로** 같다 ─────────────
+#
+# (1) 원가 바닥(``max(blended_notional, …)``)이 06 이 승인한 체결을 거부했다 — 06 의 venue_bracket
+#     예산은 **mark** 노출로 짜인다.
+# (2) 06 이 예산에서 빼는 **타 활성 예약**을 재검이 세지 않아 상한을 넘는 체결이 통과했다.
+
+
+def _other_reservation(*, notional: float, initial_margin: float):
+    """같은 심볼의 **다른 intent** 활성 예약 — 06 의 venue_bracket 예산이 이미 빼는 항."""
+    return RiskReservation(
+        reservation_id="res-other",
+        group_id="other-group",
+        intent_id="other-intent",
+        intent_payload_digest="d" * 64,
+        portfolio_version=3,
+        version=1,
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        correlation_cluster="btc-beta",
+        risk_cash=5.0,
+        notional=notional,
+        initial_margin=initial_margin,
+        state=ReservationState.RESERVED,
+        created_at=NOW - timedelta(seconds=5),
+        expires_at=NOW + timedelta(minutes=5),
+        allocation_frac=1.0,
+    )
+
+
+def test_the_bracket_axis_uses_mark_exposure_not_the_cost_basis_floor(tmp_path) -> None:
+    """Codex 반례 R5-1: 같은 정체 ``5@102``(mark 100) + 이 체결 ``5@100`` · 상한 1000.
+
+    06 은 mark 노출(500 + 500 = 1000)로 예산을 짜 이 수량을 승인한다. 원가 바닥
+    ``max(blended_notional=1010, 1000)`` 을 두던 판정은 그 승인을 1010 > 1000 으로 **거부**했다 —
+    거래소 명목 상한의 좌표는 mark 이고 원가 블렌드는 증거금·청산 축의 좌표다.
+    """
+    same_position = PositionRisk(
+        position_id=_ENTRY_POSITION_ID,  # 같은 정체(부분체결 잔여 taker) — 원가 > mark
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        quantity=5.0,
+        entry_price=102.0,
+        mark_price=100.0,
+        stop_price=None,
+        leverage=5,
+        correlation_cluster="btc-beta",
+    )
+    portfolio = dataclasses.replace(
+        _portfolio(positions=(same_position,)),
+        equity=10_000.0,
+        available_balance=9_900.0,  # 자본 축은 넉넉하다 — 이 판정은 상한 축이다
+    )
+    harness = _build(tmp_path, portfolio=portfolio)
+    harness.pipeline._bracket_port = _capped_bracket_port(1_000.0)
+
+    assert harness.pipeline._fill_allocation_reason(
+        _intent(),
+        average_price=100.0,
+        filled_quantity=5.0,
+        approved_stop=99.0,
+        approved_leverage=5.0,
+        budgeted_risk_per_unit=2.0,
+        drift=1.0,
+        now=NOW,
+    ) is None
+
+    # 대조군: 같은 mark 노출 1000 이 상한 위로 올라가면 거부된다 — 축은 여전히 상한에 반응한다
+    # (원가 1010 이 아니라 mark 1000 이 판정선이라는 것까지 이 두 줄이 잠근다).
+    over_dir = tmp_path / "over-cap"
+    over_dir.mkdir()
+    over = _build(over_dir, portfolio=portfolio)
+    over.pipeline._bracket_port = _capped_bracket_port(999.0)
+    assert over.pipeline._fill_allocation_reason(
+        _intent(),
+        average_price=100.0,
+        filled_quantity=5.0,
+        approved_stop=99.0,
+        approved_leverage=5.0,
+        budgeted_risk_per_unit=2.0,
+        drift=1.0,
+        now=NOW,
+    ) == "entry_fill_allocation_unfit"
+
+
+def test_other_active_reservations_are_counted_in_the_bracket_exposure(tmp_path) -> None:
+    """Codex 반례 R5-2: 타 활성 예약 500 + 06 승인 ``4.95@102`` = 1004.9 > 상한 1000.
+
+    06 의 ``venue_bracket`` 예산은 ``max_notional − (열린 같은 심볼 노출 + 활성 같은 심볼 예약)``
+    이다. 재검이 예약 항을 빼먹으면 06 이 이미 예산에서 뺀 노출이 사라져 상한을 넘는 체결이
+    통과한다(후속 maker 체결은 이 재검을 거치지 않으므로 사전 06 검사만으로 정당화되지 않는다).
+    """
+    portfolio = dataclasses.replace(
+        _portfolio(
+            reservations=(_other_reservation(notional=500.0, initial_margin=50.0),)
+        ),
+        equity=10_000.0,
+        available_balance=9_900.0,
+    )
+    harness = _build(tmp_path, portfolio=portfolio)
+    harness.pipeline._bracket_port = _capped_bracket_port(1_000.0)
+
+    assert harness.pipeline._fill_allocation_reason(
+        _intent(),
+        average_price=102.0,
+        filled_quantity=4.95,
+        approved_stop=100.0,
+        approved_leverage=10.0,
+        budgeted_risk_per_unit=2.0,
+        drift=1.0,
+        now=NOW,
+    ) == "entry_fill_allocation_unfit"
+
+    # 대조군 ①: 같은 노출 1004.9 가 상한 아래면 통과한다.
+    roomy_dir = tmp_path / "roomy"
+    roomy_dir.mkdir()
+    roomy = _build(roomy_dir, portfolio=portfolio)
+    roomy.pipeline._bracket_port = _capped_bracket_port(1_010.0)
+    assert roomy.pipeline._fill_allocation_reason(
+        _intent(),
+        average_price=102.0,
+        filled_quantity=4.95,
+        approved_stop=100.0,
+        approved_leverage=10.0,
+        budgeted_risk_per_unit=2.0,
+        drift=1.0,
+        now=NOW,
+    ) is None
+
+    # 대조군 ②: 타 예약이 없으면 같은 체결이 같은 상한에서 통과한다 — 판정을 가른 것은 그 예약이다.
+    alone_dir = tmp_path / "alone"
+    alone_dir.mkdir()
+    alone = _build(
+        alone_dir,
+        portfolio=dataclasses.replace(portfolio, reservations=()),
+    )
+    alone.pipeline._bracket_port = _capped_bracket_port(1_000.0)
+    assert alone.pipeline._fill_allocation_reason(
+        _intent(),
+        average_price=102.0,
+        filled_quantity=4.95,
+        approved_stop=100.0,
+        approved_leverage=10.0,
+        budgeted_risk_per_unit=2.0,
+        drift=1.0,
+        now=NOW,
+    ) is None
+
+    # 대조군 ③: **자기 예약**은 이 체결로 종결되므로 세지 않는다(그 명목은 실현 명목이 된다).
+    own_dir = tmp_path / "own"
+    own_dir.mkdir()
+    own = _build(
+        own_dir,
+        portfolio=dataclasses.replace(
+            portfolio,
+            reservations=(_own_reservation(initial_margin=100.0, notional=1000.0),),
+        ),
+    )
+    own.pipeline._bracket_port = _capped_bracket_port(1_000.0)
+    assert own.pipeline._fill_allocation_reason(
+        _intent(),
+        average_price=102.0,
+        filled_quantity=4.95,
+        approved_stop=100.0,
+        approved_leverage=10.0,
+        budgeted_risk_per_unit=2.0,
+        drift=1.0,
+        now=NOW,
+    ) is None
+
+
+def test_a_realized_fill_does_not_pay_the_entry_latency_twice(tmp_path) -> None:
+    """교정 2차 2 — 체결 시 경제 재검이 진입 λ 를 다시 물지 않는다.
+
+    Codex 반례를 체결 게이트 자체로 실행한다: LONG 실현 진입 100.01 · 목표 100.125 는 정직한
+    현금손익이 +0.004925006 인데, 왕복 요율을 통째로 물리던 첫 판은 -0.005081 로 계산해
+    ``entry_geometry_invalid_at_fill`` 로 버렸다.
+    """
+    from auto_trade.risk.economic_geometry import GeometryVerdict, solve_economic_geometry
+
+    harness = _build(tmp_path)
+    limits = harness.pipeline._limits
+    realized = solve_economic_geometry(
+        side=Side.LONG,
+        entry_reference=100.01,
+        band_low=100.01,
+        band_high=100.01,
+        invalidation_price=99.0,
+        target_near_edge=100.125,
+        execution_cost_tail_r=0.0,
+        cost_r_denominator_quote=1.0,
+        cost_rates=limits.realized_entry_cost_rates,
+        armed_stop_override=99.0,
+    )
+    assert realized.verdict is GeometryVerdict.FEASIBLE
+    assert realized.net_reward_quote == pytest.approx(0.004925006, abs=1e-9)

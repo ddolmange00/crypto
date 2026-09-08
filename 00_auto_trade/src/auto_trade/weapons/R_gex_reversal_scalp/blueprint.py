@@ -16,7 +16,7 @@ The detector supplies three coordinates and this blueprint places them:
 COST FLOOR. Because the target is not level-sourced, the "push it to the next structure" remedy
 (``nearest_target_clearing_cost``) does not exist here: there IS no next pin. So the check is the
 plain economic predicate — if the worst-case fill leaves less than
-``min_target_reward_fraction`` to the near edge of the pin band, the pin is inside the cost floor
+the break-even reward floor to the near edge of the pin band, the pin is inside the cost floor
 and the scenario DEFERS (a market condition that the next bar can change, never a REJECT). The
 threshold and the worst-fill convention are taken from the same SSOT the universal gate uses
 (``scenario/geometry.py`` re-checks every candidate with the identical rule), so this is a
@@ -156,7 +156,7 @@ class GexReversalScalpBlueprint(ScenarioBlueprint):
             side=opinion.side,
         )
         # 자는 하나(2026-09-05): 핀 목표도 스타일별 하한(수수료 바닥 ∨ 무장스톱×RR)으로 잰다 — 06 과 동일 자.
-        if reward < policy.min_target_reward_fraction_for(opinion.style):
+        if reward <= policy.min_target_reward_fraction_for(opinion.side, opinion.style):
             # 시장 조건이지 프로그래밍 오류가 아니다 — 다음 봉이면 달라진다(DEFER).
             raise BlueprintCannotMaterialize("pin_inside_cost_floor", defer=True)
 

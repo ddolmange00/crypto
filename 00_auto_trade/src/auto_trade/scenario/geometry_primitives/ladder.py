@@ -55,7 +55,6 @@ from auto_trade.scenario.models import (
     PriceBand,
     TriggerSpec,
 )
-from auto_trade.scenario.geometry_primitives.structural_target import StructuralTargetPolicy
 from auto_trade.strategy.models import EvidenceGroup, Side
 
 # The (event, confirmation) trigger key stamped on every ADD rung leg. A weapon that opts into a
@@ -102,54 +101,26 @@ class LadderConfig:
     rung_depth_frac: float = 0.50
     rung_half_width_frac: float = 0.12
     boundary_margin_frac: float = 0.15
-    # -- 수수료 대비 rung 실익 게이트 (2026-07-22) ---------------------------------
-    # A 2nd entry only helps if the better average price it buys EXCEEDS what the extra round trip
-    # costs. For one unit of ADD size the benefit is the rung's depth below/above entry and the cost
-    # is that unit's round-trip fee, so ``add_frac`` cancels and the whole question reduces to
-    #     rung_depth_fraction_of_price / round_trip_fee >= min_rung_fee_multiple
+    # -- rung 실익은 여기서 판정하지 않는다 (S03 교정 3차 C, 2026-09-08) --------------
+    # 2026-07-22 판은 rung 깊이가 왕복 수수료의 ``1 / max_entry_cost_r`` (= 3.03) 배를 넘어야
+    # 통과시켰다. 그 배수는 06 진입 게이트에서 빌려온 임의값이었고, **구조적으로 유효한 rung 을
+    # 도면 단계에서 통째로 없애** 08 관리 레인이 그 band 를 아예 받지 못하게 만들었다(실측:
+    # A materializer LONG 진입밴드 [100, 100.1] · 무효화 99.6 · 목표 101 → 개선폭 0.20% <
+    # 0.10%/0.33 = 0.30303% 로 ADD leg 소멸. 그 rung 의 공용 계약 순보상은 **+1.031**, 즉
+    # 실제로는 비용을 갚고도 남는 자리였다).
     #
-    # Live measurement is why this exists (전 시나리오 실측): C1 median gap 1.149% -> rung depth
-    # 0.574% -> 7.2x (worth it), but A6 gap 0.310% -> depth 0.155% -> 1.9x and RF3 gap 0.298% ->
-    # 1.9x, i.e. the fee eats about half the averaging benefit. Wiring a ladder into those without
-    # this gate would have shipped a straight -EV 2nd entry — the SAME failure mode as the protective
-    # stop that got crushed inside the fee band earlier the same day.
+    # 도면은 **구조**를 선언하고 경제·자원 판정은 공용 계약이 소유한다: 06 ADD 레인이 그 rung 을
+    # 살아 있는 스톱 좌표로 다시 풀어 순보상이 왕복 집행 비용을 갚는지 보고
+    # (``risk/management.py`` ``add_rung_reward_under_fee_floor`` — 저장된 rung 도 **현재** 요율로
+    # 재평가된다), 사이징·증거금·청산 버퍼가 min-combine 과 체결 시 자원 재검
+    # (``app/manage_execution._add_allocation_reason``)에서 다시 걸린다. 그러므로 여기서 한 번 더
+    # 임의 배수로 거르는 것은 보호가 아니라 **공급 차단**이다(새 고정 배수로 바꾸는 것도 같은 병).
     #
-    # The multiple is NOT a new invented number: it is ``1 / RiskLimits.max_entry_cost_r`` (0.33),
-    # the identical "a cost may not exceed a third of the benefit" invariant the 06 entry gate
-    # already enforces. Failing the gate is not an error — ``add_rung_band`` returns ``None`` and the
-    # caller falls back to its single leg, which is exactly the pre-existing degenerate-gap path.
-    #
-    # ⚠️ THIS IS A NECESSARY CONDITION, NOT A SUFFICIENT ONE (2026-07-22 조사 반증). A dedicated study
-    # (41일 BTC/ETH 1m, 사이즈 정규화 + 블록 부트스트랩) showed the framing above is INCOMPLETE:
-    #   * "Average-price improvement" is an ACCOUNTING ARTEFACT, not a gain. Adding lower always
-    #     improves the average, so it cannot be the deciding metric. Leg 1 is sunk; the 2nd entry is
-    #     justified only if it is INDEPENDENTLY +EV at ITS OWN price.
-    #   * Measured adverse selection says it often is not: trades whose rung filled won 8~27% of the
-    #     time versus 55~85% for trades whose rung did NOT fill. A rung fills precisely when the
-    #     thesis is breaking (the Linnainmaa/Handa-Schwartz limit-order selection effect).
-    #   * The only statistically significant benefit found was the maker/taker fee differential, and
-    #     our entry path is TAKER-ONLY (``simulate_aggressive_fill``; ``app/fees`` states the maker
-    #     rate has "no live consumer yet"), so that benefit does not exist for us today.
-    # This gate is kept because it is strictly protective — it blocked A6 on 128/128 live scenarios —
-    # but it must NOT be read as proof that a passing rung is profitable. Establishing that needs the
-    # 2nd entry's own forward EV, which is not measured yet.
-    # 위 실측 배수(C1 7.2x · A6 1.9x · RF3 1.9x)는 왕복 **0.08%** 시절 계산이다. 2026-07-26 실제
-    # 수수료 확인으로 왕복은 0.10% 가 됐고(taker 0.05%), 같은 갭이면 배수는 0.8 배로 줄어든다
-    # (C1 5.7x · A6 1.55x) — 게이트가 더 조여지는 방향이라 위 결론(A6/RF3 차단)은 유지된다.
-    # 수수료만 계상한다(지연 슬리피지 제외): rung 실익 판정은 04 집행-가능성이 따로 소유하는
-    # 집행 tail 과 이중 계상되면 안 된다.
-    round_trip_fee_fraction: float = 0.0010
-    min_rung_fee_multiple: float = 1.0 / 0.33
-
-    @classmethod
-    def from_target_policy(cls, policy: StructuralTargetPolicy) -> "LadderConfig":
-        """Bind ADD economics to the composition-injected fee/benefit policy."""
-        if not isinstance(policy, StructuralTargetPolicy):
-            raise TypeError("policy must be a StructuralTargetPolicy")
-        return cls(
-            round_trip_fee_fraction=policy.round_trip_fee_fraction,
-            min_rung_fee_multiple=1.0 / policy.max_cost_to_reward,
-        )
+    # 2026-07-22 조사(41일 BTC/ETH 1m, 사이즈 정규화 + 블록 부트스트랩)의 결론은 그대로 유효하고,
+    # 오히려 이 삭제의 근거다: "평단 개선"은 회계 산물이라 판정 기준이 될 수 없고, 2 번째 진입은
+    # **자기 가격에서 독립적으로 +EV** 여야 한다 — 그 판정을 하는 곳이 06 이지 04 의 배수가 아니다.
+    # 그때 관측된 rung-체결 시 승률 저하(8~27% vs 55~85%)는 08 ADD 발화 조건(dip-hold-resume)과
+    # 09 귀인이 재는 축이며, 도면에서 rung 을 지워 버리면 그 축을 잴 표본 자체가 생기지 않는다.
 
     def __post_init__(self) -> None:
         for name in (
@@ -159,8 +130,6 @@ class LadderConfig:
             "rung_depth_frac",
             "rung_half_width_frac",
             "boundary_margin_frac",
-            "round_trip_fee_fraction",
-            "min_rung_fee_multiple",
         ):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
@@ -225,20 +194,6 @@ def ladder_split(confidence: float, config: LadderConfig) -> Tuple[float, float]
     return leg1_frac, add_frac
 
 
-def _rung_clears_fee(entry_ref: float, depth: float, config: LadderConfig) -> bool:
-    """True when averaging in at this rung earns materially more than the extra round trip costs.
-
-    ``depth`` is the rung centre's distance from the entry reference, in price. Per unit of ADD size
-    the benefit is ``depth / entry_ref`` and the cost is one round-trip fee, so the ADD fraction
-    cancels and the test is a pure geometry-vs-fee ratio. See ``LadderConfig`` for why the multiple
-    is the 06 entry gate's own invariant rather than a fresh constant.
-    """
-    if not (math.isfinite(entry_ref) and entry_ref > 0 and math.isfinite(depth) and depth > 0):
-        return False
-    benefit = depth / entry_ref
-    return benefit >= config.round_trip_fee_fraction * config.min_rung_fee_multiple
-
-
 def add_rung_band(
     side: Side,
     entry_band: PriceBand,
@@ -253,6 +208,10 @@ def add_rung_band(
     edge (a pullback, not a chase) and the boundary (``boundary_margin_frac`` clearance — not adding
     into a break). Returns ``None`` on any degenerate / non-finite geometry (single-leg fallback),
     never a fabricated rung.
+
+    이 함수는 **구조만** 판정한다 — 이 rung 이 비용을 갚는가 · 자본이 받치는가는 06 ADD 레인과
+    체결 시 자원 재검이 공용 계약으로 소유한다(``LadderConfig`` 의 "rung 실익은 여기서 판정하지
+    않는다" 참조).
     """
     if not isinstance(side, Side):
         raise ValueError("side must be a Side")
@@ -270,8 +229,6 @@ def add_rung_band(
         floor = invalidation_boundary + config.boundary_margin_frac * gap
         if not (low > floor and high < entry_ref and low > 0):
             return None
-        if not _rung_clears_fee(entry_ref, entry_ref - center, config):
-            return None
     else:
         entry_ref = entry_band.high
         gap = invalidation_boundary - entry_ref  # positive: boundary above entry
@@ -282,8 +239,6 @@ def add_rung_band(
         low, high = center - half, center + half
         ceiling = invalidation_boundary - config.boundary_margin_frac * gap
         if not (high < ceiling and low > entry_ref and low > 0):
-            return None
-        if not _rung_clears_fee(entry_ref, center - entry_ref, config):
             return None
     if not (0 < low < high):
         return None

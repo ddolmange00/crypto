@@ -207,7 +207,7 @@ class PullbackSwingBlueprint(ScenarioBlueprint):
             side=opinion.side,
             invalidation_boundary=boundary,
             opinion=opinion,
-            config=LadderConfig.from_target_policy(target_policy),
+            config=LadderConfig(),
             add_trigger=ladder_add_trigger(
                 timeframe=leg.trigger.timeframe,
                 max_wait_seconds=leg.trigger.max_wait_seconds,

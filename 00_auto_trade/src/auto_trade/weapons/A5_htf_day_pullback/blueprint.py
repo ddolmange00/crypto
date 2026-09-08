@@ -170,7 +170,7 @@ class HtfDayPullbackBlueprint(ScenarioBlueprint):
             side=opinion.side,
             invalidation_boundary=boundary,
             opinion=opinion,
-            config=LadderConfig.from_target_policy(target_policy),
+            config=LadderConfig(),
             add_trigger=ladder_add_trigger(
                 timeframe=Timeframe.M15.value,
                 max_wait_seconds=_TF_SECONDS * _RETEST_BARS,
@@ -246,7 +246,7 @@ class HtfDayPullbackBlueprint(ScenarioBlueprint):
                 if level.lo > entry.high
                 and level_meets_min_timeframe(level, STRUCTURAL_MIN_TIMEFRAME)
             ]
-            # 하한(수수료 / max_entry_cost_r, 그리고 06 RR × 스타일 스톱)을 넘는 가장 가까운 목표.
+            # 하한(손익분기 = 왕복 집행 비용을 정확히 갚는 방향별 수익률)을 넘는 가장 가까운 목표.
             # 하한 안쪽 후보는 맞아도 비용이 먹거나 06 이 거부한다 — 거부가 아니라 다음 구조로
             # 민다(SSOT=structural_target).
             level = nearest_target_clearing_cost(
@@ -265,7 +265,7 @@ class HtfDayPullbackBlueprint(ScenarioBlueprint):
             if level.hi < entry.low
             and level_meets_min_timeframe(level, STRUCTURAL_MIN_TIMEFRAME)
         ]
-        # 하한(수수료 / max_entry_cost_r, 그리고 06 RR × 스타일 스톱)을 넘는 가장 가까운 목표.
+        # 하한(손익분기 = 왕복 집행 비용을 정확히 갚는 방향별 수익률)을 넘는 가장 가까운 목표.
         # 하한 안쪽 후보는 맞아도 비용이 먹거나 06 이 거부한다 — 거부가 아니라 다음 구조로
         # 민다(SSOT=structural_target).
         level = nearest_target_clearing_cost(

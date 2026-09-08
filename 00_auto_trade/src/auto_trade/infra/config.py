@@ -92,6 +92,12 @@ APP_GRADUATION_PROOF_INTERVAL_KEY = "app.graduation_proof_interval_seconds"
 APP_CLOCK_INTERVAL_KEY = "app.clock_interval_seconds"
 APP_MACRO_INTERVAL_KEY = "app.macro_interval_seconds"
 ENTRY_BAND_DRIFT_MAX_HOLDS_KEY = "entry.band_drift_max_holds"
+# S03 (2026-09-08) closed-reclaim 진입 허용영역의 원단 스팬 배수. 구 코드는 이 스팬을
+# ``risk.max_fill_risk_drift`` 에서 빌려 썼기 때문에 그 다이얼을 기준값으로 강등하면 진입
+# 영역이 조용히 바뀌었다 — 역할을 분리해 별도 키로 등록한다. 기본 *값*은 consumer
+# (``risk/economic_geometry.DEFAULT_RECLAIM_REGION_SPAN_MULT`` = 1.8, UNMEASURED CARRY-OVER)
+# 가 소유하고 여기는 키 + 범위만 등록한다.
+ENTRY_RECLAIM_REGION_SPAN_MULT_KEY = "entry.reclaim_region_span_mult"
 
 # KILL-1 (2026-07-27) freq-kill rate ceilings — TWO INDEPENDENT axes. Before this slice ONE counter
 # summed ENTRY + ADD claims against ONE threshold, so a winner being pyramided on plan (Turtle 유닛
@@ -109,6 +115,8 @@ NUMERIC_TUNING_KEYS = frozenset(
         # 등록한다. bounds 는 lower-EXCLUSIVE 라 exact 0 은 거부된다 — 완전 disable 은 다이얼이 아니라
         # ``watch_leg(quarter_cooloff_seconds=0.0)`` 직접 주입(봉경계 정렬 하네스용)이다.
         "entry.quarter_cooloff_seconds",
+        # S03: reclaim 허용영역 스팬 배수(위 KEY 주석). 강등된 drift 다이얼과 분리된 역할.
+        ENTRY_RECLAIM_REGION_SPAN_MULT_KEY,
         # E-2 (2026-09-03 실가동 부검) BAND_DRIFTED 연속 보류 상한: 집행 틱에 book mid 가
         # 트리거 선언 영역 밖이면 그 틱은 체결하지 않고 intent 를 **보류**하는데(비소비),
         # 보류된 intent 는 04 기회 게이트에서 자기 심볼을 intent TTL(15분 = 180 틱) 내내
@@ -299,6 +307,12 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         # 분기시 쿨오프 창(초). 상한 60 = 1분 = "1분을 통째로 못 들어가면 게이트가 아니라 정책 변경"
         # 선이고, 현재 기본값 10 은 그 6분의 1 이다. lower-EXCLUSIVE 라 0 은 거부(위 주석 참조).
         "entry.quarter_cooloff_seconds": (0.0, 60.0),
+        # reclaim 영역 스팬 배수. lower-EXCLUSIVE 라 1.0 은 거부된다 — 스팬이 정확히 1R 이면
+        # 허용영역의 원단이 스톱에서 딱 1R 이라 확정 되돌파의 상위집합이 밴드로 붕괴한다
+        # (영역 계약 자체가 사라짐). 상한 3 = "예산의 3 배 거리까지 체결을 허용" 선이고,
+        # 그 위는 영역이 아니라 무제한이다. 기본 1.8 은 강등된 drift 상한에서 이어받은
+        # UNMEASURED CARRY-OVER 다.
+        ENTRY_RECLAIM_REGION_SPAN_MULT_KEY: (1.0, 3.0),
         # 연속 보류 상한(틱). lower-EXCLUSIVE 라 0 은 거부된다 — 0 은 "밴드 밖이면 즉시 포기"
         # 여서 07-28 이 세운 "지연하되 건너뛰지 않는다" 보류 계약 자체를 없앤다. 상한 60 =
         # 5분(entry tick 5s)이고, intent TTL 15분(180틱)보다 한참 짧아 그 위로는 다이얼이

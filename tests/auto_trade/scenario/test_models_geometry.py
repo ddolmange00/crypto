@@ -222,3 +222,93 @@ def test_entry_execution_preference_members_are_distinct():
     assert len({m: m.name for m in members}) == 3
     for m in members:
         assert P(m.value) is m
+
+
+# ── S03 검수 반영(항목 5, Codex REFUTE 4): 04 의 거부 하한 = 왕복 비용 그 자체 ──────────────
+#
+# 강등된 0.33 배수가 마지막까지 살아 있던 자리가 여기였다: ``bootstrap -> StructuralTargetPolicy
+# -> validate_scenario_geometry -> materializer`` 의 범용 거부 경로. 06 은 순보상 > 0 으로
+# 통과시키는 후보를 04 가 ``target_inside_cost_floor`` 로 DEFER 했다 = 04 가 06 보다 3 배 빡빡.
+
+
+def _target_at(candidate, near_edge: float):
+    from auto_trade.scenario.models import PayoffPlan, TargetSpec
+
+    target = TargetSpec(
+        "tp1", "resistance-1", PriceBand(near_edge, near_edge + 1.0, near_edge + 0.5), 0.5
+    )
+    return replace_payoff(candidate, PayoffPlan((target,), "structure_trail", 14400))
+
+
+def _short_target_at(candidate, near_edge: float):
+    """SHORT 의 목표 근단은 밴드의 **hi** 다 — 그 끝이 주어진 가격이 되게 조립한다."""
+    from auto_trade.scenario.models import PayoffPlan, TargetSpec
+
+    target = TargetSpec(
+        "tp1", "support-1", PriceBand(near_edge - 1.0, near_edge, near_edge - 0.5), 0.5
+    )
+    return replace_payoff(candidate, PayoffPlan((target,), "structure_trail", 14400))
+
+
+def replace_payoff(candidate, payoff):
+    from dataclasses import replace
+
+    return replace(candidate, payoff=payoff)
+
+
+def test_the_universal_cost_floor_is_the_round_trip_itself_not_a_multiple():
+    """왕복 비용을 갚는 목표는 04 를 통과한다(구 하한 = 그 3 배였다).
+
+    기본 정책(수수료 0.0010 + 다리당 지연 0.0001)에서 거부 하한은 그 비용을 정확히 갚는 수익률
+    (LONG 0.120072%)이다. 임의 배수(fee/0.33 = 0.303%)는 **거부에도 선택에도** 남지 않는다
+    (교정 2차 1) — 그 사이 구간(0.1201%~0.303%)이 구 코드가 죽이던 후보다.
+    """
+    from auto_trade.scenario.geometry_primitives.structural_target import (
+        DEFAULT_STRUCTURAL_TARGET_POLICY,
+    )
+
+    policy = DEFAULT_STRUCTURAL_TARGET_POLICY
+    floor = policy.min_cost_recovery_reward_fraction_for(Side.LONG)
+    old_multiple = policy.round_trip_fee_fraction / policy.max_cost_to_reward
+    assert floor < old_multiple
+    worst_entry = 101.0  # LONG 밴드 손실측 끝(거리는 가장 불리한 체결에서 잰다)
+    between = worst_entry * (1.0 + (floor + old_multiple) / 2.0)
+    under = worst_entry * (1.0 + floor / 2.0)
+
+    # 옛 하한(0.303%)에는 못 미치지만 왕복 비용은 갚는 목표 → 통과.
+    validate_scenario_geometry(_target_at(_candidate(Side.LONG), between))
+
+    # 비용 자체를 못 갚는 목표 → 여전히 DEFER(시장 조건이지 프로그래밍 오류가 아니다).
+    with pytest.raises(BlueprintCannotMaterialize) as excinfo:
+        validate_scenario_geometry(_target_at(_candidate(Side.LONG), under))
+    assert excinfo.value.code == "target_inside_cost_floor"
+    assert excinfo.value.defer is True
+
+
+def test_the_universal_cost_floor_is_direction_specific():
+    """교정 2차 3 — SHORT 하한은 LONG 식이 아니다(진입가가 분모라 대칭이 아니다).
+
+    반례: SHORT 진입 100 · 목표 99.88 은 06 순보상 +0.000072 로 통과인데, LONG 식
+    (0.120072%)을 그대로 적용하면 04 가 ``target_inside_cost_floor`` 로 죽였다.
+    """
+    from auto_trade.scenario.geometry_primitives.structural_target import (
+        DEFAULT_STRUCTURAL_TARGET_POLICY,
+    )
+
+    policy = DEFAULT_STRUCTURAL_TARGET_POLICY
+    long_floor = policy.min_cost_recovery_reward_fraction_for(Side.LONG)
+    short_floor = policy.min_cost_recovery_reward_fraction_for(Side.SHORT)
+    assert short_floor < long_floor
+    worst_entry = 100.0  # SHORT LEG1 밴드의 손실측 끝(band.low)
+    # 두 하한 사이의 수익률 — SHORT 계약으로는 통과, LONG 식이었다면 거부였다.
+    between_fraction = (short_floor + long_floor) / 2.0
+    validate_scenario_geometry(
+        _short_target_at(_candidate(Side.SHORT), worst_entry * (1.0 - between_fraction))
+    )
+    with pytest.raises(BlueprintCannotMaterialize) as excinfo:
+        validate_scenario_geometry(
+            _short_target_at(
+                _candidate(Side.SHORT), worst_entry * (1.0 - short_floor / 2.0)
+            )
+        )
+    assert excinfo.value.code == "target_inside_cost_floor"

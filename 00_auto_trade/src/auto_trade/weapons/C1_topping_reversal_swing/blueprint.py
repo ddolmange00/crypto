@@ -99,7 +99,7 @@ class ToppingReversalSwingBlueprint(ScenarioBlueprint):
             # rung 은 진입~무효화 갭 안에만 놓이고(무효화 너머 물타기 불가) 08 관리 레인이
             # 셋업 유효성을 재판정한 뒤에야 발화한다 — 마틴게일이 아니라 조건부 분할이다.
             enable_ladder=True,
-            ladder_config=LadderConfig.from_target_policy(target_policy),
+            ladder_config=LadderConfig(),
             target_policy=target_policy,
         )
 

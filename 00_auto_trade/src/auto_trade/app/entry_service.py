@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -27,6 +28,10 @@ from auto_trade.learn.risk_decisions import (
     RiskDecisionRecord,
     RiskLane,
     RiskVerdict,
+)
+from auto_trade.risk.economic_geometry import (
+    DEFAULT_ENTRY_GEOMETRY_POLICY,
+    EntryGeometryPolicy,
 )
 from auto_trade.risk.edge_policy import edge_sizing
 from auto_trade.risk.engine import evaluate_entry_intent
@@ -218,6 +223,16 @@ class EntryPreparationService:
             risk_cash=None if approval is None else approval.risk_cash,
             leverage=None if approval is None else approval.leverage,
             initial_margin=None if approval is None else approval.initial_margin,
+            # S03: 판정을 만든 경제기하를 **거부 행에도** 싣는다 — 캡 해제 census 의 분모는
+            # "통과한 거래"가 아니라 "평가된 좌표 전부"다. 옛 정책 재현(``baseline.would_deny``)이
+            # 같은 행에 있어야 신규 통과·신규 거부·공통 통과를 셀 수 있다.
+            geometry_json=(
+                None
+                if decision.geometry is None
+                else json.dumps(
+                    decision.geometry.as_payload(), sort_keys=True, separators=(",", ":")
+                )
+            ),
         )
 
     def prepare(
@@ -241,6 +256,11 @@ class EntryPreparationService:
         # book 을 읽지 않으므로 순수 통로다 — ``None``(직접 구성·테스트·퇴화 호가)이면 06 이
         # E-1 밴드 far-edge 로 폴백해 종전과 byte-identical 이다.
         sizing_reference: Optional[float] = None,
+        # S03: reclaim 허용영역 스팬을 소유한 기하 정책(등록 다이얼
+        # ``entry.reclaim_region_span_mult``). 이 서비스는 값을 해석하지 않고 통로로만 쓴다 —
+        # composition root 가 진입 tick·04 게이트·06 에 **같은 객체**를 주입해야 세 지점의 영역이
+        # 갈라지지 않는다.
+        geometry_policy: EntryGeometryPolicy = DEFAULT_ENTRY_GEOMETRY_POLICY,
     ) -> EntryPreparationResult:
         edge = self._calibration_store.lookup(
             intent.cell_key,
@@ -265,12 +285,23 @@ class EntryPreparationService:
             sizing_trace=sizing_trace,
             execution_plan=execution_plan,
             sizing_reference=sizing_reference,
+            geometry_policy=geometry_policy,
         )
         try:
             # Same tail 06 sized against — a verdict record whose ``arming_state`` was computed
-            # against a different cost than the decision would be a lying audit trail.
+            # against a different cost than the decision would be a lying audit trail. S03: 06 은
+            # 생산 분모의 tail 을 **이 거래의 단일 R**(= 수량이 나누는 거리)로 환산해 먹으므로,
+            # 감사 기록도 그 환산값을 읽는다 — 생산자 R 그대로 읽으면 그 주석이 금지한 "다른
+            # 비용으로 계산된 감사 기록"이 된다(quant REFUTE S2-2). 기하가 없으면(퇴화 입력으로
+            # 판정 전 거부) 생산 분모 tail 이 유일하게 존재하는 값이다.
+            geometry = decision.geometry
+            arming_tail_r = (
+                feasibility.cost_tail_r_for(geometry.risk_per_unit_quote)
+                if geometry is not None and geometry.risk_per_unit_quote > 0
+                else feasibility.conservative_cost_tail_r
+            )
             evaluated_arming_state = edge_sizing(
-                edge, limits, execution_cost_tail_r=feasibility.conservative_cost_tail_r
+                edge, limits, execution_cost_tail_r=arming_tail_r
             ).arming_state
         except ValueError:
             evaluated_arming_state = "unconfigured"

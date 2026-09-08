@@ -31,7 +31,6 @@ from auto_trade.levels.models import (
 from auto_trade.observe.models import MarketRegime
 from auto_trade.scenario.geometry_primitives.structural_target import (
     DEFAULT_STRUCTURAL_TARGET_POLICY,
-    MIN_TARGET_REWARD_FRACTION,
 )
 from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
 from auto_trade.scenario.models import PriceBand
@@ -111,7 +110,7 @@ def test_a5_day_target_skips_a_nearer_micro_node_but_takes_the_same_h1_node(
     entry_high = baseline.legs[0].band.high
 
     # 방향 필터(lo > entry.high)와 비용 하한을 둘 다 넘되 기준선(lo 109)보다 가까운 노드.
-    lo = entry_high * (1.0 + MIN_TARGET_REWARD_FRACTION) * 1.001
+    lo = entry_high * (1.0 + DEFAULT_STRUCTURAL_TARGET_POLICY.min_target_reward_fraction_for(Side.LONG)) * 1.001
     assert lo < 109.0, "픽스처 기하가 변해 후보를 더 가깝게 놓을 수 없습니다"
     nearer = _hvn("nearer-hvn", LevelRole.RESISTANCE, lo, lo + 0.2, timeframe)
 

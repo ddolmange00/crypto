@@ -100,7 +100,7 @@ from auto_trade.entry.execution_policy import (
     resolve_entry_execution,
 )
 from auto_trade.entry.lifecycle import EntryEventType, LegState
-from auto_trade.entry.models import EntryIntent
+from auto_trade.entry.models import EntryIntent, target_near_edge
 from auto_trade.execute.approval import ApprovalContext
 from auto_trade.execute.lifecycle import (
     ExecutionEvent,
@@ -153,19 +153,31 @@ from auto_trade.risk.hazard_sizing_policy import (
     event_size_multiplier,
     hazard_size_multiplier,
 )
-from auto_trade.risk.models import PortfolioRiskSnapshot, RiskLimits
-from auto_trade.risk.units import fill_risk_drift
-from auto_trade.scenario.feasibility_builder import build_execution_feasibility
-from auto_trade.scenario.geometry_primitives.structural_target import (
-    StructuralTargetPolicy,
-    target_reward_fraction,
+from auto_trade.risk.liquidation import (
+    isolated_stop_leverage_cap,
+    projected_liquidation_price,
 )
+from auto_trade.risk.models import PortfolioRiskSnapshot, RiskLimits
+from auto_trade.risk.sizing import active_symbol_exposure, available_margin_at_fill
+from auto_trade.risk.units import fill_risk_drift, risk_geometry
+from auto_trade.risk.economic_geometry import (
+    DEFAULT_ENTRY_GEOMETRY_POLICY,
+    EntryGeometryPolicy,
+    GeometryVerdict,
+    planning_stop_distance,
+    sizing_risk_per_unit,
+    solve_economic_geometry,
+)
+from auto_trade.scenario.feasibility_builder import build_execution_feasibility
 from auto_trade.scenario.models import LegRole
 from auto_trade.strategy.models import Side
 
 logger = logging.getLogger(__name__)
 
 _FILL_COMPLETE_TOLERANCE = 1e-9
+#: 증거금 비교의 부동소수 여유(quote). 명목가/레버리지 나눗셈 오차만 흡수한다 — 정책 여유가
+#: 아니므로 자원 판정을 실질적으로 넓히지 않는다.
+_MARGIN_TOLERANCE = 1e-9
 _FEE_EVENT_MODEL_VERSION = "entry-fill-v1"
 _PROTECT_EVENT_MODEL_VERSION = "entry-protect-v1"
 # maker E: passive(resting) 진입 lane 의 이벤트 축 — X6 의 3필드 스킴("entry-fill-v1|coid|
@@ -391,6 +403,11 @@ class EntryExecutionPipeline:
         lease_owner_id: str,
         taker_fee_rate: float,
         latency_adverse_move_bps: float,
+        # S03: reclaim 진입 허용영역의 원단 스팬을 소유한 기하 정책(등록 다이얼
+        # ``entry.reclaim_region_span_mult``). 이 파이프라인의 pre-claim 게이트·체결 fence·06 이
+        # **같은 객체**를 읽어야 세 지점이 같은 영역을 잰다 — 구 코드는 강등 예정이던
+        # ``RiskLimits.max_fill_risk_drift`` 를 빌려 써서 다이얼 강등이 영역을 조용히 바꿨다.
+        geometry_policy: EntryGeometryPolicy = DEFAULT_ENTRY_GEOMETRY_POLICY,
         # maker E resolver 다이얼 2종 — 기본값은 resolver consumer(entry/execution_policy)가
         # 소유. 로스터 전 무기가 AGGRESSIVE_REQUIRED 기본이라 이 값들은 PASSIVE 선언 무기가
         # 생기기 전까지 어떤 판정에도 닿지 않는다(byte-identical).
@@ -479,6 +496,7 @@ class EntryExecutionPipeline:
         self._charter_book = charter_book
         self._management_coefficient_source = management_coefficient_source
         self._lease_owner_id = lease_owner_id.strip()
+        self._geometry_policy = geometry_policy
         self._taker_fee_rate = taker_fee_rate
         self._latency_adverse_move_bps = latency_adverse_move_bps
         self._passive_max_wait_seconds = passive_max_wait_seconds
@@ -907,11 +925,16 @@ class EntryExecutionPipeline:
         succeeded and the tick should continue to the fill/accept step (maker E: the plan
         tells the caller whether this claim opened a taker fill or a passive resting order).
         """
-        # risk_per_unit>0 guard BEFORE the feasibility producer: the stop distance is the R
-        # denominator (spread/impact are normalized by it). A degenerate intent
-        # (reference == boundary) would raise deep inside the producer with an opaque
-        # message — fail closed here instead (not consumed -> reaped at expiry).
-        risk_per_unit = abs(intent.entry_band.reference - intent.invalidation.boundary)
+        # R 분모 = 이 거래의 **스톱 후보 거리**(S03) = |진입 기준가 − 구조 무효화∧노이즈 완충|.
+        # 비용은 이 거리를 넓히지 않는다(스톱은 논지 기하 소유 — 감당 못 할 비용은 더 먼 스톱이
+        # 아니라 하지 말아야 할 거래다). 이 값을 feasibility 의
+        # ``r_denominator_quote`` 로 실어 보내므로 생산자와 소비자가 같은 자를 쓴다 — 구 코드는
+        # 논지 R 로 정규화해 놓고 06 이 무장 R 로 역정규화해 비용을 부풀렸다(불일치 (b)).
+        # 퇴화 intent(reference == boundary 이고 수수료 0)는 여기서 fail closed 한다.
+        risk_per_unit = planning_stop_distance(
+            entry_reference=intent.entry_band.reference,
+            invalidation_price=intent.invalidation.boundary,
+        )
         if not math.isfinite(risk_per_unit) or risk_per_unit <= 0:
             raise ValueError("intent risk_per_unit must be finite and positive")
 
@@ -959,8 +982,9 @@ class EntryExecutionPipeline:
         # 원단은 테이커가 **실제로 지불할** 가격으로 잰다(mid 아님). fill 관문은 실현 체결가를
         # 재는데, 여기서 mid 를 쓰면 천장에 정확히 걸친 mid 가 통과한 뒤 하류에서 거부되고, 그
         # 거부는 보류가 아니라 **소비**라 재시도 가능한 hold 가 비가역 포기로 바뀐다(적대검수 S2,
-        # 재현: quote 103.9/104.1, mid 104.0 → 통과 → entry_risk_drift_exceeded_at_fill, 포지션
-        # 0). 근단은 mid 그대로다 — 영역 안에서 교차해 나오는 테이커는 정당하게 반스프레드를
+        # 재현: quote 103.9/104.1, mid 104.0 → 통과 → 하류 거부, 포지션 0 — 그 하류 사유는 당시의
+        # ``entry_risk_drift_exceeded_at_fill`` 이었고 S03 에서 경제·자원 재검으로 교체됐지만,
+        # "여기서 통과시키고 하류가 소비한다"는 실패 형태는 그대로다). 근단은 mid 그대로다 — 영역 안에서 교차해 나오는 테이커는 정당하게 반스프레드를
         # 내며, 거기서 보류하면 모든 edge 트리거가 굶는다(07-28 계약).
         mid_price = (float(quote.bid_price) + float(quote.ask_price)) / 2.0
         stop_price = intent.invalidation.boundary
@@ -971,12 +995,32 @@ class EntryExecutionPipeline:
             if intent.side is Side.LONG
             else 1.0 - self._latency_adverse_move_bps / 10_000.0
         )
+        # 영역 스팬의 R = |밴드 손실측 끝 − 무장 스톱| (S03 단일 자, quant REFUTE S3-3). 세 판정
+        # 지점(여기 pre-claim · 06 의 maker resting 검사 · 아래 체결 fence)이 이 **한 함수**를
+        # 부른다 — 구 코드는 여기만 ``|reference − 무효화|`` 로 재고 나머지는 승인 좌표로 재서
+        # 같은 트리거의 영역이 지점마다 달랐다.
+        #
+        # 현재 호가(``sizing_reference``)는 **일부러 넣지 않는다**: 영역은 "시장이 아직 트리거가
+        # 말한 자리에 있는가"라는 위치 질문이라, 현재 위치가 허용 폭을 넓히면 쫓아간 만큼 더
+        # 쫓아갈 수 있게 되는 자기참조가 된다(사이징 좌표는 그 호가를 계속 쓴다 — 거기서는 예산을
+        # 보수화하는 방향이라 옳다).
+        region_risk_per_unit = sizing_risk_per_unit(
+            side=intent.side,
+            entry_reference=intent.entry_band.reference,
+            band_low=intent.entry_band.low,
+            band_high=intent.entry_band.high,
+            armed_stop=stop_price,
+        )
+        if not math.isfinite(region_risk_per_unit) or region_risk_per_unit <= 0:
+            # 밴드 손실측 끝이 이미 스톱에 닿았다 — 06 도 이 좌표를 거부한다. 영역 계산은 R 로
+            # 나누므로 여기서 스톱 후보 거리로 폴백해 판정 자체는 계속 낸다(보류 = 비소비).
+            region_risk_per_unit = risk_per_unit
         region = entry_region_verdict(
             side=intent.side,
             entry_band=intent.entry_band,
             stop_price=stop_price,
-            risk_per_unit=risk_per_unit,
-            max_fill_risk_drift=self._limits.max_fill_risk_drift,
+            risk_per_unit=region_risk_per_unit,
+            region_span_mult=self._geometry_policy.reclaim_region_span_mult,
             confirmed_beyond_band=intent.trigger_evidence.confirmed_beyond_band,
             mid_price=mid_price,
             crossing_price=crossing_price,
@@ -1008,6 +1052,10 @@ class EntryExecutionPipeline:
             intent_expires_at=intent.expires_at,
             min_spread_bps=self._passive_min_spread_bps,
             max_wait_seconds=self._passive_max_wait_seconds,
+            # S03: post-only join 을 **이 트리거가 선언한 유효 영역**으로 클램프한다(위에서 이미
+            # 통과 판정을 받은 그 영역 객체 그대로). 구 resolver 는 밴드로 클램프했고 그것은
+            # reclaim 확정 intent 에서 거짓인 "mid in band" 가정이었다(DOC-LOCK).
+            region=region,
         )
         # Sizing (06) reads the book at decision time; the fill (X6) re-reads it at
         # execution time (``_fill_entry``). Keeping the two snapshots distinct is both
@@ -1056,6 +1104,8 @@ class EntryExecutionPipeline:
             # 만들지 않고 종전 좌표를 쓰는 것이므로 조용한 완화가 아니다(그 좌표 자체가
             # 보수적 하한이고, 06 안에서 max/min 단조 결합된다).
             sizing_reference=_adverse_top_of_book(quote, intent.side),
+            # 세 영역 판정 지점(pre-claim · 06 resting · 체결 fence)이 한 정책을 읽는다.
+            geometry_policy=self._geometry_policy,
         )
         if result.action is EntryPreparationAction.RISK_DENIED:
             # B6 F-3: ONE deny reason is a tick-local BUDGET fact, not a verdict on the setup —
@@ -1157,6 +1207,8 @@ class EntryExecutionPipeline:
             intent,
             client_order_id,
             average_price=fill.average_fill_price,
+            filled_quantity=fill.filled_quantity,
+            now=now,
             book=book,
         )
         if gate_reason is not None:
@@ -1223,48 +1275,261 @@ class EntryExecutionPipeline:
             position_markers=markers,
         )
 
+    def _fill_allocation_reason(
+        self,
+        intent: EntryIntent,
+        *,
+        average_price: float,
+        filled_quantity: float,
+        approved_stop: float,
+        approved_leverage: float,
+        budgeted_risk_per_unit: float,
+        drift: float,
+        now: datetime,
+    ) -> Optional[str]:
+        """실현 좌표에서 증거금·청산 버퍼를 다시 푼다 — 06 과 **같은 솔버** (S03, Codex ③).
+
+        06 은 승인 시점 좌표로 ``isolated_stop_leverage_cap`` 을 풀어 레버리지를 정했다. 체결은
+        그 좌표에서 벗어나 일어나므로 **같은 함수를 실현 좌표로 다시 푼다**: 실제 체결가 ·
+        실제 체결 수량 · 지금 열려 있는 같은 방향 포지션(합산) · 최신 venue bracket · 승인
+        레버리지. 결과가 승인 레버리지를 더 이상 지탱하지 못하면(= 스톱에 닿기 전에 유지증거금
+        + 버퍼가 깨진다) 이 체결은 포기한다 — 목표가 비용을 갚는다는 사실이 자원 적합성을
+        증명하지는 않는다는 것이 그 지적의 내용이다.
+
+        합산이 필요한 이유: isolated 포지션은 레버리지가 하나이고, 이 레그가 기존 같은 방향
+        포지션에 얹히면 청산가는 **블렌드된** 진입가에서 다시 계산된다. 레그 하나만 보면 그
+        상호작용이 사라진다.
+
+        **블렌드 범위 = 원장의 포지션 정체(교정 3차 B).** 합산하는 것은 **같은 포지션**
+        (``scenario:leg:symbol:side`` — ``infra/effect_store.position_identity``)뿐이다. 심볼·방향만
+        같은 별도 LEG 는 자기 레버리지·자기 증거금을 가진 **다른 포지션**이므로, 그것을 이 승인의
+        레버리지로 다시 계산하면 없는 재원이 생긴다(반례: 기존 LEG1 ``1@100·L1`` + 신규 LEG2
+        ``1@100·L10`` · W105 · 가용 5 → 실제 필요는 100 + 10 = 110 > 105 인데 합산 L10 으로는
+        20 ≤ 105 로 통과했다). 같은 정체의 포지션이 열려 있는 경우(부분체결 뒤 잔여 taker)는
+        여전히 블렌드된다 — isolated 는 포지션당 레버리지가 하나이고 청산가는 블렌드 진입가에서
+        다시 계산되기 때문이다.
+
+        **단 venue bracket 축만은 심볼 전체 노출이다(교정 4차 S1).** 브래킷 명목 상한은 포지션이
+        아니라 **심볼**에 걸리는 거래소 사실이고 06 도 같은 범위로 예산을 짠다(``resolve_leg_sizing``
+        의 ``venue_bracket`` = ``max_notional − 같은 심볼 전체 노출``). 포지션 정체로 좁힌 합산을 이
+        축에까지 쓰면 심볼 상한이 포지션별 상한으로 축소된다(반례: 기존 별도 LEG ``5@100`` + 이
+        체결 ``5@101`` · 상한 1000 → 실제 1005 > 1000 인데 505 만 보고 통과). 그래서 정체 범위의
+        블렌드(증거금·청산)와 심볼 범위의 노출을 **따로** 센다.
+
+        **그 심볼 노출은 06 과 글자 그대로 같은 집계다(교정 5차).** ``risk.sizing.
+        active_symbol_exposure`` 하나로 센다 — (a) 기준가는 06 과 같은 **mark** 이고 원가 바닥
+        (``max(blended_notional, …)``)을 두지 않는다: 원가가 mark 보다 높은 포지션에 얹는 체결에서
+        06 이 승인한 수량을 재검이 거부했다(반례: 부모 ``5@102`` · mark 100 · 이 체결 ``5@100`` ·
+        상한 1000 → 06 노출 1000 승인, 원가 바닥 1010 으로 거부). 원가 블렌드는 증거금·청산 축의
+        좌표이지 거래소 명목 상한의 좌표가 아니다. (b) **타 활성 예약도 센다** — 06 이 예산에서
+        이미 뺀 항이다(반례: 타 활성 예약 500 + 06 승인 ``4.95@102`` = 1004.9 > 1000 인데 예약을
+        빼먹은 재검은 통과시켰고, 후속 maker 체결은 이 재검을 거치지 않으므로 사전 06 검사만으로
+        그 비대칭을 정당화할 수 없다). 제외하는 것은 **이 체결로 종결되는 자기 예약**뿐이다(그
+        명목은 지금 세는 실현 명목으로 바뀐다 — 두 번 세면 자기 자신과 충돌한다).
+
+        **자본 검사(교정 2차 4).** 첫 판은 필요 증거금(``blended_notional / approved_leverage``)을
+        그대로 ``available_margin_cash`` 로 넘겨 "필요한 만큼 있다"는 항진명제를 검사했고, 가용
+        100 · 필요 100.5 인 체결이 통과했다(Codex probe). 예약 중복 계상을 피하려던 것이 이유였지만
+        ``available_balance`` 는 **열린 포지션 증거금만** 차감하고 예약은 별도로 관리되므로
+        (``risk/portfolio_reducer``), 예약을 이유로 자본 검사를 생략할 근거가 되지 않는다. 그래서
+        가용 증거금을 ``risk.sizing.available_margin_at_fill`` 로 다시 센다 — 이중 계상 없이.
+
+        **자기 예약의 잔량(교정 3차 A).** 이 레인의 두 호출자(X6 단발 · passive 잔여 taker
+        fallback)는 **둘 다 이 체결로 예약을 종결**시킨다: X6 은 잔여를 반복하지 않고
+        (``_fill_entry``), fallback 은 1 회 한정이며 부분 체결이면 곧바로
+        ``settle_passive_residual`` 한다. 원장도 같은 판정을 한다 — working passive row 가 없는
+        partial 과 전량 체결은 ``CONSUMED``(잔량 0)이고, ``residual_* = 전액 × 미체결 비율`` 은
+        **row 가 남은** passive 에만 쓰인다(``effect_store._transition_reservation_for_projection``).
+        그래서 유지 비율은 ``0.0`` 이다. 체결 **금액**을 예약에서 빼던 첫 판은 그 수명주기와 어긋나
+        전량 체결(승인 10@100·L10 → 10@99·가용 99.5)과 X6 단발(5@100·가용 60)을 모두 거부했다.
+
+        판독 실패는 **fail-closed** 다(교정 2차 4): 같은 체결이 정상 bracket 에서는
+        ``entry_fill_allocation_unfit`` 인데 조회 예외에서는 통과하면, 판독 실패가 자원 게이트를
+        여는 우회로가 된다. 확정 체결 보존은 **이미 원장에 있는 체결**의 이야기이고 이 판정이 보는
+        것은 아직 기록되지 않은 잔량이므로, 그것을 포기하는 것은 되돌리기가 아니다.
+        """
+        try:
+            portfolio = self._portfolio_port.current(now)
+            bracket = self._bracket_port.current(intent.symbol, now)
+        except Exception:  # noqa: BLE001 — 판독 실패는 통과가 아니라 포기다
+            logger.warning(
+                "entry fill abandoned: allocation inputs unreadable intent=%s symbol=%s",
+                intent.intent_id, intent.symbol, exc_info=True,
+            )
+            return "entry_fill_allocation_unreadable"
+        if not bracket.usable(now, version=portfolio.bracket_version, symbol=intent.symbol):
+            logger.info(
+                "entry fill abandoned: venue bracket unusable intent=%s symbol=%s",
+                intent.intent_id, intent.symbol,
+            )
+            return "entry_fill_allocation_unreadable"
+        # ENTRY 주문의 포지션 side 는 주문 side 그 자체다(원장 ``_position_side``) — 이 체결이
+        # 여는(또는 키우는) 바로 그 포지션의 정체다.
+        position_id = position_identity(
+            intent.scenario_id, intent.leg_id, intent.symbol, intent.side.value
+        )
+        same_position = [
+            position
+            for position in portfolio.positions
+            if position.position_id == position_id
+        ]
+        blended_quantity = filled_quantity + sum(
+            position.quantity for position in same_position
+        )
+        blended_notional = filled_quantity * average_price + sum(
+            position.quantity * position.entry_price for position in same_position
+        )
+        if blended_quantity <= 0 or blended_notional <= 0:
+            return None
+        blended_entry = blended_notional / blended_quantity
+        # venue bracket 축의 범위(교정 4·5차 S1) — 06 과 **글자 그대로 같은 집계**:
+        # ``risk.sizing.active_symbol_exposure`` (열린 같은 심볼 포지션 mark + 활성 같은 심볼 예약,
+        # 이 체결로 종결되는 자기 예약만 제외) + 이 체결의 실현 명목.
+        symbol_notional = active_symbol_exposure(
+            portfolio, symbol=intent.symbol, exclude_intent_id=intent.intent_id
+        ) + filled_quantity * average_price
+        approved_risk_cash = filled_quantity * budgeted_risk_per_unit
+        realized_risk_cash = filled_quantity * abs(average_price - approved_stop)
+        posted_margin = blended_notional / approved_leverage
+        available_margin_cash = available_margin_at_fill(
+            portfolio,
+            position_id=position_id,
+            own_intent_id=intent.intent_id,
+            # 이 레인의 두 호출자는 이 체결로 예약을 종결시킨다(docstring "자기 예약의 잔량").
+            own_retained_fraction=0.0,
+        )
+        loss_side_stop = (
+            approved_stop < blended_entry
+            if intent.side is Side.LONG
+            else approved_stop > blended_entry
+        )
+        liquidation_price = None
+        safe_leverage = approved_leverage
+        if loss_side_stop:
+            geometry = risk_geometry(
+                entry_price=blended_entry, stop_price=approved_stop, side=intent.side
+            )
+            safe_leverage = isolated_stop_leverage_cap(
+                geometry=geometry,
+                bracket=bracket,
+                max_leverage=self._limits.max_leverage,
+                notional_cap=blended_notional,
+                available_margin_cash=available_margin_cash,
+                liquidation_buffer_fraction=self._limits.liquidation_buffer_fraction,
+            )
+            liquidation_price = projected_liquidation_price(
+                side=intent.side,
+                entry_price=blended_entry,
+                quantity=blended_quantity,
+                margin=posted_margin,
+                bracket_mmr=bracket.maintenance_margin_rate,
+            )
+        logger.info(
+            "entry fill allocation intent=%s symbol=%s fill=%s qty=%s blended_entry=%.8g "
+            "approved_risk=%.6g realized_risk=%.6g drift=%.3f margin=%.6g available_margin=%.6g "
+            "leverage=%s safe_leverage=%s liquidation=%s stop=%s symbol_notional=%.6g",
+            intent.intent_id, intent.symbol, average_price, filled_quantity, blended_entry,
+            approved_risk_cash, realized_risk_cash, drift, posted_margin, available_margin_cash,
+            approved_leverage, safe_leverage, liquidation_price, approved_stop, symbol_notional,
+        )
+        # 자본 검사 — 필요 증거금이 실제 가용 증거금을 넘으면 이 체결은 존재할 수 없다. 위
+        # 버퍼 솔버는 명목가만 잘라내므로(캡이 작아지면 버퍼는 오히려 쉬워진다) 자본 부족을
+        # 잡지 못한다 — 별도 부등식이 필요한 이유다.
+        if posted_margin > available_margin_cash + _MARGIN_TOLERANCE:
+            logger.info(
+                "entry fill abandoned on insufficient margin intent=%s symbol=%s "
+                "required=%.6g available=%.6g blended_notional=%.6g leverage=%s",
+                intent.intent_id, intent.symbol, posted_margin, available_margin_cash,
+                blended_notional, approved_leverage,
+            )
+            return "entry_fill_allocation_unfit"
+        # 스톱이 블렌드 진입가의 이익 쪽에 있으면(부모가 이미 이겨 스톱이 진입 위로 올라간 경우)
+        # 스톱에 닿아도 손실이 없다 — 청산 버퍼 축이 참여할 다리 자체가 없으므로 통과시킨다.
+        if loss_side_stop and safe_leverage < approved_leverage:
+            logger.info(
+                "entry fill abandoned on realized allocation intent=%s symbol=%s "
+                "approved_leverage=%s safe_leverage=%s blended_entry=%.8g stop=%s margin=%.6g",
+                intent.intent_id, intent.symbol, approved_leverage, safe_leverage,
+                blended_entry, approved_stop, posted_margin,
+            )
+            return "entry_fill_allocation_unfit"
+        if symbol_notional > bracket.max_notional:
+            # venue 리스크 브래킷의 명목 상한은 거래소 사실이고 **심볼 단위**다 — 06 도 같은 상한을
+            # 같은 범위(심볼 전체 노출 차감)로 min-combine 후보에 쓴다. 실현 좌표에서 넘으면 이
+            # 체결은 그 브래킷 아래에서 존재할 수 없다.
+            logger.info(
+                "entry fill abandoned on venue notional ceiling intent=%s symbol=%s "
+                "symbol_notional=%.6g blended_notional=%.6g max=%.6g",
+                intent.intent_id, intent.symbol, symbol_notional, blended_notional,
+                bracket.max_notional,
+            )
+            return "entry_fill_allocation_unfit"
+        return None
+
     def _fill_time_gate_reason(
         self,
         intent: EntryIntent,
         client_order_id: str,
         *,
         average_price: float,
+        filled_quantity: float,
+        now: datetime,
         book: ShadowBook,
     ) -> Optional[str]:
-        """fill-time 경제/기하 재검증 4종 — 거부 사유 토큰 또는 None (판정 SSOT).
+        """fill-time 경제/자원 재검증 5종 — 거부 사유 토큰 또는 None (판정 SSOT).
 
         X6 단발 fill 과 passive taker fallback(maker E)이 같은 판정을 공유한다 — 두 사본이
         갈라지면 fallback 이 X6 이 거부할 체결을 통과시키는 이원화가 된다. 순서·사유 토큰·
         로그는 종전 인라인 구현 그대로다(관측 가능 거동 불변):
 
-        1. 타깃 fee-floor — ``target_reward_under_fee_floor_at_fill``
-        2. 승인 stop/unit-risk 판독 불가(fail closed) — ``entry_risk_budget_unreadable_at_fill``
-        3. wrong-side fill(승인 stop 관통 — drift 비율은 V-형이라 표현 불가, 별도 사유 선행)
+        1. 승인 stop/unit-risk/레버리지 판독 불가(fail closed)
+           — ``entry_risk_budget_unreadable_at_fill``
+        2. wrong-side fill(승인 stop 관통 — drift 비율은 V-형이라 표현 불가, 별도 사유 선행)
            — ``entry_fill_crosses_approved_stop``
-        4. 집행 호가 영역 fence(집행 book mid 가 트리거 선언 영역 밖 — mark-inside-band 는
-           entry band, closed-reclaim 은 승인 stop~drift 천장) — ``entry_band_departed_at_fill``
-        5. fill risk drift 상한(리사이즈 금지 — 06 미승인 수량 위조 방지)
-           — ``entry_risk_drift_exceeded_at_fill``
+        3. **실현 좌표의 경제기하 재해**(S03) — 실제 체결가·승인 stop·목표로 같은 계약
+           (``solve_economic_geometry``)을 다시 풀어 왕복 비용을 갚지 못하면 포기
+           — ``entry_geometry_invalid_at_fill``
+        4. **실현 좌표의 배분 적합성**(S03, Codex REFUTE ③ + R2 항목 4) — 실제 체결가·**실제
+           체결 수량**·최신 포지션(합산)·venue bracket 으로 증거금/청산 버퍼를 06 과 **같은 솔버**
+           (``risk.liquidation.isolated_stop_leverage_cap``)로 다시 풀고, 필요 증거금이 **실제
+           가용 증거금**(타 예약 차감·자기 예약은 체결분으로 치환)을 넘는지 따로 검사한다
+           — ``entry_fill_allocation_unfit``. 입력 판독 실패는 통과가 아니라 포기다
+           — ``entry_fill_allocation_unreadable``
+        5. 집행 호가 영역 fence(집행 book mid 가 트리거 선언 영역 밖 — mark-inside-band 는
+           entry band, closed-reclaim 은 승인 stop~영역 스팬 천장) — ``entry_band_departed_at_fill``
 
-        두 durable 사실(승인 stop·unit risk)은 ``_place_protection`` 이 무장하는 바로 그
-        행에서 읽는다 — 판정 기하와 보호 기하가 갈라질 수 없다(2026-07-28 원장 분해).
+        3 의 비용은 **청산 다리 것만** 청구한다 — 진입 슬리피지도 진입 지연 λ 도 이미 체결가에
+        실현돼 있어 다시 물리면 이중 계상이다(교정 2차 2).
+
+        3·4 는 옛 두 게이트(``target_reward_under_fee_floor_at_fill`` 수수료 하한 ·
+        ``entry_risk_drift_exceeded_at_fill`` 고정 1.8 배 drift 상한)를 대체한다. 두 다이얼은
+        S03 에서 기준값으로 강등됐고(DESIGN_V2_REBUILD §15.2), 그 자리를 **경제 조건 + 자원
+        조건**이 대신한다: 예산의 2 배로 체결됐어도 목표가 그 비용을 갚고 청산 버퍼가 남으면
+        좋은 거래이고, 예산 안에서 체결됐어도 목표가 비용에 먹혔거나 버퍼가 깨지면 나쁜 거래다.
+        **"수량 불증가 ≠ 금액 위험 불증가"**(Codex): 06 이 승인한 수량이 그대로여도 불리하게
+        체결되면 명목가·증거금·스톱 폭이 전부 커지므로 그 자원 조건은 실현 좌표에서 다시 풀어야
+        한다 — 4 가 그 자리이며, 사라진 고정 1.8 배 상한을 **실제 자원 제약**이 대신한다.
+        drift 비율 자체는 관측치로 계속 기록된다(``fill_risk_drift`` — 원장·데스크).
+
+        durable 승인 사실(stop·unit risk·leverage)은 ``_place_protection`` 이 무장하는 바로 그
+        행에서 읽는다 — 판정 기하와 보호 기하가 갈라질 수 없다(2026-07-28 원장 분해). 재해는
+        승인이 남긴 그 레코드를 읽는 것이지 정책 스톱을 다시 유도하는 것이 아니다.
+
+        **확정 체결은 보존한다:** 이 판정은 아직 원장에 없는 시뮬 체결에만 적용되고(거부 =
+        기록 없이 포기) 이미 durable 로 확정된 체결분(maker 부분체결 등)은 되돌리지 않는다 —
+        fallback 경로는 **잔여 taker 분** 가격·수량으로만 이 게이트를 통과시킨다.
         """
-        if intent.payoff.targets:
-            target = intent.payoff.targets[0].band
-            target_near_edge = target.low if intent.side is Side.LONG else target.high
-            policy = StructuralTargetPolicy(
-                round_trip_fee_fraction=self._limits.round_trip_fee_fraction,
-                max_cost_to_reward=self._limits.max_entry_cost_r,
-            )
-            if target_reward_fraction(
-                entry_price=average_price,
-                target_near_edge=target_near_edge,
-                side=intent.side,
-            ) < policy.min_target_reward_fraction:
-                return "target_reward_under_fee_floor_at_fill"
         approved_stop = self._effect_store.read_approved_stop_price(client_order_id)
         budgeted_risk_per_unit = self._effect_store.read_approved_unit_risk(client_order_id)
-        if approved_stop is None or budgeted_risk_per_unit is None:
+        # S03: 실현 좌표의 증거금/청산 적합성은 이 승인이 실제로 건 레버리지에서만 의미가 있다
+        # (isolated = 포지션당 레버리지 1개). durable fact row 에서 읽으므로 crash-resume 후에도
+        # 같은 값이고, 없으면 위 두 값과 같은 이유로 fail closed 한다.
+        approved_leverage = self._effect_store.read_approved_leverage(client_order_id)
+        if (
+            approved_stop is None
+            or budgeted_risk_per_unit is None
+            or approved_leverage is None
+        ):
             # Unmeasurable, so fail closed — without those facts the fill transaction itself
             # refuses a risk increase and ``_place_protection`` would raise AFTER the fill,
             # stranding a filled unprotected position on an unconsumed intent.
@@ -1282,16 +1547,69 @@ class EntryExecutionPipeline:
                 average_price, approved_stop,
             )
             return "entry_fill_crosses_approved_stop"
+        # 실현 좌표에서 같은 계약을 다시 푼다. 좌표는 **승인이 남긴 durable 사실**(무장 stop)과
+        # 실제 체결가다. 집행 tail 은 **0** 이다 — 진입측 슬리피지는 이미 ``average_price`` 에
+        # 실현돼 있으므로 여기서 다시 더하면 같은 비용을 두 번 계상한다(비용 1 회 계상 계약).
+        # 남는 비용은 청산까지의 왕복 집행 비용(수수료 + 양 다리 지연)이고 그것은 아래
+        # ``round_trip_cost_fraction`` 이 그대로 청구한다.
+        realized = solve_economic_geometry(
+            side=intent.side,
+            entry_reference=average_price,
+            band_low=average_price,
+            band_high=average_price,
+            invalidation_price=approved_stop,
+            target_near_edge=target_near_edge(intent),
+            # 진입측 슬리피지는 **이미 실현**됐다(``average_price`` 안에 있다) — tail 을 다시
+            # 더하면 같은 비용을 두 번 계상한다. 아직 발생하지 않은 청산 다리의 비용(수수료 +
+            # 지연)만 ``realized_entry_cost_rates`` 가 청구하므로 "실현분은 가격에, 미실현분은
+            # 비용에"라는 분리가 유지된다(Codex REFUTE 2·R2 항목 2).
+            execution_cost_tail_r=0.0,
+            cost_r_denominator_quote=1.0,
+            # 진입 지연 λ 도 같은 이유로 이미 체결가 안에 있다 — 왕복 요율을 통째로 물리면
+            # 그 λ 를 두 번 청구해, 실제로는 이기는 체결을 거부한다(반례: LONG e_f 100.01 ·
+            # T 100.125 → 이중 청구 -0.005081 거부 vs 정직한 현금손익 +0.004925006).
+            cost_rates=self._limits.realized_entry_cost_rates,
+            armed_stop_override=approved_stop,
+        )
+        drift = fill_risk_drift(
+            fill_price=average_price,
+            stop_price=approved_stop,
+            budgeted_risk_per_unit=budgeted_risk_per_unit,
+        )
+        if realized.verdict is GeometryVerdict.INVALID:
+            logger.info(
+                "entry fill abandoned on realized geometry intent=%s symbol=%s reasons=%s "
+                "fill=%s stop=%s budgeted_risk_per_unit=%s drift=%.3f",
+                intent.intent_id, intent.symbol, ",".join(realized.reasons),
+                average_price, approved_stop, budgeted_risk_per_unit, drift,
+            )
+            return "entry_geometry_invalid_at_fill"
+        allocation_reason = self._fill_allocation_reason(
+            intent,
+            average_price=average_price,
+            filled_quantity=filled_quantity,
+            approved_stop=approved_stop,
+            approved_leverage=approved_leverage,
+            budgeted_risk_per_unit=budgeted_risk_per_unit,
+            drift=drift,
+            now=now,
+        )
+        if allocation_reason is not None:
+            return allocation_reason
         # 집행 호가 band fence — 허용 영역은 pre-claim 게이트(``_prepare_and_claim``)와 **같은
         # 트리거 선언**에서 나온다. 두 지점이 서로 다른 영역을 쓰면 pre-claim 이 통과시킨 진입을
         # 이 게이트가 terminal 로 버려(보류 아님·소비됨) reclaim 계열 확정이 그대로 죽는다.
         # reclaim 영역의 두 끝은 바로 위·아래 형제 재검이 realized fill 에 이미 집행하는 것과
-        # 동일하다(아래 = ``entry_fill_crosses_approved_stop``, 위 = ``max_fill_risk_drift``) —
-        # 여기서는 그 영역을 집행 book mid 에 적용할 뿐 새 상수는 없다. 기준 기하는 durable
-        # 승인값(보호주문이 무장하는 바로 그 stop·unit risk)이고 pre-claim 은 intent 의
-        # invalidation 기하를 쓴다 — 06 이 stop 을 넓히면 두 영역도 같이 넓어지므로 정의는
-        # 하나이고, 각 지점은 그 시점에 존재하는 최상위 권위를 쓴다(06 은 pre-claim 시점엔
-        # 아직 판정하지 않았다).
+        # 동일하다(아래 = ``entry_fill_crosses_approved_stop``, 위 = ``reclaim_region_span_mult``) —
+        # 여기서는 그 영역을 집행 book mid 에 적용할 뿐 새 상수는 없다.
+        #
+        # 두 지점이 같은 영역을 쓴다는 근거(S03 개정, quant REFUTE S3-3): 스톱은 **양쪽 모두**
+        # 도면의 구조 무효화 경계다 — 06 은 더 이상 정책 스톱을 발명하지 않으므로(``risk/engine``:
+        # 위험 비율이 스톱을 정하던 구조는 §15.4 로 폐지) 여기서 읽는 durable 승인 stop 과
+        # pre-claim 이 읽는 intent 의 invalidation 은 **같은 가격**이다. 자(R)도 같은 함수
+        # (``sizing_risk_per_unit`` — 선언 기하만으로 결정)에서 나온다. 옛 논거("06 이 stop 을
+        # 넓히면 두 영역도 같이 넓어진다")는 그 발명이 사라지면서 근거 자체가 없어졌고, 승인
+        # unit risk(호가 반영)를 자로 쓰면 오히려 두 영역이 갈라진다.
         # 영역 모양은 pre-claim 과 동일하다: **밴드를 확정 방향으로 넓힌 상위집합**이지 stop 기준
         # 평행이동이 아니다. 근단을 stop 에 두면 (stop, band.low) — 되돌파가 **반증된** 구간 — 이
         # 통째로 허용된다(적대검수 S1). 원단에 ``max`` 를 쓰는 이유도 같다: 천장은 논지 무효화선에서
@@ -1302,8 +1620,17 @@ class EntryExecutionPipeline:
             side=intent.side,
             entry_band=intent.entry_band,
             stop_price=approved_stop,
-            risk_per_unit=budgeted_risk_per_unit,
-            max_fill_risk_drift=self._limits.max_fill_risk_drift,
+            # pre-claim 과 **같은 자**(선언 기하만으로 정해지는 |밴드 손실측 끝 − 무장 스톱|).
+            # durable 승인 unit risk 를 쓰면 승인 시점 호가가 영역을 넓혀, pre-claim 이 보류한
+            # 위치를 체결 fence 가 통과시키는 반대 방향의 이원화가 된다(quant REFUTE S3-3).
+            risk_per_unit=sizing_risk_per_unit(
+                side=intent.side,
+                entry_reference=intent.entry_band.reference,
+                band_low=intent.entry_band.low,
+                band_high=intent.entry_band.high,
+                armed_stop=approved_stop,
+            ),
+            region_span_mult=self._geometry_policy.reclaim_region_span_mult,
             confirmed_beyond_band=intent.trigger_evidence.confirmed_beyond_band,
             mid_price=exec_mid,
         )
@@ -1315,20 +1642,6 @@ class EntryExecutionPipeline:
                 region.low, region.high,
             )
             return "entry_band_departed_at_fill"
-        drift = fill_risk_drift(
-            fill_price=average_price,
-            stop_price=approved_stop,
-            budgeted_risk_per_unit=budgeted_risk_per_unit,
-        )
-        if drift > self._limits.max_fill_risk_drift:
-            logger.info(
-                "entry fill abandoned on risk drift intent=%s symbol=%s drift=%.3f cap=%.3f "
-                "fill=%s stop=%s budgeted_risk_per_unit=%s",
-                intent.intent_id, intent.symbol, drift,
-                self._limits.max_fill_risk_drift, average_price,
-                approved_stop, budgeted_risk_per_unit,
-            )
-            return "entry_risk_drift_exceeded_at_fill"
         return None
 
     # -- maker E: passive(resting) 진입 lane -------------------------------------------------
@@ -1999,7 +2312,14 @@ class EntryExecutionPipeline:
         # 게이트는 taker 체결분 자체의 가격으로 판정한다(새로 얹는 리스크의 경제) — 기록은
         # 아래에서 blended 누적 평균으로 남긴다(설계 "weighted average 정확").
         gate_reason = self._fill_time_gate_reason(
-            intent, client_order_id, average_price=fill.average_fill_price, book=book
+            intent,
+            client_order_id,
+            average_price=fill.average_fill_price,
+            # 게이트는 **이번에 얹는** taker 분만 판정한다 — 이미 확정된 maker 체결분은 durable
+            # 사실이라 되돌릴 수 없고, 합산 노출은 아래 자원 축이 포지션 스냅샷으로 따로 본다.
+            filled_quantity=fill.filled_quantity,
+            now=now,
+            book=book,
         )
         if gate_reason is not None:
             logger.info(

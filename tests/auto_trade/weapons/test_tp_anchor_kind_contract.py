@@ -19,7 +19,7 @@ from dataclasses import replace
 from auto_trade.levels.models import LevelKind, LevelRole
 from auto_trade.observe.models import MarketRegime
 from auto_trade.scenario.geometry_primitives.structural_target import (
-    MIN_TARGET_REWARD_FRACTION,
+    DEFAULT_STRUCTURAL_TARGET_POLICY,
     target_clears_cost,
 )
 from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
@@ -73,7 +73,7 @@ def test_any_sr_weapon_really_binds_a_nearer_vpvr_level() -> None:
     )
 
     # L3 의 방향 필터(lo > entry.high)와 비용 하한을 둘 다 넘되 기준선보다 가까운 HVN.
-    hvn_lo = entry_high * (1.0 + MIN_TARGET_REWARD_FRACTION) * 1.001
+    hvn_lo = entry_high * (1.0 + DEFAULT_STRUCTURAL_TARGET_POLICY.min_target_reward_fraction_for(Side.LONG)) * 1.001
     assert hvn_lo < baseline_lo, "픽스처 기하가 변해 HVN 을 더 가깝게 놓을 수 없습니다"
     hvn = _hvn("hvn-near", hvn_lo, hvn_lo + 0.5, hvn_lo + 1.0)
 
@@ -94,7 +94,7 @@ def test_swing_only_weapon_skips_a_nearer_qualifying_vpvr_level() -> None:
     assert baseline_anchor == "resistance-120"  # mark 112.5 위 유일 SWING 저항
 
     # B 의 방향 필터(mid > mark)와 비용 하한을 둘 다 넘되 기준선(lo 119)보다 가까운 HVN.
-    hvn_lo = mark * (1.0 + MIN_TARGET_REWARD_FRACTION) * 1.001
+    hvn_lo = mark * (1.0 + DEFAULT_STRUCTURAL_TARGET_POLICY.min_target_reward_fraction_for(Side.LONG)) * 1.001
     hvn = _hvn("hvn-nearer", hvn_lo, hvn_lo + 0.4, hvn_lo + 0.8)
     assert hvn.mid > mark
     assert hvn.lo < 119.0, "픽스처 기하가 변해 HVN 을 더 가깝게 놓을 수 없습니다"

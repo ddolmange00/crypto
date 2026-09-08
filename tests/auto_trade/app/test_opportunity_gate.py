@@ -86,7 +86,8 @@ def _gate(
         limits=SimpleNamespace(
             max_symbol_notional_fraction=0.3,
             max_trade_risk_fraction=0.02,
-            max_fill_risk_drift=1.8,
+            # S03: 점유 판정의 R 분모(스톱 후보 거리)가 이 요율을 읽는다 — 진입 레인과 같은 자.
+            round_trip_fee_fraction=0.0010,
             # the exposure budget's R unit is derived from here when not injected
             style_base_r={"scalp": 0.005, "day": 0.01},
         ),

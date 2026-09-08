@@ -89,7 +89,13 @@ def validate_scenario_geometry(
     # 무기마다 하한을 얹으면 새 무기가 또 우회한다(적대검수가 실제로 4경로 우회를 잡아냈다).
     # 순서 검증과 같은 자리에 두면 **경로와 무관하게** 닫힌다.
     #
-    # 왜 이 크기인가: ``MIN_TARGET_REWARD_FRACTION`` docstring 참조(왕복수수료 / max_entry_cost_r).
+    # 왜 이 크기인가 (S03 개정 + 교정 2차, Codex REFUTE 4·R2 항목 3): 하한은 **왕복 집행 비용
+    # 그 자체**이고 **방향별**이다(``StructuralTargetPolicy.min_cost_recovery_reward_fraction_for``
+    # = 06 의 ``net_reward > 0`` 과 같은 함수). 구 하한은 목표 **선택** 배수
+    # (``fee / max_entry_cost_r`` = 0.303%)를 이 **거부** 경로에도 썼고, 그래서 04 가 06 보다 3 배
+    # 빡빡했다. 1 차 교정은 그 배수를 걷어냈지만 LONG 식(``2φ/(1−φ)``)을 SHORT 에도 적용해,
+    # 06 이 순보상 +0.000072 로 통과시키는 SHORT(진입 100 · 목표 99.88)를 여기서 죽였다 —
+    # 이제 방향을 넘겨 같은 부등식을 푼다. 0.33 배수는 목표 하한 어디에도 남아 있지 않다.
     # 거리는 **가장 불리한 체결**에서 잰다 — 진입은 밴드고, 밴드 끝에서 체결되면 중앙 기준 하한은
     # 샌다(적대검수가 A·S 무기에서 실측한 누수: 밴드폭 0.25%면 실효 배수가 3.03x → 1.25x 로 붕괴).
     #
@@ -99,7 +105,7 @@ def validate_scenario_geometry(
     if first_target is None:
         return
     reward = _reward_fraction(candidate, leg1)
-    if reward < target_policy.min_target_reward_fraction:
+    if reward <= target_policy.min_cost_recovery_reward_fraction_for(candidate.side):
         raise BlueprintCannotMaterialize("target_inside_cost_floor", defer=True)
 
 

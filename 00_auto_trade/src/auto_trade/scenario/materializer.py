@@ -96,6 +96,9 @@ def _bind_structural_policy_identity(
         "structural_target_policy": {
             "round_trip_fee_fraction": policy.round_trip_fee_fraction,
             "max_cost_to_reward": policy.max_cost_to_reward,
+            # S03: 거부 하한(``min_cost_recovery_reward_fraction``)이 읽는 스칼라. 이 값이 바뀌면
+            # 어떤 후보가 물질화되는지가 바뀌므로 정책 지문에 함께 묶는다(정책 변경 간 충돌 금지).
+            "round_trip_cost_fraction": policy.round_trip_cost_fraction,
         },
         # BOUND GEOMETRY (codex T3 S1, 2026-08-04): the blueprint digest hashes anchor IDs, not
         # the coordinates the anchors resolved to — a level whose band WIDTH changed while its mid

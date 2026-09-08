@@ -165,6 +165,7 @@ def _feasibility(**overrides) -> ExecutionFeasibility:
         cancel_risk=0.05,
         quality=FeasibilityQuality.VALID,
         provenance=("public-depth-live",),
+        r_denominator_quote=1.0,
     )
     values.update(overrides)
     return ExecutionFeasibility(**values)

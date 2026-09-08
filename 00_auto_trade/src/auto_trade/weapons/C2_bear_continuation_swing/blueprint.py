@@ -87,7 +87,7 @@ class BearContinuationSwingBlueprint(ScenarioBlueprint):
                 else "the broken flag or triangle resistance acts as support before continuation to the nearest eligible LevelBook structure"
             ),
             enable_ladder=True,
-            ladder_config=LadderConfig.from_target_policy(target_policy),
+            ladder_config=LadderConfig(),
             target_policy=target_policy,
         )
 

@@ -149,6 +149,8 @@ def _feasibility(**overrides):
         cancel_risk=0.05,
         quality=FeasibilityQuality.VALID,
         provenance=("public-depth-replay",),
+        # S03: ADD 레인의 R 분모 = R_pos(|worst fill − 현 스톱|). 이 픽스처 기하가 그 값이다.
+        r_denominator_quote=1.0,
     )
     values.update(overrides)
     return ExecutionFeasibility(**values)
@@ -456,7 +458,9 @@ def test_a_tampered_cushion_bound_fails_the_payload_digest():
 #: These two fee-floor tests price a target 0.33% above the band against an 11-point stop — an RR
 #: of 0.03 that the reward-to-risk floor (added 2026-09-05) would deny on its own. The floor is
 #: parked at a token positive value so the assertions still isolate the FEE floor's verdict.
-_FEE_FLOOR_ONLY = RiskLimits(min_reward_to_risk=0.001)
+# S03: RR 하한은 기준값으로 강등돼 판정에 참여하지 않으므로 "수수료 축만" 픽스처는 기본 한도와
+# 같아졌다. 이름은 그 축이 무엇을 재는지 계속 가리키므로 유지한다.
+_FEE_FLOOR_ONLY = RiskLimits()
 
 
 def test_add_target_fee_floor_uses_the_current_execution_tail():
@@ -481,24 +485,29 @@ def test_add_target_fee_floor_uses_the_current_execution_tail():
             spread_r=0.0,
             impact_tail_r=0.0,
             adverse_selection_r=0.0,
-            gap_through_r=0.01,
+            # S03: 픽스처 feasibility 의 생산 분모는 1.0 이므로 tail 0.25R = 금액 0.25 다.
+            # 그만큼 판정 앵커가 밀리면 목표 91.30 의 순보상이 왕복 수수료 밑으로 떨어진다.
+            gap_through_r=0.25,
         ),
     )
 
     assert allowed.allowed
     assert not denied.allowed
-    assert "target_reward_under_fee_floor" in denied.reasons
+    assert "target_cannot_pay_round_trip" in denied.reasons
 
 
-def test_add_reward_to_risk_floor_prices_the_rung_against_the_armed_stop():
-    """ADD 레인도 06 이다 (2026-09-05 safety REFUTE S2-2 — 진입 레인만 RR 하한을 받고 "universal"
-    이라 적혀 있었다). 밴드 (90, 91)·스톱 80·tail 0 → 불리한 체결 91, 리스크 11. 목표 103.0 은
-    12/11 = 1.09 → 거부(사유 단독), 105.0 은 14/11 = 1.27 → 통과."""
+def test_a_low_reward_to_risk_add_is_no_longer_denied_but_is_recorded():
+    """S03 재표현 — ADD 레인도 진입 레인과 **같은 계약**을 읽으므로 RR 하한 강등도 같이 받는다.
+
+    밴드 (90, 91)·스톱 80·tail 0 → 불리한 체결 91, 리스크 11. 목표 103.0 은 RR 1.09 로 구
+    게이트가 거부하던 기하이지만, 순보상(12 − 왕복 수수료)이 양수이므로 이제 통과한다. 옛
+    게이트가 무엇을 했을지는 ``geometry.baseline.would_deny`` 관측치로 남는다.
+    """
     zero_tail = _feasibility(
         spread_r=0.0, impact_tail_r=0.0, adverse_selection_r=0.0, gap_through_r=0.0
     )
     position = _position(current_stop=80.0)
-    denied = _evaluate(
+    low_rr = _evaluate(
         intent=_intent(add_band=(90.0, 91.0), target_near_edge=103.0),
         position=position,
         feasibility=zero_tail,
@@ -508,14 +517,16 @@ def test_add_reward_to_risk_floor_prices_the_rung_against_the_armed_stop():
         position=position,
         feasibility=zero_tail,
     )
-    assert not denied.allowed
-    assert denied.reasons == ("reward_to_risk_below_floor",)
+    assert low_rr.allowed
+    assert low_rr.geometry.gross_rr == pytest.approx(12.0 / 11.0)
+    assert "reward_to_risk_below_floor" in low_rr.geometry.baseline.would_deny
     assert admitted.allowed
+    assert admitted.geometry.baseline.would_deny == ()
 
 
-def test_add_reward_to_risk_floor_mirrors_for_a_short():
-    """숏: 밴드 (109, 110)·스톱 120·tail 0 → 불리한 체결 109, 리스크 11. 목표 97.0 은 12/11 → 거부,
-    95.0 은 14/11 → 통과."""
+def test_a_low_reward_to_risk_short_add_is_recorded_not_denied():
+    """S03 재표현 — SHORT 대칭. 밴드 (109, 110)·스톱 120·tail 0 → 불리한 체결 109, 리스크 11.
+    목표 97.0 은 RR 1.09 로 구 게이트가 거부하던 기하이며 이제는 기준값 관측치로만 남는다."""
     zero_tail = _feasibility(
         spread_r=0.0, impact_tail_r=0.0, adverse_selection_r=0.0, gap_through_r=0.0
     )
@@ -547,9 +558,10 @@ def test_add_reward_to_risk_floor_mirrors_for_a_short():
         ),
         **common,
     )
-    assert not denied.allowed
-    assert denied.reasons == ("reward_to_risk_below_floor",)
+    assert denied.allowed
+    assert "reward_to_risk_below_floor" in denied.geometry.baseline.would_deny
     assert admitted.allowed
+    assert admitted.geometry.baseline.would_deny == ()
 
 
 def test_short_add_target_fee_floor_uses_the_current_execution_tail_symmetrically():
@@ -557,7 +569,8 @@ def test_short_add_target_fee_floor_uses_the_current_execution_tail_symmetricall
         side=Side.SHORT,
         cell_key=_cell_key(side=Side.SHORT),
         add_band=(109.0, 110.0),
-        # 하한 0.3030%: worst-fill 109.0 은 <=108.670 을, tail 이 붙은 108.89 는 <=108.560 을 요구.
+        # S03: 하한은 "목표가 왕복 비용을 갚는가". tail 0 이면 앵커 109.0 에서 순보상 +0.271,
+        # tail 0.30(생산 분모 1.0)이면 앵커 108.70 으로 밀려 순보상 -0.029 가 된다.
         target_near_edge=108.62,
     )
     position = _position(side=Side.SHORT, entry_price=100.0, current_stop=120.0)
@@ -588,13 +601,13 @@ def test_short_add_target_fee_floor_uses_the_current_execution_tail_symmetricall
         position=position,
         edge=edge,
         limits=_FEE_FLOOR_ONLY,
-        feasibility=replace(zero_tail, gap_through_r=0.01),
+        feasibility=replace(zero_tail, gap_through_r=0.30),
         portfolio=_portfolio(positions=(position_risk,)),
     )
 
     assert allowed.allowed
     assert not denied.allowed
-    assert "target_reward_under_fee_floor" in denied.reasons
+    assert "target_cannot_pay_round_trip" in denied.reasons
 
 
 def test_ladder_rung_is_repriced_against_the_current_runtime_fee_policy():
@@ -616,10 +629,9 @@ def test_ladder_rung_is_repriced_against_the_current_runtime_fee_policy():
     denied = _evaluate(
         intent=intent,
         feasibility=zero_tail,
-        limits=RiskLimits(
-            round_trip_fee_fraction=0.008,
-            max_entry_cost_r=0.33,
-        ),
+        # S03: rung 하한은 "개선분이 왕복 비용을 갚는가" 하나다(강등된 0.33 배수 없음). 개선분
+        # 2.0 은 왕복 2.1% x 98 = 2.058 을 못 갚는다.
+        limits=RiskLimits(round_trip_fee_fraction=0.021),
     )
 
     assert allowed.allowed
@@ -677,10 +689,9 @@ def test_short_ladder_rung_is_repriced_against_current_fee_policy_symmetrically(
         edge=edge,
         feasibility=zero_tail,
         portfolio=_portfolio(positions=(position_risk,)),
-        limits=RiskLimits(
-            round_trip_fee_fraction=0.008,
-            max_entry_cost_r=0.33,
-        ),
+        # S03: rung 하한은 "개선분이 왕복 비용을 갚는가" 하나다(강등된 0.33 배수 없음). 개선분
+        # 2.0 은 왕복 2.1% x 98 = 2.058 을 못 갚는다.
+        limits=RiskLimits(round_trip_fee_fraction=0.021),
     )
 
     assert allowed.allowed
@@ -732,9 +743,36 @@ def test_short_add_is_fully_symmetric_to_long():
 
 
 def test_kill_entries_blocks_a_risk_increasing_add():
-    decision = _evaluate(portfolio=_portfolio(kill=True))
+    portfolio = _portfolio(kill=True)
+    decision = _evaluate(portfolio=portfolio)
     assert not decision.allowed
     assert "kill_entries" in decision.reasons
+    # 교정 3차 D: 사이징 전에 죽은 ADD 행도 평가자산 W 를 싣는다(ENTRY 레인과 같은 규약).
+    assert decision.geometry is not None
+    assert decision.geometry.equity_quote == pytest.approx(portfolio.equity)
+
+
+def test_an_approved_add_records_both_liquidation_projections():
+    """교정 3차 E: ADD 는 부모와 한 isolated 포지션이라 **합산** 좌표가 실제 청산가다.
+
+    레그 단독 값만 실으면 원장이 그것을 포지션 값으로 읽는다 — 합산이 항상 더 빡빡하다.
+    """
+    # 부모 2@100 · 스톱 80 · L4 (기본 픽스처) 위에 **90 에서** 얹는 rung — Codex 좌표 그대로.
+    # 기본 add_band(90, 100)는 worst-fill 이 100 이라 블렌드 진입가가 부모와 같아져 두 투영이
+    # 일치한다(그 경우 값이 같은 것이 옳다). 여기서는 실제로 더 유리하게 사는 rung 을 본다.
+    decision = _evaluate(intent=_intent(add_band=(88.0, 90.0)))
+
+    assert decision.allowed
+    geometry = decision.geometry
+    assert geometry is not None
+    assert geometry.liquidation_price is not None
+    assert geometry.blended_liquidation_price is not None
+    # 레그 단독 투영은 90 좌표에서, 합산 투영은 (100·2 + 90·q)/(2+q) 좌표에서 나온다.
+    assert geometry.blended_liquidation_price > geometry.liquidation_price
+    assert (
+        geometry.blended_liquidation_headroom_quote
+        < geometry.liquidation_headroom_quote
+    )
 
 
 def test_expired_intent_is_stale():
@@ -1221,3 +1259,57 @@ def test_whitespace_decision_id_does_not_drift_the_digest():
     result = _evaluate(intent=_real_intent(decision_id_wrap=lambda value: f"  {value}  "))
     assert "manage_intent_payload_digest_mismatch" not in result.reasons
     assert result.allowed
+
+
+# ── S03 검수 반영(항목 6, Codex REFUTE 4): baseline 은 **그 레인의 옛 구현**을 재현한다 ──────
+#
+# 첫 판의 비교 계산은 레인을 몰라서 ADD 좌표에 ENTRY 전용 게이트(``entry_cost_over_fee_floor``)를
+# 적용하고, 사다리 rung 게이트는 부모/사다리 입력이 없어 재현조차 못 했다. 그 상태로 census 를
+# 만들면 "옛 정책 대비 신규 통과"가 양방향으로 오분류된다.
+
+
+def test_the_add_baseline_reproduces_the_add_lane_gates_only():
+    """ADD 좌표에 ENTRY 전용 비용 게이트를 적용하지 않는다 (Codex 반례 1행).
+
+    좌표: ADD 밴드 [99.9, 100] · 스톱 99.8 · 목표 101 · tail 0. 옛 ADD 레인에는 스톱 폭 대비
+    수수료 게이트가 없었으므로 ``would_deny`` 에 그 사유가 나오면 안 된다 — 평가한 게이트 집합
+    자체를 ``gates`` 로 함께 싣는다(무엇을 재현했는지 모르는 census 는 뜻이 없다).
+    """
+    zero_tail = _feasibility(
+        spread_r=0.0, impact_tail_r=0.0, adverse_selection_r=0.0, gap_through_r=0.0
+    )
+    decision = _evaluate(
+        intent=_intent(add_band=(99.9, 100.0), target_near_edge=101.0),
+        position=_position(current_stop=99.8),
+        feasibility=zero_tail,
+    )
+    baseline = decision.geometry.baseline
+    assert baseline.lane.value == "add"
+    assert "entry_cost_over_fee_floor" not in baseline.gates
+    assert "entry_cost_over_fee_floor" not in baseline.would_deny
+    assert "passive_limit_risk_drift_exceeded" not in baseline.gates
+    # ADD 레인의 옛 좌표: worst fill(밴드 상단) 에서 살아 있는 스톱까지.
+    assert baseline.anchor == pytest.approx(100.0)
+    assert baseline.stop_price == pytest.approx(99.8)
+
+
+def test_the_add_baseline_reproduces_the_ladder_rung_gate():
+    """사다리 rung 게이트는 부모/사다리 기준가를 먹어야 재현된다 (Codex 반례 2행).
+
+    좌표: LADDER 밴드 [99.7, 99.8] · 스톱 99 · 부모 진입 100 · 사다리 근단 100 · tail 0.
+    옛 게이트는 "LEG1 대비 개선분이 수수료 하한(0.303%)을 넘는가"를 물었고 개선분 0.2% 는 그
+    아래라 **거부**했다. 첫 판은 이 입력이 없어 빈 목록을 냈다(= 옛 정책도 통과했다는 거짓 기록).
+    """
+    zero_tail = _feasibility(
+        spread_r=0.0, impact_tail_r=0.0, adverse_selection_r=0.0, gap_through_r=0.0
+    )
+    decision = _evaluate(
+        intent=_intent(
+            add_band=(99.7, 99.8), target_near_edge=101.8, ladder_entry_near_edge=100.0
+        ),
+        position=_position(current_stop=99.0, entry_price=100.0),
+        feasibility=zero_tail,
+    )
+    baseline = decision.geometry.baseline
+    assert "add_rung_reward_under_fee_floor" in baseline.gates
+    assert "add_rung_reward_under_fee_floor" in baseline.would_deny

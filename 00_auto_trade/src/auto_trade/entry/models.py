@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
-from typing import Mapping, Tuple
+from typing import Mapping, Optional, Tuple
 
 from auto_trade.scenario.models import (
     EntryExecutionPreference,
@@ -129,4 +129,18 @@ class EntryIntent:
             raise ValueError("intent must expire after creation")
 
 
-__all__ = ["EntryIntent", "TriggerEvidence"]
+def target_near_edge(intent: EntryIntent) -> Optional[float]:
+    """TP1 밴드의 **가까운 쪽 끝**(LONG=low·SHORT=high). 목표 없는 신호청산 도면은 ``None``.
+
+    밴드 안 아무 가격에서나 체결될 수 있으므로 중심(mid)으로 재면 하한 안쪽에서 체결되는 목표를
+    통과시키게 된다 — ``scenario.geometry_primitives.structural_target.target_clears_cost`` 와
+    같은 규칙이다. 06 승인과 07 체결 재검이 이 한 함수를 공유해야 두 지점이 다른 목표를 재는
+    이원화가 생기지 않는다(S03).
+    """
+    if not intent.payoff.targets:
+        return None
+    band = intent.payoff.targets[0].band
+    return band.low if intent.side is Side.LONG else band.high
+
+
+__all__ = ["EntryIntent", "TriggerEvidence", "target_near_edge"]

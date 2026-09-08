@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Optional
 
 from auto_trade.risk.models import RiskLimits
 from auto_trade.scenario.arbiter import OpportunityCandidate
@@ -100,6 +101,9 @@ def build_risk_budgeted_candidate(
     equity: float,
     limits: RiskLimits,
     allocation_frac: float = 1.0,
+    # S03: 06 이 수량을 나눌 그 거리(|사이징 좌표 − 무장 스톱|). arbiter 가 비용을 이 자로
+    # 환산해 랭킹하므로 04 와 06 이 같은 단위를 쓴다. ``None`` = 종전 거동(생산 분모 랭킹).
+    risk_per_unit_quote: Optional[float] = None,
 ) -> OpportunityCandidate:
     """Build the 04 candidate through the 06-owned provisional sizer.
 
@@ -127,6 +131,7 @@ def build_risk_budgeted_candidate(
         capacity_claim_fraction=capacity_claim_fraction,
         edge=edge,
         feasibility=feasibility,
+        risk_per_unit_quote=risk_per_unit_quote,
     )
 
 

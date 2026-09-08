@@ -49,7 +49,12 @@ from auto_trade.observe.models import (
     Timeframe,
     OrderBookSnapshot,
 )
-from auto_trade.risk.models import RiskLimits
+from auto_trade.risk.models import (
+    PositionRisk,
+    ReservationState,
+    RiskLimits,
+    RiskReservation,
+)
 from auto_trade.scenario.edge import CellKey, EdgeEstimate
 from auto_trade.strategy.models import Side
 
@@ -226,12 +231,8 @@ _ADD_LIMITS = RiskLimits(
     # A higher style base-R so the add's per-trade risk target exceeds the fixture position's already
     # -open risk (F4 nets it out) — otherwise the swing position alone fills the default 0.01 budget.
     style_base_r={"scalp": 0.05, "day": 0.05, "swing": 0.05},
-    # 2026-09-05: the ADD lane got the reward-to-risk floor too (safety REFUTE S2-2). This
-    # fixture's rung (band 63000-64500, stop 62000, target 65100) is RR 0.24 at a zero tail and
-    # lower still once the harness book's execution tail pushes the adverse fill toward the
-    # target (the fee-floor-at-fill fixture sits just above the 0.303% reward floor, i.e. RR ~0.07).
-    # The tests here lock fill / blend / re-arm MECHANICS, so the floor is parked below all of
-    # that. The ADD RR gate itself is locked in tests/auto_trade/risk/test_management_intent.py.
+    # S03(2026-09-08): RR 하한은 기준값으로 강등돼 판정에 참여하지 않는다. 값은 baseline 비교
+    # 계산이 읽으므로 이 픽스처가 그때 잠갔던 의도(기하 mechanics 만 잠근다)는 그대로 유지된다.
     min_reward_to_risk=0.02,
 )
 
@@ -481,9 +482,9 @@ def test_add_execution_fill_below_target_fee_floor_is_atomically_abandoned(tmp_p
         calibration_store=_FakeCalibration(),
         portfolio_port=assembled.portfolio_store,
     )
-    # 06 sees the normal ~64k book and permits a 65.1k target. The execution read then moves
-    # to 65k, leaving only ~0.154% reward — below the shared 0.10% / 0.33 = 0.303% fee floor.
-    intent = _add_intent(before, target_near_edge=65100.0)
+    # S03: 06 은 ~64k 북에서 65,030 목표를 승인한다(진입 밴드 대비 보상 충분). 체결 읽기가 65k 로
+    # 이동하면 남는 보상은 30 인데 그 좌표의 왕복 수수료는 65 라 — 정확히 맞아도 손실이다.
+    intent = _add_intent(before, target_near_edge=65030.0)
 
     assert _run_add(assembled, pipeline, intent) is False
 
@@ -514,9 +515,9 @@ def test_add_execution_fill_below_target_fee_floor_is_atomically_abandoned(tmp_p
         ).fetchone()
     assert row == (
         "denied",
-        "target_reward_under_fee_floor_at_fill",
+        "add_geometry_invalid_at_fill",
         "denied",
-        "target_reward_under_fee_floor_at_fill",
+        "add_geometry_invalid_at_fill",
         "released",
     )
     denial = assembled.effect_store.read_binding_telemetry()[-1]
@@ -688,20 +689,18 @@ def test_add_fill_that_loses_ladder_fee_benefit_is_atomically_abandoned(tmp_path
     ) == frozenset()
 
 
-def test_add_fill_that_drifts_past_its_approved_risk_budget_is_atomically_abandoned(
+def test_an_add_fill_past_the_old_drift_ceiling_now_blends(
     tmp_path,
 ) -> None:
-    """The ENTRY lane's S1-1 drift defect is not entry-only — the ADD shares the whole mechanism.
+    """S03 재표현 — ADD 레인의 고정 drift 상한도 기준값으로 강등됐다(§15.2, 진입 레인과 대칭).
 
-    06 sizes the rung on its band's WORST fill (band high 64500 for a LONG, against the 62000 stop =
-    2500 budgeted per unit), the fill then executes against a live book, and the re-arm does not
-    recompute the unit. The adverse book fills at 65000 = 3000 from the stop = 1.20x — past the 1.15
-    ceiling — so the rung is refused rather than folded into the blend at a size 06 never approved.
-    No target/ladder objective is declared here, so no earlier fill-time gate can own the denial.
+    좌표는 그대로다: 06 은 밴드 상단 64500 ↔ 스톱 62000 = 2500/유닛으로 사이징하고, 불리한 북은
+    65000 에 체결해 스톱에서 3000 = **1.20x**. 옛 1.15 천장은 이 rung 을 버렸지만, 목표를 선언하지
+    않은 rung 에는 갚아야 할 보상 축이 없고 스톱도 관통하지 않았다 — 예산 대비 배수 하나로 위험
+    감소도 아닌 정상 체결을 버리지 않는다. 배수는 원장 관측치로 남는다.
     """
     assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
     before = assembled.effect_store.read_open_protective_positions()[0]
-    fees_before = assembled.effect_store.read_shadow_account().fees_paid
     pipeline = ManageExecutionPipeline(
         effect_store=assembled.effect_store,
         scenario_store=assembled.scenario_store,
@@ -719,35 +718,19 @@ def test_add_fill_that_drifts_past_its_approved_risk_budget_is_atomically_abando
     )
 
     intent = _add_intent(before)
-    assert _run_add(assembled, pipeline, intent) is False
+    assert _run_add(assembled, pipeline, intent) is True
 
     after = assembled.effect_store.read_open_protective_positions()[0]
-    assert after.open_quantity == pytest.approx(before.open_quantity)
-    assert after.average_entry_price == pytest.approx(before.average_entry_price)
-    assert after.position_version == before.position_version
-    assert assembled.effect_store.read_shadow_account().fees_paid == pytest.approx(fees_before)
+    assert after.open_quantity > before.open_quantity
+    assert after.position_version > before.position_version
 
     add_coid = f"mng-add:{intent.manage_intent_id}"
     with sqlite3.connect(assembled.effect_store._path) as connection:
-        row = connection.execute(
-            "SELECT o.state, o.reason, r.state "
-            "FROM effect_outbox o "
-            "JOIN effect_approvals a ON a.approval_id = o.approval_id "
-            "JOIN risk_reservations r ON r.reservation_id = a.reservation_id "
-            "WHERE o.client_order_id = ?",
+        state = connection.execute(
+            "SELECT state FROM effect_outbox WHERE client_order_id = ?",
             (add_coid,),
-        ).fetchone()
-    # ADD-OWNED reason label (not the entry lane's): the ADD denominator shrinks as the position's
-    # stop ratchets tighter, so this ceiling can bite a late pyramid rung for a reason a fresh entry
-    # never sees. Separate labels are what make that population countable per lane.
-    assert row == ("denied", "add_risk_drift_exceeded_at_fill", "released")
-    # The rung is not consumed, so a later fill at a coherent price can still take it.
-    assert assembled.effect_store.filled_add_rung_ids(
-        before.scenario_id,
-        before.leg_id,
-        before.symbol,
-        before.position_side,
-    ) == frozenset()
+        ).fetchone()[0]
+    assert state != "denied"
 
 
 def test_add_whose_durable_risk_budget_is_unreadable_is_abandoned_under_its_own_label(
@@ -1770,13 +1753,10 @@ def test_crash_resumed_claim_revalidates_parent_safety(
     ("fill_bid", "target_near_edge", "ladder_entry_near_edge", "expected_reason"),
     (
         (106.0, None, None, "add_fill_crosses_current_stop"),
-        (100.2, 100.0, None, "target_reward_under_fee_floor_at_fill"),
+        # S03: 체결 시점 목표 재검의 임계는 손익분기다 — 100.2 체결에서 100.15 목표의 보상 0.05 는
+        # 그 좌표의 왕복 수수료 0.1002 를 못 갚는다.
+        (100.2, 100.15, None, "add_geometry_invalid_at_fill"),
         (100.1, None, 100.0, "add_rung_reward_under_fee_floor_at_fill"),
-        # 리스크-드리프트 상한도 방향 대칭이다: SHORT 예산은 밴드 하단 101.5 ↔ 스톱 105.0 = 3.5/유닛,
-        # 100.9 체결은 스톱에서 4.1 떨어져 1.171x — 1.15 천장 초과. 목표/사다리 목적을 선언하지 않아
-        # 앞선 체결시점 게이트가 사유를 가져갈 수 없다(이 케이스만 드리프트 게이트가 소유).
-        # 사유는 ADD 전용 라벨이다(진입 레인과 분리 — grok F4 카운터).
-        (100.9, None, None, "add_risk_drift_exceeded_at_fill"),
     ),
 )
 def test_short_add_actual_fill_gates_are_directionally_symmetric(
@@ -2398,3 +2378,445 @@ def test_topology_matches_is_quantity_tolerant_but_id_exact() -> None:
     assert not _topology_matches(base, beyond)
     assert not _topology_matches(base, other_parent)
     assert not _topology_matches(base, base + base)
+
+
+# ── S03 검수 반영(항목 7, safety/quant REFUTE S2·S3-2): 목표 없는 ADD 도 재해석·기록 ────────
+#
+# 구 래퍼는 ``intent.target_near_edge is not None`` 일 때만 체결 시 경제 재해에 들어가서,
+# 신호주도(targetless) rung 은 체결 시점 경제 검사가 **0** 이었다. 이제 좌표는 항상 다시 풀리고
+# 실현 기하가 기록되며, **거부만** 보상 축이 정의될 때(목표가 있을 때)로 제한된다.
+
+
+def test_a_targetless_add_fill_is_re_interpreted_and_recorded(tmp_path, caplog) -> None:
+    import logging
+
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    before = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    intent = _add_intent(before)  # target_near_edge=None = 신호주도 rung
+    assert intent.target_near_edge is None
+
+    with caplog.at_level(logging.DEBUG, logger="auto_trade.app.manage_execution"):
+        assert _run_add(assembled, pipeline, intent) is True
+
+    # 1) 목표가 없다고 체결이 막히지 않는다(거부는 보상 축이 정의될 때만).
+    after = assembled.effect_store.read_open_protective_positions()[0]
+    assert after.open_quantity > before.open_quantity
+    # 2) 그러나 실현 좌표는 **재해석되고 기록된다** — 구 래퍼에서는 이 줄 자체가 없었다.
+    records = [
+        record.getMessage()
+        for record in caplog.records
+        if "manage add realized geometry" in record.getMessage()
+    ]
+    assert records, "targetless add must still record its realized geometry"
+    assert "net_reward=None" in records[-1]
+
+
+# ── S03 교정 2차(항목 4): ADD 체결의 실현 자원 재검 ──────────────────────────────────────────
+
+
+def test_an_add_that_breaks_the_blended_liquidation_buffer_is_abandoned(tmp_path) -> None:
+    """Codex 예: 부모 1@100 · ADD 1@130 · 스톱 99 · 10 배.
+
+    합산 명목 230 · 증거금 23 인데 스톱까지의 손실은 32 다 — 스톱에 닿기 전에 증거금이 먼저
+    사라진다(솔버 허용 레버리지 6 배). 진입 레인에는 이 축이 있었고 ADD 레인에는 없었다.
+    """
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    _publish_mark(assembled, _ADD_MARK, _ADD_NOW)
+    intent = _add_intent(position)
+    parent = replace(
+        position, open_quantity=1.0, average_entry_price=100.0, entry_leverage=10
+    )
+
+    unfit = pipeline._add_allocation_reason(
+        intent,
+        parent,
+        fill_price=130.0,
+        filled_quantity=1.0,
+        current_stop=99.0,
+        now=_ADD_NOW,
+    )
+    assert unfit == "add_fill_allocation_unfit"
+
+    # 대조군: 같은 부모에 같은 가격으로 얇게 얹으면 블렌드가 스톱을 견딘다.
+    assert pipeline._add_allocation_reason(
+        intent,
+        parent,
+        fill_price=100.5,
+        filled_quantity=0.01,
+        current_stop=99.0,
+        now=_ADD_NOW,
+    ) is None
+
+
+# ── S03 교정 3차(Codex R3 B): 되더하는 증거금은 **이 부모 포지션**만 ──────────────────────
+
+
+class _FixedPortfolio:
+    """한 스냅샷만 돌려주는 포트 — 형제 포지션을 실제 원장 없이 세울 수 있게 한다."""
+
+    def __init__(self, snapshot) -> None:
+        self._snapshot = snapshot
+
+    def current(self, now):  # noqa: D401 - 포트 계약 그대로
+        return self._snapshot
+
+
+def test_a_sibling_positions_margin_is_not_available_to_this_add(tmp_path) -> None:
+    """Codex 반례: 부모·형제 각 ``1@100·L10`` · 부모에 ADD ``2@100·L10`` · W30 · 가용 10.
+
+    필요 증거금은 부모+ADD 블렌드 30 인데, 형제 포지션(같은 심볼·방향, **다른 정체**)의 증거금
+    10 까지 가용에 되더하던 첫 판은 가용을 30 으로 만들어 통과시켰다. 정직한 판정은
+    필요 30 + 형제 10 = 40 > 30 = 거부다.
+    """
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    _publish_mark(assembled, _ADD_MARK, _ADD_NOW)
+    intent = _add_intent(position)
+    parent = replace(
+        position, open_quantity=1.0, average_entry_price=100.0, entry_leverage=10
+    )
+    live = assembled.portfolio_store.current(_ADD_NOW)
+    parent_risk = PositionRisk(
+        position_id=intent.position_id,
+        symbol=intent.symbol,
+        side=intent.side,
+        quantity=1.0,
+        entry_price=100.0,
+        mark_price=100.0,
+        stop_price=99.0,
+        leverage=10,
+        correlation_cluster=live.correlation_clusters[intent.symbol],
+    )
+    sibling = replace(
+        parent_risk, position_id=f"{intent.position_id}-sibling"
+    )  # 같은 심볼·방향, 다른 시나리오/레그 = 다른 증거금 주머니
+
+    pipeline._portfolio_port = _FixedPortfolio(
+        replace(
+            live,
+            equity=30.0,
+            available_balance=10.0,  # 30 − 부모 10 − 형제 10
+            positions=(parent_risk, sibling),
+            reservations=(),
+        )
+    )
+    assert pipeline._add_allocation_reason(
+        intent,
+        parent,
+        fill_price=100.0,
+        filled_quantity=2.0,
+        current_stop=99.0,
+        now=_ADD_NOW,
+    ) == "add_fill_allocation_unfit"
+
+    # 대조군: 형제가 없으면 같은 자본으로 같은 ADD 가 통과한다 — 판정을 가른 것은 오직 형제의 돈이다.
+    pipeline._portfolio_port = _FixedPortfolio(
+        replace(
+            live,
+            equity=30.0,
+            available_balance=20.0,  # 30 − 부모 10
+            positions=(parent_risk,),
+            reservations=(),
+        )
+    )
+    assert pipeline._add_allocation_reason(
+        intent,
+        parent,
+        fill_price=100.0,
+        filled_quantity=2.0,
+        current_stop=99.0,
+        now=_ADD_NOW,
+    ) is None
+
+
+# ── S03 교정 4차(Codex R4 S1): ADD 레인의 bracket 상한도 **심볼 전체 노출** ──────────────────
+
+
+class _CappedBracket:
+    """실제 bracket 을 그대로 쓰되 명목 상한만 바꿔 끼운다(이 축만 시험한다)."""
+
+    def __init__(self, source, max_notional: float) -> None:
+        self._source = source
+        self._max_notional = max_notional
+
+    def current(self, symbol, now):
+        return replace(self._source.current(symbol, now), max_notional=self._max_notional)
+
+
+def test_the_add_bracket_ceiling_counts_the_whole_symbol_not_just_the_parent(
+    tmp_path,
+) -> None:
+    """진입 레인과 같은 반례를 ADD 좌표로: 부모 ``5@100`` + 형제 ``5@100`` + ADD ``1@100``.
+
+    실제 심볼 노출은 500 + 500 + 100 = 1100 > 상한 1000 인데, 부모 블렌드(600)만 보던 판정은
+    통과시켰다. 06 의 ``venue_bracket`` 예산은 같은 심볼 전체 노출을 차감한다.
+    """
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    _publish_mark(assembled, _ADD_MARK, _ADD_NOW)
+    intent = _add_intent(position)
+    parent = replace(
+        position, open_quantity=5.0, average_entry_price=100.0, entry_leverage=10
+    )
+    live = assembled.portfolio_store.current(_ADD_NOW)
+    parent_risk = PositionRisk(
+        position_id=intent.position_id,
+        symbol=intent.symbol,
+        side=intent.side,
+        quantity=5.0,
+        entry_price=100.0,
+        mark_price=100.0,
+        stop_price=99.0,
+        leverage=10,
+        correlation_cluster=live.correlation_clusters[intent.symbol],
+    )
+    sibling = replace(parent_risk, position_id=f"{intent.position_id}-sibling")
+    pipeline._portfolio_port = _FixedPortfolio(
+        replace(
+            live,
+            equity=10_000.0,
+            available_balance=9_900.0,  # 자본 축은 넉넉하다 — 이 판정은 상한 축이다
+            positions=(parent_risk, sibling),
+            reservations=(),
+        )
+    )
+
+    pipeline._bracket_source = _CappedBracket(assembled.bracket_port, 1_000.0)
+    assert pipeline._add_allocation_reason(
+        intent,
+        parent,
+        fill_price=100.0,
+        filled_quantity=1.0,
+        current_stop=99.0,
+        now=_ADD_NOW,
+    ) == "add_fill_allocation_unfit"
+
+    # 대조군: 같은 노출 1100 이 상한 아래면 통과한다(부모 블렌드 600 만 보던 판정은 상한 1000
+    # 에서도 통과했다 — 판정을 가른 것은 형제의 노출이다).
+    pipeline._bracket_source = _CappedBracket(assembled.bracket_port, 1_200.0)
+    assert pipeline._add_allocation_reason(
+        intent,
+        parent,
+        fill_price=100.0,
+        filled_quantity=1.0,
+        current_stop=99.0,
+        now=_ADD_NOW,
+    ) is None
+
+
+# ── S03 교정 5차(Codex R5 S1 ×2): ADD 의 bracket 축도 06 의 집계와 **글자 그대로** 같다 ──────
+#
+# (1) 원가 바닥이 06 승인 수량을 거부했다(부모 원가 > mark). (2) 06 이 예산에서 빼는 타 활성
+#     예약을 재검이 세지 않아 상한을 넘는 ADD 가 통과했다.
+
+
+def _foreign_reservation(
+    intent, cluster, *, portfolio_version: int, notional: float, initial_margin: float
+):
+    """같은 심볼의 **다른 intent** 활성 예약 — 06 의 venue_bracket 예산이 이미 빼는 항."""
+    return RiskReservation(
+        reservation_id="res-foreign",
+        group_id="foreign-group",
+        intent_id="foreign-intent",
+        intent_payload_digest="d" * 64,
+        portfolio_version=portfolio_version,
+        version=1,
+        symbol=intent.symbol,
+        side=intent.side,
+        correlation_cluster=cluster,
+        risk_cash=5.0,
+        notional=notional,
+        initial_margin=initial_margin,
+        state=ReservationState.RESERVED,
+        created_at=_ADD_NOW - timedelta(seconds=5),
+        expires_at=_ADD_NOW + timedelta(minutes=5),
+        allocation_frac=1.0,
+    )
+
+
+def test_the_add_bracket_axis_uses_mark_exposure_not_the_cost_basis_floor(tmp_path) -> None:
+    """Codex 반례 R5-1: 부모 ``5@102``(mark 100) + ADD ``5@100`` · 스톱 99 · 상한 1000.
+
+    06 은 mark 노출(500 + 500 = 1000)로 예산을 짜 수량 5 를 승인한다. 원가 바닥
+    ``max(blended_notional=1010, 1000)`` 을 두던 판정은 그 승인을 1010 > 1000 으로 거부했다 —
+    원가 블렌드는 증거금·청산 축의 좌표이지 거래소 명목 상한의 좌표가 아니다.
+    """
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    _publish_mark(assembled, _ADD_MARK, _ADD_NOW)
+    intent = _add_intent(position)
+    parent = replace(
+        position, open_quantity=5.0, average_entry_price=102.0, entry_leverage=10
+    )
+    live = assembled.portfolio_store.current(_ADD_NOW)
+    parent_risk = PositionRisk(
+        position_id=intent.position_id,
+        symbol=intent.symbol,
+        side=intent.side,
+        quantity=5.0,
+        entry_price=102.0,
+        mark_price=100.0,  # 원가 > mark — 이 간극이 옛 바닥과 06 집계를 갈랐다
+        stop_price=99.0,
+        leverage=10,
+        correlation_cluster=live.correlation_clusters[intent.symbol],
+    )
+    pipeline._portfolio_port = _FixedPortfolio(
+        replace(
+            live,
+            equity=10_000.0,
+            available_balance=9_900.0,  # 자본 축은 넉넉하다 — 이 판정은 상한 축이다
+            positions=(parent_risk,),
+            reservations=(),
+        )
+    )
+
+    pipeline._bracket_source = _CappedBracket(assembled.bracket_port, 1_000.0)
+    assert pipeline._add_allocation_reason(
+        intent,
+        parent,
+        fill_price=100.0,
+        filled_quantity=5.0,
+        current_stop=99.0,
+        now=_ADD_NOW,
+    ) is None
+
+    # 대조군: 같은 mark 노출 1000 이 상한 위로 올라가면 거부된다(판정선은 원가 1010 이 아니라
+    # mark 1000 이다).
+    pipeline._bracket_source = _CappedBracket(assembled.bracket_port, 999.0)
+    assert pipeline._add_allocation_reason(
+        intent,
+        parent,
+        fill_price=100.0,
+        filled_quantity=5.0,
+        current_stop=99.0,
+        now=_ADD_NOW,
+    ) == "add_fill_allocation_unfit"
+
+
+def test_other_active_reservations_are_counted_in_the_add_bracket_exposure(
+    tmp_path,
+) -> None:
+    """Codex 반례 R5-2 의 ADD 좌표: 부모 ``1@100`` + 타 활성 예약 500 + ADD ``4.95@102``.
+
+    실제 심볼 노출은 100 + 500 + 504.9 = 1104.9 > 상한 1100 인데, 예약 항을 빼먹은 재검은
+    604.9 만 보고 통과시켰다 — 06 의 ``venue_bracket`` 예산은 그 예약을 이미 뺀다.
+    """
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    _publish_mark(assembled, _ADD_MARK, _ADD_NOW)
+    intent = _add_intent(position)
+    parent = replace(
+        position, open_quantity=1.0, average_entry_price=100.0, entry_leverage=10
+    )
+    live = assembled.portfolio_store.current(_ADD_NOW)
+    cluster = live.correlation_clusters[intent.symbol]
+    parent_risk = PositionRisk(
+        position_id=intent.position_id,
+        symbol=intent.symbol,
+        side=intent.side,
+        quantity=1.0,
+        entry_price=100.0,
+        mark_price=100.0,
+        stop_price=99.0,
+        leverage=10,
+        correlation_cluster=cluster,
+    )
+    base = replace(
+        live,
+        equity=10_000.0,
+        available_balance=9_900.0,
+        positions=(parent_risk,),
+        reservations=(
+            _foreign_reservation(
+                intent,
+                cluster,
+                portfolio_version=live.version,
+                notional=500.0,
+                initial_margin=50.0,
+            ),
+        ),
+    )
+    pipeline._portfolio_port = _FixedPortfolio(base)
+
+    pipeline._bracket_source = _CappedBracket(assembled.bracket_port, 1_100.0)
+    assert pipeline._add_allocation_reason(
+        intent,
+        parent,
+        fill_price=102.0,
+        filled_quantity=4.95,
+        current_stop=99.0,
+        now=_ADD_NOW,
+    ) == "add_fill_allocation_unfit"
+
+    # 대조군 ①: 같은 노출 1104.9 가 상한 아래면 통과한다.
+    pipeline._bracket_source = _CappedBracket(assembled.bracket_port, 1_110.0)
+    assert pipeline._add_allocation_reason(
+        intent,
+        parent,
+        fill_price=102.0,
+        filled_quantity=4.95,
+        current_stop=99.0,
+        now=_ADD_NOW,
+    ) is None
+
+    # 대조군 ②: 타 예약이 없으면 같은 ADD 가 같은 상한에서 통과한다 — 판정을 가른 것은 그 예약이다.
+    pipeline._bracket_source = _CappedBracket(assembled.bracket_port, 1_100.0)
+    pipeline._portfolio_port = _FixedPortfolio(replace(base, reservations=()))
+    assert pipeline._add_allocation_reason(
+        intent,
+        parent,
+        fill_price=102.0,
+        filled_quantity=4.95,
+        current_stop=99.0,
+        now=_ADD_NOW,
+    ) is None
+
+    # 대조군 ③: **자기 예약**(manage_intent_id)은 이 체결로 종결되므로 세지 않는다.
+    own = replace(
+        _foreign_reservation(
+            intent,
+            cluster,
+            portfolio_version=live.version,
+            notional=500.0,
+            initial_margin=50.0,
+        ),
+        reservation_id="res-own",
+        intent_id=intent.manage_intent_id,
+    )
+    pipeline._portfolio_port = _FixedPortfolio(replace(base, reservations=(own,)))
+    assert pipeline._add_allocation_reason(
+        intent,
+        parent,
+        fill_price=102.0,
+        filled_quantity=4.95,
+        current_stop=99.0,
+        now=_ADD_NOW,
+    ) is None
+
+
+def test_an_add_with_unreadable_allocation_inputs_is_abandoned(tmp_path) -> None:
+    """판독 실패는 통과가 아니라 포기다 — 진입 레인과 같은 규약."""
+
+    class _Exploding:
+        def current(self, *args, **kwargs):
+            raise RuntimeError("venue bracket read failed")
+
+    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    pipeline = _add_pipeline(assembled)
+    pipeline._bracket_source = _Exploding()
+    assert pipeline._add_allocation_reason(
+        _add_intent(position),
+        replace(position, open_quantity=1.0, average_entry_price=100.0, entry_leverage=10),
+        fill_price=100.5,
+        filled_quantity=0.01,
+        current_stop=99.0,
+        now=_ADD_NOW,
+    ) == "add_fill_allocation_unreadable"

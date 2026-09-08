@@ -24,7 +24,7 @@ tags: [crypto, flow_v3, plan, checklist, rebuild, aggressive, selectivity]
 
 - [x] S01 성과·분모·종결 집계 교정 — sol 구현 · lead 회귀 715 passed · opus REFUTE S2 2건 반영(S3 4건 기록) · [증거](../pipeline/results/session_20260908_s01_aggregation_correction.md)
 - [x] S02 데이터 capability·시간·유효성 계약 (+KST/ET 세션 축) — 필드 provenance/availability/reception/coverage/version · 심볼×WS census · forceOrder no-event/feed-gap · depth gap/resync · KST/NY-DST · macro PIT revision seam · TOP_ACCOUNT live leg 제거 · 실제 metrics header coverage · 요청 회귀 1084 passed · 추가 소비자 71 passed · 작성자 외 REFUTE 4건 반영/1건 의도 판정 · [증거](../pipeline/results/session_20260908_s02_data_capability_time_validity.md)
-- [ ] S03 공통 경제기하·진입 허용영역 (RR·비용 하한 = 측정·목적함수 유도)
+- [x] S03 공통 경제기하·진입 허용영역 — opus 구현 + 교정 5차(3렌즈: safety·quant·Codex R1~R6) · Codex R6 **sign** · 전체 회귀 6619 passed · safety PASS · [증거](../pipeline/results/session_20260908_s03_economic_geometry.md)
 - [ ] S04 다중 심볼·공유 자본 리플레이
 - [ ] S05 거래 생애·실험 검증 하니스
 - [ ] S06 리플레이 프로파일·가속 · S07 상관 인지 기회 배분 · S08 무기 패밀리 정리 · S09~S11 패밀리 ①~④ · S12 총비용 집행 · S13 패밀리별 관리 · S14 승격 증거 · S15 성장 최적 사이징(§15.2, R4) · S16 Desk v2(**S16-a ✅ 9축 SSOT·`/api/funnel`** · **S16-b ✅ 시간축·결측 규칙** · **S16-c 🟡 4레인 CLI/레지스트리/doctor/수동 픽업 완료, 정기 오케스트레이터 same-minute `exclusive-per-project` 충돌·lead 데스크 재기동 대기**, [a 증거](../pipeline/results/session_20260908_s16a_funnel_ssot.md) · [b 증거](../pipeline/results/session_20260908_s16b_time_axis_missing_rule.md) · [c 증거](../pipeline/results/session_20260908_s16c_desk_lane_ownership.md); S16-d/e 잔여) · S17 관제 위임·keepalive · S18 M2~M4 평가

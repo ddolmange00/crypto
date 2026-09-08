@@ -7214,6 +7214,26 @@ class SqliteEffectStore:
         value = float(row["stop_price"])
         return value if math.isfinite(value) and value > 0 else None
 
+    def read_approved_leverage(self, client_order_id: str) -> Optional[float]:
+        """06 이 승인한 isolated 레버리지 — durable fact row 에서 (S03).
+
+        체결 시 배분 적합성 재평가(``app/entry_execution._fill_allocation_reason``)가 읽는다:
+        실현 체결가·체결 수량으로 청산 버퍼를 다시 풀려면 "이 포지션이 실제로 건 레버리지"가
+        있어야 하고, 그 사실은 승인과 원자적으로 쓰인 이 행에만 있다(in-memory 승인 객체는
+        crash-resume 후 재구성 불가 — ``read_approved_stop_price`` 와 같은 제약).
+
+        행/값이 없거나 1 미만이면 ``None`` 을 돌려 호출자가 fail closed 하게 한다.
+        """
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT leverage FROM execution_order_facts WHERE client_order_id = ?",
+                (client_order_id,),
+            ).fetchone()
+        if row is None or row["leverage"] is None:
+            return None
+        value = float(row["leverage"])
+        return value if math.isfinite(value) and value >= 1 else None
+
     def read_approved_order_kind(self, client_order_id: str) -> Optional[str]:
         """06 이 승인한 주문 종류(``OrderKind.value``) — durable fact row 에서 (maker E).
 

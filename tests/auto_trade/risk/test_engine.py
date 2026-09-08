@@ -7,7 +7,18 @@ from auto_trade.entry.idempotency import (
     build_entry_intent,
     expected_entry_intent_payload_digest,
 )
+from auto_trade.execution_costs import RoundTripCostRates
+from auto_trade.risk.economic_geometry import (
+    BaselineInputs,
+    BaselineLane,
+    GeometryVerdict,
+    solve_economic_geometry,
+)
+
+#: 프로덕션 기본 요율(taker 0.05% x 2 + 다리당 지연 1bp)을 직접 조립한 것 — 계획 좌표.
+_COST_RATES = RoundTripCostRates(fee_leg_fraction=0.0005, latency_leg_fraction=0.0001)
 from auto_trade.risk.engine import evaluate_entry_intent
+from auto_trade.risk.sizing import available_margin_at_fill
 from auto_trade.risk.models import (
     PortfolioRiskSnapshot,
     PositionRisk,
@@ -105,6 +116,9 @@ def _feasibility(**overrides):
         cancel_risk=0.05,
         quality=FeasibilityQuality.VALID,
         provenance=("public-depth-replay",),
+        # S03: 이 tail 들을 무차원으로 만든 생산 분모. 기본 픽스처 기하(ref 100 · 무효화 95)의
+        # 논지 R 이자 무장 R 이라, 기본 경로의 비용 금액은 구 레인과 같다(0.18R x 5.0 = 0.9).
+        r_denominator_quote=5.0,
     )
     values.update(overrides)
     return ExecutionFeasibility(**values)
@@ -187,29 +201,47 @@ def _thin_invalidation_intent(stop_price: float):
     return replace(thin, payload_digest=expected_entry_intent_payload_digest(thin))
 
 
-def test_fee_floor_denies_a_stop_that_cannot_pay_for_its_own_round_trip():
-    """THE 2026-07-21 POST-MORTEM LOCK (defence in depth). The stop is now the WIDER of the policy
-    floor and the thesis invalidation, so under the SHIPPED policy (1.0x notional -> a 1.00% floor)
-    this gate is redundant by construction — it can only fire if the notional policy is
-    misconfigured wide enough to push the floor under the invalidation AND the invalidation is
-    itself hair-thin. That is exactly the state that burned the account before the inversion:
-    L1_fvg_reclaim_day ran a 0.108% median stop (min 0.007%) against a ~0.08% round trip, paid more
-    in fees than its whole risk budget on 10 of 30 positions, and produced a 6% win rate. Keep the
-    gate so a bad dial can never re-open that door."""
-    entry = _intent().entry_band.reference
+def test_a_cost_above_one_r_is_recorded_but_does_not_deny():
+    """S03 검수 반영 — ``cost_r >= 1`` 은 **잘못된 필요조건**이라 게이트에서 제거됐다.
+
+    Codex 반례(2026-09-08 모델-독립 검수): 고정 비용 0.10 · 스톱 거리 0.05 · 목표 거리 1.00 이면
+    ``cost_r = 2`` 지만 순이익 +18R · 순손실 -3R 이라 승률 50%, r=0.01 에서 기대 로그 성장은
+    ``0.5·log(1.18) + 0.5·log(0.97) = +0.0675 > 0`` 이다 — 비용을 스톱 거리 하나로 잰 비율은
+    분포의 부호를 결정하지 못한다. 여기 좌표는 그 반례를 20 배 스케일로 옮긴 것이다:
+    진입 100 · 스톱 99(R = 1.00) · 집행 tail 1.88 · 목표 120 → ``cost_r ≈ 2.01`` ·
+    보상 ≈ 18.1R · 스톱 도달 손실 ≈ 3.0R. 판정은 **통과**이고, 비용 배수는 기록으로만 남는다.
+
+    미졸업(부트스트랩) 셀을 쓰는 이유: 졸업 셀이면 이 거대한 tail 을 **엣지 LCB** 가 먼저
+    거부한다(그것이 기대값 판정의 올바른 소유자다 — 기하가 아니라). 이 테스트가 묻는 것은
+    "기하가 자기 권한 밖의 배제를 하지 않는가"이다.
+    """
+    base = _thin_invalidation_intent(99.0)
+    pinned = replace(base, entry_band=PriceBand(100.0, 100.0, 100.0))
+    far_target = replace(
+        pinned.payoff.targets[0],
+        band=replace(pinned.payoff.targets[0].band, low=120.0, high=121.0, reference=120.0),
+    )
+    pinned = replace(pinned, payoff=replace(pinned.payoff, targets=(far_target,)))
+    pinned = replace(pinned, payload_digest=expected_entry_intent_payload_digest(pinned))
     decision = evaluate_entry_intent(
-        _thin_invalidation_intent(entry * 0.9995),  # 0.05% invalidation
-        _edge(),
-        _feasibility(),
+        pinned,
+        _edge(graduated=False, calibration_band=None),
+        _feasibility(spread_r=0.0, impact_tail_r=1.0, adverse_selection_r=0.38,
+                     gap_through_r=0.5, r_denominator_quote=1.0),
         _portfolio(),
         _bracket(),
-        # 20x notional -> policy floor 1%/20 = 0.05%, so the max() is 0.05% and the round trip
-        # (0.10% at the 2026-07-26 taker rate) costs 2.0R. Denied.
-        RiskLimits(target_notional_fraction=20.0),
+        RiskLimits(),
         NOW,
     )
-    assert not decision.allowed
-    assert "entry_cost_over_fee_floor" in decision.reasons
+    assert decision.allowed
+    geometry = decision.geometry
+    assert geometry.cost_r > 1.0
+    assert "stop_cannot_pay_round_trip" not in decision.reasons
+    assert geometry.gross_rr == pytest.approx(18.12)
+    assert geometry.net_reward_quote > 0
+    # 옛 레인도 이 거래를 거부하지 않았다(정책 스톱 1.00% = 이 무효화와 동폭) — 즉 이 배제는
+    # 강등이 만든 것이 아니라 **첫 S03 판이 새로 만든 오류**였고, 그 사실이 기준값에 남는다.
+    assert decision.geometry.baseline.would_deny == ()
 
 
 def test_target_fee_floor_denies_a_persisted_intent_under_runtime_fee():
@@ -237,25 +269,25 @@ def test_target_fee_floor_denies_a_persisted_intent_under_runtime_fee():
     )
 
     assert not decision.allowed
-    assert "target_reward_under_fee_floor" in decision.reasons
+    assert "target_cannot_pay_round_trip" in decision.reasons
 
 
 def test_target_fee_floor_consumes_the_feasibility_tail_not_only_the_birth_band():
     """A current execution tail can move a just-valid target below the runtime floor."""
     base = _intent()
-    # 하한 0.3030%(왕복 0.10% / 0.33): 기본 tail 의 adverse entry 101.00 은 101.306 을 요구하고,
-    # tail 이 늘어난 쪽(adverse 101.05)은 101.356 을 요구한다 — 그 사이에 목표를 둔다.
+    # S03 재표현: 하한은 "목표가 **왕복 집행 비용**(수수료 + 양 다리 지연)을 갚는가" 하나다.
+    # 기본 tail 의 판정 앵커는 101.85(= 밴드 상단 101 + 터치 위 추가 체결비용 0.17R x 5.00),
+    # tail 이 늘어난 쪽은 102.00 이다. 목표 102.00 은 앞에서 순보상 +0.028 로 통과하고 뒤에서
+    # -0.122 로 거부된다 — 그 사이에 목표를 둔다.
     target = replace(
         base.payoff.targets[0],
-        band=replace(base.payoff.targets[0].band, low=101.32, high=101.40, reference=101.36),
+        band=replace(base.payoff.targets[0].band, low=102.00, high=102.30, reference=102.00),
     )
     intent = replace(base, payoff=replace(base.payoff, targets=(target,)))
     intent = replace(intent, payload_digest=expected_entry_intent_payload_digest(intent))
 
-    # 이 픽스처가 잠그는 계약은 **수수료 하한과 집행 tail** 이지 보상/리스크 비가 아니다. 목표를
-    # 하한 근처(101.32)에 두는 것이 이 테스트의 요건이라 RR 은 0.063(보상 0.317% / 스톱 5.00%)이
-    # 되므로, 목표를 옮기는 대신 RR 하한만 명시적으로 낮춰 이 축을 비활성화한다(2026-09-05).
-    limits = RiskLimits(min_reward_to_risk=0.05)
+    # RR 하한은 S03 에서 기준값으로 강등됐으므로 이 축을 비활성화할 필요가 없어졌다.
+    limits = RiskLimits()
     allowed = evaluate_entry_intent(
         intent, _edge(), _feasibility(), _portfolio(), _bracket(), limits, NOW
     )
@@ -271,7 +303,7 @@ def test_target_fee_floor_consumes_the_feasibility_tail_not_only_the_birth_band(
 
     assert allowed.allowed
     assert not denied.allowed
-    assert "target_reward_under_fee_floor" in denied.reasons
+    assert "target_cannot_pay_round_trip" in denied.reasons
 
 
 def test_targetless_signal_exit_intent_is_not_rejected_by_the_target_floor():
@@ -321,9 +353,20 @@ def _intent_with_target(low: float, high: float):
     return replace(intent, payload_digest=expected_entry_intent_payload_digest(intent))
 
 
-def test_reward_to_risk_floor_denies_a_target_that_cannot_pay_for_the_stop_it_arms():
-    """보상 2.50 vs 리스크 6.00 = RR 0.417. 수수료 하한(0.303%)은 여유롭게 넘으므로 이 거부는
-    오직 새 게이트의 것이어야 한다(사유 단독)."""
+def test_a_low_reward_to_risk_target_is_no_longer_denied_but_is_recorded():
+    """S03 재표현 — RR 1.2 하한은 기준값으로 강등됐다(DESIGN_V2_REBUILD §15.2).
+
+    옛 게이트가 ``reward_to_risk_below_floor`` 로 거부하던 기하다(옛 좌표에서 RR 0.417). 이제
+    판정은 "이 좌표에서 왕복 비용을 갚는가" 하나이고(순보상 +1.53 > 0), 옛 게이트가 무엇을 했을지는
+    ``geometry.baseline.would_deny`` 관측치로만 남는다. 1.2 는 측정값이 아니라 prior 였고
+    (``RiskLimits.min_reward_to_risk`` 주석이 그렇게 적고 있다), 승률 정보 없이 RR 만으로 거래를
+    죽이는 것은 성장 최적 사이징의 판정이 아니다 — 기대값 판정은 캘리브레이션 엣지 LCB 가 소유한다.
+
+    기록되는 ``gross_rr`` 은 **단일 R 분모**(|사이징 좌표 101 − 무장 스톱 95| = 6.00)로 나눈
+    (103.5 − 101.85)/6.00 = 0.275 다: 보상은 판정 앵커(터치 위 추가 체결비용 포함)에서, 위험은
+    수량이 실제로 나눈 거리에서 잰다. 기준값 관측치는 **옛 구현 그대로** 옛 앵커 101.00 · 옛 정책
+    스톱 95.00 에서 0.4167 을 재현한다(하이브리드 좌표 금지 — quant REFUTE S2-1).
+    """
     decision = evaluate_entry_intent(
         _intent_with_target(103.5, 104.0),
         _edge(),
@@ -333,12 +376,19 @@ def test_reward_to_risk_floor_denies_a_target_that_cannot_pay_for_the_stop_it_ar
         RiskLimits(),
         NOW,
     )
-    assert not decision.allowed
-    assert decision.reasons == ("reward_to_risk_below_floor",)
+    assert decision.allowed
+    geometry = decision.geometry
+    assert geometry.gross_rr == pytest.approx((103.5 - 101.85) / 6.0)
+    assert geometry.risk_per_unit_quote == pytest.approx(6.0)
+    assert geometry.net_reward_quote > 0
+    assert geometry.baseline.anchor == pytest.approx(101.0)
+    assert geometry.baseline.stop_price == pytest.approx(95.0)
+    assert geometry.baseline.reward_to_risk == pytest.approx(2.5 / 6.0)
+    assert "reward_to_risk_below_floor" in geometry.baseline.would_deny
 
 
 def test_reward_to_risk_floor_admits_a_target_worth_more_than_the_stop():
-    """보상 7.60 vs 리스크 6.00 = RR 1.267 → 기본 하한 1.2 통과."""
+    """보상 7.60 vs 리스크 6.00 = RR 1.267 — 강등 전후 모두 통과한다(회귀 없음)."""
     decision = evaluate_entry_intent(
         _intent_with_target(108.6, 109.0),
         _edge(),
@@ -349,11 +399,12 @@ def test_reward_to_risk_floor_admits_a_target_worth_more_than_the_stop():
         NOW,
     )
     assert decision.allowed
+    assert decision.geometry.baseline.would_deny == ()
 
 
-def test_reward_to_risk_floor_moves_with_its_dial():
-    """RR 1.10 (6.60 / 6.00) 은 기본 하한 1.2 에선 거부, 하한을 1.0 으로 낮추면 같은 기하가 통과한다."""
-    intent = _intent_with_target(107.6, 108.0)
+def test_the_reward_to_risk_dial_no_longer_moves_the_verdict():
+    """강등의 정의: 다이얼을 움직여도 판정은 같고 **기준값 관측치만** 움직인다."""
+    intent = _intent_with_target(107.6, 108.0)  # RR 1.10
     strict = evaluate_entry_intent(
         intent, _edge(), _feasibility(), _portfolio(), _bracket(), RiskLimits(), NOW
     )
@@ -366,20 +417,20 @@ def test_reward_to_risk_floor_moves_with_its_dial():
         RiskLimits(min_reward_to_risk=1.0),
         NOW,
     )
-    assert not strict.allowed
-    assert strict.reasons == ("reward_to_risk_below_floor",)
-    assert relaxed.allowed
+    assert strict.allowed and relaxed.allowed
+    assert strict.approval.quantity == pytest.approx(relaxed.approval.quantity)
+    assert "reward_to_risk_below_floor" in strict.geometry.baseline.would_deny
+    assert relaxed.geometry.baseline.would_deny == ()
 
 
-def test_reward_to_risk_uses_the_armed_stop_to_price_the_execution_tail():
-    """S1-2: R->가격 환산은 무장되는 스톱 기준이다.
+def test_the_execution_tail_price_follows_the_denominator_it_was_produced_with():
+    """S03 (b) 재표현 — 구 코드는 tail 을 **소비자의** R(무장 스톱)로 되곱아 부풀렸다.
 
-    무효화를 진입에 바짝 붙여(99.5, 0.5%) 정책 하한 1.00% 이 스톱(99.0, R = 1.00)을 무장하게
-    하고, 진입 밴드를 [99.9, 100.1] 로 좁힌다(픽스처 tail 0.18R). 첫 판은 tail 을 **무효화 거리
-    0.5** 로 환산해 0.09 — 밴드 상단 100.1 이 이겨 불리한 진입가 100.10. 지금은 **무장 스톱 거리
-    1.00** 으로 환산해 0.18 → 불리한 진입가 100.18. 그래서 RR = (low - 100.18) / (100.18 - 99.0)
-    = (low - 100.18) / 1.18: 목표 101.5 는 1.12 → 거부(첫 판 좌표라면 (101.5 - 100.1) / 1.1 = 1.27
-    로 통과했을 기하), 101.7 은 1.29 → 통과.
+    무효화를 진입에 바짝 붙이고(99.5) 밴드를 [99.9, 100.1] 로 좁힌다. 생산자는 이 진입의 스톱
+    후보 거리(구조 0.5 ∨ 수수료 하한 0.3 = 0.5)로 tail 을 정규화했으므로 tail 0.18R 의 금액은
+    0.09 이고, 판정 앵커는 ``max(밴드 상단 100.1, 100 + 0.09)`` = 100.10 이다. 구 코드처럼 무장
+    스톱 거리로 되곱으면 금액이 tail x 무장 R 로 커져 앵커가 밀린다 — 같은 tail 이 소비자에 따라
+    다른 금액이 되는 것이 (b) 불일치의 정의다.
     """
     base = _intent()
     tight = replace(
@@ -388,28 +439,335 @@ def test_reward_to_risk_uses_the_armed_stop_to_price_the_execution_tail():
         entry_band=replace(base.entry_band, low=99.9, high=100.1),
     )
     tight = replace(tight, payload_digest=expected_entry_intent_payload_digest(tight))
+    decision = evaluate_entry_intent(
+        tight,
+        _edge(),
+        _feasibility(r_denominator_quote=0.5),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+    assert decision.allowed
+    geometry = decision.geometry
+    assert geometry.execution_cost_quote == pytest.approx(0.18 * 0.5)
+    # 앵커 = max(사이징 좌표 100.10 + 터치 위 추가 체결비용 0.17R x 0.5, ref 100 + 전체 tail 0.09)
+    # = 100.185. 뒷항(시장 이동)과 앞항(현재 호가에서의 추가 체결비용)은 **다른 성분**이라 분리해
+    # 잰다(Codex REFUTE — 두 성분을 합쳐 하나로 보면 호가가 움직인 뒤 impact 가 사라진다).
+    assert geometry.adverse_entry == pytest.approx(100.185)
 
-    def with_target(low: float) -> object:
-        moved = replace(
-            tight.payoff.targets[0],
-            band=replace(tight.payoff.targets[0].band, low=low, high=low + 0.4, reference=low),
+
+def _pre_map_intent(*, invalidation: float, band, target: float):
+    """사전 지도(01_flow_V3/06_risk/research.md S03) 좌표를 그대로 만든 진입."""
+    base = _intent()
+    moved = replace(base, invalidation=replace(base.invalidation, boundary=invalidation),
+                    entry_band=band)
+    target_band = replace(
+        moved.payoff.targets[0],
+        band=replace(moved.payoff.targets[0].band, low=target, high=target + 1.0,
+                     reference=target),
+    )
+    moved = replace(moved, payoff=replace(moved.payoff, targets=(target_band,)))
+    return replace(moved, payload_digest=expected_entry_intent_payload_digest(moved))
+
+
+def test_pre_map_case_a_sizing_reference_re_prices_the_reward_geometry():
+    """사전 지도 확정 불일치 (a) 의 **수치를 그대로 단언**한다 (검수 S2-6).
+
+    좌표: 밴드 [99,101] · ref 100 · 무효화 97 · 목표 106. 호가가 없으면 승인 좌표 101 에서
+    RR 1.25, 호가 103 이면 같은 도면의 RR 은 **0.50** 이다 — 구 코드는 두 경우 모두 1.25 로
+    판정하고 사이징만 103 으로 옮겼다. 호가가 105.9 까지 밀리면 목표 106 은 왕복 비용도 못 갚아
+    거부된다(구 코드는 승인했다 — 확정 손실 거래).
+    """
+    intent = _pre_map_intent(
+        invalidation=97.0, band=PriceBand(99.0, 101.0, 100.0), target=106.0
+    )
+    feasibility = _feasibility(
+        spread_r=0.0, impact_tail_r=0.0, adverse_selection_r=0.0, gap_through_r=0.0,
+        r_denominator_quote=3.0,
+    )
+    plain = evaluate_entry_intent(
+        intent, _edge(), feasibility, _portfolio(), _bracket(), RiskLimits(), NOW
+    )
+    quoted = evaluate_entry_intent(
+        intent, _edge(), feasibility, _portfolio(), _bracket(), RiskLimits(), NOW,
+        sizing_reference=103.0,
+    )
+    past_target = evaluate_entry_intent(
+        intent, _edge(), feasibility, _portfolio(), _bracket(), RiskLimits(), NOW,
+        sizing_reference=105.9,
+    )
+    assert plain.allowed and quoted.allowed
+    assert plain.geometry.gross_rr == pytest.approx(1.25)
+    assert quoted.geometry.gross_rr == pytest.approx(0.50)
+    assert quoted.geometry.sizing_entry == pytest.approx(103.0)
+    assert quoted.geometry.adverse_entry == pytest.approx(103.0)
+    assert not past_target.allowed
+    assert "target_cannot_pay_round_trip" in past_target.reasons
+
+
+def test_pre_map_case_b_tail_is_priced_with_its_production_denominator():
+    """사전 지도 확정 불일치 (b) 의 **수치를 그대로 단언**한다 (검수 S2-6).
+
+    좌표: ref 100 · 무효화 99.8(논지 R 0.20) · tail 0.30R · 목표 101.5. 정직한 금액은
+    0.30 x 0.20 = **0.060**(구 코드는 무장 R 1.00 으로 되곱아 0.300 = 5 배)이라 앵커는 100.06 이고
+    RR 은 1.44/0.20 = **7.20** 이다.
+
+    사전 지도가 적은 "정직 RR 1.358"·"5.539" 는 **옛 정책 스톱 99.0** 과 **판정 앵커 기준 R** 에서
+    잰 값이다. S03 최종 계약은 (i) 스톱 = 구조 무효화 99.8 (ii) R 분모 = |사이징 좌표 − 무장 스톱|
+    하나(Codex S1) 이므로 같은 좌표의 RR 은 7.20 이 된다 — 지도의 숫자를 **재현이 아니라 유도로**
+    갱신한 것이고, 그 유도의 두 근거가 위 (i)(ii) 다.
+
+    기준값 관측치는 그와 별개로 **옛 구현을 그대로** 재현해야 한다: 옛 앵커 100.30 · 옛 정책 스톱
+    99.00 · RR **0.9231** → ``reward_to_risk_below_floor`` 거부(= 지도가 적은 그 거부). 첫 판의
+    하이브리드 baseline 은 여기서 1.3585 를 내며 "옛 정책도 통과"라고 거짓 기록했다.
+    """
+    intent = _pre_map_intent(
+        invalidation=99.8, band=PriceBand(99.9, 100.0, 100.0), target=101.5
+    )
+    decision = evaluate_entry_intent(
+        intent,
+        _edge(graduated=False, calibration_band=None),
+        _feasibility(spread_r=0.0, impact_tail_r=0.30, adverse_selection_r=0.0,
+                     gap_through_r=0.0, r_denominator_quote=0.20),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+    assert decision.allowed
+    geometry = decision.geometry
+    assert geometry.execution_cost_quote == pytest.approx(0.060)
+    assert geometry.adverse_entry == pytest.approx(100.06)
+    assert geometry.armed_stop == pytest.approx(99.8)
+    assert geometry.gross_rr == pytest.approx(7.20, rel=1e-6)
+    assert geometry.baseline.anchor == pytest.approx(100.30)
+    assert geometry.baseline.stop_price == pytest.approx(99.00)
+    assert geometry.baseline.reward_to_risk == pytest.approx(1.2 / 1.30, rel=1e-6)
+    assert "reward_to_risk_below_floor" in geometry.baseline.would_deny
+
+
+def test_the_cost_in_r_uses_the_denominator_the_quantity_divides_by():
+    """검수 반영(Codex S1) — 비용의 R 환산은 **수량이 나누는 그 거리**로만 한다.
+
+    반례 그대로: 진입 100 · 스톱 99 · 집행 tail 금액 0.5. 판정 앵커(100.5) 기준 R 로 나누면
+    비용은 0.333R 이라 ``gross_lcb 0.4R`` 짜리 셀이 **+0.067R 로 승인**되지만, 수량이 실제로
+    나눈 자(|100 − 99| = 1.00)로는 0.5R 이라 LCB 는 **-0.1R** 이다. 승인 수량 90 에 대해 판정
+    좌표의 위험액은 135 였다 — 같은 거래를 두 자로 재던 자리.
+    """
+    base = _intent()
+    pinned = replace(base, invalidation=replace(base.invalidation, boundary=99.0),
+                     entry_band=PriceBand(100.0, 100.0, 100.0))
+    far = replace(
+        pinned.payoff.targets[0],
+        band=replace(pinned.payoff.targets[0].band, low=110.0, high=111.0, reference=110.0),
+    )
+    pinned = replace(pinned, payoff=replace(pinned.payoff, targets=(far,)))
+    pinned = replace(pinned, payload_digest=expected_entry_intent_payload_digest(pinned))
+    feasibility = _feasibility(
+        spread_r=0.0, impact_tail_r=0.5, adverse_selection_r=0.0, gap_through_r=0.0,
+        r_denominator_quote=1.0,
+    )
+    # 두 자의 차이를 먼저 못 박는다: 판정 앵커 R(1.5)로는 0.333, 단일 R(1.0)로는 0.5.
+    assert feasibility.cost_tail_r_for(1.5) == pytest.approx(1.0 / 3.0)
+    assert feasibility.cost_tail_r_for(1.0) == pytest.approx(0.5)
+    decision = evaluate_entry_intent(
+        pinned,
+        _edge(gross_r_lcb=0.4, cost_r_tail=0.0, funding_r=0.0, net_r_lcb=0.4),
+        feasibility,
+        _portfolio(),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+    assert not decision.allowed
+    assert "edge_not_selectable_after_current_cost" in decision.reasons
+    assert decision.geometry.risk_per_unit_quote == pytest.approx(1.0)
+
+
+def test_the_adverse_anchor_charges_the_impact_at_the_current_quote():
+    """검수 반영(Codex S1) — 시장 이동과 **현재 호가에서의 추가 체결비용**을 분리해 둘 다 문다.
+
+    반례 그대로: ref 100 · 스톱 95 · 현재 ask 103 · 추가 impact 1.0 · 목표 103.5. 구 계산은
+    ``max(사이징 103, ref + tail 101)`` = 103 이라 순보상 +0.397 로 통과했지만, 그 호가에서
+    실제로 체결되려면 104 를 낸다 — 그러면 목표는 이미 지나 있고 순보상은 음수다.
+    """
+    base = _intent()
+    intent = replace(base, invalidation=replace(base.invalidation, boundary=95.0),
+                     entry_band=PriceBand(99.0, 100.0, 100.0))
+    target = replace(
+        intent.payoff.targets[0],
+        band=replace(intent.payoff.targets[0].band, low=103.5, high=104.0, reference=103.5),
+    )
+    intent = replace(intent, payoff=replace(intent.payoff, targets=(target,)))
+    intent = replace(intent, payload_digest=expected_entry_intent_payload_digest(intent))
+    decision = evaluate_entry_intent(
+        intent,
+        _edge(graduated=False, calibration_band=None),
+        _feasibility(spread_r=0.0, impact_tail_r=0.2, adverse_selection_r=0.0,
+                     gap_through_r=0.0, r_denominator_quote=5.0),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+        sizing_reference=103.0,
+    )
+    assert not decision.allowed
+    assert "target_cannot_pay_round_trip" in decision.reasons
+    assert decision.geometry.sizing_entry == pytest.approx(103.0)
+    assert decision.geometry.adverse_entry == pytest.approx(104.0)
+    assert decision.geometry.net_reward_quote < 0
+
+
+def test_each_leg_pays_its_own_notional_so_long_and_short_costs_differ():
+    """검수 반영(quant S3-1) — ``왕복요율 x 판정앵커`` 근사를 방향별 정확식으로 교체했다.
+
+    LONG 은 싸게 사서 비싸게 팔므로 청산 다리 명목가가 **더 크고**(비용 과소계상이었다), SHORT 은
+    그 반대다. 교정 2차에서는 그 정확식이 다시 **다리별 수수료 x 지연 곱**으로 정밀해졌다
+    (합산 φ 는 곱항 f·λ 를 버린 근사였다).
+    """
+    rates = _COST_RATES
+    long_geometry = solve_economic_geometry(
+        side=Side.LONG,
+        entry_reference=100.0,
+        band_low=100.0,
+        band_high=100.0,
+        invalidation_price=99.0,
+        target_near_edge=110.0,
+        execution_cost_tail_r=0.0,
+        cost_r_denominator_quote=1.0,
+        cost_rates=rates,
+    )
+    short_geometry = solve_economic_geometry(
+        side=Side.SHORT,
+        entry_reference=100.0,
+        band_low=100.0,
+        band_high=100.0,
+        invalidation_price=101.0,
+        target_near_edge=90.0,
+        execution_cost_tail_r=0.0,
+        cost_r_denominator_quote=1.0,
+        cost_rates=rates,
+    )
+    # 다리마다 자기 명목가 x 자기 배수 — 곱항까지 포함한 실수치를 잠근다.
+    assert long_geometry.round_trip_cost_quote == pytest.approx(
+        110.0 * (1.0 - 0.9995 * 0.9999) + 100.0 * (1.0005 * 1.0001 - 1.0)
+    )
+    assert short_geometry.round_trip_cost_quote == pytest.approx(
+        100.0 * (1.0 - 0.9995 * 0.9999) + 90.0 * (1.0005 * 1.0001 - 1.0)
+    )
+    assert long_geometry.round_trip_cost_quote > short_geometry.round_trip_cost_quote
+    # 두 방향 모두 순보상 = 총보상 − 그 왕복 비용(부호 대칭).
+    assert long_geometry.net_reward_quote == pytest.approx(
+        10.0 - long_geometry.round_trip_cost_quote
+    )
+    assert short_geometry.net_reward_quote == pytest.approx(
+        10.0 - short_geometry.round_trip_cost_quote
+    )
+    # 합산 근사(φ = f + λ)와는 다른 값이다 — 곱항을 버리면 비용을 과소계상한다.
+    assert long_geometry.round_trip_cost_quote != pytest.approx(
+        0.0006 * (110.0 + 100.0), abs=1e-12
+    )
+
+
+def test_a_realized_entry_does_not_pay_its_latency_twice():
+    """교정 2차 2 — 체결 후 좌표는 청산 다리 λ 만 문다(진입 λ 는 체결가에 실현돼 있다).
+
+    Codex 반례: LONG 실현 진입 100.01 · 목표 100.125 는 양쪽 λ 를 다시 물리면 순보상
+    **-0.005081**(거부)이지만, 정직한 현금손익은 **+0.004925006** 이다. SHORT 대칭(99.99 ·
+    99.875 → -0.004919 vs +0.005075006).
+    """
+    limits = RiskLimits()
+
+    def realized(side, fill, target):
+        stop = fill * 0.99 if side is Side.LONG else fill * 1.01
+        return solve_economic_geometry(
+            side=side,
+            entry_reference=fill,
+            band_low=fill,
+            band_high=fill,
+            invalidation_price=stop,
+            target_near_edge=target,
+            execution_cost_tail_r=0.0,
+            cost_r_denominator_quote=1.0,
+            cost_rates=limits.realized_entry_cost_rates,
+            armed_stop_override=stop,
         )
-        intent = replace(tight, payoff=replace(tight.payoff, targets=(moved,)))
-        return replace(intent, payload_digest=expected_entry_intent_payload_digest(intent))
 
-    denied = evaluate_entry_intent(
-        with_target(101.5), _edge(), _feasibility(), _portfolio(), _bracket(), RiskLimits(), NOW
+    long_fill = realized(Side.LONG, 100.01, 100.125)
+    short_fill = realized(Side.SHORT, 99.99, 99.875)
+    assert long_fill.net_reward_quote == pytest.approx(0.004925006, abs=1e-9)
+    assert short_fill.net_reward_quote == pytest.approx(0.005075006, abs=1e-9)
+    assert long_fill.verdict is GeometryVerdict.FEASIBLE
+    assert short_fill.verdict is GeometryVerdict.FEASIBLE
+    # 계획 좌표(양 다리 λ)로 같은 숫자를 풀면 둘 다 거부다 — 그것이 이중 청구의 결과였다.
+    planned = solve_economic_geometry(
+        side=Side.LONG,
+        entry_reference=100.01,
+        band_low=100.01,
+        band_high=100.01,
+        invalidation_price=99.01,
+        target_near_edge=100.125,
+        execution_cost_tail_r=0.0,
+        cost_r_denominator_quote=1.0,
+        cost_rates=limits.cost_rates,
+        armed_stop_override=99.01,
     )
-    admitted = evaluate_entry_intent(
-        with_target(101.7), _edge(), _feasibility(), _portfolio(), _bracket(), RiskLimits(), NOW
+    assert planned.verdict is GeometryVerdict.INVALID
+    assert "target_cannot_pay_round_trip" in planned.reasons
+
+
+def test_an_invalidation_on_the_profit_side_of_the_reference_is_not_a_stop():
+    """검수 반영(quant S3-4) — 스톱은 **기준가 기준으로도** 손실 쪽이어야 한다.
+
+    LONG 기준가 100 위의 무효화 100.5 가 밴드 [99,101] 안에 있으면, 사이징 좌표(101)만 보면
+    "스톱이 아래"라 통과해버린다. 그 자리는 진입하자마자 논지가 죽은 좌표이지 보호선이 아니다.
+    """
+    geometry = solve_economic_geometry(
+        side=Side.LONG,
+        entry_reference=100.0,
+        band_low=99.0,
+        band_high=101.0,
+        invalidation_price=100.5,
+        target_near_edge=106.0,
+        execution_cost_tail_r=0.0,
+        cost_r_denominator_quote=1.0,
+        cost_rates=_COST_RATES,
     )
-    assert not denied.allowed
-    assert denied.reasons == ("reward_to_risk_below_floor",)
-    assert admitted.allowed
+    assert geometry.verdict is GeometryVerdict.INVALID
+    assert "armed_stop_not_on_loss_side" in geometry.reasons
 
 
-def test_targetless_intent_is_not_rejected_by_the_reward_to_risk_floor():
-    """목표가 없으면 나눌 보상이 없다 — 수수료 목표 하한과 똑같이 이 축은 참여하지 않는다."""
+def test_degenerate_inputs_return_an_invalid_geometry_instead_of_raising():
+    """검수 반영(safety S2) — 이 계약은 **total** 이다: 퇴화 입력도 사유로 돌아온다.
+
+    구 판은 ``r_thesis_quote == 0`` / ``band_low > band_high`` 에서 ``ValueError`` 를 던졌고,
+    ADD 레인은 사유를 쌓아둔 상태로 그것을 호출해 manage tick 이 통째로 폭발할 수 있었다.
+    """
+    for kwargs in (
+        {"invalidation_price": 100.0},          # 무효화 == 기준가 (R = 0)
+        {"band_low": 101.0, "band_high": 99.0},  # 뒤집힌 밴드
+    ):
+        payload = dict(
+            side=Side.LONG,
+            entry_reference=100.0,
+            band_low=99.0,
+            band_high=101.0,
+            invalidation_price=97.0,
+            target_near_edge=106.0,
+            execution_cost_tail_r=0.1,
+            cost_r_denominator_quote=3.0,
+            cost_rates=_COST_RATES,
+        )
+        payload.update(kwargs)
+        geometry = solve_economic_geometry(**payload)
+        assert geometry.verdict is GeometryVerdict.INVALID
+        assert geometry.reasons == ("economic_geometry_degenerate",)
+        assert geometry.baseline.gates == ()
+
+
+def test_targetless_intent_is_not_rejected_by_the_reward_axis():
+    """목표가 없으면 나눌 보상이 없다 — 비용 회수 판정에 이 축은 참여하지 않는다."""
     base = _intent()
     targetless = replace(base, payoff=replace(base.payoff, targets=()))
     targetless = replace(
@@ -429,38 +787,46 @@ def test_targetless_intent_is_not_rejected_by_the_reward_to_risk_floor():
     assert decision.allowed
 
 
-def test_policy_floor_widens_a_hair_thin_thesis_invalidation():
-    """THE INVERSION'S CORE GUARANTEE: a razor invalidation can no longer buy a huge position.
-    The policy floor (risk_fraction / target_notional_fraction = 1.00%) replaces it, so notional
-    stays at the 1.0x-equity target instead of exploding to the notional cap."""
+def test_the_armed_stop_is_the_structural_invalidation_not_a_notional_ratio():
+    """S03 재표현 — ``risk_fraction / target_notional_fraction`` 역산 스톱은 폐지됐다(§15.4 R4).
+
+    무장되는 스톱은 도면이 선언한 **구조 무효화∧노이즈 완충 경계 그 자체**이며, 위험 비율·명목가
+    다이얼은 그것을 움직이지 못한다(움직이면 스톱이 시장 구조가 아니라 예산의 함수가 되어 성장
+    최적 사이징의 전제가 깨진다). 얇은 무효화가 사는 명목가는 이제 min-combine 의 명목·증거금·
+    레버리지 캡과 손익분기가 잡는다.
+    """
     entry = _intent().entry_band.reference
+    intent = _thin_invalidation_intent(entry * 0.9995)
     decision = evaluate_entry_intent(
-        _thin_invalidation_intent(entry * 0.9995),  # 0.05% invalidation
+        intent,
         _edge(),
-        _feasibility(),
+        _feasibility(r_denominator_quote=0.05),
         _portfolio(),
         _bracket(),
         RiskLimits(),
         NOW,
     )
     assert decision.allowed
-    # Floor applied: stop is 1.00% below the 100.0 reference, not the 0.05% invalidation.
-    assert decision.approval.stop_price == pytest.approx(99.0)
-    # E-1: the leg is sized on the band edge farthest from that stop (101, not the 100 reference),
-    # so the budgeted unit risk is 2.0 rather than 1.0 and the notional halves. That is the point —
-    # this fixture's band is 2% wide against a 1% stop, so a fill at the band top really does risk
-    # 2x what the reference-priced size assumed.
-    assert decision.approval.notional == pytest.approx(4545.0)
+    assert decision.approval.stop_price == pytest.approx(entry * 0.9995)
+    moved = evaluate_entry_intent(
+        intent,
+        _edge(),
+        _feasibility(r_denominator_quote=0.05),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(target_notional_fraction=4.0),
+        NOW,
+    )
+    assert moved.approval.stop_price == pytest.approx(decision.approval.stop_price)
 
 
-def test_fee_floor_admits_the_default_notional_policy():
-    """The floor must NOT choke off bootstrap data collection: the shipped 1.0x policy yields a
-    1.00% stop (~3.2x the measured 15m ATR of the core symbols) at a 0.08R fee cost."""
+def test_the_default_geometry_admits_the_bootstrap_lane():
+    """하한은 부트스트랩 데이터 수집을 막지 않는다 — 기본 픽스처 기하는 그대로 통과한다."""
     decision = evaluate_entry_intent(
         _intent(), _edge(), _feasibility(), _portfolio(), _bracket(), RiskLimits(), NOW
     )
     assert decision.allowed
-    assert "entry_cost_over_fee_floor" not in decision.reasons
+    assert decision.geometry.verdict is GeometryVerdict.FEASIBLE
 
 
 def test_positive_after_cost_lcb_produces_digest_bound_approval_without_grade():
@@ -538,6 +904,14 @@ def test_future_edge_and_execution_evidence_fail_closed_at_risk_boundary() -> No
 
 
 def test_current_execution_tail_cost_can_deny_an_old_positive_edge() -> None:
+    """S03 재표현 — 엣지 LCB 는 이제 **이 거래의 단일 R**(|사이징 좌표 − 무장 스톱|) 단위의
+    tail 을 먹는다.
+
+    비용은 스톱을 넓히지 않으므로(스톱 = 구조 무효화 그 자체) 비용의 R 배수에는 구조적 상한이
+    없다 — 얇은 무효화 + 비싼 호가면 그 배수는 그대로 커진다. 그래서 이 게이트가 무는 지점은
+    단순하다: 오늘의 호가 비용이 gross LCB 를 넘으면 그 옛 엣지는 선택 불가가 된다. 이것이
+    "현재 집행비용이 과거의 양(+) 엣지를 죽인다"의 정직한 형태다.
+    """
     feasibility = _feasibility(
         spread_r=0.20,
         impact_tail_r=0.50,
@@ -545,7 +919,13 @@ def test_current_execution_tail_cost_can_deny_an_old_positive_edge() -> None:
         gap_through_r=0.40,
     )
     decision = evaluate_entry_intent(
-        _intent(), _edge(), feasibility, _portfolio(), _bracket(), RiskLimits(), NOW
+        _intent(),
+        _edge(net_r_lcb=0.02, cost_r_tail=0.2),
+        feasibility,
+        _portfolio(),
+        _bracket(),
+        RiskLimits(),
+        NOW,
     )
 
     assert not decision.allowed
@@ -1217,12 +1597,13 @@ def test_passive_plan_binds_reservation_expiry_to_the_resting_budget():
     assert decision.approval.stop_price == bare.approval.stop_price
 
 
-def test_passive_limit_over_fill_risk_drift_cap_is_denied_before_claim():
-    """A known resting price cannot bypass the same risk multiple used at fill time.
+def test_a_resting_limit_outside_the_entry_region_is_denied_before_claim():
+    """S03 재표현 — maker 대기도 진입과 **같은 계약**(유효 가격 영역)을 읽는다.
 
-    E-1 moved the budget denominator to the adverse band edge, so the resting price this gate must
-    still refuse is one OUTSIDE the declared band: the fixture band tops at 101 against a 95 stop
-    (a 6.0 budgeted unit risk), and a 109 limit carries 14.0 — 2.33x the 1.8x cap.
+    구 게이트는 강등된 ``max_fill_risk_drift`` 배수를 재사용했고, E-4 사이징 좌표 도입 뒤에는
+    join 가격이 항상 밴드 안쪽이라 구조적으로 도달 불가능한 검사였다. 이제 판정은 "이 resting
+    가격이 트리거가 선언한 유효 영역 안인가"이고, mark-inside-band 트리거의 영역은 밴드 그
+    자체다 — 109 는 [99, 101] 밖이므로 승인 전에 거부된다.
     """
     from auto_trade.entry.execution_policy import EntryExecutionPlan, EntryExecutionRoute
 
@@ -1246,7 +1627,7 @@ def test_passive_limit_over_fill_risk_drift_cap_is_denied_before_claim():
     )
 
     assert not decision.allowed
-    assert decision.reasons == ("passive_limit_risk_drift_exceeded",)
+    assert decision.reasons == ("passive_limit_outside_entry_region",)
 
 
 # ===================== per-position margin footprint (2026-09-03 live post-mortem) ==============
@@ -1672,20 +2053,308 @@ def test_an_unusable_sizing_reference_fails_closed(bad):
     assert "sizing_reference_unusable" in decision.reasons
 
 
-def test_the_fee_floor_gate_still_reads_the_reference_geometry():
-    """E-4 좌표는 수수료 바닥 게이트로 전파되지 않는다 — 전파하면 실현 비용배수가 가장
-    큰 근단을 무시하고 게이트가 조용히 완화된다. 20x 명목가 정책의 0.05% 스톱은 top-of-book
-    이 어디에 있든 거부돼야 한다."""
+def test_the_sizing_coordinate_never_loosens_the_armed_stop():
+    """S03 재표현 — 옛 테스트는 "E-4 좌표가 수수료 바닥 게이트로 전파되면 안 된다"를 잠갔다.
+
+    그 게이트는 폐지됐지만 근본 계약은 남는다: **사이징 좌표는 스톱을 움직이지 않는다.** 스톱은
+    도면의 구조 무효화∧노이즈 완충 경계가 소유하므로, top-of-book 이 밴드 위로 달아나면 수량만
+    줄어들 뿐 보호선은 그대로다(위험이 조용히 완화될 경로가 없다).
+    """
     entry = _intent().entry_band.reference
-    decision = evaluate_entry_intent(
-        _thin_invalidation_intent(entry * 0.9995),
+    intent = _thin_invalidation_intent(entry * 0.9995)
+    base = evaluate_entry_intent(
+        intent,
         _edge(),
-        _feasibility(),
+        _feasibility(r_denominator_quote=0.05),
         _portfolio(),
         _bracket(),
-        RiskLimits(target_notional_fraction=20.0),
+        RiskLimits(),
+        NOW,
+    )
+    drifted = evaluate_entry_intent(
+        intent,
+        _edge(),
+        _feasibility(r_denominator_quote=0.05),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(),
         NOW,
         sizing_reference=103.0,
     )
-    assert not decision.allowed
-    assert "entry_cost_over_fee_floor" in decision.reasons
+    assert base.allowed and drifted.allowed
+    assert drifted.approval.stop_price == pytest.approx(base.approval.stop_price)
+    assert drifted.approval.quantity < base.approval.quantity
+
+
+# ── S03 교정 2차(항목 6): baseline 의 passive drift 는 **옛 사이징 호가**로 나눈다 ────────────
+
+
+def test_the_baseline_passive_drift_uses_the_old_approval_quote_denominator():
+    """Codex 반례: ref 100 · 밴드 [99,101] · 옛 스톱 97 · 승인 호가 103.1 · passive 103.
+
+    옛 분모는 ``103.1 - 97`` 이라 drift 0.9836 -> 통과였는데, 밴드 끝(101)으로 나누면 1.5 -> 거부로
+    **기록**된다. baseline 은 관측치이므로 그 오분류가 곧 census 의 거짓이다.
+    """
+    from auto_trade.risk.economic_geometry import (
+        BaselineInputs,
+        BaselineLane,
+        BaselinePolicy,
+    )
+
+    def solve(approval_quote):
+        return solve_economic_geometry(
+            side=Side.LONG,
+            entry_reference=100.0,
+            band_low=99.0,
+            band_high=101.0,
+            invalidation_price=97.0,
+            target_near_edge=106.0,
+            execution_cost_tail_r=0.0,
+            cost_r_denominator_quote=3.0,
+            cost_rates=_COST_RATES,
+            sizing_reference=approval_quote,
+            baseline=BaselinePolicy(max_fill_risk_drift=1.2),
+            baseline_inputs=BaselineInputs(
+                lane=BaselineLane.ENTRY,
+                # 옛 정책 스톱을 97 로 고정(risk_fraction / target_notional_fraction = 0.03).
+                risk_fraction=0.03,
+                passive_limit_price=103.0,
+                approval_quote=approval_quote,
+            ),
+        )
+
+    with_quote = solve(103.1)
+    assert with_quote.baseline.stop_price == pytest.approx(97.0)
+    assert "passive_limit_risk_drift_exceeded" in with_quote.baseline.gates
+    # 옛 분모 6.1 -> drift 0.9836 <= 1.2 이므로 옛 구현은 거부하지 않았다.
+    assert "passive_limit_risk_drift_exceeded" not in with_quote.baseline.would_deny
+
+    # 호가를 안 주면(TAKER 경로) 분모는 밴드 끝 4.0 -> drift 1.5 > 1.2 로 옛 구현이 거부했다.
+    without_quote = solve(None)
+    assert "passive_limit_risk_drift_exceeded" in without_quote.baseline.would_deny
+
+
+# ── S03 교정 3차(Codex R3 A·B): 체결 시 가용 증거금 산술의 두 축 ──────────────────────────
+#
+# 두 축은 서로 다른 질문이다: **얼마가 아직 예약에 묶여 있나**(수명주기)와 **되더할 돈이 정말 이
+# 포지션의 것인가**(정체). 진입/ADD 레인의 반례는 tests/auto_trade/app 쪽에 있고, 여기서는 공유
+# 함수 자체의 계약을 잠근다.
+
+
+def _fill_reservation(intent_id: str, initial_margin: float, *, suffix: str):
+    return RiskReservation(
+        reservation_id=f"res-{suffix}",
+        group_id=f"group-{suffix}",
+        intent_id=intent_id,
+        intent_payload_digest=f"digest-{suffix}",
+        portfolio_version=3,
+        version=1,
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        correlation_cluster="btc-beta",
+        risk_cash=1.0,
+        notional=initial_margin * 10.0,
+        initial_margin=initial_margin,
+        state=ReservationState.RESERVED,
+        created_at=NOW - timedelta(seconds=5),
+        expires_at=NOW + timedelta(minutes=5),
+        allocation_frac=1.0,
+    )
+
+
+def _fill_position(position_id: str, *, quantity: float, leverage: int):
+    return PositionRisk(
+        position_id=position_id,
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        quantity=quantity,
+        entry_price=100.0,
+        mark_price=100.0,
+        stop_price=None,
+        leverage=leverage,
+        correlation_cluster="btc-beta",
+    )
+
+
+def test_a_working_passive_residual_still_holds_its_reservation_margin() -> None:
+    """유지되는 잔량은 **조회된 예약 증거금(= 현재 잔량) 대비** 비율로 가용에서 빠진다.
+
+    가드 도달가능성: 종결(0.0)과 절반 유지(0.5)가 실제로 다른 답을 낸다 — 유지 비율을 무시하면
+    아직 살아 있는 주문의 증거금을 두 번 쓸 수 있다. 분모가 승인 원금이 아니라 **현재 잔량**이라는
+    계약은 아래 470/485 회귀가 따로 잠근다(교정 4차 (2)).
+    """
+    portfolio = replace(
+        _portfolio(reservations=(_fill_reservation("own", 100.0, suffix="own"),)),
+        available_balance=500.0,
+    )
+
+    terminated = available_margin_at_fill(
+        portfolio,
+        position_id="scenario-1:leg1:BTCUSDT:long",
+        own_intent_id="own",
+        own_retained_fraction=0.0,
+    )
+    half_working = available_margin_at_fill(
+        portfolio,
+        position_id="scenario-1:leg1:BTCUSDT:long",
+        own_intent_id="own",
+        own_retained_fraction=0.5,
+    )
+    assert terminated == pytest.approx(500.0)
+    assert half_working == pytest.approx(450.0)
+
+
+def test_only_the_same_position_identity_gives_its_margin_back() -> None:
+    """되더하기는 원장 정체(``scenario:leg:symbol:side``) 단위다 — 형제 레그의 증거금이 아니다."""
+    mine = _fill_position("scenario-1:leg1:BTCUSDT:long", quantity=1.0, leverage=10)
+    sibling = _fill_position("scenario-1:leg9:BTCUSDT:long", quantity=1.0, leverage=10)
+    portfolio = replace(
+        _portfolio(positions=(mine, sibling)), equity=100.0, available_balance=80.0
+    )
+
+    assert available_margin_at_fill(
+        portfolio,
+        position_id="scenario-1:leg1:BTCUSDT:long",
+        own_intent_id=None,
+        own_retained_fraction=0.0,
+    ) == pytest.approx(90.0)  # 80 + 자기 포지션 증거금 10 (형제 10 은 제외)
+    assert available_margin_at_fill(
+        portfolio,
+        position_id="scenario-1:leg7:BTCUSDT:long",  # 열려 있지 않은 정체
+        own_intent_id=None,
+        own_retained_fraction=0.0,
+    ) == pytest.approx(80.0)
+
+
+def test_the_retained_fraction_is_measured_against_the_remaining_reservation() -> None:
+    """교정 4차 (2), Codex R4: 조회된 ``initial_margin`` 은 승인 원금이 아니라 **현재 잔량**이다.
+
+    승인 100 · 누적 체결 5/10 이면 원장은 ``residual_initial_margin = 100 × (1 − 0.5) = 50`` 을 쓰고
+    조회는 그 50 을 ``initial_margin`` 자리에 싣는다. 이 체결로 누적이 7/10 이 되면 원장의 다음 잔량은
+    30 이므로 helper 가 유지해야 할 금액도 30 이다 — 계약대로의 인자는 **잔량 대비**
+    ``(10 − 7)/(10 − 5) = 0.6`` 이다. 원장 공식(전액 대비 미체결 비율) 0.3 을 그대로 넘기면 이미 줄어든
+    50 에 다시 곱해 유지분 15 로 과소계상하고 가용을 485 로 부풀린다(정답 470).
+
+    (오늘 세 호출 레인은 모두 0.0 을 넘기고, 비영 유지분을 만드는 반복 maker 체결은
+    ``entry_execution._record_passive_delta`` 가 원장에 직접 기록하며 이 helper 를 부르지 않는다 —
+    라이브 생산자가 없는 **단위 테스트로만 잠긴 계약**이라 이 회귀가 그 계약의 유일한 파수꾼이다.)
+    """
+    portfolio = replace(
+        # 조회 시점의 잔량 = 50 (승인 100 에서 5/10 이 이미 체결된 상태)
+        _portfolio(reservations=(_fill_reservation("own", 50.0, suffix="own"),)),
+        available_balance=500.0,
+    )
+
+    against_remaining = available_margin_at_fill(
+        portfolio,
+        position_id="scenario-1:leg1:BTCUSDT:long",
+        own_intent_id="own",
+        own_retained_fraction=0.6,  # 계약: 남은 50 중 30 이 살아남는다
+    )
+    against_original_approval = available_margin_at_fill(
+        portfolio,
+        position_id="scenario-1:leg1:BTCUSDT:long",
+        own_intent_id="own",
+        own_retained_fraction=0.3,  # 계약 위반: 승인 100 기준 비율을 잔량 50 에 곱한 값
+    )
+
+    assert against_remaining == pytest.approx(470.0)
+    assert against_original_approval == pytest.approx(485.0)
+
+
+@pytest.mark.parametrize("bad", (-0.1, 1.1, float("nan"), True))
+def test_the_retained_fraction_must_be_a_real_fraction(bad) -> None:
+    with pytest.raises(ValueError, match="own_retained_fraction"):
+        available_margin_at_fill(
+            _portfolio(),
+            position_id="scenario-1:leg1:BTCUSDT:long",
+            own_intent_id=None,
+            own_retained_fraction=bad,
+        )
+
+
+# ── S03 교정 3차 D·E·F: 거부 행의 W · 청산가 두 좌표 ──────────────────────────────────────
+
+
+def test_a_pre_sizing_denial_still_carries_the_equity_denominator() -> None:
+    """``kill_entries`` 로 사이징 전에 죽은 행도 평가자산 W 를 싣는다(교정 3차 D).
+
+    W 는 사이징 결과가 아니라 판정 입력이다 — 없으면 census 가 그 행의 명목/W · 위험/W 를 계좌
+    스냅샷 조인으로 복원해야 하고, 그 조인은 승인 시점 W 가 아니라 "가장 가까운" W 를 쓴다.
+    """
+    portfolio = _portfolio(kill=True)
+    decision = evaluate_entry_intent(
+        _intent(), _edge(), _feasibility(), portfolio, _bracket(), RiskLimits(), NOW
+    )
+
+    assert not decision.allowed and "kill_entries" in decision.reasons
+    assert decision.geometry is not None
+    assert decision.geometry.equity_quote == pytest.approx(portfolio.equity)
+    # 사이징은 돌지 않았으므로 수량 계열은 여전히 비어 있다 — W 만 판정 입력으로 살아남는다.
+    assert decision.geometry.quantity is None
+
+
+def test_the_two_liquidation_projections_are_named_apart() -> None:
+    """Codex 수치: 부모 2@100 + ADD 6@90 · 무장 스톱 80 · L4 · mmr 0.004.
+
+    레그 단독 여유 12.228916 vs 합산 여유 10.346386 — 합산이 더 빡빡하다. 이름 하나로 뭉치면
+    원장이 레그 값을 포지션 값으로 읽는다(교정 3차 E).
+    """
+    from auto_trade.risk.liquidation import projected_liquidation_price
+
+    geometry = solve_economic_geometry(
+        side=Side.LONG,
+        entry_reference=90.0,
+        band_low=90.0,
+        band_high=90.0,
+        invalidation_price=80.0,
+        target_near_edge=120.0,
+        execution_cost_tail_r=0.0,
+        cost_r_denominator_quote=10.0,
+        cost_rates=RiskLimits().cost_rates,
+        armed_stop_override=80.0,
+        baseline_inputs=BaselineInputs(lane=BaselineLane.ADD),
+    )
+    leg_only = projected_liquidation_price(
+        side=Side.LONG, entry_price=90.0, quantity=6.0, margin=6.0 * 90.0 / 4.0,
+        bracket_mmr=0.004,
+    )
+    blended_notional = 2.0 * 100.0 + 6.0 * 90.0
+    blended = projected_liquidation_price(
+        side=Side.LONG,
+        entry_price=blended_notional / 8.0,
+        quantity=8.0,
+        margin=blended_notional / 4.0,
+        bracket_mmr=0.004,
+    )
+    bound = geometry.with_sizing(
+        quantity=6.0,
+        notional_quote=540.0,
+        risk_cash_quote=60.0,
+        leverage=4.0,
+        initial_margin_quote=135.0,
+        liquidation_price=leg_only,
+        blended_liquidation_price=blended,
+    )
+
+    assert bound.liquidation_headroom_quote == pytest.approx(12.228916, abs=1e-6)
+    assert bound.blended_liquidation_headroom_quote == pytest.approx(10.346386, abs=1e-6)
+    assert (
+        bound.blended_liquidation_headroom_quote < bound.liquidation_headroom_quote
+    )
+
+
+def test_a_short_projection_at_one_times_leverage_is_not_zero() -> None:
+    """교정 3차 F: "1 배면 청산이 없다"는 **LONG 에서만** 참이다.
+
+    같은 좌표(진입 100 · 수량 1 · 증거금 100 · mmr 0.004)에서 LONG 투영은 0 이고 SHORT 투영은
+    199.203187251 이다 — 그래서 이 필드는 양수를 강제하지 않고 유한성만 요구한다.
+    """
+    from auto_trade.risk.liquidation import projected_liquidation_price
+
+    assert projected_liquidation_price(
+        side=Side.LONG, entry_price=100.0, quantity=1.0, margin=100.0, bracket_mmr=0.004
+    ) == pytest.approx(0.0)
+    assert projected_liquidation_price(
+        side=Side.SHORT, entry_price=100.0, quantity=1.0, margin=100.0, bracket_mmr=0.004
+    ) == pytest.approx(199.203187251, abs=1e-9)

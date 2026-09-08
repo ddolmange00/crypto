@@ -496,35 +496,40 @@ def test_a_pin_inside_the_cost_floor_defers_rather_than_rejecting() -> None:
 # Worst-fill reward with displacement ``d`` and pin half-band ``b``:
 #   SHORT  (d - b) / (1 + d) >= F   <=>   d >= (F + b) / (1 - F)
 #   LONG   (d - b) / (1 - d) >= F   <=>   d >= (F + b) / (1 + F)
-# with F = min_target_reward_fraction = round_trip_fee / max_cost_to_reward.
-_F = DEFAULT_STRUCTURAL_TARGET_POLICY.min_target_reward_fraction
+# with F = the BREAK-EVEN reward floor, which is direction-specific since S03 교정 2차 (the entry
+# price is the denominator, so LONG and SHORT do not share one floor). The old F = fee / 0.33 was an
+# arbitrary multiple and is gone from the target path entirely.
+_F_LONG = DEFAULT_STRUCTURAL_TARGET_POLICY.min_target_reward_fraction_for(Side.LONG)
+_F_SHORT = DEFAULT_STRUCTURAL_TARGET_POLICY.min_target_reward_fraction_for(Side.SHORT)
 _BAND = 0.002
-_SHORT_BREAKEVEN_D = (_F + _BAND) / (1.0 - _F)
-_LONG_BREAKEVEN_D = (_F + _BAND) / (1.0 + _F)
+_SHORT_BREAKEVEN_D = (_F_SHORT + _BAND) / (1.0 - _F_SHORT)
+_LONG_BREAKEVEN_D = (_F_LONG + _BAND) / (1.0 + _F_LONG)
 
 
 def test_the_cost_floor_breakevens_are_where_the_algebra_says() -> None:
-    assert _F == pytest.approx(0.0010 / 0.33)
-    assert _SHORT_BREAKEVEN_D == pytest.approx(0.0050456, abs=1e-7)
-    assert _LONG_BREAKEVEN_D == pytest.approx(0.0050151, abs=1e-7)
-    # The minimum FIRING displacement (0.500%) sits BELOW both: the shipped dials admit setups the
-    # economics then defers. That is the intended fail-closed direction, and it is why the manifest
-    # says the removed population must be measured, not assumed.
-    assert SPEC.parameters["gex_min_displacement_frac"] < _LONG_BREAKEVEN_D
+    assert _F_LONG == pytest.approx(0.00120072, abs=1e-8)
+    assert _F_SHORT == pytest.approx(0.00119928, abs=1e-8)
+    assert _SHORT_BREAKEVEN_D == pytest.approx(0.0032031, abs=1e-7)
+    assert _LONG_BREAKEVEN_D == pytest.approx(0.0031969, abs=1e-7)
+    # S03 교정 2차로 방향이 **뒤집혔다**: 하한이 임의 배수(수수료 x 3)에서 손익분기로 내려가면서
+    # 최소 발화 변위(0.500%)가 이제 두 손익분기(약 0.320%)보다 위에 있다 — 발화한 셋업을 04 가
+    # 비용으로 죽이는 일이 shipped dials 에서는 없어졌다. 옛 배수에서는 그 반대였고, 그것이
+    # "04 가 06 보다 빡빡하다"는 결함의 R_gex 판이었다.
+    assert SPEC.parameters["gex_min_displacement_frac"] > _SHORT_BREAKEVEN_D
+    assert SPEC.parameters["gex_min_displacement_frac"] > _LONG_BREAKEVEN_D
 
 
 @pytest.mark.parametrize(
-    ("side", "displacement", "materializes"),
+    ("side", "displacement"),
     (
-        # Just above the FIRING floor (0.500%) but below the SHORT breakeven 0.50456%.
-        (Side.SHORT, 0.00502, False),
-        (Side.SHORT, 0.00510, True),  # clears the SHORT breakeven
-        # Just above the FIRING floor but below the LONG breakeven 0.50151%.
-        (Side.LONG, 0.00501, False),
-        (Side.LONG, 0.00505, True),  # clears the LONG breakeven
+        (Side.SHORT, 0.00502),  # 발화 하한 바로 위 — 옛 배수에서는 DEFER 였다
+        (Side.SHORT, 0.00510),
+        (Side.LONG, 0.00501),
+        (Side.LONG, 0.00505),
     ),
 )
-def test_the_cost_floor_boundary_on_the_shipped_dials(side, displacement, materializes) -> None:
+def test_every_firing_displacement_clears_the_break_even_floor(side, displacement) -> None:
+    """shipped dials 에서는 발화 = 비용 통과다(하한이 발화 문턱 아래로 내려갔다)."""
     series = (
         _short_series_at(displacement) if side is Side.SHORT else _long_series_at(displacement)
     )
@@ -535,11 +540,34 @@ def test_the_cost_floor_boundary_on_the_shipped_dials(side, displacement, materi
     result = materialize_scenario(
         _opinion(detection, side), _book(), snapshot, all_blueprints()
     )
-    if materializes:
-        assert result.action is MaterializationAction.MATERIALIZED
-    else:
-        assert result.action is MaterializationAction.DEFER
-        assert result.code == "pin_inside_cost_floor"
+    assert result.action is MaterializationAction.MATERIALIZED
+
+
+@pytest.mark.parametrize("side", (Side.SHORT, Side.LONG))
+def test_the_cost_floor_still_fires_when_the_round_trip_is_expensive(side) -> None:
+    """가드 도달가능성: 하한 자체는 살아 있고, 요율이 오르면 같은 셋업을 실제로 DEFER 한다.
+
+    발화 문턱 위에서 하한이 더는 안 물린다는 사실을 "게이트가 죽었다"로 오해하지 않도록, 요율을
+    올려 같은 변위가 ``pin_inside_cost_floor`` 로 걸리는 것을 실증한다.
+    """
+    displacement = 0.00510 if side is Side.SHORT else 0.00505
+    series = (
+        _short_series_at(displacement) if side is Side.SHORT else _long_series_at(displacement)
+    )
+    snapshot = _snapshot(m15=series)
+    detection = _detect(series=series)
+    assert detection is not None and detection.side is side
+
+    result = materialize_scenario(
+        _opinion(detection, side),
+        _book(),
+        snapshot,
+        all_blueprints(),
+        # 왕복 수수료 0.40% -> 손익분기 약 0.42% > (변위 - 핀 반폭) 수익률.
+        target_policy=StructuralTargetPolicy(round_trip_fee_fraction=0.0040),
+    )
+    assert result.action is MaterializationAction.DEFER
+    assert result.code == "pin_inside_cost_floor"
 
 
 def test_an_unsupported_regime_defers_at_the_blueprint_too() -> None:

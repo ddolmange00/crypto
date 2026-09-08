@@ -62,6 +62,7 @@ Deferred / out of scope (42i notes):
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import math
 from dataclasses import dataclass, field, replace
@@ -227,11 +228,10 @@ from auto_trade.risk.management import (
     evaluate_management_intent,
 )
 from auto_trade.scenario.edge import CellKey
+from auto_trade.risk.economic_geometry import solve_economic_geometry
 from auto_trade.scenario.feasibility_builder import build_execution_feasibility
 from auto_trade.scenario.geometry_primitives.structural_target import (
-    StructuralTargetPolicy,
     add_rung_reward_fraction,
-    target_reward_fraction,
 )
 from auto_trade.scenario.models import LegRole, ThesisKind
 from auto_trade.observe.capture import FUNDING_FIELD, MARK_FIELD
@@ -265,10 +265,17 @@ from auto_trade.observe.sources.binance_streams import (
 )
 from auto_trade.observe.quality import FieldQuality, FreshnessPolicy
 from auto_trade.risk.hazard_sizing_policy import hazard_size_multiplier
-from auto_trade.risk.liquidation import projected_liquidation_price
+from auto_trade.risk.liquidation import (
+    isolated_stop_leverage_cap,
+    projected_liquidation_price,
+)
 from auto_trade.risk.models import RiskDecision, RiskLimits
-from auto_trade.risk.sizing import SizingTrace
-from auto_trade.risk.units import fill_risk_drift
+from auto_trade.risk.sizing import (
+    SizingTrace,
+    active_symbol_exposure,
+    available_margin_at_fill,
+)
+from auto_trade.risk.units import fill_risk_drift, risk_geometry
 from auto_trade.strategy.models import Side
 
 logger = logging.getLogger(__name__)
@@ -284,6 +291,8 @@ _QTY_TOLERANCE = 1e-12
 _MANAGE_ADD_FILL_MODEL = "manage-add-fill"
 _MANAGE_ADD_PROTECT_MODEL = "manage-add-protect"
 _FILL_COMPLETE_TOLERANCE = 1e-9
+#: 증거금 비교의 부동소수 여유(quote) - ``app/entry_execution`` 과 같은 규약.
+_MARGIN_TOLERANCE = 1e-9
 
 # F7 (SL-1) no-effect stop telemetry — the 09 event type + the bound on its in-process dedup memo.
 # The memo holds ONE entry per position (the last emitted ``(decision_id, reason)``), so its natural
@@ -4350,9 +4359,10 @@ class ManageExecutionPipeline:
         * ``target_near_edge`` (ADD-1 S3) = the candidate's OWN reward objective, reduced to the band
           edge nearest entry, resolved by :meth:`_scenario_target_near_edge` — the SAME derivation the
           LADDER rung uses on the position's birth scenario (structural ceiling first, else the first
-          declared target band). It is what lets 06's ``target_reward_under_fee_floor`` price a
-          secondary add at all; a candidate with no derivable objective yields ``None`` and the
-          permission refuses the add.
+          declared target band). It is what lets 06 price a secondary add's REWARD at all (S03: the
+          gate is now the break-even ``net_reward > 0`` of the shared economic geometry, not the
+          demoted ``target_reward_under_fee_floor`` fee multiple); a candidate with no derivable
+          objective yields ``None`` and the permission refuses the add.
 
         The position's OWN birth scenario is excluded here as well as in the pure producer (a
         secondary signal is by definition a different scenario) — belt and braces, and it keeps this
@@ -6256,6 +6266,15 @@ class ManageExecutionPipeline:
             risk_cash=None if approval is None else approval.risk_cash,
             leverage=None if approval is None else approval.leverage,
             initial_margin=None if approval is None else approval.initial_margin,
+            # S03: ADD 레인도 판정 좌표의 경제기하를 durable 로 남긴다(거부 행 포함) — ENTRY 와
+            # 같은 census 축이라야 "강등된 다이얼이 두 레인에서 각각 무엇을 바꿨나"를 셀 수 있다.
+            geometry_json=(
+                None
+                if decision is None or decision.geometry is None
+                else json.dumps(
+                    decision.geometry.as_payload(), sort_keys=True, separators=(",", ":")
+                )
+            ),
         )
 
     def _execute_add(
@@ -6443,6 +6462,158 @@ class ManageExecutionPipeline:
                 )
             return filled_this_tick
         return False
+
+    def _add_allocation_reason(
+        self,
+        intent: ManageIntent,
+        position: OpenProtectedPosition,
+        *,
+        fill_price: float,
+        filled_quantity: float,
+        current_stop: float,
+        now: datetime,
+    ) -> Optional[str]:
+        """ADD 체결의 **실현 자원 재검** — 진입 레인과 같은 솔버 (교정 2차 4).
+
+        진입 레인은 체결 좌표에서 증거금·청산 버퍼를 다시 풀지만(``entry_execution.
+        _fill_allocation_reason``) ADD 레인에는 그 축이 없었다. Codex 예: 부모 ``1@100`` · ADD
+        ``1@130`` · 스톱 99 · 10 배면 합산 증거금 23 에 스톱 손실 32 이라 스톱에 닿기 전에 증거금이
+        먼저 사라진다(허용 레버리지 6 배). 그래도 rung 은 drift 만 기록하고 체결로 진행했다 —
+        "수량 불증가 != 금액 위험 불증가"가 ADD 에서도 그대로 성립한다.
+
+        isolated 는 포지션당 레버리지가 하나이므로 ADD 는 부모의 ``entry_leverage`` 를 **상속**
+        한다. 그래서 판정 좌표는 블렌드된 진입가·수량이고, 자본은 ENTRY 와 **같은 함수**
+        (``risk.sizing.available_margin_at_fill``)로 센다.
+
+        **되더하는 증거금 = 이 부모 포지션만(교정 3차 B).** 필요 증거금은 부모 + 이 ADD 의 블렌드
+        인데 가용에는 심볼·방향이 같은 **형제 포지션**의 증거금까지 되더해, 남의 주머니를 이 체결의
+        재원으로 셌다(반례: 부모·형제 각 ``1@100·L10`` · 부모에 ADD ``2@100`` · W30 · 가용 10 →
+        필요 30 인데 가용도 30 이 되어 통과 · 정직한 판정은 필요 30 + 형제 10 = 40 > 30). 원장의
+        포지션 정체는 ``scenario:leg:symbol:side`` 이고 ``intent.position_id`` 가 바로 그 문자열이다.
+
+        **단 venue bracket 축만은 심볼 전체 노출이다(교정 4차 S1).** 브래킷 명목 상한은 포지션이
+        아니라 **심볼**에 걸리는 거래소 사실이고 06 도 같은 범위로 예산을 짠다(``resolve_leg_sizing``
+        의 ``venue_bracket`` = ``max_notional − 같은 심볼 전체 노출``). 부모 블렌드만 세면 형제 레그의
+        노출이 상한에서 사라져 심볼 상한이 포지션별 상한으로 축소된다 — 그래서 이 축은
+        ``risk.sizing.active_symbol_exposure`` + 이 체결로 따로 센다.
+
+        **그 집계는 06 과 글자 그대로 같다(교정 5차).** (a) 기준가는 06 과 같은 **mark** 이고 원가
+        바닥(``max(blended_notional, …)``)을 두지 않는다 — 원가가 mark 보다 높은 부모에 얹는 ADD
+        에서 06 이 승인한 수량을 재검이 거부했다(반례: 부모 ``5@102`` · mark 100 · ADD ``5@100`` ·
+        스톱 · 상한 1000 → 06 은 mark 노출 1000 으로 수량 5 를 승인하는데 원가 바닥 1010 으로
+        거부). 원가 블렌드는 증거금·청산 축의 좌표이지 거래소 명목 상한의 좌표가 아니다.
+        (b) **타 활성 예약도 센다** — 06 이 이미 예산에서 뺀 항이고, 빠뜨리면 상한을 넘는 체결이
+        통과한다. 제외하는 것은 이 체결로 종결되는 **자기 예약**(``manage_intent_id``)뿐이다.
+
+        **자기 예약의 잔량(교정 3차 A).** ADD 는 taker 단발이라 working passive row 가 없다 —
+        원장은 전량 체결과 partial 을 모두 ``CONSUMED`` 로 종결하므로(``effect_store.
+        _transition_reservation_for_projection``) 이 체결 뒤 살아 있는 자기 예약은 없다.
+
+        판독 실패는 통과가 아니라 포기다(같은 이유 — 판독 실패가 자원 게이트의 우회로가 되면 안
+        된다). 이 판정이 보는 것은 아직 원장에 없는 시뮬 체결이므로 포기는 되돌리기가 아니다.
+        """
+        if self._portfolio_port is None:
+            logger.warning(
+                "manage add fill abandoned: portfolio port absent position=%s",
+                intent.position_id,
+            )
+            return "add_fill_allocation_unreadable"
+        try:
+            portfolio = self._portfolio_port.current(now)
+            bracket = self._bracket_source.current(intent.symbol, now)
+        except Exception:  # noqa: BLE001 - 판독 실패는 통과가 아니라 포기다
+            logger.warning(
+                "manage add fill abandoned: allocation inputs unreadable position=%s symbol=%s",
+                intent.position_id, intent.symbol, exc_info=True,
+            )
+            return "add_fill_allocation_unreadable"
+        if not bracket.usable(
+            now, version=portfolio.bracket_version, symbol=intent.symbol
+        ):
+            logger.info(
+                "manage add fill abandoned: venue bracket unusable position=%s symbol=%s",
+                intent.position_id, intent.symbol,
+            )
+            return "add_fill_allocation_unreadable"
+        inherited_leverage = float(position.entry_leverage)
+        if not math.isfinite(inherited_leverage) or inherited_leverage < 1:
+            logger.info(
+                "manage add fill abandoned: inherited leverage unreadable position=%s leverage=%s",
+                intent.position_id, position.entry_leverage,
+            )
+            return "add_fill_allocation_unreadable"
+        blended_quantity = position.open_quantity + filled_quantity
+        blended_notional = (
+            position.open_quantity * position.average_entry_price
+            + filled_quantity * fill_price
+        )
+        if blended_quantity <= 0 or blended_notional <= 0:
+            return None
+        blended_entry = blended_notional / blended_quantity
+        # venue bracket 축의 범위(교정 4·5차 S1) — 06 과 **글자 그대로 같은 집계**:
+        # ``risk.sizing.active_symbol_exposure`` (열린 같은 심볼 포지션 mark + 활성 같은 심볼 예약,
+        # 이 체결로 종결되는 자기 예약만 제외) + 이 ADD 체결의 실현 명목.
+        symbol_notional = active_symbol_exposure(
+            portfolio, symbol=intent.symbol, exclude_intent_id=intent.manage_intent_id
+        ) + filled_quantity * fill_price
+        posted_margin = blended_notional / inherited_leverage
+        available_margin_cash = available_margin_at_fill(
+            portfolio,
+            position_id=intent.position_id,
+            own_intent_id=intent.manage_intent_id,
+            # ADD 는 taker 단발이라 이 체결로 예약이 종결된다(docstring "자기 예약의 잔량").
+            own_retained_fraction=0.0,
+        )
+        loss_side_stop = (
+            current_stop < blended_entry
+            if intent.side is Side.LONG
+            else current_stop > blended_entry
+        )
+        safe_leverage = inherited_leverage
+        liquidation_price = None
+        if loss_side_stop:
+            geometry = risk_geometry(
+                entry_price=blended_entry, stop_price=current_stop, side=intent.side
+            )
+            safe_leverage = isolated_stop_leverage_cap(
+                geometry=geometry,
+                bracket=bracket,
+                max_leverage=self._limits.max_leverage,
+                notional_cap=blended_notional,
+                available_margin_cash=available_margin_cash,
+                liquidation_buffer_fraction=self._limits.liquidation_buffer_fraction,
+            )
+            liquidation_price = projected_liquidation_price(
+                side=intent.side,
+                entry_price=blended_entry,
+                quantity=blended_quantity,
+                margin=posted_margin,
+                bracket_mmr=bracket.maintenance_margin_rate,
+            )
+        logger.info(
+            "manage add fill allocation position=%s symbol=%s fill=%s qty=%s blended_entry=%.8g "
+            "margin=%.6g available_margin=%.6g leverage=%s safe_leverage=%s liquidation=%s stop=%s "
+            "symbol_notional=%.6g",
+            intent.position_id, intent.symbol, fill_price, filled_quantity, blended_entry,
+            posted_margin, available_margin_cash, inherited_leverage, safe_leverage,
+            liquidation_price, current_stop, symbol_notional,
+        )
+        if loss_side_stop and safe_leverage < inherited_leverage:
+            return "add_fill_allocation_unfit"
+        if posted_margin > available_margin_cash + _MARGIN_TOLERANCE:
+            logger.info(
+                "manage add fill abandoned on insufficient margin position=%s required=%.6g "
+                "available=%.6g", intent.position_id, posted_margin, available_margin_cash,
+            )
+            return "add_fill_allocation_unfit"
+        if symbol_notional > bracket.max_notional:
+            logger.info(
+                "manage add fill abandoned on venue notional ceiling position=%s "
+                "symbol_notional=%.6g blended_notional=%.6g max=%.6g",
+                intent.position_id, symbol_notional, blended_notional, bracket.max_notional,
+            )
+            return "add_fill_allocation_unfit"
+        return None
 
     def _fresh_position(self, position_id: str) -> Optional[OpenProtectedPosition]:
         """Re-read the durable OpenProtectedPosition for one id (post-directive state for the ADD)."""
@@ -6700,45 +6871,73 @@ class ManageExecutionPipeline:
                 reason,
             )
             return False
-        if intent.target_near_edge is not None:
-            policy = StructuralTargetPolicy(
-                round_trip_fee_fraction=self._limits.round_trip_fee_fraction,
-                max_cost_to_reward=self._limits.max_entry_cost_r,
+        # S03: 실현 좌표에서 진입 레인과 **같은 계약**을 다시 푼다 — 강등된 수수료 하한 배수
+        # (0.33) 대신 "이 체결가에서 목표가 왕복 비용을 갚는가"만 남는다. 스톱은 재유도하지
+        # 않고 포지션이 무장한 그 스톱을 쓴다(no-retreat 는 08 소유).
+        #
+        # **목표 없는 ADD 도 재해석·기록한다**(safety/quant REFUTE S2·S3-2): 구 래퍼는
+        # ``target_near_edge is not None`` 일 때만 이 블록에 들어와 신호주도 rung 은 체결 시 경제
+        # 검사가 **0** 이었다. 다만 거부는 ``net_reward`` 가 정의될 때만이다 — 목표가 없으면 갚아야
+        # 할 보상 축이 없고, 좌표 자체의 실패(스톱 관통)는 위 ``add_fill_crosses_current_stop`` 가
+        # 이미 잡는다. 목표가 없어도 실현 기하는 로그로 남아 사후 계측이 가능하다.
+        realized = solve_economic_geometry(
+            side=intent.side,
+            entry_reference=fill.average_fill_price,
+            band_low=fill.average_fill_price,
+            band_high=fill.average_fill_price,
+            invalidation_price=current_stop,
+            target_near_edge=intent.target_near_edge,
+            # 진입측 슬리피지도 진입 지연 λ 도 이미 ``average_fill_price`` 에 실현돼 있다 —
+            # 다시 더하면 같은 비용을 두 번 계상한다(교정 2차 2). 남는 것은 청산 다리의
+            # 수수료 + 지연뿐이고 ``realized_entry_cost_rates`` 가 정확히 그것만 청구한다.
+            execution_cost_tail_r=0.0,
+            cost_r_denominator_quote=1.0,
+            cost_rates=self._limits.realized_entry_cost_rates,
+            armed_stop_override=current_stop,
+        )
+        # 실현 좌표의 R 은 |체결가 − 현 스톱| 그 자체다. 첫 판은 그 거리를 **자기 자신으로**
+        # 나눈 값을 ``unit_risk`` 로 찍어 항상 1 이 나왔다(교정 2차 7) — 관측치가 아니라 상수였다.
+        # 실제 drift(승인 예산 대비 배수)는 아래 ``fill_risk_drift`` 가 승인 unit risk 로 잰다.
+        logger.debug(
+            "manage add realized geometry position=%s fill=%s stop=%s net_reward=%s cost_r=%.4f "
+            "unit_risk_quote=%.8g",
+            intent.position_id,
+            fill.average_fill_price,
+            current_stop,
+            realized.net_reward_quote,
+            realized.cost_r,
+            realized.risk_per_unit_quote,
+        )
+        if realized.net_reward_quote is not None and realized.net_reward_quote <= 0:
+            reason = self._effect_store.resume_entry_or_abandon(
+                add_coid,
+                accepted_at,
+                lease,
+                forced_reason="add_geometry_invalid_at_fill",
             )
-            if target_reward_fraction(
-                entry_price=fill.average_fill_price,
-                target_near_edge=intent.target_near_edge,
-                side=intent.side,
-            ) < policy.min_target_reward_fraction:
-                reason = self._effect_store.resume_entry_or_abandon(
-                    add_coid,
-                    accepted_at,
-                    lease,
-                    forced_reason="target_reward_under_fee_floor_at_fill",
-                )
-                if reason is None:
-                    raise RuntimeError("claimed add fill economics deny did not abandon")
-                logger.info(
-                    "manage add fill denied position=%s reason=%s",
-                    intent.position_id,
-                    reason,
-                )
-                return False
+            if reason is None:
+                raise RuntimeError("claimed add fill economics deny did not abandon")
+            logger.info(
+                "manage add fill denied position=%s reason=%s geometry=%s",
+                intent.position_id,
+                reason,
+                ",".join(realized.reasons),
+            )
+            return False
         if intent.ladder_entry_near_edge is not None:
             economic_reference = (
                 min(intent.ladder_entry_near_edge, current_position.average_entry_price)
                 if intent.side is Side.LONG
                 else max(intent.ladder_entry_near_edge, current_position.average_entry_price)
             )
-            policy = StructuralTargetPolicy(
-                round_trip_fee_fraction=self._limits.round_trip_fee_fraction,
-                max_cost_to_reward=self._limits.max_entry_cost_r,
-            )
+            # S03: rung 개선분의 하한도 왕복 비용 회수 가능성 하나로 좁힌다(강등된 0.33 배수 대신).
             if add_rung_reward_fraction(
                 entry_near_edge=economic_reference,
                 add_price=fill.average_fill_price,
                 side=intent.side,
-            ) < policy.min_target_reward_fraction:
+            ) <= 0 or abs(economic_reference - fill.average_fill_price) <= (
+                self._limits.round_trip_cost_fraction * fill.average_fill_price
+            ):
                 reason = self._effect_store.resume_entry_or_abandon(
                     add_coid,
                     accepted_at,
@@ -6785,26 +6984,48 @@ class ManageExecutionPipeline:
                 reason,
             )
             return False
+        # S03: 고정 1.8 배 drift 상한은 기준값으로 강등됐다(§15.2). 실현 위험 배수는 관측치로
+        # 계속 기록하고(원장·데스크), 체결 포기 판정은 위 경제기하 재해가 소유한다 — 예산의
+        # 2 배로 체결됐어도 목표가 그 비용을 갚으면 좋은 rung 이고, 예산 안이어도 못 갚으면
+        # 나쁜 rung 이다. 승인 stop/unit risk 는 위에서 이미 fail-closed 로 읽었다.
         drift = fill_risk_drift(
             fill_price=fill.average_fill_price,
             stop_price=approved_stop,
             budgeted_risk_per_unit=budgeted_risk_per_unit,
         )
-        if drift > self._limits.max_fill_risk_drift:
+        logger.debug(
+            "manage add fill risk drift position=%s drift=%.3f baseline_cap=%.3f",
+            intent.position_id,
+            drift,
+            self._limits.max_fill_risk_drift,
+        )
+        # 실현 자원 재검(교정 2차 4) - 경제 조건을 통과했어도 블렌드된 증거금·청산 버퍼가
+        # 부모의 isolated 레버리지를 지탱하지 못하면 이 rung 은 존재할 수 없다.
+        allocation_reason = self._add_allocation_reason(
+            intent,
+            current_position,
+            fill_price=fill.average_fill_price,
+            filled_quantity=fill.filled_quantity,
+            current_stop=current_stop,
+            # 06 이 읽은 것과 **같은 시계**(tick ``now``)로 포트폴리오·bracket 을 읽는다.
+            # 체결 수신시각(``accepted_at``)은 마크 리듀서의 워터마크보다 앞설 수 있어, 같은
+            # 입력이 06 에서는 읽히고 여기서는 못 읽히는 시계 이원화가 된다(진입 레인도 tick
+            # ``now`` 를 쓴다 — ``entry_execution._fill_time_gate_reason``).
+            now=now,
+        )
+        if allocation_reason is not None:
             reason = self._effect_store.resume_entry_or_abandon(
                 add_coid,
                 accepted_at,
                 lease,
-                forced_reason="add_risk_drift_exceeded_at_fill",
+                forced_reason=allocation_reason,
             )
             if reason is None:
-                raise RuntimeError("claimed add risk drift deny did not abandon")
+                raise RuntimeError("claimed add allocation deny did not abandon")
             logger.info(
-                "manage add fill denied position=%s reason=%s drift=%.3f cap=%.3f",
+                "manage add fill denied position=%s reason=%s",
                 intent.position_id,
                 reason,
-                drift,
-                self._limits.max_fill_risk_drift,
             )
             return False
         complete = fill.unfilled_quantity <= _FILL_COMPLETE_TOLERANCE

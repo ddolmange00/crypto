@@ -121,6 +121,140 @@ class ResolvedSizing:
     portfolio_margin_cap_cash: float
 
 
+def open_symbol_notional(portfolio: PortfolioRiskSnapshot, *, symbol: str) -> float:
+    """이 심볼로 **지금 열려 있는** 포지션의 명목 합(quote, mark 기준).
+
+    venue 리스크 브래킷의 명목 상한은 포지션 하나가 아니라 **심볼 단위**의 거래소 사실이고, 06 도
+    같은 범위로 예산을 짠다(아래 ``resolve_leg_sizing`` 의 ``venue_bracket`` 후보 =
+    ``bracket.max_notional − 같은 심볼 전체 노출``). 그래서 체결 시 재검(ENTRY·ADD 레인)도 이 축만은
+    같은 범위로 세야 한다 — 자기 포지션 정체만 세면 심볼 상한이 **포지션별 상한으로 축소**된다
+    (교정 4차 S1 반례: 기존 별도 LEG ``5@100`` + 신규 ``5@101`` · 상한 1000 → 실제 노출 1005 인데
+    505 만 보고 통과했다). 증거금·청산 블렌드의 범위는 포지션 정체(``scenario:leg:symbol:side``)로
+    남는다(교정 3차 B) — 두 축은 다른 질문이다: "이 돈이 누구 주머니인가"(정체)와 "거래소가 이
+    심볼에 허용한 명목이 얼마인가"(심볼).
+
+    기준가는 06 과 같은 ``mark_price`` 다(예약은 여기서 세지 않는다 — 호출자가 자기 범위에 맞게
+    더한다).
+    """
+    key = str(symbol).strip().upper()
+    return sum(
+        position.quantity * position.mark_price
+        for position in portfolio.positions
+        if position.symbol == key
+    )
+
+
+def active_symbol_exposure(
+    portfolio: PortfolioRiskSnapshot,
+    *,
+    symbol: str,
+    exclude_intent_id: Optional[str] = None,
+) -> float:
+    """venue bracket 축이 세는 **같은 심볼의 살아 있는 명목** — 06 과 체결 재검의 단일 SSOT.
+
+    ``bracket.max_notional`` 은 심볼 단위의 거래소 사실이고, 06 의 ``venue_bracket`` 예산은
+    ``max_notional − (열린 같은 심볼 포지션 + 활성 같은 심볼 예약)`` 이다(아래 ``resolve_leg_sizing``).
+    체결 시 재검(ENTRY·ADD 레인)이 예약 항을 빠뜨리면 06 이 이미 예산에서 뺀 노출이 재검에서
+    사라져 상한을 넘는 체결이 통과한다(교정 5차 (2) 반례: 타 활성 예약 500 + 06 승인 4.95@102 =
+    1004.9 > 상한 1000 인데 예약을 세지 않아 통과했다). 그래서 두 소비자가 **같은 함수**를 쓴다.
+
+    ``exclude_intent_id`` 는 **이 체결로 종결되는 자기 예약**만 뺀다(그 예약의 명목은 지금 세는
+    체결 명목으로 실현되므로 두 번 세면 자기 자신과 충돌한다). 06 은 아직 자기 예약을 만들기 전에
+    평가하므로 이 인자를 쓰지 않는다(``None``).
+
+    기준가는 열린 포지션 = ``mark_price``(``open_symbol_notional``), 예약 = 승인 명목이다 — 06 과
+    같은 좌표다. **원가(진입가) 기준 블렌드는 이 축에 섞지 않는다**(교정 5차 (1) 반례: 부모
+    ``5@102`` · mark 100 · ADD ``5@100`` · 상한 1000 → 06 은 mark 노출 1000 으로 수량 5 를 승인하는데
+    원가 바닥 1010 을 쓰던 재검은 그 승인을 거부했다). 원가/포지션 정체 블렌드는 증거금·청산 축의
+    좌표로 남는다.
+    """
+    total = open_symbol_notional(portfolio, symbol=symbol)
+    key = str(symbol).strip().upper()
+    own = None if exclude_intent_id is None else str(exclude_intent_id).strip()
+    for reservation in portfolio.reservations:
+        if reservation.state not in ACTIVE_RESERVATION_STATES:
+            continue
+        if reservation.symbol != key:
+            continue
+        if own is not None and reservation.intent_id == own:
+            continue
+        total += reservation.notional
+    return total
+
+
+def available_margin_at_fill(
+    portfolio: PortfolioRiskSnapshot,
+    *,
+    position_id: str,
+    own_intent_id: Optional[str],
+    own_retained_fraction: float,
+) -> float:
+    """실현 좌표에서 이 체결을 받칠 수 있는 **가용 증거금**(quote) — 이중 계상 없이.
+
+    ``PortfolioRiskSnapshot.available_balance`` 는 ``equity − 열린 포지션 증거금`` 이고
+    (``risk/portfolio_reducer``), **예약은 빼지 않는다**. 그래서 체결 시 자본 검사는 그 값을 그대로
+    쓸 수도, 예약 중복을 이유로 생략할 수도 없다(교정 2차 4 — 생략했더니 가용 100 · 필요 100.5 인
+    체결이 통과했다). 세 항을 명시적으로 조정한다:
+
+    * **자기 예약** → 이 체결 뒤에도 **실제로 살아 있을 잔량**만 뺀다. 그 유지분을 정하는
+      ``own_retained_fraction`` 은 **조회된 예약 증거금 대비** 비율이다(교정 4차 (2)) — 조회값
+      ``RiskReservation.initial_margin`` 자체가 승인 원금이 아니라 **지금 남은 잔량**이기 때문이다
+      (``infra/effect_store._transition_reservation_for_projection``: working passive row 가 남은
+      partial 은 ``PARTIALLY_CONSUMED`` + ``residual_* = 전액 × (1 − 누적체결/요청)`` 을 **매 전이마다
+      다시 쓰고**, 조회는 그 잔여를 ``initial_margin`` 자리에 실어 보낸다 — ``_reservation_from_row``;
+      전량 체결과 X6 단발 partial 은 ``CONSUMED`` = 잔량 0). 그래서 원장 공식(전액 기준 미체결 비율)을
+      그대로 이 인자에 넘기면 이미 줄어든 잔량에 다시 곱해 유지분을
+      **과소계상**한다: 승인 100 · 누적 체결 5/10 → 7/10 이면 원장 잔량은 50 → 30 인데, 조회된 50 에
+      원승인 기준 0.3 을 곱하면 유지분 15(가용 500 → 485)이고 정답은 30(가용 470)이다. 계약대로의
+      값은 **현재 잔량 대비** = ``(요청 − 체결후 누적) / (요청 − 체결전 누적)`` = 이 예에서 0.6 이다.
+      교정 3차 A: 체결 **금액**을 예약에서 빼던 첫 판은 수명주기와 어긋나 전량 체결(승인
+      10@100·L10·예약 100 → 10@99)에서 잔량 1 을, X6 단발(5@100)에서 잔량 50 을 남겨 통과해야 할
+      체결을 거부했다.
+    * **타 예약** → 아직 체결되지 않은 약속이므로 전액 차감.
+    * **같은 포지션의 증거금** → ``available_balance`` 가 이미 뺐지만 호출자의 필요 증거금은 그
+      포지션까지 덮는 **블렌드** 증거금이므로 되더한다(같은 돈을 두 번 세지 않는다). 되더하는
+      범위는 필요 증거금의 범위와 **같은 식별자**여야 한다 — 원장의 포지션 정체는
+      ``scenario:leg:symbol:side``(``infra/effect_store.position_identity``)이고, 심볼·방향만 같은
+      형제 포지션은 **다른 증거금 주머니**다. 교정 3차 B: 심볼·방향으로 되더하던 첫 판은 형제
+      포지션의 증거금을 이 체결의 재원으로 세어(부모·형제 각 1@100·L10 · W30 · ADD 2@100 →
+      필요 30 · 가용 30) 통과시켰다.
+
+    ENTRY 와 ADD 가 같은 함수를 부른다 — 두 레인이 다른 산술로 같은 잔고를 세면 그것이 곧
+    이원화다. 오늘 그 세 호출 레인(ENTRY X6 단발 · passive 잔여 taker fallback · ADD)은 모두
+    ``own_retained_fraction=0.0`` 을 넘긴다 — 비영 유지분을 만드는 반복 maker 체결(X7)은
+    ``app/entry_execution._record_passive_delta`` 가 원장에 직접 기록하고 이 helper 를 부르지
+    않는다. 즉 비영 경로는 **단위 테스트로만 잠긴 계약**이고 라이브 생산자는 아직 없다.
+    """
+    if (
+        isinstance(own_retained_fraction, bool)
+        or not math.isfinite(own_retained_fraction)
+        or not 0.0 <= own_retained_fraction <= 1.0
+    ):
+        raise ValueError("own_retained_fraction must be finite and in [0, 1]")
+    key = str(position_id).strip()
+    if not key:
+        raise ValueError("position_id must be non-empty")
+    own_reserved = 0.0
+    other_reserved = 0.0
+    for reservation in portfolio.reservations:
+        if reservation.state not in ACTIVE_RESERVATION_STATES:
+            continue
+        if own_intent_id is not None and reservation.intent_id == own_intent_id:
+            own_reserved += reservation.initial_margin
+        else:
+            other_reserved += reservation.initial_margin
+    own_retained = own_reserved * own_retained_fraction
+    same_position_margin = sum(
+        position.initial_margin
+        for position in portfolio.positions
+        if position.position_id == key
+    )
+    return max(
+        0.0,
+        portfolio.available_balance - other_reserved - own_retained + same_position_margin,
+    )
+
+
 def resolve_leg_sizing(
     *,
     geometry: RiskGeometry,
@@ -140,6 +274,7 @@ def resolve_leg_sizing(
     forced_leverage: Optional[float] = None,
     max_quantity: Optional[float] = None,
     size_multiplier: float = 1.0,
+    execution_cost_tail_r: Optional[float] = None,
     trace: Optional[SizingTrace] = None,
 ) -> Union[ResolvedSizing, str]:
     """Min-combine an edge target against every remaining budget + liquidation buffer.
@@ -213,9 +348,13 @@ def resolve_leg_sizing(
         # Shrink-only by contract: above 1 would RELAX a budget (no hazard axis may) and a non-finite
         # one would silently distort every output. Fail loud rather than size on garbage.
         raise ValueError("size_multiplier must be finite and within (0, 1]")
-    sizing = edge_sizing(
-        edge, limits, execution_cost_tail_r=feasibility.conservative_cost_tail_r
-    )
+    # S03 (b): tail 은 **생산 분모**로 정규화된 무차원 수다. 이 거래의 R(= 무장 스톱 거리)로
+    # 환산해서 먹여야 엣지 LCB 가 같은 자를 쓴다. 호출자가 이미 환산했으면 그 값을 쓴다 —
+    # 06 진입 레인은 판정에 쓴 것과 **같은** 수를 넘기므로 ``edge_sizing`` 이 두 번 불려도
+    # 위험 비율이 갈라질 수 없다(one formula, no forked risk fraction).
+    if execution_cost_tail_r is None:
+        execution_cost_tail_r = feasibility.cost_tail_r_for(geometry.stop_distance_quote)
+    sizing = edge_sizing(edge, limits, execution_cost_tail_r=execution_cost_tail_r)
     risk_fraction = sizing.risk_fraction
     if risk_fraction <= 0:
         return _traced(trace, "edge_not_selectable")
@@ -323,16 +462,7 @@ def resolve_leg_sizing(
         )
     else:
         remaining_cluster_notional = 0.0
-    active_same_symbol_notional = sum(
-        position.quantity * position.mark_price
-        for position in portfolio.positions
-        if position.symbol == symbol
-    ) + sum(
-        reservation.notional
-        for reservation in portfolio.reservations
-        if reservation.symbol == symbol
-        and reservation.state in ACTIVE_RESERVATION_STATES
-    )
+    active_same_symbol_notional = active_symbol_exposure(portfolio, symbol=symbol)
     remaining_symbol_notional = max(
         0.0,
         portfolio.equity * limits.max_symbol_notional_fraction
@@ -486,5 +616,8 @@ __all__ = [
     "ACTIVE_RESERVATION_STATES",
     "ResolvedSizing",
     "SizingTrace",
+    "active_symbol_exposure",
+    "available_margin_at_fill",
+    "open_symbol_notional",
     "resolve_leg_sizing",
 ]

@@ -20,12 +20,14 @@ from auto_trade.levels.models import (
     LevelRole,
 )
 from auto_trade.risk.models import RiskLimits
+from auto_trade.execution_costs import net_reward_quote
 from auto_trade.scenario.geometry_primitives.structural_target import (
+    DEFAULT_STRUCTURAL_TARGET_POLICY,
     StructuralTargetPolicy,
-    MIN_TARGET_REWARD_FRACTION,
     nearest_target_clearing_cost,
     target_clears_cost,
 )
+from auto_trade.scenario.models import PriceBand
 from auto_trade.strategy.models import Side
 
 WM = datetime(2026, 7, 26, tzinfo=timezone.utc)
@@ -67,48 +69,102 @@ def test_default_threshold_identity_is_locked_across_layer_defaults():
     payoff = PayoffConfig()
     ladder = LadderConfig()
 
-    # ① 왕복 수수료가 네 곳에서 같은 값
+    # ① 왕복 수수료가 세 곳에서 같은 값 (사다리는 S03 교정 3차에서 수수료 축을 아예 놓았다)
     assert payoff.round_trip_fee_fraction == pytest.approx(limits.round_trip_fee_fraction)
-    assert ladder.round_trip_fee_fraction == pytest.approx(limits.round_trip_fee_fraction)
-    # ② 비용 배수(1/0.33)가 스톱·사다리·목표에서 같은 값
+    assert not hasattr(ladder, "round_trip_fee_fraction")
+    # ② 강등된 비용 배수(1/0.33)는 이제 **08 스톱 바닥에만** 남는다 — 목표 하한은 S03 교정 2차에서
+    #    (Codex REFUTE R2 항목 1), 사다리 rung 배수는 교정 3차에서(Codex R3 C) 각각 떨어져 나갔다.
     assert payoff.min_stop_fee_mult == pytest.approx(1.0 / limits.max_entry_cost_r)
-    assert ladder.min_rung_fee_multiple == pytest.approx(1.0 / limits.max_entry_cost_r)
-    # ③ 목표 하한 = ①×②  (보상 쪽에 리스크 쪽 불변식을 대칭 적용한 것)
-    assert MIN_TARGET_REWARD_FRACTION == pytest.approx(
+    assert not hasattr(ladder, "min_rung_fee_multiple")
+    # ③ 목표 하한 = 손익분기(왕복 집행 비용을 정확히 갚는 수익률)이고, 그 배수보다 **낮다** —
+    #    04 가 06 보다 빡빡해질 수 없는 방향.
+    target = DEFAULT_STRUCTURAL_TARGET_POLICY
+    assert target.min_target_reward_fraction_for(Side.LONG) < (
         limits.round_trip_fee_fraction / limits.max_entry_cost_r
     )
-    # ④ 스톱 쪽이 실제로 소비하는 값과 동일한 물리량 (동어반복 아님 — 소비 필드끼리 비교).
-    #    지연 가정이 주입되지 않은 기본 조립에서는 비용 == 수수료라 두 하한이 정확히 같다.
+    # ④ 지연 가정이 주입되지 않은 기본 조립에서는 스톱 쪽 비용 == 수수료다(대조군).
     assert payoff.round_trip_cost() == pytest.approx(payoff.round_trip_fee_fraction)
-    assert MIN_TARGET_REWARD_FRACTION == pytest.approx(
-        payoff.round_trip_cost() * payoff.min_stop_fee_mult
-    )
-    # ⑤ FEE-1: 지연이 주입되면 **스톱 하한만** 그만큼 넓어진다(목표 하한은 수수료 그대로 — 집행
-    #    tail 은 04 feasibility 소유라 이중 계상 금지). 두 하한이 갈리는 방향을 못박는다.
+    # ⑤ FEE-1: 지연이 주입되면 스톱 하한이 넓어진다. 목표 하한도 지연을 무는데(정확식이 양 다리
+    #    λ 를 포함) 두 하한은 여전히 다른 물리량이다 — 스톱은 배수를 곱하고 목표는 곱하지 않는다.
     with_latency = PayoffConfig(round_trip_cost_fraction=limits.round_trip_fee_fraction + 0.0002)
     assert with_latency.round_trip_cost() > with_latency.round_trip_fee_fraction
     assert (
         with_latency.round_trip_cost() * with_latency.min_stop_fee_mult
-        > MIN_TARGET_REWARD_FRACTION
+        > target.min_target_reward_fraction_for(Side.LONG)
     )
+
+
+def test_the_floor_is_exactly_the_break_even_of_the_shared_cost_contract():
+    """04 의 목표 하한 = 06 의 배제 조건과 **같은 부등식** (교정 2차 1·3).
+
+    하한 바로 위 목표는 순보상 > 0, 바로 아래는 <= 0 이어야 한다 — 두 층이 한 함수를 읽는다는
+    것의 실증이다. 방향이 다른 값을 갖는 것도 여기서 잠근다(첫 판은 LONG 식을 SHORT 에 적용해
+    06 이 살리는 SHORT 을 04 가 죽였다).
+    """
+    policy = DEFAULT_STRUCTURAL_TARGET_POLICY
+    rates = policy.cost_rates
+    for side in (Side.LONG, Side.SHORT):
+        floor = policy.min_cost_recovery_reward_fraction_for(side)
+        entry = 100.0
+        above = entry * (1.0 + floor * 1.01) if side is Side.LONG else entry * (1.0 - floor * 1.01)
+        below = entry * (1.0 + floor * 0.99) if side is Side.LONG else entry * (1.0 - floor * 0.99)
+        assert net_reward_quote(
+            side=side, entry_price=entry, target_price=above, rates=rates
+        ) > 0
+        assert net_reward_quote(
+            side=side, entry_price=entry, target_price=below, rates=rates
+        ) < 0
+    # 방향별로 다른 값이다 — 하나의 식을 양쪽에 쓰면 한쪽이 틀린다.
+    assert policy.min_cost_recovery_reward_fraction_for(
+        Side.LONG
+    ) != pytest.approx(policy.min_cost_recovery_reward_fraction_for(Side.SHORT), abs=1e-9)
+    # 실수치 잠금(기본 요율 taker 0.05% x2 + 다리당 지연 1bp).
+    assert policy.min_cost_recovery_reward_fraction_for(Side.LONG) == pytest.approx(
+        0.00120072, abs=1e-8
+    )
+    assert policy.min_cost_recovery_reward_fraction_for(Side.SHORT) == pytest.approx(
+        0.00119928, abs=1e-8
+    )
+
+
+def test_the_short_counterexample_that_04_used_to_reject_now_clears():
+    """Codex REFUTE R2 항목 3 반례: SHORT 진입 100 · 목표 99.88 (06 순보상 +0.000072).
+
+    옛 하한(LONG 식 2φ/(1−φ) = 0.00120072)은 이 목표를 0.0012 로 잘라냈다.
+    """
+    policy = DEFAULT_STRUCTURAL_TARGET_POLICY
+    reward_fraction = (100.0 - 99.88) / 100.0
+    assert reward_fraction == pytest.approx(0.0012)
+    assert reward_fraction > policy.min_cost_recovery_reward_fraction_for(Side.SHORT)
+    assert reward_fraction < policy.min_cost_recovery_reward_fraction_for(Side.LONG)
+    assert net_reward_quote(
+        side=Side.SHORT, entry_price=100.0, target_price=99.88, rates=policy.cost_rates
+    ) == pytest.approx(7.2006e-05, rel=1e-4)
+    target = _level(LevelRole.SUPPORT, 99.80, 99.88)
+    assert target_clears_cost(target, reference=100.0, side=Side.SHORT) is True
 
 
 def test_threshold_actually_clears_the_round_trip_fee():
-    # 하한이 수수료보다 낮으면 게이트가 있으나 마나다 — 3배 이상이어야 한다(0.33 의 역수).
+    # 하한이 수수료보다 낮으면 게이트가 있으나 마나다 — 손익분기는 수수료 + 양 다리 지연이므로
+    # 구성상 수수료보다 크다(어떤 요율을 주입해도 뒤집히지 않는다).
     limits = RiskLimits()
-    assert MIN_TARGET_REWARD_FRACTION > limits.round_trip_fee_fraction
-    # 왕복 0.10%(taker 0.05% x 2, Binance USDⓈ-M Regular User) / 0.33 = 0.3030%.
-    assert MIN_TARGET_REWARD_FRACTION == pytest.approx(0.003030, abs=1e-6)
+    floor = DEFAULT_STRUCTURAL_TARGET_POLICY.min_target_reward_fraction_for(Side.LONG)
+    assert floor > limits.round_trip_fee_fraction
+    # 왕복 0.10%(taker 0.05% x 2) + 다리당 지연 1bp -> LONG 0.120072%.
+    assert floor == pytest.approx(0.00120072, abs=1e-8)
 
 
 def test_runtime_fee_policy_changes_the_floor_without_importing_risk():
-    policy = StructuralTargetPolicy(
-        round_trip_fee_fraction=0.0012,
-        max_cost_to_reward=0.33,
-    )
+    policy = StructuralTargetPolicy(round_trip_fee_fraction=0.0012)
 
-    assert policy.min_target_reward_fraction == pytest.approx(0.0012 / 0.33)
-    borderline = _level(LevelRole.RESISTANCE, 100.30, 100.40)
+    # 주입한 요율이 하한을 움직인다(층 간 이원화 없음). 0.0012 왕복 + 2bp 지연 -> LONG 0.14010%.
+    assert policy.min_target_reward_fraction_for(Side.LONG) == pytest.approx(
+        0.0014010, abs=1e-7
+    )
+    assert policy.min_target_reward_fraction_for(
+        Side.LONG
+    ) > DEFAULT_STRUCTURAL_TARGET_POLICY.min_target_reward_fraction_for(Side.LONG)
+    borderline = _level(LevelRole.RESISTANCE, 100.13, 100.40)  # +0.13% < 0.14010%
     assert target_clears_cost(
         borderline,
         reference=100.0,
@@ -125,45 +181,43 @@ def test_runtime_fee_policy_changes_the_floor_without_importing_risk():
 
 _RR_POLICY = StructuralTargetPolicy(
     round_trip_fee_fraction=0.0010,
-    max_cost_to_reward=0.33,
     min_reward_to_risk=1.2,
     stop_fraction_by_style={"day": 0.01, "scalp": 0.005},
 )
 
 
-def test_default_policy_has_no_rr_term_so_every_style_gets_the_fee_floor():
-    # 기본 정책(직접 조립 도구·단위테스트용)은 06 의 스톱 정책을 모른다 — 기존 계약 그대로여야 한다.
+def test_default_policy_has_no_rr_term_so_every_style_gets_the_break_even_floor():
+    # 프로덕션 기본(RR 항 0)은 스타일과 무관하게 손익분기 하나다.
     default = StructuralTargetPolicy()
-    for style in ("day", "scalp", "swing", None):
-        assert default.min_target_reward_fraction_for(style) == pytest.approx(
-            default.min_target_reward_fraction
-        )
+    for side in (Side.LONG, Side.SHORT):
+        for style in ("day", "scalp", "swing", None):
+            assert default.min_target_reward_fraction_for(side, style) == pytest.approx(
+                default.min_cost_recovery_reward_fraction_for(side)
+            )
 
 
 def test_injected_policy_raises_the_floor_per_style():
-    # day: 1.2 × 1.00% = 1.2% · scalp: 1.2 × 0.50% = 0.6% — 둘 다 수수료 하한(0.303%)보다 높다.
-    assert _RR_POLICY.min_target_reward_fraction_for("day") == pytest.approx(0.012)
-    assert _RR_POLICY.min_target_reward_fraction_for("scalp") == pytest.approx(0.006)
-    assert _RR_POLICY.min_target_reward_fraction > 0
-    # 모르는 스타일·미지정은 **에러가 아니라** 수수료 하한이다(스타일 없는 조립 경로 보존).
-    assert _RR_POLICY.min_target_reward_fraction_for("swing") == pytest.approx(
-        _RR_POLICY.min_target_reward_fraction
+    # day: 1.2 × 1.00% = 1.2% · scalp: 1.2 × 0.50% = 0.6% — 둘 다 손익분기(0.12%)보다 높다.
+    assert _RR_POLICY.min_target_reward_fraction_for(Side.LONG, "day") == pytest.approx(0.012)
+    assert _RR_POLICY.min_target_reward_fraction_for(Side.LONG, "scalp") == pytest.approx(0.006)
+    # 모르는 스타일·미지정은 **에러가 아니라** 손익분기 하한이다(스타일 없는 조립 경로 보존).
+    assert _RR_POLICY.min_target_reward_fraction_for(Side.LONG, "swing") == pytest.approx(
+        _RR_POLICY.min_cost_recovery_reward_fraction_for(Side.LONG)
     )
-    assert _RR_POLICY.min_target_reward_fraction_for(None) == pytest.approx(
-        _RR_POLICY.min_target_reward_fraction
+    assert _RR_POLICY.min_target_reward_fraction_for(Side.LONG, None) == pytest.approx(
+        _RR_POLICY.min_cost_recovery_reward_fraction_for(Side.LONG)
     )
 
 
-def test_fee_floor_still_wins_when_it_is_the_larger_of_the_two():
-    # RR 항이 수수료 하한보다 작으면 하한은 내려가면 안 된다(max 이지 교체가 아니다).
+def test_break_even_floor_still_wins_when_it_is_the_larger_of_the_two():
+    # RR 항이 손익분기보다 작으면 하한은 내려가면 안 된다(max 이지 교체가 아니다).
     policy = StructuralTargetPolicy(
         round_trip_fee_fraction=0.0010,
-        max_cost_to_reward=0.33,
         min_reward_to_risk=1.2,
-        stop_fraction_by_style={"scalp": 0.001},  # 1.2 × 0.1% = 0.12% < 0.303%
+        stop_fraction_by_style={"scalp": 0.0001},  # 1.2 × 0.01% = 0.012% < 0.120072%
     )
-    assert policy.min_target_reward_fraction_for("scalp") == pytest.approx(
-        policy.min_target_reward_fraction
+    assert policy.min_target_reward_fraction_for(Side.LONG, "scalp") == pytest.approx(
+        policy.min_cost_recovery_reward_fraction_for(Side.LONG)
     )
 
 
@@ -187,7 +241,6 @@ def test_invalid_rr_inputs_fail_at_construction_not_silently(kwargs):
 def test_policy_is_hashable_and_compares_by_value():
     twin = StructuralTargetPolicy(
         round_trip_fee_fraction=0.0010,
-        max_cost_to_reward=0.33,
         min_reward_to_risk=1.2,
         stop_fraction_by_style={"scalp": 0.005, "day": 0.01},  # 삽입 순서만 다름
     )
@@ -210,7 +263,7 @@ def test_rr_floor_pushes_selection_to_the_next_structure_per_style():
 
     assert pick("day") is far        # 0.50%·0.70% < 1.2% -> 다음 구조로 민다
     assert pick("scalp") is mid      # 0.50% < 0.60% <= 0.70%
-    assert pick(None) is near        # 스타일 미지정 = 수수료 하한만 = 기존 거동
+    assert pick(None) is near        # 스타일 미지정 = 손익분기 하한만
     # scalp 에 0.70% 후보가 없으면 그 다음 구조까지 밀린다(거부가 아니다).
     assert nearest_target_clearing_cost(
         [near, far], reference=100.0, side=Side.LONG, policy=_RR_POLICY, style="scalp"
@@ -225,20 +278,35 @@ def test_rr_floor_mirrors_on_the_short_side():
     ) is far
     assert nearest_target_clearing_cost(
         [near, far], reference=100.0, side=Side.SHORT, policy=_RR_POLICY, style=None
-    ) is near
+    ) is near  # 스타일 미지정 = 손익분기 하한만
 
 
-def test_runtime_target_policy_prices_the_ladder_from_the_same_values():
-    from auto_trade.scenario.geometry_primitives.ladder import LadderConfig
+def test_the_ladder_no_longer_takes_an_economic_dial_from_the_target_policy():
+    """S03 교정 3차 C: rung 은 **구조**만 선언하고 실익 판정은 06 ADD 레인이 소유한다.
 
-    policy = StructuralTargetPolicy(
-        round_trip_fee_fraction=0.0012,
-        max_cost_to_reward=0.25,
+    04 가 수수료 배수로 rung 을 미리 죽이면 08 관리 레인이 그 band 를 아예 받지 못한다 — 요율을
+    바꿔도 도면의 rung 기하가 움직이지 않는 것이 그 분리의 관측 가능한 형태다.
+    """
+    from auto_trade.scenario.geometry_primitives.ladder import LadderConfig, add_rung_band
+
+    assert not hasattr(LadderConfig, "from_target_policy")
+
+    # Codex R3 반례 좌표: LONG 진입밴드 [100, 100.1] · 무효화 99.6 · 목표 101.
+    # 옛 배수(0.10%/0.33 = 0.30303%)는 개선폭 0.20% 를 기각해 ADD leg 를 없앴다.
+    band = add_rung_band(
+        Side.LONG, PriceBand(100.0, 100.1, 100.0), 99.6, LadderConfig()
     )
-    ladder = LadderConfig.from_target_policy(policy)
-
-    assert ladder.round_trip_fee_fraction == pytest.approx(0.0012)
-    assert ladder.min_rung_fee_multiple == pytest.approx(4.0)
+    assert band is not None
+    low, high, ref = band
+    assert (low, high, ref) == pytest.approx((99.752, 99.848, 99.8))
+    # 그 rung 은 공용 비용 계약으로 재면 **비용을 갚고도 남는다** — 04 가 지운 것은 나쁜 자리가
+    # 아니라 06 이 판정했어야 할 자리였다(불리한 끝 99.848 -> 목표 101).
+    assert net_reward_quote(
+        side=Side.LONG,
+        entry_price=high,
+        target_price=101.0,
+        rates=DEFAULT_STRUCTURAL_TARGET_POLICY.cost_rates,
+    ) == pytest.approx(1.0314912576)
 
 
 # ── target_clears_cost: 밴드의 가까운 쪽 끝으로 잰다 ──────────────────────
@@ -259,13 +327,14 @@ def test_short_measures_from_the_near_edge_too():
 @pytest.mark.parametrize(
     "side,lo,hi,reference,expected",
     (
-        (Side.LONG, 100.31, 100.9, 100.0, True),    # lo 0.31% > 0.3030%
-        (Side.LONG, 100.30, 100.9, 100.0, False),   # lo 0.30% < 0.3030%
-        (Side.SHORT, 99.1, 99.69, 100.0, True),     # hi 0.31%
-        (Side.SHORT, 99.1, 99.70, 100.0, False),    # hi 0.30%
+        # 손익분기 LONG 0.120072% · SHORT 0.119928% (기본 요율).
+        (Side.LONG, 100.13, 100.9, 100.0, True),    # lo 0.13% > 0.120072%
+        (Side.LONG, 100.11, 100.9, 100.0, False),   # lo 0.11% < 0.120072%
+        (Side.SHORT, 99.1, 99.87, 100.0, True),     # hi 0.13%
+        (Side.SHORT, 99.1, 99.89, 100.0, False),    # hi 0.11%
     ),
 )
-def test_boundary_is_inclusive_at_the_floor(side, lo, hi, reference, expected):
+def test_boundary_sits_at_the_break_even_floor(side, lo, hi, reference, expected):
     role = LevelRole.RESISTANCE if side is Side.LONG else LevelRole.SUPPORT
     assert target_clears_cost(_level(role, lo, hi), reference=reference, side=side) is expected
 
@@ -309,7 +378,7 @@ def test_returns_none_only_when_nothing_clears():
     # Materialize)가 동작한다. 새 실패 모드가 아니다.
     only_noise = [
         _level(LevelRole.RESISTANCE, 100.01, 100.02),
-        _level(LevelRole.RESISTANCE, 100.1, 100.2),
+        _level(LevelRole.RESISTANCE, 100.1, 100.2),  # +0.10% < 손익분기 0.120072%
     ]
     assert nearest_target_clearing_cost(only_noise, reference=100.0, side=Side.LONG) is None
 

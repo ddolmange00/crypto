@@ -26,8 +26,9 @@ from auto_trade.manage.payoff import PayoffConfig
 from auto_trade.risk.models import RiskLimits
 from auto_trade.scenario.geometry_primitives.ladder import LadderConfig
 from auto_trade.scenario.geometry_primitives.structural_target import (
-    MIN_TARGET_REWARD_FRACTION,
+    DEFAULT_STRUCTURAL_TARGET_POLICY,
 )
+from auto_trade.strategy.models import Side
 
 
 def _config(tuning=None):
@@ -52,18 +53,29 @@ def test_defaults_are_the_published_binance_schedule() -> None:
 
 
 def test_the_published_taker_rate_propagates_to_every_round_trip_consumer() -> None:
-    """요율 하나가 왕복 기본값 네 곳과 유도 하한 두 곳을 동시에 움직여야 한다(값 이중화 금지)."""
+    """요율 하나가 왕복 기본값 세 곳과 유도 하한 두 곳을 동시에 움직여야 한다(값 이중화 금지).
+
+    사다리는 S03 교정 3차(Codex R3 C)에서 이 목록에서 빠졌다 — rung 실익은 04 의 수수료 배수가
+    아니라 06 ADD 레인이 판정하므로 ``LadderConfig`` 는 요율을 아예 들고 있지 않다.
+    """
     round_trip = DEFAULT_TAKER_FEE_RATE * 2
     assert round_trip == pytest.approx(0.0010)
 
     # 왕복 수수료를 기본값으로 들고 있는 소비자 전수.
     assert RiskLimits().round_trip_fee_fraction == pytest.approx(round_trip)
     assert PayoffConfig().round_trip_fee_fraction == pytest.approx(round_trip)
-    assert LadderConfig().round_trip_fee_fraction == pytest.approx(round_trip)
     assert LevelConfig().min_structure_separation_fraction == pytest.approx(round_trip)
+    assert not hasattr(LadderConfig(), "round_trip_fee_fraction")
 
-    # 유도 하한 2곳의 실수치 잠금: 목표 하한 0.3030%, 스톱 노이즈 바닥 0.3030%(지연 미주입 기준).
-    assert MIN_TARGET_REWARD_FRACTION == pytest.approx(0.003030, abs=1e-6)
+    # 유도 하한 2곳의 실수치 잠금. 목표 하한은 S03 교정 2차에서 **손익분기**(왕복 집행 비용을
+    # 정확히 갚는 방향별 수익률)로 바뀌었다 — 임의 배수(fee/0.33 = 0.3030%)는 목표 경로에서
+    # 삭제됐다. 스톱 노이즈 바닥은 그대로 0.3030%(지연 미주입 기준)라 두 하한은 이제 다른 값이다.
+    assert DEFAULT_STRUCTURAL_TARGET_POLICY.min_target_reward_fraction_for(
+        Side.LONG
+    ) == pytest.approx(0.00120072, abs=1e-8)
+    assert DEFAULT_STRUCTURAL_TARGET_POLICY.min_target_reward_fraction_for(
+        Side.SHORT
+    ) == pytest.approx(0.00119928, abs=1e-8)
     payoff = PayoffConfig()
     assert payoff.round_trip_cost() * payoff.min_stop_fee_mult == pytest.approx(
         0.003030, abs=1e-6

@@ -182,7 +182,7 @@ class TrendlineBounceDayBlueprint(ScenarioBlueprint):
             side=opinion.side,
             invalidation_boundary=boundary,
             opinion=opinion,
-            config=LadderConfig.from_target_policy(target_policy),
+            config=LadderConfig(),
             add_trigger=ladder_add_trigger(
                 timeframe=geometry.timeframe.value,
                 max_wait_seconds=self.ladder_add_wait_seconds,

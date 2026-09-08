@@ -22,36 +22,41 @@
   * ``cost_edge_pending`` eligibility — 전 무기가 선언했지만 해소하는 소비자가 없던 paper
     tiger. **2026-08-04 T3 투어에서 전수 제거**(실제 비용 게이트 = 아래 reward floor + 06
     feasibility·max_entry_cost_r — 허수 '대기' 상태가 disposition 진단을 오염시키던 것 청산).
-  * ``RiskLimits.max_entry_cost_r`` 게이트 (risk/engine.py:215) — ``fee / stop_fraction`` 즉
-    **스톱** 거리만 검사한다. 목표는 아무리 가까워도 통과한다.
+  * ``RiskLimits.max_entry_cost_r`` 게이트 (risk/engine.py) — ``fee / stop_fraction`` 즉
+    **스톱** 거리만 검사했다. 목표는 아무리 가까워도 통과했다. (S03 에서 그 게이트는 폐지되고
+    유도된 손익분기 ``cost_r >= 1`` 로 대체됐다 — 임의 배수 없이.)
 
-## 임계의 유도 (새 상수 0개 — 기존 불변식의 대칭 적용)
+## 임계 = 왕복 비용 그 자체 (임의 배수 0개 — S03 교정 2차, 2026-09-08)
 
-``RiskLimits.max_entry_cost_r = 0.33`` 의 주석이 그 뜻을 이미 정의한다:
-*"왕복비용이 감수한 리스크의 1/3 을 넘을 수 없다 (= 스톱 ≥ 왕복수수료의 3배)"*.
-같은 문장을 **보상 쪽**에 그대로 적용한다 — 왕복비용은 노리는 보상의 1/3 을 넘을 수 없다:
+2026-07-26 판은 하한을 ``round_trip_fee_fraction / max_entry_cost_r`` (= 0.0010 / 0.33 =
+**0.3030%**)로 두었다. 그 배수는 강등된 다이얼(§15.2)에서 빌려온 것이었고, S03 1 차 교정은 그것을
+**거부** 경로에서만 걷어내고 **선택** 경로에는 남겨 두었다. Codex REFUTE R2 항목 1 이 그 잔재가
+여전히 실제 진입을 막는다는 것을 실증했다: 후보가 하나뿐인데 그것이 0.3030% 안쪽이면
+``nearest_target_clearing_cost`` 가 ``None`` 을 돌려주고, A 무기는 ``pullback_geometry_incomplete``
+로 DEFER 한다 — "선택 기준이니 진입 제약이 아니다" 라는 변론은 성립하지 않는다.
 
-    min_target_fraction = round_trip_fee_fraction / max_entry_cost_r
-                        = 0.0010 / 0.33
-                        = 0.3030%
+그래서 하한은 **왕복 비용을 정확히 갚는 수익률** 하나다 — 06 의 유일한 배제 조건
+(``net_reward > 0``)과 **같은 함수**(``auto_trade.execution_costs.
+min_cost_recovery_reward_fraction``)를 부른다. 기본 요율에서 LONG **0.12007%** ·
+SHORT **0.11993%** 이고, 방향이 다른 이유는 진입가가 분모이기 때문이다(§방향).
 
-지어낸 값이 아니라 이미 라이브에서 손실 82% 를 제거한 것으로 검증된 상수를 대칭 재사용한 것이다.
-``manage/payoff.py`` 의 ``noise_floor_distance`` 비용 반이 같은 형태(비용 × 1/0.33)인 것은 우연이
-아니다 — 둘 다 "비용이 지워버리는 크기"라는 하나의 물리량이다. 다만 **스톱 쪽은 수수료가 아니라
-왕복 총비용(수수료 + 양 레그 지연 슬리피지)을 쓰므로 값이 이쪽보다 크다**(2026-07-26 FEE-1):
-스톱은 실제로 그 비용을 치르고 나가야 하고, 목표 하한은 집행 tail 을 04 feasibility 가 따로
-소유하므로 여기서 이중 계상하지 않는다. 리스크 쪽·보상 쪽·스톱 쪽이 한 수수료 SSOT 를 쓴다.
+이렇게 두면 04 가 06 보다 빡빡해지는 방향의 실패가 **구성상** 불가능하다: 두 층이 한 부등식을
+읽으므로 "06 이 살릴 목표를 04 가 죽인다"가 성립하려면 같은 함수가 두 값을 내야 한다.
 
-**문헌 교차검증 (2026-07-26 조사).** 최적 집행 이론에서 최적점의 비용/알파 비는 선형 임팩트에서
-1/2, 제곱근 임팩트에서 2/3 다 — 즉 **알파 ≥ 2 × 비용**이 이론 하한이다("The Cost of Misspecifying
-Price Impact", arXiv:2306.00599 · 계보 = Gârleanu & Pedersen, JF 68(6) 2013). 왕복 0.10% 에 적용하면
-문헌 하한 = **0.20%**. 우리 0.3030% 는 그 위에 1.5 배 여유를 둔 값이다(수수료가 오르면 하한도 같은
-비율로 따라 오르므로 이 1.5 배 여유는 요율과 무관하게 보존된다).
-주의 — **"목표 ≥ 왕복수수료 3배"라는 고정 배수의 1차 출처는 조사 범위에서 발견되지 않았다.** 학계
-표준 형태는 고정 배수가 아니라 break-even transaction cost 역산(Novy-Marx & Velikov, RFS 29(1) 2016)
-이며, 같은 논문이 비용 완화의 최선책으로 꼽은 "buy/hold spread"(진입 문턱 > 유지 문턱)가 곧 우리
-``max_entry_cost_r`` 게이트의 형태다. 그러므로 0.33 은 문헌 최적(0.50) 대비 1.5 배 보수적이며 완화할
-근거가 없다. 여기서 문헌이 지지하는 것은 **"비용/엣지 상한이 상수"라는 형태**이지 특정 배수가 아니다.
+**문헌 교차검증 (2026-07-26 조사, 판정만 갱신).** 최적 집행 이론의 비용/알파 비는 선형 임팩트에서
+1/2, 제곱근 임팩트에서 2/3 다("The Cost of Misspecifying Price Impact", arXiv:2306.00599 · 계보 =
+Gârleanu & Pedersen, JF 68(6) 2013) — 즉 문헌은 **"비용/엣지 상한이 상수"라는 형태**를 지지하지만
+그 상수를 이 층이 임의로 고를 근거는 주지 않는다(고정 배수 3 배의 1 차 출처는 조사 범위에서
+발견되지 않았다 — 학계 표준은 break-even transaction cost 역산, Novy-Marx & Velikov, RFS 29(1)
+2016). 그 상수는 측정에서 나와야 하고(§15.2·§15.4), 그때까지 이 층이 아는 참인 하한은 **손익분기**
+하나다. 목표를 더 멀리 밀 이유가 생기면 그것은 여기 상수가 아니라 엣지 LCB 가 소유한다.
+
+##  방향 (LONG ≠ SHORT)
+
+같은 수익률이라도 손익분기 수익률은 방향에 따라 다르다 — 진입가가 분모이기 때문이다. 첫 판은
+LONG 식 하나를 SHORT 에도 적용해, 06 이 순보상 **+0.000072** 로 통과시키는 SHORT(진입 100 ·
+목표 99.88)를 04 가 ``target_inside_cost_floor`` 로 죽였다(Codex REFUTE R2 항목 3). 그래서 이
+모듈의 하한 함수는 전부 ``side`` 를 받는다.
 
 ## 거부가 아니라 **다음 목표로 밀기**
 
@@ -60,26 +65,20 @@ Price Impact", arXiv:2306.00599 · 계보 = Gârleanu & Pedersen, JF 68(6) 2013)
 (예: BTC LONG 3m@0.001% → 4h@0.591%). 하한을 넘는 후보가 하나도 없을 때만 ``None`` 을 돌려주고,
 그때는 각 무기의 기존 ``BlueprintCannotMaterialize`` 경로가 그대로 동작한다 — 새 실패 모드가 아니다.
 
-## 두 번째 하한: 06 이 쓰는 **자와 같은 자**로 재기 (2026-09-05)
+## 두 번째 하한은 S03(2026-09-08)에서 **철회**됐다
 
-수수료 하한은 "목표가 비용보다 큰가"만 묻는다 — 목표를 **스톱**과 견주지 않는다. 그런데 06 은
-``RiskLimits.min_reward_to_risk`` 로 정확히 그 비교를 하고, 그때의 스톱은 도면의 논지 무효화가 아니라
-**사이즈 정책이 무장하는 스톱**이다(``stop_fraction = risk_fraction / target_notional_fraction`` —
-risk/engine.py). 그래서 04 가 수수료 하한만 넘긴 목표를 고르면 06 이 그것을 거부한다: 실측
-(risk_decisions 최근 24h) ``reward_to_risk_below_floor`` **12건**(L1 10 · A5 1 · A6 1),
-``target_reward_under_fee_floor`` **46건**. 태어날 때부터 죽는 시나리오다.
+2026-09-05 에는 04 의 목표 하한을 ``max(수수료 하한, min_reward_to_risk x stop_fraction(style))``
+로 올렸다. 06 이 ``reward_to_risk_below_floor`` 로 거부할 목표를 04 가 애초에 안 고르게 하려던
+사전 필터였다. S03 에서 그 06 게이트가 **기준값으로 강등**됐으므로(DESIGN_V2_REBUILD §15.2 — 1.2 는
+측정값이 아니라 prior 였다) 이 사전 필터를 그대로 두면 **04 가 06 보다 빡빡해진다** — 06 이 살릴
+목표를 04 가 버리는 방향이라 금지다. 그래서 composition root 는 ``min_reward_to_risk`` 와
+``stop_fraction_by_style`` 을 더 이상 주입하지 않고(app/bootstrap.py), 04 에 남는 하한은 **손익분기
+하한 하나**다. 두 필드는 직접 조립하는 실험 도구를 위해 남지만 프로덕션에서는 0/빈 값이다.
 
-교정은 게이트 추가가 아니라 **같은 자 쓰기**다: 04 의 목표 하한을
-``max(수수료 하한, min_reward_to_risk × stop_fraction(style))`` 로 올린다. 두 값 모두 composition
-root 가 06 과 **같은** ``RiskLimits`` 에서 해석해 주입한다(층 역전 금지는 그대로 — 아래 참조).
-
-정직한 한계: 이것은 06 의 복제가 아니라 **사전 필터**다. 06 은 (a) 손실측 진입 밴드 끝 + 집행 tail
-에서 재고 (b) 티어 배수가 곱해진 리스크 분수를 쓰며(``tier_mult`` 0.6~1.4 — A 등급이면 스톱이 04
-추정보다 최대 1.4 배 넓다) (c) 논지 무효화가 더 넓으면 그쪽을 스톱으로 삼는다. 04 는 진입 밴드 끝
-에서 부트스트랩 ``base_r`` 로 잰다. 따라서 04 를 통과한 목표가 06 에서 여전히 거부될 수 있다 —
-**판정 권위는 06 이고, 여기는 "확실히 죽을 목표를 애초에 안 고르는" 층**이다. 반대 방향(04 가 06
-보다 빡빡해 살릴 수 있는 목표를 버리는 것)은 C 등급(0.6~0.7 배)에서만 생기고, 그때도 거부가 아니라
-**더 먼 구조로 밀 뿐**이다.
+같은 개정에서 사전 지도가 지목한 latent coupling 도 함께 사라졌다: ``stop_fraction_by_style`` 은
+``style_base_r / target_notional_fraction`` 이라 티어 배수(0.6~1.4)를 몰라 06 의 실제 스톱과 최대
+±40% 어긋났는데, 06 의 스톱이 이제 **구조 무효화 ∧ 노이즈 완충** 이라 위험 비율·티어와 무관해졌다 —
+티어를 반영해 패치할 대상 자체가 없어진 것이다(패치가 아니라 결합 제거).
 """
 
 from __future__ import annotations
@@ -89,6 +88,10 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Iterable, Mapping, Optional
 
+from auto_trade.execution_costs import (
+    RoundTripCostRates,
+    min_cost_recovery_reward_fraction,
+)
 from auto_trade.levels.models import Level
 from auto_trade.strategy.models import Side
 
@@ -97,9 +100,18 @@ from auto_trade.strategy.models import Side
 # composition root가 실제 런타임 fee/max-cost를 한 번 해석한 뒤 ``StructuralTargetPolicy`` 로 주입한다.
 # 아래 기본값은 직접 조립하는 순수 단위테스트/도구의 호환 기본이며, 프로덕션 bootstrap은 이 기본에
 # 의존하지 않는다. 기본값 항등식과 런타임 override 전파는 각각 테스트로 잠근다.
-# = app.fees.DEFAULT_TAKER_FEE_RATE (0.0005) x 2 sides. 수수료만 — 지연 슬리피지는 여기 더하지
-# 않는다(집행 tail = 04 feasibility 소유, 이중 계상 금지).
+# = app.fees.DEFAULT_TAKER_FEE_RATE (0.0005) x 2 sides. 수수료만 — 진입측 book 비용(스프레드·
+# impact)은 04 feasibility 소유라 여기 더하지 않는다(이중 계상 금지).
 _ROUND_TRIP_FEE_FRACTION = 0.0010
+# 체결 다리당 지연 슬리피지 = app.fees.DEFAULT_LATENCY_ADVERSE_MOVE_BPS(1bp) 의 fraction.
+# S03: 하한은 수수료 + 2λ = ``round_trip_cost_fraction`` 이 소유한다(아래
+# ``min_cost_recovery_reward_fraction_for``). 합으로 두지 않고 λ 로 두는 이유: 어떤 fee 를 주입해도
+# 비용 >= 수수료 가 **구성상** 성립해 두 값이 뒤집힐 수 없다(``RiskLimits`` 와 같은 규약).
+_LATENCY_LEG_COST_FRACTION = 0.0001
+# 강등된 ``RiskLimits.max_entry_cost_r``. **목표 하한은 더 이상 이 값을 읽지 않는다**(위 §임계).
+# 사다리 rung 배수도 S03 교정 3차에서 폐지됐으므로(``ladder.LadderConfig`` — rung 실익 판정은 06
+# ADD 레인이 소유한다), 남은 소비자는 08 스톱 노이즈 바닥(``PayoffConfig.min_stop_fee_mult``)뿐
+# 이고 그 강등은 이 슬라이스 범위 밖이다(``P/manage/**`` 무접촉 — 세션 결과 §7-b 후속).
 _MAX_ENTRY_COST_R = 0.33
 
 
@@ -113,14 +125,25 @@ class StructuralTargetPolicy:
     """
 
     round_trip_fee_fraction: float = _ROUND_TRIP_FEE_FRACTION
+    #: 체결 다리당 지연 슬리피지(fraction). 수수료와 합쳐 왕복 **집행 비용**이 되고, S03 의
+    #: **거부** 하한은 그 합을 읽는다. composition root 가 06 과 같은 ``limits`` 에서 해석해
+    #: 주입하므로 층 간 이원화가 없다(``RiskLimits.latency_leg_cost_fraction`` 과 같은 값).
+    latency_leg_cost_fraction: float = _LATENCY_LEG_COST_FRACTION
+    #: 강등된 비용/리스크 상한. **목표 하한은 이 값을 읽지 않는다**(S03 교정 2차 — 그 배수가
+    #: 목표 선택에서 실제 진입을 DEFER 로 막고 있었다). 사다리 rung 배수도 교정 3차에서 폐지돼
+    #: 04 안에는 소비자가 없다 — 08 스톱 노이즈 바닥이 아직 같은 값을 읽으므로 필드는 존속한다.
     max_cost_to_reward: float = _MAX_ENTRY_COST_R
-    #: 06 의 보상/리스크 하한(``RiskLimits.min_reward_to_risk``). 0 = 비활성 = 수수료 하한만.
-    #: 기본이 0 인 이유: 이 기본 정책은 직접 조립하는 단위테스트·도구용이고, 그쪽은 06 의 스톱
-    #: 정책을 알지 못한다. 프로덕션은 bootstrap 이 실제 값을 주입한다.
+    #: 06 의 보상/리스크 하한이었다. **S03 에서 0(비활성)이 프로덕션 기본이 됐다**: 06 의 RR
+    #: 게이트(``RiskLimits.min_reward_to_risk`` 1.2)가 기준값으로 강등됐으므로(§15.2), 04 가
+    #: 그 하한으로 목표를 미리 밀면 **04 가 06 보다 빡빡해진다** — 살릴 수 있는 목표를 버리는
+    #: 방향이라 금지다. 직접 조립하는 도구가 실험적으로 켤 수 있게 필드는 남긴다.
     min_reward_to_risk: float = 0.0
-    #: 스타일별 **무장되는 스톱 폭**(= ``style_base_r / target_notional_fraction``). 06 이 RR 을
-    #: 판정할 때 쓰는 그 스톱이며 도면의 논지 무효화가 아니다(risk/engine.py). 비어 있으면 RR 항이
-    #: 0 이 되어 수수료 하한만 남는다.
+    #: 스타일별 **무장되는 스톱 폭**. S03 이전에는 ``style_base_r / target_notional_fraction``
+    #: (= 위험 비율이 스톱을 정하던 구조)이었고, 그 값은 티어 배수(0.6~1.4)를 몰라 06 의 실제
+    #: 스톱과 최대 ±40% 어긋났다(사전 지도 latent coupling 1). 이제 06 의 스톱은 **구조 무효화
+    #: ∨ 왕복 비용 하한**이라 위험 비율·티어와 무관하므로, 그 오차의 뿌리 자체가 사라졌다 —
+    #: 티어 반영으로 패치하는 대신 결합을 제거했다. 비어 있으면 RR 항이 0 이 되어 수수료 하한만
+    #: 남는다(프로덕션 기본).
     stop_fraction_by_style: Mapping[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -134,6 +157,14 @@ class StructuralTargetPolicy:
             or not 0 < self.max_cost_to_reward <= 1
         ):
             raise ValueError("max_cost_to_reward must be finite and in (0, 1]")
+        if (
+            isinstance(self.latency_leg_cost_fraction, bool)
+            or not math.isfinite(self.latency_leg_cost_fraction)
+            or not 0 <= self.latency_leg_cost_fraction < 1
+        ):
+            # 음수면 지연이 **수익**이 되어 거부 하한을 조용히 낮춘다(06 의 같은 이름 필드와
+            # 동일한 이유 — ``RiskLimits.latency_leg_cost_fraction``).
+            raise ValueError("latency_leg_cost_fraction must be finite and within [0, 1)")
         if (
             isinstance(self.min_reward_to_risk, bool)
             or not math.isfinite(self.min_reward_to_risk)
@@ -162,6 +193,7 @@ class StructuralTargetPolicy:
         return hash(
             (
                 self.round_trip_fee_fraction,
+                self.latency_leg_cost_fraction,
                 self.max_cost_to_reward,
                 self.min_reward_to_risk,
                 tuple(sorted(self.stop_fraction_by_style.items())),
@@ -169,28 +201,46 @@ class StructuralTargetPolicy:
         )
 
     @property
-    def min_target_reward_fraction(self) -> float:
-        """수수료 하한 — 스타일을 모르는 소비자의 하한(기존 계약 그대로)."""
-        return self.round_trip_fee_fraction / self.max_cost_to_reward
+    def round_trip_cost_fraction(self) -> float:
+        """왕복 집행 비용 = 수수료 + 양 다리 지연 (06 ``RiskLimits.round_trip_cost_fraction`` 과 동일)."""
+        return self.round_trip_fee_fraction + 2.0 * self.latency_leg_cost_fraction
 
-    def min_target_reward_fraction_for(self, style: Optional[str]) -> float:
-        """``style`` 의 목표 하한 = max(수수료 하한, RR 하한 × 그 스타일의 무장 스톱).
+    @property
+    def cost_rates(self) -> RoundTripCostRates:
+        """이 정책이 가리키는 다리별 요율 — 06 이 먹는 것과 **같은 값 계약**."""
+        return RoundTripCostRates.from_round_trip(
+            round_trip_fee_fraction=self.round_trip_fee_fraction,
+            latency_leg_fraction=self.latency_leg_cost_fraction,
+        )
 
-        모르는 스타일(또는 ``None``)은 **에러가 아니다** — RR 항이 0 이 되어 수수료 하한만 남고,
-        이는 이 프리미티브의 기존 계약과 정확히 같다. 스타일 없이 조립하는 단위테스트·도구가
-        그 경로를 쓰고, 프로덕션 무기는 자기 manifest 스타일(``opinion.style``)을 넘긴다.
+    def min_cost_recovery_reward_fraction_for(self, side: Side) -> float:
+        """**손익분기** 하한 = 목표가 왕복 비용을 정확히 갚는 수익률 (방향별).
+
+        06 의 유일한 배제 조건(``net_reward > 0``)과 **같은 함수**를 부른다 — 04 의 거부·선택과
+        06 의 승인이 한 부등식을 읽는 것이 S03 의 정의다. LONG/SHORT 이 다른 이유는 진입가가
+        분모이기 때문이며, 첫 판이 LONG 식을 SHORT 에 그대로 쓴 것이 Codex REFUTE R2 항목 3 의
+        반례(진입 100 · 목표 99.88: 06 순보상 +0.000072 통과, 04 거부)였다.
         """
-        fee_floor = self.min_target_reward_fraction
+        return min_cost_recovery_reward_fraction(side=side, rates=self.cost_rates)
+
+    def min_target_reward_fraction_for(
+        self, side: Side, style: Optional[str] = None
+    ) -> float:
+        """``side``/``style`` 의 목표 하한 = max(손익분기 하한, RR 하한 × 그 스타일의 무장 스톱).
+
+        프로덕션에서 ``min_reward_to_risk`` 는 0 이므로 **손익분기 하한 하나**다(§15.2 강등). RR
+        항은 직접 조립하는 실험 도구만 켜고, 모르는 스타일(또는 ``None``)은 에러가 아니라 그 항이
+        0 이 되는 경로다. 여기에 **임의 배수는 없다** — 옛 ``fee / 0.33`` 은 삭제됐다
+        (Codex REFUTE R2 항목 1: 선택 경로의 그 배수가 실제 진입을 DEFER 로 막고 있었다).
+        """
+        floor = self.min_cost_recovery_reward_fraction_for(side)
         if not self.min_reward_to_risk or style is None:
-            return fee_floor
+            return floor
         stop_fraction = self.stop_fraction_by_style.get(str(style).strip(), 0.0)
-        return max(fee_floor, self.min_reward_to_risk * stop_fraction)
+        return max(floor, self.min_reward_to_risk * stop_fraction)
 
 
 DEFAULT_STRUCTURAL_TARGET_POLICY = StructuralTargetPolicy()
-MIN_TARGET_REWARD_FRACTION = (
-    DEFAULT_STRUCTURAL_TARGET_POLICY.min_target_reward_fraction
-)
 
 
 def target_reward_fraction(
@@ -240,15 +290,16 @@ def target_clears_cost(
     통과시키게 된다. 보수적인 끝을 쓰는 것은 ``runner_trail_stop`` 이 앵커로 밴드의 보수적 끝을
     쓰는 것과 같은 규칙이다.
 
-    ``style`` 은 무기의 manifest 스타일(scalp/day/swing)이다. 넘기지 않으면 수수료 하한만 적용되는
-    기존 거동이다(``min_target_reward_fraction_for`` 참조).
+    하한은 **손익분기**(왕복 비용을 정확히 갚는 수익률)이며 방향별로 다르다. ``style`` 은 무기의
+    manifest 스타일(scalp/day/swing)로, 실험용 RR 항이 켜져 있을 때만 하한을 올린다
+    (``min_target_reward_fraction_for`` 참조 — 프로덕션에서는 손익분기 하한 하나).
     """
     edge = level.lo if side is Side.LONG else level.hi
     return target_reward_fraction(
         entry_price=reference,
         target_near_edge=edge,
         side=side,
-    ) >= policy.min_target_reward_fraction_for(style)
+    ) > policy.min_target_reward_fraction_for(side, style)
 
 
 def nearest_target_clearing_cost(
@@ -265,10 +316,10 @@ def nearest_target_clearing_cost(
     다르므로 그 필터는 무기가 계속 소유한다) — 이 프리미티브는 **비용 하한과 근접순 선택**이라는
     공통 규칙만 SSOT 로 가져간다.
 
-    ``reference`` 는 거리를 재는 기준 가격(보통 진입 밴드의 목표 쪽 끝). ``style`` 은 무기의
-    manifest 스타일로, 06 의 RR 하한을 그 스타일의 무장 스톱으로 환산해 하한에 반영한다(미지정이면
-    수수료 하한만 = 기존 거동). ``None`` 반환은 새 실패 모드가 아니라 기존 "목표 없음" 경로와
-    동일하게 다뤄야 한다.
+    ``reference`` 는 거리를 재는 기준 가격(보통 진입 밴드의 목표 쪽 끝). 하한은 06 의 배제 조건과
+    **같은 손익분기 부등식**이므로, 여기서 걸러지는 목표는 06 도 통과시키지 못한다 — 04 가 06 보다
+    빡빡해질 수 없다. ``style`` 은 실험용 RR 항에만 쓰인다(프로덕션 0). ``None`` 반환은 새 실패
+    모드가 아니라 기존 "목표 없음" 경로와 동일하게 다뤄야 한다.
     """
     qualified = [
         level
@@ -294,7 +345,6 @@ def nearest_target_clearing_cost(
 __all__ = [
     "add_rung_reward_fraction",
     "DEFAULT_STRUCTURAL_TARGET_POLICY",
-    "MIN_TARGET_REWARD_FRACTION",
     "StructuralTargetPolicy",
     "nearest_target_clearing_cost",
     "target_clears_cost",

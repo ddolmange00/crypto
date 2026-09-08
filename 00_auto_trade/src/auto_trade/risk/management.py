@@ -32,7 +32,7 @@ Directional discipline vs 07 (Goal.md §4.2-4.3): an ADD is a *risk increase*, s
 risk-reducing exit — it is blocked by ``kill_entries``, ``protection_debt``, unknown orders, and
 an unprotected (stop-less) position. Layering: this module imports the ``ManageIntent`` contract
 and the ``manage_intent_payload_digest`` SSOT from ``manage.intent`` (a one-way risk->manage
-dependency; manage never imports risk, so no cycle) and reuses the pure ``_deny`` / ``_identity``
+dependency; manage never imports risk, so no cycle) and reuses the pure ``_identity``
 / ``_source_digest`` helpers from ``engine`` so the reservation/approval identity scheme is
 byte-identical to entry. No I/O, no order/broker surface.
 
@@ -54,8 +54,16 @@ from datetime import datetime, timedelta
 from typing import Optional, Tuple
 
 from auto_trade.manage.intent import ManageIntent, manage_intent_payload_digest
-from auto_trade.risk.engine import _deny, _identity, _source_digest
+from auto_trade.risk.economic_geometry import (
+    BaselineInputs,
+    BaselineLane,
+    BaselinePolicy,
+    GeometryVerdict,
+    solve_economic_geometry,
+)
+from auto_trade.risk.engine import _identity, _source_digest
 from auto_trade.risk.heat import project_heat
+from auto_trade.risk.liquidation import projected_liquidation_price
 from auto_trade.risk.models import (
     OpenPositionContext,
     PortfolioRiskSnapshot,
@@ -71,9 +79,7 @@ from auto_trade.risk.units import risk_geometry
 from auto_trade.scenario.edge import EdgeEstimate
 from auto_trade.scenario.feasibility import ExecutionFeasibility
 from auto_trade.scenario.geometry_primitives.structural_target import (
-    StructuralTargetPolicy,
     add_rung_reward_fraction,
-    target_reward_fraction,
 )
 from auto_trade.strategy.models import Side
 
@@ -208,7 +214,12 @@ def evaluate_management_intent(
 
     # ---- edge economics (graduated only) + feasibility -----------------------
     current_net_r_lcb = edge.net_lcb_after_execution_cost(
-        feasibility.conservative_cost_tail_r
+        feasibility.cost_tail_r_for(
+            abs(_worst_fill_price(intent) - position.current_stop)
+        )
+        if position.current_stop is not None
+        and abs(_worst_fill_price(intent) - position.current_stop) > 0
+        else feasibility.conservative_cost_tail_r
     )
     if edge.graduated:
         if current_net_r_lcb <= 0:
@@ -280,76 +291,78 @@ def evaluate_management_intent(
         if long_bad or short_bad:
             reasons.append("add_band_crosses_stop")
 
-    # Fixed-target economics for this ADD. The intent carries the objective selected for the rung
-    # (initial structural target for a ladder, next forward barrier for a pyramid). A genuinely
-    # signal-driven/open-runway add leaves it None. When present, price it from the worse of the
-    # declared band extreme and the current execution tail, mirroring the entry gate.
-    if intent.target_near_edge is not None and position.current_stop is not None:
+    # ── ADD 레인의 공통 경제기하 (S03) ────────────────────────────────────────────────
+    # 진입 레인과 **같은 계약**(``solve_economic_geometry``)을 읽되, 스톱만은 재유도하지 않고
+    # 포지션이 이미 무장한 ``current_stop`` 을 그대로 쓴다 — no-retreat 권한은 08 이 소유하며
+    # 06 이 스톱을 다시 정하면 그 불변식이 깨진다. 그래서 R 분모는 R_pos(= |worst fill −
+    # 현 스톱|)이고, 이 레인은 처음부터 자기일관이었다((b) 불일치의 대상이 아니다).
+    # 목표가 없는 신호주도 add 는 보상 축이 참여하지 않는다(진입 레인의 targetless 와 동일).
+    # 스톱이 밴드를 관통한 좌표(위 ``add_band_crosses_stop``)에서는 기하를 풀지 않는다: 그 좌표는
+    # 이미 사유가 확정된 거부이고, 극단적으로 ``current_stop == worst_fill`` 이면 R 이 0 이라
+    # 재해가 퇴화 기하만 돌려준다 — 사유를 두 번 세지 않도록 여기서 조기 종료한다(safety REFUTE S2).
+    geometry = None
+    if position.current_stop is not None and "add_band_crosses_stop" not in reasons:
         worst_fill = _worst_fill_price(intent)
-        risk_per_unit = abs(worst_fill - position.current_stop)
-        execution_tail_price = feasibility.conservative_cost_tail_r * risk_per_unit
-        adverse_entry = (
-            worst_fill + execution_tail_price
-            if intent.side is Side.LONG
-            else worst_fill - execution_tail_price
+        ladder_reference = (
+            None
+            if intent.ladder_entry_near_edge is None
+            else (
+                min(intent.ladder_entry_near_edge, position.entry_price)
+                if intent.side is Side.LONG
+                else max(intent.ladder_entry_near_edge, position.entry_price)
+            )
         )
-        target_policy = StructuralTargetPolicy(
-            round_trip_fee_fraction=limits.round_trip_fee_fraction,
-            max_cost_to_reward=limits.max_entry_cost_r,
-        )
-        if target_reward_fraction(
-            entry_price=adverse_entry,
-            target_near_edge=intent.target_near_edge,
+        geometry = solve_economic_geometry(
             side=intent.side,
-        ) < target_policy.min_target_reward_fraction:
-            reasons.append("target_reward_under_fee_floor")
-        # REWARD-TO-RISK FLOOR for the ADD lane (2026-09-05 safety REFUTE S2-2: the entry lane got
-        # ``RiskLimits.min_reward_to_risk`` and documented it as the "universal 06 gate" while this
-        # second risk-increase lane still carried only the one-sided fee floors). Same definition
-        # as ``risk/engine.evaluate_entry_intent``: both legs are distances from the ADVERSE fill
-        # (band extreme + execution tail) and the risk leg is the stop that is actually armed —
-        # here the position's live ``current_stop``, which the band check above already proved
-        # sits on the loss side of the whole band. A rung whose objective is worth less than
-        # ``min_reward_to_risk`` of the risk it adds is a structural loser regardless of the fee.
-        if intent.side is Side.LONG:
-            reward_distance = intent.target_near_edge - adverse_entry
-            risk_distance = adverse_entry - position.current_stop
-        else:
-            reward_distance = adverse_entry - intent.target_near_edge
-            risk_distance = position.current_stop - adverse_entry
-        if (
-            not math.isfinite(risk_distance)
-            or risk_distance <= 0.0
-            or reward_distance / risk_distance < limits.min_reward_to_risk
-        ):
-            reasons.append("reward_to_risk_below_floor")
+            entry_reference=worst_fill,
+            band_low=intent.add_band[0],
+            band_high=intent.add_band[1],
+            invalidation_price=position.current_stop,
+            target_near_edge=intent.target_near_edge,
+            execution_cost_tail_r=feasibility.conservative_cost_tail_r,
+            cost_r_denominator_quote=feasibility.r_denominator_quote,
+            # 손익분기는 다리별 수수료 x 지연 정확식으로 잰다 — 진입 레인·04 와 같은 자.
+            cost_rates=limits.cost_rates,
+            armed_stop_override=position.current_stop,
+            baseline=BaselinePolicy(
+                min_reward_to_risk=limits.min_reward_to_risk,
+                max_entry_cost_r=limits.max_entry_cost_r,
+                max_fill_risk_drift=limits.max_fill_risk_drift,
+                target_notional_fraction=limits.target_notional_fraction,
+                round_trip_fee_fraction=limits.round_trip_fee_fraction,
+            ),
+            # 옛 ADD 레인 재현 입력: 이 레인은 스톱을 역산하지 않았고(살아 있는 스톱) ENTRY 전용
+            # 비용/드리프트 게이트도 없었다. 사다리 rung 게이트는 부모/사다리 기준가를 먹었다.
+            baseline_inputs=BaselineInputs(
+                lane=BaselineLane.ADD, ladder_reference=ladder_reference
+            ),
+        )
+        # W 는 판정 입력이므로 거부 행에도 실린다(교정 3차 D — ENTRY 레인과 같은 규약).
+        geometry = geometry.with_equity(portfolio.equity)
+        if geometry.verdict is GeometryVerdict.INVALID:
+            reasons.extend(geometry.reasons)
 
     # A persisted LADDER rung is re-priced against the CURRENT runtime policy, not trusted merely
     # because its birth policy once admitted it. This prevents old active scenario rows from
     # surviving a fee increase with a now-sub-economic add. PYRAMID intents carry no ladder edge.
-    if intent.ladder_entry_near_edge is not None and position.current_stop is not None:
-        worst_fill = _worst_fill_price(intent)
-        risk_per_unit = abs(worst_fill - position.current_stop)
-        execution_tail_price = feasibility.conservative_cost_tail_r * risk_per_unit
-        adverse_entry = (
-            worst_fill + execution_tail_price
-            if intent.side is Side.LONG
-            else worst_fill - execution_tail_price
-        )
-        target_policy = StructuralTargetPolicy(
-            round_trip_fee_fraction=limits.round_trip_fee_fraction,
-            max_cost_to_reward=limits.max_entry_cost_r,
-        )
+    if intent.ladder_entry_near_edge is not None and geometry is not None:
+        # 좌표를 여기서 다시 유도하지 않는다 — 위 공통 경제기하가 이미 확정한 판정 앵커를 읽는다
+        # (S03: 한 거래는 한 좌표계).
+        adverse_entry = geometry.adverse_entry
         economic_reference = (
             min(intent.ladder_entry_near_edge, position.entry_price)
             if intent.side is Side.LONG
             else max(intent.ladder_entry_near_edge, position.entry_price)
         )
+        # 사다리 rung 은 "LEG1 대비 얼마나 유리하게 사느냐"가 경제 내용이라 목표 축과 다른
+        # 비교다. 하한은 그 개선분이 **왕복 집행 비용(수수료 + 양 다리 지연)을 갚는가** —
+        # 강등된 0.33 배수가 아니라 비용 자체다(S03: 게이트는 비용 회수 가능성만 남긴다).
+        rung_improvement = abs(economic_reference - adverse_entry)
         if add_rung_reward_fraction(
             entry_near_edge=economic_reference,
             add_price=adverse_entry,
             side=intent.side,
-        ) < target_policy.min_target_reward_fraction:
+        ) <= 0 or rung_improvement <= limits.round_trip_cost_fraction * adverse_entry:
             reasons.append("add_rung_reward_under_fee_floor")
 
     heat = project_heat(portfolio, limits)
@@ -357,7 +370,7 @@ def evaluate_management_intent(
         reasons.append(heat.unknown_reason.split(":", 1)[0])
 
     if reasons:
-        return _deny(*reasons)
+        return RiskDecision(False, tuple(reasons), geometry=geometry)
 
     # ---- blended min-combine sizing (add is never evaluated alone) -----------
     # The add leg is sized on its worst-fill (F2) -> existing stop geometry, through the shared
@@ -365,7 +378,7 @@ def evaluate_management_intent(
     # nets the open leg risk out of the per-trade/group R budget (blended owns one R), and F1 pins
     # the add to the position's inherited isolated leverage.
     worst_fill = _worst_fill_price(intent)
-    geometry = risk_geometry(
+    risk_geo = risk_geometry(
         entry_price=worst_fill,
         stop_price=position.current_stop,
         side=intent.side,
@@ -382,7 +395,10 @@ def evaluate_management_intent(
     )
     existing_leg_risk_cash = position.open_quantity * max(existing_loss_distance, 0.0)
     resolved = resolve_leg_sizing(
-        geometry=geometry,
+        geometry=risk_geo,
+        # S03 (b): 이 레인의 R 은 R_pos(= |worst fill − 현 스톱|)이고 feasibility 도 같은 분모로
+        # 생산된다. 소비 지점을 명시해 두 자가 갈라질 여지를 없앤다.
+        execution_cost_tail_r=feasibility.cost_tail_r_for(risk_geo.stop_distance_quote),
         symbol=intent.symbol,
         allocation_frac=1.0,
         reservation_group_id=reservation_group_id,
@@ -412,7 +428,9 @@ def evaluate_management_intent(
         trace=sizing_trace,
     )
     if isinstance(resolved, str):
-        return _deny(resolved)
+        # 사이징 단계 거부도 기하를 싣는다 — census 의 분모는 "평가된 좌표 전부"이고,
+        # 여기서 떨어뜨리면 ADD 레인만 그 행이 비어 두 레인 비교가 어긋난다(검수 6).
+        return RiskDecision(False, (resolved,), geometry=geometry)
 
     # ---- minimum MEANINGFUL add (ADD-1) -------------------------------------
     # The venue floor (``below_venue_minimum``, applied inside the shared min-combine) only stops
@@ -426,7 +444,7 @@ def evaluate_management_intent(
     # answer to "the budget only affords dust" is to add NOTHING and wait for a real unit.
     min_unit_quantity = position.open_quantity * limits.min_add_fraction_of_open
     if resolved.quantity < min_unit_quantity * (1.0 - 1e-9):
-        return _deny("add_below_min_unit")
+        return RiskDecision(False, ("add_below_min_unit",), geometry=geometry)
 
     # ---- blended isolated-margin liquidation buffer re-check -----------------
     # Mirror the entry single-bracket buffer inequality (liquidation.isolated_stop_leverage_cap) on
@@ -453,7 +471,9 @@ def evaluate_management_intent(
         blended_equity_at_stop + 1e-12
         < blended_maintenance_margin + blended_required_buffer
     ):
-        return _deny("liquidation_buffer_unavailable")
+        return RiskDecision(
+            False, ("liquidation_buffer_unavailable",), geometry=geometry
+        )
 
     # ---- position-bound approval + scenario-group reservation ----------------
     reservation_id = _identity(
@@ -491,6 +511,44 @@ def evaluate_management_intent(
         cluster_risk_cap_cash=resolved.cluster_risk_cap_cash,
         portfolio_margin_cap_cash=resolved.portfolio_margin_cap_cash,
     )
+    # 수량까지 같은 계약에 결속한다 — ENTRY 레인과 **같은 시점**(사이징 후)의 digest 라야 한 필드가
+    # 두 의미를 갖지 않는다(safety REFUTE S2: ADD 만 사이징 전 digest 였다). 여기까지 왔다는 것은
+    # ``reasons`` 가 비었다는 뜻이고, 그러면 ``current_stop`` 이 있고 밴드도 스톱을 관통하지 않았다
+    # = 위에서 기하가 반드시 풀렸다(``geometry is None`` 은 도달 불가).
+    # 자원 좌표까지 같은 레코드에 싣는다(교정 2차 7) — 평가자산 W · 레버리지 · 증거금 · 청산가가
+    # 있어야 census 가 명목/W · 위험/W · 청산 여유를 **이 행 하나로** 재현한다. 계좌 스냅샷을 시각
+    # 으로 조인하면 승인 시점 W 가 아니라 "가장 가까운" W 를 쓰게 되어 분모가 흔들린다.
+    # 청산가 두 좌표(교정 3차 E). ``liquidation_price`` 는 **이 ADD 레그 단독** 투영이고,
+    # ADD 는 부모와 한 isolated 포지션이므로 실제로 터지는 것은 **합산** 좌표다: 블렌드 진입가·
+    # 합산 수량·상속 레버리지 기준 증거금. 실측 차이(부모 2@100 + ADD 6@90 · stop 80 · L4)는
+    # 단독 여유 12.228916 vs 합산 여유 10.346386 이다 — 이름 없이 하나만 실으면 원장이 레그 값을
+    # 포지션 값으로 읽는다.
+    blended_quantity = position.open_quantity + resolved.quantity
+    blended_notional = (
+        position.open_quantity * position.entry_price
+        + resolved.quantity * risk_geo.entry_price
+    )
+    geometry = geometry.with_sizing(
+        quantity=resolved.quantity,
+        notional_quote=resolved.notional,
+        risk_cash_quote=resolved.risk_cash,
+        leverage=float(resolved.leverage),
+        initial_margin_quote=resolved.initial_margin,
+        liquidation_price=projected_liquidation_price(
+            side=intent.side,
+            entry_price=risk_geo.entry_price,
+            quantity=resolved.quantity,
+            margin=resolved.initial_margin,
+            bracket_mmr=bracket.maintenance_margin_rate,
+        ),
+        blended_liquidation_price=projected_liquidation_price(
+            side=intent.side,
+            entry_price=blended_notional / blended_quantity,
+            quantity=blended_quantity,
+            margin=blended_notional / float(resolved.leverage),
+            bracket_mmr=bracket.maintenance_margin_rate,
+        ),
+    )
     approval = RiskApproval(
         approval_id=_identity("approval", reservation_id, intent.payload_digest),
         intent_id=intent.manage_intent_id,
@@ -506,8 +564,8 @@ def evaluate_management_intent(
         symbol=intent.symbol,
         side=intent.side,
         leg_id=intent.leg_id,
-        approved_entry_price=geometry.entry_price,
-        stop_price=geometry.stop_price,
+        approved_entry_price=risk_geo.entry_price,
+        stop_price=risk_geo.stop_price,
         quantity=resolved.quantity,
         notional=resolved.notional,
         risk_cash=resolved.risk_cash,
@@ -517,9 +575,10 @@ def evaluate_management_intent(
         constraint_bindings=resolved.bindings,
         issued_at=now,
         expires_at=expiry,
-        policy_version="management-add-blended-buffer-v3",
+        policy_version="management-add-blended-buffer-v4",
+        geometry_digest=geometry.digest(),
     )
-    return RiskDecision(True, (), approval, reservation)
+    return RiskDecision(True, (), approval, reservation, geometry=geometry)
 
 
 def build_open_position_context(

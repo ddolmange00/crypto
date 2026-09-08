@@ -18,7 +18,10 @@ import pytest
 from auto_trade.app import bootstrap as bootstrap_module
 from auto_trade.app.bootstrap import AssembledRuntime, build_runtime, config_bracket_version
 from auto_trade.app.fees import resolve_round_trip_cost_fraction, resolve_taker_fee
+from auto_trade.execution_costs import min_cost_recovery_reward_fraction
+from auto_trade.strategy.models import Side
 from auto_trade.app.types import RuntimePhase
+from auto_trade.risk.economic_geometry import DEFAULT_RECLAIM_REGION_SPAN_MULT
 from auto_trade.infra.config import (
     APP_CALIBRATION_INTERVAL_KEY,
     APP_ENTRY_INTERVAL_KEY,
@@ -28,6 +31,7 @@ from auto_trade.infra.config import (
     APP_KILL_INTERVAL_KEY,
     APP_SCAN_INTERVAL_KEY,
     APP_WATCH_INTERVAL_KEY,
+    ENTRY_RECLAIM_REGION_SPAN_MULT_KEY,
     EXECUTION_PASSIVE_POLL_INTERVAL_KEY,
     EXECUTION_TAKER_FEE_KEY,
     RuntimeConfig,
@@ -150,19 +154,16 @@ def test_runtime_fee_override_reaches_scenario_risk_ladder_and_manage_policy(tmp
     assert target_policy.max_cost_to_reward == pytest.approx(
         assembled.ticks._limits.max_entry_cost_r
     )
-    # 2026-09-05: 04 는 06 이 거부할 자로 목표를 골라야 한다 — RR 하한과 그 하한이 재는 **무장
-    # 스톱**(base_r / target_notional_fraction)이 같은 RiskLimits 에서 내려온다(04 재선언 없음).
+    # S03(2026-09-08) 재표현: 04 의 RR 사전필터 주입은 **거뒀다**. 06 의 RR 게이트가 기준값으로
+    # 강등됐으므로(§15.2) 04 가 계속 1.2 로 목표를 밀면 04 가 06 보다 빡빡해져 살릴 수 있는
+    # 목표를 버린다. 스타일별 무장 스톱 주입도 함께 사라진다 — 06 의 스톱은 이제 위험 비율
+    # 역산이 아니라 구조 무효화 ∨ 왕복 비용 하한이라 가리킬 대상 자체가 없다.
     limits = assembled.ticks._limits
-    assert target_policy.min_reward_to_risk == pytest.approx(limits.min_reward_to_risk)
-    assert dict(target_policy.stop_fraction_by_style) == pytest.approx(
-        {
-            style: base_r / limits.target_notional_fraction
-            for style, base_r in limits.style_base_r.items()
-        }
-    )
-    # 값이 흐르는 것으로 끝이 아니라 **하한이 실제로 올라가야** 한다(day = 1.2 × 1.00% = 1.2%).
-    assert target_policy.min_target_reward_fraction_for("day") > (
-        target_policy.min_target_reward_fraction
+    assert target_policy.min_reward_to_risk == 0.0
+    assert dict(target_policy.stop_fraction_by_style) == {}
+    # 04 에 남는 하한 = 손익분기 하나이며, 스타일을 줘도 같은 값이다(교정 2차 1: 임의 배수 삭제).
+    assert target_policy.min_target_reward_fraction_for(Side.LONG, "day") == pytest.approx(
+        target_policy.min_cost_recovery_reward_fraction_for(Side.LONG)
     )
     assert assembled.ticks._limits.round_trip_fee_fraction == pytest.approx(
         expected_round_trip
@@ -175,6 +176,62 @@ def test_runtime_fee_override_reaches_scenario_risk_ladder_and_manage_policy(tmp
     assert payoff.round_trip_fee_fraction == pytest.approx(expected_round_trip)
     assert payoff.min_stop_fee_mult == pytest.approx(
         1.0 / target_policy.max_cost_to_reward
+    )
+
+
+def test_06_break_even_prices_the_full_round_trip_cost(tmp_path) -> None:
+    """S03 검수 반영(quant S1-1) — 06/ADD 의 손익분기도 **수수료 + 양 다리 지연**을 문다.
+
+    구 06 은 수수료만(0.0010) 계상해 진짜 왕복 0.0012 를 못 갚는 목표를 통과시켰다. 여기서
+    잠그는 것은 (a) ``RiskLimits`` 가 그 합을 노출하는가 (b) 그 값이 ``app.fees`` SSOT 의 합과
+    **정확히 같은가**(리터럴 이중화 없음) (c) 04 의 거부 하한이 같은 합에서 유도되는가이다.
+    """
+    config = _config(**{EXECUTION_TAKER_FEE_KEY: 0.0006})
+    assembled = _build(tmp_path, config=config)
+    limits = assembled.ticks._limits
+    expected_cost = resolve_round_trip_cost_fraction(
+        config, round_trip_fee_fraction=limits.round_trip_fee_fraction
+    )
+    assert limits.round_trip_cost_fraction == pytest.approx(expected_cost)
+    assert limits.round_trip_cost_fraction > limits.round_trip_fee_fraction
+    target_policy = assembled.ticks._scan_pipeline._target_policy
+    assert target_policy.round_trip_cost_fraction == pytest.approx(expected_cost)
+    # 04 의 하한 = 그 비용을 정확히 갚는 수익률이고 06 과 **같은 함수**에서 나온다(교정 2차 1·3).
+    for side in (Side.LONG, Side.SHORT):
+        assert target_policy.min_cost_recovery_reward_fraction_for(
+            side
+        ) == pytest.approx(
+            min_cost_recovery_reward_fraction(side=side, rates=limits.cost_rates)
+        )
+    # 방향별로 다른 값이다 — 한 식을 양쪽에 쓰면 한쪽이 06 보다 빡빡해진다.
+    assert target_policy.min_cost_recovery_reward_fraction_for(
+        Side.SHORT
+    ) < target_policy.min_cost_recovery_reward_fraction_for(Side.LONG)
+    # 그리고 그 하한은 강등된 배수(fee / 0.33)보다 낮아야 한다 — 04 가 06 보다 빡빡하면
+    # 06 이 살릴 수 있는 후보를 04 가 DEFER 로 죽인다(Codex REFUTE 4).
+    assert target_policy.min_cost_recovery_reward_fraction_for(Side.LONG) < (
+        target_policy.round_trip_fee_fraction / target_policy.max_cost_to_reward
+    )
+
+
+def test_the_reclaim_region_span_is_one_injected_policy(tmp_path) -> None:
+    """S03 검수 반영(항목 10) — 진입 허용영역 스팬은 등록 다이얼 하나가 소유하고, 그 객체를
+    진입 tick 과 04 기회 게이트가 **함께** 읽는다.
+
+    구 코드는 이 스팬을 ``RiskLimits.max_fill_risk_drift`` 에서 빌려 썼기 때문에 그 다이얼을
+    기준값으로 강등하면 진입 영역이 조용히 바뀌었고, 첫 S03 판은 모듈 상수를 네 곳에서 각자
+    읽어 주입 지점이 아예 없었다.
+    """
+    config = _config(**{ENTRY_RECLAIM_REGION_SPAN_MULT_KEY: 2.5})
+    assembled = _build(tmp_path, config=config)
+    entry_policy = assembled.ticks._entry_pipeline._geometry_policy
+    assert entry_policy.reclaim_region_span_mult == pytest.approx(2.5)
+    assert assembled.ticks._opportunity_gate._geometry_policy is entry_policy
+    # 다이얼 미설정이면 consumer 기본값(UNMEASURED CARRY-OVER 1.8) — 강등된 다이얼이 아니다.
+    default_assembled = _build(tmp_path / "default", config=_config())
+    assert (
+        default_assembled.ticks._entry_pipeline._geometry_policy.reclaim_region_span_mult
+        == pytest.approx(DEFAULT_RECLAIM_REGION_SPAN_MULT)
     )
 
 

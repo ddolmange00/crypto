@@ -229,10 +229,10 @@ def test_runtime_target_policy_pushes_selection_to_the_next_structure():
         nodes=base.nodes,
         quality=base.quality,
     )
-    policy = StructuralTargetPolicy(
-        round_trip_fee_fraction=0.0012,
-        max_cost_to_reward=0.33,
-    )
+    # 손익분기 하한이 near(mark 대비 +0.291%)는 죽이고 far(+0.971%)는 살리는 요율. 왕복 수수료
+    # 0.0048 + 다리당 지연 1bp -> LONG 하한 약 0.500% (교정 2차 1: 하한은 임의 배수가 아니라
+    # 손익분기 그 자체이므로, 요율을 바꾸면 하한이 그 산술로 따라 움직인다).
+    policy = StructuralTargetPolicy(round_trip_fee_fraction=0.0048)
 
     result = materialize_scenario(
         _opinion(),
@@ -263,11 +263,6 @@ def test_runtime_target_policy_is_bound_into_authoritative_candidate_identity():
         _book(),
         _snapshot(),
         _registry(),
-        # F9 (2026-07-26): 픽스처 ``uncertainty`` 가 생산 관계식((hi-lo)/2)으로 정정되면서 무효화
-        # 경계가 94.75 -> 94.00 으로 내려가 rung gap 이 4.25 -> 5.00(rung depth = 진입가의 2.146%
-        # -> 2.525%)이 됐다. 이 테스트의 뜻은 "높은 수수료는 rung 을 기각한다"이므로 그 뜻이 성립
-        # 하는 요율로 올린다: 임계 = fee/0.33 이므로 0.010 -> 3.030% > 2.525% 기각.
-        # (0.008 = 2.424% 는 정정된 기하에서 통과해버려 테스트가 뜻을 잃는다.)
         target_policy=StructuralTargetPolicy(
             round_trip_fee_fraction=0.010,
             max_cost_to_reward=0.33,
@@ -276,8 +271,13 @@ def test_runtime_target_policy_is_bound_into_authoritative_candidate_identity():
 
     assert low_fee is not None and high_fee is not None
     assert low_fee.payoff.targets[0].anchor_id == high_fee.payoff.targets[0].anchor_id
+    # S03 교정 3차 C: 요율은 rung 의 **존재**를 더 이상 결정하지 않는다 — 사다리는 구조만
+    # 선언하고 실익은 06 ADD 레인이 판정한다. 100 배 요율 차이에도 두 도면의 다리 수는 같다.
     assert len(low_fee.legs) == 2
-    assert len(high_fee.legs) == 1
+    assert len(high_fee.legs) == 2
+    assert low_fee.legs[1].band == high_fee.legs[1].band
+    # 그래도 정체는 갈라져야 한다 — 요율은 후속 판정(목표 선택·06 비용)에 들어가므로 저장된
+    # 도면이 다른 요율의 도면으로 오인되면 안 된다.
     assert low_fee.input_digest != high_fee.input_digest
     assert low_fee.scenario_id != high_fee.scenario_id
 

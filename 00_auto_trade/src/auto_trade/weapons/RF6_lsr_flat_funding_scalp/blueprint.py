@@ -216,7 +216,7 @@ def _nearest_fade_level(side, entry, level_book, *, target_policy, style):
     # 무기(A5/A6/BM3)에만 H1+ 구조 필터를 건다. 하한은 스타일별로 ``style`` 이 결정한다(자는 하나).
     if side is Side.LONG:
         candidates = [level for level in level_book.resistances if level.lo > entry.high]
-        # 비용 하한(왕복수수료 / max_entry_cost_r)을 넘는 가장 가까운 목표. 하한 안쪽 후보는
+        # 손익분기 하한(왕복 집행 비용을 정확히 갚는 방향별 수익률)을 넘는 가장 가까운 목표. 하한 안쪽 후보는
         # 정확히 맞아도 수수료가 먹는다 — 거부가 아니라 다음 구조로 민다(SSOT=structural_target).
         level = nearest_target_clearing_cost(
             candidates,
@@ -229,7 +229,7 @@ def _nearest_fade_level(side, entry, level_book, *, target_policy, style):
             return level.id, PriceBand(level.lo, level.hi, level.mid)
         return None
     candidates = [level for level in level_book.supports if level.hi < entry.low]
-    # 비용 하한(왕복수수료 / max_entry_cost_r)을 넘는 가장 가까운 목표. 하한 안쪽 후보는
+    # 손익분기 하한(왕복 집행 비용을 정확히 갚는 방향별 수익률)을 넘는 가장 가까운 목표. 하한 안쪽 후보는
     # 정확히 맞아도 수수료가 먹는다 — 거부가 아니라 다음 구조로 민다(SSOT=structural_target).
     level = nearest_target_clearing_cost(
         candidates,

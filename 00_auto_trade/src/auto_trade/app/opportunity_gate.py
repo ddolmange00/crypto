@@ -53,6 +53,12 @@ from auto_trade.risk.edge_policy import build_risk_budgeted_candidate
 from auto_trade.risk.heat import project_heat
 from auto_trade.risk.models import ReservationState
 from auto_trade.scenario.arbiter import OpportunityArbiter
+from auto_trade.risk.economic_geometry import (
+    DEFAULT_ENTRY_GEOMETRY_POLICY,
+    EntryGeometryPolicy,
+    planning_stop_distance,
+    sizing_risk_per_unit,
+)
 from auto_trade.scenario.feasibility_builder import build_execution_feasibility
 
 if TYPE_CHECKING:
@@ -162,6 +168,10 @@ class ArbiterOpportunityGate:
         max_side_r: float = DEFAULT_MAX_SIDE_R,
         max_gross_r: float = DEFAULT_MAX_GROSS_R,
         demoted_strategy_ids: Optional[frozenset] = None,
+        # S03: reclaim 진입 허용영역 스팬(등록 다이얼 ``entry.reclaim_region_span_mult``). 이
+        # 게이트의 심볼 점유 판정은 진입 tick 의 pre-claim 게이트와 **같은 영역**을 재야 한다 —
+        # 갈라지면 04 가 아직 채우려는 심볼을 풀어준다. composition root 가 같은 객체를 준다.
+        geometry_policy: EntryGeometryPolicy = DEFAULT_ENTRY_GEOMETRY_POLICY,
     ) -> None:
         if depth_limit < 1:
             raise ValueError("depth_limit must be positive")
@@ -178,6 +188,7 @@ class ArbiterOpportunityGate:
         self._depth_limit = depth_limit
         self._feasibility_ttl = feasibility_ttl
         self._ready_intent_reader = ready_intent_reader
+        self._geometry_policy = geometry_policy
         # hazard-scaled limits(codex S2): entry tick 은 이벤트·뉴스·변동성 hazard 로 축소된
         # limits 로 사이징한다 — 게이트가 정적 limits 로 청구하면 hazard 구간에서 실제의
         # 최대 2배 heat 를 청구해 정상 후보를 굶긴다. None = 정적 limits(단위 스코프).
@@ -652,22 +663,33 @@ class ArbiterOpportunityGate:
             quote = self._book_source.book_ticker(intent.symbol)
             mid_price = (float(quote.bid_price) + float(quote.ask_price)) / 2.0
             stop_price = float(intent.invalidation.boundary)
-            risk_per_unit = abs(float(intent.entry_band.reference) - stop_price)
-            if not math.isfinite(mid_price) or not math.isfinite(risk_per_unit):
-                return True
-            if risk_per_unit <= 0:
-                return True
             limits = (
                 self._limits
                 if self._limits_resolver is None
                 else self._limits_resolver(now, symbol=intent.symbol)
             )
+            # 진입 레인과 **같은 자**로 영역을 잰다(S03 단일 R 분모: |사이징 좌표 − 무장 스톱|) —
+            # 사본이 갈라지면 이 게이트가 진입 tick 이 아직 채우려는 심볼을 풀어준다. 이 게이트는
+            # 승인 시점 호가를 쥐고 있지 않으므로 밴드 손실측 끝(E-1 좌표)까지만 반영한다 — 진입
+            # tick 은 거기서 호가를 더 얹으므로 이 판정이 **더 좁고**, 좁은 쪽은 심볼을 계속
+            # 점유하는 보수적 방향이다.
+            risk_per_unit = sizing_risk_per_unit(
+                side=intent.side,
+                entry_reference=float(intent.entry_band.reference),
+                band_low=float(intent.entry_band.low),
+                band_high=float(intent.entry_band.high),
+                armed_stop=stop_price,
+            )
+            if not math.isfinite(mid_price) or not math.isfinite(risk_per_unit):
+                return True
+            if risk_per_unit <= 0:
+                return True
             return entry_region_verdict(
                 side=intent.side,
                 entry_band=intent.entry_band,
                 stop_price=stop_price,
                 risk_per_unit=risk_per_unit,
-                max_fill_risk_drift=limits.max_fill_risk_drift,
+                region_span_mult=self._geometry_policy.reclaim_region_span_mult,
                 confirmed_beyond_band=intent.trigger_evidence.confirmed_beyond_band,
                 mid_price=mid_price,
             ).acceptable
@@ -739,10 +761,10 @@ class ArbiterOpportunityGate:
         intent's own share."""
         # Identical guard + producer parameterization to entry_execution._prepare_and_claim
         # (the SSOT for feasibility assembly) — a drift between the two lanes would let the
-        # arbiter rank on economics the entry tick then re-prices differently.
-        risk_per_unit = abs(intent.entry_band.reference - intent.invalidation.boundary)
-        if not math.isfinite(risk_per_unit) or risk_per_unit <= 0:
-            raise ValueError("intent risk_per_unit must be finite and positive")
+        # arbiter rank on economics the entry tick then re-prices differently. S03: 그 SSOT 는
+        # 이제 스톱 후보 거리(구조 무효화 ∨ 왕복 수수료 하한)이며, arbiter 가 랭킹에 쓰는
+        # ``net_lcb_after_execution_cost`` 도 그 분모의 tail 을 읽는다 — 04 는 논지 R 단위로
+        # 랭킹하고 06 은 무장 R 단위로 판정하던 이원화의 봉합.
         # The SAME hazard-scaled limits the entry tick sizes with (codex S2): a static-limits
         # claim would over-charge heat by up to 2x in a hazard window and starve candidates
         # 06 would in fact allow.
@@ -751,6 +773,12 @@ class ArbiterOpportunityGate:
             if self._limits_resolver is None
             else self._limits_resolver(now, symbol=intent.symbol)
         )
+        risk_per_unit = planning_stop_distance(
+            entry_reference=intent.entry_band.reference,
+            invalidation_price=intent.invalidation.boundary,
+        )
+        if not math.isfinite(risk_per_unit) or risk_per_unit <= 0:
+            raise ValueError("intent risk_per_unit must be finite and positive")
         quote = self._book_source.book_ticker(intent.symbol)
         depth = self._book_source.depth(intent.symbol, self._depth_limit)
         # PIT-honest stamp (codex S0): the depth GET can complete AFTER ``now`` — its
@@ -818,6 +846,16 @@ class ArbiterOpportunityGate:
             # multi-leg fire.
             allocation_frac=(
                 intent.allocation_frac if allocation_frac is None else allocation_frac
+            ),
+            # S03: arbiter 가 비용을 06 과 **같은 자**로 환산해 랭킹하도록 그 자를 실어 보낸다
+            # (승인 시점 호가는 여기서 알 수 없으므로 밴드 손실측 끝 기준 — 06 이 호가로 더
+            # 불리해지면 R 이 커져 비용 배수는 내려가므로, 이 값은 보수적인 쪽이다).
+            risk_per_unit_quote=sizing_risk_per_unit(
+                side=intent.side,
+                entry_reference=intent.entry_band.reference,
+                band_low=intent.entry_band.low,
+                band_high=intent.entry_band.high,
+                armed_stop=intent.invalidation.boundary,
             ),
         )
         return candidate, as_of

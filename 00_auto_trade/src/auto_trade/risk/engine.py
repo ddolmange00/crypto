@@ -9,11 +9,26 @@ from dataclasses import asdict
 from datetime import datetime, timedelta
 from typing import Optional
 
-from auto_trade.entry.execution_policy import EntryExecutionPlan, EntryExecutionRoute
+from auto_trade.entry.execution_policy import (
+    EntryExecutionPlan,
+    EntryExecutionRoute,
+    entry_region_verdict,
+)
 from auto_trade.entry.idempotency import expected_entry_intent_payload_digest
-from auto_trade.entry.models import EntryIntent
+from auto_trade.entry.models import EntryIntent, target_near_edge
+from auto_trade.risk.economic_geometry import (
+    DEFAULT_ENTRY_GEOMETRY_POLICY,
+    BaselineInputs,
+    BaselineLane,
+    BaselinePolicy,
+    EntryGeometryPolicy,
+    GeometryVerdict,
+    sizing_risk_per_unit,
+    solve_economic_geometry,
+)
 from auto_trade.risk.edge_policy import edge_sizing
 from auto_trade.risk.heat import project_heat
+from auto_trade.risk.liquidation import projected_liquidation_price
 from auto_trade.risk.models import (
     PortfolioRiskSnapshot,
     ReservationState,
@@ -28,15 +43,10 @@ from auto_trade.risk.sizing import (
     SizingTrace,
     resolve_leg_sizing,
 )
-from auto_trade.risk.units import fill_risk_drift, risk_geometry
+from auto_trade.risk.units import risk_geometry
 from auto_trade.scenario.edge import EdgeEstimate
 from auto_trade.scenario.feasibility import ExecutionFeasibility
-from auto_trade.scenario.geometry_primitives.structural_target import (
-    StructuralTargetPolicy,
-    target_reward_fraction,
-)
 from auto_trade.scenario.models import LegRole
-from auto_trade.strategy.models import Side
 
 
 #: Passive reservation 의 deadline 뒤 여유(초) — maker deadline(=claim 시 accepted_at +
@@ -49,6 +59,7 @@ _PASSIVE_RESERVATION_GRACE = timedelta(seconds=30)
 
 def _deny(*reasons: str) -> RiskDecision:
     return RiskDecision(False, tuple(reasons))
+
 
 
 def _identity(prefix: str, *parts: object) -> str:
@@ -75,6 +86,7 @@ def evaluate_entry_intent(
     sizing_trace: Optional[SizingTrace] = None,
     execution_plan: Optional[EntryExecutionPlan] = None,
     sizing_reference: Optional[float] = None,
+    geometry_policy: EntryGeometryPolicy = DEFAULT_ENTRY_GEOMETRY_POLICY,
 ) -> RiskDecision:
     """Approve or deny one 05 entry intent (deterministic min-combine).
 
@@ -92,10 +104,90 @@ def evaluate_entry_intent(
     SHORT=best bid). 호출자(entry tick)만이 그 book 을 손에 쥐고 있으므로 주입식이며,
     ``None`` 이면 E-1 밴드 far-edge 좌표로 폴백해 종전과 byte-identical 이다. 주어지면
     두 좌표 중 **손실측으로 더 먼 쪽**만 채택한다(아래 사이징 절) — 단조 fail-closed.
+
+    ``geometry_policy`` (S03) — reclaim 진입 허용영역의 원단 스팬. 강등된
+    ``max_fill_risk_drift`` 가 겸하던 그 기하 역할만 **별도 이름으로** 분리한 것이며(등록 다이얼
+    ``entry.reclaim_region_span_mult``), 강등된 다이얼들(``max_entry_cost_r`` 포함)은
+    ``risk.economic_geometry.BaselinePolicy`` 비교 계산으로만 남는다(DESIGN_V2_REBUILD §15.2).
+
+    판정의 좌표·비용·사유는 전부 :func:`~auto_trade.risk.economic_geometry.
+    solve_economic_geometry` 한 곳에서 나온다 — 04 계획·05 대기·06 승인·07 체결·ADD 레인이
+    같은 계약을 읽게 만드는 지점이다.
     """
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
+    if sizing_reference is not None and (
+        not math.isfinite(sizing_reference) or sizing_reference <= 0
+    ):
+        # 병든 호가로 사이징하느니 거부한다(조용한 폴백 = 거짓 정상 금지). 주의: 06 의 deny 는
+        # entry 레인에서 RISK_DENIED 로 소비돼 레그가 은퇴한다(``app/entry_execution``) — 이 분기가
+        # "재시도" 가 되는 것은 호출자가 그렇게 다룰 때만이다. 현 호출자(entry 레인)는 퇴화 호가를
+        # 사전 검사해 None 을 넘기므로 여기는 도달 불가이며, 새 호출자가 raw 호가를 넘기려면 이
+        # 사유를 BUDGET_HELD 류 비소비 보류로 매핑해야 한다(safety/quant REFUTE S3-1, nemotron S2).
+        return _deny("sizing_reference_unusable")
+    # ── 공통 경제기하 (S03) — 좌표·비용·사유의 단일 산출점 ─────────────────────────────
+    # 옛 레인은 (1) 보상/리스크를 밴드 앵커로 판정하고 **그 뒤** 사이징 좌표를 호가로 옮겼고
+    # (2) 집행 tail 을 생산 분모(논지 R)가 아니라 자기 R(무장 스톱)로 역정규화했다. 둘 다
+    # "같은 거래를 두 자로 재는" 이원화라, 좌표·비용·판정을 한 계산이 산출하게 바꾼다.
+    # ``baseline_inputs`` 는 **옛 정책 재현 전용** 입력이다(구 레인과 같은 tail·같은 스톱 역산으로
+    # 옛 판정을 그대로 다시 계산) — 판정에는 어떤 경로로도 들어가지 않는다.
+    baseline_risk_fraction = None
+    if intent.style in limits.style_base_r:
+        baseline_risk_fraction = edge_sizing(
+            edge, limits, execution_cost_tail_r=feasibility.conservative_cost_tail_r
+        ).risk_fraction
+    passive_limit_price = (
+        execution_plan.limit_price
+        if execution_plan is not None
+        and execution_plan.route is EntryExecutionRoute.PASSIVE_THEN_TAKER
+        else None
+    )
+    geometry = solve_economic_geometry(
+        side=intent.side,
+        entry_reference=intent.entry_band.reference,
+        band_low=intent.entry_band.low,
+        band_high=intent.entry_band.high,
+        invalidation_price=intent.invalidation.boundary,
+        target_near_edge=target_near_edge(intent),
+        execution_cost_tail_r=feasibility.conservative_cost_tail_r,
+        # 사이징 좌표가 승인 시점 adverse 터치일 때 그 위에 더 낼 비용(스프레드 제외 — 이미
+        # 그 좌표에 들어 있다). 시장 이동분은 ``reference ± 전체 tail`` 항이 따로 잰다.
+        touch_to_fill_cost_tail_r=feasibility.touch_to_fill_cost_r,
+        cost_r_denominator_quote=feasibility.r_denominator_quote,
+        # 손익분기는 수수료가 아니라 **왕복 집행 비용**(다리별 수수료 x 지연)으로 잰다 —
+        # 04 목표 하한이 부르는 것과 같은 값 계약(``auto_trade.execution_costs``).
+        cost_rates=limits.cost_rates,
+        sizing_reference=sizing_reference,
+        baseline=BaselinePolicy(
+            min_reward_to_risk=limits.min_reward_to_risk,
+            max_entry_cost_r=limits.max_entry_cost_r,
+            max_fill_risk_drift=limits.max_fill_risk_drift,
+            target_notional_fraction=limits.target_notional_fraction,
+            round_trip_fee_fraction=limits.round_trip_fee_fraction,
+        ),
+        baseline_inputs=BaselineInputs(
+            lane=BaselineLane.ENTRY,
+            risk_fraction=baseline_risk_fraction,
+            passive_limit_price=passive_limit_price,
+            # 옛 레인의 사이징 좌표는 이 호가를 반영했고 passive drift 예산이 그 좌표에서
+            # 나왔다 — 재현에서 빼면 옛 구현이 통과시킨 drift 가 거부로 기록된다(교정 2차 6).
+            approval_quote=sizing_reference,
+        ),
+    )
+    # 평가자산 W 는 사이징 결과가 아니라 **판정 입력**이다 — 여기서 결속해야 아래 사전 거부
+    # (``kill_entries`` 등)로 나가는 행도 명목/W · 위험/W 의 분모를 갖는다(교정 3차 D).
+    geometry = geometry.with_equity(portfolio.equity)
+    # 엣지 LCB 는 **R 단위**를 먹으므로 생산 분모에서 **이 거래의 단일 R**(= 수량이 나누는 거리)로
+    # 환산해 넘긴다((b) + Codex S1). 판정 앵커 기준 R(더 큰 쪽)로 환산하면 같은 비용이 더 작은
+    # R 배수로 보여, 수량이 실제로 감수하는 위험 대비 비용을 과소평가한다.
+    execution_cost_tail_r = (
+        feasibility.cost_tail_r_for(geometry.risk_per_unit_quote)
+        if geometry.risk_per_unit_quote > 0
+        else feasibility.conservative_cost_tail_r
+    )
     reasons = []
+    if geometry.verdict is GeometryVerdict.INVALID:
+        reasons.extend(geometry.reasons)
     if intent.payload_digest != expected_entry_intent_payload_digest(intent):
         reasons.append("intent_payload_digest_mismatch")
     active_reservation_states = ACTIVE_RESERVATION_STATES
@@ -123,9 +215,7 @@ def evaluate_entry_intent(
         reasons.append("risk_style_unconfigured")
     if feasibility.scenario_id != intent.scenario_id or not feasibility.usable(now):
         reasons.append("execution_not_feasible")
-    current_net_r_lcb = edge.net_lcb_after_execution_cost(
-        feasibility.conservative_cost_tail_r
-    )
+    current_net_r_lcb = edge.net_lcb_after_execution_cost(execution_cost_tail_r)
     if edge.graduated:
         if current_net_r_lcb <= 0:
             reasons.append("edge_not_selectable_after_current_cost")
@@ -200,225 +290,61 @@ def evaluate_entry_intent(
     if heat.unknown_reason:
         reasons.append(heat.unknown_reason.split(":", 1)[0])
     if reasons:
-        return _deny(*reasons)
+        # 거부에도 기하를 싣는다 — "왜 거부됐나"를 좌표로 설명할 수 있어야 09 원장·데스크가
+        # ``geometry.baseline`` 으로 "옛 정책 대비" 비교를 셀 수 있다.
+        return RiskDecision(False, tuple(reasons), geometry=geometry)
 
-    # PROTECTIVE STOP FROM THE SIZE POLICY (대표님 2026-07-21 — sizing direction inverted).
-    # The thesis invalidation stays on the intent (it governs THESIS death in 08 manage) but it is no
-    # longer the mechanical stop: driving the stop from it let a tight invalidation buy an enormous
-    # notional and then die to ordinary noise. Position size is now the policy variable and the stop
-    # width follows: ``stop_fraction = risk_fraction / target_notional_fraction``. Feeding THAT into
-    # the unchanged ``quantity = risk_cash / stop_distance`` reproduces the target notional exactly,
-    # so every cap below still applies on top (as a safety net, not the binding constraint).
-    # ``edge_sizing`` is pure, so calling it here and again inside ``resolve_leg_sizing`` is
-    # consistent by construction (one formula, no forked risk fraction).
-    policy_risk_fraction = edge_sizing(
-        edge, limits, execution_cost_tail_r=feasibility.conservative_cost_tail_r
-    ).risk_fraction
-    if policy_risk_fraction <= 0:
-        return _deny("edge_not_selectable")
-    if limits.target_notional_fraction <= 0:
-        return _deny("notional_policy_unusable")
-    policy_stop_fraction = policy_risk_fraction / limits.target_notional_fraction
-    if not math.isfinite(policy_stop_fraction) or not 0 < policy_stop_fraction < 1:
-        return _deny("notional_policy_unusable")
-    entry_reference = intent.entry_band.reference
-    # WIDER OF THE TWO. The policy stop is a FLOOR, not a replacement: a razor-thin thesis
-    # invalidation must not buy a huge position (the 2026-07-21 disaster), but a thesis whose
-    # invalidation sits FARTHER away must not be stopped out while it is still valid either — that
-    # is the very "좋은 자리인데 스탑이 가까워 바로 털린다" failure, just from the other side. Taking
-    # the max honours both: the floor caps the position (notional = risk/stop <= the policy target,
-    # so the policy notional becomes a CEILING), and a wide invalidation simply sizes smaller.
-    invalidation_fraction = (
-        abs(entry_reference - intent.invalidation.boundary) / entry_reference
-    )
-    stop_fraction = max(policy_stop_fraction, invalidation_fraction)
-    if not math.isfinite(stop_fraction) or not 0 < stop_fraction < 1:
-        return _deny("notional_policy_unusable")
-    protective_stop = (
-        entry_reference * (1.0 - stop_fraction)
-        if intent.side is Side.LONG
-        else entry_reference * (1.0 + stop_fraction)
-    )
-
-    # FINAL TARGET FEE FLOOR (defence in depth). Materialization protects newly-created
-    # candidates, but durable scenarios/intents may predate that policy and are intentionally
-    # deserialized without rewriting their evidence. 06 is the last universal risk-increase gate,
-    # and already owns the resolved runtime fee through ``limits``. Re-check here so a restart can
-    # never revive an old sub-fee target.
-    #
-    # The entry estimate is adverse in two independent ways: the worst edge of the declared band,
-    # and the current feasibility tail converted back from R into quote-price distance. Taking the
-    # worse of those two covers a fresh book that has moved past the birth-frame band without
-    # pretending the eventual fill is known. Targetless signal-exit policies have no price target
-    # to test and continue through the existing hard-stop/edge gates.
-    #
-    # ONE R FOR THE WHOLE GATE (2026-09-05 quant REFUTE S1-2). The tail's R->price conversion uses
-    # the stop this engine ARMS (``|reference - protective_stop|`` = ``stop_fraction x reference``),
-    # not the blueprint's thesis invalidation. Whenever the policy floor is the binding stop (the
-    # common thin-invalidation case) the invalidation distance UNDERSTATES R, which shrank the
-    # tail in price and let a too-close target look far enough. The ADD lane
-    # (``risk/management.py``) already converts against the armed ``position.current_stop``; the
-    # two 06 lanes now measure R the same way. Because ``stop_fraction >= invalidation_fraction``
-    # this only ever moves ``adverse_entry`` further from the target — the gates below tighten or
-    # stay, never loosen.
-    if intent.payoff.targets:
-        risk_per_unit = abs(entry_reference - protective_stop)
-        execution_tail_price = feasibility.conservative_cost_tail_r * risk_per_unit
-        if intent.side is Side.LONG:
-            adverse_entry = max(
-                intent.entry_band.high,
-                entry_reference + execution_tail_price,
-            )
-            target_near_edge = intent.payoff.targets[0].band.low
-        else:
-            adverse_entry = min(
-                intent.entry_band.low,
-                entry_reference - execution_tail_price,
-            )
-            target_near_edge = intent.payoff.targets[0].band.high
-        target_policy = StructuralTargetPolicy(
-            round_trip_fee_fraction=limits.round_trip_fee_fraction,
-            max_cost_to_reward=limits.max_entry_cost_r,
-        )
-        target_reward = target_reward_fraction(
-            entry_price=adverse_entry,
-            target_near_edge=target_near_edge,
-            side=intent.side,
-        )
-        if target_reward < target_policy.min_target_reward_fraction:
-            return _deny("target_reward_under_fee_floor")
-        # REWARD-TO-RISK FLOOR (2026-09-05, 2 렌즈 독립 감사 동일 지목 S1). Both fee floors in this
-        # engine are ONE-SIDED — each prices the fee against a single leg of the geometry — so until
-        # now nothing compared the two legs to EACH OTHER. A target worth the bare 0.303% cost floor
-        # against the 1.00% stop this engine arms cleared both and was still a structural loser
-        # (RR 0.30), and the calibration gate that would normally price it
-        # (``economically_selectable``) is skipped for ungraduated cells, i.e. for the whole
-        # bootstrap phase. See ``RiskLimits.min_reward_to_risk`` for the prior's derivation.
-        #
-        # BOTH LEGS ON THE SAME ANCHOR (quant REFUTE S1-1, same day). The first cut divided a reward
-        # measured from the ADVERSE entry by a stop measured from the REFERENCE; with
-        # ``d = (adverse - reference) / adverse`` that ratio overstates the true RR by
-        # ``d / stop_fraction - d`` — ~30% at a 30 bps execution tail against a 1% stop, so the
-        # declared 1.2 floor was really ~0.93. Reward and risk are now both distances from the
-        # adverse entry: ``(target - adverse) / (adverse - protective_stop)``. An adverse entry that
-        # has already reached (or crossed) the stop has no risk leg to divide by and is denied under
-        # the same reason — a trade whose expected worst fill is at its own stop is not a trade.
-        # Mirrored for SHORT via the signed distances below.
-        # A targetless signal-exit intent has no reward to divide and passes untouched, exactly as it
-        # does at the target fee floor.
-        if intent.side is Side.LONG:
-            reward_distance = target_near_edge - adverse_entry
-            risk_distance = adverse_entry - protective_stop
-        else:
-            reward_distance = adverse_entry - target_near_edge
-            risk_distance = protective_stop - adverse_entry
-        if (
-            not math.isfinite(risk_distance)
-            or risk_distance <= 0.0
-            or reward_distance / risk_distance < limits.min_reward_to_risk
-        ):
-            return _deny("reward_to_risk_below_floor")
-    # WORST-FILL SIZING COORDINATE (E-1, 2026-09-03 라이브 부검). 06 은 승인 뒤 수량을 다시
-    # 계산하지 않고, 보호주문은 위에서 정한 ``protective_stop`` 그 가격에 무장된다 — 그러니
-    # 밴드 한가운데(reference)로 사이징하면 "가장 운 좋은 체결"의 리스크를 예산으로 삼는 셈이다.
-    # 실측(2026-09-03 ETH 숏): reference 2383.295 로 승인돼 2374.4325 에 체결됐고 stop 2407.128
-    # 이 고정이라 계획 100.24 USDT 예산에 실제 137.52 USDT 를 실었다(``fill_risk_drift`` 1.372).
-    # ADD 레인은 처음부터 손실측 밴드 극단으로 사이징해 왔다(``risk/management._worst_fill_price``
-    # F2) — 진입 레인에만 없던 반쪽을 여기서 맞춘다. 스톱에서 **가장 먼** 밴드 가장자리
-    # (LONG=상단·SHORT=하단; ``PriceBand`` 가 ``low <= reference <= high`` 를 보장하므로
-    # max/min 은 방어적 표현이다)로 사이징하면 "밴드 안 어디서 체결돼도 리스크 <= 예산"이
-    # 불변식이 되고, ``max_fill_risk_drift`` 는 사후 청소부가 아니라 밴드 **밖** 체결만 잡는
-    # 상한으로 돌아간다.
-    #
-    # 이것이 드리프트의 **전부는 아니다**(범위 정직화 — 위 ETH 건의 시나리오 행은 이미 reap 되어
-    # 그 체결이 자기 밴드 안이었는지는 미확인이다). 시나리오가 남아 있던 3건(2026-09-03
-    # 08:46~09:00 BTC/ETH 숏 · BNB 롱)은 셋 다 자기 밴드 **밖**에서 체결됐고, 밴드 폭 자체가
-    # 6.8~13.2 bps 로 관측 드리프트(5~37 bps)보다 작다. 게다가 그 숏 2건은 ``reference ==
-    # band.low`` (이미 손실측 끝)라 이 좌표가 아무것도 바꾸지 않는다 — 레벨 모양이 정하는
-    # 것이지 규칙이 아니다. 밴드 밖 체결을 허용하는 쪽은 closed-reclaim 트리거의 확장 영역
-    # (``stop -/+ max_fill_risk_drift x 예산``)이고, 그 성분은 이 좌표가 아니라 그 영역 정의가
-    # 소유한다(후속 판정 대상).
-    # 이 좌표는 사이징 전용이다 — ``protective_stop`` 은 논지/정책 기하가 소유하므로 움직이지
-    # 않고, 따라서 이 변경은 수량을 **줄이는** 방향으로만 작동한다. 퇴화 밴드
-    # (low == high == reference)에서는 좌표가 reference 와 같아 종전과 byte-identical 이다.
-    band_sizing_edge = (
-        max(entry_reference, intent.entry_band.high)
-        if intent.side is Side.LONG
-        else min(entry_reference, intent.entry_band.low)
-    )
-    # E-4 — 승인 시점 ADVERSE TOP-OF-BOOK 을 사이징 좌표로 (2026-09-03 실측 후속 판정).
-    # E-1 이 남긴 결론: 드리프트의 지배 성분은 "밴드 안 어디서 체결됐나"가 아니라 **승인->체결
-    # 사이의 시장 변위**였다(시나리오가 보존돼 있던 진입 3건은 셋 다 자기 밴드 밖에서 체결).
-    # 밴드는 "가격이 여기로 와야 유효하다"는 04 의 논지 좌표이지 체결가의 추정치가 아니다 —
-    # 시장가 테이커의 기대 체결가는 **지금 이 순간 우리가 지불할 호가**(LONG=best ask,
-    # SHORT=best bid)다. 그것으로 예산을 잡으면 남는 drift 는 호가 walk + 지연(수 bps)뿐이라
-    # 체계 성분이 사라지고, ``max_fill_risk_drift`` 는 그 잔차만 재는 상한으로 돌아간다.
-    #
-    # 대안이었던 "허용 영역 far edge(``stop -/+ cap x 예산``)로 사이징"은 기각했다 —
-    # 그 좌표는 실제로 체결될 자리가 아니라 **거부선**이라, 채택하면 전 reclaim 로스터가
-    # 최대 1.8배 과소 사이징된다(리스크를 줄이는 게 아니라 알파를 버리는 것).
-    #
-    # 단조 fail-closed: 두 좌표 중 손실측으로 **더 먼 쪽**만 쓴다. top-of-book 이 밴드 안쪽에
-    # 있어도 E-1 좌표보다 완화되지 않는다 — 호가는 승인 다음 순간 밴드 끝까지 되돌아갈 수
-    # 있고 그 체결도 여전히 허용 영역 안이기 때문이다.
-    # 지연 보정(``latency_adverse_move_bps``)은 **일부러 빼둔다**: 그 몫까지 예산에 미리 넣으면
-    # ``fill_risk_drift`` 가 구조적으로 1.0 에 붙어 잔차 관측력이 죽는다.
-    sizing_entry = band_sizing_edge
-    if sizing_reference is not None:
-        if not math.isfinite(sizing_reference) or sizing_reference <= 0:
-            # 병든 호가로 사이징하느니 거부한다(조용한 폴백 = 거짓 정상 금지). 주의: 06 의 deny 는
-            # entry 레인에서 RISK_DENIED 로 소비돼 레그가 은퇴한다(``app/entry_execution``) — 이 분기가
-            # "재시도" 가 되는 것은 호출자가 그렇게 다룰 때만이다. 현 호출자(entry 레인)는 퇴화 호가를
-            # 사전 검사해 None 을 넘기므로 여기는 도달 불가이며, 새 호출자가 raw 호가를 넘기려면 이
-            # 사유를 BUDGET_HELD 류 비소비 보류로 매핑해야 한다(safety/quant REFUTE S3-1, nemotron S2).
-            return _deny("sizing_reference_unusable")
-        sizing_entry = (
-            max(band_sizing_edge, sizing_reference)
-            if intent.side is Side.LONG
-            else min(band_sizing_edge, sizing_reference)
-        )
-    geometry = risk_geometry(
-        entry_price=sizing_entry,
-        stop_price=protective_stop,
+    # ── 스톱 후보 -> 사이징 좌표 (S03) ────────────────────────────────────────────────
+    # 위 ``solve_economic_geometry`` 가 이미 다음을 확정했다:
+    #   * ``armed_stop``  = 도면의 구조 무효화(∧ 노이즈 완충) 경계 **그 자체**
+    #   * ``sizing_entry``= 밴드 손실측 끝 ∨ 승인 시점 adverse 호가 (단조 fail-closed)
+    #   * ``adverse_entry``= 보상 판정 앵커 — 정의상 ``sizing_entry`` 보다 관대할 수 없다
+    # 위험 비율은 더 이상 스톱을 정하지 않는다(§15.4 R4). **비용도 스톱을 넓히지 않는다** —
+    # 스톱은 논지 기하 소유이고, 감당 못 할 비용은 더 먼 스톱이 아니라 하지 말아야 할 거래다.
+    # 스톱이 먼저 서고 그 위에서 수량·명목·레버리지·증거금·heat 를 min-combine 이 **동시에**
+    # 푼다 — 캡이 물리면 그것이 곧 공동 해다. 얇은 무효화는 스톱이 그대로인 채 명목가만 커지고,
+    # 그것을 잡는 것은 min-combine 의 캡들과 먼지 바닥(``size_below_economic_floor``)이다.
+    risk_geo = risk_geometry(
+        entry_price=geometry.sizing_entry,
+        stop_price=geometry.armed_stop,
         side=intent.side,
     )
-    # A passive limit is known before 06 approves quantity, unlike a later taker fill.
-    # Apply the same unit-risk multiple used by the fill-time gate now: accepting a
-    # resting price that already exceeds the cap would knowingly reserve too much risk,
-    # and the tape consumer cannot reject that fill after it becomes durable fact.
+    # maker 대기도 같은 계약을 읽는다 (S03 항목 5). resting 지정가는 06 이 수량을 승인하기 전에
+    # 이미 알려진 가격이므로, 그 가격이 05 의 **유효 가격 영역** 밖이면 지금 거부한다 — 옛
+    # ``passive_limit_risk_drift_exceeded`` 는 강등된 drift 다이얼을 읽었고, E-4 사이징 좌표
+    # 도입 뒤에는 join 가격이 항상 밴드 안쪽이라 구조적으로 도달 불가능한 게이트였다.
     if (
         execution_plan is not None
         and execution_plan.route is EntryExecutionRoute.PASSIVE_THEN_TAKER
         and execution_plan.limit_price is not None
-        and fill_risk_drift(
-            fill_price=execution_plan.limit_price,
-            stop_price=protective_stop,
-            budgeted_risk_per_unit=geometry.stop_distance_quote,
-        )
-        > limits.max_fill_risk_drift
     ):
-        return _deny("passive_limit_risk_drift_exceeded")
-    # STRUCTURAL FEE FLOOR — deny a trade whose round trip costs more than
-    # ``limits.max_entry_cost_r`` of the risk it takes. Sizing is risk_cash / stop_distance, so the
-    # cost in R is fee_fraction / stop_fraction and is independent of risk_cash: a stop tighter than
-    # ``round_trip_fee_fraction / max_entry_cost_r`` cannot pay for its own execution no matter how
-    # the position is sized. This is pure geometry, so unlike ``economically_selectable`` (skipped for
-    # ungraduated cells) it protects the BOOTSTRAP phase — the window where the account is funding the
-    # very data the calibration needs. See RiskLimits.max_entry_cost_r for the live post-mortem.
-    #
-    # E-1 NOTE: this gate keeps the REFERENCE-anchored ``stop_fraction`` (not ``geometry``'s
-    # adverse-anchored one) — byte-identical to the pre-E-1 lane. The two are not
-    # interchangeable: the realized cost multiple is ``fee / (|fill - stop| / fill)``, which is
-    # LARGEST at the band edge NEAREST the stop, so the adverse coordinate is the optimistic end
-    # of that range. Reading the gate off ``geometry`` would silently LOOSEN a fee floor that
-    # exists to keep the bootstrap phase solvent, so the sizing coordinate deliberately does not
-    # propagate here.
-    if limits.round_trip_fee_fraction > 0 and limits.max_entry_cost_r > 0:
-        entry_cost_r = limits.round_trip_fee_fraction / stop_fraction
-        if entry_cost_r > limits.max_entry_cost_r:
-            return _deny("entry_cost_over_fee_floor")
+        resting_region = entry_region_verdict(
+            side=intent.side,
+            entry_band=intent.entry_band,
+            stop_price=geometry.armed_stop,
+            # 진입 tick 의 pre-claim 게이트·체결 fence 와 **같은 자**: 선언 기하만으로 정해지는
+            # |밴드 손실측 끝 − 무장 스톱| (S03, quant REFUTE S3-3). 승인 시점 호가를 넣으면
+            # 쫓아간 만큼 영역이 넓어지는 자기참조가 된다.
+            risk_per_unit=sizing_risk_per_unit(
+                side=intent.side,
+                entry_reference=intent.entry_band.reference,
+                band_low=intent.entry_band.low,
+                band_high=intent.entry_band.high,
+                armed_stop=geometry.armed_stop,
+            ),
+            region_span_mult=geometry_policy.reclaim_region_span_mult,
+            confirmed_beyond_band=intent.trigger_evidence.confirmed_beyond_band,
+            mid_price=execution_plan.limit_price,
+            crossing_price=execution_plan.limit_price,
+        )
+        if not resting_region.acceptable:
+            return RiskDecision(
+                False, ("passive_limit_outside_entry_region",), geometry=geometry
+            )
+
     resolved = resolve_leg_sizing(
-        geometry=geometry,
+        geometry=risk_geo,
+        execution_cost_tail_r=execution_cost_tail_r,
         symbol=intent.symbol,
         allocation_frac=intent.allocation_frac,
         reservation_group_id=intent.reservation_group_id,
@@ -433,7 +359,25 @@ def evaluate_entry_intent(
         trace=sizing_trace,
     )
     if isinstance(resolved, str):
-        return _deny(resolved)
+        return RiskDecision(False, (resolved,), geometry=geometry)
+    # 수량까지 같은 계약에 결속한다 — 가격·수량·비용이 한 레코드에서 나온다.
+    # 자원 좌표까지 같은 레코드에 싣는다(교정 2차 7) — 레버리지 · 증거금 · 청산가가 있어야
+    # census 가 명목/W · 위험/W · 청산 여유를 **이 행 하나로** 재현한다(W 는 위에서 이미 결속).
+    # ENTRY 는 자기 정체의 포지션 위에 얹지 않으므로 합산 청산가는 없다 — 레그 단독이 곧 포지션.
+    geometry = geometry.with_sizing(
+        quantity=resolved.quantity,
+        notional_quote=resolved.notional,
+        risk_cash_quote=resolved.risk_cash,
+        leverage=float(resolved.leverage),
+        initial_margin_quote=resolved.initial_margin,
+        liquidation_price=projected_liquidation_price(
+            side=intent.side,
+            entry_price=risk_geo.entry_price,
+            quantity=resolved.quantity,
+            margin=resolved.initial_margin,
+            bracket_mmr=bracket.maintenance_margin_rate,
+        ),
+    )
 
     reservation_id = _identity(
         "reservation", intent.intent_id, intent.payload_digest, portfolio.version
@@ -501,8 +445,8 @@ def evaluate_entry_intent(
         symbol=intent.symbol,
         side=intent.side,
         leg_id=intent.leg_id,
-        approved_entry_price=geometry.entry_price,
-        stop_price=geometry.stop_price,
+        approved_entry_price=risk_geo.entry_price,
+        stop_price=risk_geo.stop_price,
         quantity=resolved.quantity,
         notional=resolved.notional,
         risk_cash=resolved.risk_cash,
@@ -512,9 +456,10 @@ def evaluate_entry_intent(
         constraint_bindings=resolved.bindings,
         issued_at=now,
         expires_at=expiry,
-        policy_version="style-band-edge-gated-heat-budget-v4",
+        policy_version="economic-geometry-min-combine-v5",
+        geometry_digest=geometry.digest(),
     )
-    return RiskDecision(True, (), approval, reservation)
+    return RiskDecision(True, (), approval, reservation, geometry=geometry)
 
 
 __all__ = ["evaluate_entry_intent"]

@@ -38,6 +38,7 @@ def _feasibility(scenario_id, **overrides):
         "cancel_risk": 0.1,
         "quality": FeasibilityQuality.VALID,
         "provenance": ("book:frame-1",),
+        "r_denominator_quote": 1.0,
     }
     values.update(overrides)
     return ExecutionFeasibility(**values)
@@ -380,3 +381,50 @@ def test_unknown_heat_defer_carries_the_producers_own_diagnosis() -> None:
         "heat_budget_unavailable:portfolio_heat_unknown_stop:"
         "scenario-abc:leg1:ETHUSDT:short"
     )
+
+
+def test_the_arbiter_ranks_cost_in_the_r_the_approval_will_divide_by():
+    """S03 검수 반영(항목 3) — 04 랭킹과 06 판정이 **같은 R 단위**의 비용을 읽는다.
+
+    tail 은 생산 분모(논지 R)로 정규화된 무차원 수다. 04 가 그 숫자를 그대로 읽고 06 은 자기
+    R(= 수량이 나누는 거리)로 환산해 읽으면, 두 층은 같은 후보를 다른 비용으로 평가한다 —
+    04 가 고른 순서와 06 이 실제로 승인하는 순서가 갈라지는 자리다.
+
+    여기서는 같은 tail·같은 엣지를 가진 두 후보에 **다른 자**를 실어 순서가 그 자에 반응하는지를
+    잠근다: 자가 2 배면 같은 금액의 비용이 절반 R 이라 net LCB 가 높아 먼저 선택돼야 한다.
+    """
+    # 엣지 자신의 ``cost_r_tail`` 이 두 환산값보다 크면 ``net_lcb_after_execution_cost`` 의
+    # ``max`` 가 그것을 먹어 자의 차이가 보이지 않는다 — 그 축을 0 으로 두고 호가 비용만 남긴다.
+    cheap_edge = dict(cost_r_tail=0.0, funding_r=0.0, cost_r=0.0, net_mean=0.7)
+    wide = _candidate(
+        "wide", edge=_edge("wide", **cheap_edge), risk_per_unit_quote=2.0
+    )
+    narrow = _candidate(
+        "narrow", edge=_edge("narrow", **cheap_edge), risk_per_unit_quote=1.0
+    )
+    assert wide.risk_per_unit_quote == pytest.approx(2.0)
+
+    # 랭킹 키는 net LCB 내림차순이다(튜플 첫 원소가 음수 LCB) — 자가 큰 쪽이 비용을 적게 읽어
+    # 먼저 온다. ``decide`` 의 선택 **집합**은 heat/충돌이 함께 정하므로 여기서는 순서 계약만 본다.
+    assert OpportunityArbiter._rank(wide) < OpportunityArbiter._rank(narrow)
+    assert OpportunityArbiter._rank(wide)[0] == pytest.approx(
+        -wide.edge.net_lcb_after_execution_cost(
+            wide.feasibility.cost_tail_r_for(2.0)
+        )
+    )
+    assert OpportunityArbiter._rank(narrow)[0] == pytest.approx(
+        -narrow.edge.net_lcb_after_execution_cost(
+            narrow.feasibility.cost_tail_r_for(1.0)
+        )
+    )
+
+    # 자를 싣지 않은 후보는 종전대로 생산 분모 단위로 랭킹한다(도구·단위테스트 호환).
+    plain = _candidate("plain")
+    assert plain.risk_per_unit_quote is None
+    assert OpportunityArbiter._rank(plain)[0] == pytest.approx(
+        -plain.edge.net_lcb_after_execution_cost(
+            plain.feasibility.conservative_cost_tail_r
+        )
+    )
+    with pytest.raises(ValueError, match="risk_per_unit_quote"):
+        _candidate("bad", risk_per_unit_quote=0.0)

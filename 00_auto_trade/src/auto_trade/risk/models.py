@@ -10,6 +10,8 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Mapping, Optional, Tuple
 
+from auto_trade.execution_costs import RoundTripCostRates
+from auto_trade.risk.economic_geometry import EconomicGeometry
 from auto_trade.strategy.models import Side
 
 
@@ -73,6 +75,14 @@ class RiskLimits:
     max_daily_loss_fraction: float = 0.05
     # ``max_drawdown_fraction`` 는 2026-08-04 은퇴 — 전기간 고점 대비 낙폭 게이트는 해제 불가능한
     # 영구 잠금이었다(infra/kill.py 은퇴 주석 참조). 일 단위 제동 = max_daily_loss_fraction 이 소유.
+    # ── 아래 4 다이얼은 S03(2026-09-08)에서 **게이트 자격을 잃었다** (DESIGN_V2_REBUILD §15.2:
+    # "대표님이 정한 수치 계약은 구속 해제 — 이들은 제약이 아니라 설계 변수다"). 값은 남아 있고
+    # 다이얼 파일에서 계속 조정되지만, 진입/ADD 판정 분기는 더 이상 읽지 않는다. 소비처는
+    # ``risk.economic_geometry.BaselinePolicy`` 하나 — "옛 정책이었다면 어떻게 됐나"를 09 원장에
+    # 남기는 비교 계산이다. 판정을 실제로 하는 것은 **순보상 > 0**(목표에 정확히 도달해도 왕복
+    # 비용을 못 갚으면 거래가 아니다)과 캘리브레이션 엣지 LCB 뿐이며, 비용의 R 배수(``cost_r``)는
+    # 기록값이지 하한이 아니다 — 비용/스톱 비율은 분포의 부호를 결정하지 못한다(Codex 반례:
+    # ``cost_r = 2`` 인데 +18R/-3R 이면 기대 로그 성장은 양수다). ────────────────────────────
     # STRUCTURAL FEE FLOOR (2026-07-21 live post-mortem). Sizing is
     # ``quantity = risk_cash / stop_distance``, so a tight stop buys a LARGE notional — and fees
     # scale with notional while the risk budget does not. The round-trip cost expressed in R is
@@ -92,11 +102,18 @@ class RiskLimits:
     # (-$441 of -$541) while still admitting 14 of 32 trades, and it is deliberately the looser of
     # the two best cells (0.25 scored marginally better on that single day) to avoid overfitting one
     # session and to keep the bootstrap sample flowing.
+    # S03 강등: 이 값이 내던 ``entry_cost_over_fee_floor`` 거부는 폐지됐다. 비용 대 스톱 비율에
+    # 임계를 두는 것 자체가 폐지된 것이며(그 비율은 승패 분포의 부호를 모른다), 남은 배제 조건은
+    # 순보상 > 0 하나다 — 옛 0.33 이 무엇을 거부했을지는 ``geometry.baseline.would_deny`` 로
+    # 계측된다. **04 목표 하한도 이 값을 더 이상 읽지 않는다**(S03 교정 2차 — 그 배수가 목표
+    # 선택에서 실제 진입을 DEFER 로 막고 있었다: Codex REFUTE R2 항목 1). 사다리 rung 배수도
+    # 교정 3차에서 폐지됐다(``ladder.LadderConfig`` — rung 실익은 06 ADD 레인이 판정한다).
+    # 여기 남은 소비자: baseline 비교 · 08 ``PayoffConfig.min_stop_fee_mult``.
     max_entry_cost_r: float = 0.33
     # MINIMUM REWARD-TO-RISK (2026-09-05 게이트 감사 — 2 렌즈 독립 감사가 동일 지목, S1). The two
-    # economic gates that existed are each ONE-SIDED: ``max_entry_cost_r`` prices the FEE against the
-    # STOP, and ``StructuralTargetPolicy.min_target_reward_fraction`` prices the FEE against the
-    # TARGET. Neither compares the two legs to EACH OTHER, so a trade whose target is worth 0.303% of
+    # economic gates that existed are each ONE-SIDED: ``max_entry_cost_r`` priced the FEE against the
+    # STOP, and the 04 target floor priced the FEE against the TARGET (that floor is now the
+    # direction-specific BREAK-EVEN, ``StructuralTargetPolicy.min_cost_recovery_reward_fraction_for``). Neither compares the two legs to EACH OTHER, so a trade whose target is worth 0.303% of
     # price while the stop this engine actually arms is 1.00% wide (the shipped scalp/day policy stop)
     # clears BOTH and is still a structural loser at RR 0.30. Nothing downstream caught it either:
     # ``economically_selectable`` (``risk/edge_policy``) is SKIPPED for UNGRADUATED cells, i.e. for
@@ -112,6 +129,8 @@ class RiskLimits:
     # net loser by exactly that cost. 1.2 keeps a thin positive margin without claiming a measured
     # optimum. Forward-reweight target = the realized RR distribution in the 09 ledger (planned
     # reward vs realized risk per closed trade); until that exists this stays an unmeasured prior.
+    # S03 강등: ``reward_to_risk_below_floor`` 거부는 폐지됐다(§15.2 — 1.2 는 측정값이 아니라
+    # prior 였고, 위 주석의 유도도 그렇게 적고 있다). 남은 소비자 = baseline 비교뿐이다.
     min_reward_to_risk: float = 1.2
     # SIZING DIRECTION (대표님 2026-07-21): position size is the POLICY variable and the stop width
     # FOLLOWS it — not the other way round. The old direction (stop width -> size, i.e.
@@ -132,14 +151,28 @@ class RiskLimits:
     # governs THESIS death (08 manage exits on a confirmed structural break), while this stop is the
     # maximum loss allowed for the attempt. Manage tightens it later (``enforce_no_retreat`` already
     # permits only tightening), which is the "일단 널널하게 주고 상황 보며 조인다" design.
+    # S03 강등: 위 "위험 비율이 스톱을 정한다" 구조는 폐지됐다(§15.4 R4 — 그 방향은 성장 최적
+    # 사이징의 전제를 깬다). 스톱은 **구조 무효화∧노이즈 완충 경계 그 자체**가 정하고(비용도 그
+    # 좌표를 넓히지 않는다), 위험 비율은 그 위에서 수량만 정한다. 남은 소비자 = baseline 비교뿐이다.
     target_notional_fraction: float = 1.0
     # Round-trip taker FEE as a fraction of notional. Default mirrors ``app.fees``
     # (DEFAULT_TAKER_FEE_RATE 0.0005 x 2 sides); composition overrides it from that same resolved
     # SSOT so the gate always prices the fee the shadow ledger actually charges (no dual source).
-    # Fees only — latency slippage is priced separately (``app.fees.resolve_round_trip_cost_
-    # fraction``) and is NOT added here: this gate's job is the fee/stop ratio, while execution
-    # tail cost is owned by 04 feasibility. Adding it in both places would double-count.
+    # Fees only — latency slippage is carried by ``latency_leg_cost_fraction`` below and the two
+    # are summed ONCE in ``round_trip_cost_fraction``; execution book cost (spread/impact/gap) is
+    # owned by 04 feasibility. Each of the three enters the economics exactly once.
     round_trip_fee_fraction: float = 0.0010
+    # LATENCY SLIPPAGE PER LEG (S03, quant REFUTE S1-1). A shadow taker fill moves the price against
+    # us by ``execution.latency_adverse_move_bps`` on EVERY leg (``execute.shadow.
+    # simulate_aggressive_fill`` and ``simulate_protective_triggers``), so a break-even priced on
+    # fees alone is a deterministic loser by 2 lambda. The 08 manage lane already prices the FULL
+    # round trip (``app.fees.resolve_round_trip_cost_fraction`` -> ``PayoffConfig.round_trip_cost``);
+    # this field is what lets 06/ADD price the same trip. The default mirrors ``app.fees.
+    # DEFAULT_LATENCY_ADVERSE_MOVE_BPS`` (1 bp) — the layer cannot import ``app`` (risk -> app would
+    # invert the composition direction), so the equality is LOCKED BY TEST
+    # (``tests/auto_trade/app/test_bootstrap_runtime.py``), not by a shared constant, exactly as the
+    # fee default is. Composition overrides it from the resolved dial.
+    latency_leg_cost_fraction: float = 0.0001
     max_portfolio_age_seconds: float = 10.0
     # MINIMUM MEANINGFUL ADD (ADD-1 2026-07-27 live post-mortem). The venue minimum alone does not
     # stop a pointless scale-in: with a $5-50 ``min_notional`` the runtime filled 15 ADDs into ONE
@@ -210,7 +243,49 @@ class RiskLimits:
     # so the gated ratio is adverse-anchored while the numbers above describe the reference-anchored
     # distribution (n=193). 1.8 is therefore an UNMEASURED carry-over until the live residual (book
     # walk + latency only) is re-measured; the cash bound it enforces (loss ≤ 1.8R) is unchanged.
+    # S03 강등: 체결 시 ``entry_risk_drift_exceeded_at_fill`` / ``add_risk_drift_exceeded_at_fill``
+    # 거부는 폐지됐다 — 실현 체결의 판정은 "그 좌표에서 왕복 비용을 갚는가"(경제기하 재해)로
+    # 바뀐다. 이 다이얼이 **진입 허용영역의 원단 스팬**으로도 쓰이던 이중 역할은
+    # ``EntryGeometryPolicy.reclaim_region_span_mult`` 로 분리했다(강등이 영역을 조용히 바꾸지
+    # 않게). 남은 소비자 = baseline 비교 · passive 지정가 사전 점검(승인 전이라 소비되는 거부가
+    # 아니다).
     max_fill_risk_drift: float = 1.8
+
+    @property
+    def round_trip_cost_fraction(self) -> float:
+        """왕복 **집행 비용** = 수수료 + 양 다리 지연 슬리피지 (S03 경제기하가 먹는 그 값).
+
+        ``app.fees.resolve_round_trip_cost_fraction`` 과 같은 합이며(그쪽은 config 에서 해석,
+        여기는 이미 해석된 ``limits`` 에서 합산 — 값은 하나) 06/ADD 의 손익분기가 이것을 쓴다.
+        수수료만으로 손익분기를 재면 ref 100 에서 진짜 왕복 0.12% 를 0.10% 로 읽어, 실제로는
+        비용을 못 갚는 목표가 통과한다.
+        """
+        return self.round_trip_fee_fraction + 2.0 * self.latency_leg_cost_fraction
+
+    @property
+    def cost_rates(self) -> RoundTripCostRates:
+        """계획 좌표의 다리별 요율 — 양 다리 지연이 **아직 실현되지 않은** 상태.
+
+        04(``StructuralTargetPolicy.cost_rates``)와 같은 값 계약이며, 합산 근사가 아니라
+        다리별 곱 정확식을 그 계약이 소유한다.
+        """
+        return RoundTripCostRates.from_round_trip(
+            round_trip_fee_fraction=self.round_trip_fee_fraction,
+            latency_leg_fraction=self.latency_leg_cost_fraction,
+        )
+
+    @property
+    def realized_entry_cost_rates(self) -> RoundTripCostRates:
+        """**체결 후** 좌표의 요율 — 진입 지연은 이미 체결가에 실현돼 있다.
+
+        진입 λ 를 다시 청구하면 같은 비용을 두 번 계상한다(Codex REFUTE R2 항목 2 의 반례:
+        LONG e_f 100.01 · T 100.125 → 이중 청구 -0.005081 거부 vs 정직한 현금손익 +0.004925).
+        """
+        return RoundTripCostRates.from_round_trip(
+            round_trip_fee_fraction=self.round_trip_fee_fraction,
+            latency_leg_fraction=self.latency_leg_cost_fraction,
+            entry_latency_realized=True,
+        )
 
     def __post_init__(self) -> None:
         unit_fields = (
@@ -267,6 +342,14 @@ class RiskLimits:
             # value would refuse EVERY targeted entry. The dial FILE is bounded more tightly in
             # ``infra/config.NUMERIC_TUNING_BOUNDS``; this guards every direct construction.
             raise ValueError("min_reward_to_risk must be finite and positive")
+        if (
+            isinstance(self.latency_leg_cost_fraction, bool)
+            or not math.isfinite(self.latency_leg_cost_fraction)
+            or not 0 <= self.latency_leg_cost_fraction < 1
+        ):
+            # 음수면 지연이 **수익**이 되어 손익분기를 조용히 낮추고, 1 이상이면 왕복 비용이
+            # 명목가 전체를 먹는다. 0 은 명시적 "지연 없음"(오프라인 계산·리플레이).
+            raise ValueError("latency_leg_cost_fraction must be finite and within [0, 1)")
         if self.max_leverage < 1:
             raise ValueError("max_leverage must be positive")
         if self.per_leg_margin_fraction is not None:
@@ -748,6 +831,14 @@ class RiskApproval:
     issued_at: datetime
     expires_at: datetime
     policy_version: str
+    #: S03: 이 승인이 나온 :class:`~auto_trade.risk.economic_geometry.EconomicGeometry` 의 지문.
+    #: **정직한 범위(safety REFUTE S2):** 이 문자열은 승인 payload 의 내용 식별자이지 그 자체가
+    #: 소비되는 입력이 아니다. 체결 시 게이트가 정책 스톱을 재유도하지 않는 것은 사실이지만, 그
+    #: 게이트가 읽는 것은 durable 승인 사실(``read_approved_stop_price`` / ``read_approved_unit_risk``)
+    #: 이고 digest 는 그 좌표가 **어느 기하에서 나왔는지**를 09 원장에 묶는다. 기하의 값 자체는
+    #: ``learn.risk_decisions.RiskDecisionRecord.geometry_json`` 이 durable 로 싣는다(캡 해제 census 의
+    #: 입력). ``infra/effect_store`` 스키마에는 아직 컬럼이 없어 digest 대조는 원장 축에서만 가능하다.
+    geometry_digest: str
 
     def __post_init__(self) -> None:
         for name in (
@@ -759,6 +850,7 @@ class RiskApproval:
             "reservation_id",
             "edge_digest",
             "feasibility_digest",
+            "geometry_digest",
             "leg_id",
             "arming_state",
             "policy_version",
@@ -820,6 +912,9 @@ class RiskDecision:
     reasons: Tuple[str, ...]
     approval: Optional[RiskApproval] = None
     reservation: Optional[RiskReservation] = None
+    #: S03: 이 판정을 만든 공통 경제기하. 거부 판정도 (있으면) 싣는다 — 왜 거부됐는지를 좌표로
+    #: 설명할 수 있어야 09 원장·데스크가 "옛 정책 대비" 비교(``geometry.baseline``)를 셀 수 있다.
+    geometry: Optional[EconomicGeometry] = None
 
     def __post_init__(self) -> None:
         reasons = tuple(_text(value, "risk reason") for value in self.reasons)

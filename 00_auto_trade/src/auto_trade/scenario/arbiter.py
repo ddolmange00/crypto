@@ -6,7 +6,7 @@ import math
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from typing import TYPE_CHECKING, Iterable, Tuple
+from typing import TYPE_CHECKING, Iterable, Optional, Tuple
 
 from auto_trade.scenario.edge import EdgeEstimate
 from auto_trade.scenario.feasibility import ExecutionFeasibility, FeasibilityQuality
@@ -35,6 +35,12 @@ class OpportunityCandidate:
     capacity_claim_fraction: float
     edge: EdgeEstimate
     feasibility: ExecutionFeasibility
+    #: 06 이 이 후보를 승인할 때 **수량이 나눌 그 거리**(quote) = |사이징 좌표 − 무장 스톱|
+    #: (S03 단일 R, ``risk.economic_geometry.sizing_risk_per_unit``). 랭킹의 비용은 이 자로
+    #: 환산한다 — 04 가 생산 분모(논지 R) 단위로 랭킹하고 06 이 다른 자로 판정하면, 04 가 고른
+    #: 순서와 06 이 실제로 승인하는 순서가 갈라진다(Codex REFUTE S1). ``None`` = 자를 모르는
+    #: 조립(단위테스트·도구)이며 그때는 생산 분모 그대로 랭킹한다(종전 거동).
+    risk_per_unit_quote: Optional[float] = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -52,6 +58,11 @@ class OpportunityCandidate:
             raise ValueError("candidate edge/feasibility identity mismatch")
         if self.edge.side is not self.side:
             raise ValueError("candidate and edge side mismatch")
+        if self.risk_per_unit_quote is not None and (
+            not math.isfinite(self.risk_per_unit_quote) or self.risk_per_unit_quote <= 0
+        ):
+            # 0/비유한은 나누는 순간 비용을 무한대(또는 NaN)로 만들어 랭킹을 조용히 뒤집는다.
+            raise ValueError("risk_per_unit_quote must be finite and positive when provided")
         if (
             not math.isfinite(self.provisional_risk_cash)
             or self.provisional_risk_cash < 0
@@ -78,10 +89,15 @@ class OpportunityArbiter:
         capacity = candidate.feasibility.capacity_notional
         if candidate.edge.graduated:
             capacity = min(capacity, candidate.edge.capacity_notional)
+        # S03: 비용을 **06 이 나눌 그 자**로 환산해 랭킹한다(후보가 자를 실어 왔을 때). 두 층이
+        # 다른 R 단위로 같은 tail 을 읽으면 04 의 순위와 06 의 판정이 갈라진다.
+        cost_tail_r = (
+            candidate.feasibility.conservative_cost_tail_r
+            if candidate.risk_per_unit_quote is None
+            else candidate.feasibility.cost_tail_r_for(candidate.risk_per_unit_quote)
+        )
         return (
-            -candidate.edge.net_lcb_after_execution_cost(
-                candidate.feasibility.conservative_cost_tail_r
-            ),
+            -candidate.edge.net_lcb_after_execution_cost(cost_tail_r),
             -candidate.edge.net_r_mean,
             -capacity,
             candidate.scenario_id,

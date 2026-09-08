@@ -87,6 +87,7 @@ def _unusable(
     latency_budget_ms: int,
     liquidity_state: str,
     provenance: tuple[str, ...],
+    risk_per_unit: float,
 ) -> ExecutionFeasibility:
     """A well-formed but ``UNUSABLE`` feasibility (capacity 0 -> ``usable()`` is False)."""
     return ExecutionFeasibility(
@@ -107,6 +108,7 @@ def _unusable(
         cancel_risk=BOOTSTRAP_CANCEL_RISK,
         quality=FeasibilityQuality.UNUSABLE,
         provenance=provenance,
+        r_denominator_quote=risk_per_unit,
     )
 
 
@@ -160,6 +162,7 @@ def build_execution_feasibility(
             latency_budget_ms=latency_budget_ms,
             liquidity_state="degenerate",
             provenance=provenance,
+            risk_per_unit=risk_per_unit,
         )
 
     spread_r = (best_ask - best_bid) / risk_per_unit
@@ -175,6 +178,7 @@ def build_execution_feasibility(
             latency_budget_ms=latency_budget_ms,
             liquidity_state="empty",
             provenance=provenance,
+            risk_per_unit=risk_per_unit,
         )
 
     touch_price = take_levels[0].price
@@ -201,6 +205,9 @@ def build_execution_feasibility(
         cancel_risk=BOOTSTRAP_CANCEL_RISK,
         quality=FeasibilityQuality.VALID,
         provenance=provenance,
+        # S03 (b): 위 세 tail 을 무차원으로 만든 그 분모를 그대로 실어 보낸다 — 소비자가 자기
+        # R 로 되곱아 금액을 틀리게 읽던 이원화의 뿌리.
+        r_denominator_quote=risk_per_unit,
     )
 
 

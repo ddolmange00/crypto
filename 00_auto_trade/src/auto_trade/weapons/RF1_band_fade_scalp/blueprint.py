@@ -220,11 +220,11 @@ class BandFadeReversionBlueprint(ScenarioBlueprint):
                     target_near_edge=mean,
                     side=Side.LONG,
                 )
-                >= target_policy.min_target_reward_fraction_for(style)
+                > target_policy.min_target_reward_fraction_for(Side.LONG, style)
             ):
                 return envelope.anchor_id, PriceBand(mean, mean, mean)
             candidates = [level for level in level_book.resistances if level.lo > entry.high]
-            # 비용 하한(왕복수수료 / max_entry_cost_r)을 넘는 가장 가까운 목표. 하한 안쪽 후보는
+            # 손익분기 하한(왕복 집행 비용을 정확히 갚는 수익률)을 넘는 가장 가까운 목표. 하한 안쪽 후보는
             # 정확히 맞아도 수수료가 먹는다 — 거부가 아니라 다음 구조로 민다(SSOT=structural_target).
             level = nearest_target_clearing_cost(
                 candidates,
@@ -244,11 +244,11 @@ class BandFadeReversionBlueprint(ScenarioBlueprint):
                 target_near_edge=mean,
                 side=Side.SHORT,
             )
-            >= target_policy.min_target_reward_fraction_for(style)
+            > target_policy.min_target_reward_fraction_for(Side.SHORT, style)
         ):
             return envelope.anchor_id, PriceBand(mean, mean, mean)
         candidates = [level for level in level_book.supports if level.hi < entry.low]
-        # 비용 하한(왕복수수료 / max_entry_cost_r)을 넘는 가장 가까운 목표. 하한 안쪽 후보는
+        # 손익분기 하한(왕복 집행 비용을 정확히 갚는 수익률)을 넘는 가장 가까운 목표. 하한 안쪽 후보는
         # 정확히 맞아도 수수료가 먹는다 — 거부가 아니라 다음 구조로 민다(SSOT=structural_target).
         level = nearest_target_clearing_cost(
             candidates,

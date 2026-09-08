@@ -99,6 +99,7 @@ def resolve_entry_execution(
     intent_expires_at: datetime,
     min_spread_bps: float = DEFAULT_PASSIVE_MIN_SPREAD_BPS,
     max_wait_seconds: float = DEFAULT_PASSIVE_MAX_WAIT_SECONDS,
+    region: Optional[EntryRegionVerdict] = None,
 ) -> EntryExecutionPlan:
     """선언 + freshest quote + 잔여 TTL → 집행 계획 (pure, 전략 ID 무관).
 
@@ -112,10 +113,17 @@ def resolve_entry_execution(
        교차 → TAKER ("crossed post-only → passive 금지").
     6. 그 외 → PASSIVE_THEN_TAKER(join 가격 + 예산).
 
-    join 가격 = LONG 은 ``max(bid, band.low)``, SHORT 는 ``min(ask, band.high)`` — 같은 편
-    최우선 호가에 참여하되 "가격이 이 밴드로 와야 유효"라는 04 논지의 밴드를 벗어나지
-    않는다. 밴드 중앙(mid in band)은 호출자(entry tick 의 BAND_DRIFTED 게이트)가 이미
-    보장하므로, 여기서 교차(5)는 퇴화 밴드/호가에서만 성립한다.
+    join 가격 = 같은 편 최우선 호가를 **유효 가격 영역**으로 클램프한 값 — LONG 은
+    ``max(bid, region.low)``, SHORT 는 ``min(ask, region.high)``.
+
+    S03 DOC-LOCK 봉합: 구 코드는 그 영역을 **밴드 그 자체**로 하드코딩했고("mid in band"
+    가정), 그 가정은 closed-reclaim 확정 intent 에서 **거짓**이다 — 그런 intent 의 유효
+    영역은 밴드를 확정 방향으로 넓힌 상위집합이라(``entry_region_verdict``), 밴드로 클램프하면
+    ①이미 지나간 밴드 안쪽에 post-only 를 걸어 논지가 죽은 자리에서 체결되거나 ②그 가격이
+    반대편 호가를 교차해 taker 로 굴러떨어졌다. 현 로스터는 전 무기가
+    ``AGGRESSIVE_REQUIRED`` 라 라이브 무해했지만(첫 분기에서 taker), maker 를 켜는 순간
+    발화하는 잠재 결합이었다. 이제 호출자가 자기 트리거 선언으로 계산한 ``region`` 을 넘기고
+    (``None`` = 밴드 = mark-inside-band 트리거의 영역, 종전과 동일), 클램프는 그 영역을 쓴다.
     """
     if preference is EntryExecutionPreference.AGGRESSIVE_REQUIRED:
         return _taker("aggressive_required")
@@ -135,12 +143,14 @@ def resolve_entry_execution(
     spread_bps = (ask_price - bid_price) / mid * _BPS_PER_UNIT
     if spread_bps < min_spread_bps:
         return _taker("spread_below_passive_floor")
+    region_low = entry_band.low if region is None else region.low
+    region_high = entry_band.high if region is None else region.high
     if side is Side.LONG:
-        limit_price = max(bid_price, entry_band.low)
-        crossed = limit_price >= ask_price
+        limit_price = max(bid_price, region_low)
+        crossed = limit_price >= ask_price or limit_price > region_high
     else:
-        limit_price = min(ask_price, entry_band.high)
-        crossed = limit_price <= bid_price
+        limit_price = min(ask_price, region_high)
+        crossed = limit_price <= bid_price or limit_price < region_low
     if crossed:
         return _taker("post_only_would_cross")
     reason = (
@@ -172,7 +182,7 @@ def entry_region_verdict(
     entry_band: PriceBand,
     stop_price: float,
     risk_per_unit: float,
-    max_fill_risk_drift: float,
+    region_span_mult: float,
     confirmed_beyond_band: bool,
     mid_price: float,
     crossing_price: Optional[float] = None,
@@ -183,7 +193,7 @@ def entry_region_verdict(
 
     * mark-inside-band 트리거 → 허용 영역 = 밴드 그 자체.
     * closed-reclaim 트리거 → 밴드를 **확정 방향으로 넓힌 상위집합**(근단 = 밴드,
-      원단 = 밴드 끝 또는 ``max_fill_risk_drift`` 천장 중 더 먼 쪽). 근단을 stop 에 두면
+      원단 = 밴드 끝 또는 ``region_span_mult`` 천장 중 더 먼 쪽). 근단을 stop 에 두면
       되돌파가 반증된 구간이 통째로 열리고, 원단에 ``max`` 가 없으면 얇은 경계에서 천장이
       밴드 안으로 들어와 선언된 영역을 통째로 배제한다.
 
@@ -192,13 +202,18 @@ def entry_region_verdict(
     ``None`` 이면 mid 로 대체되는데 이는 **더 관대한** 쪽이라, 이 판정을 "차단"이 아니라
     "관측"(예: 04 게이트의 심볼 점유 판단)으로 쓰는 호출자에게 fail-safe 인 기본값이다.
 
-    호출자 3곳(entry tick 의 pre-claim 게이트 · fill-time band fence · 04 기회 게이트의
-    점유 판정)이 이 한 함수를 공유한다 — 사본이 갈라지면 한 지점이 통과시킨 진입을 다른
-    지점이 terminal 로 버리는 이원화가 된다.
+    호출자 4곳(entry tick 의 pre-claim 게이트 · fill-time band fence · 04 기회 게이트의 점유
+    판정 · 06 의 maker resting 가격 검사)이 이 한 함수를 공유한다 — 사본이 갈라지면 한 지점이
+    통과시킨 진입을 다른 지점이 terminal 로 버리는 이원화가 된다.
+
+    ``region_span_mult`` (S03) — 원단 천장의 스팬 배수. 구 코드는 이 스팬을
+    ``RiskLimits.max_fill_risk_drift`` 에서 **빌려** 썼기 때문에, 그 다이얼을 기준값으로
+    강등하면 진입 허용영역이 조용히 바뀌었다. 이제 별도 이름의 기하 파라미터
+    (``risk.economic_geometry.EntryGeometryPolicy.reclaim_region_span_mult``)가 소유한다.
     """
     crossing = mid_price if crossing_price is None else crossing_price
     if confirmed_beyond_band:
-        span = max_fill_risk_drift * risk_per_unit
+        span = region_span_mult * risk_per_unit
         if side is Side.LONG:
             low = entry_band.low
             high = max(entry_band.high, stop_price + span)

@@ -1462,3 +1462,83 @@ ENTRY는 기존 포지션을 새 레버리지로 재계산하고, ADD는 필요 
 **PM-B S03 R3: dissent — 자기 예약 잔량·포지션별 증거금 귀속·LADDER 0.33 차단의 3건을 교정한 뒤 S03 커밋을 재판정합니다.**
 
 END_OF_PMB_S03_R3
+### Codex PM-B S03 R4 (교정 3차 후, dissent → 차단 1: bracket 집계 범위 회귀)
+
+대표님, 최종 판정은 **`dissent`**입니다. **A·B·C의 원반례는 해소됐지만, B 수정으로 bracket 상한의 집계 범위가 축소되는 신규 S1이 생겼습니다. 차단 최소 집합은 이 1건입니다.**
+
+**A·B·C 재판정과 다섯 반례 재계산**
+
+| 항목 | 판정 | 새 코드 실제 호출·재계산값 |
+|---|---|---|
+| A-1 | **해소** | 예약100, 전량 `10@99·L10`: 자기 유지분 **0**, 가용 **99.5**, 필요 **99** → `None`(통과). 가용98.5 대조군은 거부합니다. |
+| A-2 | **해소** | X6 단발 `5@100·L10`: 자기 유지분 **0**, 가용 **60**, 필요 **50** → `None`입니다. |
+| B-1 | **해소** | 기존 별도 LEG `1@100·L1`, 신규 `1@100·L10`: 되더하기 **0**, 가용 **5**, 필요 **10** → `entry_fill_allocation_unfit`. 전체 필요 **110 > W105**와 일치합니다. |
+| B-2 | **해소** | 부모·형제 각각 `1@100·L10`, 부모에 ADD `2@100`: 부모만 되더해 가용 **10+10=20**, 필요 **30** → `add_fill_allocation_unfit`. 전체 필요 **40 > W30**입니다. |
+| C | **해소** | 실제 A materializer가 **LEG1+ADD `[99.752,99.848]`**, 기준가 **99.8**을 생성합니다. 불리한 끝→목표101의 순보상은 **+1.031491257600024**입니다. `max_cost_to_reward=0.33·1·0.01` 모두 같습니다. |
+
+A·B 산술 근거는 [sizing.py:168](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/sizing.py:168), ENTRY 귀속은 [entry_execution.py:1350](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/app/entry_execution.py:1350), ADD 귀속은 [manage_execution.py:6536](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/app/manage_execution.py:6536)입니다. C의 구조 계산은 [ladder.py:226](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/scenario/geometry_primitives/ladder.py:226)입니다.
+
+**A의 원장 계약: 현재 세 레인은 일치하지만, 반복 잔량까지 일반화한 계약은 미완입니다.**
+
+X6 단발·passive 잔여 taker fallback·ADD 단발은 모두 유지 비율 **0.0**을 사용합니다. X6 전량·단발 부분체결은 원장에서 `CONSUMED`가 됩니다. fallback 부분체결은 일시적으로 잔량이 기록된 뒤 `settle_passive_residual()`로 종결됩니다. 따라서 **종결 후 잔량 0이라는 계산은 맞습니다.** [effect_store.py:8403](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/infra/effect_store.py:8403), [entry_execution.py:2386](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/app/entry_execution.py:2386)
+
+다만 **비영 비율의 운영 경로는 dead입니다.** 런타임 호출점은 ENTRY·ADD 두 곳뿐이고 모두 상수 0.0입니다. X7 반복 maker 체결은 `_record_passive_delta()`에서 직접 기록하며 이 helper를 호출하지 않습니다. 비영 값은 단위 테스트에서만 주입됩니다. [entry_execution.py:2047](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/app/entry_execution.py:2047), [test_engine.py:2196](C:/Users/ddolm/orca/crypto/tests/auto_trade/risk/test_engine.py:2196)
+
+또한 조회 포트의 `initial_margin`은 이미 **현재 잔량**입니다. 승인100에서 누적 체결이 5/10→7/10이면 원장은 잔량을 **50→30**으로 기록합니다. 그런데 조회된50에 원승인 기준 비율0.3을 넘기면 helper는 **15**만 유지하여, 가용500 기준 **485**를 반환합니다. 정답은 **470**입니다. 현재 잔량 기준 비율0.6이어야 맞습니다. 메모리 원장 전이와 실제 행 변환 함수로 확인했습니다. **현재 비영 생산자가 없으므로 S2 이월**이며, “원장 비율과 그대로 일치한다”는 일반화는 정정해야 합니다. [effect_store.py:7903](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/infra/effect_store.py:7903), [sizing.py:175](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/sizing.py:175)
+
+**신규 차단 S1 — 포지션별 증거금 집계를 심볼 bracket 검사에도 재사용합니다.**
+
+B 수정은 `same_position`을 포지션 ID로 좁혔습니다. 그런데 그 집계로 만든 `blended_notional`을 bracket 상한 검사에도 그대로 사용합니다. 반면 06의 bracket 예산은 **같은 심볼 전체 노출**을 차감합니다. [entry_execution.py:1353](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/app/entry_execution.py:1353), [entry_execution.py:1432](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/app/entry_execution.py:1432), [sizing.py:394](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/sizing.py:394)
+
+재현 입력은 기존 다른 LEG `5@100`, 신규 LEG2 승인 `5@100`→실현 `5@101`, bracket 상한1000, W10000·가용9950·L10·stop99입니다.
+
+- 실제 합계 명목: **500+505=1005 > 1000**.
+- 새 검사가 보는 명목: 신규 포지션의 **505**뿐입니다.
+- 실제 `_fill_time_gate_reason()` 반환: **`None`**.
+- 메모리에서 합산 조건만 교정 전 심볼·방향 조건으로 복원하면 **`entry_fill_allocation_unfit`**입니다.
+
+따라서 이번 교정이 만든 회귀로 채택합니다. **최소 교정은 증거금·청산 블렌드는 포지션 ID별로 유지하면서, bracket 노출은 06과 같은 심볼 범위로 별도 집계하는 것**입니다. 위 상한 초과 반례를 회귀로 잠가야 합니다.
+
+**D~F 및 비차단 이월**
+
+- **D 해소:** ENTRY·ADD의 `kill_entries` 거부 표본 모두 **W10000**을 보존합니다. [engine.py:179](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/engine.py:179), [management.py:341](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/management.py:341)
+- **E 해소:** 레그 단독 여유 **12.228915663**, 합산 여유 **10.346385542**를 별도 필드에 기록합니다. [management.py:531](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/management.py:531)
+- **F 해소:** 동일 입력 L1 청산가는 LONG **0**, SHORT **199.203187251**이며 주석도 방향을 구분합니다. [economic_geometry.py:468](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/economic_geometry.py:468)
+- **S2 이월:** 위 X7 비율 분모 계약과 반복 부분체결 회귀.
+- **기존 이월 유지:** 08 스톱 바닥의 0.33은 S13/S15, 미반영 체결 수수료의 자본 경계는 S15 통합 검증 후보입니다. 이번 신규 차단에 추가하지 않습니다. [payoff.py:616](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/manage/payoff.py:616), [effect_store.py:9543](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/infra/effect_store.py:9543)
+
+**S0 후보는 inspected scope에서 미발견**입니다. S03 변경 런타임·신규 비용/기하 모듈·ENTRY/ADD·예약 원장 연결에서 실주문·서명 추가, kill/허용심볼 우회, 신규 lookahead를 확인하지 못했습니다. 체결 트랜잭션의 kill/epoch 재검도 유지됩니다. [effect_store.py:8707](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/infra/effect_store.py:8707)
+
+직접 검증은 읽기 전용 순수 회귀 **256 passed**, 변경 Python **55개 AST 통과**, S03 `git diff --check` 통과 및 위 메모리 재현입니다. 전체 트랜잭션 회귀는 재실행하지 않았으며, 작성자 보고의 `6612 passed`는 제 실행 결과가 아닙니다. 파일 변경·운영 DB 접근·봇 가동은 없었습니다.
+
+**PM-B S03 R4: dissent — 차단 최소 집합은 신규 S1 「포지션별 증거금 집계가 심볼 bracket 상한 검사까지 축소된 회귀」 1건입니다.**
+
+END_OF_PMB_S03_R4
+### Codex PM-B S03 R5 (교정 4차 후, dissent → 차단 2: 원가 바닥·타 예약)
+
+대표님, **추가 확인된 S1 차단 최소 집합은 2건**입니다.
+
+- **R4 원반례 해소:** `500+505=1005>1000`으로 거부, 상한 1010에서는 통과했습니다. 열린 포지션 집계는 06과 같은 SSOT입니다. [sizing.py:427](/C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/sizing.py:427)
+- **S2 분모 계약 적합:** 조회 잔량 50에 `(10−7)/(10−5)=0.6`을 적용하여 유지분 30·가용 470입니다. 0.3 적용 시 485가 되는 회귀 단언도 실행했습니다. 현 호출은 모두 0이며 비영 계약은 단위검증 범위입니다. [sizing.py:161](/C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/sizing.py:161)
+
+차단 최소 집합:
+
+1. **S1 — `max(blended, …)` 오거부.** 부모 SHORT `5@102`, mark 100, ADD `5@100`, stop 101, 상한 1000: **06 전체 평가가 수량 5를 승인**하지만 체결 재검은 현재 노출 1000 대신 원가 1010으로 거부합니다. ENTRY에도 같은 현상이 있습니다. bracket 축에서 원가 바닥을 제거하고 mark 집계를 일치시켜야 합니다. [manage_execution.py:6548](/C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/app/manage_execution.py:6548), [entry_execution.py:1379](/C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/app/entry_execution.py:1379)
+
+2. **S1 — 타 활성 예약 누락.** 같은 그룹 예약 500이 있는 상태에서 06 승인 `4.95`가 `@102`로 체결되면 **504.9+예약 500=1004.9>1000**인데 재검은 통과합니다. 후속 maker는 allocation 재검 없이 기록되므로 사전 06 검사만으로 이 비대칭을 정당화할 수 없습니다. 종료되는 자기 예약만 제외하고 타 활성 잔량은 유지해야 합니다. [entry_execution.py:1381](/C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/app/entry_execution.py:1381), [entry_execution.py:2066](/C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/app/entry_execution.py:2066)
+
+읽기 전용 계산 probe로 확인했습니다. 전체 pytest는 재실행하지 않았습니다.
+
+PM-B S03 R5: dissent — bracket 원가 혼입과 타 활성 예약 누락, S1 2건 보완 필요.
+END_OF_PMB_S03_R5
+### Codex PM-B S03 R6 (교정 5차 후) — **sign**
+
+대표님, **R5 차단 2건은 해소됐습니다.**
+
+- **원가 바닥:** 부모 SHORT `5@102`, mark 100 + ADD `5@100` → `500+500=1000`, 상한 1000에서 통과합니다. 원가 합계 1010은 bracket 바닥으로 쓰지 않습니다. [manage_execution.py:6556](/C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/app/manage_execution.py:6556)
+- **타 예약:** `500+4.95×102=1004.9>1000` → `entry_fill_allocation_unfit`으로 거부합니다. [entry_execution.py:1388](/C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/app/entry_execution.py:1388)
+- **자기 예약 차이:** 06은 살아 있는 자기 예약까지 차감하므로 재평가가 더 엄격해지는 방향이며 **누수가 아닙니다**. 재검은 종결될 자기 예약을 체결 명목으로 치환하고 타 예약은 유지합니다. [sizing.py:465](/C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/sizing.py:465), [sizing.py:179](/C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/sizing.py:179)
+- **신규 S1 이상:** 이번 교정·관련 배선 범위에서 미발견입니다. 실제 함수 본문 메모리 검증 **21개 통과**했습니다. 전체 pytest는 재실행하지 않았습니다.
+
+PM-B S03 R6: sign — R5 차단 2건 해소, 자기 예약 비대칭은 누수 방향이 아닙니다.
+END_OF_PMB_S03_R6

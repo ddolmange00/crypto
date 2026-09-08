@@ -16,12 +16,21 @@ So this plane records, per evaluation:
 * the VERDICT — ``allowed`` / ``deny`` / ``no_inputs`` (the third is the lane's own "06 was never
   asked, because an input was missing" state, with the typed cause; without it a lane that stops
   short of 06 vanishes from the denominator exactly like the pre-P2-D0 scan cells did).
-* the FULL reason list, not the first one (06 accumulates its identity/eligibility reasons). The
-  ECONOMIC GEOMETRY gates are the exception and are recorded ALONE, because each returns the moment
-  it fires: ``target_reward_under_fee_floor`` (fee vs target), ``entry_cost_over_fee_floor`` (fee vs
-  stop) and, since 2026-09-05, ``reward_to_risk_below_floor`` (target vs the ARMED stop —
-  ``RiskLimits.min_reward_to_risk``). A census must therefore not read a single-element reason list
-  as "only one thing was wrong": it means the evaluation stopped at that gate.
+* the FULL reason list, not the first one (06 accumulates its identity/eligibility reasons). Since
+  S03(2026-09-08) the ECONOMIC GEOMETRY reasons JOIN that accumulated list instead of returning
+  alone — one contract (``risk.economic_geometry.solve_economic_geometry``) produces them all in one
+  pass: ``target_cannot_pay_round_trip`` (순보상 <= 0 = 목표에 정확히 도달해도 왕복 비용을 못 갚음),
+  ``adverse_entry_through_armed_stop``, ``armed_stop_not_on_loss_side``,
+  ``economic_geometry_degenerate``. A census may therefore see them COMBINED with
+  identity/eligibility reasons, which is more information, not less. The demoted dial gates
+  (``entry_cost_over_fee_floor`` / ``target_reward_under_fee_floor`` / ``reward_to_risk_below_floor``)
+  appear only on pre-S03 rows; the current runtime records what those dials WOULD have denied in
+  ``EconomicGeometry.baseline.would_deny`` instead (§15.2 비교 기준 정책).
+* the ECONOMIC GEOMETRY of the evaluated coordinate (``geometry_json``, S03): the stop width,
+  requested/approved quantity, notional, risk cash, cost and the demoted dials' reproduction
+  (``baseline.would_deny``). This is the census input for the §15.2 cap release — without it
+  "how many trades does the new policy admit that the old one refused, and what did their geometry
+  look like" has no denominator.
 * the min-combine CANDIDATE MAP and its WINNER(s) (``sizing_candidates`` / ``bindings``): every cap's
   remaining notional at judgment time, so "no addable quantity" resolves to "``trade_risk`` was 0
   because the blended position already owned its whole R" versus "``symbol_notional`` was 0" as DATA.
@@ -248,6 +257,13 @@ class RiskDecisionRecord:
     risk_cash: Optional[float] = None
     leverage: Optional[float] = None
     initial_margin: Optional[float] = None
+    #: S03 (2026-09-08): 이 판정을 만든 공통 경제기하의 직렬화 요약
+    #: (``risk.economic_geometry.EconomicGeometry.as_payload`` — 좌표·스톱 폭·요청/승인 수량·명목·
+    #: 위험액·비용·binding cap·옛 정책 재현(``baseline``)). **캡 해제의 census 는 이 컬럼으로만
+    #: 만들어진다**: 강등된 다이얼이 무엇을 거부했을지(``baseline.would_deny``)와 실제 판정이 한
+    #: 행에 있어야 "몇 건이 새로 통과했고 그 거래들의 기하가 무엇이었나"를 셀 수 있다. 기존 행은
+    #: NULL(additive migration) — 그 행들은 pre-S03 정책의 판정이므로 소급 계산하지 않는다.
+    geometry_json: Optional[str] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.lane, RiskLane):
@@ -273,6 +289,7 @@ class RiskDecisionRecord:
             "arming_state",
             "policy_version",
             "sizing_outcome",
+            "geometry_json",
         ):
             object.__setattr__(self, name, _optional_text(getattr(self, name), name))
 
@@ -326,7 +343,14 @@ class RiskDecisionRecord:
 
     @property
     def row_digest(self) -> str:
-        """Content identity of the whole row — the replay key (see module docstring)."""
+        """Content identity of the whole row — the replay key (see module docstring).
+
+        S03 교정 2차: ``geometry_json`` 이 NULL 이면 그 키를 payload 에서 **뺀다**. pre-S03 writer
+        는 그 키 자체가 없는 payload 로 digest 를 계산해 저장했으므로, ``"geometry_json": null``
+        을 넣으면 같은 행의 digest 가 달라져 재기록이 중복 행을 만든다(Codex REFUTE R2 항목 5 의
+        실행 결과: 행 수 1 → 2). 키를 빼면 옛 형식과 byte-identical 이라 추가 마이그레이션 없이
+        멱등성이 복원되고, 기하가 **있는** 행은 종전대로 정체성에 접힌다.
+        """
         payload = {
             "lane": self.lane.value,
             "verdict": self.verdict.value,
@@ -358,6 +382,8 @@ class RiskDecisionRecord:
             "leverage": self.leverage,
             "initial_margin": self.initial_margin,
         }
+        if self.geometry_json is not None:
+            payload["geometry_json"] = self.geometry_json
         return hashlib.sha256(_canonical_json(payload).encode()).hexdigest()
 
 
@@ -367,7 +393,7 @@ _ROW_COLUMNS = """
     leg_id,
     planned_add_leg_id, approval_id, reservation_id, arming_state, policy_version,
     sizing_outcome, sizing_candidates_json, bindings_json, quantity, notional, risk_cash,
-    leverage, initial_margin
+    leverage, initial_margin, geometry_json
 """
 
 
@@ -446,6 +472,8 @@ class SqliteRiskDecisionStore:
                     risk_cash REAL,
                     leverage REAL,
                     initial_margin REAL,
+                    -- S03: EconomicGeometry 요약 (기존 행은 NULL — additive migration 아래).
+                    geometry_json TEXT,
                     -- Whole-row content identity: a byte-identical re-record is a no-op, any
                     -- divergence inserts a visible second row (never a silent overwrite).
                     row_digest TEXT NOT NULL UNIQUE
@@ -456,6 +484,20 @@ class SqliteRiskDecisionStore:
                     ON risk_decisions (lane, verdict, evaluated_at);
                 """
             )
+            # ADDITIVE MIGRATION (S03). An existing plane predates ``geometry_json``; adding the
+            # column with a default NULL preserves every stored row AND its ``row_digest``: the
+            # digest payload OMITS the key when the value is None (see ``row_digest``), so a
+            # pre-S03 row's digest is byte-identical before and after migration and re-recording it
+            # is still a no-op. No backfill: the geometry of a pre-S03 verdict was never produced,
+            # and inventing one would fabricate census evidence.
+            columns = {
+                row[1]
+                for row in connection.execute("PRAGMA table_info(risk_decisions)").fetchall()
+            }
+            if "geometry_json" not in columns:
+                connection.execute(
+                    "ALTER TABLE risk_decisions ADD COLUMN geometry_json TEXT"
+                )
             install_capture_receipt_schema(connection)
         finally:
             connection.close()
@@ -515,9 +557,9 @@ class SqliteRiskDecisionStore:
                         intent_payload_digest, position_id, leg_id, planned_add_leg_id,
                         approval_id, reservation_id, arming_state, policy_version,
                         sizing_outcome, sizing_candidates_json, bindings_json, quantity,
-                        notional, risk_cash, leverage, initial_margin, row_digest
+                        notional, risk_cash, leverage, initial_margin, geometry_json, row_digest
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                              ?, ?, ?, ?, ?, ?, ?, ?)
+                              ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         record.lane.value,
@@ -553,6 +595,7 @@ class SqliteRiskDecisionStore:
                         record.risk_cash,
                         record.leverage,
                         record.initial_margin,
+                        record.geometry_json,
                         record.row_digest,
                     ),
                 ).rowcount
@@ -724,6 +767,7 @@ def _row_to_record(row: sqlite3.Row) -> RiskDecisionRecord:
         risk_cash=row["risk_cash"],
         leverage=row["leverage"],
         initial_margin=row["initial_margin"],
+        geometry_json=row["geometry_json"],
     )
 
 
