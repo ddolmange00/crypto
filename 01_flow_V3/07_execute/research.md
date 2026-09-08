@@ -166,3 +166,140 @@ projection은 새 cumulative qty와 저장값의 양의 차이만 적용한다.
 9. aggressive qty가 depth capacity를 넘으면 전량 last-price fill 0.
 10. mainnet order host 문자열·signer·fallback 0, testnet allowlist 위반 pre-sign raise.
 
+---
+
+## 2026-09-08 — S12 사전 지도: 총비용 기반 maker/taker 배선 (opus researcher, 읽기 전용 · HEAD `8a510ab6`)
+
+# S12 총비용 기반 maker/taker 배선 — 사전 지도 (read-only, 편집 0)
+
+조사 기준: `feature/v2-rebuild` 작업트리 실파일. Bash 비활성이라 `git`/`pytest` 실행 없음 → HEAD·회귀 상태는 **미확인**. S07 편집 중 파일(`entry_execution.py`·`bootstrap.py`·`effect_store.py`·`arbiter.py`·`market_view.py`·`opportunity_gate.py`·`replay/{driver,report}.py`·`joint_allocation.py`·`desk_data.py`)은 읽되 유동 상태로 취급했다.
+
+**한 줄 결론:** maker 레인은 *배선 미비*가 아니라 **이미 프로덕션 완결**(tape collector→durable projection→부분체결 보호→fallback)이고, S12 가 없는 것은 **"어느 경로가 더 싼가"를 재는 계산과 그 경로를 선언하는 무기 쪽 축** 둘이다. 현행 resolver 는 비용을 **한 번도 계산하지 않는** 5분기 표이고, 19무기 전부가 기본값 `AGGRESSIVE_REQUIRED` 라 passive 는 라이브에서 **도달 불가**다(`weapons/**` 에서 `execution_preference` 문자열 0건 — grep scope: `00_auto_trade/src/auto_trade/weapons`).
+
+---
+
+## 1. 현행 maker/taker 결정 사슬 (지점·입력·판정)
+
+| # | 지점 | file:line | 입력 증거 | 판정 |
+|---|---|---|---|---|
+| 1 | 04 선언(무기 상수) | `P/scenario/models.py:71-88,102-104` | `EntryExecutionPreference{AGGRESSIVE_REQUIRED, PASSIVE_PREFERRED, ADAPTIVE}`, `LegSpec` 기본값 | **전 무기 기본값** = AGGRESSIVE_REQUIRED |
+| 2 | intent 로 전파·digest 결속 | `P/entry/models.py:90-91`, `P/entry/idempotency.py:77,132,173` | leg 선언 | 선언 변경 = 다른 거래(digest v4 `P/infra/scenario_store.py:431`) |
+| 3 | 05 pure resolver | `P/entry/execution_policy.py:91-166` | 선언·side·entry_band·bid/ask·now·intent TTL·`min_spread_bps`·`max_wait_seconds`·`region` | 아래 5분기 |
+| 3-a | 무조건 taker | `:128-129` | 선언만 | `aggressive_required` |
+| 3-b | 호가 퇴화 | `:130-136` | bid/ask 유한·교차 | `quote_unusable` |
+| 3-c | 잔여 TTL ≤ 대기예산 | `:137-141` | `intent.expires_at − now` | `ttl_shorter_than_passive_wait` |
+| 3-d | 스프레드 하한 | `:142-145` | (ask−bid)/mid bps vs `min_spread_bps` **기본 0.0 = 무발동** `:39` | `spread_below_passive_floor` |
+| 3-e | post-only 교차 | `:146-155` | 같은편 최우선호가를 **트리거 선언 영역**으로 클램프(S03) | `post_only_would_cross` |
+| 4 | 호출부(entry tick) | `P/app/entry_execution.py:1045-1059` | 영역 판정(`:1018-1027`)·freshest quote | plan 생성 |
+| 5 | 06 승인 | `P/risk/engine.py:316-343` | passive limit 가 유효영역 밖이면 거부 `passive_limit_outside_entry_region` | 경로별 **비용 차등 없음** |
+| 6 | 06 reservation TTL | `P/risk/engine.py:385-410` | PASSIVE = `min(intent TTL, now+max_wait+grace)` / TAKER = 5초 | 대기 예산 결속 |
+| 7 | 07 집행 | `P/app/entry_execution.py:1697-2036`(accept/drive) `:2273-2422`(fallback) | tape(`P/app/passive_tape.py:81`)·X7(`P/execute/queue_model.py`) | 기계적 집행 |
+
+**결정에 비용이 들어가는 지점은 0이다.** 판정 입력 어디에도 (taker 수수료−maker 수수료)·기대 체결확률·대기 손실이 없다. 사이징 좌표는 경로와 무관하게 **adverse top-of-book(=테이커가 지불할 값)** 이고(`P/app/entry_execution.py:1106`, `_adverse_top_of_book` `:195`), 06 의 왕복 비용 요율은 **taker×2 고정**이다(`P/risk/models.py:164` `round_trip_fee_fraction=0.0010`, 주입 `P/app/bootstrap.py:1031` `fee_stores.taker_fee_rate * 2.0`). maker 요율은 **회계에서만** 쓰인다(`P/app/entry_execution.py:2067` `delta*row.limit_price*self._maker_fee_rate`; 해석 `P/app/fees.py:71-73`, 기본 0.0002 `:58`). 즉 **maker 로 아껴도 06 은 그 절감을 모른다**(S12 핵심 공백 1).
+
+---
+
+## 2. 소멸속도 축 — 19무기 (패밀리 · 트리거 · 집행 힌트)
+
+패밀리 SSOT = `T/strategy/test_weapon_manifest.py:556-612`(`spec.family` 스냅샷). 트리거 커널 = `P/entry/trigger.py:104-120`(mark-inside-band, `confirmed_beyond_band=False`) vs `:123-191`(closed-reclaim, 확정 시 `confirmed_beyond_band=True` `:182`).
+
+| 무기 | 패밀리 | 진입 트리거 evaluator (file:line) | 영역 성격 |
+|---|---|---|---|
+| B_breakout_day | ① | closed `evaluators.py:26` + mark `:30` | 혼합 |
+| A5_htf_day_pullback | ① | closed `:21` | beyond-band |
+| A6_breakdown_short_swing | ① | closed `:23,:27` | beyond-band |
+| A_pullback_swing | ① | closed `:9` | beyond-band |
+| L3_trendline_bounce_day | ① | closed(at_or_after) `:15` | beyond-band |
+| BM1_momentum_burst_scalp | ① | closed `:11` | beyond-band |
+| BM2_vol_contraction_scalp | ① | **mark** `:11` | 밴드 |
+| BM3_day5m_transition_day | ① | **mark** `:11` | 밴드 |
+| C2_bear_continuation_swing | ① | closed `:12,:16` | beyond-band |
+| L1_fvg_reclaim_day | ② | **mark** `:12` | 밴드 |
+| S_sweep_reversal_swing | ② | closed `:11` | beyond-band |
+| L2_naked_poc_magnet_scalp | ② | **mark** `:63` (TTL 900s `blueprint.py:93`) | 밴드 |
+| L4_scalp3m_mr_scalp | ② | **mark** `:19,:20` + closed `:24` | 혼합 |
+| RF1_band_fade_scalp | ② | **mark** `:11` | 밴드 |
+| C1_topping_reversal_swing | ② | closed `:15,:19` | beyond-band |
+| RF3_crowd_fade_scalp | ④ | **mark** `:11` | 밴드 |
+| RF4_funding_fade_scalp | ④ | **mark** `:11` | 밴드 |
+| RF6_lsr_flat_funding_scalp | ④ | **mark** `:11` | 밴드 |
+| R_gex_reversal_scalp | ④ | closed `:16` | beyond-band |
+
+- **집행 성격 축은 패밀리가 아니라 트리거 커널에 정합한다.** 패밀리 ②(회복)에도 closed-reclaim(S·C1)이 있고, ①(추세)에도 mark-inside-band(BM2·BM3)가 있다 → 설계 §7 의 "돌파 vs reclaim" 을 **family 로 분기하면 오분류**가 난다. 이미 존재하는 정직한 축 = `TriggerEvidence.confirmed_beyond_band`(`P/entry/trigger.py:24-29`), resolver 가 이미 `region` 으로 소비 중(`P/entry/execution_policy.py:146-155`).
+- **패밀리별 집행 힌트 필드는 없다.** 있는 것은 leg 단위 `LegSpec.execution_preference` 하나(`P/scenario/models.py:102`)이고 선언한 무기 0. `StrategySpec` 에 집행 관련 필드 없음(inspected: `P/strategy/spec.py:300-350` `family`/`variant`).
+- TTL: intent 신선도 상한 15분(`P/entry/idempotency.py:22,110`) ∧ `scenario.expires_at`(`:115`), leg 별 `TriggerSpec.max_wait_seconds`(`P/scenario/models.py:55`). 무기별 실수치는 L2=900s 외 **미확인**(각 blueprint 상수 미독).
+
+---
+
+## 3. 총비용 비교용 데이터 — DONE / PARTIAL / MISSING
+
+| 필요 값 | 상태 | 근거 file:line |
+|---|---|---|
+| 로컬 호가(bookTicker/depth) | **DONE** | REST allowlist `P/infra/market_data.py:15,27`, WS `:65-66`; 소비 `P/app/entry_execution.py:1065,1178` |
+| taker 임팩트(book walk) | **DONE** | `P/scenario/feasibility_builder.py:184-187`(touch→VWAP), tail×3 `:44`; 지연 λ `P/app/fees.py:63`(1bp) |
+| 수수료 요율 2종 | **DONE(값) / MISSING(결정 반영)** | `P/app/fees.py:57-58`, 다이얼 `P/infra/config.py:53-54,482-483`; 06 은 taker×2 만 `P/risk/models.py:164`·`P/app/bootstrap.py:1031` |
+| **기대 maker 체결확률** | **MISSING** | `fill_probability` 는 상수 0.5 `P/scenario/feasibility_builder.py:46,198`; `cancel_risk` 상수 0.5 `:48`. 큐 모델은 **사후 재생**이지 사전 확률 아님 `P/execute/queue_model.py:96-118`(back-of-queue, 취소 크레딧 기본 0 `:19`) |
+| **기대 역선택(adverse selection)** | **PARTIAL** | 사전 = 상수 0.05R `P/scenario/feasibility_builder.py:47`; 사후 = `worst_markout_bps` 계산·저장 `P/execute/queue_model.py`·`P/infra/effect_store.py:1424,3056` — **분석 소비자 0**(repo 전수 grep: 코드 소비 `effect_store`/`queue_model`/`shadow` 뿐, `learn/**`·`replay/report.py` 0건) |
+| **대기 비용(기회 소멸)** | **MISSING** | resolver 는 TTL 이분법만 `P/entry/execution_policy.py:139-141`. 소멸률·미체결 손실 모델 부재(inspected: `entry/**`, `scenario/**`, `risk/**`) |
+| OBI | **DONE(생산) / MISSING(집행 소비)** | 생산 `P/observe/capture.py:354-400,507`, 기록 `P/app/scan.py:466-478,1895`; 집행 경로 참조 0 |
+| 실현 슬리피지·역할 원장 | **DONE** | `shadow_account_fills`: `liquidity_role`·`slippage_bps`·`fill_risk_drift`·`benchmark_price` `P/infra/effect_store.py:9490-9519,1700-1714` |
+| 사후 markout(포지션) | **PARTIAL** | `learn/exit_review.py:16,331-348`(청산 후 regret markout) — **진입 체결 품질용 아님** |
+| **리플레이 maker 재생** | **MISSING** | 아카이브 시리즈에 aggTrades 없음 `P/replay/dataset.py:154-169`; 호가는 상수 모델북 `P/replay/book_model.py:63-70`(spread 1bp·10레벨·5만/레벨); replay 트리 전체에 passive/aggTrade 코드 0건 |
+
+**결과:** 총비용식의 taker 쪽 항은 실데이터로 서 있고, **maker 쪽 항(체결확률·역선택·대기비용)은 전부 상수이거나 부재**다. S12 를 "두 경로의 기대비용 비교"로 구현하면 비교의 절반이 발명값이 된다 → 이 지도의 최대 위험.
+
+---
+
+## 4. 설계가 지목한 계약 공백 — 현행 실측 대조
+
+| 계약 | 현행 | 남은 공백 |
+|---|---|---|
+| maker 전환 전 **가격 허용영역** | S03 에서 봉합: 호출자가 `region` 주입 `P/app/entry_execution.py:1018-1027,1058`, resolver 클램프 `P/entry/execution_policy.py:146-155`, 06 재검 `P/risk/engine.py:316-343` | 영역 **안 아무 자리**면 통과 — "얼마나 양보하면 대기가 이득인가"라는 **가격 tolerance 의 경제 정의** 없음 |
+| 대기 후 **재승인** | reservation TTL = 대기예산+grace `P/risk/engine.py:397-402`; fallback 전 재검 `P/app/entry_execution.py:2289-2299` + 체결시 5종(경제기하 재해·배분 적합성 포함) `:1479-1520` | ①resting 중 **재호가(re-join) 경로 없음**(inspected `:1808-2036`) — 호가가 멀어져도 limit 고정, 취소 아니면 대기 ②fallback 은 **1회·잔여 taker** 고정 `:2281-2287` |
+| **부분체결** | 즉시 interim STOP 세대 `:2424-2480`, 잔여 정산 `:2266-2271`, 세대 은퇴 `:2481` | 없음(계약 충족). 단 S07 이 같은 파일 편집 중 |
+| **fallback 비용 회계** | maker fee `:2067` / taker fee `:2309` / blended 평균 `:2330-2341` | 회계는 정확, **사전 판정에 미반영**(§1) |
+| 무조건 maker-first 금지 | 구조로 강제(첫 분기 taker `P/entry/execution_policy.py:128`) | 유지 필요 — 새 정책이 이 분기를 대체하면 금지 위반 |
+
+---
+
+## 5. 현행 거동을 잠근 테스트
+
+| 파일 | 잠그는 것 |
+|---|---|
+| `T/entry/test_execution_policy.py:44-118` | 5분기 전수(무조건 taker `:44`, 밴드 클램프 `:61,:68`, 짧은 TTL `:75`, 스프레드 하한 `:83`, 교차 `:89`, 퇴화 `:97`, PASSIVE≡ADAPTIVE 동일표 `:103`) |
+| `T/app/test_passive_entry_lifecycle.py:91-880` | 23건 — 부분체결·세대 STOP `:278`, kill 후 잔여취소 `:517`, 만료→taker fallback `:370`, 얇은 북 부분 fallback `:390`, 가중평균+양 수수료 `:423`, 재시작 parity `:698` |
+| `T/execute/test_passive_fill.py` · `T/infra/test_passive_order_projection.py` · `T/app/test_passive_tape.py` | X7 큐/커서/durable 전이 |
+| `T/execute/test_shadow_fill.py` · `test_protective_trigger.py` · `test_protection.py` | taker 체결·보호 발화 |
+| `T/replay/test_driver.py`(체결가 assert 14건) · `test_report.py` · `test_batch.py` | 리플레이 체결가 — **maker 경로 assert 0** |
+| `T/entry/test_models_idempotency.py:216-256` · `T/infra/test_scenario_store.py:1806` | 선언 변경 = 다른 digest/거래 |
+
+---
+
+## 6. 권고 write set · 경계 · A+ 기준
+
+**write set(S07 비중첩 우선):**
+
+| 파일 | 변경 성격 | 충돌 |
+|---|---|---|
+| `P/entry/execution_policy.py` | 5분기 → **총비용 비교 판정**(순수 유지, 비용 항을 인자로 받음) | 없음 |
+| `P/execution_costs.py` | 다리별 요율에 **maker/taker 축** 추가(`fee_leg_fraction` 단일 → 진입 다리 요율 분리, `:53-64`) | 04·06 공용 SSOT — 계약 변경이라 04 소비자(`scenario/geometry*`) 동시 확인 |
+| `P/risk/models.py` `:164,266-288` | `cost_rates` 를 경로 인지형으로 | 없음 |
+| `P/app/fees.py` `:146-155` | maker 요율을 06 파이프라인까지 주입 | 없음 |
+| `weapons/<id>/blueprint.py` (선별) | `LegSpec(execution_preference=…)` **무기 선언**으로 켬 | 없음 |
+| `P/app/entry_execution.py` `:1045-1059` | resolver 인자 확장(비용 입력 전달) | **S07 편집 중 → 직렬화 필수** |
+| `P/app/bootstrap.py` `:1227-1250` | maker 요율·다이얼 주입 | **S02·S03·S04·S07 공유 → 직렬 통합**(설계 §11:236) |
+| `P/infra/config.py` | 기존 4 키 재사용 우선, 신규 키는 필요 시에만 `:72-77,491-499` | 없음 |
+| (판정 필요) `P/replay/**` maker seam | A/B 채점을 리플레이로 하려면 tape/큐 재생 신설 | **S07 이 driver/report 편집 중** → 대안 = paper 실측 |
+
+**경계(불가침):** `P/execute/shadow.py` 네트워크·주문 capability 0 유지 · 보호주문은 어떤 경로에서도 지연 금지(`P/app/entry_execution.py:1868-1873,2424`) · kill/no-retreat/승인 수량 불증가 · `MAKER_ENABLED` 류 **env 토글·전역 플래그 신설 금지**(`P/infra/config.py:70-71`) · 무조건 maker-first 금지 · 전략 ID 분기 금지(트리거 semantics 로만).
+
+**A+ 기준(검증 가능):**
+1. **같은 창 A/B** — 동일 데이터·자본으로 A(현행)=B(총비용) 를 `P/replay/experiment.py` 로 돌려 `paired_block` 판정을 제출한다. 표본 부족이면 **INCONCLUSIVE 가 정상 산출**이고 성과 주장 금지(`session_20260908_s05_lifecycle_experiment_harness.md:121-122`). maker 체결을 리플레이가 재생 못 하면(§3 MISSING) **그 사실을 판정에 명시**하고 대안 경로를 먼저 판정한다.
+2. **패밀리/트리거별 선언** — 경로 차이는 `weapons/<id>/blueprint.py` 의 `execution_preference` 선언 + `confirmed_beyond_band` 로만 갈리고, 전역 플래그·strategy_id 분기 0 (테스트: 서로 다른 ID·같은 트리거 입력 → 같은 결과, 기존 `T/entry/test_execution_policy.py:103` 확장).
+3. **비용 대칭 반례** — (a) maker 절감 < 대기 손실 → taker 선택 (b) 스프레드 넓고 TTL 충분 → passive (c) 수수료 delta 0 인 요율에서 passive 가 선택되지 않음 — 3건 모두 단위 테스트.
+4. **부분체결·TTL 반례 보존** — `T/app/test_passive_entry_lifecycle.py` 23건 전부 GREEN(특히 `:278` 세대 STOP, `:423` 가중평균+양 수수료, `:517` kill 후 잔여), 보호 무장 지연 0.
+5. **정직성 잠금** — 새 정책이 쓰는 상수(체결확률·역선택·대기비용)는 **발명값이면 그 자리에서 상수임을 선언**하고 근거·실측 계획을 코드 주석·세션결과에 남긴다(§3 의 MISSING 3종이 조용히 "모델"로 승격되면 S12 는 없는 알파를 만든다).
+
+**미확인(추정 금지 항목):** HEAD·회귀 결과 · 무기별 `max_wait_seconds` 실수치(L2 900s 외) · `worst_markout_bps` 실데이터 분포 · aggTrades `a` 연속성 라이브 증명(`01_flow_V3/07_execute/MAKER_WIRING_DESIGN.md:98`).
+
+END_OF_S12_PREMAP
