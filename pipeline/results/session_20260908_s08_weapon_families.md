@@ -258,3 +258,11 @@ safety invariant check: PASS
 | 11 | — | uncertain → lead 확정 | 리뷰어 Bash 비활성으로 diff 미열람 → lead 실행: `git diff HEAD -- P/weapons P/strategy/migration_manifest.py` 의 `strategy_id|blueprint_id|detector_id|style=|abstain(` 변경 라인 = 이동된 abstain 2줄(primitive 로 이전)과 주석뿐 → **식별자 동결 확정** |
 
 **교정 후 회귀(메인 트리, S05 동시 편집 경로 제외)**: `843 passed in 29.30s`(strategy·weapons·test_crypto_desk). 커밋 트리 전체 회귀는 아래 §커밋 절.
+
+### Codex astra R2 확인 검수 (커밋 `2b177f52` 격리 워크트리) — sign
+
+> 대표님, `2b177f52`에서 가드 뒤 지연 호출·무기별 다이얼 유지 확인했습니다(`P/strategy/primitives.py:269`, BM2 `detectors.py:536`, BM3 `detectors.py:449`).
+> 지정 pytest **136 passed**(AST 포함); 메모리상 조기평가 변이에서 회귀 테스트 2건 모두 실패했습니다(`tests/auto_trade/strategy/test_bm2_vol_contraction.py:455`, `test_bm3_day5m_transition.py:508`).
+> R1 원본 그리드 BM2/BM3 **176/176**, RF4/RF6 **140/140** 출력 일치; 추가 경계 16건도 일치했습니다. 검수 범위 내 신규 S1 이상 없습니다(`P/strategy/primitives.py:191`, `:251`).
+> PM-B S08 R2: sign
+> END_OF_PMB_S08_R2
