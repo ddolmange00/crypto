@@ -22,6 +22,7 @@ from auto_trade.execute.lifecycle import ExecutionEvent, ExecutionStatus, Protec
 from auto_trade.infra.effect_store import (
     EffectState,
     KillReTripConflict,
+    ReservationCapExceeded,
     SqliteEffectStore,
 )
 from auto_trade.infra.capture_receipts import (
@@ -31,7 +32,7 @@ from auto_trade.infra.capture_receipts import (
 )
 from auto_trade.infra.kill import AuthorityVersionStore
 from auto_trade.infra.ownership import SqliteOwnershipStore
-from auto_trade.risk.models import ReservationState
+from auto_trade.risk.models import ReservationState, RiskLimits
 from tests.auto_trade.execute.test_models_approval import (
     NOW,
     _context,
@@ -736,6 +737,62 @@ def test_a_hazard_shrunken_leg_must_not_persist_a_shrunken_group_cap(tmp_path) -
     honest.prepare(shrunken_order, shrunken_reservation)
     honest.prepare(sibling_order, sibling_reservation)
     assert honest.counts()["reservations"] == 2
+
+
+# ── 공유 자본 (S04): 두 심볼은 한 원장 위에서 같은 예산을 쓴다 ─────────────────────
+def test_two_symbols_share_one_portfolio_risk_budget_in_the_reservation_ledger(
+    tmp_path,
+) -> None:
+    """BTC 예약이 선 뒤 ETH 예약은 **같은** 포트폴리오 예산에서 판정된다(합산 초과 = 거절).
+
+    다중 심볼 리플레이(S04)의 자본 경합은 여기서 결판난다: ``prepare`` 의 포트폴리오 합산은
+    ``WHERE state NOT IN (released, consumed)`` 뿐 **심볼 필터가 없고**, 검사와 INSERT 가
+    ``BEGIN IMMEDIATE`` 한 트랜잭션 안에 있다(TOCTOU 없음). 심볼별 독립 계좌를 사후 합산하는
+    백테스트로는 이 거절이 절대 관측되지 않는다 — 그 설계가 금지된 이유다.
+    """
+    # per-trade 상한은 포트폴리오 상한을 넘을 수 없다(RiskLimits 불변식) — 함께 내린다.
+    tight = RiskLimits(max_trade_risk_fraction=0.015, max_portfolio_heat_fraction=0.015)  # 예산 150 < 두 예약 합 180
+    btc_order, btc_decision = _order(limits=tight)
+    eth_order, eth_decision = _order(symbol="ETHUSDT", limits=tight)
+    assert btc_order.symbol != eth_order.symbol
+    assert btc_decision.reservation.risk_cash + eth_decision.reservation.risk_cash > (
+        eth_decision.reservation.portfolio_risk_cap_cash
+    )
+
+    store = SqliteEffectStore(tmp_path / "shared.sqlite3")
+    assert store.prepare(btc_order, btc_decision.reservation).acquired
+    with pytest.raises(ReservationCapExceeded, match="portfolio risk cap"):
+        store.prepare(eth_order, eth_decision.reservation)
+    assert store.counts()["reservations"] == 1  # 두 번째 예약은 원장에 서지 않는다
+
+    # 예산을 넓히면 둘 다 선다 — 위 거절이 '심볼이 달라서'가 아니라 '예산이 하나여서'임을 증명.
+    wide = SqliteEffectStore(tmp_path / "wide.sqlite3")
+    wide_btc_order, wide_btc = _order()
+    wide_eth_order, wide_eth = _order(symbol="ETHUSDT")
+    assert wide.prepare(wide_btc_order, wide_btc.reservation).acquired
+    assert wide.prepare(wide_eth_order, wide_eth.reservation).acquired
+    assert wide.counts()["reservations"] == 2
+
+
+def test_two_symbols_share_one_cluster_risk_budget_in_the_reservation_ledger(
+    tmp_path,
+) -> None:
+    """포트폴리오 예산이 남아도 **같은 상관 클러스터**의 두 심볼은 클러스터 예산을 나눠 쓴다.
+
+    라이브의 BTC·ETH 는 한 클러스터(``bootstrap`` crypto-majors)이므로 이 축이 실제로 물린다.
+    """
+    tight = RiskLimits(max_trade_risk_fraction=0.015, max_cluster_heat_fraction=0.015)  # 클러스터 예산 150 < 합 180
+    btc_order, btc_decision = _order(limits=tight)
+    eth_order, eth_decision = _order(symbol="ETHUSDT", limits=tight)
+    assert (
+        btc_decision.reservation.correlation_cluster
+        == eth_decision.reservation.correlation_cluster
+    )
+
+    store = SqliteEffectStore(tmp_path / "cluster.sqlite3")
+    assert store.prepare(btc_order, btc_decision.reservation).acquired
+    with pytest.raises(ReservationCapExceeded, match="cluster risk cap"):
+        store.prepare(eth_order, eth_decision.reservation)
 
 
 def _claimed_entry(tmp_path):

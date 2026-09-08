@@ -46,7 +46,7 @@ OWNER_INTENT-05 "전략부터 최종 손익까지 보이는 전용 백테스터"
   전부. 라이브 08_manage의 동적 격자는 이 방향이 백테스트로 검증된 뒤 매뉴얼 실행기로 대체된다.~~
   **[개정 — 대표님 (b) 2026-09-03: "지금 돌고 있는 봇 그대로를 백테스트로 검증"]** 리플레이 기본 채점
   권한 = **LATTICE(라이브 08 격자 전권, 라이브 거울)** — `driver.DEFAULT_REPLAY_MANAGE_MODE`,
-  report_version 5 · batch_version 7 (→ 2026-09-08 S01 부터 report_version 6 · batch_version 8: ENTRY/ADD 분리·완전 종결만 `positions_closed`). 매뉴얼-only 채점(구 본 항)은 폐기가 아니라 **선택 모드로 강등**
+  report_version 5 · batch_version 7 (→ 2026-09-08 S01 부터 report_version 6 · batch_version 8: ENTRY/ADD 분리·완전 종결만 `positions_closed` → **S04 부터 report_version 7 · batch_version 9**: 유니버스 재생 — 여러 데이터셋(심볼)이 한 시계·한 자본·한 reservation·한 kill authority 위에서 돌고, `dataset.datasets`·`dataset.exchange_info_source`·배치 `universe_id`/`symbols` 가 그 사실을 싣는다. 판 7 은 시간 동작 계약도 싣는다(`time_axis` — 라이브와 같은 쿼터 쿨오프 · 봉 사이의 정산/자정/만료 좌표 · 레인 순서는 모든 좌표에서 라이브 워커 순서 단일). 판 8/6 이하는 단일 심볼 채점이라 자본 경합 축이 없고 결정 시각도 다르다). 매뉴얼-only 채점(구 본 항)은 폐기가 아니라 **선택 모드로 강등**
   (`manage_mode=PLAYBOOK_ONLY` — 관리 방향 연구용). run_id 가 mode 를 물므로 두 채점의 store 는
   섞이지 않고, 판 4/6 이하(전부 매뉴얼-only)와 새 격자 성적표는 같은 잣대로 비교하지 않는다.
 - 설계 기반 = 코덱스 [REPLAY_LAB_DESIGN.md](../REPLAY_LAB_DESIGN.md)(production-parity virtual runtime ·

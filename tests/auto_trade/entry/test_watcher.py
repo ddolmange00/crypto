@@ -826,11 +826,15 @@ def test_quarter_boundary_cooloff_dial_widens_the_window() -> None:
 
 
 def test_quarter_boundary_cooloff_zero_is_the_bar_aligned_disable_seam() -> None:
-    # A replay/bar-aligned harness whose decision clock sits ON the boundary by construction
-    # (VirtualClock advances to bar_close+1ms == :00/:15/:30/:45 + 1ms) would otherwise defer
-    # EVERY quarter-aligned step and re-evaluate a full 5m step later (WEAPON_FORMAT §3
-    # max_wait-vs-step 교훈과 동류의 fidelity 차이). 0.0 is the DELIBERATE explicit-disable
-    # injection for those harnesses; the operator dial cannot express it (bounds lower-exclusive).
+    # 0.0 is the DELIBERATE explicit-disable seam for a direct-construction caller; the operator
+    # dial cannot express it (bounds lower-exclusive), so it is reachable only from code.
+    # NOTE (2026-09-08): replay USED to inject it — a bar-aligned decision clock sits ON the
+    # boundary by construction (VirtualClock advances to bar_close+1ms), so the gate deferred
+    # every quarter-aligned step. That injection is GONE: replay now runs the live cooloff and
+    # makes the cooloff EXPIRY a time coordinate instead (``replay/driver._deadline_coordinates``),
+    # because disabling the gate scored a different system than the live one. No production or
+    # replay caller passes 0.0 today; this test keeps the seam's semantics honest for the
+    # direct-construction path.
     on_boundary = datetime(2026, 7, 16, 12, 0, 0, 1000, tzinfo=timezone.utc)
     deferred = _watch_at(on_boundary)
     assert deferred.action is WatchAction.DEFER

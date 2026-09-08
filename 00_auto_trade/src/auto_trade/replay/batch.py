@@ -8,8 +8,10 @@
 매뉴얼을 전략별로 주면 같은 러너가 돌린다.
 
 재현성 규율: run_id 가 입력 결정론이므로 이미 존재하는 런(report.json)은 재실행하지 않고
-읽어 온다(같은 입력 = 같은 결과 — R1-8 실측 계약). 산출 = ``data/replay/batches/<dataset_id>.json``
-(전략별 핵심 지표 + 각 run_id/디렉터리 포인터 — desk 전략 카드의 '백테스트' 슬롯이 소비).
+읽어 온다(같은 입력 = 같은 결과 — R1-8 실측 계약). 산출 =
+``data/replay/batches/<universe_id>__<step>.json`` (전략별 핵심 지표 + 각 run_id/디렉터리
+포인터 — desk 전략 카드의 '백테스트' 슬롯이 소비). 데이터셋 하나짜리 유니버스의
+``universe_id`` 는 그 ``dataset_id`` 그대로라 기존 파일명·소비 경로가 그대로 유지된다.
 
 채점 권한: 모든 행은 **드라이버 기본 관리 권한**(``driver.DEFAULT_REPLAY_MANAGE_MODE`` — 대표님
 (b) 2026-09-03 개정으로 LATTICE = 라이브 거울)으로 채점된다. 행·헤더의 ``manage_mode`` 가 실제
@@ -28,6 +30,8 @@
 사용:
     PYTHONPATH=00_auto_trade/src python3 -m auto_trade.replay.batch \
         --dataset data/replay/datasets/<id> [--strategies RF6_...,A_...] [--runs-root data/replay/runs]
+    PYTHONPATH=00_auto_trade/src python3 -m auto_trade.replay.batch \
+        --datasets data/replay/datasets/<btc>,data/replay/datasets/<eth>   # 한 유니버스로 재생
 """
 from __future__ import annotations
 
@@ -58,6 +62,11 @@ from auto_trade.replay.report import (
     SPLIT_ATTRIBUTION,
     build_quant_report,
 )
+from auto_trade.replay.universe import (
+    DatasetRef,
+    dataset_directories as _dataset_directories,
+    universe_identity,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +82,11 @@ DEFAULT_HISTORY_ROOT = "data/replay/strategy_history"
 # 7 = 관리 권한 개정(대표님 (b) 2026-09-03): 기본 채점 = LATTICE(라이브 거울). 판 6 이하는
 # 전부 매뉴얼-only 채점이라 관리 축이 다르다 — 재사용·비교 금지(자동 재실행 대상).
 # 8 = S01 체결 분모 교정: ``entry_fills`` 는 ENTRY 만, ``add_fills`` 는 ADD 만 센다.
-BATCH_VERSION = 8
+# 9 = S04 유니버스: 한 배치가 **여러 데이터셋(심볼)** 을 한 시계·한 자본으로 채점할 수 있다.
+#     헤더의 ``universe_id``/``datasets``/``symbols`` 가 실제 재생 대상을 싣고, ``dataset_id``·
+#     ``symbol`` 은 유니버스 좌표(단일 데이터셋이면 종전 값 그대로)다. 판 8 이하 행은 전부 단일
+#     심볼 런이라 심볼 간 자본 경합이 채점된 적이 없다 — 같은 잣대로 비교하지 않는다.
+BATCH_VERSION = 9
 
 #: 배치 성적표의 **기준 관리 매뉴얼** — 번들이 매뉴얼을 주지 않은 전략은 이것으로 채점된다.
 #:
@@ -165,6 +178,10 @@ def _append_history(
     옛 격자 행과 중복 판정되어 early-return 하고, 두 번째 측정이 원장에서 사라진다 — 위 문단이
     금지하는 바로 그 실패의 재발. 키가 없는 옛 행(``None``)은 그 자체로 "모드 미기재 = 격자 혼합
     채점"이라는 구분자다.
+
+    데이터셋 축은 판 9(S04)부터 ``universe_id`` 다. 옛 행은 그 키가 없으므로 ``dataset_id`` 로
+    폴백하고, 단일 데이터셋 유니버스의 ``universe_id`` 는 그 ``dataset_id`` 와 **같은 값**이라
+    옛 행과 새 행이 같은 키로 만난다 — 판 올림만으로 원장이 중복 부풀지 않는다.
     """
     history_root.mkdir(parents=True, exist_ok=True)
     path = history_root / f"{strategy_id}.jsonl"
@@ -172,7 +189,7 @@ def _append_history(
     def _key(record: Dict[str, object]) -> tuple:
         return (
             record.get("source_sha256"),
-            record.get("dataset_id"),
+            record.get("universe_id") or record.get("dataset_id"),
             record.get("step_interval"),
             record.get("playbook_digest"),
             record.get("manage_mode"),
@@ -280,7 +297,7 @@ def _existing_report(
 
 
 def run_batch(
-    dataset_dir: str | Path,
+    dataset_dirs: str | Path | Sequence[str | Path],
     *,
     strategy_ids: Optional[Sequence[str]] = None,
     playbooks: Optional[Mapping[str, ManagementPlaybook]] = None,
@@ -291,12 +308,16 @@ def run_batch(
 ) -> Path:
     """전략별 1런 성적표를 쓰고 그 JSON 경로를 돌려준다.
 
+    ``dataset_dirs`` = 데이터셋 디렉터리 하나 또는 여럿(S04 유니버스 — 여럿이면 그 심볼들이
+    한 시계·한 자본 위에서 함께 재생된다). 산출 파일명·변천사 키는 **유니버스 좌표**이고,
+    데이터셋 하나짜리 유니버스에서는 그 좌표가 종전의 ``dataset_id`` 그대로다(호환).
+
     ``playbooks`` = 전략별 관리 매뉴얼(번들이 선언한 것). 키가 있는 전략은 그 매뉴얼로,
     없는 전략은 :data:`BASELINE_SCORING_PLAYBOOK` 으로 채점한다 — **번들 매뉴얼이 baseline 을
     이긴다**. 이 창에서 돌지 않는 전략의 매뉴얼을 넘기면 조용히 무시하지 않고 거절한다
     (성적표에 반영되지 않은 입력은 "반영된 척"의 씨앗이다).
     """
-    dataset_dir = Path(dataset_dir)
+    directories = _dataset_directories(dataset_dirs)
     runs_root = Path(runs_root)
     batches_root = Path(batches_root)
     snapshots_root = batches_root / "strategy_snapshots"
@@ -309,7 +330,39 @@ def run_batch(
             f"playbooks carry strategies that this batch does not score: {unknown}"
         )
 
-    manifest = json.loads((dataset_dir / "manifest.json").read_text(encoding="utf-8"))
+    manifests = [
+        json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+        for directory in directories
+    ]
+    # 문서의 ``digest`` 는 manifest 가 스스로 계산해 적은 값이고 로더가 읽는 값과 같다
+    # (2026-09-08 실측 대조) — 배치는 데이터셋을 로드하지 않으므로 그 값을 그대로 인용한다.
+    # 정렬은 유니버스와 같은 규칙(symbol, dataset_id)이라 입력 나열 순서가 산출을 바꾸지 않는다.
+    refs = sorted(
+        (
+            DatasetRef(
+                dataset_id=str(document["dataset_id"]),
+                digest=str(document["digest"]),
+                symbol=str(document["symbol"]),
+            )
+            for document in manifests
+        ),
+        key=lambda ref: (ref.symbol, ref.dataset_id),
+    )
+    # 유니버스 좌표는 드라이버와 **같은 함수**가 만든다 — 배치 파일명과 run identity 가
+    # 갈라지지 않게(SSOT = ``replay/universe.universe_identity``).
+    universe_id, universe_digest = universe_identity(refs)
+    # ``dataset_digest`` 는 **manifest digest 그대로** 남는다(2026-09-08 검수 S2 #5): 운영
+    # 파이프라인이 산출을 입력 manifest 와 대조하고(``scripts/replay/run_batch_pipeline.ps1``
+    # 의 ``$document.dataset_digest -ne $Manifest.digest`` throw), 데스크가 같은 키로 두 성적표의
+    # 데이터셋 동일성을 판정한다(``scripts/ops/desk_data.py``). 유니버스 좌표는 새 키
+    # ``universe_digest`` 가 싣는다 — 값의 의미를 조용히 바꾸는 대신 축을 하나 더 만든다.
+    # 여러 데이터셋 유니버스에는 대조할 단일 manifest 가 없으므로 이 키는 비운다(빈 값 =
+    # "이 성적표는 단일 데이터셋 대조 대상이 아니다"이고, 두 소비자 모두 빈 값을 건너뛴다).
+    dataset_digest = refs[0].digest if len(refs) == 1 else ""
+    symbols = sorted(ref.symbol for ref in refs)
+    # 공통 창 = 시작일의 최댓값 ~ 종료일의 최솟값(드라이버의 교집합 시간축과 같은 규칙).
+    window_start = max(str(document.get("start_date")) for document in manifests)
+    window_end = min(str(document.get("end_date")) for document in manifests)
     rows: List[Dict[str, object]] = []
     for index, strategy_id in enumerate(ids, start=1):
         playbook = supplied.get(strategy_id, BASELINE_SCORING_PLAYBOOK)
@@ -327,7 +380,7 @@ def run_batch(
             bundle = _scoring_bundle(strategy_id, playbook)
             try:
                 report = run_replay(
-                    dataset_dir, bundle=bundle, runs_root=runs_root,
+                    directories, bundle=bundle, runs_root=runs_root,
                     step_interval=step_interval,
                 )
                 doc = report.as_document()
@@ -423,7 +476,13 @@ def run_batch(
                     "recorded_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                     "source_sha256": snap["source_sha256"],
                     "source_snapshot": snap["path"],
-                    "dataset_id": manifest["dataset_id"],
+                    # 판 9(S04): 데이터셋 축 = 유니버스 좌표(단일이면 종전 dataset_id 와 동일).
+                    # 두 키를 함께 적어 옛 원장 행과 같은 어휘로 읽힌다.
+                    "universe_id": universe_id,
+                    "universe_digest": universe_digest,
+                    "dataset_id": universe_id,
+                    "dataset_digest": dataset_digest,
+                    "datasets": [ref.as_document() for ref in refs],
                     "step_interval": step_interval,
                     # 변천사는 "이 코드로 이 결과"의 원장이다 — 관리 매뉴얼도 그 결과를 만드는
                     # 입력이므로 같이 적히고, 중복 판정 키에도 들어간다(다른 매뉴얼 = 다른 항목).
@@ -432,8 +491,9 @@ def run_batch(
                     # 어떤 관리 권한으로 잰 성적인가 — 중복 판정 키에도 들어간다(위 ``_key``).
                     # 행이 말한 값을 그대로 옮긴다(재사용된 옛 리포트면 None = 모드 미기재).
                     "manage_mode": row.get("manage_mode"),
-                    "window": {"start": manifest.get("start_date"), "end": manifest.get("end_date")},
-                    "symbol": manifest.get("symbol"),
+                    "window": {"start": window_start, "end": window_end},
+                    "symbol": "+".join(symbols),
+                    "symbols": symbols,
                     "run_id": row.get("run_id"),
                     "candidates": row.get("candidates"),
                     "closes": row.get("closes"),
@@ -454,14 +514,22 @@ def run_batch(
 
     out_root = Path(batches_root)
     out_root.mkdir(parents=True, exist_ok=True)
-    out_path = out_root / f"{manifest['dataset_id']}__{step_interval}.json"
+    out_path = out_root / f"{universe_id}__{step_interval}.json"
     out_path.write_text(json.dumps({
         "batch_version": BATCH_VERSION,
-        "dataset_id": manifest["dataset_id"],
-        "dataset_digest": manifest["digest"],
+        # 유니버스 좌표 — 데이터셋 하나짜리 배치에서는 종전 dataset_id·dataset_digest 와 같은
+        # 자리에 **같은 값**으로, 같은 파일명으로 남는다(기존 소비자 무손상).
+        # ``datasets``/``symbols`` 가 실제 재생 대상을 전량 싣고, ``symbol`` 은 여러 심볼이면
+        # ``BTCUSDT+ETHUSDT`` 로 이어 적는다.
+        "universe_id": universe_id,
+        "universe_digest": universe_digest,
+        "dataset_id": universe_id,
+        "dataset_digest": dataset_digest,
+        "datasets": [ref.as_document() for ref in refs],
         "step_interval": step_interval,
-        "symbol": manifest.get("symbol"),
-        "window": {"start": manifest.get("start_date"), "end": manifest.get("end_date")},
+        "symbol": "+".join(symbols),
+        "symbols": symbols,
+        "window": {"start": window_start, "end": window_end},
         # 이 성적표의 기준 매뉴얼 — 행마다 playbook_id 가 있지만, 헤더에도 baseline 을 적어
         # "매뉴얼을 안 준 행은 무엇으로 채점됐나"를 파일 하나로 답할 수 있게 한다.
         "baseline_playbook": _playbook_document(BASELINE_SCORING_PLAYBOOK),
@@ -486,7 +554,17 @@ def main() -> None:
 
     configure_utf8_console()
     parser = argparse.ArgumentParser(description="R2 strategy scorecard batch")
-    parser.add_argument("--dataset", required=True)
+    parser.add_argument(
+        "--dataset",
+        default="",
+        help="single dataset directory (a length-1 universe — delegates to --datasets)",
+    )
+    parser.add_argument(
+        "--datasets",
+        default="",
+        help="comma-separated dataset directories replayed as ONE universe "
+             "(one virtual clock, one account, one reservation ledger)",
+    )
     parser.add_argument("--strategies", default="", help="comma ids (default: all weapons)")
     parser.add_argument("--runs-root", default=DEFAULT_RUNS_ROOT)
     parser.add_argument(
@@ -497,8 +575,17 @@ def main() -> None:
     parser.add_argument("--step", default="5m", help="replay step interval (기본 5m — 최단 레그 대기 900s 도 관측되는 실측 판정값)")
     args = parser.parse_args()
     ids = [s.strip() for s in args.strategies.split(",") if s.strip()] or None
+    directories = [item.strip() for item in args.datasets.split(",") if item.strip()]
+    if args.dataset:
+        # ``--dataset`` 은 길이 1 유니버스로 위임한다(두 인자를 동시에 주면 어느 쪽이 재생됐는지
+        # 성적표만 보고 알 수 없으므로 거절한다 — 조용한 우선순위 금지).
+        if directories:
+            parser.error("pass either --dataset or --datasets, not both")
+        directories = [args.dataset]
+    if not directories:
+        parser.error("--dataset or --datasets is required")
     run_batch(
-        args.dataset,
+        directories,
         strategy_ids=ids,
         runs_root=args.runs_root,
         batches_root=args.batches_root,

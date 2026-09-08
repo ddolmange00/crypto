@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import sys
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -17,7 +18,7 @@ from auto_trade.replay import batch
 from auto_trade.replay import driver as driver_module
 from auto_trade.replay import report as report_module
 from auto_trade.replay.driver import ReplayStoreExists
-from tests.auto_trade.replay.test_driver import _BUNDLE_WEAPON, build_dataset
+from tests.auto_trade.replay.test_driver import SYMBOL, _BUNDLE_WEAPON, build_dataset
 
 #: 번들이 선언한 매뉴얼의 대역 — baseline(스텝 0)과 구분되는 실물 스텝 1개.
 _SUPPLIED_MANUAL = ManagementPlaybook(
@@ -142,8 +143,9 @@ def test_the_baseline_manual_reaches_the_manage_lane_of_every_scored_run(
     축이 적히지 않는 것으로 확인된다("반영된 척" 금지).
     """
     captured = _short_runs(monkeypatch)
+    dataset_dir = build_dataset(tmp_path)
     output = batch.run_batch(
-        build_dataset(tmp_path),
+        dataset_dir,
         strategy_ids=[_BUNDLE_WEAPON],
         runs_root=tmp_path / "runs",
         batches_root=tmp_path / "batches",
@@ -154,7 +156,22 @@ def test_the_baseline_manual_reaches_the_manage_lane_of_every_scored_run(
     document = json.loads(output.read_text(encoding="utf-8"))
     row = document["rows"][0]
     assert "error" not in row
-    assert document["batch_version"] == 8
+    assert document["batch_version"] == 9
+    # 판 9 (S04): 헤더가 유니버스를 싣는다 — 데이터셋 하나짜리 배치는 종전 좌표 그대로다
+    # (기존 소비자·파일명 무손상), ``datasets``/``symbols`` 가 실제 재생 대상을 말한다.
+    assert document["universe_id"] == document["dataset_id"]
+    assert [item["symbol"] for item in document["datasets"]] == [SYMBOL]
+    assert document["symbols"] == [SYMBOL]
+    assert document["symbol"] == SYMBOL
+    assert output.name.startswith(document["universe_id"])
+    # ``dataset_digest`` 는 **manifest digest 그대로**여야 한다(2026-09-08 검수 S2 #5): 운영
+    # 파이프라인이 산출을 입력 manifest 와 대조해 다르면 throw 하고
+    # (``scripts/replay/run_batch_pipeline.ps1``), 데스크가 같은 키로 두 성적표의 데이터셋
+    # 동일성을 본다. 유니버스 digest 는 별도 키다 — 값의 의미를 조용히 바꾸지 않는다.
+    manifest = json.loads((dataset_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert document["dataset_digest"] == manifest["digest"]
+    assert document["universe_digest"] != manifest["digest"]  # 축이 둘이라는 사실 자체를 잠근다
+    assert document["dataset_id"] == manifest["dataset_id"]
     # 판 7 (대표님 (b) 2026-09-03): 배치 기본 채점 권한 = LATTICE(라이브 거울),
     # 그리고 행은 **런 자신이 말한 값**을 싣는다.
     assert document["manage_mode"] == "lattice"
@@ -181,6 +198,58 @@ def test_the_baseline_manual_reaches_the_manage_lane_of_every_scored_run(
     )
     # 런 자신의 성적표도 같은 매뉴얼을 가리킨다(배치 JSON 과 런 store 가 갈라지지 않는다).
     assert report["bundle"]["bundle_id"].endswith("@hold_to_scenario_v1")
+
+
+def test_a_two_dataset_batch_scores_one_universe(tmp_path, monkeypatch) -> None:
+    """배치도 유니버스 단위로 채점한다 (S04) — 심볼별 파일 2개가 아니라 성적표 1개다.
+
+    파일명·헤더가 유니버스 좌표를 쓰고 ``datasets``/``symbols`` 가 실제 재생 대상을 싣는다.
+    창은 데이터셋 창의 교집합(시작 최댓값 ~ 종료 최솟값)이라 드라이버 시간축과 같은 말을 한다.
+    """
+    _short_runs(monkeypatch)
+    btc = build_dataset(tmp_path / "btc")
+    eth = build_dataset(
+        tmp_path / "eth",
+        symbol="ETHUSDT",
+        start_date=date(2026, 6, 2),
+        end_date=date(2026, 6, 3),
+    )
+
+    output = batch.run_batch(
+        [btc, eth],
+        strategy_ids=[_BUNDLE_WEAPON],
+        runs_root=tmp_path / "runs",
+        batches_root=tmp_path / "batches",
+    )
+    document = json.loads(output.read_text(encoding="utf-8"))
+
+    assert document["symbols"] == ["BTCUSDT", "ETHUSDT"]
+    assert document["symbol"] == "BTCUSDT+ETHUSDT"
+    assert [item["symbol"] for item in document["datasets"]] == ["BTCUSDT", "ETHUSDT"]
+    assert document["universe_id"].startswith("BTCUSDT+ETHUSDT_")
+    assert output.name == f"{document['universe_id']}__5m.json"
+    # 교집합 창 = 두 데이터셋이 함께 덮는 구간뿐이다(없는 날을 다른 심볼로 채우지 않는다).
+    assert document["window"] == {"start": "2026-06-02", "end": "2026-06-02"}
+    assert document["rows"][0].get("error") is None
+
+    report = json.loads(
+        (tmp_path / "runs" / document["rows"][0]["run_id"] / "report.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    # 배치 헤더와 런 성적표가 같은 유니버스를 가리킨다(두 좌표가 갈라지면 소비자가 오독한다).
+    assert report["dataset"]["dataset_id"] == document["universe_id"]
+    assert report["dataset"]["digest"] == document["universe_digest"]
+    assert report["dataset"]["symbols"] == ["BTCUSDT", "ETHUSDT"]
+    # ``dataset_digest`` 는 **단일 manifest 대조용 키**다(운영 파이프라인·데스크가 그렇게 읽는다).
+    # 여러 데이터셋 유니버스에는 대조할 manifest 가 없으므로 비운다 — 유니버스 digest 를 그
+    # 자리에 넣어 소비자가 manifest 와 대조하다 throw 하게 만들지 않는다.
+    assert document["dataset_digest"] == ""
+
+    history = (
+        tmp_path / "strategy_history" / f"{_BUNDLE_WEAPON}.jsonl"
+    ).read_text(encoding="utf-8")
+    assert json.loads(history.splitlines()[0])["universe_id"] == document["universe_id"]
 
 
 def test_a_supplied_manual_wins_over_the_baseline_and_is_a_different_run(

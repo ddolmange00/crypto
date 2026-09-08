@@ -25,6 +25,7 @@ from pathlib import Path
 import pytest
 
 from auto_trade.app.bootstrap import _MAIN_DB_FILENAME
+from auto_trade.infra.observation_snapshots import SqliteObservationSnapshotStore
 from auto_trade.app.composition import WeaponAssemblyError
 from auto_trade.app.fees import resolve_latency_adverse_move_bps
 from auto_trade.execute.models import OrderAction
@@ -61,6 +62,10 @@ from auto_trade.replay.dataset import (
     ExchangeInfoSnapshot,
     FileStatus,
 )
+from types import SimpleNamespace
+
+from auto_trade.entry.watcher import QUARTER_COOLOFF_SECONDS, WatchAction
+from tests.auto_trade.entry.test_watcher import _watch_at
 from auto_trade.replay.driver import (
     DEFAULT_BOOK_MODEL,
     REPORT_FILENAME,
@@ -75,11 +80,14 @@ from auto_trade.replay.loader import (
 )
 from auto_trade.replay.transport import (
     FUNDING_RATE_SERIES,
+    HistoricalDatasetGap,
     HistoricalTransport,
     KLINES_SERIES,
     METRICS_SERIES,
     SeriesKey,
 )
+from auto_trade.replay import universe as universe_module
+from auto_trade.replay.universe import UniverseRefused, load_universe
 
 
 SYMBOL = "BTCUSDT"
@@ -161,7 +169,7 @@ def _kline_csv(partition: str, interval: str, *, header: bool = True) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _metrics_csv(partition: str) -> str:
+def _metrics_csv(partition: str, symbol: str = SYMBOL) -> str:
     opened = _day_start(partition)
     lines = [",".join(_METRICS_HEADER)]
     for index in range(24 * 60 // 5):
@@ -170,7 +178,7 @@ def _metrics_csv(partition: str) -> str:
             ",".join(
                 [
                     stamp,
-                    SYMBOL,
+                    symbol,
                     f"{100_000.0 + index:.16f}",
                     f"{6_600_000_000.0 + index:.8f}",
                     f"{1.60 + index / 10_000.0:.8f}",
@@ -200,11 +208,11 @@ def _zip_bytes(member: str, text: str) -> bytes:
     return buffer.getvalue()
 
 
-def _csv_for(planned, *, kline_header: bool = True) -> str | None:
+def _csv_for(planned, *, kline_header: bool = True, symbol: str = SYMBOL) -> str | None:
     if planned.series in (KLINES.name, MARK_PRICE_KLINES.name):
         return _kline_csv(planned.partition, planned.interval, header=kline_header)
     if planned.series == METRICS.name:
-        return _metrics_csv(planned.partition)
+        return _metrics_csv(planned.partition, symbol)
     if planned.series == FUNDING_RATE.name:
         return _funding_csv(planned.partition)
     # bookTicker: 최근 창은 아카이브가 발행하지 않는다(2024-03-31 이후 404 실측) -> MISSING.
@@ -214,29 +222,36 @@ def _csv_for(planned, *, kline_header: bool = True) -> str | None:
 def build_dataset(
     root: Path,
     *,
+    symbol: str = SYMBOL,
+    start_date: date = START_DATE,
+    end_date: date = END_DATE,
     intervals=INTERVALS,
     kline_header: bool = True,
     drop: tuple = (),
     book_ticker_present: bool = False,
     exchange_info: bool = False,
+    exchange_info_body: str | None = None,
     excluded_series: tuple = (),
 ) -> Path:
     """실제 다운로드가 남기는 것과 같은 레이아웃의 미니 데이터셋을 tmp 에 만든다.
 
+    ``symbol``/``start_date``/``end_date`` = 유니버스(S04) 시험 좌표 — 두 번째 심볼의 데이터셋도
+    같은 함수가 만든다(가격 스크립트는 같아도 된다: 시험 대상은 시간축·라우팅·정체다).
     ``drop`` = (series, partition) 쌍 — 그 파티션을 MISSING 으로 기록(부분 데이터셋 재현).
     ``exchange_info`` = 거래소 규칙 스냅샷도 함께 남긴다(빌드 시 취득한 데이터셋 재현).
+    ``exchange_info_body`` = 그 스냅샷의 와이어 텍스트를 직접 준다(선택 규칙 시험용).
     ``excluded_series`` = ``--skip-series`` 로 애초에 요청하지 않은 시리즈(파일 행 자체가 없다).
     """
     spec = DatasetSpec(
-        symbol=SYMBOL,
-        start_date=START_DATE,
-        end_date=END_DATE,
+        symbol=symbol,
+        start_date=start_date,
+        end_date=end_date,
         intervals=intervals,
         excluded_series=excluded_series,
     )
 
     def _csv(planned):
-        text = _csv_for(planned, kline_header=kline_header)
+        text = _csv_for(planned, kline_header=kline_header, symbol=symbol)
         if planned.series == BOOK_TICKER.name and book_ticker_present:
             return "unmeasured,columns\n1,2\n"
         return text
@@ -246,7 +261,8 @@ def build_dataset(
         root,
         _csv,
         drop=drop,
-        exchange_info_body=EXCHANGE_INFO_BODY if exchange_info else None,
+        exchange_info_body=exchange_info_body
+        or (EXCHANGE_INFO_BODY if exchange_info else None),
     )
 
 
@@ -566,11 +582,14 @@ def test_replay_is_assembled_on_the_virtual_timeline_with_an_inert_notifier(
     assert isinstance(captured["transport"], HistoricalTransport)
     assert isinstance(captured["clock"], VirtualClock)
     assert captured["notifier"].configured is False
-    # S2a 쿨오프 seam(2026-08-04 deep-review 실측): 리플레이 결정시각=봉마감+1ms 라 15m 스텝은
-    # 매 틱이 쿼터 경계 위 — 기본 게이트면 진입 100% 기아. 조립이 0.0(봉정렬 하네스 해제)을
-    # 명시 주입해야 한다.
-    assert captured["quarter_cooloff_seconds"] == 0.0
-    assert captured["runtime"].ticks._quarter_cooloff_seconds == 0.0
+    # 시간 동작 계약(2026-09-08 검수 S1): 리플레이는 라이브와 **같은** 쿼터 쿨오프를 쓴다.
+    # 구판은 조립에서 0.0 을 주입해 게이트를 껐고, 그래서 경계 +5ms 의 같은 후보가 라이브에서는
+    # DEFER, 리플레이에서는 INTENT 였다(다른 시스템을 채점). 조립은 이제 그 인자를 **주지
+    # 않고**(다이얼 없는 config = 소비자 기본값 10s), 지연된 진입은 사라지지 않는다 —
+    # 쿨오프가 끝나는 순간이 전진 좌표가 되기 때문이다(아래 마감축 테스트).
+    assert "quarter_cooloff_seconds" not in captured
+    assert captured["runtime"].ticks._quarter_cooloff_seconds is None
+    assert report.time_axis.quarter_cooloff_seconds == QUARTER_COOLOFF_SECONDS
     # F7 잠금: watch 레인이 cache_age 를 재는 monotonic 은 주입 시계의 좌표여야 한다.
     # (bootstrap 이 주입 clock 을 exchange_clock 자리에 그대로 넘기므로 동일 객체다.)
     assert captured["runtime"].ticks._exchange_clock is captured["clock"]
@@ -663,7 +682,13 @@ def test_end_to_end_report_carries_the_window_digests_and_fidelity(tmp_path) -> 
     )
     document = json.loads(report.to_json())
 
-    assert document["dataset"]["digest"] == manifest.digest  # 게이트④ 인용 의무
+    # 게이트④ 인용 의무 — 데이터셋 하나짜리 유니버스도 그 manifest digest 를 전량 인용한다
+    # (성적표의 ``digest`` 는 유니버스 좌표이고, ``datasets`` 가 데이터셋별 정체를 싣는다).
+    assert document["dataset"]["datasets"] == [
+        {"id": manifest.dataset_id, "digest": manifest.digest, "symbol": SYMBOL}
+    ]
+    assert document["dataset"]["dataset_id"] == manifest.dataset_id  # 단일 = 종전 좌표 그대로
+    assert document["dataset"]["digest"] == report.universe_digest
     assert document["dataset"]["symbols"] == [SYMBOL]
     assert document["dataset"]["step_interval"] == "15m"
     assert document["funnel"]["ticks"] == 3
@@ -714,6 +739,10 @@ def test_the_exchange_info_snapshot_replaces_the_biased_fallback_end_to_end(
     document = json.loads(report.to_json())
     assert document["fidelity"]["exchange_info"] == "SNAPSHOT_AT_DOWNLOAD"
     assert "not as of the replayed window" in document["fidelity"]["exchange_info_note"]
+    # 어느 데이터셋의 바이트를 서빙했는지 성적표가 말한다(유니버스면 그 선택이 사이징을 바꾼다).
+    assert document["dataset"]["exchange_info_source"] == report.datasets[0].dataset_id
+    # 스냅샷↔창 거리(일)는 정량으로 실린다 — 등급 문자열만으로는 "몇 달 뒤 규칙"과 구분되지 않는다.
+    assert "day(s) after the window end" in document["fidelity"]["exchange_info_note"]
     # 스냅샷 경로는 더 이상 '구조적 부재'로 세지 않는다.
     assert "/fapi/v1/exchangeInfo" not in document["fidelity"]["unserved_path_requests"]
 
@@ -730,7 +759,8 @@ def test_the_exchange_info_snapshot_replaces_the_biased_fallback_end_to_end(
     assert bare_document["fidelity"]["exchange_info"] == "MEASURED_FALLBACK_BIASED"
     assert bare_document["fidelity"]["unserved_path_requests"]["/fapi/v1/exchangeInfo"] == 1
     # 규칙 스냅샷은 manifest digest 안에 있으므로 두 런은 서로 다른 런이다(재현성 축).
-    assert bare.dataset_digest != report.dataset_digest
+    assert bare.universe_digest != report.universe_digest
+    assert bare.exchange_info_source == ""  # 스냅샷 없는 유니버스 = 출처 없음(폴백 편향)
     assert bare.run_id != report.run_id
 
 
@@ -749,6 +779,564 @@ def test_same_dataset_and_config_produce_byte_identical_reports(tmp_path) -> Non
         for root in (tmp_path / "runs-a", tmp_path / "runs-b")
     ]
     assert written[0] == written[1] == first.to_json() + "\n"
+
+
+# ── 유니버스: 다중 심볼·공유 자본 (S04) ───────────────────────────────────────────
+# 아래 데이터셋들은 같은 가격 스크립트를 쓴다 — 시험 대상은 가격이 아니라 **좌표계**다
+# (시간축 교집합 · provider 라우팅 · 정체 · 결정론 · 규칙 스냅샷 선택).
+_PEER_SYMBOL = "ETHUSDT"
+
+
+def _two_symbol_universe(tmp_path: Path) -> tuple:
+    return (
+        build_dataset(tmp_path / "btc", exchange_info=True),
+        build_dataset(tmp_path / "eth", symbol=_PEER_SYMBOL, exchange_info=True),
+    )
+
+
+def test_two_datasets_replay_as_one_universe_on_one_clock(tmp_path) -> None:
+    """두 심볼이 **한 런타임·한 시계·한 계좌**로 돈다 — 심볼별 독립 런의 합산이 아니다.
+
+    증거 셋: ①리포트가 데이터셋 2건과 심볼 2건을 싣는다 ②관측 원장이 두 심볼 모두에 대해
+    **같은 tick_as_of** 를 기록한다(= 같은 가상 순간의 판정) ③런 store 는 하나다(계좌·
+    reservation·kill authority 가 하나라는 구조적 사실 — 두 스토어면 자본이 갈린다).
+    """
+    universe = _two_symbol_universe(tmp_path)
+    report = run_replay(universe, runs_root=tmp_path / "runs", max_ticks=2)
+    document = json.loads(report.to_json())
+
+    assert document["dataset"]["symbols"] == [SYMBOL, _PEER_SYMBOL]
+    assert [item["symbol"] for item in document["dataset"]["datasets"]] == [
+        SYMBOL,
+        _PEER_SYMBOL,
+    ]
+    assert document["dataset"]["dataset_id"].startswith(f"{SYMBOL}+{_PEER_SYMBOL}_")
+    assert report.funnel.ticks == 2
+
+    run_dir = tmp_path / "runs" / report.run_id
+    assert [path.name for path in (tmp_path / "runs").iterdir()] == [report.run_id]
+    observations = SqliteObservationSnapshotStore(
+        run_dir / "observation_snapshots.sqlite3"
+    ).latest_all()
+    assert [row.symbol for row in observations] == [SYMBOL, _PEER_SYMBOL]
+    assert len({row.tick_as_of for row in observations}) == 1  # 한 틱 = 한 좌표
+
+
+def test_the_symbol_enumeration_order_cannot_change_the_run(tmp_path) -> None:
+    """심볼을 어떤 순서로 적든 같은 run_id·byte-동일 리포트다 (S04 결정론 축).
+
+    순서는 ``config.digest`` 와 스캔 순서에 그대로 들어가므로, 정규화가 없으면 같은 유니버스가
+    두 개의 서로 다른 성적표를 낳는다. 데이터셋 나열 순서도 같은 이유로 결과를 바꾸지 않는다.
+    """
+    btc, eth = _two_symbol_universe(tmp_path)
+
+    forward = run_replay(
+        (btc, eth),
+        config=RuntimeConfig(mode=RuntimeMode.SHADOW, symbols=(SYMBOL, _PEER_SYMBOL)),
+        runs_root=tmp_path / "runs-forward",
+        max_ticks=2,
+    )
+    reversed_run = run_replay(
+        (eth, btc),
+        config=RuntimeConfig(mode=RuntimeMode.SHADOW, symbols=(_PEER_SYMBOL, SYMBOL)),
+        runs_root=tmp_path / "runs-reversed",
+        max_ticks=2,
+    )
+
+    assert forward.run_id == reversed_run.run_id
+    assert forward.to_json() == reversed_run.to_json()
+    assert forward.symbols == (SYMBOL, _PEER_SYMBOL)
+
+
+def test_a_configured_symbol_without_its_own_dataset_refuses_the_run(tmp_path) -> None:
+    """v1 의 단일 심볼 거부문은 삭제가 아니라 **커버리지 규칙**으로 일반화됐다.
+
+    데이터가 없는 심볼을 스캔하면 그 프레임은 매 틱 데이터셋 구멍이 되고 scan 레인이 심볼별
+    error 문자열로 삼킨다 — 구멍 위의 성적표. 그래서 런을 시작하지 않는다.
+    """
+    btc, eth = _two_symbol_universe(tmp_path)
+
+    with pytest.raises(ReplayRefused, match="universe only carries"):
+        run_replay(
+            (btc, eth),
+            config=RuntimeConfig(
+                mode=RuntimeMode.SHADOW, symbols=(SYMBOL, _PEER_SYMBOL, "SOLUSDT")
+            ),
+            runs_root=tmp_path / "runs",
+            max_ticks=1,
+        )
+
+
+def test_the_shared_axis_is_the_intersection_and_never_fills_a_missing_symbol(
+    tmp_path,
+) -> None:
+    """공통 시간축 = 봉 close_time 의 **교집합**(창 = max(start) ~ min(end)).
+
+    시작일이 다른 실데이터(BTC 2021-08 · ETH 2021-12)를 그대로 재현한다: 한 심볼에만 있는
+    봉으로 전진하면 그 순간 타 심볼의 프레임을 지어내야 하므로, 그 봉은 재생되지 않는다.
+    """
+    wide = build_dataset(tmp_path / "wide")
+    narrow = build_dataset(
+        tmp_path / "narrow",
+        symbol=_PEER_SYMBOL,
+        start_date=END_DATE,  # 하루 늦게 시작한다
+        end_date=END_DATE,
+    )
+    universe = load_universe([wide, narrow])
+
+    shared = universe.bar_close_times("15m")
+    wide_only = load_dataset(wide).bar_close_times("15m")
+    narrow_only = load_dataset(narrow).bar_close_times("15m")
+
+    assert set(shared) == set(wide_only) & set(narrow_only)
+    assert len(shared) == len(narrow_only) < len(wide_only)
+    assert list(shared) == sorted(shared)
+
+
+def test_the_event_axis_lands_funding_and_kst_midnight_between_bars(tmp_path) -> None:
+    """봉 사이의 펀딩 정산·KST 자정도 전진 좌표다 — 그 순간이 관측 없이 지나가지 않는다.
+
+    좌표 규약(시각 T → 좌표 T-1) 덕분에 이벤트가 봉 경계와 **정확히** 겹치면 합집합이 그대로
+    흡수한다. 이 픽스처의 정산 시각은 정확히 8h 격자 위라 15m 런에서 좌표가 늘지 않고, 4h
+    격자에는 KST 자정(15:00 UTC)이 없어 하루 한 좌표가 는다. (실데이터는 다르다 — 아카이브의
+    ``fundingTime`` 은 8h 경계에서 1~26ms 흔들려 5m 런에서도 좌표가 는다: 2026-09-08 실측
+    ETHUSDT 2026-08-25~31 창 +10. 축의 규칙은 같고, 흡수 여부만 데이터가 정한다.)
+    """
+    universe = load_universe([build_dataset(tmp_path / "btc")])
+    bars_15m = universe.bar_close_times("15m")
+    axis = universe.event_boundaries(start_ms=bars_15m[0], end_ms=bars_15m[-1])
+    events = axis.coordinates
+
+    assert events  # 정산·자정 좌표가 실제로 만들어진다(빈 축이 아니다)
+    # 축은 종류를 갈라 든다 — 리포트가 "정산 좌표 몇 개"를 셀 수 있어야 하기 때문(조용한 0 금지).
+    assert axis.funding and axis.midnight
+    assert set(axis.funding) | set(axis.midnight) == set(events)
+    # 자정 좌표 = 15:00 UTC 직전 ms.
+    midnights = {
+        stamp
+        for stamp in axis.midnight
+        if datetime.fromtimestamp((stamp + 1) / 1000, tz=timezone.utc).hour == 15
+    }
+    assert midnights == set(axis.midnight)
+    # 15m 스텝: 전부 봉 경계 위 = 틱을 하나도 더 만들지 않는다(측정된 no-op).
+    assert set(events) <= set(bars_15m)
+
+    bars_4h = universe.bar_close_times("4h")
+    events_4h = universe.event_boundaries(start_ms=bars_4h[0], end_ms=bars_4h[-1]).coordinates
+    extra = sorted(set(events_4h) - set(bars_4h))
+    assert extra  # 4h 격자에는 KST 자정이 없다 — 이벤트축이 그 순간을 되살린다
+    assert all(
+        datetime.fromtimestamp((stamp + 1) / 1000, tz=timezone.utc).hour == 15
+        for stamp in extra
+    )
+
+
+def test_the_universe_serves_one_exchange_info_snapshot_and_says_which(tmp_path) -> None:
+    """규칙 스냅샷은 **한 데이터셋의 바이트 그대로** 서빙된다(합성 문서 금지).
+
+    선택 규칙 = 가장 이른 ``serverTime``(재생 창에 가장 가까운 규칙 = 등급 note 가 인용하는
+    한계가 가장 작다). 그 선택이 수량 격자를 바꾸므로 run identity 에도 들어간다.
+    """
+    early = json.dumps(json.loads(EXCHANGE_INFO_BODY) | {"serverTime": 1785000000000})
+    late = json.dumps(json.loads(EXCHANGE_INFO_BODY) | {"serverTime": 1785999999000})
+    btc = build_dataset(tmp_path / "btc", exchange_info_body=late)
+    eth = build_dataset(
+        tmp_path / "eth", symbol=_PEER_SYMBOL, exchange_info_body=early
+    )
+    universe = load_universe([btc, eth])
+
+    assert universe.exchange_info_source.startswith(_PEER_SYMBOL)  # 이른 스냅샷 = ETH 것
+    assert json.loads(universe.exchange_info)["serverTime"] == 1785000000000
+    # 그 스냅샷은 BTC 규칙만 싣는다(테스트 픽스처) — 커버되지 않은 심볼을 성적표가 말한다.
+    assert universe.exchange_info_uncovered_symbols == (_PEER_SYMBOL,)
+
+    report = run_replay((btc, eth), runs_root=tmp_path / "runs", max_ticks=1)
+    document = json.loads(report.to_json())
+    assert document["dataset"]["exchange_info_source"] == universe.exchange_info_source
+    assert "carries NO rules for ETHUSDT" in document["fidelity"]["exchange_info_note"]
+    # 선택이 바뀌면 다른 런이다 — id 가 출처를 물지 않으면 두 성적표가 같은 store 를 다툰다.
+    assert replay_driver._run_id(
+        universe_digest="u",
+        exchange_info_source="dataset-a",
+        config_digest="c",
+        bundle=None,
+        step_interval="15m",
+        warmup_ticks=0,
+        tick_count=1,
+        book_model=None,
+        mark_price_interval="1m",
+        runtime_source_digest="r",
+    ) != replay_driver._run_id(
+        universe_digest="u",
+        exchange_info_source="dataset-b",
+        config_digest="c",
+        bundle=None,
+        step_interval="15m",
+        warmup_ticks=0,
+        tick_count=1,
+        book_model=None,
+        mark_price_interval="1m",
+        runtime_source_digest="r",
+    )
+
+
+def test_a_universe_refuses_two_datasets_for_the_same_symbol(tmp_path) -> None:
+    """한 심볼은 한 데이터셋이 서빙한다 — 둘이면 어느 바이트가 그 심볼의 진실인지 모호하다."""
+    first = build_dataset(tmp_path / "a")
+    second = build_dataset(tmp_path / "b", intervals=("1m", "3m", "5m", "15m", "1h"))
+
+    with pytest.raises(UniverseRefused, match="two datasets for BTCUSDT"):
+        load_universe([first, second])
+
+
+def test_the_universe_provider_routes_by_symbol_and_never_substitutes(tmp_path) -> None:
+    """provider 라우팅 = 심볼 → 그 심볼의 데이터셋. 없는 심볼은 크게 비운다(대체 금지)."""
+    universe = load_universe(list(_two_symbol_universe(tmp_path)))
+
+    btc_bar = universe.provider(SeriesKey(KLINES_SERIES, SYMBOL, "15m"))[0]
+    eth_bar = universe.provider(SeriesKey(KLINES_SERIES, _PEER_SYMBOL, "15m"))[0]
+    assert btc_bar[0] == eth_bar[0]  # 같은 격자(같은 시간축)
+
+    with pytest.raises(HistoricalDatasetGap, match="no dataset for SOLUSDT"):
+        universe.provider(SeriesKey(KLINES_SERIES, "SOLUSDT", "15m"))
+
+
+# ── 시간 동작 계약 (2026-09-08 검수 S1 #1·#2·#3, S2 #6·#7·#8) ────────────────────
+class _StubDataset:
+    """``provider`` 계약만 만족하는 최소 데이터셋 — 와이어 표기를 그대로 낸다.
+
+    왜 필요한가: CSV 로더는 ``fundingTime`` 을 정수로 강제 변환하므로(``loader._int_cell``)
+    디스크 데이터셋으로는 문자열 표기를 재현할 수 없다. 그런데 transport 는 provider 계약을
+    **와이어 표기 그대로**(문자열/실수 포함) 선언하고 ``_wire_int`` 로 읽는다 — 유니버스의
+    정산 축은 그 계약 위에 서므로 계약 그대로 시험한다.
+    """
+
+    def __init__(self, symbol: str, stamps=(), *, exchange_info=None) -> None:
+        self.manifest = SimpleNamespace(
+            symbol=symbol,
+            dataset_id=f"{symbol}_stub",
+            digest="stub-digest",
+            intervals=("15m",),
+        )
+        self._stamps = tuple(stamps)
+        self.exchange_info = exchange_info
+        self.unloaded_series = ()
+
+    def provider(self, key: SeriesKey):
+        return [{"fundingTime": stamp, "fundingRate": "0.0001"} for stamp in self._stamps]
+
+
+def test_a_wire_string_funding_time_is_still_a_settlement_coordinate() -> None:
+    """정산 시각이 문자열/실수로 실려도 좌표가 된다 — 조용히 버려지지 않는다.
+
+    구판은 ``isinstance(stamp, int)`` 만 채택했다: 문자열 표기의 아카이브에서는 정산 축이
+    **한 좌표도 없이** 만들어지고, 성적표는 "정산이 봉 경계와 겹쳤다"와 구분되지 않는다.
+    파싱 규칙은 transport 소유(``_wire_int``)를 그대로 쓴다(두 좌표계 이원화 금지).
+    """
+    settled_ms = 1_786_000_000_013
+    universe = universe_module.ReplayUniverse(
+        datasets=(_StubDataset(SYMBOL, (str(settled_ms), float(settled_ms + 8 * 3_600_000))),)
+    )
+    axis = universe.event_boundaries(start_ms=settled_ms - 10_000, end_ms=settled_ms + 10_000)
+
+    assert axis.funding == (settled_ms - 1,)
+    # 좌표 + 1ms = 정산 시각 그 자체 = 그 틱은 정산이 노출된 뒤를 본다(lookahead 아님).
+    assert axis.funding[0] + 1 == settled_ms
+
+
+def test_an_unreadable_funding_time_refuses_the_universe_instead_of_shrinking_the_axis() -> None:
+    """못 읽는 정산 행은 **크게 실패**한다(조용한 축소 = 거짓 정상)."""
+    universe = universe_module.ReplayUniverse(
+        datasets=(_StubDataset(SYMBOL, ("not-a-timestamp",)),)
+    )
+    with pytest.raises(UniverseRefused, match="unreadable fundingTime"):
+        universe.event_boundaries(start_ms=0, end_ms=1_900_000_000_000)
+
+
+def test_a_corrupt_exchange_info_snapshot_refuses_the_universe(tmp_path) -> None:
+    """손상 규칙 스냅샷은 폴백 편향 런으로 강등되지 않는다 — 데이터셋이 깨진 것이다.
+
+    구판 선택기는 파싱 실패를 ``symbols=set()`` 로 삼켰다: 그러면 (a) 그 스냅샷이 여전히 선택
+    후보로 남고 (b) 전 심볼이 '미커버'로 내려가 조용히 실측 폴백(최소치 상향 편향) 사이징이
+    된다. 두 겹으로 막는다 — **디스크 경로는 로더가** 먼저 거절하고(아래 첫 단언: JSON 계약은
+    ``dataset.parse_exchange_info_document`` 소유), 직접 조립된 유니버스는 **선택기가** 거절한다.
+    """
+    with pytest.raises(DatasetIntegrityError, match="exchangeInfo"):
+        load_universe([build_dataset(tmp_path / "btc", exchange_info_body="{not json")])
+
+    with pytest.raises(UniverseRefused, match="cannot be read as the venue"):
+        universe_module._resolve_exchange_info(
+            [_StubDataset(SYMBOL, exchange_info="{not json")]
+        )
+
+
+def test_a_dataset_the_config_never_scans_refuses_the_run(tmp_path) -> None:
+    """실렸지만 스캔되지 않는 데이터셋 = 조용히 결과를 바꾸는 입력 → 거절.
+
+    스캔되지 않아도 그 데이터셋은 (a) 공통 시간축을 교집합으로 좁히고 (b) 유니버스 digest 를
+    바꾸며(다른 run identity) (c) exchangeInfo 스냅샷 선택의 후보가 된다. 성적표에는 한 줄도
+    남지 않으므로, 그 상태를 허용하면 "무엇이 이 성적표를 만들었나"에 답할 수 없다.
+    """
+    btc, eth = _two_symbol_universe(tmp_path)
+
+    with pytest.raises(ReplayRefused, match="never scans"):
+        run_replay(
+            (btc, eth),
+            runs_root=tmp_path / "runs",
+            config=RuntimeConfig(mode=RuntimeMode.SHADOW, symbols=(SYMBOL,)),
+            max_ticks=1,
+        )
+
+
+def test_the_snapshot_gap_is_measured_against_the_replayed_window_end(tmp_path) -> None:
+    """스냅샷 시차 = 스냅샷 시각 − **이 런이 실제로 재생한 창의 끝**(manifest 종료일이 아니다).
+
+    실측 반례(2026-09-08 검수): manifest 종료일 기준이면 5년 데이터셋의 스모크 창(2021-12-22
+    종료)이 17일로 표시됐다 — 실제는 1,698일. 데이터 적격성을 수십 배 좋게 보이게 하는 방향의
+    오류라 침묵할 수 없다. 여기서는 같은 데이터셋을 **1틱만** 재생해 그 차이를 만든다.
+    """
+    # 스냅샷 시각을 manifest 종료일 **당일 정오**로 둔다: 실제 창의 끝(첫 봉)에서 재면 1일,
+    # manifest 종료일에서 재면 0일 — 두 기준이 다른 답을 내는 가장 작은 반례다.
+    server_ms = int(datetime(2026, 6, 2, 12, tzinfo=timezone.utc).timestamp() * 1000)
+    body = json.dumps(json.loads(EXCHANGE_INFO_BODY) | {"serverTime": server_ms})
+    dataset = build_dataset(tmp_path / "btc", exchange_info_body=body)
+
+    report = run_replay(dataset, runs_root=tmp_path / "runs", max_ticks=1)
+
+    expected = (
+        datetime.fromtimestamp(server_ms / 1000, tz=timezone.utc) - report.window_end
+    ).days
+    assert f"snapshot taken {expected} day(s) after the window end" in (
+        report.fidelity.exchange_info_note
+    )
+    # manifest 종료일(창 밖) 기준이면 더 작은 수가 나온다 — 두 기준이 실제로 다르다는 잠금.
+    manifest_basis = (
+        datetime.fromtimestamp(server_ms / 1000, tz=timezone.utc)
+        - datetime(END_DATE.year, END_DATE.month, END_DATE.day, tzinfo=timezone.utc)
+    ).days
+    assert expected > manifest_basis
+
+
+def test_the_boundary_defer_is_not_lost_because_the_cooloff_expiry_is_a_coordinate() -> None:
+    """경계 반례: 쿼터 경계 +5ms 는 라이브처럼 DEFER 되고, **쿨오프 종료 좌표**에서 INTENT 된다.
+
+    구판 리플레이는 조립에서 쿨오프를 0.0 으로 꺼서 같은 후보를 그 자리에서 INTENT 로 만들었다
+    (라이브는 DEFER) — 다른 시스템을 채점한 것이다. 이제 게이트는 라이브 그대로이고, 지연된
+    진입이 사라지지 않도록 드라이버가 **그 창이 끝나는 순간**을 전진 좌표로 만든다. 여기서
+    쓰는 만료 시각은 드라이버가 쓰는 것과 같은 함수로 계산한다(재구현 금지).
+    """
+    boundary = datetime(2026, 7, 16, 12, 0, 0, 5000, tzinfo=timezone.utc)  # :00 +5ms
+
+    deferred = _watch_at(boundary)
+    assert deferred.action is WatchAction.DEFER
+    assert deferred.code == "quarter_boundary_cooloff"
+
+    expiry = boundary + timedelta(
+        seconds=QUARTER_COOLOFF_SECONDS - replay_driver._seconds_into_quarter(boundary)
+    )
+    coordinate = replay_driver._coordinate(expiry)
+    assert replay_driver._instant(coordinate) == expiry  # 좌표 ↔ 시각 왕복
+    assert _watch_at(replay_driver._instant(coordinate)).action is WatchAction.INTENT
+
+
+def test_the_deadline_axis_adds_the_cooloff_and_ttl_moments_a_bar_axis_would_skip(
+    tmp_path,
+) -> None:
+    """살아있는 셋업이 있는 런은 봉 사이의 **만료 순간**도 밟는다(정적 격자 아님).
+
+    스크립트 런의 결정 시각은 5m 봉 마감 +1ms 이므로 3틱마다 쿼터 경계 위에 앉는다 — 라이브
+    쿨오프가 켜진 지금 그 틱의 확정 후보는 DEFER 된다. 마감 좌표가 없으면 그 진입은 다음 봉까지
+    통째로 밀리거나 만료로 죽는다. 좌표가 생기므로 체결은 **그대로 난다**(아래 단언).
+    """
+    dataset_root = build_scripted_dataset(tmp_path)
+
+    report = run_replay(
+        dataset_root,
+        runs_root=tmp_path / "runs",
+        config=_SCRIPTED_CONFIG,
+        step_interval=_SCRIPT_STEP,
+        warmup_ticks=_SCRIPT_WARMUP_TICKS,
+        max_ticks=_SCRIPT_TICKS,
+    )
+
+    axis = report.time_axis
+    assert axis.quarter_cooloff_seconds == QUARTER_COOLOFF_SECONDS  # 라이브와 같은 게이트
+    assert axis.planned_total == _SCRIPT_TICKS
+    assert axis.deadline >= 1  # 살아있는 상태가 실제로 좌표를 요구했다
+    assert axis.ticks == axis.planned_total + axis.deadline == report.funnel.ticks
+    assert report.funnel.entry_fills >= 1  # 그 좌표들이 있으니 진입은 여전히 체결된다
+    # 계획 좌표 = 봉 ∪ 정산 ∪ 자정 (이 창의 정산은 봉 격자 위라 흡수된다).
+    assert axis.planned_bars + axis.planned_funding + axis.planned_midnight >= axis.planned_total
+
+
+def _dataset_with_offset_funding(root: Path, *, offset_ms: int) -> Path:
+    """정산 시각이 8h 격자에서 ``offset_ms`` 만큼 밀린 데이터셋(실아카이브 형상)."""
+    spec = DatasetSpec(
+        symbol=SYMBOL,
+        start_date=START_DATE,
+        end_date=END_DATE,
+        intervals=INTERVALS,
+    )
+
+    def _csv(planned):
+        if planned.series == FUNDING_RATE.name:
+            month_start = datetime.fromisoformat(f"{planned.partition}-01").replace(
+                tzinfo=timezone.utc
+            )
+            lines = [",".join(FUNDING_CSV_HEADER)]
+            for index in range(3 * 5):
+                stamp = (
+                    int((month_start + timedelta(hours=8 * index)).timestamp() * 1000)
+                    + offset_ms
+                )
+                lines.append(f"{stamp},8,0.0000{index % 9 + 1}000")
+            return "\n".join(lines) + "\n"
+        return _csv_for(planned)
+
+    return _write_dataset(spec, root, _csv)
+
+
+def test_every_coordinate_including_settlement_runs_the_live_lane_order(
+    tmp_path, monkeypatch
+) -> None:
+    """정산 좌표(펀딩·KST 자정)도 **봉 좌표와 같은 라이브 워커 순서**로 돈다.
+
+    2026-09-08 검수 1차 교정은 정산 좌표에서만 entry 를 맨 뒤로 돌렸다. 2차에서 그것을 되돌린
+    이유: 라이브의 레인들은 독립 5s 루프라 같은 순간에 ``entry→manage`` 가 실제로 가능하고,
+    그 순서에서 승인되는 인텐트를 리플레이만 거절하면 **리플레이가 라이브보다 엄격**해진다
+    (기본 채점 권한 LATTICE = 라이브 거울). 여기서는 실런의 **실제 호출 순서**로 "어느 좌표도
+    재정렬되지 않는다"를 잠근다 — 판정 동등성은
+    ``test_the_settlement_instant_decision_matches_the_live_lane_order`` 가 06 엔진으로 잠근다.
+    """
+    from auto_trade.app import ticks as ticks_module
+
+    order: list[str] = []
+
+    def _spy(name: str, lane: str):
+        real = getattr(ticks_module.RuntimeTicks, name)
+
+        async def _wrapped(self, tick):
+            result = await real(self, tick)
+            order.append(f"{tick.tick_id.split(':')[1]}:{lane}")
+            return result
+
+        monkeypatch.setattr(ticks_module.RuntimeTicks, name, _wrapped)
+
+    for name, lane in (
+        ("entry_tick", "entry"),
+        ("manage_tick", "manage"),
+        ("kill_tick", "kill"),
+    ):
+        _spy(name, lane)
+
+    # 이 픽스처의 정산 시각은 8h 격자 **+13ms** 라 15m 봉 경계와 겹치지 않는다(실데이터와 같은
+    # 형상: 아카이브의 fundingTime 은 ms 단위로 흔들린다).
+    dataset = _dataset_with_offset_funding(tmp_path / "btc", offset_ms=13)
+    report = run_replay(dataset, runs_root=tmp_path / "runs", max_ticks=64)
+
+    axis = report.time_axis
+    assert axis.planned_funding >= 1  # 정산 좌표(봉 격자 밖)가 실제로 축에 있다
+    assert axis.planned_midnight >= 1  # KST 자정도 같은 계열의 좌표다(일 경계 재평가)
+    ticks_seen = sorted({int(item.split(":")[0]) for item in order})
+    # 스파이가 본 좌표 수 = 이 런이 실제로 밟은 좌표 수. 즉 아래 순서 단언은 정산·자정 좌표를
+    # **포함한 전량**에 걸린다(정산 좌표만 빠져나가는 경로가 없다).
+    assert len(ticks_seen) == axis.ticks
+    reordered = [
+        index
+        for index in ticks_seen
+        if order.index(f"{index}:entry") > order.index(f"{index}:manage")
+    ]
+    assert reordered == []  # 좌표 종류별 재정렬 0 — 라이브 거울
+    for index in ticks_seen:
+        assert (
+            order.index(f"{index}:entry")
+            < order.index(f"{index}:manage")
+            < order.index(f"{index}:kill")
+        )
+
+
+def _live_worker_lane_order() -> tuple[str, ...]:
+    """라이브 워커 등록 순서를 **라이브 소스에서** 읽는다(리플레이 상수의 복사가 아니다).
+
+    SSOT = ``app/worker_group.AppWorkerGroup._build_loops`` 의 spec 튜플. 각 레인은
+    ``app/supervisor.TaskSupervisor._supervise`` 가 **독립 태스크**로 돌리므로 같은 순간의 상대
+    순서는 라이브에서 강제되지 않는다 — 등록 순서는 "라이브에서 실제로 가능한 한 순서"이고,
+    리플레이는 그중 이 하나를 결정론적으로 고정한다.
+    """
+    import inspect
+    import re
+
+    from auto_trade.app import worker_group as worker_group_module
+    from auto_trade.replay import driver as driver_module
+
+    source = inspect.getsource(worker_group_module.AppWorkerGroup._build_loops)
+    names = tuple(re.findall(r'^\s+"([a-z_]+)",$', source, flags=re.M))
+    lanes = tuple(name for name in names if name in set(driver_module._LIVE_LANE_ORDER))
+    # 라이브가 리플레이의 레인 전량을 등록하고 있어야 이 순서가 거울로서 의미가 있다.
+    assert set(lanes) == set(driver_module._LIVE_LANE_ORDER)
+    return lanes
+
+
+def _entry_decision_under_lane_order(
+    order: "tuple[str, ...]", *, equity: float, settled_out: float
+):
+    """한 좌표에서 그 레인 순서대로 돌렸을 때 **진입 레인이 받는 06 판정**.
+
+    모델은 두 레인뿐이다: ``manage`` = 그 순간의 펀딩 정산을 계좌에서 빼는 레인(08),
+    ``entry`` = 그 시점 자본으로 실제 ``evaluate_entry_intent`` 를 부르는 레인(05→06).
+    나머지 레인은 이 축에서 계좌를 바꾸지 않는다.
+    """
+    from tests.auto_trade.execute.test_models_approval import _decision_and_intent
+
+    remaining = equity
+    decision = None
+    for lane in order:
+        if lane == "manage":
+            remaining -= settled_out
+        elif lane == "entry":
+            decision, _ = _decision_and_intent(
+                symbol="ETHUSDT", equity=remaining, allow_denial=True
+            )
+    assert decision is not None
+    return decision
+
+
+def test_the_settlement_instant_decision_matches_the_live_lane_order() -> None:
+    """정산 순간의 같은 입력 → **라이브 경로와 리플레이 레인 순서의 승인/거절이 동일**하다.
+
+    검수 2차(Codex)의 반례를 그대로 쓴다: 평가자산 33.34 의 계좌에서 8h 펀딩 급(0.01,
+    ≈0.03%)이 빠지면 같은 ETH 인텐트가 ``below_venue_minimum`` 으로 뒤집힌다(사이징이
+    ``portfolio.equity`` 곱항이므로 — ``risk/sizing``). 라이브에서 가능한 순서(entry→manage)는
+    **승인**인데 1차 교정의 정산-우선 순서는 **거절**이었다 = 리플레이가 라이브보다 엄격했다.
+    이 테스트가 그 재발을 막는다: 폐기된 순서를 되살리면 마지막 단언이 깨진다.
+
+    남는 한계(정직): 라이브 순서 자체는 독립 루프라 비결정적이다 — 리플레이는 라이브에서
+    가능한 순서 중 하나를 고정할 뿐, "라이브가 반드시 이 순서"라는 주장이 아니다.
+    """
+    from auto_trade.replay import driver as driver_module
+
+    live_order = _live_worker_lane_order()
+    replay_order = driver_module._LIVE_LANE_ORDER
+    assert live_order.index("entry") < live_order.index("manage")
+    assert replay_order.index("entry") < replay_order.index("manage")
+
+    live = _entry_decision_under_lane_order(live_order, equity=33.34, settled_out=0.01)
+    replay = _entry_decision_under_lane_order(
+        replay_order, equity=33.34, settled_out=0.01
+    )
+    assert (replay.allowed, replay.reasons) == (live.allowed, live.reasons)
+    assert live.allowed  # 반례는 이제 양쪽 모두 승인이다
+
+    # 폐기된 정산-우선 순서(1차 교정)는 같은 입력에서 거절했다 = 좌표 종류별 재정렬의 대가.
+    retired_settlement_first = (
+        "scan", "watch", "exit", "manage", "exit_review", "kill", "entry",
+    )
+    stricter = _entry_decision_under_lane_order(
+        retired_settlement_first, equity=33.34, settled_out=0.01
+    )
+    assert not stricter.allowed
+    assert stricter.reasons == ("below_venue_minimum",)
+    assert not hasattr(driver_module, "_SETTLEMENT_FIRST_LANE_ORDER")
 
 
 # ── 모델 체결 종단 (R1-6) ─────────────────────────────────────────────────────────
@@ -999,8 +1587,8 @@ def test_a_dataset_that_excludes_book_ticker_still_fills_at_the_modeled_grade(
     # 같은 창·같은 무기고 = 같은 깔때기. 바뀐 것은 데이터셋 정체뿐이다.
     assert lean_report.funnel.as_document() == full_report.funnel.as_document()
     assert lean_report.economics.as_document() == full_report.economics.as_document()
-    assert lean_report.dataset_id != full_report.dataset_id
-    assert lean_report.dataset_digest != full_report.dataset_digest
+    assert lean_report.universe_id != full_report.universe_id
+    assert lean_report.universe_digest != full_report.universe_digest
     assert lean_report.run_id != full_report.run_id
 
 
@@ -1076,7 +1664,7 @@ def test_replay_manage_mode_is_a_run_parameter_and_the_report_says_the_truth(
     assert captured["runtime"].ticks._manage_pipeline._manage_mode is ManageMode.LATTICE
     document = json.loads(report.to_json())
     assert document["manage_mode"] == "lattice"
-    assert document["report_version"] == driver_module.REPORT_VERSION == 6
+    assert document["report_version"] == driver_module.REPORT_VERSION == 7
     assert document["runtime_source_digest"] == report.runtime_source_digest
     assert report.runtime_source_digest == driver_module.runtime_source_content_digest()
     assert document["manage_mode_note"] == driver_module.LATTICE_MANAGE_MODE_NOTE
@@ -1108,7 +1696,8 @@ def test_the_manage_mode_is_part_of_the_run_identity() -> None:
     """모드가 다르면 다른 런이다 — 옛 매뉴얼-only store 가 격자 행에(또는 그 역으로) 재사용되지
     않는다(배치 재사용 경로의 구멍, 판 5에서 모드는 명시 파라미터)."""
     arguments = dict(
-        manifest_digest="manifest",
+        universe_digest="universe",
+        exchange_info_source="dataset-a",
         config_digest="config",
         bundle=None,
         step_interval="15m",
@@ -1129,7 +1718,8 @@ def test_the_manage_mode_is_part_of_the_run_identity() -> None:
 
 def test_indicator_warmup_contract_is_part_of_run_identity(monkeypatch) -> None:
     arguments = dict(
-        manifest_digest="manifest",
+        universe_digest="universe",
+        exchange_info_source="dataset-a",
         config_digest="config",
         bundle=None,
         step_interval="15m",
@@ -1163,7 +1753,8 @@ def test_runtime_source_digest_is_deterministic_and_tracks_dirty_contents(tmp_pa
     assert len(first) == len(second) == 64
 
     arguments = dict(
-        manifest_digest="manifest",
+        universe_digest="universe",
+        exchange_info_source="dataset-a",
         config_digest="config",
         bundle=None,
         step_interval="15m",
@@ -1538,7 +2129,7 @@ def _imported_modules(tree: ast.AST) -> set:
     return imported
 
 
-@pytest.mark.parametrize("module", (driver_module, loader_module))
+@pytest.mark.parametrize("module", (driver_module, loader_module, universe_module))
 def test_replay_run_modules_cannot_open_a_wire(module) -> None:
     """드라이버·로더는 로컬 데이터셋만 읽는다 — 소켓을 여는 어떤 import 도 없다."""
     tree = ast.parse(inspect.getsource(module))
@@ -1638,10 +2229,17 @@ def test_replay_drive_runs_the_kill_lane_source_lock() -> None:
     from auto_trade.replay import driver as driver_module
 
     source = inspect.getsource(driver_module._drive)
-    assert '("kill", ticks.kill_tick)' in source
-    assert source.index('("manage", ticks.manage_tick)') < source.index(
-        '("kill", ticks.kill_tick)'
-    )  # 라이브 워커 순서(manage 뒤 kill) 동일
+    assert '"kill": ticks.kill_tick,' in source
+    assert source.index('"manage": ticks.manage_tick,') < source.index(
+        '"kill": ticks.kill_tick,'
+    )  # 레인 표의 순서(참조용) — 실제 실행 순서는 아래 두 상수가 소유한다
+    # 실행 순서는 좌표 종류와 무관하게 하나다(2026-09-08 검수 2차 — 1차의 정산-우선 재정렬은
+    # 리플레이를 라이브보다 엄격하게 만들어 되돌렸다). kill 은 manage 뒤, entry 는 manage 앞.
+    lane_order = driver_module._LIVE_LANE_ORDER
+    assert lane_order.index("manage") < lane_order.index("kill")
+    assert lane_order.index("entry") < lane_order.index("manage")
+    assert not hasattr(driver_module, "_SETTLEMENT_FIRST_LANE_ORDER")
+    assert "for lane in _LIVE_LANE_ORDER:" in source  # 좌표별 분기 없음
 
 
 # ── CR-4 MAJOR-2: 성적표가 매뉴얼-only 억제의 크기를 액션별로 센다 ──────────────────

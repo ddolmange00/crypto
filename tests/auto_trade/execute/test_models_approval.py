@@ -19,33 +19,57 @@ from tests.auto_trade.risk.test_engine import _edge, _feasibility
 NOW = datetime(2026, 7, 16, 12, 3, tzinfo=timezone.utc)
 
 
-def _decision_and_intent():
+def _decision_and_intent(
+    *,
+    symbol: str = "BTCUSDT",
+    limits: RiskLimits | None = None,
+    equity: float = 10_000.0,
+    allow_denial: bool = False,
+):
+    """한 심볼의 실제 06 승인 + 그 intent.
+
+    ``symbol`` 은 S04(다중 심볼·공유 자본)에서 두 번째 심볼의 승인을 **같은 실경로**로 만들기
+    위한 좌표다 — 시나리오·bracket·정체 문자열만 그 심볼로 옮기고 판정은 그대로 06 이 한다.
+    두 심볼은 이 픽스처가 **하나의 상관 클러스터**(``btc-beta``)에 넣는다: 라이브에서는
+    ``bootstrap._correlation_clusters`` 가 전 심볼을 단일 클러스터(``crypto-majors``)에 넣으므로
+    형상은 같고 라벨만 픽스처 것이다(값 자체를 라이브 값이라고 읽으면 안 된다).
+
+    ``equity`` = 이 계좌의 평가자산. 포트폴리오/클러스터 예약 상한이 여기서 파생되므로
+    (``risk/sizing.py`` ``portfolio_reservation_cap_cash = equity * max_portfolio_heat_fraction
+    - position_risk_cash``), 같은 순간의 펀딩 정산이 승인 결과를 바꾸는 반례를 이 인자로 만든다.
+    ``allow_denial`` = 거절도 정상 반환(반례 테스트가 거절 쪽을 읽어야 하므로).
+    """
     scenario = _scenario()
+    if symbol != scenario.symbol:
+        scenario = replace(
+            scenario, symbol=symbol, scenario_id=f"scenario-{symbol.lower()}"
+        )
     intent = build_entry_intent(
         scenario,
         scenario.legs[0],
         _evidence(),
-        decision_id="decision-1",
+        # 기본 심볼의 정체 문자열은 종전 그대로다(다른 픽스처가 그 값을 인용한다).
+        decision_id="decision-1" if symbol == "BTCUSDT" else f"decision-{symbol.lower()}",
         cell_key=_cell_key(),
     )
     portfolio = PortfolioRiskSnapshot(
         version=9,
         as_of=NOW,
-        equity=10_000.0,
-        available_balance=8_000.0,
+        equity=equity,
+        available_balance=equity * 0.8,
         daily_pnl=0.0,
         drawdown_fraction=0.0,
         positions=(),
         reservations=(),
         kill_entries=False,
         kill_epoch=5,
-        allowed_symbols=frozenset({"BTCUSDT"}),
+        allowed_symbols=frozenset({"BTCUSDT", symbol}),
         bracket_version="brackets-v1",
         health_version="health-v2",
-        correlation_clusters={"BTCUSDT": "btc-beta"},
+        correlation_clusters={"BTCUSDT": "btc-beta", symbol: "btc-beta"},
     )
     bracket = VenueBracket(
-        symbol="BTCUSDT",
+        symbol=symbol,
         version="brackets-v1",
         max_notional=1_000_000.0,
         max_leverage=20,
@@ -62,25 +86,70 @@ def _decision_and_intent():
     )
     decision = evaluate_entry_intent(
         intent,
-        _edge(expires_at=NOW + timedelta(hours=1)),
-        _feasibility(expires_at=NOW + timedelta(seconds=30)),
+        _edge(
+            scenario_id=intent.scenario_id, expires_at=NOW + timedelta(hours=1)
+        ),
+        _feasibility(
+            scenario_id=intent.scenario_id, expires_at=NOW + timedelta(seconds=30)
+        ),
         portfolio,
         bracket,
-        RiskLimits(),
+        limits or RiskLimits(),
         NOW,
     )
-    assert decision.allowed
+    if not allow_denial:
+        assert decision.allowed
     return decision, intent
 
 
-def _order():
-    decision, intent = _decision_and_intent()
+# ── 같은 시각의 정산/진입 순서 민감도 (S04 검수의 계좌 반례) ────────────────────
+def test_a_funding_charge_flips_another_symbols_approval_at_the_same_instant() -> None:
+    """8h 펀딩 급의 차감 하나가 다른 심볼의 승인 결과를 뒤집는다 — 레인 순서는 관측 가능하다.
+
+    이것은 **06 엔진의 사실**이다: 사이징이 평가자산에서 파생되므로(``risk/sizing`` — 목표
+    명목가·리스크 캐시 전부 ``portfolio.equity`` 곱항) 정산 차감이 거래소 최소 수량 아래로
+    밀어내는 계좌가 존재한다. 즉 "정산을 언제 반영했나"가 판정에 실제로 실린다.
+
+    그 사실을 **리플레이가 어떻게 다루는지**는 여기가 아니라 리플레이 쪽 계약이다:
+    리플레이는 정산 좌표에서도 라이브 워커 순서를 그대로 쓴다(``replay/driver._LIVE_LANE_ORDER``
+    — 라이브 5s 루프는 독립 실행이라 ``entry→manage`` 가 가능하고, 리플레이가 라이브보다
+    엄격해지면 거울이 아니다). 그 동등성은
+    ``tests/auto_trade/replay/test_driver.py::test_the_settlement_instant_decision_matches_the_live_lane_order``
+    가 이 반례를 그대로 써서 잠근다.
+
+    금액의 정직한 한계: 이 픽스처의 계좌는 작고(임계 33.33 USDT) 차감은 0.01 USDT(≈0.03%)다 —
+    라이브 8h 펀딩(≈0.01% 급)과 같은 크기 축이며, 크게 잡아 결과를 만든 것이 아니다. 시험 대상은
+    금액이 아니라 **순서 민감도**이고, 임계 근처의 계좌면 임의로 작은 차감도 같은 뒤집기를 만든다.
+    """
+    settled_out = 0.01  # 이 순간 계좌를 빠져나가는 펀딩
+
+    before, _ = _decision_and_intent(
+        symbol="ETHUSDT", equity=33.34, allow_denial=True
+    )
+    after, _ = _decision_and_intent(
+        symbol="ETHUSDT", equity=33.34 - settled_out, allow_denial=True
+    )
+
+    assert before.allowed  # 정산 전 자본으로 읽으면 승인된다(= 라이브 가능 순서의 판정)
+    assert not after.allowed  # 정산 후 자본이면 같은 인텐트가 거절된다
+    assert after.reasons == ("below_venue_minimum",)
+
+
+def _order(
+    *,
+    symbol: str = "BTCUSDT",
+    limits: RiskLimits | None = None,
+    equity: float = 10_000.0,
+):
+    decision, intent = _decision_and_intent(symbol=symbol, limits=limits, equity=equity)
     order = build_approved_order(
         intent=intent,
         approval=decision.approval,
         action=OrderAction.ENTRY,
         order_kind=OrderKind.MARKET,
-        client_order_id="v3-approval-1",
+        client_order_id=(
+            "v3-approval-1" if symbol == "BTCUSDT" else f"v3-approval-{symbol.lower()}"
+        ),
         quantity=decision.approval.quantity,
     )
     return order, decision

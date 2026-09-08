@@ -42,7 +42,7 @@ sleep 은 0 이다. 봉이 닫힌 그 순간으로 점프하므로 transport 는
 이라, 가상 좌표를 넣으면 첫 틱부터 전 심볼이 deadline_skipped 로 사라진다. 대신 예산을 하루로
 두어 **벽시계가 결과를 바꾸지 못하게** 한다(재현성).
 
-**재현성**: ``run_id`` 는 (manifest digest, 번들 digest, config digest, step, warmup, 틱 수,
+**재현성**: ``run_id`` 는 (유니버스 digest, 규칙 스냅샷 출처, 번들 digest, config digest, step, warmup, 틱 수,
 호가 모델 파라미터, mark 해상도, indicator warm-up contract, **런타임 소스 내용 digest**)의
 해시다 — 벽시계가 들어가지 않으므로 같은 입력의 두 런은 같은 run_id 와 **같은 리포트 JSON** 을
 만든다. 소스 digest 는 커밋 SHA 가 아니라 ``auto_trade/**/*.py`` 의 경로+실제 바이트를 정렬해
@@ -59,10 +59,12 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import heapq
 import json
 import logging
+import math
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, Mapping, Optional, Sequence, Tuple
@@ -74,6 +76,14 @@ from auto_trade.app.composition import (
     validate_parameter_overrides,
 )
 from auto_trade.app.types import TickContext
+from auto_trade.entry.watcher import (
+    ENTRY_QUARTER_COOLOFF_SECONDS_KEY,
+    QUARTER_COOLOFF_SECONDS,
+    # 쿼터 경계 경과 초의 규칙(UTC 정규화)은 watcher 소유다 — 드라이버가 같은 산수를 두 번째로
+    # 구현하면 "리플레이가 언제 쿨오프를 벗어나는가"와 "watcher 가 언제 통과시키는가"가 갈라진다.
+    # 사설 이름을 그대로 쓰는 이유는 05 watcher 가 이 슬라이스의 무수정 경계이기 때문이다.
+    _seconds_into_quarter,
+)
 from auto_trade.execute.models import OrderAction
 from auto_trade.infra.config import RuntimeConfig, RuntimeMode
 from auto_trade.observe.indicators import INDICATOR_WARMUP_CONTRACT_VERSION
@@ -89,10 +99,15 @@ from auto_trade.replay.book_model import MODELED_GRADE, ModeledBook
 from auto_trade.replay.bundle import StrategyBundle
 from auto_trade.replay.clock import VirtualClock
 from auto_trade.replay.dataset import FUNDING_RATE, KLINES, MARK_PRICE_KLINES, METRICS
-from auto_trade.replay.loader import LoadedDataset, load_dataset
+from auto_trade.replay.loader import LoadedDataset
 from auto_trade.replay.transport import (
     HistoricalDatasetGap,
     HistoricalTransport,
+)
+from auto_trade.replay.universe import (
+    DatasetRef,
+    ReplayUniverse,
+    load_universe,
 )
 
 logger = logging.getLogger(__name__)
@@ -112,6 +127,18 @@ DEFAULT_MARK_PRICE_INTERVAL = "1m"
 DEFAULT_RUNS_ROOT = "data/replay/runs"
 #: 런 store 안에 남는 성적표 파일(런의 durable 산출물).
 REPORT_FILENAME = "report.json"
+#: 모든 좌표의 레인 순서 (``_drive`` 참조) = **라이브 워커 순서 하나뿐**이다. 좌표 종류별
+#: 분기는 2026-09-08 검수 2차에서 제거했다: 1차 교정은 정산 좌표에서만 entry 를 맨 뒤로
+#: 돌렸는데, 그러면 리플레이가 라이브보다 **엄격**해진다. 라이브의 5s 루프들은 서로 독립
+#: 실행이라 같은 순간에 ``entry→manage`` 순서가 실제로 가능하고(``app/supervisor``의 워커별
+#: 독립 supervise 태스크 · ``app/worker_group`` 의 레인별 cadence), 그 순서에서 승인되는
+#: 인텐트를 리플레이만 거절하면 채점 대상이 라이브가 아니게 된다. 기본 채점 권한은
+#: **LATTICE = 라이브 거울**이므로(PHASE.md, 대표님 2026-09-03) 리플레이가 라이브보다 옳으면
+#: 안 된다. 정산은 라이브와 똑같이 *그 순간을 관측한 레인*이 반영한다(정산·자정 좌표는
+#: 이벤트축이 좌표로 얹는 것까지가 계약이고, 그 좌표의 레인 순서는 봉 좌표와 같다).
+_LIVE_LANE_ORDER: Tuple[str, ...] = (
+    "scan", "watch", "entry", "exit", "manage", "exit_review", "kill",
+)
 #: 틱 데드라인 예산(초). 리플레이엔 지킬 cadence 가 없으므로 넉넉히 두어 호스트 속도가
 #: 결과(스킵된 심볼)를 바꾸지 못하게 한다 — 벽시계 비의존 = 재현성 계약의 일부.
 _TICK_BUDGET_SECONDS = 86_400.0
@@ -123,8 +150,17 @@ _TICK_BUDGET_SECONDS = 86_400.0
 #: ``manage_mode_note`` 는 이 런이 실제로 쓴 권한을 싣는다). 판 6 = ENTRY/ADD 체결과
 #: 부분청산/완전종결 분모를 분리한다. 판 2 이하는 dirty tree 를
 #: 식별할 수 없고, 판 3 이하는 억제 크기를 말하지 않으며, 판 4 이하는 전부 매뉴얼-only
-#: 채점이므로 새(격자) 런과 같은 잣대로 비교하지 않는다.
-REPORT_VERSION = 6
+#: 채점이므로 새(격자) 런과 같은 잣대로 비교하지 않는다. 판 7 = **유니버스**(S04): 한 런이
+#: 여러 데이터셋(심볼)을 하나의 시계·자본·reservation·kill authority 로 재생할 수 있고,
+#: ``dataset.datasets`` 가 데이터셋별 (id·digest·symbol) 을, ``dataset.exchange_info_source``
+#: 가 규칙 스냅샷을 준 데이터셋을 싣는다. ``dataset.dataset_id``/``digest`` 는 이제 **유니버스**
+#: 좌표다(단일 데이터셋 런에서는 종전과 같은 값). 판 6 이하는 단일 심볼 런이므로 심볼 간
+#: 자본 경합이 채점된 적이 없다 — 같은 잣대로 비교하지 않는다. 판 7 은 **시간 동작 계약**도
+#: 함께 싣는다(``time_axis``): 라이브와 같은 쿼터 쿨오프를 쓰고, 봉 사이의 정산·자정·마감시각
+#: (쿨오프 종료·인텐트/시나리오 TTL)을 좌표로 밟는다 — 레인 순서는 모든 좌표에서 라이브 워커
+#: 순서 그대로다(``_LIVE_LANE_ORDER``). 판 6 이하는 쿨오프를 끄고(0.0) 봉 경계만 밟았으므로 **결정 시각 자체가 다른 런**
+#: 이다 — 같은 잣대로 비교하지 않는다.
+REPORT_VERSION = 7
 #: 집행 fidelity 등급 (lead 판정 2026-08-01, 11_replay/plan.md "게이트 진행" ⑤):
 #: "진입 집행 = 모델 체결 + fidelity 등급 명시(MODELED)로 우회 — R1-7 리포트에 등급 필수 인용".
 #: 어휘 SSOT 는 모델이 소유한다(등급 문자열이 두 곳에서 갈라지면 리포트가 거짓말한다).
@@ -388,12 +424,50 @@ class ReplayFidelity:
 
 
 @dataclass(frozen=True)
+class ReplayTimeAxis:
+    """이 런이 **실제로 밟은 시각들**의 구성 — 성적표만 보고 결정 빈도를 알 수 있게 한다.
+
+    왜 리포트에 싣나: 좌표 종류별 개수가 없으면 "정산이 봉 경계와 겹쳐서 이벤트 좌표가 0개"와
+    "펀딩 파서가 한 행도 못 읽어서 0개"가 같은 성적표로 보인다(조용한 축소 = 거짓 정상).
+    두 축의 성격이 다르므로 따로 센다: ``planned_*`` 는 런 시작 전에 정해지는 정적 좌표
+    (run identity 의 ``ticks``)이고, ``deadline`` 은 **그 런의 살아있는 상태**가 만든 동적
+    좌표(쿨오프 종료·인텐트/시나리오 TTL)다.
+    """
+
+    #: 봉 마감 좌표(교집합 축, warmup·max_ticks 적용 후).
+    planned_bars: int
+    #: 데이터셋이 기록한 실제 ``fundingTime`` 에서 온 좌표 중 이 창에 든 것.
+    planned_funding: int
+    #: KST 자정 좌표 중 이 창에 든 것.
+    planned_midnight: int
+    #: 위 셋의 합집합 = 런 시작 전에 확정된 좌표 수(= ``_run_id`` 의 ``ticks``).
+    planned_total: int
+    #: 런 중 살아있는 상태가 요구한 만료 좌표 수(쿨오프 종료·TTL). 정적 격자가 아니다.
+    deadline: int
+    #: 실제로 실행된 틱 수 = ``planned_total + deadline``.
+    ticks: int
+    #: 이 런의 쿼터 경계 쿨오프(초) — 라이브와 같은 값이어야 판정이 같다.
+    quarter_cooloff_seconds: float
+
+    def as_document(self) -> Dict[str, object]:
+        return dict(sorted(asdict(self).items()))
+
+
+@dataclass(frozen=True)
 class ReplayReport:
     """한 리플레이 런의 성적표 — 벽시계 필드 0(같은 입력 = byte-동일 JSON)."""
 
     run_id: str
-    dataset_id: str
-    dataset_digest: str
+    #: 이 런이 재생한 **유니버스**의 이름 — 단일 데이터셋이면 그 ``dataset_id`` 그대로다
+    #: (기존 소비자·배치 파일명 호환), 여럿이면 ``BTCUSDT+ETHUSDT_<digest12>``.
+    universe_id: str
+    #: (dataset_id, digest) 정렬 목록의 digest. 데이터셋 하나의 manifest digest 를 대체한다 —
+    #: 유니버스의 어느 데이터셋이 바뀌어도 다른 런이 된다(재현성 축).
+    universe_digest: str
+    #: 이 런을 먹인 데이터셋 전량(정체 인용 의무 — 성적표만 보고 출처를 답할 수 있어야 한다).
+    datasets: Tuple[DatasetRef, ...]
+    #: 거래소 규칙 스냅샷의 바이트를 공급한 데이터셋 id (없으면 빈 문자열 = 폴백 편향 런).
+    exchange_info_source: str
     symbols: Tuple[str, ...]
     window_start: datetime
     window_end: datetime
@@ -403,6 +477,7 @@ class ReplayReport:
     funnel: ReplayFunnel
     economics: ReplayEconomics
     fidelity: ReplayFidelity
+    time_axis: ReplayTimeAxis
     bundle_id: str = ""
     bundle_digest: str = ""
     #: 번들이 이 런에 **실제로 무엇을 했는지** — 라벨이 아니라 적용된 축의 목록이다
@@ -433,8 +508,13 @@ class ReplayReport:
             "report_version": self.report_version,
             "run_id": self.run_id,
             "dataset": {
-                "dataset_id": self.dataset_id,
-                "digest": self.dataset_digest,
+                # 키 이름은 유지하고 값만 유니버스 좌표로 승격한다(단일 데이터셋 런에서는
+                # 종전과 **같은 dataset_id** 다) — 성적표를 읽는 기존 소비자를 죽이지 않으면서
+                # 여러 데이터셋을 정직하게 싣는다. 데이터셋별 정체는 ``datasets`` 가 전량 싣는다.
+                "dataset_id": self.universe_id,
+                "digest": self.universe_digest,
+                "datasets": [ref.as_document() for ref in self.datasets],
+                "exchange_info_source": self.exchange_info_source,
                 "symbols": list(self.symbols),
                 "window_start": self.window_start.isoformat(),
                 "window_end": self.window_end.isoformat(),
@@ -456,6 +536,7 @@ class ReplayReport:
             "funnel": self.funnel.as_document(),
             "economics": self.economics.as_document(),
             "fidelity": self.fidelity.as_document(),
+            "time_axis": self.time_axis.as_document(),
         }
 
     def to_json(self, *, indent: int = 2) -> str:
@@ -464,7 +545,7 @@ class ReplayReport:
 
 # ── 진입점 ────────────────────────────────────────────────────────────────────────
 def run_replay(
-    dataset_dir: str | Path,
+    dataset_dirs: str | Path | Sequence[str | Path],
     *,
     config: Optional[RuntimeConfig] = None,
     bundle: Optional[StrategyBundle] = None,
@@ -478,7 +559,16 @@ def run_replay(
 ) -> ReplayReport:
     """데이터셋 창을 종단 재생하고 :class:`ReplayReport` 를 돌려준다.
 
-    ``config`` 미지정 = 데이터셋 심볼 하나만 도는 SHADOW 기본 config.
+    ``dataset_dirs`` = 데이터셋 디렉터리 하나 또는 **여럿**(S04). 여럿을 주면 그 심볼들이
+    하나의 가상시계·runtime·평가자산·reservation·kill authority 위에서 함께 재생된다 —
+    심볼별 독립 계좌를 사후 합산하는 것이 아니라, 같은 순간에 같은 예산을 다투는 그 경로다.
+    전진 좌표는 심볼별 봉 close_time 의 **교집합**(창 = ``max(start)`` ~ ``min(end)``)에
+    봉 사이의 펀딩 정산·KST 자정을 얹은 것이고, 없는 심볼·없는 봉은 다른 값으로 채우지 않는다
+    (``replay/universe.py``).
+
+    ``config`` 미지정 = 유니버스의 심볼 전량을 도는 SHADOW 기본 config. 어느 쪽이든 심볼 열은
+    **정렬 정규화**된다 — 열거 순서가 ``config.digest``·스캔 순서·run identity 를 바꾸면 같은
+    유니버스의 두 런이 다른 성적표를 낸다.
 
     ``book_model`` = 호가 모델(기본 :data:`DEFAULT_BOOK_MODEL`). ``None`` 이면 호가가 부재한
     런이 되고 진입 레인은 체결하지 못한다 — 어느 쪽이든 리포트 ``fidelity`` 가 그 사실을 싣는다.
@@ -510,41 +600,67 @@ def run_replay(
         raise ReplayMisconfigured("manage_mode must be a ManageMode")
     # 데이터셋 로드가 길어져도 run identity 는 호출 시점의 dirty source tree 를 가리킨다.
     runtime_source_digest = runtime_source_content_digest()
-    loaded = load_dataset(dataset_dir)
-    manifest = loaded.manifest
-    _refuse_incomplete_dataset(loaded)
+    universe = load_universe(dataset_dirs)
+    for loaded in universe.datasets:
+        _refuse_incomplete_dataset(loaded)
 
-    config = config or RuntimeConfig(mode=RuntimeMode.SHADOW, symbols=(manifest.symbol,))
-    _refuse_uncovered_symbols(config, loaded)
-    if step_interval not in manifest.intervals:
+    config = _normalized_symbol_order(
+        config or RuntimeConfig(mode=RuntimeMode.SHADOW, symbols=universe.symbols)
+    )
+    _refuse_uncovered_symbols(config, universe)
+    intervals = universe.intervals
+    if step_interval not in intervals:
         raise ReplayRefused(
-            f"step interval {step_interval} is not in the dataset intervals "
-            f"{list(manifest.intervals)}"
+            f"step interval {step_interval} is not in the intervals every dataset carries "
+            f"{list(intervals)}"
         )
-    if mark_price_interval not in manifest.intervals:
+    if mark_price_interval not in intervals:
         raise ReplayRefused(
-            f"mark-price interval {mark_price_interval} is not in the dataset intervals "
-            f"{list(manifest.intervals)}"
+            f"mark-price interval {mark_price_interval} is not in the intervals every "
+            f"dataset carries {list(intervals)}"
         )
 
-    boundaries = loaded.bar_close_times(step_interval)
-    if not boundaries:
+    bars = universe.bar_close_times(step_interval)
+    if not bars:
         raise ReplayRefused(f"dataset carries no {step_interval} bars to replay")
     if warmup_ticks < 0:
         raise ReplayRefused("warmup_ticks must be >= 0")
     if warmup_ticks:
-        boundaries = boundaries[warmup_ticks:]
-        if not boundaries:
+        bars = bars[warmup_ticks:]
+        if not bars:
             raise ReplayRefused(
                 f"warmup_ticks={warmup_ticks} consumes every {step_interval} bar in the dataset"
             )
+    # 이벤트축 (S04): 봉 경계만 밟으면 봉 *사이*의 펀딩 정산과 KST 자정이 관측 없이 지나간다.
+    # warmup 은 **봉 축**에서만 세고(요구 창을 채우는 좌표는 봉이다), 그 뒤 재생 창 안의 이벤트
+    # 좌표를 합집합으로 얹는다. 좌표 규약이 같으므로(instant-1ms) 경계와 정확히 겹치는 이벤트는
+    # 여기서 그대로 흡수된다. 실측(2026-09-08, ETHUSDT 2026-08-25~31): 아카이브의 실제
+    # ``fundingTime`` 은 00/08/16 UTC 에서 1~26ms 흔들리므로 5m 스텝에서도 정산 시각은 봉 경계와
+    # 다르고, 7일 창에 좌표 10개가 는다(= 정산이 그 순간에 관측된다). KST 자정은 5m/15m/1h 격자
+    # 위지만 4h 격자(00/04/08/12/16/20 UTC) 밖이라 4h 런에서 하루 한 좌표가 늘어난다.
+    event_axis = universe.event_boundaries(start_ms=bars[0], end_ms=bars[-1])
+    boundaries = tuple(sorted(set(bars) | set(event_axis.coordinates)))
     if max_ticks is not None:
         if max_ticks < 1:
             raise ReplayRefused("max_ticks must be >= 1")
         boundaries = boundaries[:max_ticks]
+    # 절단 뒤의 창 안에 실제로 든 좌표만 센다(잘린 좌표는 이 런에 없다).
+    planned = frozenset(boundaries)
+    funding_coordinates = frozenset(event_axis.funding) & planned
+    midnight_coordinates = frozenset(event_axis.midnight) & planned
+    # 시간 동작 계약 (2026-09-08 검수 S1 #1): 리플레이는 **라이브와 같은 쿨오프**를 쓴다. 구판은
+    # 조립에서 0.0 을 주입해 게이트를 껐고, 그래서 경계 +5ms 의 같은 후보가 라이브에서는 DEFER,
+    # 리플레이에서는 INTENT 였다(= 다른 시스템을 채점). 해석 규칙은 라이브 조립과 같다
+    # (``app/bootstrap`` — 다이얼이 없으면 소비자 기본값).
+    cooloff_seconds = float(
+        config.numeric_tuning.get(
+            ENTRY_QUARTER_COOLOFF_SECONDS_KEY, QUARTER_COOLOFF_SECONDS
+        )
+    )
 
     run_id = _run_id(
-        manifest_digest=manifest.digest,
+        universe_digest=universe.universe_digest,
+        exchange_info_source=universe.exchange_info_source,
         config_digest=config.digest,
         bundle=bundle,
         step_interval=step_interval,
@@ -564,14 +680,18 @@ def run_replay(
     clock = VirtualClock(start)
     transport = _ObservedHistoricalTransport(
         clock=clock,
-        dataset=loaded.provider,
+        # 심볼 → 데이터셋 라우팅은 유니버스가 소유한다(transport 무수정 — 이 자리는 이미
+        # callable provider 를 받는다, ``transport._as_provider``).
+        dataset=universe.provider,
         mark_price_interval=mark_price_interval,
         book_model=book_model,
         # 규칙 스냅샷을 실은 데이터셋이면 조립의 exchangeInfo 읽기가 그것을 받는다 —
         # 없으면 조립은 예전처럼 실측 폴백(최소치 상향 편향)으로 내려가고 fidelity 가 말한다.
-        # 스냅샷 바이트는 manifest digest 안에 있고 run_id 가 그 digest 를 먹으므로,
-        # 스냅샷을 붙인 런은 자동으로 **다른 run_id** 다(재현성 축 유지).
-        exchange_info=loaded.exchange_info,
+        # 스냅샷 바이트는 그 데이터셋의 manifest digest 안에 있고 run_id 가 유니버스 digest +
+        # **선택된 출처**를 함께 먹으므로, 스냅샷을 붙이거나 출처가 바뀐 런은 자동으로
+        # **다른 run_id** 다(재현성 축 유지). 유니버스는 한 데이터셋의 바이트만 서빙한다
+        # (병합 금지 — 선택 규칙과 근거는 ``replay/universe._resolve_exchange_info``).
+        exchange_info=universe.exchange_info,
     )
     if not isinstance(transport, HistoricalTransport):  # 게이트② (구조적 오배선 차단)
         raise ReplayRefused("replay requires a HistoricalTransport (live transport refused)")
@@ -579,11 +699,11 @@ def run_replay(
     if notifier.configured:  # 게이트① (assert 문 금지 — -O 로 사라지면 게이트가 아니다)
         raise ReplayRefused("replay refuses a CONFIGURED notifier (it would alert 대표님)")
 
-    # S2a 쿨오프 해제(2026-08-04 deep-review 실측): 리플레이 결정시각 = 봉마감+1ms 라 15m/30m/60m
-    # 스텝은 **매 틱이 쿼터 경계 위**(seconds_into_quarter=0.0) — 기본 게이트가 켜져 있으면 진입이
-    # 100% DEFER 되다 만료로 죽는다(5m 스텝도 1/3 지연). 다이얼은 lower-exclusive 라 0 을 표현할 수
-    # 없으므로, watcher 가 문서화한 봉정렬 하네스 seam(0.0)을 조립에서 명시 주입한다. 라이브 거동
-    # (기본 10s)은 불변 — 이 줄은 리플레이 조립에만 존재한다.
+    # 쿨오프 seam 은 조립에서 제거됐다(2026-09-08): 구판은 여기서 ``quarter_cooloff_seconds=0.0``
+    # 을 주입해 "봉마감+1ms = 매 틱이 쿼터 경계 위" 문제를 게이트를 끄는 것으로 풀었지만, 그것은
+    # 라이브와 **다른 판정 시각**을 채점하는 것이었다. 이제 쿨오프는 라이브 그대로 켜져 있고,
+    # 대신 **쿨오프가 끝나는 순간이 전진 좌표가 된다**(``_deadline_coordinates``) — 지연된 진입이
+    # 사라지지 않고 라이브처럼 창 밖에서 체결된다.
     runtime = build_runtime(
         config,
         base_path=base_path,
@@ -605,7 +725,6 @@ def run_replay(
         # 채점 권한 (A4-b): 이 런의 포지션은 시나리오 선언 좌표 + 선언 매뉴얼만이 지배한다.
         # 격자의 재량 액션은 집행되지 않고 09 원장에 사유와 함께 남는다(무엇을 억제했는지 셀 수 있다).
         manage_mode=manage_mode,
-        quarter_cooloff_seconds=0.0,
         # authority 연결 재사용 (3라운드 perf, 2026-08-17 실측 5년 15m 600틱): kill 틱이 매 틱
         # authority 를 5.04회 연결·13.24문 실행하느라 13.26ms/틱(드라이브의 ~12~21%)을 썼고,
         # 재사용 후 2.21ms/틱 이 됐다. 비용의 본체는 connect 자체(0.40ms)가 아니라 **새 연결이
@@ -616,21 +735,35 @@ def run_replay(
         # _connect 만 다름) — 조립에서만 갈린다. 30일 풀런 report.json 은 sha256 동일.
         pooled_authority_store=True,
     )
+    window_end = _instant(boundaries[-1])
     logger.info(
-        "replay run %s: %d ticks over %s..%s (%s bars, dataset=%s)",
+        "replay run %s: %d planned coordinate(s) over %s..%s (%s bars + %d funding + %d KST "
+        "midnight; cooloff %.1fs, universe=%s, symbols=%s)",
         run_id,
         len(boundaries),
         start.isoformat(),
-        _instant(boundaries[-1]).isoformat(),
+        window_end.isoformat(),
         step_interval,
-        manifest.dataset_id,
+        len(funding_coordinates),
+        len(midnight_coordinates),
+        cooloff_seconds,
+        universe.universe_id,
+        ",".join(config.symbols),
     )
     try:
-        asyncio.run(_drive(runtime, clock=clock, transport=transport, boundaries=boundaries))
+        deadline_ticks = asyncio.run(
+            _drive(
+                runtime,
+                clock=clock,
+                transport=transport,
+                boundaries=boundaries,
+                cooloff_seconds=cooloff_seconds,
+            )
+        )
         _refuse_misconfigured_run(runtime, base_path=base_path)
         report = _build_report(
             runtime,
-            loaded=loaded,
+            universe=universe,
             transport=transport,
             run_id=run_id,
             config=config,
@@ -638,9 +771,18 @@ def run_replay(
             runtime_source_digest=runtime_source_digest,
             step_interval=step_interval,
             window_start=start,
-            window_end=_instant(boundaries[-1]),
-            ticks=len(boundaries),
+            window_end=window_end,
+            ticks=len(boundaries) + deadline_ticks,
             manage_mode=manage_mode,
+            time_axis=ReplayTimeAxis(
+                planned_bars=len(frozenset(bars) & planned),
+                planned_funding=len(funding_coordinates),
+                planned_midnight=len(midnight_coordinates),
+                planned_total=len(boundaries),
+                deadline=deadline_ticks,
+                ticks=len(boundaries) + deadline_ticks,
+                quarter_cooloff_seconds=cooloff_seconds,
+            ),
         )
         # 성적표를 런 store 옆에 남긴다: 리포트가 호출자의 메모리에만 있으면 그 런의 결과는
         # 프로세스가 끝나는 순간 사라진다(다음 슬라이스의 소비자 = 데스크 백테스트 화면).
@@ -660,8 +802,29 @@ async def _drive(
     clock: VirtualClock,
     transport: _ObservedHistoricalTransport,
     boundaries: Sequence[int],
-) -> None:
-    """boot → (봉 경계마다 scan→watch→entry→exit→manage→exit_review→kill) → 정리.
+    cooloff_seconds: float,
+) -> int:
+    """boot → (좌표마다 레인 순서대로 한 바퀴) → 정리. 돌려주는 값 = **동적** 좌표 수.
+
+    좌표는 두 종류가 섞여 흐른다:
+
+    * **계획 좌표**(``boundaries``) — 봉 마감 ∪ 정산 ∪ KST 자정. 런 시작 전에 확정되고
+      run identity 의 ``ticks`` 가 이 개수다.
+    * **마감 좌표**(동적) — *그 런의 살아있는 상태*가 가진 만료 시각(쿼터 쿨오프 종료·인텐트
+      TTL·시나리오 TTL). 정적 격자를 깔지 않는 이유: 만료는 상태가 있을 때만 존재하고,
+      없는 상태의 만료를 미리 밟으면 좌표가 창 길이만큼 폭발한다(``_deadline_coordinates``).
+      계획 창을 넘지 않고(마지막 계획 좌표 이하), 같은 좌표는 한 번만 실행된다.
+
+    **레인 순서**(2026-09-08 검수 2차 — 같은 시각의 정산/진입 우선순위):
+
+    좌표 종류와 무관하게 ``_LIVE_LANE_ORDER`` 하나다
+    (``scan→watch→entry→exit→manage→exit_review→kill``). 같은 날 1차 교정은 정산 좌표에서만
+    entry 를 맨 뒤로 돌렸으나, 그것은 리플레이를 라이브보다 **엄격**하게 만드는 과교정이었다:
+    라이브의 레인들은 독립 5s 루프라 같은 순간에 ``entry→manage`` 가 실제로 가능하고, 실제
+    06 엔진 반례에서 그 순서는 승인·정산-우선 순서는 거절(``below_venue_minimum``)이었다.
+    리플레이의 기본 채점 권한은 LATTICE = 라이브 거울이므로 라이브에서 나올 수 있는 판정을
+    리플레이만 막지 않는다. 남는 한계(정직): 라이브 순서 자체가 독립 루프라 비결정적이며,
+    리플레이는 그중 **라이브에서 가능한 한 순서**를 결정론적으로 고정한다.
 
     kill 틱 미러 (T5 투어 codex S1 #10 봉합, 2026-08-05): 종전엔 kill 틱을 생략하고 "authority 는
     리스크 게이트가 읽는다"로 갈음했지만, **래치를 채우는 평가 자체가 없으면** daily_loss 제동이
@@ -672,6 +835,7 @@ async def _drive(
     창은 같은 경계의 scan 이 먼저 채운다. 보정 루프의 재현은 여전히 후속 슬라이스 몫이다.
     """
     lease = await runtime.boot.acquire_singleton()
+    deadline_ticks = 0
     try:
         await runtime.boot.open_store()
         await runtime.boot.set_weapon_ids(runtime.weapons.weapon_ids)
@@ -679,28 +843,35 @@ async def _drive(
         runtime.ticks.set_boot_ready(report.ready_for_new_entries)
 
         ticks = runtime.ticks
-        lanes = (
-            ("scan", ticks.scan_tick),
-            ("watch", ticks.watch_tick),
-            ("entry", ticks.entry_tick),
-            ("exit", ticks.exit_tick),
-            ("manage", ticks.manage_tick),
+        lanes = {
+            "scan": ticks.scan_tick,
+            "watch": ticks.watch_tick,
+            "entry": ticks.entry_tick,
+            "exit": ticks.exit_tick,
+            "manage": ticks.manage_tick,
             # 청산 복기 레인 (PLAN #25). 이 레인이 유일한 excursion(MFE/MAE/give-back/
             # time-to-peak) 생산자이므로(``learn/excursion_stats``), 이것을 돌리지 않는 리플레이는
             # 실현 net-R 만 있고 "얼마까지 갔다가 얼마를 반납했나"는 **한 행도 없는** 런이었다.
             # 라이브에서는 별도 저주기 루프(``app/worker_group`` exit_review)가 돌리지만, 리플레이의
-            # 시간은 봉 경계로만 흐르므로 여기서 매 경계에 돌린다 — 판정은 같다(성숙 시점은 가상
+            # 시간은 좌표로만 흐르므로 여기서 매 좌표에 돌린다 — 판정은 같다(성숙 시점은 가상
             # 시계로 결정론적이고, 복기는 record-only·position 당 1회 봉인이라 더 자주 불러도
-            # 결과가 바뀌지 않는다). 순서가 manage 뒤·kill 앞인 이유: 같은 경계에서 방금 닫힌
-            # 포지션까지 후보에 든다.
-            ("exit_review", ticks.exit_review_tick),
-            ("kill", ticks.kill_tick),
-        )
-        for index, boundary_ms in enumerate(boundaries):
-            clock.advance_to(_instant(boundary_ms))
+            # 결과가 바뀌지 않는다). 순서가 manage 뒤인 이유: 같은 좌표에서 방금 닫힌 포지션까지
+            # 후보에 든다.
+            "exit_review": ticks.exit_review_tick,
+            "kill": ticks.kill_tick,
+        }
+        last_planned = boundaries[-1]
+        pending = list(boundaries)
+        heapq.heapify(pending)
+        scheduled = set(boundaries)
+        index = 0
+        while pending:
+            boundary_ms = heapq.heappop(pending)
+            now = _instant(boundary_ms)
+            clock.advance_to(now)
             started = time.monotonic()
-            for lane, tick in lanes:
-                await tick(
+            for lane in _LIVE_LANE_ORDER:
+                await lanes[lane](
                     TickContext(
                         tick_id=f"replay:{index}:{lane}",
                         started_monotonic=started,
@@ -708,10 +879,57 @@ async def _drive(
                     )
                 )
             _refuse_dataset_gap(transport, tick_index=index)
+            for coordinate in _deadline_coordinates(
+                runtime, now=now, cooloff_seconds=cooloff_seconds
+            ):
+                if boundary_ms < coordinate <= last_planned and coordinate not in scheduled:
+                    scheduled.add(coordinate)
+                    heapq.heappush(pending, coordinate)
+                    deadline_ticks += 1
+            index += 1
     finally:
         runtime.ticks.close()
         await runtime.boot.close_store()
         await lease.release()
+    return deadline_ticks
+
+
+def _deadline_coordinates(
+    runtime: AssembledRuntime, *, now: datetime, cooloff_seconds: float
+) -> Tuple[int, ...]:
+    """지금 살아있는 상태가 가진 만료 시각의 전진 좌표 (없으면 빈 튜플).
+
+    구판의 축은 봉·정산·자정뿐이었다 — 그래서 두 봉 **사이**에서 인텐트가 만료되고 쿨오프가
+    끝나는 것을 아무도 보지 않았고, 리플레이는 그 만료를 다음 봉에서야 알았다(라이브는 5s
+    watch·entry cadence 로 그 순간을 밟는다). 여기서 만드는 좌표는 전부 **durable 상태에서
+    읽은 실제 시각**이다:
+
+    * **쿼터 쿨오프 종료** — 살아있는 시나리오가 있고 지금이 쿨오프 창 안이면, 그 창이 끝나는
+      순간. watcher 의 규칙(``_seconds_into_quarter``)을 그대로 써서 두 좌표계가 갈라지지 않게 한다.
+    * **인텐트 TTL** — 04 아웃박스의 READY 인텐트가 스스로 싣고 있는 ``expires_at``. 이 값에는
+      집행 가능성 TTL(``opportunity_gate`` 의 ``min(intent, feasibility)``)이 이미 접혀 있다.
+    * **시나리오 TTL** — 활성 시나리오의 ``expires_at``(``None`` = 나이로 죽지 않는 셋업).
+
+    시장 관측 프레임의 나이(``market_view_max_age``)는 좌표가 되지 않는다: 뷰는 **매 좌표의
+    scan 이 다시 발행**하므로(``app/scan`` ``tick_as_of``) 결정 시점의 나이가 항상 0 이고,
+    만료가 두 좌표 사이에 숨을 수 없다.
+    """
+    coordinates: set = set()
+    store = runtime.scenario_store
+    scenarios = store.active_scenarios(now)
+    for stored in scenarios:
+        expires_at = stored.candidate.expires_at
+        if expires_at is not None:
+            coordinates.add(_coordinate(expires_at))
+    for intent in store.read_ready_intents():
+        coordinates.add(_coordinate(intent.expires_at))
+    if scenarios and cooloff_seconds > 0.0:
+        elapsed = _seconds_into_quarter(now)
+        if elapsed < cooloff_seconds:
+            coordinates.add(
+                _coordinate(now + timedelta(seconds=cooloff_seconds - elapsed))
+            )
+    return tuple(sorted(coordinates))
 
 
 # ── 게이트 ────────────────────────────────────────────────────────────────────────
@@ -788,14 +1006,54 @@ def _refuse_incomplete_dataset(loaded: LoadedDataset) -> None:
         )
 
 
-def _refuse_uncovered_symbols(config: RuntimeConfig, loaded: LoadedDataset) -> None:
-    uncovered = [
-        symbol for symbol in config.symbols if symbol != loaded.manifest.symbol
-    ]
+def _normalized_symbol_order(config: RuntimeConfig) -> RuntimeConfig:
+    """심볼 열을 정렬한 config (S04 결정론 축).
+
+    심볼 열거 순서는 ``config.digest`` 와 스캔 순서(``app/scan._tick_symbol_order``)에 그대로
+    들어가므로, 같은 유니버스를 다른 순서로 적어 부르면 **다른 run_id 의 다른 성적표**가 나온다.
+    리플레이는 그 자유도를 갖지 않는다 — 정렬이 유일 표현이다. 라이브 조립은 손대지 않는다
+    (이 정규화는 드라이버 안에서만 일어난다).
+    """
+    symbols = tuple(sorted(config.symbols))
+    if symbols == tuple(config.symbols):
+        return config
+    logger.info(
+        "replay normalized the configured symbol order %s -> %s (enumeration order must not "
+        "change the run)",
+        list(config.symbols),
+        list(symbols),
+    )
+    return replace(config, symbols=symbols)
+
+
+def _refuse_uncovered_symbols(config: RuntimeConfig, universe: ReplayUniverse) -> None:
+    """config 가 도는 모든 심볼이 유니버스에 있어야 한다 (S04 일반화).
+
+    v1 은 "one dataset = one symbol" 이라 이 게이트가 "데이터셋 심볼과 같은가"였다. 유니버스는
+    여러 데이터셋을 묶으므로 규칙은 **커버리지**로 일반화된다: 데이터가 없는 심볼을 스캔하면
+    그 심볼의 프레임은 매 틱 데이터셋 구멍이 되고, scan 레인이 그것을 심볼별 error 문자열로
+    강등해 삼킨다(구멍 위의 성적표). 그래서 런을 시작하지 않는다.
+    """
+    covered = set(universe.symbols)
+    scanned = set(config.symbols)
+    uncovered = sorted(scanned - covered)
     if uncovered:
         raise ReplayRefused(
-            f"config scans {uncovered} but the dataset only carries "
-            f"{loaded.manifest.symbol} (one dataset = one symbol in v1)"
+            f"config scans {uncovered} but the universe only carries "
+            f"{list(universe.symbols)} — every configured symbol needs its own dataset "
+            f"(a symbol is never filled from another symbol's data)"
+        )
+    # 반대 방향도 거절한다(2026-09-08 검수 S2 #7): 스캔되지 않는 데이터셋은 성적표에 한 줄도
+    # 남기지 않으면서 **결과를 바꾼다** — 공통 시간축(교집합)을 좁히고, 유니버스 digest 를
+    # 바꾸며(= 다른 run identity), exchangeInfo 스냅샷 선택의 후보가 된다. "실었는데 안 돌았다"는
+    # 조용한 상태가 없어야 성적표가 정직하다.
+    unscanned = sorted(covered - scanned)
+    if unscanned:
+        raise ReplayRefused(
+            f"the universe carries datasets for {unscanned} that this config never scans — an "
+            f"unscanned dataset still narrows the shared axis, changes the universe digest and "
+            f"competes for the exchangeInfo snapshot, so it must not ride along silently "
+            f"(scan them or drop their dataset directories)"
         )
 
 
@@ -815,7 +1073,7 @@ def _refuse_dataset_gap(
 def _build_report(
     runtime: AssembledRuntime,
     *,
-    loaded: LoadedDataset,
+    universe: ReplayUniverse,
     transport: _ObservedHistoricalTransport,
     run_id: str,
     config: RuntimeConfig,
@@ -825,6 +1083,7 @@ def _build_report(
     window_start: datetime,
     window_end: datetime,
     ticks: int,
+    time_axis: ReplayTimeAxis,
     manage_mode: ManageMode = DEFAULT_REPLAY_MANAGE_MODE,
 ) -> ReplayReport:
     fills = runtime.effect_store.read_shadow_fills(
@@ -833,8 +1092,10 @@ def _build_report(
     account = runtime.effect_store.read_shadow_account()
     return ReplayReport(
         run_id=run_id,
-        dataset_id=loaded.manifest.dataset_id,
-        dataset_digest=loaded.manifest.digest,
+        universe_id=universe.universe_id,
+        universe_digest=universe.universe_digest,
+        datasets=universe.refs,
+        exchange_info_source=universe.exchange_info_source,
         symbols=tuple(config.symbols),
         window_start=window_start,
         window_end=window_end,
@@ -845,7 +1106,8 @@ def _build_report(
         manage_mode_note=manage_mode_note_for(manage_mode),
         funnel=_funnel(runtime, fills=fills, ticks=ticks, account=account),
         economics=_economics(fills=fills, account=account),
-        fidelity=_fidelity(loaded, transport),
+        fidelity=_fidelity(universe, transport, window_end=window_end),
+        time_axis=time_axis,
         bundle_id="" if bundle is None else bundle.bundle_id,
         bundle_digest="" if bundle is None else bundle.digest,
         bundle_effect=_bundle_effect(bundle),
@@ -1005,7 +1267,10 @@ def _economics(*, fills: Sequence[object], account) -> ReplayEconomics:
 
 
 def _fidelity(
-    loaded: LoadedDataset, transport: _ObservedHistoricalTransport
+    universe: ReplayUniverse,
+    transport: _ObservedHistoricalTransport,
+    *,
+    window_end: datetime,
 ) -> ReplayFidelity:
     model = transport.book_model
     modeled = model is not None
@@ -1014,12 +1279,14 @@ def _fidelity(
     # 스냅샷↔재생 창 거리 정량화(2렌즈 A7): 등급 문자열만으로는 "몇 달 뒤 규칙"과 "당일 규칙"이
     # 같은 SNAPSHOT_AT_DOWNLOAD 로 읽힌다 — 기계 판독 가능한 일수를 note 에 싣는다.
     snapshot_gap_days: Optional[int] = None
-    if snapshot_served and loaded.exchange_info:
+    exchange_info = universe.exchange_info
+    if snapshot_served and exchange_info:
         try:
-            server_ms = json.loads(loaded.exchange_info).get("serverTime")
-            window_end = datetime.fromisoformat(loaded.manifest.end_date).replace(
-                tzinfo=timezone.utc
-            )
+            server_ms = json.loads(exchange_info).get("serverTime")
+            # 기준은 **이 런이 실제로 재생한 창의 끝**이다(2026-09-08 검수 S1). 구판은 manifest
+            # 종료일을 썼는데 warmup·max_ticks·교집합으로 잘린 런은 그 날짜에 도달조차 하지
+            # 않는다 — 실측에서 실제 1,698일 시차가 17일로 표시됐다(데이터 적격성을 수십 배
+            # 좋게 보이게 하는 방향의 오류).
             if isinstance(server_ms, int):
                 snapshot_gap_days = max(
                     0,
@@ -1060,8 +1327,10 @@ def _fidelity(
         ),
         exchange_info_note=(
             (
-                "order quantity filters (LOT_SIZE / MARKET_LOT_SIZE / MIN_NOTIONAL) come from the "
-                "dataset's /fapi/v1/exchangeInfo snapshot, which is an APPROXIMATION: it holds the "
+                "order quantity filters (LOT_SIZE / MARKET_LOT_SIZE / MIN_NOTIONAL) come from "
+                f"dataset {universe.exchange_info_source}'s /fapi/v1/exchangeInfo snapshot "
+                "(a multi-dataset universe serves ONE dataset's wire bytes as-is — the earliest "
+                "serverTime, never a merged document), which is an APPROXIMATION: it holds the "
                 "venue rules as of the dataset BUILD, not as of the replayed window"
                 + (
                     f" (snapshot taken {snapshot_gap_days} day(s) after the window end)"
@@ -1069,7 +1338,14 @@ def _fidelity(
                     else ""
                 )
                 + ", so a grid change inside the window is not reproduced. Its bytes are inside "
-                "the dataset digest above, so re-attaching a newer snapshot is a different run."
+                "the universe digest above, so re-attaching a newer snapshot is a different run."
+                + (
+                    " This snapshot carries NO rules for "
+                    f"{', '.join(universe.exchange_info_uncovered_symbols)}: those symbols fall "
+                    "back to the measured table with UPWARD-BIASED minimums."
+                    if universe.exchange_info_uncovered_symbols
+                    else ""
+                )
             )
             if snapshot_served
             else (
@@ -1081,7 +1357,7 @@ def _fidelity(
             )
         ),
         unserved_path_requests=dict(transport.unserved_path_requests),
-        unloaded_series=loaded.unloaded_series,
+        unloaded_series=universe.unloaded_series,
         book_model=dict(model.parameters()) if model is not None else {},
     )
 
@@ -1096,7 +1372,8 @@ def _is_close_action(fill) -> bool:
 
 def _run_id(
     *,
-    manifest_digest: str,
+    universe_digest: str,
+    exchange_info_source: str,
     config_digest: str,
     bundle: Optional[StrategyBundle],
     step_interval: str,
@@ -1109,11 +1386,19 @@ def _run_id(
 ) -> str:
     payload = json.dumps(
         {
-            "manifest": manifest_digest,
+            # 유니버스 정체 = (dataset_id, digest) 정렬 목록의 digest. 데이터셋 하나를 바꾸거나
+            # 심볼을 더하면 다른 런이다(구 판의 단일 manifest digest 를 대체).
+            "universe": universe_digest,
+            # 규칙 스냅샷은 유니버스가 **하나를 골라** 서빙하므로, 그 선택이 수량 격자를 바꾼다
+            # = 다른 런이다. digest 안에 이미 든 바이트와 별개로 '어느 것을 골랐나'를 잠근다.
+            "exchange_info_source": exchange_info_source,
             "config": config_digest,
             "bundle": "" if bundle is None else bundle.digest,
             "step": step_interval,
             "warmup": warmup_ticks,
+            # **계획** 좌표 수(봉 ∪ 정산 ∪ 자정, max_ticks 절단 후). 마감 좌표(쿨오프·TTL)는
+            # 런 중 상태가 만들므로 시작 전에는 셀 수 없다 — identity 는 입력만으로 정해져야
+            # 하므로 여기 들어가지 않는다(리포트 ``time_axis`` 가 실제 실행 수를 싣는다).
             "ticks": tick_count,
             # 모델 파라미터가 바뀌면 체결가가 바뀐다 = 다른 런이다. id 에 넣지 않으면 두 성적표가
             # 같은 run_id 아래 같은 store 를 다투게 된다(재현성 축의 구멍).
@@ -1143,6 +1428,17 @@ def _instant(epoch_ms: int) -> datetime:
     return datetime.fromtimestamp((epoch_ms + 1) / 1000.0, tz=timezone.utc)
 
 
+def _coordinate(instant: datetime) -> int:
+    """:func:`_instant` 의 역 — 그 순간에 틱하려면 밟아야 하는 경계 좌표(ms).
+
+    ``_instant(_coordinate(t)) == t`` (ms 해상도). ms 미만은 버림이 아니라 **올림**으로 죽는다:
+    좌표는 정수 ms 이므로, 마이크로초가 있는 만료 시각은 그 만료가 이미 지난 첫 정수 ms 에서
+    관측된다(만료 전에 밟아 유효기간을 늘리지 않는다).
+    """
+    epoch_ms = math.ceil(instant.timestamp() * 1000.0)
+    return epoch_ms - 1
+
+
 __all__ = [
     "ABSENT_FIDELITY_GRADE",
     "BUNDLE_EFFECT_FORCED_STATE",
@@ -1161,9 +1457,11 @@ __all__ = [
     "manage_mode_note_for",
     "REPORT_FILENAME",
     "EXECUTION_FIDELITY_GRADE",
+    "REPORT_VERSION",
     "REQUIRED_SERIES",
     "ReplayEconomics",
     "ReplayFidelity",
+    "ReplayTimeAxis",
     "ReplayFunnel",
     "ReplayMisconfigured",
     "ReplayRefused",

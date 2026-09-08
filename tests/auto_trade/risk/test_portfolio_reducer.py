@@ -38,6 +38,9 @@ from auto_trade.risk.models import RiskLimits
 from tests.auto_trade.execute.test_models_approval import NOW, _context, _order
 from tests.auto_trade.risk.test_engine import _bracket, _edge, _feasibility, _intent
 
+#: 라이브 계좌의 두 번째 심볼(같은 상관 클러스터) — S04 다중 심볼 계좌 형상.
+PEER_SYMBOL = "ETHUSDT"
+
 
 def _snapshot(symbol: str, mark: float | None, watermark: datetime) -> SymbolSnapshot:
     quality = FieldQuality.VALID if mark is not None else FieldQuality.MISSING
@@ -84,6 +87,26 @@ class MutableMarkReader:
     def current(self, watermark: datetime, *, max_age_seconds: float | None = None):
         self.calls.append(watermark)
         return {self.symbol: _snapshot(self.symbol, self.price, watermark)}
+
+
+class MultiMarkReader:
+    """여러 심볼의 마크를 함께 내는 대역 — 한 심볼만 빼면 그 결손이 계좌에 어떻게 번지는지 잰다.
+
+    값이 ``None`` 인 심볼은 **프레임 자체를 내지 않는다**(피드 순단의 실제 모양: 그 심볼의
+    스냅샷이 없다). 라이브의 mark reader 도 같은 방식으로 부재를 표현한다.
+    """
+
+    def __init__(self, prices: dict) -> None:
+        self.prices = dict(prices)
+        self.calls: list[datetime] = []
+
+    def current(self, watermark: datetime, *, max_age_seconds: float | None = None):
+        self.calls.append(watermark)
+        return {
+            symbol: _snapshot(symbol, price, watermark)
+            for symbol, price in self.prices.items()
+            if price is not None
+        }
 
 
 class EmptyReservationReader:
@@ -167,15 +190,47 @@ def _filled_entry(
     return path, store, order, projection, lease
 
 
+def _fill_peer_entry(store, lease, *, symbol: str = PEER_SYMBOL):
+    """같은 store(=같은 계좌·같은 예약 원장)에 두 번째 심볼의 진입을 채운다 (S04).
+
+    두 번째 계좌를 만들지 않는 것이 핵심이다 — 다중 심볼의 자본은 하나이고, 이 함수가 그
+    사실을 픽스처 층에서 그대로 재현한다(예약도 같은 포트폴리오 상한 아래에서 선다).
+    """
+    order, decision = _order(symbol=symbol)
+    store.prepare(order, decision.reservation)
+    assert store.claim(order, _context(decision), lease).acquired
+    projection = store.record_execution(
+        ExecutionEvent(
+            event_id=f"portfolio-entry-fill:{symbol}",
+            client_order_id=order.client_order_id,
+            exchange_order_id=f"exchange-portfolio-entry:{symbol}",
+            status=ExecutionStatus.FILLED,
+            cumulative_filled_quantity=order.quantity,
+            average_fill_price=order.reference_price,
+            source_sequence=1,
+            observed_at=NOW + timedelta(seconds=1),
+        ),
+        lease,
+    )
+    return order, projection
+
+
 def _adapter(path, marks, authority, claims):
+    """리듀서 어댑터 — 라이브와 같은 **다중 심볼** 계좌 형상(S04).
+
+    ``allowed_symbols``/``correlation_clusters`` 는 라이브 조립이 주는 것과 같은 모양이다
+    (``bootstrap`` = ``frozenset(config.symbols)`` + 전 심볼 한 클러스터). 계좌는 하나이므로
+    한 심볼의 관측 결손이 **계좌 전체**의 판정을 좌우한다 — 아래 mark 결손 테스트가 그 결합을
+    잠근다(단일 심볼 어댑터로는 그 사실이 표현되지 않았다).
+    """
     return reducer_module.SqlitePortfolioSnapshotStore(
         path,
         mark_reader=marks,
         reservation_reader=EmptyReservationReader(),
         authority_store=authority,
         claim_counter=claims,
-        allowed_symbols=frozenset({"BTCUSDT"}),
-        correlation_clusters={"BTCUSDT": "btc-beta"},
+        allowed_symbols=frozenset({"BTCUSDT", PEER_SYMBOL}),
+        correlation_clusters={"BTCUSDT": "btc-beta", PEER_SYMBOL: "btc-beta"},
         kill_tuning=KillPolicyTuning(window_minutes=10, count=5),
     )
 
@@ -272,6 +327,87 @@ def test_reducer_folds_active_stop_without_phantom_protect_position_and_pins_kil
     # ONE cutoff instant feeds BOTH axes (kill.claims_in_window derives it once).
     assert claims.cutoffs == [watermark - timedelta(minutes=10)]
     assert claims.add_cutoffs == claims.cutoffs
+
+
+# ── 다중 심볼 계좌 (S04): 두 심볼은 한 계좌·한 관측 좌표 위에 선다 ──────────────────
+def test_two_symbols_fold_into_one_account_at_one_watermark(tmp_path) -> None:
+    """BTC·ETH 포지션이 **한 스냅샷**으로 접힌다 — 심볼별 계좌 합산이 아니다.
+
+    equity·daily_pnl·drawdown 은 계좌 단위 사실이므로 두 심볼의 미실현이 같은 좌표에서 함께
+    잡혀야 한다(그래야 kill 재무축이 심볼 수와 무관하게 같은 뜻을 갖는다).
+    """
+    path, store, order, projection, lease = _filled_entry(tmp_path)
+    peer_order, _ = _fill_peer_entry(store, lease)
+    authority = SpyAuthorityStore(
+        AuthorityVersionSnapshot(
+            kill_entries=False,
+            kill_epoch=11,
+            portfolio_version=13,
+            bracket_version="bracket-authority-13",
+            health_version="health-authority-13",
+            kill_reason=None,
+        )
+    )
+    marks = MultiMarkReader(
+        {
+            order.symbol: order.reference_price * 1.02,
+            peer_order.symbol: peer_order.reference_price * 0.98,
+        }
+    )
+    watermark = NOW + timedelta(minutes=1)
+
+    snapshot = _adapter(path, marks, authority, SpyClaimCounter(0)).current(watermark)
+
+    assert {position.symbol for position in snapshot.positions} == {
+        order.symbol,
+        peer_order.symbol,
+    }
+    assert snapshot.as_of == watermark  # 한 좌표 = 한 계좌 판정
+    marked = {position.symbol: position.mark_price for position in snapshot.positions}
+    assert marked[order.symbol] == pytest.approx(order.reference_price * 1.02)
+    assert marked[peer_order.symbol] == pytest.approx(
+        peer_order.reference_price * 0.98
+    )
+    # 예약도 한 원장이다 — 두 심볼이 같은 포트폴리오 상한 아래에서 섰다.
+    assert store.counts()["reservations"] == 2
+
+
+def test_one_symbols_missing_mark_fails_the_whole_account_closed(tmp_path) -> None:
+    """한 심볼의 마크 결손이 **계좌 전체**를 fail-closed 로 만든다 (실측된 결합, 숨기지 않는다).
+
+    리듀서는 계좌 1행 + 전 포지션 + 전 심볼 마크를 함께 접으므로, ETH 프레임 하나가 비면 BTC
+    포지션까지 포함한 그 틱의 equity/drawdown 판정 자체가 성립하지 않는다 —
+    :class:`MarkUnavailable` 은 그 사실을 이름으로 말하는 회수 가능 실패 클래스이고, kill 틱이
+    그것을 HOLD(신규 진입 차단)로 받는다. 심볼 수가 늘수록 이 결합의 발화 확률도 늘어난다는
+    것이 다중 심볼 운용의 실제 비용이다(S04 latent_coupling 기록).
+    """
+    path, store, order, projection, lease = _filled_entry(tmp_path)
+    peer_order, _ = _fill_peer_entry(store, lease)
+    authority = SpyAuthorityStore(
+        AuthorityVersionSnapshot(
+            kill_entries=False,
+            kill_epoch=11,
+            portfolio_version=13,
+            bracket_version="bracket-authority-13",
+            health_version="health-authority-13",
+            kill_reason=None,
+        )
+    )
+    marks = MultiMarkReader(
+        {order.symbol: order.reference_price, peer_order.symbol: None}
+    )
+    watermark = NOW + timedelta(minutes=1)
+
+    with pytest.raises(
+        reducer_module.MarkUnavailable,
+        match=f"mark snapshot unavailable for {peer_order.symbol}",
+    ):
+        _adapter(path, marks, authority, SpyClaimCounter(0)).current(watermark)
+
+    # 그 심볼의 마크가 돌아오면 같은 틱 좌표에서 계좌 판정이 그대로 성립한다(영구 손상 아님).
+    marks.prices[peer_order.symbol] = peer_order.reference_price
+    snapshot = _adapter(path, marks, authority, SpyClaimCounter(0)).current(watermark)
+    assert len(snapshot.positions) == 2
 
 
 def test_stop_through_demotes_stop_to_debt_without_losing_snapshot(tmp_path) -> None:

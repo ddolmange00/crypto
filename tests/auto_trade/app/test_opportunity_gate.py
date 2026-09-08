@@ -27,20 +27,27 @@ from auto_trade.app.opportunity_gate import (
 from auto_trade.risk.heat import HeatBudget
 from auto_trade.scenario.models import PriceBand
 from auto_trade.strategy.models import Side
-from auto_trade.scenario.arbiter import ArbitrationAction, ArbitrationDecision
+from auto_trade.scenario.arbiter import (
+    ArbitrationAction,
+    ArbitrationDecision,
+    OpportunityArbiter,
+)
 
+from tests.auto_trade.scenario.test_edge_arbiter import NOW as ARBITER_NOW
 from tests.auto_trade.scenario.test_edge_arbiter import _candidate as _arb_candidate
 
 NOW = datetime(2026, 8, 5, 12, 0, tzinfo=timezone.utc)
 
 
-def _pending(scenario_id: str, leg_id: str = "leg-1") -> PendingEntryIntent:
+def _pending(
+    scenario_id: str, leg_id: str = "leg-1", *, symbol: str = "BTCUSDT"
+) -> PendingEntryIntent:
     # The intent is only consulted by _build_candidate (stubbed in these tests) — a light
     # stand-in keeps each orchestration policy independently reachable.
     return PendingEntryIntent(
         scenario_id=scenario_id,
         leg_id=leg_id,
-        intent=SimpleNamespace(scenario_id=scenario_id, symbol="BTCUSDT", allocation_frac=0.5),
+        intent=SimpleNamespace(scenario_id=scenario_id, symbol=symbol, allocation_frac=0.5),
     )
 
 
@@ -70,6 +77,7 @@ def _gate(
     portfolio_fault=False,
     ready=(),
     book_source=None,
+    heat_budget=None,
 ):
     portfolio = SimpleNamespace(equity=10_000.0, correlation_clusters={})
 
@@ -96,11 +104,12 @@ def _gate(
         ready_intent_reader=lambda: ready,
         arbiter=arbiter,
     )
+    budget = heat_budget or HeatBudget(
+        portfolio_remaining_cash=1e9, cluster_remaining_cash={}, unknown_reason=None
+    )
     monkeypatch.setattr(
         "auto_trade.app.opportunity_gate.project_heat",
-        lambda snapshot, limits: HeatBudget(
-            portfolio_remaining_cash=1e9, cluster_remaining_cash={}, unknown_reason=None
-        ),
+        lambda snapshot, limits: budget,
     )
     if build is not None:
         monkeypatch.setattr(gate, "_build_candidate", build)
@@ -187,6 +196,104 @@ def test_one_scenario_many_legs_is_one_candidate_and_all_legs_follow_it(monkeypa
     report = gate.admit(pending, now=NOW)
     assert arbiter.batches == [("scn-multi",)]  # candidate unit = scenario, not leg
     assert report.admitted == {("scn-multi", "leg-1"), ("scn-multi", "leg-2")}
+
+
+# ── 공유 자본 (S04): 두 심볼의 동시 후보가 한 예산을 두 번 쓰지 못한다 ──────────────
+def test_two_symbols_contend_for_one_shared_heat_budget_at_the_arbiter(
+    monkeypatch,
+) -> None:
+    """BTC·ETH 동시 후보 → **실제 arbiter** 가 하나의 예산에서 차감하며 순차 선별한다.
+
+    이 파일의 다른 테스트는 stub arbiter 를 쓰고 그 stub 이 ``heat_budget`` 을 버리므로
+    (``_SelectingArbiter.decide`` 의 ``del ... heat_budget``), 게이트가 계산한 공유 예산이
+    실제로 배분에 쓰이는지는 어느 테스트도 보지 않았다 — 다중 심볼 리플레이(S04)에서 그것이
+    바로 "한 자본을 두 심볼이 다툰다"의 유일한 실차감 지점이다.
+
+    예산 = 후보 하나치(100)의 1.5배, 두 후보는 같은 상관 클러스터(라이브의 ``crypto-majors``)
+    → 하나만 선택되고 나머지는 arbiter 사유로 밀린다(순위는 결정론: net LCB → 이름).
+    """
+    def build(intent, portfolio, now, **kw):
+        return (
+            _arb_candidate(
+                intent.scenario_id,
+                symbol=intent.symbol,
+                correlation_cluster="crypto-majors",
+                liquidity_pool="binance-usdm",
+            ),
+            now,
+        )
+
+    gate = _gate(
+        monkeypatch,
+        arbiter=OpportunityArbiter(),
+        build=build,
+        heat_budget=HeatBudget(
+            portfolio_remaining_cash=150.0,
+            cluster_remaining_cash={"crypto-majors": 1e9},
+            unknown_reason=None,
+        ),
+    )
+    pending = [
+        _pending("scn-btc", symbol="BTCUSDT"),
+        _pending("scn-eth", symbol="ETHUSDT"),
+    ]
+    report = gate.admit(pending, now=ARBITER_NOW)
+
+    assert len(report.admitted) == 1
+    assert list(report.deferred.values()) == [DEFER_ARBITER]
+    # 남은 예산으로는 두 번째가 서지 않는다 = 같은 100 을 두 심볼이 나눠 쓰지 못한다.
+    assert {key[0] for key in report.admitted} | set(
+        scenario for scenario, _ in report.deferred
+    ) == {"scn-btc", "scn-eth"}
+
+    # 예산을 두 후보치로 넓히면 둘 다 선다 — 위 기각이 예산 때문이었음을 증명한다.
+    wide = _gate(
+        monkeypatch,
+        arbiter=OpportunityArbiter(),
+        build=build,
+        heat_budget=HeatBudget(
+            portfolio_remaining_cash=250.0,
+            cluster_remaining_cash={"crypto-majors": 1e9},
+            unknown_reason=None,
+        ),
+    )
+    assert len(wide.admit(pending, now=ARBITER_NOW).admitted) == 2
+
+
+def test_the_shared_cluster_budget_is_charged_across_symbols(monkeypatch) -> None:
+    """포트폴리오 예산이 넉넉해도 **같은 클러스터**의 두 심볼은 클러스터 예산을 나눠 쓴다.
+
+    BTC·ETH 는 라이브에서 한 클러스터(``bootstrap`` 의 ``crypto-majors``)라 상관 리스크가
+    합산된다 — 심볼별 독립 계좌 합산 백테스트로는 절대 보이지 않는 제약이다.
+    """
+    def build(intent, portfolio, now, **kw):
+        return (
+            _arb_candidate(
+                intent.scenario_id,
+                symbol=intent.symbol,
+                correlation_cluster="crypto-majors",
+                liquidity_pool="binance-usdm",
+            ),
+            now,
+        )
+
+    gate = _gate(
+        monkeypatch,
+        arbiter=OpportunityArbiter(),
+        build=build,
+        heat_budget=HeatBudget(
+            portfolio_remaining_cash=1e9,
+            cluster_remaining_cash={"crypto-majors": 150.0},
+            unknown_reason=None,
+        ),
+    )
+    report = gate.admit(
+        [_pending("scn-btc", symbol="BTCUSDT"), _pending("scn-eth", symbol="ETHUSDT")],
+        now=ARBITER_NOW,
+    )
+
+    assert len(report.admitted) == 1
+    assert list(report.deferred.values()) == [DEFER_ARBITER]
 
 
 def test_admit_all_gate_admits_everything() -> None:
