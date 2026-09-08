@@ -529,7 +529,7 @@ def test_the_strategy_card_renders_the_holdout_label():
     """생산자만 만들고 끝내지 않는다(§3-O) — 카드가 실제로 그 키를 읽는지 정적 확인."""
     from pathlib import Path
 
-    ui = Path("scripts/ops/desk_ui.html").read_text(encoding="utf-8")
+    ui = _ui_source()
     assert "holdoutLabel" in ui and "${holdoutLabel(t)}" in ui
     assert "t.holdout_kr" in ui
     assert "홀드아웃 미측정(구 성적표)" in ui
@@ -647,7 +647,7 @@ def test_the_desk_serves_and_renders_the_llm_review_panel(desk_server):
         body = json.loads(resp.read())
     assert set(body) >= {"available", "reviews", "manage_shadow"}
 
-    ui = Path("scripts/ops/desk_ui.html").read_text(encoding="utf-8")
+    ui = _ui_source()
     assert "/api/llm/reviews" in ui and "loadLlmReviews" in ui
     for key in ("rv.by_strategy", "rv.blank_reason", "ms.agree_pct", "ms.clamp_blocked",
                 "ms.blank_reason"):
@@ -845,7 +845,7 @@ def test_the_backtest_page_renders_comparison_and_variation(desk_server):
     )
     assert code == 422 and "error" in body
 
-    ui = Path("scripts/ops/desk_ui.html").read_text(encoding="utf-8")
+    ui = _ui_source()
     for needle in ("/api/replay/entries", "/api/replay/compare", "/api/replay/dials",
                    "/api/replay/variation", "btCompare", "btSaveVariation",
                    "btRenderVariationForm"):
@@ -895,34 +895,32 @@ def test_replay_compare_server_payload_never_emits_the_banned_candidate_label(
 
 
 def test_the_desk_layout_contract_reaches_every_page():
-    """레이아웃 계약(KPI 스트립 + 관제 그리드)이 전 페이지에 있다 — DESK_UI_CRITIQUE §8 P0."""
-    from pathlib import Path
+    """신 5화면의 첫 판독 영역과 KPI 표면이 모두 존재한다."""
 
-    ui = Path("scripts/ops/desk_ui.html").read_text(encoding="utf-8")
-    for strip in ("brief-strip", "watch-strip", "trade-strip", "roster-strip",
-                  "perf-strip", "grow-strip", "btest-strip"):
+    ui = _ui_source()
+    for strip in ("trade-strip", "watch-strip", "portfolio-strip", "btest-strip", "roster-strip"):
         assert f'id="{strip}"' in ui, f"KPI 스트립 없음: {strip}"
-    # 성과 뷰의 떠 있던 메타 줄은 스트립 슬롯으로 흡수됐다(P0-3).
-    assert 'id="perf-meta"' not in ui
-    assert "원장 검증" in ui
+    for screen in ("ops", "opportunity", "portfolio", "research", "learning"):
+        assert f'id="pg-{screen}"' in ui
+    assert ui.count('data-area="priority"') >= 5
 
 
 def test_atlas_desk_shell_and_responsive_contract_are_wired():
     """Atlas 시안의 핵심은 색이 아니라 상단바·레일·단일 평면·56rem 전환이다."""
-    ui = Path("scripts/ops/desk_ui.html").read_text(encoding="utf-8")
+    ui = _ui_source()
     for selector in ("atlas-topbar", "atlas-wordmark", "hub-main", "page-heading"):
         assert selector in ui
     assert "--rail-w: 10.5rem" in ui
     assert "max-width: 88rem" in ui
     assert "@media (max-width: 56rem)" in ui
     assert "border-radius: 0; background: transparent; box-shadow: none" in ui
-    for title in ("브리핑", "관찰", "자동매매", "백테스트", "자가발전"):
+    for title in ("운영", "기회", "포트폴리오", "연구", "학습·관제"):
         assert f"<h1>{title}</h1>" in ui
 
 
 def test_watch_uses_live_structure_and_atlas_information_order():
     """Watch must not paint stale bot levels above the live chart/structure plane."""
-    ui = Path("scripts/ops/desk_ui.html").read_text(encoding="utf-8")
+    ui = _ui_source()
     for needle in (
         "const liveStructure = j.live_structure || {}",
         "const lv = liveStructure.levels || {}",
@@ -931,7 +929,7 @@ def test_watch_uses_live_structure_and_atlas_information_order():
         'class="watch-chart-grid"', 'class="watch-zone-split"',
         'id="side-archive-flow"', "공개봉 실시간", "현재 레벨로 사용하지 않음",
         "structureRead.next_check", "structureRead.invalidation", "상장 이후 일봉",
-        "warmWatchAtBoot();", "watchWarmPromise = fetch('/api/observe?symbol=BTCUSDT&tf=15m')",
+        "warmWatchAtBoot();", "watchWarmPromise = fetch('/api/observe?symbol=' + encodeURIComponent(curSym)",
     ):
         assert needle in ui
     skeleton = ui[ui.index("function buildWatchSkeleton()"):
@@ -942,20 +940,20 @@ def test_watch_uses_live_structure_and_atlas_information_order():
     assert "const lv = o.levels || {}" not in ui
 
 
-def test_desk_hash_routes_cover_lenses_trade_subviews_and_legacy_perf():
-    """새로고침·뒤로가기에 UI state가 남도록 hash가 page/subview SSOT여야 한다."""
-    ui = Path("scripts/ops/desk_ui.html").read_text(encoding="utf-8")
+def test_desk_hash_routes_cover_five_screens_and_legacy_links():
+    """신 5화면 hash와 구 5화면 링크의 canonical 흡수를 함께 잠근다."""
+    ui = _ui_source()
     for needle in (
         "function routeFromHash()", "window.addEventListener('hashchange', routeFromHash)",
-        "#brief:${briefLens}", "#trade:${next}", "#trade:perf",
-        "history.replaceState(null, '', '#trade:perf')", "go('hub', true)",
+        "#opportunity:${briefLens}", "brief: 'opportunity'", "trade: 'ops'",
+        "btest: 'research'", "grow: 'learning'", "go('hub', true)",
     ):
         assert needle in ui
 
 
 def test_persisted_status_and_replay_strings_are_escaped_before_innerhtml():
     """KILL 사유·자연어 초안·option attribute는 저장형 self-XSS가 되면 안 된다."""
-    ui = Path("scripts/ops/desk_ui.html").read_text(encoding="utf-8")
+    ui = _ui_source()
     for needle in (
         "${esc(s.kill_reason || '활성')}",
         "${esc((d.text || '').slice(0, 80))}",
@@ -1422,17 +1420,33 @@ def test_daily_rollup_names_a_missing_ledger_instead_of_faking_zero(tmp_path):
 #   렌더는 브라우저에서 도는 JS 라 파이썬으로 직접 못 본다 → ①정적 계약(귀속·버전 핀·폴백
 #   보존)은 여기서, ②실행 계약(3분기 렌더)은 node 하니스에서 잠근다.
 
-_UI_HTML = Path("scripts/ops/desk_ui.html")
+_UI_DIR = Path("scripts/ops/desk")
+_UI_SHELL = _UI_DIR / "shell.html"
+_UI_MODULES = tuple(
+    _UI_DIR / name
+    for name in (
+        "charts.js",
+        "ops.js",
+        "opportunity.js",
+        "portfolio.js",
+        "research.js",
+        "learning.js",
+    )
+)
 
 
 def _ui_source() -> str:
-    return _UI_HTML.read_text(encoding="utf-8")
+    return desk._desk_ui_source_bundle()
 
 
 def _ui_script() -> str:
-    html = _ui_source()
-    start = html.index("<script>") + len("<script>")
-    return html[start:html.index("</script>", start)]
+    html = _UI_SHELL.read_text(encoding="utf-8")
+    marker = "<script>\nconst H ="
+    start = html.index(marker) + len("<script>\n")
+    common = html[start:html.index("</script>", start)]
+    return common + "\n" + "\n".join(
+        path.read_text(encoding="utf-8") for path in _UI_MODULES
+    )
 
 
 def _node() -> str:
@@ -1757,7 +1771,7 @@ def test_ollama_desk_fact_packet_no_longer_requires_us_market(monkeypatch, tmp_p
 
 
 def test_crypto_first_ai_fields_are_escaped_and_rendered_with_lineage():
-    ui = Path("scripts/ops/desk_ui.html").read_text(encoding="utf-8")
+    ui = _ui_source()
     for token in (
         "ai.crypto_state", "ai.structure_read", "ai.tactical_plan",
         "ai.catalyst_watch", "ai.risk_watch", "ai.evidence_ids",
@@ -1769,17 +1783,17 @@ def test_crypto_first_ai_fields_are_escaped_and_rendered_with_lineage():
 
 
 def test_all_operational_pages_use_atlas_surface_flow_without_replacing_hosts():
-    ui = Path("scripts/ops/desk_ui.html").read_text(encoding="utf-8")
+    ui = _ui_source()
     for page_class in (
-        "surface-brief", "surface-watch", "surface-trade", "surface-btest", "surface-grow",
+        "surface-watch", "surface-trade", "surface-btest", "surface-grow",
     ):
         assert page_class in ui
     for label in (
-        "코어 6", "방향 14축", "게이트·리스크", "변주·A/B 비교", "다이얼 제안",
+        "자산·보호", "시나리오·게이트", "노출 예산", "홀드아웃", "로스터 귀속",
     ):
         assert label in ui
     for host_id in (
-        "brief-strip", "watch-main", "trade-left", "btest-right", "grow-right",
+        "opportunity-decision", "watch-main", "trade-left", "portfolio-market", "btest-right", "grow-right",
     ):
         assert f'id="{host_id}"' in ui
 
@@ -1789,7 +1803,7 @@ def test_all_operational_pages_use_atlas_surface_flow_without_replacing_hosts():
         "row.survey_consensus", "row.model_nowcast", "row.previous_revised",
         "row.revision", "analysis.reactions", "analysis.counter_case",
         "analysis.invalidates_at", "analysis.missing_fields", "데이터 결측",
-        "safeLink(row.url", "rel=\"noopener noreferrer\"", "#brief:${briefLens}",
+        "safeLink(row.url", "rel=\"noopener noreferrer\"", "#opportunity:${briefLens}",
     ):
         assert consumer in ui, f"브리핑 UI 소비자 누락: {consumer}"
 
@@ -2058,7 +2072,7 @@ def test_positions_surface_shows_entry_leverage_and_kst_liveness():
     """2026-09-03 대표님 모바일 요청 잠금: ①포지션 배율(진입 레버리지) 표시 — 리더가 생산하던
     leverage 를 /api/trade 정규화가 떨어뜨려 화면 미도달(§3-O① 소비자 배선 단절) ②상단 현재
     KST 시계+데이터 신선도(멈춘 화면인지 실시간인지) ③시간 표기 KST ④폰 뷰포트 표 짤림 방지."""
-    ui = Path("scripts/ops/desk_ui.html").read_text(encoding="utf-8")
+    ui = _ui_source()
     server = Path("scripts/ops/crypto_desk.py").read_text(encoding="utf-8")
     # ① 서버 projection 이 leverage 를 나르고, UI 가 배율 열로 보여준다
     assert '"leverage": row.get("leverage")' in server
@@ -2069,8 +2083,8 @@ def test_positions_surface_shows_entry_leverage_and_kst_liveness():
     # ③ 공용 시간 포맷터는 KST 를 표기한다 (무TZ = 원장 규약상 UTC 로 해석)
     assert "' KST'" in ui.replace('`', "'") or "KST`" in ui
     # ④ 폰 표 = 자기 스크롤(overflow clip 짤림 방지), colspan 서술행은 줄바꿈 유지
-    phone = ui.split("@media (max-width: 36rem)")[-1].split("</style>")[0]
-    assert "overflow-x: auto" in phone and "td[colspan]" in phone
+    assert "table { display: block; overflow-x: auto" in ui and "td[colspan]" in ui
+    assert "button, a, summary { min-height: 44px; }" in ui
 
 
 def test_extract_bot_alive_falls_back_to_lock_probe_when_enumeration_unavailable():
@@ -2099,7 +2113,7 @@ def test_extract_bot_alive_falls_back_to_lock_probe_when_enumeration_unavailable
 def test_percent_first_performance_surfaces_are_wired():
     """% 중심 표기 (대표님 2026-09-03 '성능이 확실하게 보이게'): 절대액 셀에 시드 대비 %를
     병기하고, 운영 탭 스트립에 오늘 실현(%) 셀을 신설. 분모(seed)는 서버가 배선한다."""
-    ui = Path("scripts/ops/desk_ui.html").read_text(encoding="utf-8")
+    ui = _ui_source()
     server = Path("scripts/ops/crypto_desk.py").read_text(encoding="utf-8")
     data = Path("scripts/ops/desk_data.py").read_text(encoding="utf-8")
     # 분모 생산: /api/trade performance.seed + perf_series kpi.seed
@@ -2109,6 +2123,7 @@ def test_percent_first_performance_surfaces_are_wired():
     assert "function fmtQuoteWithPct" in ui
     assert "fmtQuoteWithPct(a.total_realized_net, a.seed)" in ui
     assert "fmtQuoteWithPct(perf.today_realized, perf.seed)" in ui
+    assert "cell('평가 자산'" in ui and "cell('시드 대비'" in ui
     assert ui.count("fmtQuoteWithPct(") >= 5  # 정의 1 + 소비 4(누적·오늘·미실현·운영탭)
 
 
@@ -2820,26 +2835,25 @@ def test_position_and_risk_widgets_consume_every_new_trade_key():
     assert "<th>사이징 결과</th>" in ui
 
 
-def test_costs_funnel_and_roster_widgets_are_wired_into_their_surfaces():
-    """비용 축 4셀 · 깔때기 카드 · 전략 분포 지표가 실제 화면 host 에 배선됐다."""
+def test_costs_funnel_and_roster_widgets_are_wired_into_their_owner_surfaces():
+    """비용=운영, 깔때기=기회, 전략 분포=학습·관제의 단일 소유를 잠근다."""
     ui = _ui_source()
-    # ① 비용 축 — 위젯 정의 + 자동매매/성과/브리핑 3면 소비
+    # ① 비용 축 — 공통 위젯 정의 + 운영 요약/성과 상세 소비
     assert "function costsMetrics(" in ui and "function costsCard(" in ui
     for key in ("c.fees_paid", "c.funding_pnl", "c.funding_settlements_n",
                 "c.fee_share_of_realized_loss", "c.fee_share_basis",
                 "c.net_after_costs", "c.net_after_costs_basis", "c.realized_pnl_gross"):
         assert key in ui, f"비용 축이 생산된 키를 읽지 않습니다: {key}"
-    assert ui.count("costsCard(") >= 4          # 정의 1 + 자동매매·성과·브리핑 3
-    assert "costsCard(brief.costs" in ui and "costsCard(tradeCosts" in ui
+    assert ui.count("costsCard(") == 3          # 정의 1 + 운영·성과 2
+    assert "costsCard(brief.costs" not in ui and "costsCard(tradeCosts" in ui
     assert "누적 수수료" in ui and "비용 차감 net" in ui
     # ② 깔때기 — 9축 + 단위 주의문(단 사이 비율 자체를 만들지 않음)
     assert "function funnelCard(" in ui and 'class="funnel"' in ui
     assert "fn.unit_note" in ui
-    assert "funnelCard(j.funnel" in ui and "funnelCard(brief.funnel" in ui
+    assert "funnelCard(fn" in ui and "funnelCard(brief.funnel" not in ui
     for key in ("fn.axes", "axis.label", "axis.unit", "axis.today", "axis.all_time",
                  "metric.display", "metric.valid_n", "metric.missing_n", "metric.reason",
-                 "fn.calendar_day_denominator", "fn.as_of_kst", "todayZeroBrief.scan",
-                 "topAbstain"):
+                 "fn.calendar_day_denominator", "fn.as_of_kst"):
         assert key in ui, f"깔때기 카드가 생산된 단계 키를 읽지 않습니다: {key}"
     assert "03 발화" in ui and "ENTRY·ADD" in ui
     assert "후보" not in ui
@@ -2856,25 +2870,26 @@ def test_costs_funnel_and_roster_widgets_are_wired_into_their_surfaces():
 
 
 def test_briefing_is_crypto_first_and_survives_polling_rerender():
-    """브리핑 재배치: 6슬롯 스트립(히어로 1개) · 좌열 crypto-first · 우열 봇 관제 ·
+    """기회 맥락 재배치: 시장 스트립(히어로 1개) · crypto-first · 운영 카드 중복 없음 ·
     폴링 재렌더가 접힘 상태를 지우지 않고 같은 응답으로 렌즈를 그린다."""
     ui = _ui_source()
-    # ① 스트립 6슬롯 — 히어로는 '내 자산' 하나뿐
-    for label in ("내 자산 (시가평가)", "오늘 실현", "열린 포지션 · 진행 R", "BTC 24h",
-                  "KILL · 봇", "데이터 나이"):
-        assert label in ui, f"브리핑 스트립 슬롯 누락: {label}"
-    brief_fn = ui[ui.index("async function loadBrief()"):ui.index("/* ══ 자동매매 ══ */")]
+    # ① 기회 맥락 스트립은 시장 근거만 소유한다.
+    for label in ("BTC 24h", "서버 유니버스", "시장 데이터 나이"):
+        assert label in ui, f"기회 맥락 스트립 슬롯 누락: {label}"
+    brief_start = ui.index("async function loadBrief()")
+    brief_fn = ui[brief_start:ui.index("function renderOrderBookCard", brief_start)]
     assert brief_fn.count(", true)") == 1, "브리핑 스트립 히어로는 1개만"
-    # ② 좌열 = 지금 내 자리 → BTC 도면 → 크립토 → 촉매 → 미국(t3) → AI → 고래
+    # ② 좌열 = 코어 테이프 → BTC 도면 → 크립토 → 촉매 → 미국(t3) → AI → 고래
     # 2026-09-05: 자리 → 코어 5 테이프(가격·호가 압력·시장관) → BTC 도면 → … (테이프는 매매 표면 인용)
-    assert "const todayLeft = seatCard + tapeCard + btcCard + cryptoCard + catalystCard + usCard + aiCard + cohortCard;" in ui
-    assert "지금 내 자리" in ui and "오늘의 촉매" in ui
+    assert "const todayLeft = tapeCard + btcCard + cryptoCard + catalystCard + usCard + aiCard + cohortCard;" in ui
+    assert "오늘의 촉매" in ui
+    assert "const seatCard" not in brief_fn
     for key in ("p.sl_distance_r", "p.tp1_distance_r", "p.mfe_r", "p.hold_min"):
-        assert key in brief_fn, f"'지금 내 자리'가 생산된 키를 읽지 않습니다: {key}"
-    # ③ 우열 = 깔때기 → 봇 오늘(딥링크) → 성적 → 최근7일 → 비용 → 뉴스 → 달력(접기)
-    assert "'#trade:ops'" in brief_fn and "'#trade:perf'" in brief_fn
+        assert key in ui, f"운영 포지션 카드가 생산된 키를 읽지 않습니다: {key}"
+    # ③ 우열은 결정 근거인 뉴스·달력만 유지한다. 깔때기·운영·성과는 소유 화면으로 통합됐다.
+    assert "const todayRight =" in brief_fn and "최근 뉴스" in brief_fn
     assert 'data-fold="brief-cal"' in ui and "function restoreFolds(" in ui
-    assert "restoreFolds($('pg-brief'))" in ui and "restoreFolds($('view-ops'))" in ui
+    assert "restoreFolds($('pg-opportunity'))" in ui and "restoreFolds($('view-ops'))" in ui
     # ④ 폴링 재렌더는 diff 대입만 — 같은 내용이면 파싱·레이아웃을 만들지 않는다
     for host in ("'brief-left'", "'brief-right'", "'trade-left'", "'trade-right'",
                  "'perf-left'", "'perf-right'"):
@@ -3012,27 +3027,24 @@ def test_stream_plane_reads_the_census_log_and_rates_frames():
     assert desk_data.stream_plane_payload(_NoCensus())["available"] is False
 
 
-def test_market_band_and_order_book_card_are_wired_for_desktop_and_phone():
-    """생산자 → 화면 소비자 배선(§3-O①): 자동매매 운영 뷰 시장관 밴드 + 관찰 호가북 카드,
-    56rem 이하 1열 전환, 값 없음은 사유로."""
+def test_portfolio_board_and_opportunity_order_book_are_wired_for_desktop_and_phone():
+    """시장관은 기회 근거, 노출·호가판은 포트폴리오, 심볼 호가북은 기회 상세에 배선한다."""
     ui = _ui_source()
     for needle in (
-        'id="trade-market"', 'id="side-orderbook"',
-        "function renderMarketBand(j)", "function renderOrderBookCard(j)", "function budgetBar(",
-        "renderMarketBand(j);", "renderOrderBookCard(j);",
-        "j.market_view || {}", "j.exposure || {}", "j.stream_plane || {}", "j.order_books || {}",
-        "j.excursion_census || {}", "j.order_book || {}",
+        'id="portfolio-market"', 'id="side-orderbook"',
+        "function renderPortfolioBoard(j)", "function renderOrderBookCard(j)", "function budgetBar(",
+        "renderPortfolioBoard(j);", "renderOrderBookCard(j);", "function opportunityMarketContext(mv)",
+        "j.exposure || {}", "j.stream_plane || {}", "j.order_books || {}",
+        "j.excursion_census || {}", "j.order_book || {}", "j.market_view",
         "mv.long_short_names", "ex.max_gross_r", "sp.silent", "ob.bid_share_pct",
         "xc.coefficient_rows",
-        ".mv-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));",
-        "@media (max-width: 56rem) { .mv-grid { grid-template-columns: minmax(0, 1fr);",
         '.obi-bar i.bid { background: var(--rise); } .obi-bar i.ask { background: var(--fall); }',
         "@media (prefers-reduced-motion: reduce) { .budget-bar i, .obi-bar i { transition: none; } }",
         'role="meter"',
     ):
         assert needle in ui, f"시장관/호가북 UI 배선 누락: {needle}"
     # 빈 값·실패는 사유로 말한다(빈칸 침묵 금지)
-    for reason in ("mv.reason || '시장관 미확인'", "ex.reason || '노출 예산 미확인'",
+    for reason in ("(mv && mv.reason) || '시장관 미확인'", "ex.reason || '노출 예산 미확인'",
                    "sp.reason || 'WS 평면 미확인'", "ob.reason_kr || ob.reason || '호가북 미확인'"):
         assert reason in ui, f"사유 표기 누락: {reason}"
     # 서버 계약: /api/trade 가 5개 섹션을 싣고 /api/observe 가 심볼 호가북·시장관 멤버십을 싣는다
@@ -3088,17 +3100,18 @@ def test_depth_ladder_marks_walls_and_cumulative_shares_without_interpreting():
     assert "봇 원장 아님" in payload["source"]
 
 
-def test_briefing_tape_feed_and_watch_ladder_are_wired():
+def test_opportunity_tape_and_ladder_keep_ops_journal_in_its_owner_screen():
     ui = _ui_source()
     for needle in (
         "const tapeCard = ", "코어 5 테이프", "tradeNow.market_view", "(tradeNow || {}).order_books",
-        "const feedCard = ", "봇 결정 피드", "tradeNow.decisions",
+        "관리 판정 저널", "j.decisions",
         "function ladderHtml(lad)", "ladderHtml(j.depth_ladder || {})", 'role="table" aria-label="호가 사다리',
         ".ladder .lrow.wall .n::after", "lwcWatch.candle.update(b);", "lwcWatch.bars = bars;",
         '<meta name="theme-color" content="#0B0C10">', "touch-action: manipulation;",
         "h1, h2, h3 { text-wrap: balance; }", "min-height: 2.75rem;",
     ):
         assert needle in ui, f"브리핑 테이프/피드·호가 사다리·터치 타깃 배선 누락: {needle}"
+    assert "const feedCard = " not in ui and "봇 결정 피드" not in ui
     server = Path("scripts/ops/crypto_desk.py").read_text(encoding="utf-8")
     assert 'payload["depth_ladder"] = desk_data.depth_ladder_payload(' in server
 
@@ -3396,8 +3409,8 @@ def test_ui_names_missing_and_preserves_observed_zero():
     assert "row.observed_zero === true" in ui
     assert "관측 0" in ui
     assert "unproducedDisplay(" not in ui
-    assert "brief.today_exit_count === 0" in ui
-    assert "!isNum(brief.today_exit_count)" in ui
+    assert "account.balance != null" in ui
+    assert "account.return_pct != null" in ui
     assert "if (!isNum(used) || !isNum(cap)" in ui
     assert "countDisplay(today.gate_decisions, '건')" in ui
 
@@ -3405,12 +3418,9 @@ def test_ui_names_missing_and_preserves_observed_zero():
 def test_zero_fallbacks_are_limited_to_explicit_counter_initializers():
     """표시·산술 fallback 0은 금지하고, 카운터·메타데이터 초기값만 allowlist한다."""
     sources = {
-        path.name: path.read_text(encoding="utf-8")
-        for path in (
-            Path(desk.__file__).with_name("desk_data.py"),
-            Path(desk.__file__),
-            Path(desk.__file__).with_name("desk_ui.html"),
-        )
+        "desk_data.py": Path(desk.__file__).with_name("desk_data.py").read_text(encoding="utf-8"),
+        "crypto_desk.py": Path(desk.__file__).read_text(encoding="utf-8"),
+        "desk_ui_bundle": _ui_source(),
     }
     pattern = re.compile(
         r"\bor\s+0(?:\.0+)?\b|\|\|\s*0(?:\.0+)?\b|\?\?\s*0(?:\.0+)?\b|"

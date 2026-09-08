@@ -1065,7 +1065,8 @@ def test_direction_ai_cannot_select_context_only_group_as_direction_evidence(mon
 
 
 def test_watch_ai_payload_cache_rehydrates_rebuilt_dom() -> None:
-    html = (Path(__file__).resolve().parents[1] / "scripts" / "ops" / "desk_ui.html").read_text(encoding="utf-8")
+    import scripts.ops.crypto_desk as crypto_desk
+    html = crypto_desk._desk_ui_source_bundle()
     assert "const watchAiState = new Map()" in html
     assert "renderWatchAi(cached.payload)" in html
     assert "WATCH_AI_RECHECK_MS = 10000" in html
@@ -1117,7 +1118,8 @@ def test_active_low_timeframes_are_exposed_and_m3_rsi_is_not_strategy_verdict() 
     assert "L4: 3m 확정 RSI+동결 Bollinger envelope" in text
     assert "충족/차단을 판정하지 않음" in text
 
-    html = (Path(__file__).resolve().parents[1] / "scripts" / "ops" / "desk_ui.html").read_text(encoding="utf-8")
+    import scripts.ops.crypto_desk as crypto_desk
+    html = crypto_desk._desk_ui_source_bundle()
     for token in ("'1m': '1분'", "'3m': '3분'", "'5m': '5분'", "'3m': '3'"):
         assert token in html
 
@@ -1180,7 +1182,8 @@ def test_saved_flow_range_vol_and_trend_keep_coverage_and_null_semantics() -> No
     assert trend["slope_atr_per_bar"] is None
     assert desk_data._range_vol_kr("not-json") == []
 
-    html = (Path(__file__).resolve().parents[1] / "scripts" / "ops" / "desk_ui.html").read_text(encoding="utf-8")
+    import scripts.ops.crypto_desk as crypto_desk
+    html = crypto_desk._desk_ui_source_bundle()
     assert 'id="side-facts"' in html
     assert "저장 파생 팩트" in html
     assert "표본/기준/창" in html

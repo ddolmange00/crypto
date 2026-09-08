@@ -1,0 +1,58 @@
+/* 포트폴리오 노출·호가 표시 */
+/* ── 시장관 밴드 (2026-09-05 캠페인 3차 표면화) ──────────────────────────────────────
+   생산자(observe/market_view · 04 노출 예산 · OBI 로컬 호가북 · WS 평면)의 첫 화면 소비자.
+   값과 이름만 그린다 — 해석·주장은 봇 판정(게이트 사유)이 말한다. 빈 값은 사유와 함께. */
+function budgetBar(label, used, cap) {
+  if (!isNum(used) || !isNum(cap) || Number(cap) <= 0) {
+    return `<div class="budget"><div class="budget-h"><span class="k">${esc(label)}</span><span class="v sub">${MISSING_DISPLAY}</span></div></div>`;
+  }
+  const u = Number(used), c = Number(cap);
+  const share = Math.min(100, Math.max(0, u / c * 100));
+  const tone = u > c ? 'over' : (share >= 75 ? 'warm' : '');
+  return `<div class="budget"><div class="budget-h"><span class="k">${esc(label)}</span>` +
+    `<span class="v ${u > c ? 'bad' : ''}">${u.toFixed(2)}R <span class="sub">/ ${c.toFixed(1)}R</span></span></div>` +
+    `<div class="budget-bar ${tone}" role="meter" aria-valuemin="0" aria-valuemax="${c}" aria-valuenow="${u.toFixed(2)}" aria-label="${esc(label)}"><i style="width:${share.toFixed(1)}%"></i></div></div>`;
+}
+function obiRow(ob) {
+  const sym = esc((ob && ob.short) || '');
+  if (!ob || !ob.available || !isNum(ob.bid_share_pct)) {
+    return `<div class="obi-row"><span class="sym">${sym}</span><span class="why missing" style="grid-column:2 / -1;text-align:left">${MISSING_DISPLAY} · ${esc((ob && (ob.reason_kr || ob.reason)) || '호가북 미확인')}</span></div>`;
+  }
+  const bid = Number(ob.bid_share_pct), ask = 100 - bid;
+  const imb = Number(ob.imbalance) * 100;
+  const tone = imb > 10 ? 'r' : (imb < -10 ? 'f' : '');
+  const age = isNum(ob.age_s) ? Math.round(ob.age_s) + '초' : MISSING_DISPLAY;
+  return `<div class="obi-row" title="±${esc(String(ob.window_bps))}bp 명목 · 매수 ${bid.toFixed(0)}% / 매도 ${ask.toFixed(0)}% · ${esc(ob.source || '')}">` +
+    `<span class="sym">${sym}</span>` +
+    `<div class="obi-bar" role="img" aria-label="${sym} 매수 ${bid.toFixed(0)}% 매도 ${ask.toFixed(0)}%"><i class="bid" style="width:${bid.toFixed(1)}%"></i><i class="ask" style="width:${ask.toFixed(1)}%"></i></div>` +
+    `<span class="v ${tone}">${imb > 0 ? '+' : ''}${imb.toFixed(0)}%</span>` +
+    `<span class="sub">${isNum(ob.spread_bps) ? Number(ob.spread_bps).toFixed(1) + 'bp' : MISSING_DISPLAY} · ${age}</span></div>`;
+}
+
+function renderPortfolioBoard(j) {
+  const host = $('portfolio-market'); if (!host) return;
+  const ex = j.exposure || {}, sp = j.stream_plane || {}, books = ((j.order_books || {}).symbols) || [];
+  const exBody = ex.available
+    ? budgetBar('롱', ex.long_r, ex.max_side_r) + budgetBar('숏', ex.short_r, ex.max_side_r) + budgetBar('합계(gross)', ex.gross_r, ex.max_gross_r) +
+      `<div class="fnote">1R = 자본 ${(Number(ex.unit_r_fraction) * 100).toFixed(1)}% = ${num(ex.unit_cash, 0)} USDT · 자본 ${num(ex.equity, 0)} · 청구 ${(ex.claims || []).length}건(${esc(ex.basis_kr || '')})</div>`
+    : `<div class="line missing">${MISSING_DISPLAY} · ${esc(ex.reason || '노출 예산 미확인')}</div>`;
+  const stream = sp.available
+    ? `<div class="kv"><span class="k">로컬 호가북 동기</span><span class="v">${(sp.synced || []).length}/${sp.symbols_total ?? MISSING_DISPLAY}</span></div><div class="kv"><span class="k">침묵 스트림</span><span class="v sub">${(sp.silent || []).length ? sp.silent.map(esc).join(', ') + ' → REST' : '없음'}</span></div><div class="fnote">${esc(sp.host_note || '')}</div>`
+    : `<div class="line missing">${MISSING_DISPLAY} · ${esc(sp.reason || 'WS 평면 미확인')}</div>`;
+  host.innerHTML = `<div class="card t1" data-card="exposure-budget" data-area="priority" data-tier="D"><h3>방향 노출 예산 <span class="note">포지션 + 활성 예약 · R 기준</span></h3>${exBody}</div>` +
+    `<div class="cols" style="margin-top:10px"><div class="col"><div class="card t2" data-card="orderbook-pressure" data-area="detail" data-tier="G"><h3>호가 압력 ±10bp <span class="note">매수·매도 명목 · 코어 ${books.length}</span></h3>${books.map(obiRow).join('') || `<div class="line missing">${MISSING_DISPLAY} · 호가북 미확인</div>`}</div></div>` +
+    `<div class="col"><div class="card t2" data-card="stream-plane" data-area="detail" data-tier="G"><h3>호가 원천 건강도 <span class="note">WS 동기·REST 폴백</span></h3>${stream}</div></div></div>`;
+}
+async function loadPortfolio() {
+  const host = $('portfolio-market'); if (!host) return;
+  try {
+    const j = await (await fetch('/api/trade')).json();
+    if (!j.available) { dataFail('portfolio-market', '포트폴리오', 'loadPortfolio'); return; }
+    const ex = j.exposure || {}, positions = j.open_positions || [];
+    $('portfolio-strip').innerHTML = cell('열린 포지션', countDisplay(positions.length, '건'), true) +
+      cell('롱 노출', isNum(ex.long_r) ? Number(ex.long_r).toFixed(2) + 'R' : whyText(ex.reason, '노출 미산출')) +
+      cell('숏 노출', isNum(ex.short_r) ? Number(ex.short_r).toFixed(2) + 'R' : whyText(ex.reason, '노출 미산출')) +
+      cell('총 노출', isNum(ex.gross_r) ? Number(ex.gross_r).toFixed(2) + 'R' : whyText(ex.reason, '노출 미산출'));
+    renderPortfolioBoard(j);
+  } catch (e) { dataFail('portfolio-market', '포트폴리오', 'loadPortfolio'); }
+}

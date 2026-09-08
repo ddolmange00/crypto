@@ -38,6 +38,7 @@ _SNAPSHOT_DB = PROJECT_ROOT / "data" / "auto_trade_runtime" / "observation_snaps
 
 # 공개 마켓데이터 호스트는 하드코딩하지 않는다 — allowlist SSOT(infra/endpoints.py)에서 파생.
 from auto_trade.infra.endpoints import PublicMarketDataEndpoint
+from auto_trade.infra.config import CORE_SYMBOLS
 
 _PUBLIC_REST = PublicMarketDataEndpoint.binance_usdm().rest_base_url
 
@@ -78,7 +79,7 @@ def _tf_seconds(tf) -> int | None:
         return None
 
 
-SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT")  # DOGE 제외 2026-09-05 (infra/config.CORE_SYMBOLS 와 동일)
+SYMBOLS = tuple(CORE_SYMBOLS)
 
 # ── 한글 번역 사전 (영어 변수명을 표시층에 내보내지 않는다 — 대표님 지시) ──────────
 LEVEL_KIND_KR = {

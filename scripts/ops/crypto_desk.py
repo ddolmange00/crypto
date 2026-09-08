@@ -6,7 +6,8 @@
 `dashboard/app.py`)는 **2026-08-17 삭제 완료**다(U-i). 마지막 미이관 표면이던 LLM 복기 2면은
 `/api/llm/reviews` 로 이관됐다.
 
-* GET  ``/``            — 앱 UI(``desk_ui.html``: 로딩→홈/브리핑/자동매매/성과/백테스트).
+* GET  ``/``            — Desk v2 셸(운영/기회/포트폴리오/연구/학습·관제).
+* GET  ``/desk/*.js``   — 고정 allowlist의 Desk v2 화면·차트 모듈.
 * GET  ``/api/status``  — 봇(프로세스 프로브)·kill·포지션 요약.
 * GET  ``/api/trade`` · ``/api/overview`` · ``/api/briefing`` · ``/api/funnel`` — 앱 자체 데이터면.
 * GET  ``/api/context`` — LLM 컨텍스트 단일 표면(스키마 버전·섹션별 as_of·토큰 예산·절단 선언).
@@ -1514,9 +1515,30 @@ def _direction_recorder_loop(*, once: bool = False) -> dict | None:
     }
 
 
-# 구 내장 셸(대시보드 시대)은 제거(2026-08-01 via-negativa) — UI SSOT = desk_ui.html.
+# Desk v2 정적 조립 SSOT. 이름 allowlist 밖의 파일은 어떤 경로로도 내려주지 않는다.
+_DESK_UI_DIR = Path(__file__).resolve().parent / "desk"
+_DESK_SHELL_PATH = _DESK_UI_DIR / "shell.html"
+_DESK_ASSETS = {
+    f"/desk/{name}": _DESK_UI_DIR / name
+    for name in (
+        "charts.js",
+        "ops.js",
+        "opportunity.js",
+        "portfolio.js",
+        "research.js",
+        "learning.js",
+    )
+}
+
+
+def _desk_ui_source_bundle() -> str:
+    """Return the assembled source used by static UI contract tests."""
+    paths = [_DESK_SHELL_PATH, *_DESK_ASSETS.values()]
+    return "\n".join(path.read_text(encoding="utf-8") for path in paths)
+
+
 _SHELL_HTML = (
-    "<!DOCTYPE html><html lang=\"ko\"><meta charset=\"utf-8\"><body style=\"background:#0A0E14;color:#E8E4D8;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh\"><div><h2>UI 파일이 없습니다</h2><p>scripts/ops/desk_ui.html 이 없어 임시 화면을 표시합니다 — git 복원이 필요합니다.</p></div></body></html>"
+    "<!DOCTYPE html><html lang=\"ko\"><meta charset=\"utf-8\"><body style=\"background:#0A0E14;color:#E8E4D8;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh\"><div><h2>UI 파일이 없습니다</h2><p>scripts/ops/desk/shell.html 복원이 필요합니다.</p></div></body></html>"
 )
 
 
@@ -1574,14 +1596,26 @@ class DeskHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802 — http.server contract
         if self.path == "/" or self.path.startswith("/index"):
-            # 신 UI(desk_ui.html)가 있으면 그걸, 없으면 구 셸(내장 문자열) — fail-soft.
-            ui_path = Path(__file__).resolve().parent / "desk_ui.html"
             try:
-                body = ui_path.read_text(encoding="utf-8").encode("utf-8")
+                body = _DESK_SHELL_PATH.read_text(encoding="utf-8").encode("utf-8")
             except OSError:
                 body = _SHELL_HTML.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self._security_headers()
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        asset_path = _DESK_ASSETS.get(self.path)
+        if asset_path is not None:
+            try:
+                body = asset_path.read_bytes()
+            except OSError:
+                self._json(404, {"error": "desk asset not found"})
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/javascript; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self._security_headers()
             self.end_headers()
@@ -1737,6 +1771,7 @@ class DeskHandler(BaseHTTPRequestHandler):
             self._json(200, payload or _unavailable("perf_series"))
             return
         if self.path == "/api/status":
+            from scripts.ops import desk_data
             admin = _fetch_v3_admin()
             kill_active, positions, bot_alive = (
                 (None, None, None) if admin is None else _extract(admin)
@@ -1755,6 +1790,8 @@ class DeskHandler(BaseHTTPRequestHandler):
                 "kill_reason": kill.get("kill_reason"),
                 "kill_tripped_at": kill.get("kill_tripped_at"),
                 "open_positions": positions,
+                # 화면 심볼 목록은 실행 유니버스 SSOT(infra/config.py CORE_SYMBOLS)의 projection.
+                "universe": list(desk_data.SYMBOLS),
                 # 모드 배너용 — 페이지마다 /api/trade 를 안 불러도 오늘 산출·KILL 맥락 표시
                 "today": {
                     "kst_date": today.get("kst_date"),

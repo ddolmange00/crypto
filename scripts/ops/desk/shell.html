@@ -1,0 +1,1456 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#0B0C10"><title>CryptoTrader · Desk v2</title>
+<style>
+/* CryptoTrader desk UI — P0~P3 (2026-08-01)
+   SSOT critique: desktop/DESK_UI_CRITIQUE.md v2
+   P0 mode banner·recurrence·gate scope·scenario filter·TZ
+   P1 rail nav·KPI slots·watch hero/TV toggle·trade tabs·brief CTA
+   P2 content·chart axes·polling·btest empty
+   P3 density tiers·empty copy·motion budget
+*/
+:root {
+  /* 2026-08-04 전면 개편 — 순흑(#000) 단일면 → 그라파이트 램프.
+     장시간 관제(수 시간 응시)라 다크 유지가 물리적으로 옳다(눈부심·차트 대비·신호색 발광).
+     대신 순흑의 병(면 분리가 hairline 하나에 전부 의존 → 전 요소 동일 무게 → 위계 붕괴)을
+     램프 3단 + 강화된 위계로 고친다. 배경에 미세 냉색 채도(hue 235)로 값싼 회색을 피한다. */
+  --bg: #0B0C10;
+  --surface: #14161C;
+  --surface-2: #1D2028;
+  --surface-3: #101218;
+  --sep: rgba(148, 155, 175, 0.16);
+  --label: #F2F3F7;
+  --secondary: rgba(226, 230, 242, 0.66);
+  --tertiary: rgba(226, 230, 242, 0.38);
+  --rise: #FF5449;      /* 상승·롱 (국장 관례: 빨강=상승) */
+  --fall: #3B96FF;      /* 하락·숏 */
+  --good: #34D178;
+  --warn: #FFD60A;
+  --accent-line: rgba(148, 155, 175, 0.14);
+  --rail-w: 138px;
+  --sans: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; margin: 0; }
+html, body { height: 100%; }
+body { background: var(--bg); color: var(--label); font: 13.5px/1.5 var(--sans);
+  -webkit-font-smoothing: antialiased; overflow: hidden; }
+button { font: inherit; cursor: pointer; color: inherit; background: none; border: none; }
+/* 터치 응답(더블탭 줌 지연 제거)·탭 하이라이트 의도적 비활성 — Web Interface Guidelines(Vercel) 2026-09-05 */
+button, a, summary { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+h1, h2, h3 { text-wrap: balance; }
+button:active { transform: scale(0.97); }
+button { transition: transform 100ms ease-out, background-color 140ms ease, color 140ms ease, opacity 140ms ease; }
+:focus-visible { outline: 2px solid var(--label); outline-offset: 2px; border-radius: 8px; }
+
+/* Boot — 앱 아이콘(메탈 실버 + 포인트 레드) 톤의 절제된 시네마틱: 은은한 글로우 위에
+   글자별 블러 해제 스태거, 시머 바. 장식은 이 화면 하나에만 쓴다(관제 화면은 무장식). */
+#boot { position: fixed; inset: 0; z-index: 50; background: var(--bg);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 26px;
+  transition: opacity .5s ease, visibility .5s; overflow: hidden; }
+#boot.done { opacity: 0; visibility: hidden; pointer-events: none; }
+#boot.done .stage { transform: scale(1.035); }
+#boot .glow { position: absolute; width: 640px; height: 640px; border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(255,69,58,0.10), rgba(255,255,255,0.03) 55%, transparent 72%);
+  filter: blur(30px); animation: glowPulse 4.5s ease-in-out infinite; pointer-events: none; }
+@keyframes glowPulse { 0%,100% { opacity: .55; transform: scale(1); } 50% { opacity: 1; transform: scale(1.06); } }
+#boot .stage { display: flex; flex-direction: column; align-items: center; gap: 26px;
+  transition: transform .5s cubic-bezier(.2,.8,.2,1); }
+#boot .mark { font-size: 38px; font-weight: 700; letter-spacing: -0.024em; display: flex; }
+#boot .mark span { display: inline-block; opacity: 0; filter: blur(10px); transform: translateY(14px);
+  animation: charIn .9s cubic-bezier(.2,.8,.2,1) forwards; }
+@keyframes charIn { to { opacity: 1; filter: blur(0); transform: none; } }
+#boot .sub { font-size: 12.5px; letter-spacing: .34em; text-indent: .34em; color: var(--tertiary);
+  text-transform: uppercase; opacity: 0; animation: rise .7s 1.25s ease forwards; margin-top: -14px; }
+#boot .bar { width: 230px; height: 2px; background: var(--surface-2); border-radius: 1px;
+  overflow: hidden; position: relative; opacity: 0; animation: rise .6s 1.05s ease forwards; }
+#boot .bar i { display: block; height: 100%; width: 0;
+  background: linear-gradient(90deg, #8E8E93, #F5F5F7 60%, #FF453A);
+  transition: width .45s cubic-bezier(.2,.8,.2,1); }
+#boot .bar::after { content: ''; position: absolute; inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,.45), transparent);
+  transform: translateX(-100%); animation: shimmer 1.6s .6s ease-in-out infinite; }
+@keyframes shimmer { to { transform: translateX(100%); } }
+#boot .log { font: 12px/1.9 var(--sans); color: var(--tertiary); min-height: 64px; text-align: center; }
+#boot .log div { opacity: 0; animation: rise .25s forwards; }
+@keyframes rise { to { opacity: 1; transform: none; } from { transform: translateY(5px); } }
+@media (prefers-reduced-motion: reduce) {
+  #boot .mark span, #boot .bar, #boot .log div, #boot .sub { animation-duration: .01s; animation-delay: 0s; }
+  #boot .glow, #boot .bar::after { animation: none; }
+  #boot.done .stage { transform: none; }
+  button:active { transform: none; }
+}
+
+/* App shell: rail + workspace */
+#app { display: none; height: 100%; }
+#app.on { display: flex; }
+.rail {
+  width: var(--rail-w); flex: 0 0 var(--rail-w); background: var(--surface-3);
+  border-right: 1px solid var(--accent-line); display: flex; flex-direction: column;
+  padding: 14px 10px 12px; z-index: 20;
+}
+.rail .brand { font-size: 12px; font-weight: 600; letter-spacing: -0.01em; color: var(--secondary);
+  padding: 4px 8px 14px; border-bottom: 1px solid var(--accent-line); margin-bottom: 10px; }
+.rail .brand b { color: var(--label); display: block; font-size: 13.5px; margin-top: 2px; }
+.rail nav { display: flex; flex-direction: column; gap: 2px; flex: 1; }
+.rail nav button {
+  text-align: left; padding: 9px 10px; border-radius: 9px; font-size: 13px; font-weight: 500;
+  color: var(--secondary); letter-spacing: -0.01em;
+}
+.rail nav button:hover { background: var(--surface); color: var(--label); }
+.rail nav button.on { background: var(--surface-2); color: var(--label); }
+.rail nav button .kb { float: right; color: var(--tertiary); font-size: 11px; font-weight: 400; }
+.rail .foot { font-size: 10.5px; color: var(--tertiary); line-height: 1.45; padding: 10px 6px 0;
+  border-top: 1px solid var(--accent-line); margin-top: 8px; }
+
+.workspace { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
+
+/* T0 — mode banner (not a card) */
+.mode-banner {
+  flex: 0 0 auto; display: none; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 8px 16px; font-size: 12.5px; font-weight: 500;
+  border-bottom: 1px solid rgba(255, 69, 58, 0.35);
+  background: linear-gradient(180deg, rgba(255, 69, 58, 0.14), rgba(255, 69, 58, 0.05));
+  color: var(--label);
+}
+.mode-banner.on { display: flex; }
+.mode-banner .tag { color: var(--rise); font-weight: 700; letter-spacing: 0.02em; }
+.mode-banner .muted { color: var(--secondary); font-weight: 400; }
+.mode-banner .acts { margin-left: auto; display: flex; gap: 6px; }
+
+/* Screens inside workspace */
+.screen {
+  display: none; flex: 1; min-height: 0; overflow: auto; background: var(--bg);
+}
+.screen.on { display: block; animation: screenIn .22s cubic-bezier(.2,.8,.2,1); }
+@keyframes screenIn { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .screen.on { animation: none; } }
+
+.toolbar {
+  position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 10px;
+  padding: 10px 16px; background: rgba(0, 0, 0, 0.78);
+  -webkit-backdrop-filter: blur(18px) saturate(160%); backdrop-filter: blur(18px) saturate(160%);
+  border-bottom: 1px solid var(--accent-line);
+}
+.toolbar h1 { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+.toolbar .meta { margin-left: auto; display: flex; align-items: center; gap: 8px;
+  font-size: 12px; color: var(--tertiary); }
+.brief-lenses { display:flex; gap:7px; overflow-x:auto; padding:0 0 12px; scrollbar-width:none; }
+.brief-lenses::-webkit-scrollbar { display:none; }
+.brief-lenses button { white-space:nowrap; border:1px solid var(--sep); background:var(--surface-2);
+  color:var(--secondary); border-radius:999px; padding:7px 13px; font-size:12.5px; font-weight:600; }
+.brief-lenses button.on { background:var(--label); color:var(--bg); border-color:var(--label); }
+@media (prefers-reduced-transparency: reduce) { .toolbar { background: #000; backdrop-filter: none; } }
+
+/* 풀블리드 — 창을 키우면 내용이 끝까지 따라간다(2026-08-01 대표님 여백 재지적으로 상한 폐지).
+   행 길이 보호는 개별 요소(lead 72ch·watch-desc 110ch)가 소유한다. */
+.content { max-width: none; margin: 0 auto; padding: 12px 22px 48px; }
+.cols { display: grid; grid-template-columns: minmax(0, 1fr) clamp(380px, 27vw, 480px); gap: 12px; align-items: start; }
+.cols.half { grid-template-columns: 1fr 1fr; }
+.cols.thirds { grid-template-columns: 1fr 1fr 1fr; }
+.cols > .col { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+@media (max-width: 1100px) {
+  :root { --rail-w: 72px; }
+  .rail .brand b, .rail nav button .kb, .rail .foot { display: none; }
+  .rail nav button { text-align: center; padding: 10px 4px; font-size: 11.5px; }
+  .cols, .cols.half, .cols.thirds { grid-template-columns: 1fr; }
+}
+
+/* KPI strip — fixed slots, no wrap cascade. 개편: 라벨↑(11.5px)·값↑·행간 호흡 확보 */
+.strip {
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(108px, 1fr);
+  gap: 0; padding: 10px 0 14px; overflow-x: auto;
+  border-bottom: 1px solid var(--accent-line); margin-bottom: 14px;
+}
+.strip .cell {
+  display: flex; flex-direction: column; gap: 3px; padding: 4px 16px 4px 0;
+  border-right: 1px solid var(--accent-line); min-width: 0;
+}
+.strip .cell:last-child { border-right: none; }
+.strip .cell + .cell { padding-left: 16px; }
+.strip .k { font-size: 11.5px; color: var(--tertiary); white-space: nowrap; letter-spacing: 0.01em; }
+.strip .v { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -0.01em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.strip .v.hero { font-size: 27px; font-weight: 700; letter-spacing: -0.022em; }
+.strip .v.sm { font-size: 12.5px; font-weight: 500; white-space: normal; }
+
+/* Density tiers — 개편: 섹션 제목이 진짜 제목으로 읽히게(크기·색·간격 승격) */
+.card { background: var(--surface); border-radius: 12px; padding: 14px 16px; min-width: 0; }
+.card.t1 { padding: 16px 18px; }
+.card.t2 { padding: 12px 14px; background: transparent; border: 1px solid var(--accent-line); }
+.card.t3 { padding: 10px 12px; background: var(--surface-3); }
+.card h3 { font-size: 13px; font-weight: 600; color: var(--label); margin-bottom: 10px;
+  display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; letter-spacing: -0.006em; }
+.card h3 .note { font-weight: 400; color: var(--tertiary); font-size: 11.5px; }
+/* 고급화 hairline — 다크에서 면 분리는 그림자보다 미세 보더가 정갈하다 */
+.card { border: 1px solid rgba(255, 255, 255, 0.05); }
+tbody tr:hover td, table tr:hover td { background: rgba(255, 255, 255, 0.022); }
+.toolbar { border-bottom: 1px solid rgba(255, 255, 255, 0.05); }
+
+/* 데스크 브리핑 리드 — 산문 서사(표·칩 그리드와 다른 읽기 리듬) */
+.lead .sect { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 14px; padding: 11px 0 12px; }
+.lead .sect + .sect { border-top: 1px solid var(--sep); }
+.lead .sl { color: var(--tertiary); font-size: 12px; font-weight: 600; padding-top: 4px; }
+.lead .line { font-size: 14px; line-height: 1.78; border: none !important; padding: 2px 0; max-width: 72ch; }
+.card h3 .grow { margin-left: auto; }
+.card .line { padding: 5px 0; font-size: 13px; line-height: 1.5; }
+.card .line + .line { border-top: 1px solid var(--sep); }
+.kv { display: flex; justify-content: space-between; align-items: baseline; padding: 5px 0; gap: 10px; }
+.kv + .kv { border-top: 1px solid var(--sep); }
+.kv .k { color: var(--secondary); font-size: 12.5px; }
+.kv .v { font-weight: 500; font-variant-numeric: tabular-nums; font-size: 12.5px; text-align: right; }
+
+.cellgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.cellgrid .c { background: var(--surface-2); border-radius: 8px; padding: 7px 9px; }
+.cellgrid .c .k { font-size: 10.5px; color: var(--secondary); }
+.cellgrid .c .v { font-size: 13.5px; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 1px; }
+.cellgrid .c .v .d { font-size: 11.5px; font-weight: 500; margin-left: 4px; }
+
+.r { color: var(--rise); } .f { color: var(--fall); }
+.chip { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 6px;
+  background: var(--surface-2); font-size: 11px; font-weight: 500; white-space: nowrap; }
+.chip.good { color: var(--good); }
+.chip.warn { color: var(--warn); }
+.chip.bad { color: var(--rise); }
+.chip.dim { color: var(--tertiary); }
+
+/* 시장관 밴드 (2026-09-05 캠페인 3차 표면화) — 자동매매 운영 뷰 KPI 스트립 바로 아래.
+   세 칸 = ①BTC 편향 + 롱/숏 유니버스 ②방향 노출 예산(R 게이지) ③코어 심볼 호가 압력 + WS 평면.
+   72rem 이하 2칸, 56rem 이하 1칸(관제 그리드와 같은 전환점). 장식 없음 — 값과 이름만. */
+.mv-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+.mv-grid > .card { min-width: 0; }
+.mv-bias { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; padding: 2px 0 8px; }
+.mv-bias.up { color: var(--rise); } .mv-bias.down { color: var(--fall); }
+.mv-uni { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 5px 0; border-top: 1px solid var(--sep); }
+.mv-uni .k, .mv-ranks .k { color: var(--tertiary); font-size: 11.5px; min-width: 6.2em; }
+.mv-uni .chip.r { color: var(--rise); } .mv-uni .chip.f { color: var(--fall); }
+.mv-uni .chip.anchor { border: 1px solid var(--sep); }
+.mv-ranks { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 0 2px; border-top: 1px solid var(--sep); }
+.mv-ranks .rank { font-variant-numeric: tabular-nums; font-size: 12px; color: var(--secondary); }
+.mv-ranks .rank b { color: var(--label); margin-right: 3px; }
+.budget { padding: 6px 0; }
+.budget + .budget { border-top: 1px solid var(--sep); }
+.budget-h { display: flex; justify-content: space-between; align-items: baseline; font-size: 12.5px; }
+.budget-h .k { color: var(--secondary); }
+.budget-h .v { font-variant-numeric: tabular-nums; font-weight: 600; }
+.budget-h .v.bad { color: var(--rise); }
+.budget-bar { position: relative; height: 6px; margin-top: 5px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
+.budget-bar i { display: block; height: 100%; border-radius: 3px; background: var(--good); transition: width 240ms cubic-bezier(.2,.8,.2,1); }
+.budget-bar.warm i { background: var(--warn); }
+.budget-bar.over i { background: var(--rise); }
+.obi-row { display: grid; grid-template-columns: 3.2em minmax(0, 1fr) 3.6em 6.4em; align-items: center; gap: 8px; padding: 5px 0; font-size: 12px; }
+.obi-row + .obi-row { border-top: 1px solid var(--sep); }
+.obi-row .sym { font-weight: 600; }
+.obi-row .v { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+.obi-row .sub, .obi-row .why { text-align: right; }
+.obi-bar { display: flex; height: 8px; border-radius: 2px; overflow: hidden; background: var(--surface-2); }
+.obi-bar i { display: block; height: 100%; transition: width 240ms cubic-bezier(.2,.8,.2,1); }
+.obi-bar i.bid { background: var(--rise); } .obi-bar i.ask { background: var(--fall); }
+.obi-bar.big { height: 14px; border-radius: 3px; }
+.obi-legend { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--secondary); margin-top: 6px; font-variant-numeric: tabular-nums; }
+.obi-legend b { color: var(--label); }
+@media (prefers-reduced-motion: reduce) { .budget-bar i, .obi-bar i { transition: none; } }
+/* 호가 사다리 (관찰 페이지) — 거래소 터미널 ladder 문법: 행 배경 = 누적 명목 비율, ◆ = 벽. 값·이름만. */
+.ladder { margin-top: 8px; font: 11.5px/1.65 var(--mono); font-variant-numeric: tabular-nums; }
+.ladder .lhead, .ladder .lrow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr); gap: 8px; padding: 0 6px; }
+.ladder .lhead { color: var(--tertiary); font-size: 10.5px; letter-spacing: .02em; border-bottom: 1px solid var(--sep); }
+.ladder .lhead span:nth-child(n+2), .ladder .lrow span:nth-child(n+2) { text-align: right; }
+.ladder .lrow { position: relative; }
+.ladder .lrow > i { position: absolute; right: 0; top: 1px; bottom: 1px; opacity: .16; pointer-events: none; }
+.ladder .lrow.ask > i { background: var(--fall); } .ladder .lrow.bid > i { background: var(--rise); }
+.ladder .lrow > span { position: relative; z-index: 1; }
+.ladder .lrow.ask .px { color: var(--fall); } .ladder .lrow.bid .px { color: var(--rise); }
+.ladder .lrow.wall .n::after { content: " ◆"; color: var(--warn); }
+.ladder .lmid { display: flex; justify-content: space-between; align-items: baseline; padding: 4px 6px; margin: 2px 0; border-top: 1px solid var(--sep); border-bottom: 1px solid var(--sep); }
+.ladder .lmid b { font-size: 13px; color: var(--label); }
+/* 기회 화면 코어 5 테이프 */
+.tape-row { display: grid; grid-template-columns: 4.2em minmax(0, 1.4fr) minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 6px 0; font-size: 12.5px; }
+.tape-row + .tape-row { border-top: 1px solid var(--sep); }
+.tape-row .sym { font-weight: 650; }
+.tape-row .px { font-variant-numeric: tabular-nums; }
+.tape-row .uni { display: flex; gap: 4px; align-items: center; justify-content: flex-end; white-space: nowrap; }
+.tape-row .uni .chip.r { color: var(--rise); } .tape-row .uni .chip.f { color: var(--fall); }
+@media (max-width: 36rem) {
+  .tape-row { grid-template-columns: 3.6em minmax(0, 1fr) minmax(0, 1fr); }
+  .tape-row .uni { grid-column: 1 / -1; justify-content: flex-start; padding-top: 2px; }
+  /* 손가락 타깃 ≥ 44px — 데스크탑 밀도는 그대로, 폰에서만 키운다 */
+  .btn.mini, .tabs button, .brief-lenses button, .btnrow .btn { min-height: 2.75rem; padding-top: .55rem; padding-bottom: .55rem; }
+  .rail nav button, #hub nav button { min-height: 2.75rem; }
+}
+@media (max-width: 72rem) { .mv-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .mv-grid > .card:last-child { grid-column: 1 / -1; } }
+@media (max-width: 56rem) { .mv-grid { grid-template-columns: minmax(0, 1fr); gap: 0; margin-bottom: 0; } .mv-grid > .card { border-bottom: 1px solid var(--sep); } .mv-grid > .card:last-child { grid-column: auto; } }
+
+.btnrow { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.btn { background: var(--surface); padding: 6px 12px; border-radius: 9px; font-weight: 500; font-size: 12.5px; }
+.btn:hover { background: var(--surface-2); }
+.btn.primary { background: var(--label); color: #000; }
+.btn.primary:hover { background: #fff; }
+.btn.danger { color: var(--rise); }
+.btn.mini { padding: 3px 10px; font-size: 11.5px; background: var(--surface-2); }
+.btn.mini.onx { background: var(--label); color: #000; }
+
+/* Tabs / segments */
+.tabs { display: flex; gap: 4px; margin-bottom: 8px; flex-wrap: wrap; }
+.tabs button { padding: 5px 11px; border-radius: 8px; font-size: 12px; color: var(--secondary);
+  background: transparent; }
+.tabs button:hover { color: var(--label); background: var(--surface); }
+.tabs button.on { background: var(--surface-2); color: var(--label); font-weight: 600; }
+.tab-panel { display: none; }
+.tab-panel.on { display: block; }
+
+.empty { text-align: center; color: var(--secondary); padding: 36px 18px; }
+.empty h3 { color: var(--label); font-size: 15px; font-weight: 600; margin-bottom: 6px; }
+.empty .hint { font-size: 12.5px; color: var(--tertiary); margin-top: 8px; max-width: 360px; margin-left: auto; margin-right: auto; }
+
+table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+th { text-align: left; font-weight: 500; color: var(--tertiary); font-size: 11px;
+  padding: 3px 7px 5px; border-bottom: 1px solid var(--sep); white-space: nowrap; }
+td { padding: 5px 7px; border-bottom: 1px solid var(--sep); vertical-align: top; }
+tr:last-child td { border-bottom: none; }
+
+textarea { width: 100%; background: var(--bg); border: 1px solid var(--sep); border-radius: 11px;
+  color: var(--label); font: 13.5px/1.65 var(--sans); padding: 12px 14px; resize: vertical; min-height: 100px; }
+textarea:focus { border-color: var(--secondary); outline: none; }
+
+@keyframes flashBg { 0% { background: rgba(255, 214, 10, 0.18); } 100% { background: transparent; } }
+.flash { animation: flashBg .85s ease-out; border-radius: 5px; }
+@media (prefers-reduced-motion: reduce) { .flash { animation: none; } }
+
+.chart-wrap { position: relative; }
+.chart-tip {
+  display: none; position: absolute; z-index: 3; pointer-events: none;
+  background: var(--surface-2); border: 1px solid var(--sep); border-radius: 8px;
+  padding: 5px 8px; font-size: 11.5px; font-variant-numeric: tabular-nums;
+  box-shadow: 0 6px 20px rgba(0,0,0,.45); white-space: nowrap;
+}
+.chart-tip.on { display: block; }
+/* U3 차트 스택 — lightweight-charts 컨테이너(<div>)와 캔버스 폴백이 같은 자리에 겹쳐 산다.
+   둘 중 하나만 display 로 살아나며, 결정은 renderer seam(paintWatchChart/paintSeriesChart) 소유. */
+.chart-lwc { position: relative; }
+.tv-attrib { font-size: 10.5px; color: var(--tertiary); text-align: right; padding: 4px 2px 0; }
+.tv-attrib a { color: var(--secondary); text-decoration: none; border-bottom: 1px solid var(--sep); }
+
+#toast { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%) translateY(8px);
+  background: var(--surface-2); border-radius: 11px; padding: 10px 18px; font-size: 13px;
+  opacity: 0; pointer-events: none; transition: opacity .2s ease, transform .2s cubic-bezier(.2,.8,.2,1);
+  max-width: 72vw; box-shadow: 0 8px 28px rgba(0,0,0,.5); z-index: 40; }
+#toast.on { opacity: 1; transform: translateX(-50%); }
+pre.log { font: 11px/1.55 var(--mono); color: var(--secondary); max-height: 240px; overflow: auto;
+  white-space: pre-wrap; margin: 0; }
+
+details.fold > summary { cursor: pointer; list-style: none; color: var(--secondary); font-size: 12px; padding: 4px 0; }
+details.fold > summary::-webkit-details-marker { display: none; }
+details.fold > summary::before { content: '▸ '; color: var(--tertiary); }
+details.fold[open] > summary::before { content: '▾ '; }
+
+/* ── 시작 허브 (대표님 확정 스펙 — 프로그램명 + 세로 메뉴) ── */
+#hub {
+  display: none; position: fixed; inset: 0; z-index: 8;
+  flex-direction: column; align-items: center; justify-content: center;
+  text-align: center; background: var(--bg);
+}
+#hub.on { display: flex; }
+#hub .status { position: absolute; top: 28px; left: 0; right: 0;
+  display: flex; justify-content: center; gap: 26px; font-size: 13px; color: var(--secondary); }
+#hub .status b { color: var(--label); font-weight: 500; }
+#hub .status .bad { color: var(--rise); font-weight: 500; }
+#hub .glow { position: absolute; width: 760px; height: 760px; border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(255,69,58,0.065), transparent 70%);
+  filter: blur(36px); pointer-events: none; }
+#hub .mark { font-size: clamp(40px, 6vw, 58px); font-weight: 700; letter-spacing: -0.024em; line-height: 1.05; }
+#hub .mark b { color: var(--rise); font-weight: inherit; }
+#hub .tag { margin-top: 10px; color: var(--tertiary); font-size: 13.5px; }
+#hub nav { margin-top: 46px; display: flex; flex-direction: column; gap: 2px; width: min(440px, 88vw); }
+#hub nav button { display: flex; align-items: center; gap: 16px; width: 100%; text-align: left;
+  padding: 12px 18px; border-radius: 12px; opacity: 0; animation: rise .5s cubic-bezier(.2,.8,.2,1) forwards; }
+#hub nav button:nth-child(1) { animation-delay: .06s; } #hub nav button:nth-child(2) { animation-delay: .12s; }
+#hub nav button:nth-child(3) { animation-delay: .18s; } #hub nav button:nth-child(4) { animation-delay: .24s; }
+#hub nav button:nth-child(5) { animation-delay: .30s; } #hub nav button:nth-child(6) { animation-delay: .36s; }
+#hub nav button i { font: 12px var(--mono); font-style: normal; color: var(--tertiary); width: 12px; flex: none; }
+#hub nav button .tx { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+#hub nav button .tx b { font-size: 18px; font-weight: 600; letter-spacing: -0.012em; color: var(--label); }
+#hub nav button .tx small { font-size: 12px; color: var(--tertiary); margin-top: 1px; font-weight: 400; }
+#hub nav button em { font-style: normal; color: var(--tertiary); font-size: 17px;
+  opacity: 0; transform: translateX(-5px); transition: opacity .18s ease, transform .18s cubic-bezier(.2,.8,.2,1); }
+#hub nav button:hover { background: var(--surface); }
+#hub nav button:hover em { opacity: 1; transform: none; }
+@media (prefers-reduced-motion: reduce) { #hub nav button { animation-duration: .01s; animation-delay: 0s; } }
+#hub .foot { position: absolute; bottom: 26px; left: 0; right: 0; text-align: center;
+  font-size: 12px; color: var(--tertiary); }
+
+/* shell = 레일+워크스페이스 (허브가 아닐 때만).
+   부모 #app이 flex 컨테이너라 flex/width 미지정 시 내용 폭으로 수축한다 — 페이지별 우측
+   대여백의 단일 근본 원인(2026-08-01 실측: 창 2000px에서 shell 955px). 명시로 못박는다. */
+#shell { display: none; height: 100%; flex: 1 1 auto; width: 100%; min-width: 0; }
+#shell.on { display: flex; }
+
+/* 경제 캘린더 월 그리드 */
+.cal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.cal-head .title { font-size: 13px; font-weight: 600; color: var(--label); }
+.cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; }
+.cal-grid .dow { text-align: center; font-size: 10px; color: var(--tertiary); padding: 2px 0 4px; }
+.cal-grid .day {
+  min-height: 52px; border-radius: 8px; background: var(--surface-2); padding: 4px 3px;
+  font-size: 10px; color: var(--secondary);
+}
+.cal-grid .day.out { opacity: 0.35; }
+.cal-grid .day.today { outline: 1px solid rgba(245,245,247,0.35); }
+.cal-grid .day .n { font-weight: 600; color: var(--label); font-size: 11px; margin-bottom: 2px; }
+.cal-grid .day .ev {
+  display: block; margin-top: 2px; padding: 1px 3px; border-radius: 4px;
+  background: rgba(255, 214, 10, 0.12); color: var(--warn); font-size: 9.5px; line-height: 1.25;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.cal-grid .day .ev.soon { background: rgba(255, 69, 58, 0.15); color: var(--rise); }
+.cal-list { margin-top: 10px; }
+
+/* ── 2026-08-04 관찰탭 존 아키텍처 — 사이드 적층 폐지, 풀폭 밴드 ── */
+
+/* 표 지브라 — 밀도 높은 표에서 행 추적을 눈이 아니라 배경이 해준다 */
+table.zb tr:nth-child(even) td { background: rgba(255, 255, 255, 0.018); }
+td, th { line-height: 1.45; }
+
+/* 판독 밴드 — 방향 판독 + AI 판독을 나란히(같은 질문에 대한 두 답) */
+.duo { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 12px; align-items: stretch; }
+@media (max-width: 1250px) { .duo { grid-template-columns: 1fr; } }
+
+/* 방향 데이터 — 축 타일 그리드(구 사이드 15행 적층의 대체). 한 타일 = 한 축의 전부:
+   라벨 · lean · 값 · 미터(정규화 시각화) · 판독문. 값·판독문은 잘림 없이 전문 표시
+   (대표님 2026-08-05: "..." 잘림 금지 — 타일이 세로로 자라는 쪽을 택한다). */
+.axes { display: grid; grid-template-columns: repeat(auto-fill, minmax(238px, 1fr)); gap: 8px; }
+.axis { background: var(--surface); border: 1px solid rgba(255,255,255,0.05); border-radius: 10px;
+  padding: 10px 12px 9px; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.axis .hd { display: flex; align-items: center; gap: 6px; }
+.axis .hd .lb { font-size: 11.5px; color: var(--secondary); overflow-wrap: anywhere;
+  flex: 1; min-width: 0; }
+.axis .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--tertiary); }
+.axis .dot.long { background: var(--rise); box-shadow: 0 0 6px rgba(255, 84, 73, 0.55); }
+.axis .dot.short { background: var(--fall); box-shadow: 0 0 6px rgba(59, 150, 255, 0.55); }
+.axis .vl { font: 600 15px/1.3 var(--mono); letter-spacing: -0.01em; font-variant-numeric: tabular-nums;
+  white-space: normal; overflow-wrap: anywhere; }
+.axis .vl .side { font: 500 11px var(--sans); margin-left: 5px; }
+.axis .rd { font-size: 11px; line-height: 1.5; color: var(--tertiary); overflow-wrap: anywhere; }
+/* 미터 — 중심 눈금(중립) 대비 좌우 채움. 축의 raw 를 표시 전용으로 정규화한다(판정 아님). */
+.meter { position: relative; height: 4px; border-radius: 2px; background: var(--surface-2); overflow: hidden; }
+.meter .tick { position: absolute; left: 50%; top: -1px; bottom: -1px; width: 1px;
+  background: rgba(226, 230, 242, 0.28); }
+.meter .fill { position: absolute; top: 0; bottom: 0; border-radius: 2px; }
+.meter.pos .fill { background: var(--rise); }
+.meter.neg .fill { background: var(--fall); }
+.meter.flat .fill { background: rgba(226, 230, 242, 0.4); }
+/* 축 그룹 라벨 — 그리드 전폭 행 */
+.axgroup { grid-column: 1 / -1; font-size: 11px; font-weight: 600; color: var(--tertiary);
+  letter-spacing: 0.02em; padding: 6px 2px 0; display: flex; align-items: baseline; gap: 8px; }
+.axgroup:first-child { padding-top: 0; }
+.axgroup .ln { flex: 1; height: 1px; background: var(--accent-line); align-self: center; }
+
+/* 집계 기울기 요약 — 판독 밴드 안 미니 스택 바 */
+.tiltbar { display: flex; height: 6px; border-radius: 3px; overflow: hidden; background: var(--surface-2); }
+.tiltbar i { display: block; height: 100%; }
+.tiltbar .L { background: var(--rise); } .tiltbar .S { background: var(--fall); }
+.tiltbar .N { background: rgba(226, 230, 242, 0.10); }
+
+/* 하단 2단 — 레벨·도면(좌) / 수급·근거(우) 균형 분할 */
+.cols.watch-bottom { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+@media (max-width: 1250px) { .cols.watch-bottom { grid-template-columns: 1fr; } }
+
+/* ── Atlas desk visual contract (2026-08-21) ────────────────────────────────
+   Reference: local Atlas /#/desk and /#/desk/crypto/brief.
+   This layer deliberately keeps every data/API/control id intact and changes the
+   shared visual grammar: flat planes, rule-based hierarchy, compact evidence rows. */
+:root {
+  --bg: oklch(0.145 0 0);
+  --surface: oklch(0.175 0 0);
+  --surface-2: oklch(0.205 0.008 38);
+  --surface-3: oklch(0.16 0.004 38);
+  --sep: oklch(0.28 0.008 38);
+  --label: oklch(0.96 0.008 38);
+  --secondary: oklch(0.74 0.012 38);
+  --tertiary: oklch(0.62 0.01 38);
+  --rise: oklch(0.74 0.13 25);
+  --fall: oklch(0.67 0.12 248);
+  --good: oklch(0.78 0.11 155);
+  --warn: oklch(0.8 0.11 80);
+  --primary: oklch(0.74 0.14 38);
+  --primary-soft: oklch(0.22 0.04 38);
+  --accent-line: var(--sep);
+  --rail-w: 10.5rem;
+  --sans: Pretendard, -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+}
+body { font-size: 13px; line-height: 1.48; letter-spacing: -.008em; }
+button { transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease; }
+button:active { transform: none; }
+:focus-visible { outline-color: var(--primary); outline-offset: 2px; border-radius: 2px; }
+
+/* Product bar shared by the hub and every working screen. */
+.atlas-topbar {
+  height: 3.25rem; min-width: 0; display: flex; align-items: center;
+  gap: .75rem; padding: 0 1rem; background: var(--bg);
+  border-bottom: 1px solid var(--sep); color: var(--secondary);
+}
+.atlas-wordmark {
+  display: inline-flex; align-items: baseline; gap: .55rem; height: 100%;
+  color: var(--label); font: 700 .8rem/3.25rem var(--sans);
+  letter-spacing: .08em; text-transform: lowercase; white-space: nowrap;
+}
+.atlas-wordmark span { color: var(--tertiary); font-size: .68rem; font-weight: 550; letter-spacing: .05em; text-transform: uppercase; }
+.atlas-context {
+  align-self: stretch; display: flex; align-items: center; padding: 0 .8rem;
+  border-left: 1px solid var(--sep); border-right: 1px solid var(--sep);
+  color: var(--primary); font: 650 .7rem/1 var(--mono); letter-spacing: .08em;
+}
+.atlas-top-status {
+  margin-left: auto; min-width: 0; display: flex; align-items: center; gap: .8rem;
+  color: var(--tertiary); font: .68rem/1.2 var(--mono); white-space: nowrap;
+}
+.atlas-top-status b { color: var(--secondary); font-weight: 550; }
+.atlas-mode {
+  padding: .2rem .45rem; border: 1px solid var(--sep); border-radius: 2px;
+  color: var(--good); letter-spacing: .04em;
+}
+/* 현재 KST + 데이터 신선도 (2026-09-03 대표님: "멈춰있는건지 실시간인지 모르겠다 — 현재 KST
+   보여준다던가"). 초침이 도는 것 자체가 라이브니스 신호이고, 갱신 나이가 데이터 신선도다. */
+.atlas-clock {
+  flex: none; align-self: stretch; display: flex; align-items: center; gap: .5rem;
+  margin-left: .8rem; padding-left: .8rem; border-left: 1px solid var(--sep);
+  color: var(--secondary); font: 600 .68rem/1 var(--mono); letter-spacing: .03em; white-space: nowrap;
+}
+.atlas-clock .fresh { color: var(--tertiary); font-weight: 500; }
+.atlas-clock .fresh.stale { color: var(--warn); }
+.atlas-clock .fresh.dead { color: var(--rise); }
+
+/* The former cinematic launcher is now the Atlas crypto desk index. */
+#boot .glow, #hub .glow { display: none; }
+#boot { gap: .85rem; background: var(--bg); }
+#boot .stage { gap: .8rem; }
+#boot .mark { font-size: 1rem; letter-spacing: .08em; text-transform: lowercase; }
+#boot .mark span { animation: none; opacity: 1; filter: none; transform: none; }
+#boot .sub { margin: 0; animation: none; opacity: 1; font: .68rem/1 var(--mono); letter-spacing: .12em; }
+#boot .bar { width: 12rem; height: 1px; border-radius: 0; animation: none; opacity: 1; }
+#boot .bar i { background: var(--primary); }
+#boot .bar::after { display: none; }
+#boot .log { font: .68rem/1.7 var(--mono); }
+
+#app.on { display: block; }
+#hub { padding: 0; align-items: stretch; justify-content: flex-start; text-align: left; overflow: auto; }
+#hub.on { display: block; }
+#hub .hub-main { width: min(60rem, calc(100% - 2rem)); margin: 0 auto; padding: 4rem 0 6rem; }
+#hub .status {
+  position: static; justify-content: flex-start; gap: 1.25rem; padding: .65rem .75rem;
+  border: 1px solid var(--sep); color: var(--tertiary); font: .7rem/1.3 var(--mono);
+}
+#hub .status b { color: var(--secondary); }
+#hub .mark { margin-top: 2.2rem; font-size: clamp(1.75rem, 4vw, 2.65rem); line-height: 1.1; }
+#hub .mark b { color: var(--primary); }
+#hub .tag { margin-top: .65rem; max-width: 58ch; color: var(--secondary); font-size: .88rem; line-height: 1.65; }
+#hub nav { margin-top: 2rem; width: 100%; gap: 0; border-top: 1px solid var(--sep); }
+#hub nav button {
+  min-height: 4.3rem; padding: .8rem .75rem; border-radius: 0;
+  border-bottom: 1px solid var(--sep); opacity: 1; animation: none;
+}
+#hub nav button:hover { background: var(--surface); }
+#hub nav button i { width: 2rem; color: var(--primary); }
+#hub nav button .tx b { font-size: .92rem; font-weight: 620; }
+#hub nav button .tx small { margin-top: .2rem; font-size: .72rem; line-height: 1.45; }
+#hub nav button em { opacity: 1; transform: none; font-size: 1rem; }
+#hub .foot { position: static; margin-top: 1rem; text-align: left; font: .68rem/1.4 var(--mono); }
+
+/* App frame: global top bar + flat local rail + bounded evidence surface. */
+#shell.on {
+  display: grid; grid-template-columns: var(--rail-w) minmax(0, 1fr);
+  grid-template-rows: 3.25rem minmax(0, 1fr);
+}
+#shell > .atlas-topbar { grid-column: 1 / -1; grid-row: 1; }
+.rail {
+  grid-column: 1; grid-row: 2; width: auto; min-height: 0; padding: 1.1rem .75rem .75rem;
+  background: var(--bg); border-right: 1px solid var(--sep); z-index: 6;
+}
+.rail .brand {
+  padding: 0 .55rem .75rem; margin: 0; border: 0; color: var(--tertiary);
+  font: 600 .66rem/1.45 var(--mono); letter-spacing: .07em; text-transform: uppercase;
+}
+.rail .brand b { margin-top: .18rem; color: var(--secondary); font: 550 .72rem/1.4 var(--sans); letter-spacing: 0; text-transform: none; }
+.rail nav { gap: 0; }
+.rail nav button {
+  position: relative; padding: .58rem .55rem; border-radius: 0; border-bottom: 1px solid transparent;
+  color: var(--tertiary); font-size: .76rem; font-weight: 520;
+}
+.rail nav button:hover { background: var(--surface); color: var(--label); }
+.rail nav button.on { background: var(--primary-soft); color: var(--primary); }
+.rail nav button.on::before { content: ''; position: absolute; left: 0; top: .58rem; bottom: .58rem; width: 1px; background: var(--primary); }
+.rail nav button .kb { color: inherit; font: .64rem/1 var(--mono); opacity: .7; }
+.rail .foot { padding: .75rem .55rem 0; border-color: var(--sep); font: .65rem/1.55 var(--mono); }
+.workspace { grid-column: 2; grid-row: 2; min-height: 0; overflow: hidden; }
+
+.mode-banner {
+  padding: .42rem 1rem; gap: .65rem; background: var(--surface);
+  border-bottom-color: var(--sep); font-size: .72rem; font-weight: 520;
+}
+.mode-banner .tag { color: var(--bad, var(--rise)); }
+.screen { scrollbar-color: var(--line-strong, var(--sep)) transparent; }
+.toolbar {
+  position: static; max-width: 88rem; margin: 0; padding: 1.45rem 1rem .7rem;
+  align-items: flex-start; background: var(--bg); border: 0; backdrop-filter: none;
+}
+.toolbar .page-heading { min-width: 0; }
+.toolbar h1 { font-size: 1.48rem; line-height: 1.2; font-weight: 650; letter-spacing: -.03em; }
+.toolbar .lede { margin-top: .34rem; max-width: 72ch; color: var(--secondary); font-size: .79rem; line-height: 1.6; }
+.toolbar > .btn:first-child { margin-top: .12rem; color: var(--tertiary); }
+.toolbar .meta { margin-top: .12rem; font-size: .7rem; line-height: 1.45; }
+
+.content {
+  width: calc(100% - 2rem); max-width: 88rem; margin: 0 1rem 3rem; padding: 0;
+  border: 1px solid var(--sep); background: var(--bg); overflow: clip;
+}
+.surface-flow {
+  min-width: 0; display: flex; align-items: stretch; overflow-x: auto;
+  border-bottom: 1px solid var(--sep); background: var(--bg);
+  color: var(--tertiary); font: .64rem/1.35 var(--mono); letter-spacing: .015em;
+}
+.surface-flow span {
+  flex: 1 0 8rem; display: flex; align-items: center; gap: .45rem;
+  min-height: 2.35rem; padding: .45rem .65rem; border-right: 1px solid var(--sep);
+  white-space: nowrap;
+}
+.surface-flow span:last-child { border-right: 0; }
+.surface-flow b { color: var(--primary); font-size: .61rem; font-weight: 650; }
+.dx-verdict {
+  margin: 0 0 .35rem; padding: .75rem .8rem; border-block: 1px solid var(--sep);
+  background: linear-gradient(90deg, var(--primary-soft), transparent 72%);
+  color: var(--label); font-size: .88rem; line-height: 1.65;
+}
+.surface-watch #watch-desc { margin: 0 !important; padding: .58rem .75rem; border-bottom: 1px solid var(--sep); font-size: .72rem !important; }
+.surface-watch #watch-main { gap: 0 !important; }
+.surface-watch #watch-main > * { border-bottom-color: var(--sep); }
+.watch-command { display: grid; grid-template-columns: minmax(0, 7fr) minmax(20rem, 5fr); border-bottom: 1px solid var(--sep); }
+.watch-command > * + * { border-left: 1px solid var(--sep); }
+.watch-command .card { height: 100%; border-bottom: 0; }
+.watch-command #side-direction .line span:last-child {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.watch-zone-map { min-height: 100%; padding: .58rem .7rem; background: linear-gradient(135deg, var(--surface-3), transparent 70%); }
+.watch-zone-head { display: flex; align-items: flex-start; gap: .75rem; margin-bottom: .42rem; }
+.watch-zone-head h3 { margin: 0; font-size: .75rem; }
+.watch-zone-head .state { margin-left: auto; color: var(--primary); font: 650 .68rem/1.35 var(--mono); text-align: right; }
+.watch-zone-verdict { margin-bottom: .45rem; color: var(--label); font-size: .75rem; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.watch-zone-checks { margin: -.16rem 0 .42rem; color: var(--tertiary); font: .6rem/1.4 var(--mono); }
+.watch-zone-checks b { color: var(--secondary); font-weight: 600; }
+.watch-range { position: relative; height: 1.9rem; margin: .25rem 0 .5rem; border-block: 1px solid var(--sep); background: var(--bg); }
+.watch-range::before { content: ''; position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: var(--primary); }
+.watch-range .mark { position: absolute; left: 50%; top: .3rem; transform: translateX(-50%); color: var(--primary); font: 650 .66rem/1 var(--mono); white-space: nowrap; }
+.watch-range .edge { position: absolute; bottom: .3rem; color: var(--tertiary); font: .61rem/1 var(--mono); white-space: nowrap; }
+.watch-range .edge.lo { left: .35rem; } .watch-range .edge.hi { right: .35rem; text-align: right; }
+.watch-zone-list { display: grid; grid-template-columns: 1fr 1fr; gap: 0; border-top: 1px solid var(--sep); }
+.watch-zone-list .zone { min-width: 0; padding: .34rem .45rem; border-bottom: 1px solid var(--sep); }
+.watch-zone-list .zone:nth-child(odd) { border-right: 1px solid var(--sep); }
+.watch-zone-list .zone .role { color: var(--tertiary); font: .6rem/1.3 var(--mono); }
+.watch-zone-list .zone .price { margin-top: .14rem; color: var(--label); font: 650 .72rem/1.3 var(--mono); }
+.watch-zone-list .zone .why { margin-top: .15rem; color: var(--tertiary); font-size: .62rem; line-height: 1.4; }
+.watch-live-meta { margin-top: .35rem; color: var(--tertiary); font: .59rem/1.35 var(--mono); }
+.watch-chart-grid { display: grid; grid-template-columns: minmax(0, 8fr) minmax(18rem, 4fr); border-bottom: 1px solid var(--sep); }
+.watch-chart-grid > * + * { border-left: 1px solid var(--sep); }
+.watch-live-stack { min-width: 0; }
+.watch-live-stack > * { border-bottom: 1px solid var(--sep); }
+.watch-live-stack > *:last-child { border-bottom: 0; }
+.watch-pulse { padding: .72rem .78rem; }
+.watch-pulse-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid var(--sep); }
+.watch-pulse-grid .pulse { padding: .42rem .35rem; border-bottom: 1px solid var(--sep); }
+.watch-pulse-grid .pulse:nth-child(odd) { border-right: 1px solid var(--sep); }
+.watch-pulse-grid .pulse .k { color: var(--tertiary); font: .59rem/1.25 var(--mono); }
+.watch-pulse-grid .pulse .v { margin-top: .12rem; color: var(--label); font: 620 .7rem/1.35 var(--mono); }
+.watch-glance { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 1px; background: var(--sep); }
+.watch-glance .axgroup { background: var(--bg); padding: .42rem .65rem .25rem; }
+.watch-glance .glance-axis { min-width: 0; min-height: 5.2rem; padding: .42rem .5rem; background: var(--surface); }
+.glance-axis .hd { display: flex; align-items: center; gap: .35rem; color: var(--tertiary); font-size: .61rem; }
+.glance-axis .dot { width: .35rem; height: .35rem; border-radius: 50%; background: var(--tertiary); flex: none; }
+.glance-axis .dot.long { background: var(--rise); } .glance-axis .dot.short { background: var(--fall); }
+.glance-axis .vl { margin-top: .3rem; color: var(--label); font: 650 .76rem/1.3 var(--mono); overflow-wrap: anywhere; }
+.glance-axis .rd { margin-top: .3rem; color: var(--tertiary); font-size: .59rem; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.watch-zone-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); border-bottom: 1px solid var(--sep); }
+.watch-zone-split > * + * { border-left: 1px solid var(--sep); }
+.zone-band { padding: .48rem 0; border-bottom: 1px solid var(--sep); }
+.zone-band:last-child { border-bottom: 0; }
+.zone-band .top { display: flex; align-items: baseline; gap: .45rem; }
+.zone-band .top b { color: var(--label); font: 650 .72rem/1.3 var(--mono); }
+.zone-band .top .dist { margin-left: auto; font: .65rem/1 var(--mono); }
+.zone-band .bar { height: 3px; margin-top: .3rem; background: var(--surface-2); }
+.zone-band .bar i { display: block; height: 100%; background: var(--secondary); }
+.zone-band.support .bar i { background: var(--fall); } .zone-band.resistance .bar i { background: var(--rise); }
+.zone-band .meta { margin-top: .28rem; color: var(--tertiary); font-size: .61rem; line-height: 1.45; }
+.watch-fold { border-bottom: 1px solid var(--sep); background: var(--bg); }
+.watch-fold > summary { cursor: pointer; display: flex; align-items: center; min-height: 2.5rem; padding: .55rem .78rem; color: var(--secondary); font-size: .7rem; list-style: none; }
+.watch-fold > summary::-webkit-details-marker { display: none; }
+.watch-fold > summary::after { content: '+'; margin-left: auto; color: var(--tertiary); font: .72rem/1 var(--mono); }
+.watch-fold[open] > summary::after { content: '−'; }
+.watch-fold[open] > summary { border-bottom: 1px solid var(--sep); color: var(--label); }
+.watch-fold .fold-note { margin-left: .55rem; color: var(--tertiary); font: .61rem/1.35 var(--mono); }
+@media (max-width: 72rem) {
+  .watch-glance { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .watch-glance .glance-axis { min-height: 3.6rem; padding: .32rem .38rem; }
+  .watch-glance .glance-axis .rd, .watch-axis-foot { display: none; }
+  .watch-command, .watch-chart-grid { grid-template-columns: 1fr; }
+  .watch-command > * + *, .watch-chart-grid > * + * { border-left: 0; border-top: 1px solid var(--sep); }
+}
+@media (max-width: 56rem) {
+  .watch-glance { grid-auto-rows: 4.1rem; }
+  .watch-glance .glance-axis { min-height: 0; height: 100%; overflow: hidden; }
+  .surface-watch #side-dirpanel h3 .note,
+  .surface-watch #side-dirpanel h3 .grow > span:first-child,
+  .surface-watch #side-dirpanel h3 .grow > span:last-child,
+  .watch-live-meta { display: none; }
+  .watch-zone-verdict { -webkit-line-clamp: 1; }
+}
+@media (max-width: 36rem) {
+  .watch-primary-reason { display: none !important; }
+}
+.brief-lenses, .content > .tabs {
+  gap: .3rem; margin: 0; padding: .42rem .65rem; border-bottom: 1px solid var(--sep); background: var(--surface-3);
+}
+.brief-lenses button, .tabs button {
+  padding: .28rem .62rem; border: 1px solid transparent; border-radius: 3px;
+  background: transparent; color: var(--tertiary); font-size: .7rem; font-weight: 550;
+}
+.brief-lenses button:hover, .tabs button:hover { background: var(--surface-2); color: var(--label); }
+.brief-lenses button.on, .tabs button.on {
+  border-color: var(--sep); background: var(--primary-soft); color: var(--primary); font-weight: 650;
+}
+.strip {
+  display: flex; gap: 0; margin: 0; padding: 0; overflow-x: auto; border-bottom: 1px solid var(--sep);
+}
+.strip .cell {
+  flex: 1 0 8.4rem; min-height: 3.7rem; justify-content: center; gap: .14rem;
+  padding: .58rem .75rem; border-right: 1px solid var(--sep);
+}
+.strip .cell + .cell { padding-left: .75rem; }
+.strip .cell:last-child { border-right: 0; }
+.strip .k { color: var(--tertiary); font: .64rem/1.25 var(--mono); letter-spacing: .02em; }
+.strip .v, .strip .v.hero { font-size: .94rem; line-height: 1.35; font-weight: 620; }
+.strip .v.sm { font-size: .7rem; line-height: 1.45; }
+
+.cols, .cols.half, .cols.thirds, .duo, .cols.watch-bottom { gap: 0; }
+.cols > .col, .duo > * { gap: 0; }
+.cols > .col + .col, .duo > * + * { border-left: 1px solid var(--sep); }
+.card, .card.t1, .card.t2, .card.t3 {
+  padding: .72rem .78rem; border: 0; border-bottom: 1px solid var(--sep);
+  border-radius: 0; background: transparent; box-shadow: none;
+}
+.col > .card:last-child, .col > div:last-child > .card:last-child { border-bottom: 0; }
+.card h3 { margin-bottom: .5rem; color: var(--label); font-size: .75rem; font-weight: 650; letter-spacing: 0; }
+.card h3 .note { color: var(--tertiary); font-size: .65rem; }
+.card .line { padding: .32rem 0; font-size: .72rem; line-height: 1.55; }
+.lead .sect { grid-template-columns: 4.4rem minmax(0,1fr); gap: .8rem; padding: .55rem 0; }
+.lead .sl { color: var(--primary); font: 600 .66rem/1.5 var(--mono); }
+.lead .line { max-width: 76ch; font-size: .78rem; line-height: 1.65; }
+.kv { padding: .34rem 0; }
+.kv .k, .kv .v { font-size: .7rem; }
+
+.cellgrid { gap: 1px; background: var(--sep); }
+.cellgrid .c { padding: .52rem .58rem; border-radius: 0; background: var(--surface); }
+.cellgrid .c .k { color: var(--tertiary); font: .63rem/1.3 var(--mono); }
+.cellgrid .c .v { font-size: .82rem; }
+.chip { padding: .08rem .35rem; border: 1px solid var(--sep); border-radius: 2px; background: transparent; font-size: .62rem; }
+.btn { padding: .34rem .65rem; border: 1px solid var(--sep); border-radius: 3px; background: transparent; font-size: .7rem; }
+.btn:hover { border-color: var(--line-strong, var(--secondary)); background: var(--surface-2); }
+.btn.primary { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); }
+.btn.primary:hover { background: var(--primary); color: var(--bg); }
+.btn.mini { padding: .23rem .5rem; background: transparent; font-size: .66rem; }
+.btn.mini.onx { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); }
+
+table { font-size: .68rem; }
+th { padding: .28rem .4rem; color: var(--tertiary); font: 550 .61rem/1.35 var(--mono); letter-spacing: .015em; }
+td { padding: .34rem .4rem; }
+table.zb tr:nth-child(even) td { background: var(--surface-3); }
+tbody tr:hover td, table tr:hover td { background: var(--surface); }
+textarea { border-radius: 2px; background: var(--surface-3); font-size: .76rem; }
+.empty { padding: 2.2rem 1rem; }
+.empty h3 { font-size: .82rem; }
+.empty .hint { font-size: .7rem; }
+.axis { padding: .58rem .65rem; border-color: var(--sep); border-radius: 0; background: var(--surface); }
+.axis .vl { font-size: .84rem; }
+.meter, .tiltbar { border-radius: 0; }
+.chart-tip, #toast { border-radius: 3px; box-shadow: none; }
+.cal-grid { gap: 1px; background: var(--sep); }
+.cal-grid .day { min-height: 3.2rem; border-radius: 0; background: var(--surface); }
+.cal-grid .day .ev { border-radius: 1px; }
+
+/* Retire the former 1100px compressed-rail state. Atlas stays in its two-column
+   desk composition until the single 56rem transition below. */
+@media (min-width: 56.0625rem) and (max-width: 78.125rem) {
+  .rail .brand b, .rail nav button .kb, .rail .foot { display: block; }
+  .rail nav button { text-align: left; padding: .58rem .55rem; font-size: .76rem; }
+  .rail nav button .kb { float: right; }
+  .cols { grid-template-columns: minmax(0, 1fr) clamp(18rem, 34vw, 26rem); }
+  .cols.half { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .cols.thirds { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .duo { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); }
+  .cols.watch-bottom { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .surface-trade #view-ops > .cols { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); }
+  .surface-grow > .cols { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}
+
+@media (max-width: 56rem) {
+  #shell.on { grid-template-columns: minmax(0, 1fr); grid-template-rows: 3.25rem 2.8rem minmax(0, 1fr); }
+  #shell > .atlas-topbar { grid-column: 1; grid-row: 1; }
+  .rail {
+    grid-column: 1; grid-row: 2; width: auto; min-width: 0; padding: 0; flex-direction: row;
+    border-right: 0; border-bottom: 1px solid var(--sep); overflow-x: auto;
+  }
+  .rail .brand, .rail .foot { display: none; }
+  .rail nav { min-width: max-content; flex-direction: row; }
+  .rail nav button { min-width: 5.6rem; padding: .6rem .8rem; text-align: center; border-right: 1px solid var(--sep); }
+  .rail nav button.on::before { left: .8rem; right: .8rem; top: auto; bottom: 0; width: auto; height: 1px; }
+  .rail nav button .kb { display: none; }
+  .workspace { grid-column: 1; grid-row: 3; }
+  .atlas-top-status { gap: .4rem; overflow: hidden; text-overflow: ellipsis; }
+  .atlas-context { display: none; }
+  .toolbar { padding: 1.15rem .75rem .6rem; flex-wrap: wrap; }
+  .toolbar .meta { width: 100%; margin-left: 0; }
+  .content { width: calc(100% - 1.5rem); margin: 0 .75rem 2rem; }
+  .cols, .cols.half, .cols.thirds, .duo, .cols.watch-bottom { grid-template-columns: minmax(0,1fr); }
+  .cols > .col + .col, .duo > * + * { border-left: 0; border-top: 1px solid var(--sep); }
+  #hub .hub-main { width: calc(100% - 1.5rem); padding-top: 2.3rem; }
+}
+
+/* ── 데이터 전달 위젯 (2026-09-03) — 진행 R · 비용 축 · 깔때기 · 06 판정 census ──
+   공통 규약: 값이 없으면 API 가 실은 *_reason 을 그 자리에 적는다(빈칸·'—' 로 숨기지 않는다).
+   그래서 "사유" 자체가 1급 표시 요소이고 아래 .why 가 그 슬롯이다. */
+.why { color: var(--tertiary); font: .61rem/1.4 var(--sans); font-style: normal; }
+.missing { color: var(--tertiary); font-style: normal; }
+.observed-zero { color: var(--secondary); font-size: .82em; }
+.time-audit { margin-top: .35rem; color: var(--tertiary); font: .58rem/1.45 var(--mono); }
+.time-audit > summary { cursor: pointer; }
+.time-audit .audit-body { margin-top: .25rem; padding-left: .5rem; border-left: 1px solid var(--sep); }
+td .why, .kv .why { display: inline-block; max-width: 24ch; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.sub { color: var(--tertiary); font: .61rem/1.3 var(--mono); }
+
+/* 비용 축 · 요약 4셀 — 카드 안의 미니 계기판(스트립과 같은 문법, 그리드만 다름).
+   auto-fit: 넓은 카드에선 4열, 좁은 우측 레일(≈24rem)에선 2열로 스스로 접힌다. */
+.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 1px; background: var(--sep); }
+.metrics .m { min-width: 0; padding: .5rem .55rem; background: var(--surface); }
+.metrics .m .k { color: var(--tertiary); font: .62rem/1.3 var(--mono); }
+.metrics .m .v { margin-top: .16rem; color: var(--label); font: 620 .82rem/1.35 var(--mono);
+  font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.metrics .m .n { margin-top: .16rem; color: var(--tertiary); font-size: .6rem; line-height: 1.4; }
+@media (max-width: 36rem) { .metrics { grid-template-columns: minmax(0, 1fr); } }
+
+/* 깔때기 — 단계(행) × 창(오늘·전기간) 2열. 단위가 달라 단 사이 비율은 만들지 않는다. */
+.funnel { display: grid; grid-template-columns: minmax(0, 1fr) 4.6rem 4.6rem; }
+.funnel > div { min-width: 0; padding: .28rem .4rem; border-bottom: 1px solid var(--sep); }
+.funnel > div:nth-last-child(-n+3) { border-bottom: 0; }
+.funnel .hd { color: var(--tertiary); font: 550 .61rem/1.35 var(--mono); letter-spacing: .015em; text-align: right; }
+.funnel .hd:first-child { text-align: left; }
+.funnel .st { color: var(--label); font-size: .68rem; line-height: 1.4; }
+.funnel .st i { display: block; color: var(--tertiary); font: .59rem/1.4 var(--sans); font-style: normal; }
+.funnel .n { color: var(--label); font: 620 .72rem/1.4 var(--mono); text-align: right;
+  font-variant-numeric: tabular-nums; }
+.funnel .n.dim { color: var(--tertiary); font-weight: 500; }
+.fnote { margin-top: .4rem; color: var(--tertiary); font: .59rem/1.5 var(--mono); }
+
+/* 넓은 표는 **자기 가로 스크롤**을 갖는다 — 열이 늘어도 옆 컬럼을 침범하지 않는다.
+   (2026-09-03 포지션 11→16열·전략 10→14열 확장에서 실제로 우측 관제 열을 덮었다.)
+   셀은 줄바꿈 금지로 스크롤 폭을 만들고, colspan 부가행(계획문)만 서술문이라 줄바꿈 유지. */
+.xscroll { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.xscroll th, .xscroll td { white-space: nowrap; }
+.xscroll td[colspan] { white-space: normal; }
+/* 합성 칸(두 값이 한 칸에 사는 MFE/MAE·보호선 거리)은 줄바꿈을 허용해 가로를 아낀다 —
+   가로 스크롤 거리를 줄이는 쪽이 스크롤 없이 읽히는 열을 늘린다. */
+.xscroll td.stack { white-space: normal; min-width: 4.6rem; }
+
+/* 사유 딥링크 — 경보 옆에서 그 사유가 사는 화면으로 바로 간다(해시 라우트) */
+a.chip { color: var(--primary); text-decoration: none; }
+a.chip:hover { border-color: var(--primary); background: var(--primary-soft); }
+/* 접기 카드 — 열림 상태는 폴링 재렌더를 넘어 보존된다(restoreFolds) */
+details.fold > summary .fx { margin-left: .4rem; color: var(--tertiary); font: .61rem/1.4 var(--mono); }
+
+/* 폰 뷰포트 (2026-09-03 대표님: "모바일로 보는데 화면이 엄청 짤리네 — 관찰탭도 많이 짤려").
+   짤림의 뿌리 = .content { overflow: clip } 안의 넓은 표(포지션 16열·전략 14열 등)가 잘려나감.
+   표는 자기 스크롤을 갖게 하고(내용 손실 0), 밀집 그리드는 재배열한다. 데스크탑 조성 불변. */
+@media (max-width: 36rem) {
+  /* 표 = 블록 + 가로 스크롤. 셀은 줄바꿈 금지(스크롤로 전부 도달), 단 colspan 부가행
+     (포지션 계획문·합성 표기)은 서술문이라 줄바꿈 유지. */
+  table { display: block; overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; }
+  th, td { white-space: nowrap; }
+  td[colspan] { white-space: normal; min-width: 16rem; }
+  .content { width: calc(100% - .8rem); margin: 0 .4rem 1.6rem; }
+  .toolbar { padding: .9rem .55rem .5rem; }
+  .toolbar h1 { font-size: 1.22rem; }
+  .card, .card.t1 { padding: .6rem .55rem; }
+  .watch-glance { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .watch-zone-list, .watch-pulse-grid { grid-template-columns: 1fr; }
+  .watch-zone-list .zone:nth-child(odd), .watch-pulse-grid .pulse:nth-child(odd) { border-right: 0; }
+  .watch-zone-split { grid-template-columns: minmax(0, 1fr); }
+  .watch-zone-split > * + * { border-left: 0; border-top: 1px solid var(--sep); }
+  /* topbar: 워드마크 부제·컨텍스트 칩을 줄이고 KST 시계(라이브니스 신호)는 항상 남긴다.
+     상태부가 내용 폭을 고집하면 시계가 화면 밖으로 밀리므로(390px 실측) 상태부만 축소·말줄임. */
+  .atlas-wordmark span, .atlas-context { display: none; }
+  .atlas-top-status { flex: 1 1 0; gap: .45rem; font-size: .62rem; }
+  .atlas-top-status > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .atlas-top-status .atlas-mode { flex: none; }
+  .atlas-clock { flex: none; margin-left: .4rem; padding-left: .4rem; font-size: .62rem; }
+  /* 홈 인디케이터·노치 안전영역 */
+  .content { margin-bottom: max(1.6rem, env(safe-area-inset-bottom)); }
+}
+
+</style>
+
+<style>
+.screen [data-area="priority"] { scroll-margin-top: 4rem; }
+.screen > .toolbar .meta { max-width: 52ch; }
+@media (max-width: 36rem) {
+  button, a, summary { min-height: 44px; }
+  #hub-nav button, #rail-nav button { min-height: 44px; }
+  .screen .content > [data-area="priority"]:first-of-type { margin-top: 0; }
+}
+</style>
+</head><body>
+
+<div id="boot"><div class="glow"></div><div class="stage"><div class="mark" aria-label="CryptoTrader"><span style="animation-delay:.10s">C</span><span style="animation-delay:.18s">r</span><span style="animation-delay:.26s">y</span><span style="animation-delay:.34s">p</span><span style="animation-delay:.42s">t</span><span style="animation-delay:.50s">o</span><span style="animation-delay:.62s;color:var(--rise)">T</span><span style="animation-delay:.70s">r</span><span style="animation-delay:.78s">a</span><span style="animation-delay:.86s">d</span><span style="animation-delay:.94s">e</span><span style="animation-delay:1.02s">r</span></div><div class="sub">관제 데스크</div><div class="bar"><i id="boot-bar"></i></div><div class="log" id="boot-log"></div></div></div>
+<div id="app">
+  <section id="hub"><header class="atlas-topbar"><button type="button" class="atlas-wordmark" onclick="go('hub')">atlas <span>crypto desk</span></button><span class="atlas-context">DESK</span><div class="atlas-top-status"><span class="atlas-mode">PAPER-SHADOW</span><span>PUBLIC READ · ORDER CAPABILITY 0</span></div><span class="atlas-clock" data-kst-clock></span></header><div class="hub-main"><div class="status" id="hub-status"><span style="color:var(--tertiary)">상태 확인 중…</span></div><div class="mark">Crypto<b>T</b>rader</div><div class="tag" id="hub-tag">운영 판단부터 학습 복기까지 같은 원장에서 읽는 paper-shadow 전용 데스크입니다.</div><nav id="hub-nav" aria-label="크립토 데스크 목적지"><button type="button" data-go="ops"><i>01</i><span class="tx"><b>운영</b><small>자산·보호·프로세스·포지션을 먼저 확인합니다.</small></span><em>→</em></button><button type="button" data-go="opportunity"><i>02</i><span class="tx"><b>기회</b><small>깔때기·시나리오·게이트와 그 결정 근거를 읽습니다.</small></span><em>→</em></button><button type="button" data-go="portfolio"><i>03</i><span class="tx"><b>포트폴리오</b><small>방향 노출 예산과 호가 원천을 관리합니다.</small></span><em>→</em></button><button type="button" data-go="research"><i>04</i><span class="tx"><b>연구</b><small>Replay Lab·홀드아웃·비용 스트레스를 비교합니다.</small></span><em>→</em></button><button type="button" data-go="learning"><i>05</i><span class="tx"><b>학습·관제</b><small>전략 귀속·졸업·복기·작업 원장을 검토합니다.</small></span><em>→</em></button></nav><div class="foot">1–5 바로가기 · ESC 데스크 인덱스</div></div></section>
+  <div id="shell"><header class="atlas-topbar"><button type="button" class="atlas-wordmark" onclick="go('hub')">atlas <span>crypto desk</span></button><span class="atlas-context">DESK</span><div class="atlas-top-status" id="top-status"><span class="atlas-mode">PAPER-SHADOW</span><span>상태 확인 중…</span></div><span class="atlas-clock" data-kst-clock></span></header><aside class="rail" aria-label="주 메뉴"><div class="brand">workspace<b>Crypto Desk</b></div><nav id="rail-nav"><button data-go="ops">운영 <span class="kb">1</span></button><button data-go="opportunity">기회 <span class="kb">2</span></button><button data-go="portfolio">포트폴리오 <span class="kb">3</span></button><button data-go="research">연구 <span class="kb">4</span></button><button data-go="learning">학습·관제 <span class="kb">5</span></button></nav><div class="foot" id="rail-foot">상태 확인 중…</div></aside>
+  <div class="workspace"><div class="mode-banner" id="mode-banner" role="status"></div>
+    <section class="screen" id="pg-ops" data-screen="ops"><div class="toolbar"><button class="btn mini" type="button" onclick="go('hub')">←</button><div class="page-heading"><h1>운영</h1><p class="lede">자산·보호·프로세스·포지션을 먼저 보고, 성과와 원장을 상세에서 검증합니다.</p></div><div class="meta"><button class="btn mini" id="autotrade-toggle" onclick="autotrade()">자동매매 —</button><button class="btn mini" onclick="ctl('bot','restart','봇을 재시작합니까?')">재시작</button><button class="btn mini" style="color:var(--rise)" onclick="killOp('manual','KILL: 전 포지션 청산 + 신규 진입 차단(관측은 계속). 실행합니까?')">KILL</button><button class="btn mini" onclick="killOp('clear','KILL 래치를 해제해 자동매매(진입)를 켭니까?')">매매 ON</button></div></div><div class="content page-surface surface-trade"><div class="surface-flow" aria-label="운영 판독 순서"><span><b>01</b> 자산·보호</span><span><b>02</b> 프로세스</span><span><b>03</b> 포지션</span><span><b>04</b> 원장·성과</span></div><div id="view-ops"><div class="strip" id="trade-strip" data-card="operating-state" data-area="priority" data-tier="D"></div><div class="cols"><div class="col" id="trade-left" data-card="positions-protection" data-area="priority" data-tier="D"><div class="empty"><h3>불러오는 중…</h3></div></div><div class="col" id="trade-right" data-card="operational-diagnostics" data-area="detail" data-tier="G"></div></div></div><div data-card="performance-curves" data-area="detail" data-tier="G" style="margin-top:18px"><div class="strip" id="perf-strip"></div><div class="tabs" id="perf-period"><button class="on" data-p="all">전체</button><button data-p="30">30일</button><button data-p="7">7일</button></div><div id="perf-charts"></div><div class="cols" style="margin-top:12px"><div class="col" id="perf-left"><div class="empty"><h3>불러오는 중…</h3></div></div><div class="col" id="perf-right"></div></div></div></div></section>
+    <section class="screen" id="pg-opportunity" data-screen="opportunity"><div class="toolbar"><button class="btn mini" type="button" onclick="go('hub')">←</button><div class="page-heading"><h1>기회</h1><p class="lede">깔때기·활성 시나리오·게이트를 먼저 보고, 심볼 도면과 시장 맥락을 같은 결정 근거로 읽습니다.</p></div><div id="sym-tabs" class="btnrow" style="margin-left:8px"></div><div class="meta" id="watch-meta"></div></div><div class="content page-surface surface-watch"><div class="surface-flow" aria-label="기회 판독 순서"><span><b>01</b> 깔때기</span><span><b>02</b> 시나리오·게이트</span><span><b>03</b> 구조·레벨</span><span><b>04</b> 시장 맥락</span></div><div id="opportunity-decision"></div><div class="strip" id="watch-strip" data-card="symbol-glance" data-area="detail" data-tier="G"></div><div id="watch-desc"></div><div id="watch-main" data-card="symbol-chart-evidence" data-area="detail" data-tier="G"><div class="empty"><h3>불러오는 중…</h3></div></div><div data-card="decision-context" data-area="evidence" data-tier="C" style="margin-top:18px"><div class="brief-lenses" id="brief-lenses" role="tablist" aria-label="결정 맥락 보기"></div><div class="strip" id="brief-strip"></div><div class="cols"><div class="col" id="brief-left"><div class="empty"><h3>불러오는 중…</h3></div></div><div class="col" id="brief-right"></div></div></div><div class="meta" id="brief-meta"></div></div></section>
+    <section class="screen" id="pg-portfolio" data-screen="portfolio"><div class="toolbar"><button class="btn mini" type="button" onclick="go('hub')">←</button><div class="page-heading"><h1>포트폴리오</h1><p class="lede">방향 노출 예산과 활성 예약, 호가 원천을 자산 전체의 한계로 읽습니다.</p></div><div class="meta">paper-shadow · R 예산</div></div><div class="content page-surface surface-trade"><div class="surface-flow" aria-label="포트폴리오 판독 순서"><span><b>01</b> 노출 예산</span><span><b>02</b> 점유·예약</span><span><b>03</b> 호가·깊이</span><span><b>04</b> 원천 건강도</span></div><div class="strip" id="portfolio-strip"></div><div id="portfolio-market"><div class="empty"><h3>불러오는 중…</h3></div></div></div></section>
+    <section class="screen" id="pg-research" data-screen="research"><div class="toolbar"><button class="btn mini" type="button" onclick="go('hub')">←</button><div class="page-heading"><h1>연구</h1><p class="lede">같은 시점의 증거로 전략을 재생하고 성적표·홀드아웃·다이얼 변주를 비교합니다.</p></div><div class="meta" id="btest-meta">Replay Lab</div></div><div class="content page-surface surface-btest"><div class="surface-flow" aria-label="연구 순서"><span><b>01</b> 데이터·진행</span><span><b>02</b> 번들</span><span><b>03</b> 홀드아웃</span><span><b>04</b> 변주·비용</span></div><div class="strip" id="btest-strip" data-card="replay-progress" data-area="priority" data-tier="D"></div><div class="cols half"><div class="col"><div class="card t1" data-card="natural-language-draft" data-area="detail" data-tier="G"><h3>자연어로 전략 초안</h3><textarea id="nl-strategy" placeholder="H1 상승추세에서 15분봉이 EMA20까지 눌렸다가 양봉으로 되돌리면 롱. 손절은 직전 저점 아래, 목표 1.5R."></textarea><div class="btnrow" style="margin-top:10px"><button class="btn primary" onclick="nlSubmit()">초안 큐에 저장</button><span id="nl-note"></span></div></div><div id="btest-left-extra"></div></div><div class="col" id="btest-right"></div></div><div class="cols half" style="margin-top:10px"><div class="col" id="btest-variation"></div><div class="col" id="btest-compare"></div></div></div></section>
+    <section class="screen" id="pg-learning" data-screen="learning"><div class="toolbar"><button class="btn mini" type="button" onclick="go('hub')">←</button><div class="page-heading"><h1>학습·관제</h1><p class="lede">전략 귀속·졸업·MFE/MAE·LLM 복기를 원장 인용과 사람 승인 경계 안에서 검토합니다.</p></div><div class="meta">표시·제안 전용 · 봇 매매 미소비</div></div><div class="content page-surface surface-grow"><div class="surface-flow" aria-label="학습 관제 순서"><span><b>01</b> 로스터 귀속</span><span><b>02</b> 졸업</span><span><b>03</b> excursion</span><span><b>04</b> 복기·로그</span></div><div class="strip" id="roster-strip" data-card="strategy-attribution" data-area="priority" data-tier="D"></div><div id="roster-body"></div><div class="card t2" data-card="graduation-queue" data-area="priority" data-tier="D"><h3>학습 셀 졸업 승인 큐</h3><div id="grad-body"><div class="line">불러오는 중…</div></div></div><div id="learning-trade"></div><div class="strip" id="grow-strip"></div><div class="cols"><div class="col" id="grow-left" data-card="rule-insights" data-area="detail" data-tier="G"></div><div class="col" id="grow-right" data-card="llm-reviews" data-area="detail" data-tier="G"></div></div><div class="card t2" data-card="runtime-log" data-area="detail" data-tier="G"><h3>실시간 로그</h3><div class="btnrow"><button class="btn mini" type="button" onclick="loadLogs('')">전체</button><button class="btn mini" type="button" onclick="loadLogs('WARNING')">경고+</button><button class="btn mini" type="button" onclick="loadLogs('ERROR')">오류만</button></div><pre class="log" id="log-view">불러오는 중…</pre></div></div></section>
+  </div></div>
+</div>
+<div id="toast" role="status"></div>
+<script id="desk-route-contracts" type="application/json">{"ops":{"/api/status":["universe","bot_alive","autotrade_enabled","kill_active","today"],"/api/trade":["available","performance","open_positions","risk","decisions","liveness","recurrence"],"/api/overview":["available","account","summary","costs"],"/api/briefing":["available","recent_days","recent_days_denominator"]},"opportunity":{"/api/funnel":["available","axes"],"/api/trade":["available","scenario_queue","gate","market_view"],"/api/observe":["available","symbol"],"/api/briefing":["available","desk_view","ai","kst_day"]},"portfolio":{"/api/trade":["available","exposure","order_books","stream_plane"]},"research":{"/api/replay/setup":["datasets","strategies","bundles","run"],"/api/bundle_drafts":["available","drafts"],"/api/replay/entries":["available","entries"]},"learning":{"/api/roster":["available","rows"],"/api/graduation":["available","proposals"],"/api/insights":["available","insights"],"/api/llm/reviews":["available","reviews","manage_shadow"],"/api/trade":["available","excursion_census"],"/api/briefing":["available","sections"]}}</script>
+
+<script>
+const H = { 'Content-Type': 'application/json', 'X-Crypto-Desk': '1' };
+const $ = (id) => document.getElementById(id);
+let toastT = null, lastStatus = null, curPage = 'hub', pagePoll = null;
+let showTv = true, scenarioFilter = 'live', tradeTab = 'pos', perfPeriod = 'all', lastPerfSeries = null;
+let riskWindow = 'today';   // 06 판정 census 창: today(KST) | all(전기간 원장 누계)
+let curSym = '', curTf = '15m', tvLoaded = null, tvKey = '', lastWatch = null, watchTimer = null;
+let SYMS = [];
+// 활성 무기고 요구 시간축: M1(cascade), M3(L4), M5(BM3), M15/H1/H4.
+const TF_KR = { '1m': '1분', '3m': '3분', '5m': '5분', '15m': '15분', '1h': '1시간', '4h': '4시간' };
+const TF_MS = { '1m': 60000, '3m': 180000, '5m': 300000, '15m': 900000, '1h': 3600000, '4h': 14400000 };
+const TV_INTERVAL = { '1m': '1', '3m': '3', '5m': '5', '15m': '15', '1h': '60', '4h': '240' };
+const MISSING_DISPLAY = '— / 계측 없음';
+
+function toast(msg) {
+  const el = $('toast'); el.textContent = msg; el.classList.add('on');
+  clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('on'), 3600);
+}
+function pct(x, digits = 2) {
+  if (x === null || x === undefined || isNaN(x)) return MISSING_DISPLAY;
+  const n = Number(x); const cls = n > 0 ? 'r' : (n < 0 ? 'f' : '');
+  return `<span class="${cls}">${n > 0 ? '+' : ''}${n.toFixed(digits)}%</span>`;
+}
+function num(x, digits = 2) {
+  return (x === null || x === undefined || isNaN(x)) ? MISSING_DISPLAY
+    : Number(x).toLocaleString(undefined, { maximumFractionDigits: digits });
+}
+function fmtR(x) {
+  if (x === null || x === undefined) return MISSING_DISPLAY;
+  const n = Number(x); const cls = n > 0 ? 'r' : (n < 0 ? 'f' : '');
+  return `<span class="${cls}">${n > 0 ? '+' : ''}${n.toFixed(2)}R</span>`;
+}
+function fmtQuote(x) {
+  if (x === null || x === undefined) return MISSING_DISPLAY;
+  const n = Number(x); const cls = n > 0 ? 'r' : (n < 0 ? 'f' : '');
+  return `<span class="${cls}">${n > 0 ? '+' : ''}${n.toLocaleString(undefined, { maximumFractionDigits: 2 })}</span>`;
+}
+function fmtQuoteWithPct(x, seed) {
+  // % 중심 표기 (대표님 2026-09-03): 절대액 뒤에 시드 대비 % 병기 — 시드 없으면 절대액만.
+  const base = fmtQuote(x);
+  if (x == null || !seed || !isFinite(seed) || Number(seed) <= 0) return base;
+  const p = 100 * Number(x) / Number(seed);
+  const cls = p > 0 ? 'r' : (p < 0 ? 'f' : '');
+  return `${base} <span class="${cls}" style="font-size:.85em">(${p > 0 ? '+' : ''}${p.toFixed(2)}%)</span>`;
+}
+function cell(k, v, hero) {
+  return `<div class="cell"><span class="k">${k}</span><span class="v${hero ? ' hero' : ''}">${v}</span></div>`;
+}
+function fmtTtl(m) {
+  if (m == null) return MISSING_DISPLAY;
+  if (m < 0) return '<span class="f">만료</span>';
+  if (m > 100000) return '무기한';
+  return Math.round(m) + '분';
+}
+function fmtDeskTime(value, options) {
+  options = options || {};
+  if (value === null || value === undefined || value === '') return MISSING_DISPLAY;
+  let source = value;
+  if (typeof source === 'number' && Math.abs(source) < 1e12) source *= 1000;
+  if (typeof source === 'string') {
+    source = source.trim();
+    if (!/(?:Z|[+-]\d{2}:?\d{2})$/i.test(source)) return MISSING_DISPLAY;
+    source = source.replace(' ', 'T');
+  }
+  const instant = new Date(source);
+  if (!isFinite(instant.getTime())) return MISSING_DISPLAY;
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: options.seconds ? '2-digit' : undefined,
+    hourCycle: 'h23',
+  }).formatToParts(instant).map(part => [part.type, part.value]));
+  const date = `${parts.year}-${parts.month}-${parts.day}`;
+  if (options.dateOnly) return `${date} KST`;
+  const clock = `${parts.hour}:${parts.minute}${options.seconds ? ':' + parts.second : ''}`;
+  if (options.timeOnly) return `${clock} KST`;
+  return `${date} ${clock} KST`;
+}
+function minsSince(iso) {
+  if (!iso) return null;
+  const t = Date.parse(iso);
+  if (!isFinite(t)) return null;
+  return Math.max(0, Math.round((Date.now() - t) / 60000));
+}
+function fmtHeld(min) {
+  if (min == null) return MISSING_DISPLAY;
+  if (min < 60) return min + '분';
+  const h = Math.floor(min / 60);
+  if (h < 48) return h + '시간';
+  return (h / 24).toFixed(1) + '일';
+}
+function emptyState(title, body, ctaHtml) {
+  return `<div class="empty"><h3>${title}</h3><div>${body}</div>${ctaHtml ? `<div class="hint">${ctaHtml}</div>` : ''}</div>`;
+}
+
+/* ── 값이 없을 때의 표시 계약 (2026-09-03) ────────────────────────────────────
+   API 는 못 만든 칸마다 ``*_reason`` 을 함께 싣는다. 화면은 그 사유를 **그대로 보여준다** —
+   '—'·빈칸으로 접으면 "왜 없는지"가 사라지고 조용한 폴백이 된다(§3-O②⑤). */
+function whyText(reason, fallback) {
+  const detail = reason || fallback || '사유 미기재';
+  return `<span class="why missing" title="${esc(detail)}">${MISSING_DISPLAY} · ${esc(detail)}</span>`;
+}
+function isNum(x) { return x !== null && x !== undefined && isFinite(Number(x)); }
+function countDisplay(value, suffix = '') {
+  return isNum(value) ? `${num(value, 0)}${suffix}` : `<span class="missing">${MISSING_DISPLAY}</span>`;
+}
+function calendarMetricDisplay(row, key, formatter) {
+  if (!row) return `<span class="missing">${MISSING_DISPLAY}</span>`;
+  if (row.observed_zero === true) {
+    return `${formatter(0)} <span class="observed-zero">관측 0</span>`;
+  }
+  return isNum(row[key]) ? formatter(row[key]) : `<span class="missing">${MISSING_DISPLAY}</span>`;
+}
+function timeAxisText(axis) {
+  if (!axis || !axis.kst_display || !axis.et_display || !axis.et_zone || !axis.dst_label) {
+    return `<span class="missing">${MISSING_DISPLAY}</span>`;
+  }
+  return `${esc(axis.kst_display)} · ${esc(axis.et_display)} ${esc(axis.et_zone)} · ${esc(axis.dst_label)}`;
+}
+function timeAuditFold(axis, source) {
+  const raw = axis && axis.utc_iso ? esc(axis.utc_iso) : MISSING_DISPLAY;
+  return `<details class="time-audit" data-fold="time-audit-${esc(source || 'unknown')}"><summary>원천·시각·결측 감사</summary>` +
+    `<div class="audit-body">원천 ${esc(source || '미기재')} · UTC 원문 ${raw} · ` +
+    `KST ${axis && axis.kst_iso ? esc(axis.kst_iso) : MISSING_DISPLAY} · ET ${axis && axis.et_iso ? esc(axis.et_iso) : MISSING_DISPLAY}</div></details>`;
+}
+/* |R| 이 이 값을 넘으면 per_unit_risk(R 분모)가 극소인 '먼지' 포지션 신호다 — 계산 오류가
+   아니라 데이터 해석이므로 값을 숨기지 않고 배지로 읽는 법을 같이 준다. */
+const R_DUST_LIMIT = 20;
+function dustBadge(r, perUnitRisk) {
+  if (!isNum(r) || Math.abs(Number(r)) <= R_DUST_LIMIT) return '';
+  const d = isNum(perUnitRisk) ? ` (단위위험 ${Number(perUnitRisk).toPrecision(3)})` : '';
+  return ` <span class="chip warn" title="R 분모(per_unit_risk)가 극소라 R 배수가 부풀려 보입니다${d} — 먼지 포지션으로 읽으십시오">먼지 의심</span>`;
+}
+/* R 값 한 칸 — 없으면 사유, 있으면 R 표기(+먼지 배지). */
+function rCell(v, reason, fallback, perUnitRisk) {
+  if (!isNum(v)) return whyText(reason, fallback);
+  return fmtR(v) + dustBadge(v, perUnitRisk);
+}
+/* 보호선까지 남은 거리 한 칸 — %(가격)와 R(위험단위)을 같이. 양수 = 아직 앞에 남았다. */
+function distCell(pctValue, rValue, reason) {
+  if (!isNum(pctValue) && !isNum(rValue)) return whyText(reason, '거리 미산출');
+  const p = isNum(pctValue)
+    ? `<span class="${Number(pctValue) < 0 ? 'f' : ''}">${Number(pctValue) > 0 ? '+' : ''}${Number(pctValue).toFixed(2)}%</span>`
+    : `<span class="sub">${MISSING_DISPLAY} · % 미산출</span>`;
+  const r = isNum(rValue) ? fmtR(rValue) : whyText(reason, 'R 환산 불가');
+  return `${p} <span class="sub">${r}</span>`;
+}
+/* <details> 열림 상태를 폴링 재렌더 너머로 보존한다(로스터 openIds 패턴의 일반화).
+   접기 요소에 data-fold="<안정 id>" 를 주면 이 헬퍼가 상태를 옮긴다. */
+const foldState = new Map();
+function restoreFolds(root) {
+  (root || document).querySelectorAll('details[data-fold]').forEach(d => {
+    const key = d.getAttribute('data-fold');
+    if (foldState.has(key)) d.open = foldState.get(key);
+    if (!d.dataset.foldBound) {
+      d.dataset.foldBound = '1';
+      d.addEventListener('toggle', () => foldState.set(key, d.open));
+    }
+  });
+}
+
+/* ── 비용 축 (수수료·펀딩) ────────────────────────────────────────────────────
+   손실의 얼마가 비용이었나. 출처 = shadow_account_state durable 누계(/api/overview·/api/briefing
+   의 costs 블록, 같은 producer). 비율의 분모는 fee_share_basis 가 스스로 말한다. */
+function costsMetrics(costs) {
+  const c = costs || {};
+  const m = (k, v, note) =>
+    `<div class="m"><div class="k">${k}</div><div class="v">${v}</div>${note ? `<div class="n">${note}</div>` : ''}</div>`;
+  const settle = isNum(c.funding_settlements_n)
+    ? `정산 ${num(c.funding_settlements_n, 0)}회${isNum(c.funding_settlements_total) ? ' · 합 ' + num(c.funding_settlements_total, 2) : ''}`
+    : esc(c.funding_settlements_reason || '');
+  return `<div class="metrics">` +
+    m('누적 수수료', isNum(c.fees_paid) ? num(c.fees_paid, 2) : whyText(c.fees_reason, '수수료 누계 미확인'),
+      isNum(c.realized_pnl_gross) ? `수수료 前 실현 ${num(c.realized_pnl_gross, 2)}` : '') +
+    m('펀딩 손익', isNum(c.funding_pnl) ? fmtQuote(c.funding_pnl) : whyText(c.funding_reason, '펀딩 누계 미확인'), settle) +
+    m('수수료 / 실현손실',
+      isNum(c.fee_share_of_realized_loss) ? `${Number(c.fee_share_of_realized_loss).toFixed(1)}%`
+        : whyText(c.fee_share_reason, '비율 정의 불가'),
+      esc(c.fee_share_basis || '')) +
+    m('비용 차감 net', isNum(c.net_after_costs) ? fmtQuote(c.net_after_costs) : whyText(c.reason, '순손익 미산출'),
+      esc(c.net_after_costs_basis || '')) +
+    `</div>`;
+}
+function costsCard(costs, tier) {
+  const c = costs || {};
+  const dead = !c || (c.fees_paid == null && c.funding_pnl == null && c.net_after_costs == null && c.reason);
+  return `<div class="card ${tier || 't2'}"><h3>비용 축 <span class="note">수수료·펀딩 durable 누계 — 손실의 얼마가 비용이었나</span></h3>` +
+    (dead ? `<div class="line" style="color:var(--secondary)">${esc(c.reason || '비용 누계를 읽지 못했습니다(사유 미기재).')}</div>`
+          : costsMetrics(c)) + `</div>`;
+}
+
+/* ── 결정 깔때기 9축 ──────────────────────────────────────────────────────────
+   daily_self_review가 정의한 9축을 오늘(KST)/전기간 두 창으로 그대로 그린다. 축마다 단위가
+   다르므로 단 사이 비율은 만들지 않고, 각 셀의 유효 n·결측 n과 사유를 함께 보인다. */
+function funnelMetric(metric) {
+  metric = metric || {};
+  const shown = metric.display || '— / 계측 없음';
+  const valid = metric.valid_n == null ? MISSING_DISPLAY : num(metric.valid_n, 0);
+  const missing = metric.missing_n == null ? MISSING_DISPLAY : num(metric.missing_n, 0);
+  const reason = metric.reason ? ` · ${esc(metric.reason)}` : '';
+  return `<span>${esc(shown)}</span><i>유효 n ${valid} · 결측 n ${missing}${reason}</i>`;
+}
+function funnelCard(fn, opts) {
+  opts = opts || {};
+  const head = '오늘 → 전기간 깔때기 <span class="note">03 발화 → 04 물질화 → 05 대기 → 06 평가 → 07 ENTRY·ADD → 종결</span>';
+  const axes = fn && Array.isArray(fn.axes) ? fn.axes : [];
+  if (!fn || fn.available === false || axes.length !== 9) {
+    return `<div class="card ${opts.tier || 't2'}"><h3>${head}</h3>` +
+      `<div class="line" style="color:var(--secondary)">${esc((fn && fn.reason) || '깔때기 집계를 만들지 못했습니다(사유 미기재).')}</div></div>`;
+  }
+  const cells = [`<div class="hd">단계</div><div class="hd">오늘</div><div class="hd">전기간</div>`];
+  axes.forEach(axis => {
+    cells.push(`<div class="st">${esc(axis.label)}<i>${esc(axis.unit)}</i></div>` +
+      `<div class="n">${funnelMetric(axis.today)}</div>` +
+      `<div class="n">${funnelMetric(axis.all_time)}</div>`);
+  });
+  const denominator = fn.calendar_day_denominator || {};
+  const span = [
+    fn.kst_day ? `오늘 ${esc(fn.kst_day)} KST` : '',
+    fn.as_of_kst ? `집계 ${esc(fmtDeskTime(fn.as_of_kst))}` : '',
+    `전기간 분모 ${esc(denominator.all_time_display || '— / 계측 없음')}일 · ${esc(denominator.basis || 'KST 달력일')}`,
+  ]
+    .filter(Boolean).join(' · ');
+  return `<div class="card ${opts.tier || 't2'}"><h3>${head}</h3>` +
+    `<div class="funnel">${cells.join('')}</div>` +
+    `<div class="fnote">${esc(fn.unit_note || '')}${span ? '<br>' + span : ''}<br>` +
+    `결측 표시: <span class="missing">${MISSING_DISPLAY}</span></div></div>`;
+}
+
+/* ── routing: 신 5화면 + legacy hash 흡수 ── */
+const SCREEN_NAMES = ['ops', 'opportunity', 'portfolio', 'research', 'learning'];
+const LOADERS = {
+  ops: () => loadOps(), opportunity: () => loadOpportunity(), portfolio: () => loadPortfolio(),
+  research: () => loadResearch(), learning: () => loadLearning(),
+};
+function routeHashFor(name) {
+  if (name === 'opportunity') return `#opportunity:${briefLens}`;
+  return '#' + name;
+}
+function go(name, fromHash = false) {
+  if (!fromHash) {
+    const targetHash = routeHashFor(name);
+    if (location.hash !== targetHash) { location.hash = targetHash; return; }
+  }
+  curPage = name;
+  clearPageTimers();
+  const hub = $('hub'); const shell = $('shell');
+  document.querySelectorAll('#shell .screen').forEach(s => s.classList.remove('on'));
+  if (name === 'hub') {
+    hub.classList.add('on'); shell.classList.remove('on'); setupPagePoll(); return;
+  }
+  hub.classList.remove('on'); shell.classList.add('on');
+  const el = $('pg-' + name); if (el) el.classList.add('on');
+  document.querySelectorAll('#rail-nav button').forEach(b => {
+    b.classList.toggle('on', b.getAttribute('data-go') === name);
+  });
+  if (LOADERS[name]) LOADERS[name]();
+  setupPagePoll();
+}
+function routeFromHash() {
+  const parts = (location.hash || '').slice(1).split(':');
+  let dest = parts[0];
+  const legacy = { brief: 'opportunity', watch: 'opportunity', trade: 'ops', perf: 'ops', btest: 'research', grow: 'learning' };
+  if (legacy[dest]) {
+    const old = dest; dest = legacy[dest];
+    if (old === 'brief' && ['today','macro','people','whales','flow'].includes(parts[1])) briefLens = parts[1];
+    history.replaceState(null, '', routeHashFor(dest));
+  }
+  if (dest === 'opportunity') {
+    briefLens = ['today','macro','people','whales','flow'].includes(parts[1]) ? parts[1] : briefLens;
+    const canonical = routeHashFor('opportunity');
+    if (location.hash !== canonical) history.replaceState(null, '', canonical);
+  }
+  if (SCREEN_NAMES.includes(dest)) { go(dest, true); return; }
+  if (location.hash !== '#hub') history.replaceState(null, '', '#hub');
+  go('hub', true);
+}
+if (window.addEventListener) window.addEventListener('hashchange', routeFromHash);
+function bindNav(root) {
+  if (!root) return;
+  root.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-go]'); if (b) go(b.getAttribute('data-go'));
+  });
+}
+bindNav($('hub-nav')); bindNav($('rail-nav'));
+
+document.addEventListener('keydown', (e) => {
+  const tag = e.target && e.target.tagName;
+  if (tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT' || e.target.isContentEditable || e.altKey || e.ctrlKey || e.metaKey) return;
+  if (e.key === 'Escape') { go('hub'); return; }
+  const map = { '1': 'ops', '2': 'opportunity', '3': 'portfolio', '4': 'research', '5': 'learning' };
+  if (map[e.key]) go(map[e.key]);
+});
+
+/* 페이지 전용 타이머의 단일 소유 헬퍼 — 페이지를 떠나면 그 페이지 폴링은 여기서 끊는다.
+   (관찰 12초·백테 진행 폴링이 화면을 떠난 뒤에도 계속 돌아 서버 fetch 를 유발하던 누수 봉합) */
+function clearPageTimers() {
+  if (watchTimer) { clearInterval(watchTimer); watchTimer = null; }
+  if (btPollTimer) { clearInterval(btPollTimer); btPollTimer = null; }
+}
+function setupPagePoll() {
+  clearInterval(pagePoll);
+  pagePoll = setInterval(() => {
+    if (document.hidden || curPage === 'hub') return;
+    refresh();
+    if (curPage === 'opportunity') return; // symbol observation owns the same 15s cadence
+    if (LOADERS[curPage]) LOADERS[curPage]();
+  }, 15000);
+}
+
+/* ── boot ── */
+async function boot() {
+  const log = $('boot-log'); const bar = $('boot-bar');
+  const line = (t) => { const el = document.createElement('div'); el.textContent = t; log.appendChild(el); return el; };
+  const started = Date.now();
+  bar.style.width = '18%'; const l1 = line('데스크 연결 중');
+  let s = null;
+  try { s = await (await fetch('/api/status')).json(); l1.textContent = '데스크 연결됨'; }
+  catch (e) { l1.textContent = '데스크 연결 실패'; }
+  bar.style.width = '55%';
+  const l2 = line('원장 조회 중');
+  l2.textContent = s && s.data_ok ? '원장 조회 완료' : '원장 조회 실패 — 화면에서 다시 시도할 수 있습니다';
+  bar.style.width = '86%';
+  line(s == null ? '' : (s.kill_active ? 'KILL 스위치 활성 상태입니다' : '킬스위치 확인'));
+  renderStatus(s);
+  // 앱을 켠 시점부터 public-read 관찰 창을 예열한다. bot/collector를 시작하지 않으며,
+  // 관찰 탭으로 바로 들어오면 같은 Promise를 재사용해 오래된 저장본을 먼저 그리지 않는다.
+  warmWatchAtBoot();
+  bar.style.width = '100%';
+  const wait = Math.max(0, 3000 - (Date.now() - started));   // 대표님: "천천히 감상" — 모션 완주 + 여운
+  setTimeout(() => {
+    $('boot').classList.add('done');
+    $('app').classList.add('on');
+    // hash route가 페이지·렌즈의 SSOT다. 구 #brief/#perf 링크도 canonical route로 흡수한다.
+    routeFromHash();
+  }, wait);
+}
+
+/* ── status + mode banner (P0) ── */
+function renderStatus(s) {
+  lastStatus = s;
+  if (s && Array.isArray(s.universe)) {
+    SYMS = s.universe.filter(x => typeof x === 'string' && x.endsWith('USDT'));
+    if (!SYMS.includes(curSym)) curSym = SYMS[0] || '';
+  }
+  const foot = $('rail-foot');
+  const ban = $('mode-banner');
+  const hubSt = $('hub-status');
+  const topSt = $('top-status');
+  if (!s) {
+    if (foot) foot.textContent = '데스크 연결 실패';
+    if (hubSt) hubSt.innerHTML = '<span class="bad">데스크 연결 실패</span>';
+    if (topSt) topSt.innerHTML = '<span class="atlas-mode">PAPER-SHADOW</span><span class="f">DESK OFFLINE</span>';
+    if (ban) {
+      ban.className = 'mode-banner on';
+      ban.innerHTML = `<span class="tag">연결 실패</span><span class="muted">원장·제어 불가 — 데스크 서버를 확인하세요</span>`;
+    }
+    return;
+  }
+  const bot = s.bot_alive == null ? MISSING_DISPLAY : (s.bot_alive ? '가동' : '정지');
+  const botFull = s.bot_alive == null ? MISSING_DISPLAY : (s.bot_alive ? '가동 중' : '정지');
+  // kill_active === null = "미확인"(판독 실패) — '해제'로 위장하지 않는다 (codex T2 S1, statusChips와 동일 계약).
+  const kill = s.kill_active == null ? MISSING_DISPLAY : (s.kill_active ? (s.kill_reason || '활성') : '해제');
+  const pos = s.open_positions == null ? null : s.open_positions;
+  // 자동매매 토글 = 봇 수명주기의 SSOT. 버튼은 "다음에 무엇이 일어나는가"가 아니라 "지금 무엇인가"를
+  // 보여준다 — ON 인데 봇이 정지면 그 불일치를 숨기지 않고 그대로 띄운다(다음 앱 기동이 복원한다).
+  const at = document.getElementById('autotrade-toggle');
+  if (at) {
+    const on = s.autotrade_enabled === true;
+    at.textContent = on ? '자동매매 ON' : '자동매매 OFF';
+    at.style.color = on ? 'var(--label)' : '';
+    at.title = on
+      ? '자동매매 ON — 앱을 꺼도 봇은 계속 돕니다. 누르면 끕니다.'
+      : '자동매매 OFF — 봇 정지 상태입니다(앱 종료와 무관). 누르면 봇이 기동합니다.';
+    at.dataset.on = on ? '1' : '0';
+    if (on && s.bot_alive === false) at.textContent = '자동매매 ON (봇 정지 — 복원 대기)';
+  }
+  if (foot) foot.innerHTML = `봇 <b style="color:var(--label)">${esc(bot)}</b><br>KILL ${s.kill_active ? `<b style="color:var(--rise)">${esc(kill)}</b>` : esc(kill)}<br>포지션 ${esc(pos)}`;
+  if (hubSt) {
+    hubSt.innerHTML =
+      `<span>봇 <b>${esc(botFull)}</b></span>` +
+      `<span>KILL ${s.kill_active ? '<span class="bad">' + esc(kill) + '</span>' : '<b>' + esc(kill) + '</b>'}</span>` +
+      `<span>포지션 <b>${pos == null ? MISSING_DISPLAY : esc(pos + '개')}</b></span>`;
+  }
+  if (topSt) {
+    topSt.innerHTML = `<span class="atlas-mode">PAPER-SHADOW</span>` +
+      `<span>BOT <b>${esc(bot)}</b></span>` +
+      `<span>KILL <b class="${s.kill_active ? 'f' : ''}">${esc(kill)}</b></span>` +
+      `<span>POS <b>${esc(pos)}</b></span>`;
+  }
+
+  const parts = [];
+  let severe = false;
+  if (s.kill_active) {
+    severe = true;
+    const held = minsSince(s.kill_tripped_at);
+    parts.push(`<span class="tag">KILL</span>`);
+    parts.push(`<span>${esc(s.kill_reason || '활성')}${held != null ? ' · ' + esc(fmtHeld(held)) + ' 유지' : ''}</span>`);
+    if (s.kill_tripped_at) parts.push(`<span class="muted">${esc(fmtDeskTime(s.kill_tripped_at))}</span>`);
+  }
+  if (s.bot_alive === false) {
+    severe = true;
+    parts.push(`<span class="tag" style="color:var(--warn)">봇 정지</span>`);
+  }
+  const td = s.today || {};
+  const zero = ['gate_decisions', 'fills', 'manage_decisions'].every(k => td[k] === 0);
+  if (zero && (s.bot_alive === false || s.kill_active)) {
+    parts.push(`<span class="muted">오늘 산출 0 (게이트·체결·관리)</span>`);
+  }
+  if (parts.length) {
+    ban.className = 'mode-banner on';
+    ban.innerHTML = parts.join(' ') +
+      `<span class="acts">
+        <button class="btn mini" onclick="go('ops')">자동매매</button>
+        ${s.kill_active ? `<button class="btn mini" onclick="killOp('clear','수동 KILL 래치를 해제합니까?')">KILL 해제</button>` : ''}
+      </span>`;
+  } else {
+    ban.className = 'mode-banner';
+    ban.innerHTML = '';
+  }
+  void severe;
+}
+function statusChips(s) {
+  if (!s) return `<span class="chip dim">상태 ${MISSING_DISPLAY}</span>`;
+  const bot = s.bot_alive == null ? `<span class="chip dim">봇 ${MISSING_DISPLAY}</span>`
+    : (s.bot_alive ? '<span class="chip good">봇 가동</span>' : '<span class="chip dim">봇 정지</span>');
+  const kill = s.kill_active == null ? `<span class="chip dim">KILL ${MISSING_DISPLAY}</span>`
+    : (s.kill_active ? `<span class="chip bad">KILL ${esc(s.kill_reason || '활성')}</span>` : '<span class="chip">KILL 해제</span>');
+  const pos = `<span class="chip">포지션 ${s.open_positions == null ? MISSING_DISPLAY : esc(s.open_positions + '개')}</span>`;
+  return bot + ' ' + kill + ' ' + pos;
+}
+async function refresh() {
+  try { renderStatus(await (await fetch('/api/status')).json()); lastFetchOkAt = Date.now(); }
+  catch (e) { renderStatus(null); }
+}
+/* 백그라운드 탭에서는 폴링을 돌리지 않는다 — 관찰 12초 주기는 서버 kline 캐시 TTL(12초)과 같아
+   매 요청이 외부 fetch 를 유발한다. 보이지 않는 화면을 위해 거래소를 때리지 않는다. */
+const whenVisible = (fn) => () => { if (!document.hidden) fn(); };
+setInterval(whenVisible(refresh), 7000);
+
+/* 현재 KST + 데이터 신선도 — 초침이 도는 것 = 화면 라이브니스, 나이 = 데이터 신선도.
+   임계 근거: /api/status 폴링 7초 → ≤20초(≈2주기+여유)=실시간 · ≤60초=지연 · 초과=두절. */
+let lastFetchOkAt = null;
+function tickKstClock() {
+  const hh = fmtDeskTime(new Date(), {timeOnly:true, seconds:true});
+  const age = lastFetchOkAt == null ? null : Math.round((Date.now() - lastFetchOkAt) / 1000);
+  // 폰 폭(≤36rem)은 topbar 에 칩·워드마크와 공존할 자리가 없어 압축 표기(390px 실측).
+  const compact = typeof window.matchMedia === 'function'
+    && window.matchMedia('(max-width: 36rem)').matches;
+  let fresh = `<span class="fresh dead">${compact ? '·무갱신' : '갱신 없음'}</span>`;
+  if (age != null) {
+    const cls = age <= 20 ? '' : (age <= 60 ? ' stale' : ' dead');
+    const word = age <= 20 ? '실시간' : (age <= 60 ? '갱신 지연' : '갱신 두절');
+    fresh = compact
+      ? `<span class="fresh${cls}">·${age}초</span>`
+      : `<span class="fresh${cls}">${word} · ${age}초 전</span>`;
+  }
+  document.querySelectorAll('[data-kst-clock]').forEach(el => { el.innerHTML = `${hh} ${fresh}`; });
+}
+setInterval(whenVisible(tickKstClock), 1000);
+tickKstClock();
+// 다시 보이면 그 자리에서 1회 갱신한다 — 멈춰 있던 시각·상태를 그대로 두지 않는다.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  tickKstClock();
+  refresh();
+  if (curPage === 'opportunity') loadWatch(true);
+});
+
+async function ctl(target, action, msg) {
+  if (!confirm(msg)) return;
+  toast('실행 중…');
+  try {
+    const r = await fetch('/api/ctl', { method: 'POST', headers: H, body: JSON.stringify({ target, action }) });
+    const j = await r.json();
+    toast(j.error ? '실패 — ' + j.error : '완료');
+  } catch (e) { toast('실패 — ' + e); }
+  setTimeout(refresh, 1500); setTimeout(() => { if (curPage === 'ops') loadOps(); }, 1600);
+}
+async function autotrade() {
+  // 토글은 봇 수명주기의 SSOT — 켜면 앱을 꺼도 봇이 살고, 끄면 그 자리에서 정지한다(앱 종료는 봇 무관 — 2026-09-03 계약).
+  const btn = document.getElementById('autotrade-toggle');
+  const on = btn && btn.dataset.on === '1';
+  const next = !on;
+  const msg = next
+    ? '자동매매를 켭니까?\n\n봇이 기동하고, 앱을 꺼도 봇은 계속 돕니다.'
+    : '자동매매를 끕니까?\n\n봇이 지금 정지합니다(앱 종료와 무관).\n열린 포지션이 있으면 정지 중 보호 스톱이 관리되지 않습니다.';
+  if (!confirm(msg)) return;
+  toast('실행 중…');
+  try {
+    const r = await fetch('/api/autotrade', { method: 'POST', headers: H, body: JSON.stringify({ enabled: next }) });
+    const j = await r.json();
+    toast(j.error ? '실패 — ' + j.error : (j.enabled ? '자동매매 ON' : '자동매매 OFF'));
+  } catch (e) { toast('실패 — ' + e); }
+  setTimeout(refresh, 1500); setTimeout(() => { if (curPage === 'ops') loadOps(); }, 1600);
+}
+async function killOp(op, msg) {
+  if (!confirm(msg)) return;
+  const reason = op === 'manual' ? (prompt('사유 (원장에 기록됩니다)', 'desk') || 'desk') : '';
+  try {
+    const r = await fetch('/api/kill', { method: 'POST', headers: H, body: JSON.stringify({ op, reason }) });
+    const j = await r.json();
+    toast(j.error ? '실패 — ' + j.error : '완료');
+  } catch (e) { toast('실패 — ' + e); }
+  setTimeout(refresh, 1500);
+}
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function safeLink(url, label) {
+  try {
+    const parsed = new URL(String(url || ''));
+    if (parsed.protocol !== 'https:') return esc(label || '원문 URL 차단');
+    return `<a href="${esc(parsed.href)}" target="_blank" rel="noopener noreferrer">${esc(label || '원문')}</a>`;
+  } catch (_) { return esc(label || '원문 URL 없음'); }
+}
+function dataFail(bodyId, what, reloadFn, reason) {
+  $(bodyId).innerHTML = emptyState('원장을 읽지 못했습니다',
+    what + ' 데이터 조회에 실패했습니다.' + (reason ? ' — ' + esc(reason) : ''),
+    `<button class="btn primary" style="margin-top:12px" onclick="${reloadFn}()">다시 시도</button>`);
+}
+
+
+
+</script>
+<script src="/desk/charts.js"></script>
+<script src="/desk/ops.js"></script>
+<script src="/desk/opportunity.js"></script>
+<script src="/desk/portfolio.js"></script>
+<script src="/desk/research.js"></script>
+<script src="/desk/learning.js"></script>
+<script>boot();</script>
+</body></html>

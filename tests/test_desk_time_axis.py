@@ -12,14 +12,14 @@ from pathlib import Path
 import pytest
 
 import scripts.ops.desk_data as desk_data
+import scripts.ops.crypto_desk as crypto_desk
 
 
-_UI_PATH = Path("scripts/ops/desk_ui.html")
 _MISSING_DISPLAY = "— / 계측 없음"
 
 
 def _ui_source() -> str:
-    return _UI_PATH.read_text(encoding="utf-8")
+    return crypto_desk._desk_ui_source_bundle()
 
 
 @pytest.mark.parametrize(
