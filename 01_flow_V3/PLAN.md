@@ -27,7 +27,8 @@ tags: [crypto, flow_v3, plan, checklist, rebuild, aggressive, selectivity]
 - [ ] S03 공통 경제기하·진입 허용영역 (RR·비용 하한 = 측정·목적함수 유도)
 - [ ] S04 다중 심볼·공유 자본 리플레이
 - [ ] S05 거래 생애·실험 검증 하니스
-- [ ] S06 리플레이 프로파일·가속 · S07 상관 인지 기회 배분 · S08 무기 패밀리 정리 · S09~S11 패밀리 ①~④ · S12 총비용 집행 · S13 패밀리별 관리 · S14 승격 증거 · S15 성장 최적 사이징(§15.2, R4) · S16 Desk v2(**S16-a ✅ 9축 SSOT·`/api/funnel`**, [증거](../pipeline/results/session_20260908_s16a_funnel_ssot.md); 후속 서브슬라이스 잔여) · S17 관제 위임·keepalive · S18 M2~M4 평가
+- [ ] S06 리플레이 프로파일·가속 · S07 상관 인지 기회 배분 · S08 무기 패밀리 정리 · S09~S11 패밀리 ①~④ · S12 총비용 집행 · S13 패밀리별 관리 · S14 승격 증거 · S15 성장 최적 사이징(§15.2, R4) · S16 Desk v2(**S16-a ✅ 9축 SSOT·`/api/funnel`** · **S16-b ✅ 시간축·결측 규칙** · **S16-c 🟡 4레인 CLI/레지스트리/doctor/수동 픽업 완료, 정기 오케스트레이터 same-minute `exclusive-per-project` 충돌·lead 데스크 재기동 대기**, [a 증거](../pipeline/results/session_20260908_s16a_funnel_ssot.md) · [b 증거](../pipeline/results/session_20260908_s16b_time_axis_missing_rule.md) · [c 증거](../pipeline/results/session_20260908_s16c_desk_lane_ownership.md); S16-d/e 잔여) · S17 관제 위임·keepalive · S18 M2~M4 평가
+- [~] S16 Desk v2 — 설계 `DESIGN_DESK_V2.md` ✅ · S16-a 깔때기 SSOT+/api/funnel ✅ `2111936b` · S16-b 시간 축·결측 규칙 ✅ `62375e2c` · S16-c 레인→control 잡(스레드 receipt 공유 존치, 오케스트레이터 정기 픽업 미실증) ✅ `47a9286f` · S16-d 화면 재편·7모듈 분할 ⬜ · S16-e R4 위젯 자리 ⬜
 
 ## 🎯 최종 목표 · 큰 그림 (기준점 — 2026-07-16)
 
