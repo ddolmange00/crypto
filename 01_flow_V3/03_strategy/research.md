@@ -774,3 +774,158 @@ S08 read-only inventory: 19 weapons → manifest facts, family assignment, struc
 `B_breakout_day::BreakoutFlowQualityDetector` 는 같은 볼륨확장 계열이나 이번엔 무접촉(후보로만 기록).
 C1/C2 의 가격축 미러 detector(C1 `DoubleBottom`·`InverseH&S`·`FallingWedge`, C2 `BullFlag`·`AscendingTriangle`)
 병합은 **S09 소유**로 이번 슬라이스 제외.
+
+---
+
+## 2026-09-08 — S09 사전 지도: 패밀리 ①② 구현·검증 (opus researcher, 읽기 전용 · HEAD `8a510ab6`)
+
+# S09 사전 지도 — 패밀리 ①② 구현·검증 (read-only researcher, 편집 0)
+
+**조사 범위**: `P/weapons/{15}/*.py` · `P/strategy/{spec,manifest,registry,primitives}.py` · `P/app/composition.py` · `P/replay/{driver,report,experiment,batch,bundle}.py` · `P/execution_costs.py` · `P/app/fees.py` · `P/infra/config.py` · `P/observe/{us_session,macro_calendar}.py` · `P/manage/adds.py` · `P/app/manage_execution.py` · `data/replay/datasets/*/manifest.json` · `T/auto_trade/{strategy,weapons}/*` · DESIGN §6/§11 S09/§12-3/§15 · research.md S08 두 절 · S05·S08 세션결과.
+**미확인(도구 부재)**: `data/auto_trade_runtime/learning.sqlite3` 실조회 불가(Bash 없음) → §1.1 원장 수치는 **문서 인용**이며 내가 재확인하지 않았다 · git 실상태(HEAD `8a510ab6`·S07 미커밋 편집) 미검증, 부모 진술 인용 · 데스크 HTML/JS 소비자 미조사.
+
+---
+
+## 1. 패밀리 ①(9) · ②(6) — 메커니즘 / 기하 / 트리거 / census 병목
+
+census 출처 = `pipeline/results/session_20260905_2000_live_decision_frame.md:466-482`(**6차 재기동 후 50분 = 115 run 예비 판독**, 정식 일일 리포트 아님 — 점유율을 확정 수치로 쓰지 말 것). 마진 채널 = `af8a4b0d`(§16-c:490-508).
+
+### ① `TREND_CONTINUATION_EXPANSION`
+
+| 무기 | detector 커널 (file:line) | blueprint 기하 | trigger / invalidation | census 임계 병목 | n(§1.1) |
+|---|---|---|---|---|---|
+| B_breakout_day | `BreakoutAcceptanceDetector` `detectors.py:238` + `BreakoutFlowQualityDetector` `:300`(median 20봉 baseline, 분자=돌파봉) | single_leg·opinion_anchor·structural_target (`blueprint.py:53-58`) | retest+acceptance 2키 / `closed_bar_beyond_boundary` | `volume_ratio_below_min` **44%**(`detectors.py:330`, 다이얼 `breakout_volume_ratio` 1.5 `:323`) · `acceptance_quality_below_min` 21% | 5 / +0.37 |
+| A5_htf_day_pullback | `detectors.py:78,278` 15m EMA20 되돌림 + 1h EMA20/50 ATR정규화 편향 | ladder·opinion_anchor·structural_target (`blueprint.py:27-37`) | 단일 `_TRIGGER_KEY`+LADDER | `htf_separation_below_min` 33%(`a5_htf_min_separation_atr` 1.0) | 2 / −2.78 |
+| A6_breakdown_short_swing | `detectors.py:105,228-240` 부호대칭 EMA 거부 커널; funding=기록전용 `:200-227` | ladder·opinion_anchor·structural_target | SHORT/LONG 2키+LADDER / 2 rule | 전제 부재 지배(`h1_trend_against`·`ema_touch_beyond_tolerance` — AND 분리 `f8f52c42`) | 2 / −0.59 |
+| A_pullback_swing | `detectors.py:40,147` | ladder·opinion_anchor·structural_target (`blueprint.py:11-21`) | `("touch_anchor","close_reclaims_anchor")`+LADDER (`evaluators.py:9-10`) | `structure_quality_below_min` 33%(`minimum_structure_quality` 0.60) | 5 / −3.38 |
+| L3_trendline_bounce_day | `detectors.py:38,179` 투영 추세선 fit + 밴드 거부 | ladder·opinion_anchor·structural_target | `trendline_retest_hold`+LADDER (`evaluators.py:12-14`) | `volume_ratio_below_min` **62%**(`trendline_volume_ratio` 1.2) — **가드 순서가 추세선 판정 앞**이라 추세선 유무를 가림(:473) | **0** |
+| BM1_momentum_burst_scalp | `detectors.py:397,519` 임펄스 + 형상 밴드 | **opinion_anchor 단독**(`blueprint.py:10`; TP=`MEASURED_MOVE` micro anchor `:57,67,75` — 설계 선택) | `bm1_shallow_impulse_retrace` / `..breaks_impulse_origin..` | 형상 **92%** → 현재 3코드 분리 완료: `impulse_body_below_min`(`:265`)·`impulse_range_below_min`(`:267`)·`impulse_range_above_max`(`:269`), 복합 `impulse_shape_out_of_band`는 폴백만(`:271`). 30일 리플레이 20% 완화 = 후보 **+0**(§16-f:558-560) | **0** |
+| BM2_vol_contraction_scalp | 스퀴즈+밴드돌파 + 공용 `primitives.volume_expansion_flow`(`detectors.py:536`) | opinion_anchor·structural_target (`blueprint.py:26-30`) | 단일 키 / 단일 rule | **전제 부재** `no_squeeze` 92%(임계 수술 무의미) | **0** |
+| BM3_day5m_transition_day | Supertrend flip + 공용 `volume_expansion_flow`(`detectors.py:449`) | opinion_anchor·structural_target (`blueprint.py:28-32`) | 단일 키 / 단일 rule | **전제 부재** `no_supertrend_flip` 100% | 6 / −3.81 |
+| C2_bear_continuation_swing | 4 detector: `BearFlag :457`·`DescTri :583`·**미러** `BullFlag :729`·`AscTri :854` | ladder·pattern_retest·structural_target | 지속 리테스트 2키+LADDER / 2 rule | `pole_below_min` **52%**(`c2_flag_pole_min_atr` 2.5) | **0** |
+
+### ② `STRUCTURE_RECLAIM_FAILED_BREAK`
+
+| 무기 | detector 커널 | blueprint 기하 | trigger / invalidation | census 병목 | n |
+|---|---|---|---|---|---|
+| L1_fvg_reclaim_day | `detectors.py:41,60,101` 미소진 FVG 터치→종가 되찾기 | ladder·opinion_anchor·structural_target | `fvg_reclaim_entry_window`+LADDER (`evaluators.py:9-11`) | **임계 가드 0**(§16-c:500 "L1·L2 는 임계 가드 없음" — 측정된 부재). 전제 `gap_not_touched` 100% | 5 / +0.37 |
+| S_sweep_reversal_swing | `detectors.py:97,136` 엣지 스윕 + 리클레임 품질 | single_leg·opinion_anchor·structural_target (`blueprint.py:8-13`) | `liquidity_sweep_reclaim` / `closed_bar_beyond_boundary` | `reclaim_quality_below_min` **21%**(`minimum_reclaim_quality` 0.65) · `sweep_volume_below_min` 마진 착륙 | **0** |
+| L2_naked_poc_magnet_scalp | `detectors.py:71` 미방문 세션 POC 향 반전봉 | **opinion_anchor 단독**(TP=`NAKED_POC` `blueprint.py:42,100`) | `npoc_reversal_entry_window` | **전제 부재** 100%, 임계 가드 0 | 3 / −0.42 |
+| L4_scalp3m_mr_scalp | `detectors.py:45,93` 전용 3m 볼린저 종가거부 | **opinion_anchor 단독**(TP=`BOLLINGER_ENVELOPE` 중심 `blueprint.py:55,65,160`) | MARK_WINDOW+outer-band 2키 | **전제 부재** 100%(M3 공급) | **0** |
+| RF1_band_fade_scalp | `detectors.py:192`(Keltner/RSI 재진입) + `:362`(VWAP ±2σ) — legacy 2엔진 병합 선례 | opinion_anchor·structural_target (`blueprint.py:16-19`) | 단일 키 / 단일 rule | `adx_above_max` **94%**(`rf1_vwap_adx_max` 20) — 레인지 게이트가 거의 상시 차단 | **0** |
+| C1_topping_reversal_swing | 6 detector: `DoubleTop :432`·`H&S :532`·`RisingWedge :663` + **미러** `DoubleBottom :791`·`InvH&S :897`·`FallingWedge :1030` | ladder·pattern_retest·structural_target | 넥라인 리테스트 2키+LADDER | 전제 부재(`no_prior_*trend`·`head_not_above_shoulders`) | 1 / −0.34 |
+
+**체결 0 = 8무기**(research.md:719): `S·BM1·BM2·L3·L4·RF1·RF4·C2` — 그중 **7개가 S09 범위**(①: BM1·BM2·L3·C2, ②: S·L4·RF1). census 판독으로는 **두 계열**이다 — ⓐ 임계 병목형(L3 62%·C2 52%·RF1 94%·S 21%·BM1 92%) ⓑ 전제 부재형(BM2 `no_squeeze` 92%·L4 100%). ⓑ에 다이얼 수술은 무의미(:482).
+**이미 데이터로 기각된 완화 2건**(재발명 금지): RF3 z 2.0→1.6 → 후보 +0(§16-e:533-536) · BM1 형상 20% 완화 → 후보 +0(§16-f:558-560). **마진 빈이 완화 결과를 정확히 예측했다** — 즉 `relax_admits`가 S09 다이얼 판정의 1차 필터다.
+
+---
+
+## 2. S08 → S09 인계 5건 (현재 코드 + 최소 변경)
+
+| # | 항목 | 현재 코드 (file:line) | 최소 변경 |
+|---|---|---|---|
+| 1 | **C1/C2 미러 detector 5** | C1 `DoubleBottomStructureDetector` `detectors.py:791`(docstring `:792` "Price-axis mirror of DoubleTopStructureDetector") · `InverseHeadShouldersStructureDetector:897` · `FallingWedgeStructureDetector:1030`(`:1077` "mirror of the rising wedge") / C2 `BullFlagStructureDetector:729` · `AscendingTriangleStructureDetector:854`. 계보상 이미 `migration_manifest.py:213`이 이 5 legacy 엔진명을 **B_breakout_day 소유**로 기록하고 `:298-307` `_DUPLICATE` 분류 | S08 선례(`primitives.volume_expansion_flow`)와 동형: 부호·비교연산자를 인자로 받는 공용 헬퍼를 `strategy/pattern_primitives.py`에 두고 **detector_id·가드 코드명·다이얼 읽기는 무기 파일에 남긴다**(AST 인구조사 가시성 유지, S08 §⑤(b) 이유 그대로). 다이얼 **읽기 순서를 가드 뒤로** 유지 — 앞으로 옮기면 Codex S08 S2와 동일 회귀(abstain+margin → `DetectorConfigurationError`) |
+| 2 | **B 볼륨확장 중복** | `BreakoutFlowQualityDetector` `B/detectors.py:300-356` — **BM2/BM3와 동일본이 아니다**: baseline=`median_volume(series[break_index-21:break_index-1])`(`:315-318`) vs 공용은 `prior_window_mean_volume`(`primitives.py:251`); 기준봉=**돌파봉**(`:321`) vs 트리거봉; 가드 코드 `volume_baseline_window_short`/`volume_baseline_zero`/`volume_ratio_below_min`(`:317,320,330`) vs `volume_baseline_unavailable`/`volume_expansion_below_min` | **병합 비권장.** 병합하면 median→mean 산식 변경 + 가드 코드명 변경 = census 계보 절단(44% 병목 지표가 무의미해짐). "같은 계열이나 다른 산식"으로 문서 고정이 최소 변경 |
+| 3 | **조립 다이얼 범위 미검증** | `_apply_parameter_overrides` `composition.py:296-336` — 선언 키 존재(`:297-308`)·유한 수치(`:309-324`)·spec `__post_init__` 재검증(`:325-336`)만. detector 내부 `parameter(context, key, default, lower=, upper=)` 의 **bound는 조립이 보지 않는다**(런타임 `DetectorConfigurationError`로만 터짐, driver `:288` 주석이 이 사실을 명시) | manifest에 키별 `(lower, upper)`를 선언하는 대신, **detector AST의 `parameter(...) lower/upper`를 조립 시 대조**(이미 `T/strategy/test_promoted_parameters.py:134-176`가 같은 AST 추출을 함 → 그 추출기를 `strategy/`로 옮겨 SSOT 1개). 효과: 번들 오버라이드가 **런 몇 시간 뒤**가 아니라 조립에서 거절됨 |
+| 4 | **invariant 9 범위** | `validate_arsenal(active)` — `composition.py:407-416`이 `manifest.spec.state.runs_detectors` 무기만 넘김. `DISABLED_MAINTENANCE` spec은 검증 없이 `StrategyRegistry`에 진입(`:420-425`). 현재 disabled 0이라 무해 | `_collect_weapon_violations` 호출을 discovery 전수(`copied`)로 넓히고, 무기고 단위 중복 검사(`:468-477`)만 `active` 유지 — 또는 `validate_arsenal(copied, entering=active)` 2인자화. **invariant 1~8도 같은 범위 확장**이 필요(§3-K: 예시 하나만 고치지 않는다) |
+| 5 | **`family`/`variant` 타입** | `StrategySpec.family: str`(`spec.py:312`)·`variant: str`(`:334`) — 도메인 강제는 **부팅 invariant 9뿐**(`manifest.py:378-386`). `registry.specs_in_family`는 `str` 비교(`registry.py:99-102`) | `family: StrategyFamily`로 타입 승격 + 19 SPEC 일괄. 소비자 2곳(`app/scan.py:1301` `situation_hint=spec.family`, `desk_data.py:5032` `_FAMILY_KR.get`)은 `str,Enum` 상속이라 **값 비교·직렬화 무변경**. `variant`는 무기별 고유값이라 Enum 부적합 → `str` 유지 + `NewType`/검증 강화만 |
+
+부수(S08 §⑧5 기록, 미병합 잔존): `_gated_field_value`·`_body_band` 복제(RF3/RF4/RF6/A6) — S09 범위 밖 후보.
+
+---
+
+## 3. PM-A 후보 F3(세션/이벤트 돌파)·F6(HTF 추세+피라미딩) 재료 실사
+
+| 구성요소 | 상태 | 근거 |
+|---|---|---|
+| **F6** HTF 추세 organ | **DONE** | `DerivedOrgan.TREND` + `OrganRequirement`(`spec.py:55-245`; 허용 멤버 `slope_atr_per_bar`·`ema:N` `:209-231`, `resolved_members` `:238-245`). ①의 A5·A6·BM1·BM2·BM3가 이미 H1 TREND organ 소비 |
+| **F6** 피라미딩(ADD 레인) | **DONE(배선) / PARTIAL(가동)** | `manage/adds.py`: `PYRAMID_PROOF_READY`(`:7`)·`PLANNED_LADDER_READY`(`:5`)·SECONDARY. 다이얼 `manage.pyramid_proof_r`(`:118`)·`pyramid_max_adds`(`:119`, Turtle 4유닛)·`pyramid_retrace_min/max_r`(`:120-121`)·`add_confirm_window_bars`(`:124`). 소비 = `app/manage_execution._planned_add_leg`, durable `EffectStore.filled_add_rung_ids`(`adds.py:151-152,168-169`). **PARTIAL 근거**: `adds.py:69` "no producer currently emits a `LegRole.ADD` ENTRY intent (the 05 LEG2 path is unwired)" + `:194-195` 실측 "4,352 secondary 신호 → 12 intent → **1 체결**" |
+| **F6** PYRAMID 적격 판정 | **DONE** | `manage_execution.py:4288,4303` — `thesis_kind` MOMENTUM/CONTINUATION만 받고 `MEAN_REVERSION`·정책부재는 제외. ①=대부분 CONTINUATION, ②=MEAN_REVERSION → **패밀리별 관리 정책의 코드 착지점이 이미 존재**(S13과 경계 협의 필요) |
+| **F3** 세션 경계(ET, DST) | **DONE(계산) / MISSING(전략 소비)** | `observe/us_session.py` 전문: `session_state()` `:325`, `regular_session_window()` `:310`, NYSE 휴일 규칙 `:267`, 조기폐장 `:286`, `to_new_york` `:163`, `kst_calendar_day/kst_day_bounds` `:178,185`. **소비자 전수 grep**: `macro_collector.py:283,303`·`macro_alignment.py:118,190,241`·`market_context.py:85`·`gamma_pin.py:47`·`infra/macro_observations.py:61`·`telegram_desk.py:687` — **`P/strategy/**`·`P/weapons/**` 소비 0건** |
+| **F3** 이벤트 달력(발표 서프라이즈) | **PARTIAL** | `observe/macro_calendar.py`: `EventKind:239`·`EventWindow:245`·`resolve_event_context:478`. **한계 = 하드코딩 일정**(`_FOMC_DATES:147`·`_CPI_DATES:167`·`_NFP_DATES:193`, "2025-2026 dates copied VERBATIM from V2" `:10`)이고 **2026-12에 소진**(`:78-81`, `_EXHAUSTION_THRESHOLD_DAYS=60` `:228`). 공식 fetch 배선 = S02 소관(DESIGN §5). **서프라이즈(실제치−컨센서스) 필드는 inspected scope에서 미발견** |
+| **F3** DetectionContext 진입 | **MISSING** | `strategy/detector.py:110,114`가 노출하는 것은 `macro_alignment: MacroAlignmentFact`·`macro_relation: MacroRelationFact` 둘뿐. **`session_state`·`EventContext`는 DetectionContext에 없다** → F3 무기는 컨텍스트 필드 추가가 선행. 선례 = `MacroRequirement`(`requirements.py:238`) + `macro_relation_detector.py`(등록 안 된 재사용 detector) |
+| **F3/F6** 리플레이 재현성 | **MISSING(F3)** | 데이터셋에 매크로/세션 평면이 없다(§5 표) → 아카이브 리플레이에서 F3 이벤트 창은 재구성 불가. research.md:603 계약 그대로: "replay에 같은 global frame이 없으면 live fetch나 중립값을 만들지 않는다" → **F3은 세션 경계(순수 시계 계산, 재현 가능) 축만 리플레이 검증 가능, 발표 서프라이즈 축은 불가** |
+
+**판정**: F6이 "우선 후보"인 것은 코드가 뒷받침한다(organ·ADD·적격판정 3개 DONE, 진입 LEG2만 미배선). F3은 **세션 확장**(재현 가능)과 **발표 서프라이즈**(재현 불가·달력 소진 임박) 두 가설을 반드시 분리해야 하고 후자는 S02 의존이다.
+
+---
+
+## 4. 검증 경로 — "장세·기간·비용별"을 S05 하니스로
+
+| 축 | 있는 것 (file:line) | 없는 것 / 막힌 것 |
+|---|---|---|
+| **장세(regime)** | `QuantReport.by_regime`(`report.py:1627`, 집계 `:1822-1826`, 키 = 진입 체결 fact regime `:2217-2229`, 출처 라벨 `regime_source_counts:1852`) | `regime_coverage`는 **미생산 확정**(`report.py:1451`, S05 §6) — 선언된 레짐 모집단 분모가 없다. `by_regime` 셀당 `small_sample_minimum` 미만이면 소표본 표시만 |
+| **기간(period)** | `by_year`(`report.py:1629`, 청산 UTC 연도 `:1833-1837`) · `HoldoutSplit`(`:1626`, IS/OOS 선언 분할) · `daily_equity` W_d KST 달력일(`:1638`) | **월·분기·창 슬라이싱 없음**. `by_year`는 5년 아카이브용이며 30일 창에서는 셀 1개. 다른 기간 = **다른 런**(각각 trial 1행) |
+| **비용(cost)** | 다이얼은 존재: `execution.taker_fee_rate`/`maker_fee_rate`(`infra/config.py:53-54`) → `app/fees.py:68,73` → `effect_store(shadow_fee_rate=)`·`EntryExecutionPipeline`(`fees.py:146-154`). 산식 = `P/execution_costs.py:53 RoundTripCostRates`·`round_trip_cost_quote:152`·`min_cost_recovery_reward_fraction:191` | **비용 축 A/B가 러너에서 차단됨**: `config.digest`가 `numeric_tuning`을 먹고(`config.py:574-583`), `run_experiment`가 두 팔의 `config_digest` 동일을 **강제 거절**(`experiment.py:534-545`). 리포트에도 `by_cost` 분해 없고 `base_cost_passed`/`stressed_cost_passed`는 미생산(S05 §6) |
+| **A/B 짝지음** | `paired_block_bootstrap`(`learn/paired_block.py`) — 파산 3분기·부호검정 하한 `ceil(log2(1/α))`=7일·단측 선언·`PASS/REJECT/PASS_BY_SURVIVAL/INCONCLUSIVE` | — |
+| **계보** | `run_replay(trial_ledger=, campaign_id=, final_holdout=)`(`driver.py:606-609`), 게이트는 **로드 전**(`:694-703`), 봉인 키 = 데이터 **내용** 정체. `batch.run_batch`는 원장 필수(`batch.py:311-338`) | — |
+
+### S09가 넘어야 할 하니스 구조 갭 (실코드 확인)
+
+1. **팔이 번들을 못 받는다.** `_arm_script`(`experiment.py:177-201`)가 `run_replay(datasets, runs_root, step_interval, warmup_ticks, max_ticks)`만 호출한다 — `bundle`·`config`·`parameter_overrides`·`force_state` 인자 **없음**. 즉 현 러너는 **전 19무기 기본 다이얼 트리 vs 트리** 비교 전용이다.
+2. **같은 트리 두 팔 거절.** `experiment.py:467-472`(사전) + `:522-527`(사후) — 동일 소스 바이트면 refuse. → 다이얼만 바꾼 A/B(번들 2개)는 **현재 불가**.
+3. **결론**: S09의 detector 코드 변경(C1/C2 미러 병합 등)은 트리 A/B로 **바로 가능**하고, **다이얼 완화 A/B는 `_arm_script`에 번들/오버라이드 축을 얹거나 `run_one.py --bundle` 2런 + `paired_block_bootstrap` 직접 호출**이 필요하다. 후자는 창·좌표 동일성 검사(`:549-559`)를 잃으므로 전자 권장.
+4. **비용 축**은 `config_digest` 동일 강제 때문에 러너 밖이다 — S09에서 손대면 S05 계약(정책 스냅샷 고정) 개정이라 **PM 판정 사안**으로 올려야 한다.
+5. **런 비용 실측**(§16-e:529, §16-f): 5m 스텝 틱당 ~0.07s → 30일 1무기 ≈ 511~767s. H1 organ 무기는 **창 ≥ 워밍업+2주**(7일 창은 68%가 `required_candles_insufficient:1h` defer — §16-f:552).
+
+---
+
+## 5. 데이터 실재
+
+| 항목 | 실측 |
+|---|---|
+| 5년 아카이브 4심볼 | `data/replay/datasets/`: `BTCUSDT_2021-08-01_2026-07-30_c2eb4576c7f9` · `ETHUSDT_2021-12-01_2026-07-30_a3919cf14b5f` · `SOLUSDT_2021-12-01_..._4626c952059b` · `XRPUSDT_2021-12-01_..._d6b3a1829404` |
+| 인터벌 | `1m,3m,5m,15m,1h,4h`(BTC manifest `:214081-214088`) — L4의 M3·BM3의 M5 모두 커버 |
+| 시리즈 | klines + markPriceKlines + `metrics` **1825 일 파티션** + `fundingRate` **60 월 파티션**(2021-08~2026-07). `excluded_series: ["bookTicker"]`(`:11-13`) → 체결 = 모델북 `MODELED` |
+| 무결성 | `status:"missing"` = 5년 4심볼 **0건**(전 데이터셋 grep에서 유일한 1건은 `ETHUSDT_2026-08-29_2026-09-04_93067e8d4da8`) · `source_base_url: data.binance.vision`(`:214090`) |
+| 단기 창 3종 | `ETHUSDT_2026-08-02_2026-08-31_02afe139a22d`(30일, §16-f 파일럿) · `..._2026-08-25_2026-08-31_da791360344c`(7일) · `..._2026-08-29_2026-09-04`(missing 1) |
+| exit_reviews 원장 | 종결 38건 · ΣR −16.08 · 무기별 n≤6 · 체결 0 = 8무기(DESIGN §1.1:39-52). **문서 인용, 내가 sqlite로 재확인하지 않았다**(S08도 동일 상태로 남김 — 세션결과 §⑧1). 성과 계산·해석은 이 지도의 범위 밖 |
+
+---
+
+## 6. 현행 거동을 잠그는 테스트
+
+| 테스트 | 잠그는 것 | S09 영향 |
+|---|---|---|
+| `T/strategy/test_weapon_manifest.py:556 WEAPON_FAMILY_ASSIGNMENT` + `:615` | 19무기 (family, variant) 스냅샷 + 유일성 + ③·연구가설 0개 | family 값·variant 변경 시 **여기 먼저 갱신** |
+| 같은 파일 `:467,482,506` invariant 9 3케이스 · `:634` 근거 상향 0 잠금 | 도메인 밖 family·근거 없는 상향·중복 variant | invariant 범위 확장(인계#4) 시 케이스 추가 |
+| `T/strategy/test_promoted_parameters.py:120-131` | 승격 다이얼 legacy 값 리터럴(RF6·S 등 `:100-110`) | **다이얼 값 변경 = 이 목록 갱신 필수** |
+| 같은 파일 `:134-176 _accessor_defaults` + `:179 drift` | **무기 파일 3종(`detectors/blueprint/evaluators.py`)만** AST 스캔 → manifest 선언과 대조. 모듈 상수 default까지 import 해석(`:165-172`) | **미러 detector를 primitives로 옮기면 커버리지가 조용히 줄어든다** — S08의 처방(다이얼 읽기는 무기 파일 유지)을 그대로 따를 것 |
+| 같은 파일 `:194-207 _NAME_DEFAULT_ACCESSORS` + `:210` | 상수 default 12개가 드리프트 검사에 실제로 잡히는지(검사의 검사) | 상수 이동 시 갱신 |
+| `T/strategy/test_near_miss_trace.py:73,90,119,172,250` | 첫 사유만 마진 · 비유한 raise · margin이 opinion identity에 안 들어감 · `volume_ratio_below_min`/`adx_above_max` 코드명 | **가드 코드명 변경 = census 계보 절단** — 코드명 동결 |
+| `T/strategy/test_passive_observe_roster.py:43-66` | ACTIVE 7 / PASSIVE 12 id 리터럴 + 폴더 전수 일치 | 로스터 상태 전환 시 갱신(위임표 §15.5로 전환 자유) |
+| 무기별 단위: `test_c1_topping_reversal.py`·`test_c2_bear_continuation.py`·`test_momentum_burst_scalp.py`·`test_trendline_bounce.py`·`test_rf1_band_fade.py`·`test_scalp3m_mean_reversion.py`·`test_naked_poc.py`·`test_fvg_reclaim.py`·`test_a5_htf_day_pullback.py`·`test_a6_breakdown_short.py`·`test_bm2_vol_contraction.py`·`test_bm3_day5m_transition.py`·`test_revived_swing_weapons.py`·`test_pilot_detectors.py` | 손계산 정확값 + 가드 코드 | 미러 병합의 등가 증명은 **S08 방식(그리드 전수 대조 probe)** 재사용 |
+| `T/weapons/{test_tp_anchor_kind_contract, test_tp_anchor_timeframe_contract, test_stage2_slice9_contracts}.py` · `test_b_breakout_acceptance.py` · `test_b_breakout_retest_window.py` · `test_l1_fvg_evaluators.py` · `test_l2_naked_poc_evaluators.py` | TP 앵커 종류/TF · TTL·창 계약 | 기하 정책을 패밀리 단위로 옮기면 재표현 |
+| `T/strategy/test_architecture.py:16,31,63` | `strategy/`·`weapons/`의 실행·리스크·transport import 금지 | 패밀리 라우팅을 `strategy/`에 둘 때 유지 |
+
+---
+
+## 7. S09 권고 쓰기 집합 · 경계 · A+ 기준
+
+### 쓰기 집합 (S07 in-flux 8파일과 **비중첩** 확인)
+
+| 허용 | 사유 |
+|---|---|
+| `P/weapons/C1_topping_reversal_swing/detectors.py` · `P/weapons/C2_bear_continuation_swing/detectors.py` | 미러 병합(인계#1) |
+| `P/strategy/pattern_primitives.py`(+`primitives.py`) | 공용 미러 헬퍼 착지 |
+| `P/strategy/spec.py` · `P/strategy/manifest.py` · `P/strategy/registry.py` | family Enum 타이핑(#5) · invariant 범위(#4) |
+| `P/app/composition.py` | 다이얼 bound 조립 검증(#3) |
+| `P/replay/experiment.py` · `P/replay/bundle.py` · `P/replay/batch.py` | 팔에 번들/force_state 축 추가(§4 갭1·2) |
+| `P/weapons/<①②>/manifest.py` | 다이얼 값 개정 시(**census 마진 근거 첨부 시에만**) |
+| `T/auto_trade/{strategy,weapons,replay}/**` | 위 전부의 회귀 |
+
+**금지(S07 소유)**: `P/observe/market_view.py` · `P/app/opportunity_gate.py` · `P/scenario/arbiter.py` · `P/app/bootstrap.py` · `P/replay/driver.py` · `P/replay/report.py` · `P/risk/joint_allocation.py` · `scripts/ops/desk_data.py` · `scripts/analysis/daily_self_review.py`.
+→ **결과**: §4의 리포트 축 갭(`by_cost` 신설·기간 슬라이싱)은 `report.py`가 잠겨 있어 **S09에서 구현 불가**. 필요하면 S07 착륙 후 별도 슬라이스로 올리거나 PM 판정을 받는다. `driver.py` 잠금 때문에 `run_replay` 시그니처도 못 바꾼다 → 팔 축 추가는 `experiment.py`의 `_arm_script` 문자열 안에서 **기존 `run_replay` 인자만으로** 해결해야 한다(`bundle`·`config`는 이미 있는 인자 `driver.py:595-596` → 자식 스크립트가 구성하면 driver 무수정 가능).
+
+**기타 경계**: 실거래·서명·계정 코드 0(§15.2 유일 불변식) · 운영 데이터 `data/auto_trade_runtime/**`·`config/`·봇 재기동 무접촉 · 리플레이 출력은 `%TEMP%` 격리 · `strategy_id`·`blueprint_id`·`detector_id`·폴더명·`style`·**abstain 가드 코드명** 동결(S08 §2 확정) · 다이얼 값 변경 시 `test_promoted_parameters` 목록 동시 갱신.
+
+### A+ 기준 (완료 게이트에서 항목별 자기채점)
+
+1. **승격 금지 준수** — 15무기 중 `evidence_status`가 `OPERATIONAL`을 넘는 것은 **S05 하니스 산출물(`experiment.json` 또는 `trial` 원장 행)이 `evidence_ref`로 붙은 무기뿐**이고, 그 산출물의 `verdict`가 `INCONCLUSIVE`가 아니다. boot invariant 9가 근거 없는 상향을 실제로 거절하는 것을 뮤테이션으로 증명한다. §1.1의 B/L1 +0.37R은 승자 근거로 인용하지 않는다(§12-3).
+2. **완화는 census 마진에서만** — 변경한 다이얼마다 (ⓐ 그 가드의 마진 빈 분포 ⓑ `relax_admits` 하한 ⓒ 그 완화가 실제로 통과를 만든 리플레이 런 id)를 인용한다. RF3·BM1의 기각 2건과 같은 절차·같은 증거 형식. 직관·"조금 낮춰보자" 0건.
+3. **식별자·계보 동결 증명** — `git diff HEAD -- P/weapons P/strategy` 에서 `strategy_id|blueprint_id|detector_id|style=|abstain(` 변경 라인이 **의도된 이동뿐**임을 인용하고, `test_passive_observe_roster.py`·`test_promoted_parameters.py`가 **무수정 green**(다이얼 값을 바꿨다면 그 목록 갱신 diff만).
+4. **미러 병합 등가 증명** — 병합 대상 5 detector 각각에 대해 병합 전/후 출력이 그리드 전수(측·경계·overlay 포함)에서 일치함을 실행 출력으로 인용(S08의 176/176·140/140 형식). 다이얼 읽기 순서가 가드 뒤임을 고정하는 반례 테스트 1개/무기.
+5. **비교는 러너를 통과** — 최소 1개의 A/B가 `run_experiment`(또는 그 계약을 그대로 지키는 경로)로 돌아 `window/planned_total/scan_errors/config_digest` 4개 거절 검사를 실제로 통과하고, 두 팔 모두 trial 원장에 기록됐다. 표본 부족이면 `INCONCLUSIVE`를 그대로 낸다(성과 주장 0).
+6. **범위 갭 정직 보고** — 비용 축(§4 갭4)과 기간 슬라이싱이 S07 파일 잠금·`config_digest` 계약 때문에 이 슬라이스에서 **미해결**임을 숨기지 않고, 해결 경로(누가·어느 파일·어느 판정)를 1줄씩 적는다.
+
+END_OF_S09_PREMAP
