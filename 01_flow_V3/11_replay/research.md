@@ -56,3 +56,98 @@ component: 11_replay
 **최소 설계**: `ReplayUniverse`(`load_universe(dirs) → manifests·callable provider(SeriesKey→심볼별 provider)·exchange_info·boundaries`, transport 무수정) · 공통 시간축 = 심볼별 `bar_close_times(step)` **교집합** + 이벤트축(펀딩·자정) · 심볼 가드는 삭제 아닌 "config 전 심볼이 유니버스에 있어야" 로 일반화 · `RuntimeConfig(symbols=tuple(sorted(...)))` · `_run_id` 의 manifest → `universe_digest`(정렬 (dataset_id,digest)) + `exchange_info_source`(데이터셋별 exchangeInfo sha 상이 실측: BTC `0378…` vs ETH `1c64…`) · 리포트 `datasets:[{id,digest,symbol}]`(REPORT_VERSION +1) · batch `--datasets a,b,c`(기존 `--dataset` 위임), 출력 `<universe_id>__<step>.json`, history 키 universe_id · **손대지 않음** = transport·bootstrap 조립·effect_store 스키마·portfolio_reducer 판정·market_view·arbiter·clock(이벤트축 확장은 driver boundaries 생성부).
 **latent_coupling(S2)**: ①게이트 배치 1회 읽기+무차감 vs arbiter 유일 실차감(테스트가 버림) ②`MIN(existing cap)` 상시 발화 가능 ③kill 빈도 상한이 심볼 수 파생 → 심볼 수 다른 런은 동일 정책 비교 아님 ④`MarkUnavailable` 전 계좌 결합 ⑤uuid4 스토어 비결정론(S05/S06 스토어 digest 비교 시) ⑥2심볼 30일 5m ≈ 1.0~1.3h + close_store 25s.
 **미확인**: 2심볼 동시 진입의 `ReservationCapExceeded` 실발화 빈도(표본 0) · 유니버스 다중 exchangeInfo 스냅샷 선택 규칙과 fidelity 정합 · 이벤트축 추가 시 기존 30일 런 리포트 변화 크기 · `market_view_max_age`(3×scan_interval) 의 리플레이 의미.
+
+---
+
+## 2026-09-08 — S04 검수 원문 (Codex gpt-6-astra dissent: 시간 계약·gap_days·≥3심볼 결정론 / opus S2 4건) — 교정 배치 입력
+
+대표님, **공유 자본 연결과 펀딩 PIT 경계는 확인했지만, S04 완료에는 아직 동의하지 않습니다.** 시간 동작 계약이 남아 있고, 스냅샷 시차 표시에도 오류가 있습니다.
+
+검토 기준은 `feature/v2-rebuild`, HEAD `60a07d3d`와 미커밋 S04 변경입니다. S16-e는 제외했으며 파일·운영 상태 변경은 없습니다. 아래 `P/`는 `00_auto_trade/src/auto_trade/`입니다.
+
+**1. PIT·결정론**
+
+- **T−1ms 좌표 자체의 lookahead는 반증됐습니다.** 드라이버가 좌표에 1ms를 더해 실제 시계를 **T**로 전진시키고, transport는 그 시각 이하의 펀딩만 제공합니다. 실제 ETH 데이터의 `2026-08-25T16:00:00.005Z` 정산을 조사한 결과, T−1ms에는 미노출, T와 T+1ms에는 노출됐습니다. KST 자정 좌표도 실제 시계 `15:00:00Z`로 복원됩니다. [universe.py:218](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/replay/universe.py:218), [driver.py:1243](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/replay/driver.py:1243), [transport.py:708](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/replay/transport.py:708)
+- 공통 봉 교집합과 심볼 정렬은 미래 가격을 앞당겨 공급하지 않습니다. 다만 **내부 결손 봉도 전체 유니버스의 결정 시각에서 제거**합니다. 따라서 이는 완전한 시장경로 재현이 아니라, 공통 데이터가 존재하는 좌표에서의 재현입니다. [universe.py:191](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/replay/universe.py:191)
+- **펀딩 행을 T에 읽는 것과 펀딩 반영 후 자본으로 진입하는 것은 다릅니다.** 현재 순서는 `scan→watch→entry→exit→manage→exit_review→kill`입니다. 진입은 자본을 먼저 읽고, 정산 반영은 뒤의 exit/manage에서 수행합니다. 따라서 “T의 정산 후 계좌 상태로 모든 결정을 한다”는 보장은 없습니다. 자정 날짜 전환은 reducer의 watermark를 사용합니다. [driver.py:738](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/replay/driver.py:738), [entry_execution.py:632](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/app/entry_execution.py:632), [manage_execution.py:1742](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/app/manage_execution.py:1742), [portfolio_reducer.py:344](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/risk/portfolio_reducer.py:344)
+
+**2심볼 byte-identity의 증명 범위는 좁습니다.** 새 테스트는 두 번의 실행을 비교하지만 각각 2틱이며, 해당 fixture는 코드 주석상 후보가 발생하지 않습니다. 작성자의 120틱 실데이터 스모크는 체결 경로를 보여주지만 반복 실행의 동일성 증거는 아닙니다. [test_driver.py:818](C:/Users/ddolm/orca/crypto/tests/auto_trade/replay/test_driver.py:818), [test_driver.py:994](C:/Users/ddolm/orca/crypto/tests/auto_trade/replay/test_driver.py:994)
+
+**≥3심볼 판정: 작성자의 `write 인터리브→id 비결정론` 가설은 기각하고, 전체 런 결정론은 미인증으로 판정합니다.**
+
+피어 병렬 실행은 실재합니다. 그러나 정렬 키는 삽입 순서 번호가 아니라 내용 해시인 `scenario_id`이며, 읽기와 arbiter 모두 명시적으로 정렬합니다. 실제 ScenarioStore와 arbiter에 BTC·ETH·SOL의 **6가지 순열**을 각각 적용한 메모리 검증에서 읽기 순서·선정 결과가 모두 같았습니다. 따라서 스레드풀을 이유로 즉시 비결정론 결함이라고 할 근거는 없습니다. 다만 이 검증은 전체 scan→fill→report 반복 실행을 대체하지 않습니다. [scan.py:917](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/app/scan.py:917), [materializer.py:129](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/scenario/materializer.py:129), [scenario_store.py:1203](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/infra/scenario_store.py:1203), [arbiter.py:99](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/scenario/arbiter.py:99)
+
+**2. 공유 자본 검증의 진위**
+
+**기존 stub이 `heat_budget`을 버리던 검증 구멍은 해당 단위 경로에서 닫혔습니다.**
+
+- 새 gate 테스트는 실제 `OpportunityArbiter`에 예산 150/250을 전달하여 선정 수 1/2를 대조합니다. 직접 실행해 통과했습니다. 후보 생성과 `project_heat`는 여전히 대역이므로, 실제 포트폴리오에서 예산을 산출하는 전 경로까지 증명한 것은 아닙니다. [test_opportunity_gate.py:202](C:/Users/ddolm/orca/crypto/tests/auto_trade/app/test_opportunity_gate.py:202)
+- 예약 테스트는 실제 `SqliteEffectStore.prepare()`를 호출합니다. 저도 메모리 SQLite에서 실제 구현으로 BTC·ETH 각각 위험 90을 예약했습니다. 포트폴리오/클러스터 예산 150에서는 두 번째 예약이 거절되고 행은 1개, 넓은 예산에서는 2개였습니다. 검사와 삽입은 동일 `BEGIN IMMEDIATE` 트랜잭션입니다. [test_effect_store.py:743](C:/Users/ddolm/orca/crypto/tests/auto_trade/infra/test_effect_store.py:743), [effect_store.py:4066](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/infra/effect_store.py:4066)
+
+따라서 **실제 arbiter와 실제 예약 원장을 각각 검증했다는 주장은 참**입니다. 다중 심볼 replay가 동시 후보를 만들어 이 두 경로를 연속 통과하는 통합 경합 검증은 추가로 필요합니다.
+
+**3. exchangeInfo 선택 규칙**
+
+**원본 스냅샷 하나를 선택하는 방식은 `SNAPSHOT_AT_DOWNLOAD`와 정합합니다.** 로더가 checksum을 검증하고 원문을 반환하며, 선택 출처와 데이터셋 digest가 run identity에 들어갑니다. 실제 BTC·ETH 스냅샷도 각각 **865심볼·1,069,334바이트**, manifest SHA 일치를 확인했습니다. [loader.py:613](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/replay/loader.py:613), [universe.py:301](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/replay/universe.py:301)
+
+미커버 처리는 두 종류입니다.
+
+| 경우 | 현재 처리 | 판정 |
+|---|---|---|
+| config 심볼의 데이터셋 부재 | 실행 거절 | 적절합니다. |
+| 선택된 exchangeInfo에 심볼 부재 | 해당 심볼의 측정 폴백 사용·note 명시 | 허용된 근사이며, 해당 심볼까지 원본 규칙 재현이라고 읽으면 안 됩니다. |
+
+근거: [driver.py:867](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/replay/driver.py:867), [universe.py:346](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/replay/universe.py:346).
+
+**새 오류는 `snapshot_gap_days`입니다.** TypeError 폴백은 고쳤지만 기준일이 여전히 **실제 replay 종료가 아닌 manifest 종료일**입니다. 실제 manifest·스냅샷을 사용한 `_fidelity` 호출은 **17일**을 출력했습니다. 증거 문서의 스모크 종료 `2021-12-22T09:55Z`와 선택 스냅샷 `2026-08-16T10:00:10.894Z`의 차이는 **1,698일**입니다. 실제 실행 종료를 전달해 계산해야 합니다. [driver.py:1105](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/replay/driver.py:1105), [세션 증거:93](C:/Users/ddolm/orca/crypto/pipeline/results/session_20260908_s04_multi_symbol_replay.md:93)
+
+또한 “가장 이른 스냅샷이 가장 가깝다”는 설명은 후보 스냅샷이 모두 평가창 이후일 때만 성립합니다. 원본 선택의 정직성과 역사적 PIT 적격성은 별도입니다.
+
+**4. 이벤트축 A/B 해석**
+
+**실제 `fundingTime` 보존과 8h 격자 반올림 금지에는 동의합니다.** 실제 ETH 7일 데이터에서 추가 좌표 **10개**를 재현했습니다.
+
+그러나 **현재 A/B로 이벤트축의 경제적 무영향을 판정할 수는 없습니다.** `max_ticks=300`을 양쪽에 적용하면서 종료가 5분/10분 달라졌습니다. 평가 구간과 결정 빈도가 함께 바뀌었으므로, funnel 3항목 변화가 마지막 틱 절단만의 효과라는 귀속도 분리 검증되지 않았습니다. [driver.py:583](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/replay/driver.py:583), [세션 증거:113](C:/Users/ddolm/orca/crypto/pipeline/results/session_20260908_s04_multi_symbol_replay.md:113)
+
+더 근본적으로, 펀딩 좌표 하나가 추가될 때마다 **전체 매매 레인**을 재실행합니다. 실데이터 스모크 날짜에도 `08:00:00.000` 봉 틱 직후 `08:00:00.001` 정산 틱이 발생합니다. 이는 원본 정산 시각 보존과 별개로 **모델의 결정 빈도**를 바꿉니다.
+
+S06 기준선은 S04 시간 동작을 확정한 뒤 **동일 시작·종료·유니버스·정책·체결모델**로 다시 고정해야 합니다. 이후 가속 전후의 결정·경제 결과를 비교해야 하며, 현재 1,875.9ms/틱은 해당 창의 측정값으로만 사용해야 합니다.
+
+**5. S03↔S04 대조 실험을 지금 돌릴 수 있는가**
+
+**탐색 실행은 준비할 수 있지만, R1 §6의 판정 가능한 대조 실험은 아직 아닙니다.** 필요한 추가 작업은 다음과 같습니다.
+
+| 빠진 계약 | 구현·소유 |
+|---|---|
+| **구현 A 고정** | S05에서 pre-S03 `a8687d183932f7ed97ff5cf529bd5809cff72e6c`와 S03 `9dc532a8`에 동일하게 교정된 S04 하니스를 적용하고, 두 소스·설정·환경을 보존해야 합니다. 현재 `would_deny`를 실제 옛 구현으로 대체 사용하면 안 됩니다. |
+| **동일 실험 조건** | S05에서 실제 계좌 seed, 초기 학습 상태, 데이터·규칙 스냅샷, 평가 구간, 시간 우선순위를 고정합니다. A/B의 자본·예약 상태는 각각 독립적으로 전파합니다. |
+| **난수·동률 처리** | 조사한 book/fill 모델은 결정론적이므로 현재 난수 스트림은 없음으로 명시하면 됩니다. 확률 모델 도입 시 S05에서 스트림을 결속해야 합니다. `scenario_id`는 정책 변경으로 달라질 수 있어, 정책 간 동률 비교 키도 명시해야 합니다. |
+| **전체 평가자산 일별 경로** | S05가 KST 자정의 미실현·펀딩 포함 \(W_d\), 무거래일, 결측, 파산 terminal을 생산해야 합니다. 현재 실현 중심 `economics`를 그대로 사용하면 R1의 통계량이 아닙니다. |
+| **paired block 통계량** | S05에 이 비교를 실행할 최소 산출기를 포함하고, S14가 유효표본·다중시험·승격 판정을 확장하는 것이 맞습니다. S06은 가속 소유입니다. |
+| **trial·holdout 계보** | S05가 기존 trial 원장을 실제 로더 앞에 연결해야 합니다. 배치의 전략 폴더 스냅샷만으로 전체 S03 구현을 복원할 수는 없습니다. |
+
+근거: [R1 비교 계약:1269](C:/Users/ddolm/orca/crypto/01_flow_V3/06_risk/research.md:1269), [driver.py:1027](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/replay/driver.py:1027), [batch.py:136](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/replay/batch.py:136), [S05 계약:253](C:/Users/ddolm/orca/crypto/01_flow_V3/DESIGN_V2_REBUILD.md:253).
+
+주 통계량은 모든 KST 달력일의 \(\Delta\ell_d\)입니다. 동일 거래만 추리거나 심볼별 독립 계좌를 합산하면 안 됩니다. 위 S05 작업을 S04의 추가 완료 조건으로 요구하는 것은 아닙니다.
+
+**6. S1 이상·S0 후보와 최소 보완**
+
+| 등급·판정 | 발견 |
+|---|---|
+| **S1·확정 — 시간 계약 미완료** | 이벤트축은 펀딩·자정만 추가하고, `quarter_cooloff_seconds=0.0`을 유지합니다. 직접 probe에서 경계 +5ms의 동일 확정 후보가 기본 watcher에서는 `DEFER`, replay 주입값에서는 `INTENT`였습니다. TTL·쿨오프 종료 시각도 전진축에 포함되지 않습니다. 기존 차이가 S04에서 해소되지 않았고, 추가 이벤트는 전체 레인 재실행을 늘립니다. [driver.py:661](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/replay/driver.py:661), [watcher.py:346](C:/Users/ddolm/orca/crypto/00_auto_trade/src/auto_trade/entry/watcher.py:346) |
+| **S1·확정 — 데이터 적격성 표시 오류** | 실제 실행창과 다른 종료일로 스냅샷 시차를 계산하여 1,698일 차이를 17일로 표시합니다. |
+| **S1 후보 — 동일 시각 자본 반영 순서** | 펀딩 반영보다 진입 자본 조회가 먼저입니다. 비용 반영 전후로 다른 심볼의 승인 결과가 달라지는 계좌 반례가 필요합니다. 코드 순서는 확인했으며 해당 거래 반례는 미실행입니다. |
+| **기각** | 스레드 write 순서가 자동 증가 ID를 바꾸어 경제 결과를 바꾼다는 가설. 실제 키와 소비 정렬이 그 전제와 다릅니다. |
+| **S0** | inspected scope에서 신규 확정 S0·유력 후보는 미발견입니다. 역사적 공개 지연·당시 거래소 규칙까지 재현됐다는 판정은 포함하지 않습니다. |
+
+**완료 서명을 위한 최소 집합은 세 가지입니다.**
+
+1. 원래 쿨오프·TTL과 이벤트별 실행 시각·동일 시각 정산/진입 우선순위를 구현하고 경계 반례를 검증합니다.
+2. 스냅샷 시차를 실제 실행창 기준으로 수정합니다.
+3. 후보·예약 경합·체결이 발생하는 **≥3심볼 동일창 반복/역순 실행**으로 결정·경제·report 동일성을 확인합니다.
+
+직접 검증은 transport·clock·arbiter·opportunity gate **84개**, watcher 경계 **14개**, 합계 **98개 통과**입니다. 별도로 실제 `prepare` 메모리 검증, 3심볼 6순열 검증, 실제 아카이브 PIT probe를 수행했습니다. 전체 replay와 작성자의 `6635 passed`는 읽기 전용 환경의 임시 파일 생성 제한으로 재실행하지 못했습니다.
+
+**PM-B S04: dissent — 시간 동작 계약, 실제 실행창 기준 fidelity, 체결을 포함한 ≥3심볼 결정론 증명까지 보완해야 합니다.**
+
+END_OF_PMB_S04
