@@ -929,3 +929,136 @@ census 출처 = `pipeline/results/session_20260905_2000_live_decision_frame.md:4
 6. **범위 갭 정직 보고** — 비용 축(§4 갭4)과 기간 슬라이싱이 S07 파일 잠금·`config_digest` 계약 때문에 이 슬라이스에서 **미해결**임을 숨기지 않고, 해결 경로(누가·어느 파일·어느 판정)를 1줄씩 적는다.
 
 END_OF_S09_PREMAP
+
+---
+
+## 2026-09-09 — S11 사전 지도: 패밀리 ④ 펀딩·포지셔닝·청산 (opus researcher, 읽기 전용 · HEAD `6990bde8`)
+
+# S11 사전 지도 — 패밀리 ④ 펀딩·포지셔닝·청산 (read-only researcher, 편집 0)
+
+**조사 범위**: `P/weapons/{RF3,RF4,RF6,R}_*/{detectors,manifest,blueprint}.py` · `P/observe/{source_fields,capture,cascade,gamma_fact}.py` · `P/observe/sources/{binance_rest,binance_ws}.py` · `P/infra/market_data.py` · `P/replay/{dataset,loader,transport,driver,universe}.py` · `P/learn/{events,counterfactual,exit_review,excursion_stats}.py` · `P/app/{bootstrap,flow_reader}.py` · `P/manage/flow_facts.py` · `P/scenario/models.py` · `T/auto_trade/{strategy,observe}/*` · `scripts/ops/desk_data.py` · DESIGN §5/§6/§11 · research.md S08·S09 절 · S02 세션결과.
+**미확인(도구 부재)**: sqlite 원장(`learning.sqlite3`) 실조회 불가 → §1의 n·ΣR 은 **DESIGN §1.1:39-52 인용**이고 내가 재확인하지 않았다 · git 실상태(HEAD `6990bde8`·동시 작업자 편집) 미검증, 부모 진술 인용 · 아카이브 외부 listing(`indexPriceKlines` 존재 여부) 미조회.
+
+---
+
+## 1. 패밀리 ④ 4무기 — 커널 / 소비 필드 / 가드 / 기하 / 체결
+
+| 무기 | 상태·style | detector 커널(file:line) | 소비 포지셔닝 값 | census 병목(점유·다이얼) | 기하(SL/TP) | n / ΣR |
+|---|---|---|---|---|---|---|
+| **RF3_crowd_fade_scalp** | ACTIVE(`manifest.py:90`) scalp | `CrowdTopDivergenceFadeDetector` `detectors.py:183` — ln(crowd/top) robust-z 극단 `:222` → div·z 동부호로 side `:234-239` → BAR_FLOW `delta_z` 부호 flip `:256-267` → 방향성 반전봉 `:271` | `crowd_top_divergence`·`_z`(요구 `manifest.py:94-97`, 신선도 660/180 `:69-73`) · BAR_FLOW organ M15 `detectors.py:214` · `taker_buy_sell_ratio` = **기록 전용**(`:123-139,219,342`) | `crowd_z_below_threshold` **100%**(전일 1,116/1,116) · `rf3_z_threshold` 2.0 (`:221`) — 세션 §16-b:468 | opinion_anchor + structural_target; SL = ATR×1.30 `:279` **또는** 트리거 윅±0.10ATR 중 먼 쪽 `_stop_band :162-179` | 4 / −2.64 |
+| **RF4_funding_fade_scalp** | PASSIVE_OBSERVE(`manifest.py:62`, 강등 사유 `:60-61`) scalp | `FundingContrarianFadeDetector` `detectors.py:123` — funding 극단 `:175` ∧ 1h ADX<25 `:182-193` ∧ 1h EMA20/50 정렬 `:215/:224` ∧ RSI 과열 제외 `:217,226` | `funding_rate` **단 1개**(요구 `manifest.py:66-71`, 180/180) | `funding_below_threshold` **100%** · `rf4_funding_overheated` 0.0005 (`:174`) | opinion_anchor + `nearest_target_clearing_cost` 최근접 레벨 TP1 100% 청산(`blueprint.py:113-118,183-184`); SL = close±1.2ATR(`detectors.py:248-249`) | **0** |
+| **RF6_lsr_flat_funding_scalp** | PASSIVE_OBSERVE(`manifest.py:55`, 사유 `:53-54` "자인된 채굴 부분집합") scalp | `LsrFlatFundingFadeDetector` `detectors.py:106` — funding **평탄**(±5e-5) `:153-161` ∧ LSR 극단 `:163-171` ∧ 1h ADX<28 `:173-186` ∧ RSI `:198-220` | `long_short_ratio`(`manifest.py:60-71`, 660/180) + `funding_rate`(`:72-76`, 180/180) | `lsr_not_extreme` **100%** · `rf6_lsr_long_extreme` 2.5 / `_short_extreme` 0.4 (`:132-133`) | RF4와 동형(`blueprint.py:104-109,174-175`); SL = close±1.0ATR(`detectors.py:222-223`) | 1 / −1.49 |
+| **R_gex_reversal_scalp** | PASSIVE_OBSERVE, **style=day**(id는 scalp) | `GexExpiryPinFadeDetector` `detectors.py:202` — 만기 max-pain 대비 변위 `:321-324` ∧ 반전봉 ∧ 비패닉(2.0×ATR) ∧ 만기창 `:240-261` | `context.gamma_pin`(Deribit `GammaPinFact` — **외부 venue**, 부호 없는 max_pain/wall) `:219-238` + wall notional 스크린 `:263-284`; **바이낸스 포지셔닝 필드 소비 0** | `displacement_below_min` 29%(`gex_min_displacement_frac` 0.005 `:294-296`) · **50% = `gamma_pin_fact_missing`**(옵션체인 없는 심볼) | TP = **핀 밴드 자체**(`AnchorKind.GEX`, `blueprint.py:9-19`) — "다음 구조로 밀기" 구제책 없음, 비용 하한 직접 검사 | 4 / −1.36 |
+
+**정정**: DESIGN §6:145 는 A6 를 ④에 넣었으나 실코드로 **① 단독**(S08 확정, `research.md:148`). ④ = RF3·RF4·RF6·R 4종이고 `StrategyFamily.POSITIONING_FUNDING_IMBALANCE` 가 이를 잠근다(`manifest.py` 4곳: RF3:80·RF4:50·RF6:43 + R). **3/4 가 PASSIVE_OBSERVE** — 강제-ACTIVE 채점(`force_state`)이 없으면 리플레이에서 체결 0.
+
+---
+
+## 2. 포지셔닝 소스별 데이터 실재 — 생산자 → 스냅샷 필드 → 유효성 → 리플레이 재현
+
+| 소스 | 라이브 생산자(file:line) | 스냅샷 필드 / 정책 | 리플레이 재현 | 판정 |
+|---|---|---|---|---|
+| **funding rate** | `premium_index_fields` → `capture.py:273-274`; endpoint `/fapi/v1/premiumIndex`(`infra/market_data.py:23`) | `funding_rate`, 180/180 (`source_fields.py:232`) | **가능** — `transport.py:660-694` 가 markPriceKlines 종가 + 직전 fundingRate 를 와이어 premiumIndex 로 조립. 아카이브 `fundingRate` 월 파티션 60/60 complete(S02:64) | **DONE** |
+| **predicted funding / premium index** | 없음 — `lastFundingRate`(직전 정산)만 읽는다(`transport.py:666`) | — | 해당 없음 | **MISSING**(예측 펀딩·프리미엄 인덱스 축 부재) |
+| **index price / basis** | `index_price` 필드 상수 존재(`source_fields.py:99-101`), 정책 180/180(`:233`) | additive, CORE 밖 | **불가** — `transport.py:670-671` 이 `indexPrice`/`estimatedSettlePrice`/`interestRate` 를 "역사 소스 없음 → 지어내지 않고 생략". 아카이브 시리즈 5종에 index 계열 없음(`dataset.py:154-169`) | 라이브 **PARTIAL** / 리플레이 **MISSING** ← 리플레이 로그의 `index_price` missing_key 경고 원인 |
+| **OI (스냅샷)** | `open_interest_field` `capture.py:275`; `/fapi/v1/openInterest`(`market_data.py:26`) | `open_interest`, 180/180 (`source_fields.py:234`) | **가능** — metrics `sum_open_interest` → `/fapi/v1/openInterest`(`transport.py:53,899-912`, 라이브 완전일치 실측) | **DONE** |
+| **OI Δ (자체 축적)** | `app/flow_reader.py:418 oi_delta_z`(6h 창 롤링 robust-z `:69,226-229`) → 소비 `manage/flow_facts.py:354,417,512` | 08 관리 fact | 5분 격자 metrics 로 재구성 가능(창 워밍업 필요) | **DONE(배선)** |
+| **OI 히스토리(직접)** | Desk 만 `/futures/data/openInterestHist` 직접 호출(`scripts/ops/desk_data.py:5339`, 13×5m) ⚠️ DESIGN §5:133 의 `:4734` 는 **행번호 드리프트** | 봇 소비 0 | **거부** — `transport.py:73-74` 가 `HistoricalDatasetGap` 로 크게 거절(200 빈응답 위장 금지) | 봇 경로엔 **불필요**(metrics 로 커버) |
+| **LSR global (account)** | `positioning_fields` `binance_rest.py:933-997`(1 GET, D-2 중복 제거 `:938-947`) | `long_short_ratio` 660/180 (`source_fields.py:237`) | **가능** — `count_long_short_ratio`(`transport.py:54`) | **DONE** |
+| **LSR top (position)** | 같은 메서드 2번째 leg `:983-996` → 파생쌍 `_divergence_pair :999`(정렬 `:1029`, robust-z `:1043`, baseline=`rows[:-1]` 룩어헤드 규율 `binance_rest.py:894-904`) | `top_long_short_ratio`·`crowd_top_divergence(_z)` 660/180 (`:238-254`) | **가능** — `sum_toptrader_long_short_ratio`(`transport.py:55`) | **DONE** |
+| **LSR top (account) = 단위정합 쌍** | 상수만 존재(`source_fields.py:97-98`), `_divergence_pair` 가 인자로 받을 준비는 됨(`binance_rest.py:1006-1015`) — **호출자 0**. S02 가 라이브 요청 계획을 2-leg 로 **고정**(`binance_rest.py:938-939`) | `crowd_top_account_divergence(_z)` — **`_FIELD_POLICIES`(`source_fields.py:222-258`)에 미등록** | 아카이브 열 `count_toptrader_long_short_ratio` 존재하나 **라이브 미대조**(`transport.py:57-64`), S02 coverage 표는 complete(S02:63) | **PARTIAL — 생산자 준비·소비자 0.** S11 이 "단위 혼합 z"(account÷position)를 반증하려면 여기가 유일한 대조군 |
+| **taker buy/sell** | `taker_buy_sell_ratio_field` `capture.py:276` | 960/180 (`source_fields.py:255-257`) — 5m 버킷이 ~896s 까지 노화 | **가능** — `sum_taker_long_short_vol_ratio` @T(`transport.py:56`) | **DONE**(단 RF3 는 이미 기록 전용으로 강등) |
+| **liquidations (forceOrder)** | WS `!forceOrder@arr` → `ForceOrderCollector`(`binance_ws.py:209 start`, `:335-368 read`; 스로틀 = **검열된 하한** `:311-317`) → 분류기 `observe/cascade.py:1-70`(5M USDT ∧ 1m range ≥2×ATR15 ∧ 반전 마감) → 오버레이 `LIQUIDATION_CASCADE` | 오버레이(필드 아님). 4무기 전부 이 오버레이를 **차단 목록**에 둔다(RF3 `detectors.py:95`, RF6 `:69` 등) | **불가** — 아카이브 시리즈 5종에 없음(`dataset.py:163-169`) + 리플레이는 worker_group 을 돌리지 않아(`driver.py:143,983`) collector 미기동 → `read` 가 `DISCONNECTED`(`binance_ws.py:359-360`) → cascade `usable=False`(blind ≠ measured-quiet, `cascade.py:19-21`) | 라이브 **PARTIAL**(호스트 실측: 사건 없으면 무전송, DESIGN §1:33) / 리플레이 **MISSING** |
+| **Coinalyze 청산·LSR 이력** | 코드 전무(전 트리 grep `coinalyze` 0건) | — | — | **MISSING — 미도입**(DESIGN §5:133 "무료 키, 현행 미재확인") |
+| **options max-pain (R)** | 느린 macro worker → `gex_observations.sqlite3` → 스캔 레인 읽기(`app/bootstrap.py:1255-1262,1289`), 부호 없는 `GammaPinFact`(`gamma_fact.py:16,28,93-115`) | `context.gamma_pin` | **구조적 불가** — 리플레이 `base_path = runs_root/run_id`(`driver.py:784,817-819`) = 매 런 새 디렉터리 → 저널 0행 → 매 프레임 `gamma_pin_fact_missing`(`R/detectors.py:223-227`) | **라이브 전용.** R 은 아카이브로 검증 **불가** |
+
+**S11 이 금지선으로 삼을 것(§11 S11 행)**: ① `index_price`·cascade·gamma_pin 부재를 0/중립으로 채우지 않는다 — 각 소스는 이미 `usable=False + reason` 계약을 갖고 있다(`cascade.py:56-59`, `gamma_fact.py:28`) ② forceOrder 는 **검열된 하한**이므로 "청산 전수 관측"으로 가정 금지(`binance_ws.py:314-317`) ③ 소스 coverage 는 S02 의 필드별 manifest coverage(S02:57-100)를 인용하고 재발명하지 않는다.
+
+---
+
+## 3. 이벤트 단위 반증 인프라 — 무엇이 있고 무엇이 없나
+
+| 이벤트 축 | 현존 | file:line | S11 갭 |
+|---|---|---|---|
+| **펀딩 정산** | **있음** — `EventAxis.funding` 이 데이터셋이 실제 기록한 `fundingTime` 에서 좌표를 만들고(8h 상수 격자 아님) 드라이버가 봉 사이 틱으로 얹는다. 좌표 규약 = `T-1` → 실제 틱은 정확히 T(정산 노출 후, 룩어헤드 아님) | `P/replay/universe.py:129-139,263-283,285` | 라벨은 있으나 **"정산 전/후 N분 경로"를 재는 소비자가 없다** |
+| **KST 자정** | 있음(`EventAxis.midnight`) | `universe.py:135,282` | — |
+| **청산 캐스케이드** | 판정 fact 는 있으나(`LiquidationCascadeFact`) **이벤트 원장·좌표 없음**; 리플레이 재현 불가(§2) | `observe/cascade.py:52-70` | **F1 은 오프라인 반증 불가** — 라이브 수집 선행 |
+| **LSR/펀딩 극단 판독** | 이벤트 아님 — 프레임별 abstain 코드 + **마진 빈**으로만 존재(`near_miss_margin_json` 5빈, `relax_admits`) | 세션 §16-c:490-508 | 극단 판독을 사건으로 라벨링하는 층 부재 |
+| **사후 경로 측정** | ① 보유 중 MFE/`peak_favorable_r`·give-back·time-to-peak = `PositionExcursion`(`learn/excursion_stats.py:161,177,244`) ② 청산 **이후** markout peak/trough/offset/span(`learn/exit_review.py:331-349,888-900`) — 둘 다 **포지션 키**이지 이벤트 키가 아님 | | 이벤트 키 경로 측정 = **신설 필요** |
+| **반사실(counterfactual)** | 있음 — `root_kind`/`root_id` 가 **일반 키**이고 고정 지평·`UNEVALUABLE`(0 채움 금지)을 이미 계약한다 | `learn/counterfactual.py:1-6,36-38,87-115` | **여기가 S11 의 착지점**: `root_kind="funding_settlement"`/`"lsr_extreme"` 를 추가하면 새 평면 신설 없이 사건별 반사실이 된다 |
+| **PASSIVE 강제 채점** | 있음 — 번들 `force_state` 가 조립에서만 걸린다(리플레이 전용 분기 0) | `replay/driver.py:830-833` | RF4·RF6·R 을 "돈을 걸었다면"으로 채점하는 유일 경로 |
+
+**F1("청산은 추세 가속도도 만든다") 판정**: 오프라인 반증 **불가**(청산 테이프 없음). 유일한 정직한 경로 = ⓐ 라이브 forceOrder 버킷을 사건 원장으로 내구화 → ⓑ 사건별 t+1/5/15/60m 경로를 `counterfactual` 평면에 `UNEVALUABLE` 허용으로 적재 → ⓒ "반전 vs 가속" 2분류를 사건 수로 보고. **표본 축적 전 F1 무기화 금지**.
+
+---
+
+## 4. F2(펀딩·베이시스 회귀) 5년 아카이브 타당성
+
+| 구성요소 | 오프라인 가능? | 근거 |
+|---|---|---|
+| funding 시계열(8h 정산, 5년) | **예** | `dataset.py:161` 월 파티션; BTC 60/60·ETH/SOL/XRP 56/56 complete(S02:64,70,94,100) |
+| mark 가격(6TF) | **예** | `dataset.py:155`, 1m seed 1파티션만 partial(S02:60,134) |
+| **index/spot 가격 → basis(mark−index)** | **아니오** | 아카이브 시리즈 = klines·markPriceKlines·bookTicker·metrics·fundingRate **5종뿐**(`dataset.py:163-169`); 리플레이 premiumIndex 는 `indexPrice` 생략(`transport.py:670-671`) |
+| 포지셔닝 공변량(OI·LSR·taker) 5분 | **예** | metrics 1825/1825 complete 전 심볼(S02:63,69,93,99) |
+| 정산 시점 정렬 | **예** | `EventAxis.funding`(`universe.py:263-283`) |
+| 호가·체결 현실성 | 모델북 `MODELED` | bookTicker excluded(S02:62,134), `transport.py:85-98` |
+
+**결론**: F2 는 **"펀딩 축은 지금 오프라인 검증 가능, 베이시스 축은 불가"**로 쪼개야 한다(S09 의 F3 세션/서프라이즈 분리와 동형). 베이시스를 오프라인화하려면 아카이브에 `indexPriceKlines`(또는 `premiumIndexKlines`) 시리즈 존재 여부를 **먼저 실측 probe**해야 한다 — `dataset.py:17` 의 URL 규약 + 기존 404 실측 방식 그대로. 존재 여부는 현재 `미확인`(공식 리포 문서로 확인 실패). 없으면 F2-basis 는 **라이브 수집 선행**.
+
+---
+
+## 5. S08/S09 중복 인계 — 최소·식별자 보존 병합안
+
+| # | 잔존 중복 | 실측 위치 | 처분 |
+|---|---|---|---|
+| 1 | `_gated_field_value` **4벌** | RF3 `detectors.py:112` · RF4 `:103` · RF6 `:86` · **A6 `:94`**(패밀리 ①) | `strategy/primitives.py` 로 승격(S08 의 `close_referenced_stop_band` 선례 그대로). docstring 이 4벌 모두 동일 계약(게이트 통과 전제·무침묵폴백). **A6 는 ① 소유라 S09 와 경계 협의** |
+| 2 | `_body_band` **5벌** | RF3 `:154` · RF4 `:114` · RF6 `:97` · R `:159` · **RF1 `:81`**(패밀리 ②) | 동일 승격. RF1 포함 시 S09 범위 침범 → **④ 4벌만** 병합하고 RF1 은 후속으로 명시 기록 |
+| 3 | `_stop_band` | RF3 `:162`(ATR ∨ 윅 floor) · RF1 `:85`(밴드 엣지·윅) — **다른 위험거리** | S08 판정 유지 = **병합 대상 아님**(`research.md:771`). RF4/RF6 는 이미 `close_referenced_stop_band` 로 병합 완료 |
+| 4 | RF4 ≈ RF6 골격 | 극단 판정 필드(funding vs LSR) + 1h 조건(EMA쌍 vs 없음)만 다르고 나머지 동일 | **"무기 1개 + detector N" 변주로의 통합은 비권장**: `variant` 유일성 invariant 9 와 `cell_strategy_id` 계보(`learn/calibration.py:346`)가 끊긴다. 공유 골격은 primitives 헬퍼로만 |
+
+**동결 유지(S08 §2 확정)**: `strategy_id`·`blueprint_id`·`detector_id`·폴더명·`style`·**abstain 가드 코드명**(census 계보) · 다이얼 키.
+
+---
+
+## 6. 현행 ④ 거동을 잠그는 테스트
+
+| 테스트 | 잠그는 계약 |
+|---|---|
+| `T/strategy/test_rf3_crowd_fade.py`(**25 test**) | 필드 요구 전수 기권 `:233` · taker 버킷 **비게이트** `:243,503` · organ 부재 `:264` · 품질/신선도 `:287,301` · z 포함성 정확히 2σ `:363` · div·z 동부호 4케이스 `:381,397` · 흐름 flip 4방향 `:491` · 윅 floor 양측 `:594` · **마진 문장** `:701` |
+| `T/strategy/test_rf4_funding_fade.py`(**26**) / `test_rf6_lsr_flat_funding.py`(**22**) | 손계산 정확값 마진(RF4 0.0004/0.0005 · RF6 2.0/2.5·0.4/0.5, 세션 §16-c:500) + RF6 `lsr` 분모 가드(`detectors.py:170`) |
+| `T/strategy/test_r_gex_reversal.py`(**40**) | 통화 prefix 결속 · wall-only = `max_pain_unavailable` · 만기 하한/상한 · 비패닉 |
+| `T/observe/test_lsr_requirement_contract.py:107-169` | **5개 LSR 계열 필드 이름 전수** · 요구 등록이 워터마크를 끌고 캔들을 자른다 · optional stale = PARTIAL(불가 아님) |
+| `T/strategy/test_near_miss_trace.py:73,90,119,172,250` | 첫 사유만 마진 · 비유한 raise · 마진이 opinion 정체성에 미유입 · 가드 코드명 |
+| `T/strategy/test_weapon_manifest.py:556 WEAPON_FAMILY_ASSIGNMENT`, `:467,482,506,615,634` | (family, variant) 스냅샷·invariant 9·근거 상향 0 |
+| `T/strategy/test_promoted_parameters.py:120-131,134-176` | 승격 다이얼 리터럴 + **무기 파일 3종만** AST 스캔 → primitives 이동 시 커버리지 조용히 감소 |
+| `T/replay/test_transport.py` · `T/replay/test_dataset.py` | metrics 열↔경로 대응·필수 시리즈 거절 |
+| `T/observe/test_capture.py` · `T/app/test_flow_reader.py` | 포지셔닝 필드 조립·OI Δ 창 |
+
+---
+
+## 7. 권고 쓰기 집합 · 경계 · A+ 기준
+
+### 쓰기 집합 (S12·S06 in-flux 와 비중첩)
+
+| 허용 | 사유 |
+|---|---|
+| `P/weapons/{RF3,RF4,RF6,R}_*/detectors.py` · `.../manifest.py` | 커널·요구·다이얼 |
+| `P/strategy/primitives.py` | `_gated_field_value`/`_body_band` 승격 착지 |
+| `P/observe/source_fields.py` · `P/observe/sources/binance_rest.py` | 단위정합 쌍 배선 시 정책 등록 + 3rd leg (⚠️ S02 가 2-leg 로 고정 `:938-939` → **PM 판정 사안**) |
+| `P/learn/counterfactual.py` | `root_kind` 에 사건 축 추가 |
+| `T/auto_trade/{strategy,observe,learn}/**` | 위 전부의 회귀 |
+
+**🔴 직렬화 필수**: `P/weapons/{RF3,RF4,RF6,R}_*/blueprint.py` — S12 가 여기에 `execution_preference`(현 기본 `AGGRESSIVE_REQUIRED`, `P/scenario/models.py:100-113`)를 선언한다. **S11 은 S12 착륙 후에만** 이 4파일을 만지고, 그 전에는 `detectors.py`/`manifest.py` 만 만진다.
+**금지**: `P/replay/**`(S06) · `P/levels/**`(S06) · `P/observe/builder.py`(S06) · `P/entry/**`·`P/execution_costs.py`·`P/app/{fees,entry_execution,bootstrap}.py`·`P/risk/models.py`(S12) · `P/weapons/{A6,RF1}_*/detectors.py`(①②·S09) · 운영 데이터 `data/auto_trade_runtime/**`·`config/**`·`.env`·봇 재기동 · 실거래·서명·계정 코드 0.
+**파생 결과**: 리플레이 이벤트 축(청산 좌표) 신설은 `P/replay/universe.py` 잠금 때문에 **S11 에서 구현 불가** → 사건 축은 `learn/` 쪽에 두거나 S06 착륙 후 별도 슬라이스.
+
+### A+ 기준 (완료 게이트에서 항목별 자기채점)
+
+1. **가설별 소스 coverage % 명시** — F1·F2 와 4무기 각각에 대해 (소스 · 심볼 · 기간 · 필드) coverage 를 S02 표(S02:57-100) 형식으로 인용하고, 100% 아닌 축은 그 %를 그대로 쓴다. "대체로 있다" 0건.
+2. **관측 불능 = INCONCLUSIVE, 0 아님** — `index_price`·cascade·gamma_pin 부재 경로마다 산출이 `UNEVALUABLE`/`usable=False+reason` 으로 나오는 것을 **뮤테이션 테스트 1개씩**으로 증명(0/중립 채움이 들어가면 실패하는 테스트).
+3. **사건별 반사실 표** — 펀딩 정산(오프라인 가능)에 대해 사건 수 · 지평별 경로 · 부호 분해(반전/가속/무효)를 표로 낸다. 청산 사건은 표본 0 임을 **숨기지 않고** 0 으로 적고 "라이브 수집 선행"을 1줄로 명시(§3-O⑤ 숨김 금지).
+4. **census 마진 없는 다이얼 변경 0** — 바꾼 다이얼마다 (ⓐ 마진 빈 분포 ⓑ `relax_admits` 하한 ⓒ 통과를 실제로 만든 런 id)를 인용. RF3 z 2.0→1.6 기각(후보 +0, `research.md:819`) 과 동일 절차. 근거 없으면 **현행값 유지**.
+5. **A/B 는 S05 러너 통과 · INCONCLUSIVE 정상** — 최소 1개 비교가 `run_experiment` 의 4개 거절 검사를 통과하고 두 팔 모두 trial 원장에 기록된다. PASSIVE 3무기는 `force_state`(`driver.py:830-833`)로만 채점하고, 표본 부족이면 `INCONCLUSIVE` 를 그대로 낸다(성과 주장 0). **다이얼-only A/B 는 현 `_arm_script` 가 번들 축을 안 받아 막혀 있다**(S09 §4 갭1·2) — 그 갭이 여전하면 `run_one.py --bundle` 2런 + `paired_block_bootstrap` 경로와 그 한계를 명시.
+6. **식별자·계보 동결 증명** — `strategy_id|blueprint_id|detector_id|style=|abstain(` 변경 라인이 의도된 이동뿐임을 diff 로 인용, `test_promoted_parameters.py`·`test_near_miss_trace.py` 무수정 green.
+
+END_OF_S11_PREMAP
