@@ -646,8 +646,6 @@ def test_producer_key_removal_reaches_response_and_missing_renderer(
             "long_r": 0.0,
             "short_r": 0.0,
             "gross_r": 0.0,
-            "max_side_r": 2.0,
-            "max_gross_r": 3.0,
             "unit_cash": 100.0,
             "equity": 10_000.0,
             "claims": [],

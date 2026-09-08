@@ -137,12 +137,30 @@ allowed_notional = min(
 - SL 없음·NaN·side 반대 SL은 heat 0이 아니라 `UNKNOWN`이며 신규 risk를 차단한다.
 - 같은 reservation을 중복 계상하지 않도록 immutable reservation id로 deduplicate한다.
 
-### 5.2 상관·crowding
+### 5.2 상관·crowding (S07 구현 — R4 §2-c)
 
 - pairwise rho 임계 하나로 끝내지 않는다.
 - rolling correlation matrix는 PSD로 정규화하고 동일방향 cluster marginal risk를 계산한다.
+  → **구현**: `risk/joint_allocation.estimate_covariance` (동기 손익 → Ledoit-Wolf 수축 →
+  고유값 clipping PSD 투영), 평시/급변 두 창을 `conservative_covariance` 로 보수 채택.
 - cold start/unknown pair는 신규 risk에 보수적으로 처리한다.
+  → **구현**: 미측정 쌍의 상관은 지어내지 않고 `marginal_risk_charge` 에서 ρ=1(보수 방향)로,
+  추정 자체가 부재하면 배분은 독립 문제로 강등하고 그 **사유를 estimate.source 에 싣는다**.
 - binary rho deny는 2차 안전선이며 cluster risk budget이 1차다.
+- **동시 기회는 개별 Kelly 의 합이 아니다**: `max_r μᵀr − ½rᵀMr` (M = Σ̂ + μμᵀ) 을 비음수·자본·
+  깊이 제약 아래 푼다. 동일 ρ 5기회는 독립 가정 대비 `1/(1+4ρ)` 로 수축한다(ρ=0.8 → 0.2381,
+  `tests/auto_trade/risk/test_joint_allocation.py`).
+- **미측정 ≠ 측정된 음의 엣지**(R4 §15.4): 미졸업 셀은 μ 최적화 대상이 아니라 탐색 열(`explore`)로
+  자기 청구를 유지한다 — LCB 로 최적화하면 미측정 셀이 전멸한다. 그 열의 **정보가치 기반 크기**는
+  R4 §2-d(S15) 소관이며 S07 은 "지우지 않는다"까지다.
+- **폐기(S07)**: 구 3심볼 사전 선별(BTC 앵커 + RS 1위/최하)과 고정 2R/2R/3R 방향 예산. 둘 다
+  사이즈를 줄이지 않는 **멤버십 판정**이었고 R4 §2-c 항목 5 가 조건부 분포 입력형 배분으로
+  대체했다. 옛 규칙은 리플레이 A/B 비교 기준
+  `risk.joint_allocation.LegacyMembershipPolicy` 로만 남는다(라이브 조립은 생성하지 않는다).
+- **승인 결속**: 승인·예약은 `allocation_version` + `distribution_digest` 를 싣는다. 예약 cap
+  재적용은 그 배분으로 스코프되고(교차 배분 최솟값 ratchet 제거 — 신 배분은 구 예약을 이미
+  incumbent 로 계산했다), 부분체결 뒤 배분이 교체됐으면 잔여는 자동 승인되지 않는다
+  (`entry_fill_reallocation_required`).
 
 ### 5.3 reservations
 
@@ -202,7 +220,10 @@ RiskApproval:
 - [x] EdgeRiskPolicy와 after-all-multipliers hard ceiling — `edge_policy.py`·`engine.py:234-275`·`sizing.py:385-401`(양자화 후 최종) + 테스트
 - [~] open/pending/partial/blended aggregate heat — open+pending+blended 실재; **partial은 상태만 있고 생산자 0**(`PARTIALLY_CONSUMED` 세팅 지점 0건, `effect_store.py:4598` 자인)
 - [x] unknown stop/correlation/MMR fail-closed — `engine.py:170-183` 3축 deny + `test_engine.py:564,737,602`
-- [ ] PSD cluster marginal risk — 미구현: 문자열 cluster 맵만, rolling ρ 행렬·PSD 투영·`risk/correlation.py` 부재
+- [~] PSD cluster marginal risk — **S07 구현**: `risk/joint_allocation.py`(Ledoit-Wolf 수축 + Jacobi
+  고유값 clipping PSD 투영 + 제약 하 공동 배분 + `marginal_risk_charge` 로 04 arbiter 순차 차감
+  결합). **남은 것 = 측정된 cluster 맵**: `app/bootstrap.py:323` 은 여전히 전 심볼 단일 상수
+  `crypto-majors` 이므로 cluster heat 는 사실상 포트 전체 캡이다(Σ̂ 는 심볼쌍 축에서 실측한다)
 - [~] venue bracket-aware liquidation model — maintenance_amount 포함 isolated 탐색 실재(`liquidation.py:61-98`); multi-tier 배열/재선택 부재(단일 tier 스칼라)
 - [x] atomic reservation ledger + replay/CAS — `effect_store.py:1755` 3레코드 원자 prepare + `test_effect_store.py`(6+ 테스트)
 - [x] kill/daily loss/drawdown/reduce-only policy matrix — `engine.py:166-176` + reduce-only carve-out(`effect_store.py:5584-5629`) + 테스트

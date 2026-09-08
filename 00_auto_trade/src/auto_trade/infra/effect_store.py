@@ -1100,7 +1100,8 @@ class SqliteEffectStore:
                     expires_at TEXT,
                     residual_risk_cash REAL,
                     residual_notional REAL,
-                    residual_initial_margin REAL
+                    residual_initial_margin REAL,
+                    allocation_version TEXT
                 );
                 CREATE TABLE IF NOT EXISTS effect_approvals (
                     approval_id TEXT PRIMARY KEY,
@@ -1201,7 +1202,9 @@ class SqliteEffectStore:
                     approved_at TEXT,
                     prepared_at TEXT,
                     reference_price REAL,
-                    feasibility_digest TEXT
+                    feasibility_digest TEXT,
+                    allocation_version TEXT,
+                    distribution_digest TEXT
                 );
                 CREATE TABLE IF NOT EXISTS post_risk_dispositions (
                     semantic_digest TEXT PRIMARY KEY,
@@ -1668,11 +1671,30 @@ class SqliteEffectStore:
                     ("prepared_at", "TEXT"),
                     ("reference_price", "REAL"),
                     ("feasibility_digest", "TEXT"),
+                    # S07 (R4 §2-c): the joint allocation an ENTRY/ADD order was approved under, so
+                    # the FILL-time re-check can compare it against the allocation current at that
+                    # moment (the in-memory approval is not reconstructable after a crash-resume —
+                    # same constraint as ``read_approved_stop_price``). Legacy rows stay NULL, which
+                    # the reader reports as "no binding recorded", never as "verified".
+                    ("allocation_version", "TEXT"),
+                    ("distribution_digest", "TEXT"),
                 ):
                     if name not in fact_columns:
                         connection.execute(
                             f"ALTER TABLE execution_order_facts ADD COLUMN {name} {sql_type}"
                         )
+                reservation_columns = {
+                    row["name"]
+                    for row in connection.execute("PRAGMA table_info(risk_reservations)")
+                }
+                if "allocation_version" not in reservation_columns:
+                    # S07: the allocation a reservation was solved inside — RECORDED ONLY (the cap
+                    # re-application in ``prepare`` stays the pre-S07 unscoped MIN; see the note
+                    # there on why scoping it would loosen a hard safety line). Legacy rows stay
+                    # NULL, which reads as "solved outside an allocation context".
+                    connection.execute(
+                        "ALTER TABLE risk_reservations ADD COLUMN allocation_version TEXT"
+                    )
                 outbox_columns = {
                     row["name"]
                     for row in connection.execute("PRAGMA table_info(effect_outbox)")
@@ -4109,6 +4131,12 @@ class SqliteEffectStore:
             if existing_reservation is not None:
                 raise ApprovalConflict("reservation is already bound to another effect")
 
+            # S07 검수 반영 (quant #3·#4 / safety F5·F9): 예약 cap 재적용은 **구판 unscoped MIN**
+            # 그대로다. S07 초안은 이 MIN 을 ``allocation_version`` 으로 스코프해 "래칫 해소"를
+            # 주장했으나, 그것은 **하드 안전선의 완화**다 — 새 배분이 발행될 때마다 옛 예약의
+            # 캡이 비교 대상에서 빠져 승인 가능한 위험이 커질 수 있고, 배분 벡터가 예약 캡을
+            # 대체할 수 있다는 근거는 실측되지 않았다(그 재설계는 S15 소관). ``allocation_version``
+            # 은 **기록만** 한다(아래 INSERT) — 판정에는 닿지 않는다.
             group_row = connection.execute(
                 """
                 SELECT COALESCE(SUM(COALESCE(residual_risk_cash, risk_cash)), 0)
@@ -4202,8 +4230,8 @@ class SqliteEffectStore:
                     portfolio_risk_cap_cash, cluster_risk_cap_cash,
                     portfolio_margin_cap_cash, intent_id, intent_payload_digest,
                     symbol, side, correlation_cluster, risk_cash, notional,
-                    initial_margin, state, expires_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    initial_margin, state, expires_at, allocation_version
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     reservation.reservation_id,
@@ -4223,6 +4251,7 @@ class SqliteEffectStore:
                     reservation.initial_margin,
                     reservation.state.value,
                     reservation.expires_at.isoformat(),
+                    reservation.allocation_version or None,
                 ),
             )
             self._ensure_order_facts(
@@ -7233,6 +7262,28 @@ class SqliteEffectStore:
             return None
         value = float(row["leverage"])
         return value if math.isfinite(value) and value >= 1 else None
+
+    def read_allocation_binding(self, client_order_id: str) -> Optional[tuple]:
+        """``(allocation_version, distribution_digest)`` an order was approved under, or ``None``.
+
+        S07 (R4 §2-c). ``None`` means NO BINDING WAS RECORDED — a management / risk-reducing order,
+        an approval made outside an allocation context, or a row written before this column existed.
+        The fill-time re-check treats that as "nothing to compare", which is honest: it is neither
+        a match nor a mismatch, and inventing either would be a silent verdict on unseen evidence.
+        """
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT allocation_version, distribution_digest FROM execution_order_facts "
+                "WHERE client_order_id = ?",
+                (client_order_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        version = row["allocation_version"]
+        digest = row["distribution_digest"]
+        if not version or not digest:
+            return None
+        return (str(version), str(digest))
 
     def read_approved_order_kind(self, client_order_id: str) -> Optional[str]:
         """06 이 승인한 주문 종류(``OrderKind.value``) — durable fact row 에서 (maker E).
@@ -10588,6 +10639,10 @@ class SqliteEffectStore:
             order.reference_price,
             order.feasibility_digest,
         )
+        allocation_values = (
+            order.allocation_version or None,
+            order.distribution_digest or None,
+        )
         existing = connection.execute(
             "SELECT * FROM execution_order_facts WHERE client_order_id = ?",
             (order.client_order_id,),
@@ -10607,8 +10662,9 @@ class SqliteEffectStore:
                     initial_risk_cash, parent_client_order_id, close_reason,
                     planned_add_leg_id, source_decision_id, source_intent_id,
                     source_intent_digest, source_approval_id, source_reservation_id,
-                    approved_at, prepared_at, reference_price, feasibility_digest
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    approved_at, prepared_at, reference_price, feasibility_digest,
+                    allocation_version, distribution_digest
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 values
                 + (planned_add_leg_id,)
@@ -10621,7 +10677,8 @@ class SqliteEffectStore:
                 # ``available_at``. Live behaviour is unchanged: the default clock is the wall clock,
                 # which is already past the approval.
                 + (max(self._knowledge_clock(), order.approved_at).isoformat(),)
-                + provenance_values[6:],
+                + provenance_values[6:]
+                + allocation_values,
             )
             return
         actual = tuple(

@@ -89,6 +89,8 @@ class WatchTickReport:
     # the tick owner can persist them (``learn/watch_disposition``). ``defer_codes`` alone could
     # not say WHICH candidate the opportunity gate held — the only armed leg of the book sat in
     # ``market_view:not_selected`` for 3.5h with zero log lines and zero ledger rows (E-5 class).
+    # (That code no longer exists — S07 replaced the membership rule with ``allocation:*`` verdicts;
+    # the incident is kept verbatim because it is WHY this per-leg plane exists.)
     leg_dispositions: Tuple[LegDisposition, ...] = ()
 
     def __post_init__(self) -> None:
@@ -326,6 +328,11 @@ def run_scenario_watch_tick(
                     new_runtime,
                     expected_revision=stored_leg.runtime.revision,
                     intent=result.intent,
+                    # S07 (R4 §2-c): the allocation THIS candidate was admitted under, durable in
+                    # the same transaction as the CAS — the entry lane reads it back to bound 06's
+                    # sizing and to re-check a partial fill. A process-wide "latest allocation"
+                    # would hand that lane a solve this candidate was never in (S07 검수, Codex ②).
+                    allocation=admission.allocations.get(key),
                 )
                 if not applied:
                     events_conflicted += 1

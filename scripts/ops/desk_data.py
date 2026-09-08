@@ -188,8 +188,12 @@ GATE_REASON_KR = {
     "edge_capacity_unavailable": "기대값·용량 정보 없음",
     "risk_style_unconfigured": "스타일 리스크 미설정",
     # 2026-09-05 캠페인 3차 — 04 게이트 보류 코드(app/opportunity_gate.DEFER_*)와 06 신설 사유.
-    "market_view:not_selected": "시장관 유니버스 밖(BTC 고정 + 상대강도 롱/숏 선별)",
-    "market_view:exposure_budget": "방향 노출 예산 초과(롱/숏/합계 R 상한)",
+    # S07 (R4 §2-c): 공동 배분이 이 후보에 위험을 배정하지 않았다. 구 멤버십 코드 2종
+    # (``market_view:not_selected`` · ``market_view:exposure_budget``)을 대체한다 — "자격 없음"이
+    # 아니라 "지금 이 책에서는 다른 위험이 낫다"이므로 책이 바뀌면 즉시 다시 경쟁한다.
+    "allocation:zero_weight": "공동 배분이 위험 미배정(상관·비용 대비 기대값 열위)",
+    "allocation:capital_exhausted": "공유 자본 소진(더 나은 위험이 먼저 채움)",
+    "allocation:no_headroom": "후보 자체의 여유 없음(체결 깊이·용량 한도)",
     "strategy:not_entering": "강등 무기(관측 전용) 잔존 시나리오 — 진입 보류",
     "outbox_conflict": "같은 심볼 READY 의도가 점유 중",
     "arbiter_deferred": "기회 중재 보류(heat 격자)",
@@ -6890,8 +6894,6 @@ def market_view_payload(*, now: float | None = None) -> dict:
          for symbol, rank in ranks_raw.items()),
         key=lambda item: item["rank"],
     )
-    long_symbols = list(view.get("long_symbols") or [])
-    short_symbols = list(view.get("short_symbols") or [])
     anchor = view.get("anchor_symbol") or "BTCUSDT"
     age_s = _iso_age_seconds(view.get("tick_as_of"), now=now)
     reasons = [str(r) for r in (view.get("reasons") or [])]
@@ -6902,11 +6904,12 @@ def market_view_payload(*, now: float | None = None) -> dict:
         "bias_kr": _BIAS_KR.get(bias, bias),
         "anchor": anchor,
         "anchor_short": _short_symbol(anchor),
-        "selection_active": bool(view.get("selection_active")),
-        "long_symbols": long_symbols,
-        "short_symbols": short_symbols,
-        "long_short_names": [_short_symbol(s) for s in long_symbols],
-        "short_short_names": [_short_symbol(s) for s in short_symbols],
+        # S07: the three-symbol membership set is GONE (R4 §2-c item 5 replaced it with the joint
+        # allocation), so the card shows what the observation lane actually produces — a bias and a
+        # complete relative-strength ordering. ``inputs_active`` says whether those readings are
+        # usable; it is NOT "a universe was selected".
+        "inputs_active": bool(view.get("inputs_active")),
+        "rank_names": [item["short"] for item in ranks],
         "ranks": ranks,
         "symbols": [
             {
@@ -6914,8 +6917,7 @@ def market_view_payload(*, now: float | None = None) -> dict:
                 "short": _short_symbol(symbol),
                 "anchor": symbol == anchor,
                 "rank": ranks_raw.get(symbol),
-                "long": symbol in long_symbols,
-                "short_side": symbol in short_symbols,
+                "rank_of": len(ranks),
             }
             for symbol in SYMBOLS
         ],
@@ -6931,7 +6933,10 @@ def market_view_payload(*, now: float | None = None) -> dict:
 
 
 def market_view_for_symbol(symbol: str, *, now: float | None = None) -> dict:
-    """한 심볼의 시장관 멤버십 — 관찰 페이지 호가북 카드가 인용."""
+    """한 심볼의 시장관 READING — 관찰 페이지 호가북 카드가 인용.
+
+    S07: 멤버십(롱/숏 유니버스 소속)은 사라졌다. 남는 것은 그 심볼의 상대강도 순위와 앵커 여부다.
+    """
     view = market_view_payload(now=now)
     if not view.get("available"):
         return view
@@ -6943,8 +6948,6 @@ def market_view_for_symbol(symbol: str, *, now: float | None = None) -> dict:
         "rank": None if member is None else member["rank"],
         "rank_of": len(view["ranks"]),
         "anchor": bool(member and member["anchor"]),
-        "long": bool(member and member["long"]),
-        "short_side": bool(member and member["short_side"]),
         "age_s": view["age_s"],
         "stale": view["stale"],
     }
@@ -7036,11 +7039,13 @@ def _runtime_tuning_value(key: str, default: float) -> float:
 
 def exposure_from_claims(
     claims: list[dict], *, equity: float, unit_risk_fraction: float,
-    max_side_r: float, max_gross_r: float,
 ) -> dict:
-    """청구(방향·risk_cash) → 방향별 R(기준 트레이드 배수) — 04 게이트와 같은 산식(순수 함수).
+    """청구(방향·risk_cash) → 방향별 R(기준 트레이드 배수) — 순수 함수.
 
-    ``observe/market_view.side_exposure`` 를 화면에서 재구성한 것: R = risk_cash / (equity × unit).
+    S07 (R4 §2-c): 고정 2R/2R/3R 상한은 **폐기**됐다(공동 배분이 대체). 그래서 이 함수는 더 이상
+    "상한 대비 여유"를 계산하지 않고 **책이 지금 얼마나 걸고 있나**만 말한다 — 화면이 없는 상한을
+    남겨두면 대표님이 존재하지 않는 게이트를 보게 된다(§3-O①: 생산자가 바뀌면 소비자도 바뀐다).
+    R = risk_cash / (equity × unit).
     """
     if not (isinstance(equity, (int, float)) and math.isfinite(equity) and equity > 0):
         return {"available": False, "reason": "자본(equity)이 양수 유한값이 아님"}
@@ -7059,24 +7064,18 @@ def exposure_from_claims(
         "long_r": round(long_r, 3),
         "short_r": round(short_r, 3),
         "gross_r": round(long_r + short_r, 3),
-        "max_side_r": max_side_r,
-        "max_gross_r": max_gross_r,
-        "long_headroom_r": round(max_side_r - long_r, 3),
-        "short_headroom_r": round(max_side_r - short_r, 3),
-        "gross_headroom_r": round(max_gross_r - long_r - short_r, 3),
-        "breached": long_r > max_side_r or short_r > max_side_r or (long_r + short_r) > max_gross_r,
         "claims": claims,
     }
 
 
 def exposure_budget_payload(reader) -> dict:
-    """살아 있는 방향 노출(포지션 + 활성 예약)을 04 게이트의 R 단위로 — 대표님 승인 상한 대비.
+    """살아 있는 방향 노출(포지션 + 활성 예약)을 04 게이트의 R 단위로 — 관측 전용(S07: 상한 없음).
 
     청구 산식은 봇과 같다: 포지션 = 수량 × |mark − 스톱|(mark 기준 risk_cash; mark/스톱이 없으면
     진입 시 risk_cash 로 대체하고 ``basis`` 에 적는다), 예약 = ``risk_reservations.risk_cash``
-    (활성 상태만). R 단위 = ``max(RiskLimits.style_base_r)``, 상한 = 코드 기본값 + 튜닝 파일 override.
+    (활성 상태만). R 단위 = ``max(RiskLimits.style_base_r)``. 고정 상한은 S07 에서 폐기됐고, 지금
+    노출을 제약하는 것은 06 의 공동 배분 + heat 이다.
     """
-    from auto_trade.observe.market_view import DEFAULT_MAX_GROSS_R, DEFAULT_MAX_SIDE_R
     from auto_trade.risk.models import RiskLimits
 
     claims: list[dict] = []
@@ -7142,8 +7141,6 @@ def exposure_budget_payload(reader) -> dict:
         claims,
         equity=equity,
         unit_risk_fraction=max(float(v) for v in limits.style_base_r.values()),
-        max_side_r=_runtime_tuning_value("market_view.max_side_r", DEFAULT_MAX_SIDE_R),
-        max_gross_r=_runtime_tuning_value("market_view.max_gross_r", DEFAULT_MAX_GROSS_R),
     )
     result["equity_source"] = equity_source
     result["basis_kr"] = " · ".join(
@@ -7151,7 +7148,10 @@ def exposure_budget_payload(reader) -> dict:
         if n
     ) or "포지션 청구 없음"
     result["reservation_count"] = sum(1 for c in claims if c["kind"] == "reservation")
-    result["source"] = "v3_account 포지션 + runtime.risk_reservations(활성) · 산식 = observe/market_view.side_exposure"
+    result["source"] = (
+        "v3_account 포지션 + runtime.risk_reservations(활성) · 관측 전용 "
+        "(S07: 고정 R 상한 폐기, 제약은 risk/joint_allocation + heat)"
+    )
     return result
 
 

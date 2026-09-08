@@ -253,16 +253,16 @@ async function loadBrief() {
     const obCell = (ob && ob.available && isNum(ob.bid_share_pct))
       ? `<div class="obi-bar" role="img" aria-label="${s} 매수 ${Number(ob.bid_share_pct).toFixed(0)}%"><i class="bid" style="width:${Number(ob.bid_share_pct).toFixed(1)}%"></i><i class="ask" style="width:${(100 - Number(ob.bid_share_pct)).toFixed(1)}%"></i></div>`
       : `<span class="sub">${MISSING_DISPLAY} · ${esc((ob && (ob.reason_kr || ob.reason)) || (tradeFail ? '매매 표면 미확인' : '호가 미확인'))}</span>`;
+    // S07: 진입 유니버스 배지 없음 — 앵커 표시와 상대강도 순위만이 실제 READING 이다.
     const uni = (mvs.anchor ? '<span class="sub">앵커</span>' : '') +
-      (mvs.long ? '<span class="chip r">롱</span>' : '') + (mvs.short_side ? '<span class="chip f">숏</span>' : '') +
-      (isNum(mvs.rank) ? `<span class="sub">RS ${mvs.rank}</span>` : (mvB.available && !mvs.anchor ? '<span class="sub">선별 밖</span>' : ''));
+      (isNum(mvs.rank) ? `<span class="sub">RS ${mvs.rank}/${mvs.rank_of ?? MISSING_DISPLAY}</span>` : '');
     return `<div class="tape-row"><span class="sym">${s}</span>` +
       `<span class="px">${isNum(c.last) ? num(c.last, Number(c.last) >= 100 ? 1 : 4) : MISSING_DISPLAY} <span class="${chg > 0 ? 'r' : (chg < 0 ? 'f' : 'sub')}">${isNum(chg) ? pct(chg) : ''}</span></span>` +
       `<div class="tape-ob">${obCell}</div><span class="uni">${uni || `<span class="sub">${MISSING_DISPLAY}</span>`}</span></div>`;
   }).join('');
   const tapeCard = `<div class="card t2"><h3>코어 5 테이프 <span class="note">가격·24h · 호가 압력 ±10bp · 시장관 ${mvB.available ? esc(mvB.bias_kr) : MISSING_DISPLAY}</span>` +
     `<a class="chip grow" href="#opportunity" style="margin-left:auto">시장관 →</a></h3>${tapeRows}` +
-    `<div class="fnote">바 = 매수 vs 매도 명목(±10bp) · RS = BTC 대비 상대강도 순위 · 롱/숏 = 이 틱의 진입 유니버스</div></div>`;
+    `<div class="fnote">바 = 매수 vs 매도 명목(±10bp) · RS = BTC 대비 상대강도 순위(06 이 조건부 입력으로 소비)</div></div>`;
   const todayLeft = tapeCard + btcCard + cryptoCard + catalystCard + usCard + aiCard + cohortCard;
 
   const news = ((m.news) || []).slice(0, 5).map(n0 =>
@@ -390,8 +390,9 @@ function renderOrderBookCard(j) {
   const ob = j.order_book || {};
   const mv = j.market_view || {};
   const mvLine = mv.available
-    ? `<div class="kv"><span class="k">시장관</span><span class="v sm">${esc(mv.bias_kr || '')}${mv.anchor ? ' · 앵커(BTC)' : (isNum(mv.rank) ? ` · 상대강도 ${mv.rank}/${mv.rank_of}` : '')}` +
-      `${mv.long ? ' · <span class="r">롱 유니버스</span>' : ''}${mv.short_side ? ' · <span class="f">숏 유니버스</span>' : ''}${(!mv.long && !mv.short_side && !mv.anchor) ? ' · 선별 밖' : ''}</span></div>`
+    // S07: 유니버스 소속 배지는 사라졌다(R4 §2-c 가 멤버십 규칙을 폐기) — 남는 READING 은 앵커
+    // 여부와 상대강도 순위뿐이고, 그 심볼을 실제로 막았는지는 기회 타임라인의 defer 사유가 말한다.
+    ? `<div class="kv"><span class="k">시장관</span><span class="v sm">${esc(mv.bias_kr || '')}${mv.anchor ? ' · 앵커(BTC)' : (isNum(mv.rank) ? ` · 상대강도 ${mv.rank}/${mv.rank_of}` : '')}</span></div>`
     : `<div class="kv"><span class="k">시장관</span><span class="v sub">${MISSING_DISPLAY} · ${esc(mv.reason || '미확인')}</span></div>`;
   if (!ob.available || !isNum(ob.bid_share_pct)) {
     setIfChanged('side-orderbook', `<div class="card t2"><h3>호가북 ±10bp <span class="note">불균형 census</span></h3>
@@ -1060,12 +1061,12 @@ function mountTv(tvSymbol) {
 function opportunityMarketContext(mv) {
   if (!mv || mv.available === false) return `<div class="line missing">${MISSING_DISPLAY} · ${esc((mv && mv.reason) || '시장관 미확인')}</div>`;
   const ranks = (mv.ranks || []).map(r => `<span class="chip">${esc(r.short)} ${esc(r.rank)}</span>`).join(' ');
-  const longNames = (mv.long_short_names || []).map(x => `<span class="chip r">${esc(x)}</span>`).join(' ');
-  const shortNames = (mv.short_short_names || []).map(x => `<span class="chip f">${esc(x)}</span>`).join(' ');
+  // S07: 롱/숏 유니버스 칩은 폐기된 멤버십의 표시였다. 이 카드가 이제 말하는 것은 06 이 조건부
+  // 입력으로 소비하는 READING 그 자체 — 편향과 전체 상대강도 순서 — 이고, 그 심볼이 실제로
+  // 진입했는지/막혔는지는 아래 타임라인의 배분 사유가 말한다.
   return `<div class="line"><b>${esc(mv.bias_kr || '')}</b> <span class="sub">BTC 편향 · rev ${mv.revision ?? MISSING_DISPLAY}</span></div>` +
-    `<div class="line"><span class="sub">롱 유니버스</span> ${longNames || '비어 있음'}</div>` +
-    `<div class="line"><span class="sub">숏 유니버스</span> ${shortNames || '비어 있음'}</div>` +
-    `<div class="line"><span class="sub">상대강도</span> ${ranks || MISSING_DISPLAY}</div>`;
+    `<div class="line"><span class="sub">상대강도(강→약)</span> ${ranks || MISSING_DISPLAY}</div>` +
+    `<div class="line"><span class="sub">읽기 가능</span> ${mv.inputs_active ? '예' : '아니오 — 조건부 조정 미적용'}</div>`;
 }
 async function loadOpportunityDecision() {
   const host = $('opportunity-decision'); if (!host) return;

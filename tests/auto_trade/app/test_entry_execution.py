@@ -35,6 +35,7 @@ from auto_trade.infra.scenario_store import (
 )
 from auto_trade.observe.models import BookLevel, OrderBookSnapshot
 from auto_trade.observe.sources.binance_rest import BookTickerQuote
+from auto_trade.risk.joint_allocation import AllocationBinding
 from auto_trade.risk.models import (
     PositionRisk,
     ReservationState,
@@ -134,6 +135,9 @@ class _FlakyConsumeStore:
 
     def read_leg(self, scenario_id, leg_id):
         return self.inner.read_leg(scenario_id, leg_id)
+
+    def read_allocation_stamp(self, intent_id):
+        return self.inner.read_allocation_stamp(intent_id)
 
     def mark_consumed(self, intent_id):
         self.consume_calls += 1
@@ -401,21 +405,34 @@ def _adverse_execution_book(received_at: datetime = NOW) -> OrderBookSnapshot:
     )
 
 
-def _seed_ready_intent(path, intent) -> None:
+#: A stamp that is PRESENT but never binds: the R it grants is orders above anything this
+#: fixture's equity can size, so a test that is not about the ceiling gets the pre-S07 sizing
+#: while still looking like a real gate-admitted row (which always carries its solve's identity —
+#: S07 검수 R2: an intent with NO stamp is now deferred, not sized without a ceiling).
+_NON_BINDING_ALLOCATION = AllocationBinding("alloc-seed", "dist-seed", allocated_r=1e9)
+
+
+def _seed_ready_intent(path, intent, allocation=_NON_BINDING_ALLOCATION) -> None:
     with sqlite3.connect(path) as connection:
         connection.execute(
-            "INSERT INTO intents (intent_id, intent_json, state, created_at) "
-            "VALUES (?, ?, ?, ?)",
+            "INSERT INTO intents (intent_id, intent_json, state, created_at, "
+            "allocation_version, distribution_digest, allocated_r) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
                 intent.intent_id,
                 serialize_intent(intent),
                 INTENT_READY,
                 intent.created_at.isoformat(),
+                None if allocation is None else allocation.allocation_version,
+                None if allocation is None else allocation.distribution_digest,
+                None if allocation is None else float(allocation.allocated_r),
             ),
         )
 
 
-def _seed_scenario_handoff(store, candidate, intent) -> None:
+def _seed_scenario_handoff(
+    store, candidate, intent, allocation=_NON_BINDING_ALLOCATION
+) -> None:
     assert candidate.scenario_id == intent.scenario_id
     store.write_candidate(candidate)
     for revision, kind in enumerate(
@@ -442,6 +459,7 @@ def _seed_scenario_handoff(store, candidate, intent) -> None:
             advanced,
             expected_revision=current.revision,
             intent=intent if kind is EntryEventType.INTENT_EMITTED else None,
+            allocation=allocation if kind is EntryEventType.INTENT_EMITTED else None,
         )
 
 
@@ -494,6 +512,15 @@ def _build(
     # E-2: BAND_DRIFTED 연속 보류 상한. ``None`` = consumer 기본값(3) — 기존 전 호출자
     # 는 byte-identical.
     band_drift_max_holds=None,
+    # S07: the allocation THIS candidate was admitted under, written by the real
+    # ``apply_leg_event`` handoff (never by SQL injection into the row). ``None`` seeds a row with
+    # NO stamp — which the entry lane now defers (S07 검수 R2).
+    allocation=_NON_BINDING_ALLOCATION,
+    # S07: the CURRENT published allocation the fill-time re-check compares against. ``None``
+    # mirrors production on the tick right after admission — the gate publishes the solve it just
+    # made, so the live binding EQUALS the intent's own stamp and the re-check finds no drift.
+    # A test that wants drift publishes a different one (see ``_reallocation_verdict``).
+    allocation_binding_reader=None,
 ):
     path = tmp_path / "entry-exec.sqlite3"
     intent = _intent() if intent is None else intent
@@ -503,9 +530,9 @@ def _build(
     real_scenario_store = SqliteScenarioStore(path)
     ownership_store = SqliteOwnershipStore(path)
     if seed_intent and not seed_via_scenario:
-        _seed_ready_intent(path, intent)
+        _seed_ready_intent(path, intent, allocation)
     elif seed_intent:
-        _seed_scenario_handoff(real_scenario_store, _scenario(), intent)
+        _seed_scenario_handoff(real_scenario_store, _scenario(), intent, allocation)
 
     # Prime the durable authority to the versions the approval will carry so claim's
     # durable re-read clears (unless the test explicitly trips the kill).
@@ -536,6 +563,11 @@ def _build(
         limits=limits if limits is not None else RiskLimits(),
         charter_book=charter_book,
         lease_owner_id="executor-entry",
+        allocation_binding_reader=(
+            allocation_binding_reader
+            if allocation_binding_reader is not None
+            else (None if allocation is None else (lambda: allocation))
+        ),
         taker_fee_rate=_TAKER_FEE_RATE,
         latency_adverse_move_bps=_LATENCY_ADVERSE_MOVE_BPS,
         **(
@@ -3052,3 +3084,333 @@ def test_a_realized_fill_does_not_pay_the_entry_latency_twice(tmp_path) -> None:
     )
     assert realized.verdict is GeometryVerdict.FEASIBLE
     assert realized.net_reward_quote == pytest.approx(0.004925006, abs=1e-9)
+
+
+# ── S07 (R4 §2-c): a partial fill may not ride a REPLACED joint allocation ──────────────
+#
+# R4: "상관을 반영한 배분에서는 한쪽 수량만 줄이는 것이 항상 위험 감소가 아닙니다. 헤지의 한쪽만
+# 체결되거나 취소되면 공동 위험이 커질 수 있습니다." A joint allocation solves a VECTOR — each leg's
+# size is only correct given the others — so the residual of a partial fill is authorized by the
+# solve it was approved under, and by no other. These lock the four states R4 names, including the
+# two that must NOT be refused (a refusal that fires too widely is a supply outage, not a guard).
+
+
+def _reallocation_verdict(
+    harness, *, approved, current, filled, requested=1.0
+):
+    """Drive ``_reallocation_reason`` with a durable approved binding and a live current one."""
+    from auto_trade.risk import joint_allocation as ja
+
+    with sqlite3.connect(harness.path) as connection:
+        # ``approved=None`` = the order row carries NO binding at all (a management-path order or a
+        # legacy row) — it must be WRITTEN as absent, because the harness now seeds every intent
+        # with its gate stamp and the approval propagates that onto the order row.
+        connection.execute(
+            "UPDATE execution_order_facts SET allocation_version = ?, "
+            "distribution_digest = ? WHERE client_order_id = ?",
+            (
+                None if approved is None else approved[0],
+                None if approved is None else approved[1],
+                harness.client_order_id,
+            ),
+        )
+    holder = ja.AllocationBindingHolder()
+    if current is not None:
+        holder.publish(ja.AllocationBinding(current[0], current[1]))
+    # The pipeline owns an INJECTED seam, so one test cannot publish an allocation another test
+    # then compares against (S07 검수, Codex ② — the module global is gone).
+    harness.pipeline._allocation_binding_reader = holder.latest
+    return harness.pipeline._reallocation_reason(
+        harness.intent,
+        harness.client_order_id,
+        filled_quantity=filled,
+        requested_quantity=requested,
+    )
+
+
+def test_a_partial_fill_under_a_replaced_allocation_is_abandoned(tmp_path) -> None:
+    """THE R4 case: the residual is not authorized by a solve that no longer describes the book."""
+    harness = _build(tmp_path, depth_books=[_deep_book(), _thin_book()])
+    harness.pipeline.run_once(NOW)
+    reason = _reallocation_verdict(
+        harness, approved=("alloc-v1", "dist-1"), current=("alloc-v2", "dist-2"), filled=0.5
+    )
+    assert reason == "entry_fill_reallocation_required"
+
+
+def test_a_partial_fill_under_the_same_allocation_still_fills(tmp_path) -> None:
+    """A smaller same-direction fill is INSIDE the solve — the allocator's cap bounds it from above.
+
+    Refusing this would abandon every ordinary thin-book partial, which is a supply outage rather
+    than a correlation guard.
+    """
+    harness = _build(tmp_path, depth_books=[_deep_book(), _thin_book()])
+    harness.pipeline.run_once(NOW)
+    reason = _reallocation_verdict(
+        harness, approved=("alloc-v1", "dist-1"), current=("alloc-v1", "dist-1"), filled=0.5
+    )
+    assert reason is None
+
+
+def test_a_partial_fill_with_no_recorded_binding_is_not_treated_as_stale(tmp_path) -> None:
+    """"기록 없음" is not "낡음".
+
+    A management-path order, a legacy row, or a tick whose allocation could not be published carries
+    no binding. Turning that absence into an abandonment would convert a bookkeeping gap into a
+    supply outage — the §3-O② failure in the other direction.
+    """
+    harness = _build(tmp_path, depth_books=[_deep_book(), _thin_book()])
+    harness.pipeline.run_once(NOW)
+    assert _reallocation_verdict(
+        harness, approved=None, current=("alloc-v2", "dist-2"), filled=0.5
+    ) is None
+
+
+def test_a_partial_fill_with_no_live_allocation_is_abandoned_not_assumed_current(tmp_path) -> None:
+    """The paired-leg / cancel state: the book moved and NOTHING is currently allocated.
+
+    An absent current allocation is not agreement with the approved one — ``AllocationBinding.matches``
+    returns False for ``None`` on purpose. Assuming "no news is the same news" is precisely how a
+    half-filled hedge would ride an allocation that no longer exists.
+    """
+    harness = _build(tmp_path, depth_books=[_deep_book(), _thin_book()])
+    harness.pipeline.run_once(NOW)
+    assert _reallocation_verdict(
+        harness, approved=("alloc-v1", "dist-1"), current=None, filled=0.5
+    ) == "entry_fill_reallocation_required"
+
+
+def test_the_single_shot_fill_path_is_not_armed_by_the_reallocation_recheck(tmp_path) -> None:
+    """S07 검수 (quant #11): 5s 마다 갱신되는 배분 버전으로 **단발 체결**을 버리지 않는다.
+
+    ``allocation_version`` 은 게이트 tick 마다 다시 풀리므로 "승인 이후 배분이 바뀌었다"는 거의 항상
+    참이다. X6 단발 경로에서 이 재검이 걸리면 잔여가 방면되는 것이 아니라 **체결 전체가 폐기**되고
+    그 다리는 이후 아무도 채워주지 않는다 — 얇은 호가 부분체결이 거의 전부 사라진다. R4 가 요구하는
+    것은 **잔여의 승인**을 옛 배분으로 자동 처리하지 말라는 것이고, 잔여를 실제로 주는 경로는
+    passive→taker top-up 하나다. 그래서 재검은 그 경로에서만 무장한다.
+    """
+    harness = _build(tmp_path, depth_books=[_deep_book(), _thin_book()])
+    harness.pipeline.run_once(NOW)
+    with sqlite3.connect(harness.path) as connection:
+        connection.execute(
+            "UPDATE execution_order_facts SET allocation_version = ?, "
+            "distribution_digest = ? WHERE client_order_id = ?",
+            ("alloc-v1", "dist-1", harness.client_order_id),
+        )
+    from auto_trade.risk import joint_allocation as ja
+
+    holder = ja.AllocationBindingHolder()
+    holder.publish(ja.AllocationBinding("alloc-v2", "dist-2"))
+    harness.pipeline._allocation_binding_reader = holder.latest
+    # Single-shot shape: the caller states no ORDER-level fill state, so the check is not armed.
+    assert harness.pipeline._fill_time_gate_reason(
+        harness.intent,
+        harness.client_order_id,
+        average_price=float(harness.intent.entry_band.reference),
+        filled_quantity=0.5,
+        requested_quantity=1.0,
+        now=NOW,
+        book=harness.pipeline._shadow_book(
+            harness.intent.symbol,
+            harness.pipeline._book_source.depth(harness.intent.symbol, 100),
+        ),
+    ) != "entry_fill_reallocation_required"
+    # Top-up shape: the same stale allocation IS refused.
+    assert (
+        harness.pipeline._reallocation_reason(
+            harness.intent,
+            harness.client_order_id,
+            filled_quantity=0.5,
+            requested_quantity=1.0,
+        )
+        == "entry_fill_reallocation_required"
+    )
+
+
+def test_the_approval_binding_reaches_the_durable_order_facts(tmp_path) -> None:
+    """승인 결속 E2E: the stamp travels intent -> 06 approval -> order -> durable row.
+
+    S07 검수 (Codex ② / safety F11): the first cut was only exercised by writing the columns with
+    SQL, so nothing proved the LIVE path ever produced a non-empty binding — and it did not (the
+    approval read a process-wide ``latest()`` that no test ever published into). Here the stamp is
+    written by the real ``apply_leg_event`` handoff the 04 gate uses, and the assertion is that a
+    NON-EMPTY binding comes back out of ``execution_order_facts``.
+
+    An in-memory approval is not reconstructable after a crash-resume, so a binding that never
+    reached the row would make the whole fill-time re-check silently inert.
+    """
+    from auto_trade.risk.joint_allocation import AllocationBinding
+
+    stamp = AllocationBinding("alloc-live-1", "dist-live-1", allocated_r=4.0)
+    harness = _build(
+        tmp_path,
+        depth_books=[_deep_book(), _deep_book()],
+        seed_via_scenario=True,
+        allocation=stamp,
+    )
+    harness.pipeline.run_once(NOW)
+    assert harness.effect_store.read_allocation_binding(harness.client_order_id) == (
+        "alloc-live-1",
+        "dist-live-1",
+    )
+
+
+def _reservation_row(path, intent_id: str):
+    with sqlite3.connect(path) as connection:
+        connection.row_factory = sqlite3.Row
+        row = connection.execute(
+            "SELECT notional, risk_cash FROM risk_reservations WHERE intent_id = ?",
+            (intent_id,),
+        ).fetchone()
+    return None if row is None else (row["notional"], row["risk_cash"])
+
+
+def test_an_unreadable_allocation_stamp_defers_instead_of_lifting_the_ceiling(tmp_path) -> None:
+    """S07 검수 R2 (Codex S1 반례): 스탬프 **판독 실패**가 상한을 풀어 승인 수량을 키웠다.
+
+    구 ``_allocation_stamp`` 는 읽기 예외를 삼키고 ``None`` 을 돌려줬고, 06 은 ``None`` 을 "상한
+    없음"으로 읽는다 — 배분이 절반으로 묶어 둔 승인 명목가가 판독 실패 한 번으로 두 배가 됐다.
+    증거 판독 실패는 완화 사유가 될 수 없다(승인 수량 불증가): fail-closed 로 그 틱을 보류하고,
+    다음 틱에 읽히는 스탬프로 다시 경쟁한다.
+    """
+    from auto_trade.risk.joint_allocation import AllocationBinding
+
+    unit_cash = _portfolio().equity * max(RiskLimits().style_base_r.values())
+    baseline_dir = tmp_path / "baseline"
+    baseline_dir.mkdir()
+    baseline = _build(baseline_dir, seed_via_scenario=True)
+    baseline.pipeline.run_once(NOW)
+    unbounded = _reservation_row(baseline.path, baseline.intent.intent_id)
+    assert unbounded is not None
+    half_r = (unbounded[1] / unit_cash) / 2.0
+
+    faulted_dir = tmp_path / "faulted"
+    faulted_dir.mkdir()
+    harness = _build(
+        faulted_dir,
+        seed_via_scenario=True,
+        allocation=AllocationBinding("alloc-1", "dist-1", allocated_r=half_r),
+    )
+
+    def _boom(intent_id):
+        raise RuntimeError("stamp read failed")
+
+    harness.pipeline._scenario_store.read_allocation_stamp = _boom
+    report = harness.pipeline.run_once(NOW)
+    # The ceiling is not lifted — and the half-sized approval it bounded is not published either.
+    assert _reservation_row(harness.path, harness.intent.intent_id) is None
+    assert report.filled == 0
+    assert report.consumed == 0
+    assert report.deferred == 1
+
+
+def test_an_intent_with_no_allocation_stamp_is_deferred_not_sized_without_a_ceiling(
+    tmp_path,
+) -> None:
+    """S07 검수 R2 (Codex S1): 결속 없는 승인은 **게이트를 거치지 않은 후보**의 승인이다.
+
+    라이브에서 READY outbox 행은 전부 04 기회 게이트의 ``apply_leg_event`` 가 자기 배분 스탬프와
+    **한 트랜잭션**으로 쓴다. 스탬프가 없는 행은 그 배분에 들어간 적이 없는 후보이고, 그것을
+    "상한 없음"으로 통과시키면 공동 배분을 우회하는 경로가 된다 — 계측만 남기고 통과시키지 않는다.
+    """
+    harness = _build(tmp_path, seed_via_scenario=True, allocation=None)
+    report = harness.pipeline.run_once(NOW)
+    assert _reservation_row(harness.path, harness.intent.intent_id) is None
+    assert report.filled == 0
+    assert report.consumed == 0
+    assert report.deferred == 1
+
+
+def test_a_topped_up_order_is_re_checked_even_when_the_residual_completes_it(tmp_path) -> None:
+    """S07 검수 R2 (Codex S1 반례): 0.4 체결 + 잔여 0.6 을 **합산**해 넘기면 완결로 읽혀 면제됐다.
+
+    재검이 무장되는 경로는 passive->taker top-up 하나뿐이고, 그 경로의 주문은 정의상 **이미 부분
+    체결된** 주문이다. 잔여가 주문을 완결시킨다는 사실은 "그 벡터 그대로 한 번에 채워졌다"는 뜻이
+    아니다 — 완결로 면제하면 배분이 교체된 뒤의 잔여가 결속 조회 없이 통과한다.
+    """
+    harness = _build(tmp_path, depth_books=[_deep_book(), _thin_book()])
+    harness.pipeline.run_once(NOW)
+    # 0.4 already filled under alloc-v1; the residual 0.6 completes the order under alloc-v2.
+    assert _reallocation_verdict(
+        harness,
+        approved=("alloc-v1", "dist-1"),
+        current=("alloc-v2", "dist-2"),
+        filled=1.0,
+        requested=1.0,
+    ) == "entry_fill_reallocation_required"
+    # ...and the gate seam the top-up actually calls says the same thing.
+    from auto_trade.risk import joint_allocation as ja
+
+    holder = ja.AllocationBindingHolder()
+    holder.publish(ja.AllocationBinding("alloc-v2", "dist-2"))
+    harness.pipeline._allocation_binding_reader = holder.latest
+    assert harness.pipeline._fill_time_gate_reason(
+        harness.intent,
+        harness.client_order_id,
+        average_price=float(harness.intent.entry_band.reference),
+        filled_quantity=0.6,
+        requested_quantity=0.6,
+        now=NOW,
+        book=harness.pipeline._shadow_book(
+            harness.intent.symbol,
+            harness.pipeline._book_source.depth(harness.intent.symbol, 100),
+        ),
+        order_filled_quantity=1.0,
+        order_requested_quantity=1.0,
+    ) == "entry_fill_reallocation_required"
+
+
+def test_a_topped_up_order_under_the_same_allocation_still_completes(tmp_path) -> None:
+    """면제가 사라져도 **같은 배분**의 잔여는 그대로 통과한다(과차단 = 공급 outage)."""
+    harness = _build(tmp_path, depth_books=[_deep_book(), _thin_book()])
+    harness.pipeline.run_once(NOW)
+    assert _reallocation_verdict(
+        harness,
+        approved=("alloc-v1", "dist-1"),
+        current=("alloc-v1", "dist-1"),
+        filled=1.0,
+        requested=1.0,
+    ) is None
+
+
+def test_the_allocated_r_is_the_approved_sizes_ceiling(tmp_path) -> None:
+    """S07 검수 (Codex ① / quant #5 / safety F4): 배분량이 실제로 승인 수량을 묶는다.
+
+    반례였던 사실: weight 를 ``1`` -> ``1e-9`` 로 바꿔도 승인 수량·위험액이 동일했다 — 배분 해에
+    소비자가 없었기 때문이다. 이제 ``allocated_r`` 은 06 min-combine 의 상한이므로, 배분을 절반으로
+    줄이면 승인 수량도 절반이고, 먼지로 줄이면 아예 승인되지 않는다. 상한이므로 넉넉한 배분은
+    수량을 **키우지 않는다**(불증가 불변식).
+    """
+    from auto_trade.risk.joint_allocation import AllocationBinding
+
+    counter = [0]
+
+    def _approved(allocated_r):
+        counter[0] += 1
+        directory = tmp_path / f"alloc-{counter[0]}"
+        directory.mkdir()
+        harness = _build(
+            directory,
+            seed_via_scenario=True,
+            allocation=AllocationBinding("alloc-1", "dist-1", allocated_r=allocated_r),
+        )
+        harness.pipeline.run_once(NOW)
+        with sqlite3.connect(harness.path) as connection:
+            connection.row_factory = sqlite3.Row
+            row = connection.execute(
+                "SELECT notional, risk_cash FROM risk_reservations WHERE intent_id = ?",
+                (harness.intent.intent_id,),
+            ).fetchone()
+        return None if row is None else (row["notional"], row["risk_cash"])
+
+    # The R unit is the gate's own: risk cash / (equity x max(style_base_r)).
+    unit_cash = _portfolio().equity * max(RiskLimits().style_base_r.values())
+    unbounded = _approved(1e9)
+    assert unbounded is not None and unbounded[0] > 0
+    # A generous allocation can only ever be non-binding — never a size increase.
+    assert _approved(1e12)[0] == pytest.approx(unbounded[0])
+    consumed_r = unbounded[1] / unit_cash
+    half = _approved(consumed_r / 2.0)
+    assert half[0] == pytest.approx(unbounded[0] / 2.0, rel=1e-6)
+    # Dust: the allocation grants an R the economic size floor refuses, so nothing is published.
+    assert _approved(consumed_r * 1e-9) is None

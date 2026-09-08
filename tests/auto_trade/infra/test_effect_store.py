@@ -1561,6 +1561,64 @@ def test_prepare_atomically_rejects_cross_group_shared_cap_overallocation(
     assert store.counts() == {"reservations": 1, "approvals": 1, "outbox": 1}
 
 
+def test_a_newer_allocation_does_not_release_a_live_reservations_tighter_cap(tmp_path) -> None:
+    """S07 검수 (quant #3·#4 / safety F5·F9): 예약 cap 재적용은 배분과 무관한 하드 안전선이다.
+
+    S07 초안은 ``MIN(cap)`` 을 ``allocation_version`` 으로 스코프해, **다른** 배분에서 난 예약의
+    캡을 비교 대상에서 빼려 했다. 그러면 새 배분 하나를 발행하는 것만으로 살아있는 예약의 더
+    타이트한 캡이 풀린다 — 승인 가능한 위험을 키우는 방향이라 '래칫 해소'가 아니라 안전선 완화다.
+    같은 심볼의 ADD 도 이 경로를 그대로 탄다(``effect_store.prepare`` 는 진입/ADD 공통 관문).
+    """
+    path = tmp_path / "runtime.sqlite3"
+    first_order, first_decision = _order()
+    tight_cap = first_decision.reservation.risk_cash * 1.5
+    first_reservation = replace(
+        first_decision.reservation,
+        portfolio_margin_cap_cash=1_000_000.0,
+        portfolio_risk_cap_cash=tight_cap,
+        allocation_version="allocation-A",
+    )
+    second_decision, second_intent = _decision_and_intent()
+    second_intent = replace(
+        second_intent,
+        intent_id="entry-next-allocation",
+        payload_digest="intent-digest-next-allocation",
+        reservation_group_id="scenario:other",
+    )
+    second_reservation = replace(
+        second_decision.reservation,
+        reservation_id="reservation-next-allocation",
+        group_id=second_intent.reservation_group_id,
+        intent_id=second_intent.intent_id,
+        intent_payload_digest=second_intent.payload_digest,
+        portfolio_margin_cap_cash=1_000_000.0,
+        # A LATER, ROOMIER cap solved inside a DIFFERENT allocation.
+        portfolio_risk_cap_cash=tight_cap * 100.0,
+        allocation_version="allocation-B",
+    )
+    second_approval = replace(
+        second_decision.approval,
+        approval_id="approval-next-allocation",
+        intent_id=second_intent.intent_id,
+        intent_payload_digest=second_intent.payload_digest,
+        reservation_id=second_reservation.reservation_id,
+    )
+    second_order = build_approved_order(
+        intent=second_intent,
+        approval=second_approval,
+        action=OrderAction.ENTRY,
+        order_kind=OrderKind.MARKET,
+        client_order_id="v3-next-allocation",
+        quantity=second_approval.quantity,
+    )
+
+    store = SqliteEffectStore(path)
+    store.prepare(first_order, first_reservation)
+    with pytest.raises(ApprovalConflict, match="portfolio risk cap"):
+        store.prepare(second_order, second_reservation)
+    assert store.counts() == {"reservations": 1, "approvals": 1, "outbox": 1}
+
+
 def test_effect_claim_is_exactly_once_and_requires_current_fencing_token(tmp_path) -> None:
     path = tmp_path / "runtime.sqlite3"
     order, decision = _order()

@@ -607,6 +607,7 @@ def run_replay(
     campaign_id: str = "",
     holdout_reason: str = "",
     final_holdout: bool = False,
+    allocation_policy: Optional[object] = None,
 ) -> ReplayReport:
     """데이터셋 창을 종단 재생하고 :class:`ReplayReport` 를 돌려준다.
 
@@ -650,6 +651,14 @@ def run_replay(
     ``pending`` 이 말한다), 짧은 하니스 창은 이 값을 줄여 창 안에서 성숙에 도달시킨다. 두 값은
     ``run_id`` 에 들어가므로 다른 지평의 성적표는 자동으로 **다른 런**이다(같은 store 를 다투지
     않는다) — 지평이 다르면 채점한 질문 자체가 다르기 때문이다.
+
+    ``allocation_policy`` = **정책축 A/B seam** (S07). ``None`` = 라이브 공동 배분(정책 B). 정책
+    객체를 주면 그 객체가 04 게이트의 배분 판정을 통째로 소유한다 — 판정 안의 플래그가 아니라
+    **런타임 치환**이므로, 두 정책의 성적표는 같은 유니버스·창·공유 자본 위에서 나온 서로 다른
+    런이다. 비교 기준 정책 A(구 3심볼 선별 + 고정 2R/2R/3R)는
+    ``risk.joint_allocation.LegacyMembershipPolicy`` 이며 라이브 조립은 그것을 절대 만들지 않는다
+    (``DESIGN_V2_REBUILD.md:156`` "옛 값은 비교 기준 정책으로만 보존"). 정책은 ``run_id`` 에
+    들어가므로 두 정책의 store 는 섞이지 않는다.
 
     ``trial_ledger``/``campaign_id``/``holdout_reason``/``final_holdout`` = 연구 계보 결속(S05).
     원장을 주면 **데이터를 로드하기 전에** 이 런의 정체(데이터 내용 정체 + config digest +
@@ -770,6 +779,7 @@ def run_replay(
         manage_mode=manage_mode,
         markout_horizon_bars=markout_horizon_bars,
         markout_wait_deadline_seconds=markout_wait_deadline_seconds,
+        allocation_policy_id=_allocation_policy_id(allocation_policy),
     )
     base_path = Path(runs_root) / run_id
     if base_path.exists() and any(base_path.iterdir()):
@@ -838,6 +848,8 @@ def run_replay(
         # 그대로이므로 기존 런의 거동은 바뀌지 않는다.
         markout_horizon_bars=markout_horizon_bars,
         markout_wait_deadline_seconds=markout_wait_deadline_seconds,
+        # S07 정책축: 배분 정책을 조립에서 갈아끼운다(번들과 같은 수법 — 리플레이 전용 분기 0).
+        allocation_policy=allocation_policy,
     )
     window_end = _instant(boundaries[-1])
     logger.info(
@@ -1605,6 +1617,33 @@ def _is_close_action(fill) -> bool:
     return fill.action in (OrderAction.REDUCE, OrderAction.PROTECT)
 
 
+def _allocation_policy_id(policy: Optional[object]) -> str:
+    """A stable identity for the injected allocation policy, or ``""`` for the live one.
+
+    S07 정책축. ``policy_id`` 는 정책 **종류**를, 그 뒤의 dataclass 필드들은 그 정책의 **설정**을
+    싣는다(구 2R/2R/3R 값이 무엇이었나까지 id 에 들어가야 두 baseline 이 섞이지 않는다). 라이브
+    정책(``None``)은 빈 문자열이라 기존 런의 ``run_id`` 가 바뀌지 않는다 — 정책축을 도입하면서 과거
+    성적표를 통째로 무효화하지 않기 위해서다.
+    """
+    if policy is None:
+        return ""
+    identity = getattr(policy, "policy_id", None) or type(policy).__name__
+    fields = getattr(policy, "__dataclass_fields__", None)
+    if not fields:
+        return str(identity)
+    settings = {
+        name: getattr(policy, name)
+        for name in sorted(fields)
+        if name != "policy_id"
+    }
+    return json.dumps(
+        {"policy": str(identity), "settings": settings},
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+
+
 def _run_id(
     *,
     universe_digest: str,
@@ -1620,6 +1659,7 @@ def _run_id(
     manage_mode: ManageMode = DEFAULT_REPLAY_MANAGE_MODE,
     markout_horizon_bars: int = DEFAULT_MARKOUT_HORIZON_BARS,
     markout_wait_deadline_seconds: float = DEFAULT_MARKOUT_WAIT_DEADLINE_SECONDS,
+    allocation_policy_id: str = "",
 ) -> str:
     payload = json.dumps(
         {
@@ -1657,6 +1697,15 @@ def _run_id(
             # 성적을 지평 B 의 행에 조용히 먹인다.
             "markout_horizon_bars": markout_horizon_bars,
             "markout_wait_deadline_seconds": markout_wait_deadline_seconds,
+            # 배분 정책축 (S07). 두 정책은 같은 창에서 **다른 성적표**이므로 다른 런이어야 한다 —
+            # id 에 넣지 않으면 정책 A 의 store 와 정책 B 의 store 가 같은 run_id 를 다투고, 배치의
+            # "기존 리포트 재사용"이 A 의 성적을 B 의 행에 조용히 먹인다(manage_mode 와 같은 구멍).
+            # 빈 문자열 = 라이브 정책이며, 기존 런의 id 는 바뀌지 않는다(키 자체가 빠지므로).
+            **(
+                {}
+                if not allocation_policy_id
+                else {"allocation_policy": allocation_policy_id}
+            ),
             # 실제 package source 바이트를 먹으므로 같은 commit 의 dirty tree 도 다른 런이다.
             "runtime_source_digest": runtime_source_digest,
         },

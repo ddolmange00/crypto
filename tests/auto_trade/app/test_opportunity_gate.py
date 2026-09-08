@@ -42,12 +42,20 @@ NOW = datetime(2026, 8, 5, 12, 0, tzinfo=timezone.utc)
 def _pending(
     scenario_id: str, leg_id: str = "leg-1", *, symbol: str = "BTCUSDT"
 ) -> PendingEntryIntent:
-    # The intent is only consulted by _build_candidate (stubbed in these tests) — a light
-    # stand-in keeps each orchestration policy independently reachable.
+    # ``_build_candidate`` is stubbed in these tests, but the gate itself reads the intent's
+    # DECLARED GEOMETRY to price its allocation column's R denominator (S07 검수 R2) — so the
+    # stand-in carries those coordinates too, and stays light in every other respect.
     return PendingEntryIntent(
         scenario_id=scenario_id,
         leg_id=leg_id,
-        intent=SimpleNamespace(scenario_id=scenario_id, symbol=symbol, allocation_frac=0.5),
+        intent=SimpleNamespace(
+            scenario_id=scenario_id,
+            symbol=symbol,
+            allocation_frac=0.5,
+            side=Side.LONG,
+            entry_band=PriceBand(99.0, 101.0, 100.0),
+            invalidation=SimpleNamespace(boundary=95.0),
+        ),
     )
 
 
@@ -79,7 +87,9 @@ def _gate(
     book_source=None,
     heat_budget=None,
 ):
-    portfolio = SimpleNamespace(equity=10_000.0, correlation_clusters={})
+    portfolio = SimpleNamespace(
+        equity=10_000.0, correlation_clusters={}, positions=(), reservations=()
+    )
 
     class _Port:
         def current(self, now):
@@ -314,7 +324,7 @@ def test_outstanding_ready_intent_on_the_symbol_defers_the_candidate(monkeypatch
         monkeypatch,
         arbiter=arbiter,
         build=lambda intent, portfolio, now, **kw: (_arb_candidate(intent.scenario_id), now),
-        ready=(SimpleNamespace(symbol="BTCUSDT", allocation_frac=0.5),),
+        ready=(_outstanding_intent(),),
     )
     pending = [_pending("scn-btc")]  # _pending 의 intent.symbol = BTCUSDT
     report = gate.admit(pending, now=NOW)
@@ -435,7 +445,7 @@ def test_outstanding_ready_heat_is_deducted_from_the_batch_budget(monkeypatch) -
         build=lambda intent, portfolio, now, **kw: (
             _arb_candidate(intent.scenario_id), now
         ),
-        ready=(SimpleNamespace(symbol="ETHUSDT", allocation_frac=0.5),),
+        ready=(_outstanding_intent(symbol="ETHUSDT"),),
     )
     gate.admit([_pending("scn-btc")], now=NOW)  # BTC 후보 — ETH READY 와 비점유 관계
     # 기본 stub 예산 1e9 에서 0.5 x 10,000 x 0.02 = 100 차감
@@ -445,10 +455,12 @@ def test_outstanding_ready_heat_is_deducted_from_the_batch_budget(monkeypatch) -
 # ── E-2 (2026-09-03 실가동 부검): 점유는 intent 가 아직 자기 영역 안에 있을 때만 ──
 
 
-def _outstanding_intent(*, low=99.0, high=101.0, reference=100.0, boundary=95.0):
+def _outstanding_intent(
+    *, low=99.0, high=101.0, reference=100.0, boundary=95.0, symbol="BTCUSDT"
+):
     """READY outbox 에 남아 있는 진입 intent 의 점유 판정에 필요한 좌표만 실은 대역."""
     return SimpleNamespace(
-        symbol="BTCUSDT",
+        symbol=symbol,
         allocation_frac=0.5,
         side=Side.LONG,
         entry_band=PriceBand(low, high, reference),
@@ -573,7 +585,9 @@ def test_a_drifted_intent_still_claims_its_heat(monkeypatch) -> None:
         ready=(_outstanding_intent(),),
         book_source=_book_at(150.0),
     )
-    portfolio = SimpleNamespace(equity=10_000.0, correlation_clusters={})
+    portfolio = SimpleNamespace(
+        equity=10_000.0, correlation_clusters={}, positions=(), reservations=()
+    )
     budget = HeatBudget(
         portfolio_remaining_cash=1_000.0, cluster_remaining_cash={}, unknown_reason=None
     )

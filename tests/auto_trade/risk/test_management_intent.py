@@ -251,6 +251,45 @@ def _same_group_reservation(**overrides):
     return RiskReservation(**values)
 
 
+def test_the_add_lane_is_bounded_by_the_allocation_it_binds_to():
+    """S07 검수 (Codex ① — "ADD 레인도 동일 cap"): ADD 도 배분이 준 R 밖으로 자라지 않는다.
+
+    ADD 는 공동 배분 벡터의 **자유 열이 아니다** — R4 §2-c 항목 4 가 ADD 를 부모 포지션과 같은
+    셋업 열에 놓기 때문이다. 그래서 이 레인이 무는 상한은 04 배치 결속의 ``allocated_r`` = 그 해가
+    **쓰지 않고 남긴 공유 자본**이다: 마지막 공동 해가 남긴 여유 안에서만 자란다.
+
+    결속이 없으면 상한도 없다(구 행·관리 단독 기동) — 기록되지 않은 상한은 0 상한이 아니다.
+    """
+    from auto_trade.risk.joint_allocation import AllocationBinding
+
+    calm = _evaluate()
+    assert calm.allowed
+    unit_cash = _portfolio().equity * max(RiskLimits().style_base_r.values())
+    consumed_r = calm.approval.risk_cash / unit_cash
+
+    generous = _evaluate(
+        allocation_binding=AllocationBinding("a", "b", allocated_r=consumed_r * 100.0)
+    )
+    assert generous.allowed
+    # A ceiling above every other candidate is a no-op — never a size increase.
+    assert generous.approval.quantity == pytest.approx(calm.approval.quantity)
+
+    halved = _evaluate(
+        allocation_binding=AllocationBinding("a", "b", allocated_r=consumed_r / 2.0)
+    )
+    assert halved.allowed
+    assert halved.approval.quantity == pytest.approx(calm.approval.quantity / 2.0)
+    assert halved.approval.allocation_version == "a"
+    assert halved.approval.distribution_digest == "b"
+
+    # The last solve left nothing: the ADD cannot claim capacity the allocation never granted.
+    exhausted = _evaluate(
+        allocation_binding=AllocationBinding("a", "b", allocated_r=0.0)
+    )
+    assert exhausted.allowed is False
+    assert "no_addable_quantity" in exhausted.reasons
+
+
 def test_a_hazard_multiplier_halves_the_add_increment_instead_of_collapsing_it():
     """HF-3: a hazard must SHRINK an ADD by the multiplier, not collapse its budget.
 

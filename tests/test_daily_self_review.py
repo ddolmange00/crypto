@@ -358,11 +358,11 @@ def populated(tmp_path: Path) -> Path:
     ])
     _make_snapshots(data_dir, rows=[
         ("BTCUSDT", _utc("2026-09-04T01:00:00+00:00"), "healthy",
-         {"btc_bias": "up", "selection_active": True, "long_symbols": ["ETHUSDT"],
-          "short_symbols": [], "reasons": []}),
+         {"btc_bias": "up", "inputs_active": True, "anchor_symbol": "BTCUSDT",
+          "rs_rank": {"ETHUSDT": 1, "SOLUSDT": 2}, "reasons": []}),
         ("BTCUSDT", _utc("2026-09-04T01:00:30+00:00"), "healthy",
-         {"btc_bias": "neutral", "selection_active": False, "long_symbols": [],
-          "short_symbols": [], "reasons": ["anchor_regime_range"]}),
+         {"btc_bias": "neutral", "inputs_active": False, "anchor_symbol": "BTCUSDT",
+          "rs_rank": {}, "reasons": ["anchor_regime_range"]}),
         ("ETHUSDT", _utc("2026-09-04T01:01:00+00:00"), "degraded", None),
     ])
     _make_scans(data_dir, rows=[
@@ -389,11 +389,11 @@ def populated(tmp_path: Path) -> Path:
     _make_watch(data_dir, rows=[
         # 05 watch 레인 보류 census — 창 안 두 시간버킷(09-04 01:00Z·02:00Z = KST 10·11시)
         (_utc("2026-09-04T01:00:00+00:00"), "scn-xrp", "XRPUSDT", "A6_breakdown_short_swing",
-         "long", "gate", "market_view:not_selected", 720),
+         "long", "gate", "allocation:zero_weight", 720),
         (_utc("2026-09-04T02:00:00+00:00"), "scn-xrp", "XRPUSDT", "A6_breakdown_short_swing",
-         "long", "gate", "market_view:not_selected", 540),
+         "long", "gate", "allocation:zero_weight", 540),
         (_utc("2026-09-04T02:00:00+00:00"), "scn-sol", "SOLUSDT", "B_breakout_day",
-         "long", "gate", "market_view:exposure_budget", 12),
+         "long", "gate", "allocation:capital_exhausted", 12),
         (_utc("2026-09-04T02:00:00+00:00"), "scn-xrp", "XRPUSDT", "A6_breakdown_short_swing",
          "long", "watch", "quarter_boundary_cooloff", 4),
         # 깔때기 EVENT/NOOP(2026-09-06): approached 1 · armed 3 · intent 1 · waiting 40 (틱 단위)
@@ -407,7 +407,7 @@ def populated(tmp_path: Path) -> Path:
          "long", "noop", "waiting_for_approach", 40),
         # 창 밖(KST 09-05) — 세어지면 안 된다
         (_utc("2026-09-04T16:00:00+00:00"), "scn-xrp", "XRPUSDT", "A6_breakdown_short_swing",
-         "long", "gate", "market_view:not_selected", 999),
+         "long", "gate", "allocation:zero_weight", 999),
     ])
     _make_observations(data_dir, stamps=[
         _utc("2026-09-03T15:00:00+00:00"),
@@ -550,23 +550,26 @@ def test_deny_census_carries_the_new_reason_codes(populated: Path) -> None:
 
 def test_market_view_defers_are_read_from_the_watch_census_inside_the_window(populated: Path) -> None:
     """2026-09-06: 05 watch 의 후보별 보류 건수는 ``watch_dispositions.sqlite3`` 에서 읽는다 —
-    유일한 armed 레그가 3.5h 동안 ``market_view:not_selected`` 로 보류된 것을 어떤 표면도 못 봤던
-    구멍의 소비자 측. 창 밖 버킷(999)은 세지 않고, gate 와 watch 단계를 섞지 않는다."""
+    유일한 armed 레그가 3.5h 동안 게이트에 보류된 것을 어떤 표면도 못 봤던 구멍의 소비자 측.
+    창 밖 버킷(999)은 세지 않고, gate 와 watch 단계를 섞지 않는다.
+
+    S07: 보류 코드는 ``allocation:*`` 로 바뀌었지만 census 배관은 **코드 무관**이다(코드는 데이터
+    이지 리터럴이 아니다) — 그 성질을 여기서 같이 잠근다."""
     view = _report(populated)["market_view"]
     assert view["with_market_view"] == 2 and view["without_market_view"] == 1
-    assert view["selection_active"] == 1
-    assert view["selection_active_rate"] == pytest.approx(0.5)
+    assert view["inputs_active"] == 1
+    assert view["inputs_active_rate"] == pytest.approx(0.5)
     defers = view["candidate_defer_counts"]
     assert defers["available"] is True
     assert defers["rows"] == 8  # 4 보류 + 4 깔때기(event/noop) 행
     assert defers["gate_holds"] == [
-        {"code": "market_view:not_selected", "count": 1260},
-        {"code": "market_view:exposure_budget", "count": 12},
+        {"code": "allocation:zero_weight", "count": 1260},
+        {"code": "allocation:capital_exhausted", "count": 12},
     ]
     assert defers["watch_defers"] == [{"code": "quarter_boundary_cooloff", "count": 4}]
     assert defers["held_candidates"][0] == {
         "symbol": "XRPUSDT", "side": "long", "strategy_id": "A6_breakdown_short_swing",
-        "code": "market_view:not_selected", "count": 1260,
+        "code": "allocation:zero_weight", "count": 1260,
     }
 
 
@@ -576,8 +579,8 @@ def test_missing_watch_census_is_reported_as_unrecorded_not_zero(tmp_path: Path)
     data_dir.mkdir()
     _make_snapshots(data_dir, rows=[
         ("BTCUSDT", _utc("2026-09-04T01:00:00+00:00"), "healthy",
-         {"btc_bias": "up", "selection_active": True, "long_symbols": ["ETHUSDT"],
-          "short_symbols": [], "reasons": []}),
+         {"btc_bias": "up", "inputs_active": True, "anchor_symbol": "BTCUSDT",
+          "rs_rank": {"ETHUSDT": 1, "SOLUSDT": 2}, "reasons": []}),
     ])
     defers = _report(data_dir)["market_view"]["candidate_defer_counts"]
     assert defers["available"] is False
@@ -585,23 +588,28 @@ def test_missing_watch_census_is_reported_as_unrecorded_not_zero(tmp_path: Path)
     assert "0건이 아니다" in defers["reason"]
 
 
-def test_not_selected_holds_with_zero_entry_evaluations_surface_as_an_owner_decision(
+def test_allocation_holds_with_zero_entry_evaluations_surface_as_an_owner_decision(
     populated: Path,
 ) -> None:
-    """06 진입 판정이 0 인 창에서 gate 가 not_selected 로 보류한 틱이 있으면 규칙 자동 변경이 아니라
-    대표님 판정 후보로만 올린다."""
+    """06 진입 판정이 0 인 창에서 gate 가 배분으로 보류한 틱이 있으면 규칙 자동 변경이 아니라
+    대표님 판정 후보로만 올린다.
+
+    S07: 규칙은 리터럴 코드 하나가 아니라 ``allocation:`` **접두**로 센다 — 배분 사유가 늘어도
+    census 가 따라오고, 코드 하나를 세던 구판이 개명 한 번에 조용히 0 이 되던 취약점을 없앤다.
+    """
     report = _report(populated)
     # populated 는 06 진입 판정이 있으므로(allowed 1·deny 3) 규칙이 발화하지 않는다.
-    assert not any("market_view:not_selected" in item["rule"] for item in report["next_adjustments"]["items"])
+    assert not any("allocation:*" in item["rule"] for item in report["next_adjustments"]["items"])
     fired = review.next_adjustments(
         {**report, "risk_census": {**report["risk_census"], "entry_allowed": 0, "entry_deny": 0}},
         thresholds=report["thresholds"],
     )
-    hit = [item for item in fired["items"] if "market_view:not_selected" in item["rule"]]
+    hit = [item for item in fired["items"] if "allocation:*" in item["rule"]]
     assert len(hit) == 1
-    assert hit[0]["measured"]["not_selected_ticks"] == 1260
+    # 두 배분 코드가 모두 합산된다(zero_weight 1260 + capital_exhausted 12).
+    assert hit[0]["measured"]["allocation_hold_ticks"] == 1272
     assert hit[0]["measured"]["entry_evaluations"] == 0
-    assert "대표님 판정" in hit[0]["candidate"]
+    assert "공동 배분" in hit[0]["candidate"]
 
 
 def test_manage_hold_ratio_and_policy_version_cohort(populated: Path) -> None:
@@ -943,8 +951,8 @@ def test_watch_census_reports_lifecycle_events_noops_and_a_per_cell_funnel(popul
     assert funnel[0]["leg_approached"] == 1 and funnel[0]["leg_armed"] == 3
     assert funnel[0]["intent_emitted"] == 1
     # gate holds are NOT folded into the funnel events (they have their own census)
-    assert "market_view:not_selected" not in funnel[0]
-    assert defers["gate_holds"][0] == {"code": "market_view:not_selected", "count": 1260}
+    assert "allocation:zero_weight" not in funnel[0]
+    assert defers["gate_holds"][0] == {"code": "allocation:zero_weight", "count": 1260}
 
 
 def test_weapons_near_miss_sums_run_counters_and_ranks_the_blocking_guard(populated: Path) -> None:

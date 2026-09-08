@@ -273,6 +273,7 @@ def resolve_leg_sizing(
     existing_leg_risk_cash: float = 0.0,
     forced_leverage: Optional[float] = None,
     max_quantity: Optional[float] = None,
+    max_risk_cash: Optional[float] = None,
     size_multiplier: float = 1.0,
     execution_cost_tail_r: Optional[float] = None,
     trace: Optional[SizingTrace] = None,
@@ -302,6 +303,17 @@ def resolve_leg_sizing(
     (``adds.proof_preserving_add_quantity_cap``): an add big enough to un-prove a proven runner would
     freeze its trail, so the unit is capped by the profit cushion that pays for it. ``None`` (entry
     and every non-pyramid path) leaves the candidate set byte-identical.
+
+    ``max_risk_cash`` (S07, R4 §2-c) is the RISK-CASH ceiling the correlation-aware joint
+    allocation solved for this leg, entering as ONE MORE min-combine candidate
+    (``allocation_cap``, converted to notional through the leg's own geometry exactly as the group
+    / heat / cluster budgets are). It is what makes the allocation an ALLOCATION rather than a
+    report: before S07 검수 the solved weights had no consumer at all, so changing a candidate's
+    weight from ``1`` to ``1e-9`` left the approved quantity identical (Codex ① / quant #5 /
+    safety F4). Like every other candidate here it can only REDUCE — no budget, hard cap or
+    liquidation check is relaxed or reordered by it, and ``None`` (an approval made outside an
+    allocation context: a management path, a unit scope, a leg whose gate published no binding)
+    leaves the candidate set byte-identical. An UNRECORDED ceiling is not a ceiling of zero.
 
     ``size_multiplier`` (HF-3) is the shrink-only hazard factor in ``(0, 1]``
     (``risk/hazard_sizing_policy.hazard_size_multiplier``) applied to the FINAL ``allowed_notional``,
@@ -479,6 +491,17 @@ def resolve_leg_sizing(
     }
     if edge.graduated:
         candidates["edge_capacity"] = edge.capacity_notional
+    if max_risk_cash is not None:
+        if not math.isfinite(max_risk_cash) or max_risk_cash < 0:
+            raise ValueError("max_risk_cash must be finite and non-negative when provided")
+        # Notional at the SAME derivation ``quantity_from_risk`` uses (risk cash -> quantity ->
+        # notional), written out here because an allocation ceiling can legitimately exceed equity
+        # (a solve made against a far larger capital line is simply NON-BINDING) while
+        # ``quantity_from_risk`` guards its fraction to ``(0, 1)``. A ceiling above every other
+        # candidate is a no-op, never an error — and never a size increase.
+        candidates["allocation_cap"] = (
+            max_risk_cash / geometry.stop_distance_quote
+        ) * geometry.entry_price
     if max_quantity is not None:
         if not math.isfinite(max_quantity) or max_quantity < 0:
             raise ValueError("max_quantity must be finite and non-negative when provided")

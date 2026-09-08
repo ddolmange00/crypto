@@ -142,12 +142,19 @@ from auto_trade.observe.macro_collector import (
     build_macro_collector,
 )
 from auto_trade.observe.macro_relation import MacroRelationReader
-from auto_trade.observe.market_view import (
-    DEFAULT_MAX_GROSS_R,
-    DEFAULT_MAX_SIDE_R,
-    MarketViewHolder,
-)
+from auto_trade.observe.market_view import MarketViewHolder
 from auto_trade.observe.models import CandleBar, Timeframe, timeframe_seconds
+from auto_trade.risk.joint_allocation import (
+    AllocationBindingHolder,
+    CovarianceEstimate,
+    CovarianceWindows,
+    JointAllocationPolicy,
+    ReturnObservation,
+    absent_covariance,
+    absent_windows,
+    estimate_covariance,
+    synchronized_samples,
+)
 from auto_trade.observe.quality import FreshnessPolicy
 from auto_trade.observe.source_fields import mark_max_age_for_scan_cadence
 from auto_trade.observe.risk_score import RiskScoreConfig
@@ -607,6 +614,129 @@ def open_authority_store(base_path: str | Path) -> AuthorityVersionStore:
     return AuthorityVersionStore(base / _MAIN_DB_FILENAME)
 
 
+
+class _ObservationCovarianceSource:
+    """Sigma_hat producer: observation-ledger marks -> synchronized returns -> shrunk covariance.
+
+    THE COMPOSITION SEAM for S07 (R4 §2-c item 1). The estimators themselves are pure and live in
+    ``risk/joint_allocation``; this adapter is the only place that knows the estimate comes from the
+    observation plane, which is exactly what a composition root is for. It is constructed here (not
+    in the gate) so the replay driver — which builds its runtime through this same function —
+    estimates from ITS OWN run store rather than the live one.
+
+    Two windows, per R4 item 2 ("평시 상관과 급변 시 공동 꼬리를 따로 평가합니다"):
+
+      * NORMAL — the full lookback the observation plane retains;
+      * STRESS — the most recent slice of it, which is where a joint move shows up first.
+
+    BOTH are returned (:class:`CovarianceWindows`) and the ALLOCATION reconciles them: S07 검수
+    (Codex ⑤) — "which window is worse" is only answerable against the leg SIGNS of the book being
+    solved, and this producer runs before any candidate exists. Both windows are cut at ``now`` on
+    BOTH the market coordinate and the physical ``captured_at`` clock, so the estimate is
+    point-in-time honest by construction (``marks_by_tick``).
+
+    SYNCHRONIZATION (S07 검수, Codex ③ — "누락 틱에서는 서로 다른 시작점의 수익률까지 같은 표본으로
+    합칩니다"). Returns are differenced ON THE COMMON PANEL — the coordinates at which EVERY symbol
+    was read — never per symbol and then re-joined, so the two ends of a row are one clock for every
+    symbol in it. A step across a MISSED tick spans two cadences and is therefore a different random
+    variable from a one-cadence step; such steps are DROPPED rather than pooled. "One cadence" is the
+    configured scan interval (``app.scan_interval_seconds``), and the boundary is structural — a gap
+    of one cadence or more beyond it means a tick was skipped — not a tuning dial.
+
+    Cached for one scan cadence: the gate runs ~9x per scan tick and the panel it reads only changes
+    when the scan lane appends, so re-estimating per gate tick would re-run the same SQL and the
+    same arithmetic for an identical answer. The cache is keyed on the ledger's newest coordinate,
+    NOT on wall time — a stalled writer therefore yields a stale-but-honest estimate whose window
+    end says so, rather than a silently re-stamped one.
+    """
+
+    #: Lookback for the normal window. Bounded by the observation plane's own retention (3 days,
+    #: ``app/scan`` prune) — asking for more would silently return less and call it a long window.
+    NORMAL_WINDOW = timedelta(days=3)
+    #: The stress slice: the newest hours of the same panel. A joint drawdown is a recent-history
+    #: object; averaging it into three days is precisely the "따로 평가" R4 forbids.
+    #:
+    #: HONESTY (0-A): the LENGTH is a DECLARED CHOICE, not a measurement. R4 §2-c item 2 requires the
+    #: two regimes to be judged separately but does not say where the boundary sits, and no study in
+    #: this repo has measured it. 6h is bounded above by the normal window and below by the scan
+    #: cadence (~45s x 6h = ~480 rows, enough for a 5x5 covariance to be estimated rather than
+    #: asserted). It is deliberately NOT a runtime dial: a dial implies a value someone measured, and
+    #: the honest next step is to MEASURE the boundary (a replay sweep over window lengths), not to
+    #: let it be tuned by feel. Whichever window is worse still wins, so the choice moves how sharply
+    #: a joint move is detected — never whether the conservative side is taken.
+    STRESS_WINDOW = timedelta(hours=6)
+
+    def __init__(self, store, symbols: Sequence[str], *, step: timedelta) -> None:
+        self._store = store
+        self._symbols = tuple(sorted({symbol.strip().upper() for symbol in symbols}))
+        #: One scan cadence. A return whose two coordinates are further apart than this crossed a
+        #: MISSED tick and is not the same random variable as a one-cadence return.
+        self._step = step
+        self._cached: Optional[CovarianceWindows] = None
+        self._cached_key = None
+
+    def __call__(self, now: datetime) -> CovarianceWindows:
+        if len(self._symbols) < 2:
+            return absent_windows("single_symbol_universe")
+        rows = self._store.marks_by_tick(
+            self._symbols, now - self.NORMAL_WINDOW, until=now
+        )
+        if not rows:
+            return absent_windows("no_observations")
+        key = (rows[-1][0], len(rows))
+        if self._cached is not None and self._cached_key == key:
+            return self._cached
+        stress_floor = now - self.STRESS_WINDOW
+        windows = CovarianceWindows(
+            normal=self._estimate(rows, source="normal"),
+            stress=self._estimate(
+                [row for row in rows if row[0] > stress_floor], source="stress"
+            ),
+        )
+        self._cached = windows
+        self._cached_key = key
+        return windows
+
+    def _estimate(self, rows: Sequence[tuple], source: str) -> CovarianceEstimate:
+        """One-cadence fractional returns on the COMMON panel, then the shrunk covariance."""
+        marks: dict = {}
+        for coordinate, symbol, price in rows:
+            marks.setdefault(coordinate, {})[symbol] = float(price)
+        # The panel = the coordinates where EVERY symbol was read. A coordinate missing any symbol
+        # is dropped, never filled: an imputed reading manufactures a correlation the tape never
+        # showed (``synchronized_samples`` states the same rule for the pure path).
+        panel = [
+            (coordinate, marks[coordinate])
+            for coordinate in sorted(marks)
+            if all(
+                symbol in marks[coordinate] and marks[coordinate][symbol] > 0.0
+                for symbol in self._symbols
+            )
+        ]
+        observations: list = []
+        for position in range(1, len(panel)):
+            previous_at, previous = panel[position - 1]
+            current_at, current = panel[position]
+            if current_at - previous_at >= 2 * self._step:
+                # A tick was missed: this step spans more than one cadence, so pooling it with the
+                # one-cadence rows would mix two different variances into one sample.
+                continue
+            for symbol in self._symbols:
+                observations.append(
+                    ReturnObservation(
+                        symbol=symbol,
+                        coordinate=current_at,
+                        value=(current[symbol] - previous[symbol]) / previous[symbol],
+                    )
+                )
+        if not observations:
+            return absent_covariance(f"{source}_no_returns")
+        coordinates, returns = synchronized_samples(observations, symbols=self._symbols)
+        return estimate_covariance(
+            coordinates, returns, symbols=self._symbols, source=source
+        )
+
+
 def build_runtime(
     config: RuntimeConfig,
     *,
@@ -624,6 +754,7 @@ def build_runtime(
     pooled_authority_store: bool = False,
     markout_horizon_bars: Optional[int] = None,
     markout_wait_deadline_seconds: Optional[float] = None,
+    allocation_policy: Optional[object] = None,
 ) -> AssembledRuntime:
     """Compose the paper-shadow runtime. ``transport`` is injected as a fake under test.
 
@@ -1212,7 +1343,15 @@ def build_runtime(
         quantity_filters=fetch_venue_quantity_filters(rest_transport, config.symbols),
     )
 
+    # S07 (R4 §2-c): ONE allocation seam per runtime. The 04 gate publishes the batch identity into
+    # it and the entry / manage lanes read it back — injected rather than a module global so a replay
+    # run cannot read (or overwrite) the allocation another run in the same process published
+    # (S07 검수, Codex ② / safety F8). Per-CANDIDATE stamps do not travel through here at all: they
+    # ride the intent's own durable outbox row.
+    allocation_binding_holder = AllocationBindingHolder()
+
     entry_pipeline = EntryExecutionPipeline(
+        allocation_binding_reader=allocation_binding_holder.latest,
         scenario_store=scenario_store,
         effect_store=effect_store,
         entry_service=entry_service,
@@ -1300,6 +1439,7 @@ def build_runtime(
     # entry/exit (reducer-serialized, so the fencing lease never overlaps). It closes the
     # judgment loop off the SAME scan-published snapshot registry and public-depth book source.
     manage_pipeline = ManageExecutionPipeline(
+        allocation_binding_reader=allocation_binding_holder.latest,
         effect_store=effect_store,
         runtime_config_digest=config.digest,
         semantic_replay_code_digest=manage_semantic_code_digest(),
@@ -1413,21 +1553,43 @@ def build_runtime(
         limits_resolver=entry_pipeline.scaled_limits,
         # S03: 심볼 점유 판정이 진입 tick 과 같은 영역을 재게 하는 그 정책(같은 객체).
         geometry_policy=entry_geometry_policy,
-        # V-3/V-4: the cross-symbol universe (BTC anchor + RS long/short picks) and the directional
-        # R budget (대표님 승인 2026-09-05: 롱 ≤ 2R · 숏 ≤ 2R · gross ≤ 3R, R = one unit trade's
-        # risk = ``max(style_base_r)`` — the same number 06's fixed-fractional sizing calls one
-        # trade). Dials override the code defaults; unset keys keep
-        # ``observe/market_view.DEFAULT_MAX_*_R``.
+        # S07 (R4 §2-c): the cross-symbol market view is now a CONDITIONAL-DISTRIBUTION input, not
+        # a membership rule — the gate reads bias / RS to tilt a candidate's mu and lets the joint
+        # allocation decide the size. The retired three-symbol universe and the fixed 2R/2R/3R
+        # directional budget are gone from the live path entirely; they survive only as
+        # ``risk.joint_allocation.LegacyMembershipPolicy`` for the replay A/B baseline.
         market_view_reader=market_view_holder.latest,
         # Staleness follows the CONFIGURED scan cadence, not the code default (safety REFUTE
         # S2-3): the view is stamped at tick START and published at tick END, so "two missed
         # publications" from the stamp is two cadences plus one tick's duration = three cadences.
-        # A dial that slows the scan past the code default must not silently switch selection off.
+        # A dial that slows the scan past the code default must not silently drop the tilt.
         market_view_max_age=timedelta(seconds=3.0 * scan_interval_seconds),
         exposure_unit_r_fraction=max(limits.style_base_r.values()),
-        max_side_r=float(config.numeric_tuning.get("market_view.max_side_r", DEFAULT_MAX_SIDE_R)),
-        max_gross_r=float(
-            config.numeric_tuning.get("market_view.max_gross_r", DEFAULT_MAX_GROSS_R)
+        # The joint-allocation policy. ``allocation.conditional_tilt_r`` scales the bias/RS tilt on
+        # a candidate's mu and defaults to 0.0 — the mechanism is wired and tested, but the
+        # coefficient is UNMEASURED and inventing one would put a hardcoded intuition on the sizing
+        # path (0-A). S10 is the slice that measures it.
+        # S07 policy axis. ``None`` = the live joint allocation. The Replay Lab injects a policy
+        # object here to run the A/B (``replay/driver.run_replay(allocation_policy=...)``) — the
+        # ONLY way a different allocation rule can reach this gate, so a policy comparison is
+        # always a whole-runtime substitution rather than a flag inside the judgment.
+        allocation_policy=(
+            allocation_policy
+            if allocation_policy is not None
+            else JointAllocationPolicy(
+                conditional_tilt_r=float(
+                    config.numeric_tuning.get("allocation.conditional_tilt_r", 0.0)
+                ),
+            )
+        ),
+        allocation_binding_publisher=allocation_binding_holder.publish,
+        # Sigma_hat from this runtime's OWN observation ledger (live or replay run store).
+        covariance_source=_ObservationCovarianceSource(
+            observation_snapshot_store,
+            config.symbols,
+            # One cadence = one scan tick. A mark pair further apart than this crossed a missed
+            # tick and is not a one-cadence return (see the class note on synchronization).
+            step=timedelta(seconds=scan_interval_seconds),
         ),
         # Durable scenarios written by a weapon that has since been demoted to PASSIVE_OBSERVE
         # (or disabled) must not keep entering through their READY intents — the materializer

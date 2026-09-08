@@ -2325,7 +2325,7 @@ def _seed_v3_stores(tmp_path, monkeypatch, *, realized=-100.0, fees=40.0, fundin
             ("sc-1", "leg1", "BTCUSDT", "A5", "long", "event",
              "leg_approached", (day_start + timedelta(minutes=4)).timestamp(), 1),
             ("sc-old", "leg1", "SOLUSDT", "A6", "long", "gate",
-             "market_view:not_selected", (day_start - timedelta(days=3)).timestamp(), 5),
+             "allocation:zero_weight", (day_start - timedelta(days=3)).timestamp(), 5),
         ],
     )
     con.commit()
@@ -2935,8 +2935,7 @@ def test_market_view_and_order_book_are_quoted_from_the_observation_ledger(tmp_p
         market_view={
             "tick_as_of": tick, "anchor_symbol": "BTCUSDT", "btc_bias": "up",
             "rs_rank": {"ETHUSDT": 1, "SOLUSDT": 2, "XRPUSDT": 3},
-            "long_symbols": ["BTCUSDT", "ETHUSDT"], "short_symbols": [],
-            "selection_active": True, "reasons": ["rank_partial_horizons:BNBUSDT"], "revision": 7,
+            "inputs_active": True, "reasons": ["rank_partial_horizons:BNBUSDT"], "revision": 7,
         },
         obi={
             "usable": True, "reason": "observed", "window_bps": 10.0, "bid_notional": 300.0,
@@ -2950,15 +2949,20 @@ def test_market_view_and_order_book_are_quoted_from_the_observation_ledger(tmp_p
 
     view = desk_data.market_view_payload(now=now.timestamp())
     assert view["available"] is True
-    assert view["bias_kr"] == "상승 편향" and view["long_short_names"] == ["BTC", "ETH"]
+    # S07: 3심볼 유니버스 집합은 폐기됐다(R4 §2-c 항목 5) — 화면이 인용하는 것은 편향과 **전체
+    # 상대강도 순서**이고, 그 심볼이 실제로 막혔는지는 배분 defer 사유가 말한다.
+    assert view["bias_kr"] == "상승 편향" and view["inputs_active"] is True
     assert [r["short"] for r in view["ranks"]] == ["ETH", "SOL", "XRP"]
+    assert view["rank_names"] == ["ETH", "SOL", "XRP"]
+    assert "long_symbols" not in view and "short_symbols" not in view
     assert view["age_s"] == 30.0 and view["stale"] is False
     # 사유 코드는 한글 라벨 + 심볼 꼬리 — 미등록 코드는 원문이 남는다(숨김 금지).
     assert view["reasons_kr"] == ["일부 호라이즌만 참여 — 순위 제외 (BNB)"]
     eth = desk_data.market_view_for_symbol("ETHUSDT", now=now.timestamp())
-    assert eth["rank"] == 1 and eth["long"] is True and eth["short_side"] is False
+    assert eth["rank"] == 1 and eth["rank_of"] == 3 and eth["anchor"] is False
+    assert "long" not in eth and "short_side" not in eth
     bnb = next(s for s in view["symbols"] if s["symbol"] == "BNBUSDT")
-    assert bnb["rank"] is None and bnb["long"] is False
+    assert bnb["rank"] is None  # 순위에서 제외된 심볼 — 사유는 reasons_kr 이 싣는다
 
     book = desk_data.order_book_payload("BTCUSDT", now=now.timestamp())
     assert book["available"] is True and book["bid_share_pct"] == 75.0
@@ -2981,20 +2985,26 @@ def test_market_view_and_order_book_are_quoted_from_the_observation_ledger(tmp_p
     assert board["symbols"][2]["available"] is False  # SOL 행 없음 → 사유와 함께 미확인
 
 
-def test_exposure_budget_counts_unit_trades_like_the_gate():
-    """R = risk_cash / (자본 × 기준 리스크) — 3×1R 롱은 2R 상한을 넘는다(게이트와 같은 산식)."""
+def test_exposure_counts_unit_trades_and_declares_no_ceiling():
+    """R = risk_cash / (자본 × 기준 리스크) — 게이트와 같은 단위.
+
+    S07(R4 §2-c): 고정 2R/2R/3R 상한이 폐기돼 화면은 **상한 대비 여유**를 더 이상 계산하지 않는다.
+    없는 게이트를 게이지로 그리면 대표님이 존재하지 않는 제약을 보게 되므로, 상한 키가 되살아나지
+    않는 것까지 여기서 잠근다.
+    """
     desk_data = _desk_data()
     claims = [{"kind": "position", "side": "long", "risk_cash": 100.0}] * 3 + [
         {"kind": "reservation", "side": "short", "risk_cash": 50.0},
     ]
-    result = desk_data.exposure_from_claims(
-        claims, equity=10_000.0, unit_risk_fraction=0.01, max_side_r=2.0, max_gross_r=3.0
-    )
+    result = desk_data.exposure_from_claims(claims, equity=10_000.0, unit_risk_fraction=0.01)
     assert result["long_r"] == 3.0 and result["short_r"] == 0.5 and result["gross_r"] == 3.5
-    assert result["breached"] is True and result["long_headroom_r"] == -1.0
+    for retired in ("max_side_r", "max_gross_r", "breached",
+                    "long_headroom_r", "short_headroom_r", "gross_headroom_r"):
+        assert retired not in result, retired
     # 자본 0/음수 · 단위 없음은 조용히 0 이 아니라 사유 있는 미확인
-    assert desk_data.exposure_from_claims(claims, equity=0.0, unit_risk_fraction=0.01,
-                                          max_side_r=2.0, max_gross_r=3.0)["available"] is False
+    assert desk_data.exposure_from_claims(
+        claims, equity=0.0, unit_risk_fraction=0.01
+    )["available"] is False
 
 
 def test_stream_plane_reads_the_census_log_and_rates_frames():
@@ -3032,19 +3042,22 @@ def test_portfolio_board_and_opportunity_order_book_are_wired_for_desktop_and_ph
     ui = _ui_source()
     for needle in (
         'id="portfolio-market"', 'id="side-orderbook"',
-        "function renderPortfolioBoard(j)", "function renderOrderBookCard(j)", "function budgetBar(",
+        "function renderPortfolioBoard(j)", "function renderOrderBookCard(j)",
         "renderPortfolioBoard(j);", "renderOrderBookCard(j);", "function opportunityMarketContext(mv)",
         "j.exposure || {}", "j.stream_plane || {}", "j.order_books || {}",
         "j.excursion_census || {}", "j.order_book || {}", "j.market_view",
-        "mv.long_short_names", "ex.max_gross_r", "sp.silent", "ob.bid_share_pct",
+        "mv.ranks", "ex.gross_r", "sp.silent", "ob.bid_share_pct",
         "xc.coefficient_rows",
         '.obi-bar i.bid { background: var(--rise); } .obi-bar i.ask { background: var(--fall); }',
-        "@media (prefers-reduced-motion: reduce) { .budget-bar i, .obi-bar i { transition: none; } }",
-        'role="meter"',
+        "@media (prefers-reduced-motion: reduce) { .obi-bar i { transition: none; } }",
     ):
         assert needle in ui, f"시장관/호가북 UI 배선 누락: {needle}"
+    # S07: 고정 R 상한이 폐기돼 노출 게이지(``budgetBar`` · ``.budget-bar`` · role="meter")도 함께
+    # 제거됐다 — 상한 없는 meter 는 존재하지 않는 게이트를 그린다. 되살아나지 않는 것까지 잠근다.
+    for retired in ("function budgetBar(", ".budget-bar", 'role="meter"'):
+        assert retired not in ui, f"S07 에서 제거된 노출 게이지 잔존: {retired}"
     # 빈 값·실패는 사유로 말한다(빈칸 침묵 금지)
-    for reason in ("(mv && mv.reason) || '시장관 미확인'", "ex.reason || '노출 예산 미확인'",
+    for reason in ("(mv && mv.reason) || '시장관 미확인'", "ex.reason || '노출 미확인'",
                    "sp.reason || 'WS 평면 미확인'", "ob.reason_kr || ob.reason || '호가북 미확인'"):
         assert reason in ui, f"사유 표기 누락: {reason}"
     # 서버 계약: /api/trade 가 5개 섹션을 싣고 /api/observe 가 심볼 호가북·시장관 멤버십을 싣는다
@@ -3056,7 +3069,8 @@ def test_portfolio_board_and_opportunity_order_book_are_wired_for_desktop_and_ph
         assert key in server, f"서버 섹션 배선 누락: {key}"
     # 04 게이트 보류 코드는 한글 사전에 등록되어 있다(라벨 미등록 = 원문 노출은 허용, 침묵은 금지)
     desk_data = _desk_data()
-    for code in ("market_view:not_selected", "market_view:exposure_budget", "strategy:not_entering"):
+    for code in ("allocation:zero_weight", "allocation:capital_exhausted",
+                 "allocation:no_headroom", "strategy:not_entering"):
         assert code in desk_data.GATE_REASON_KR
 
 
@@ -3411,7 +3425,10 @@ def test_ui_names_missing_and_preserves_observed_zero():
     assert "unproducedDisplay(" not in ui
     assert "account.balance != null" in ui
     assert "account.return_pct != null" in ui
-    assert "if (!isNum(used) || !isNum(cap)" in ui
+    # S07: ``budgetBar`` 는 고정 2R/2R/3R 상한과 함께 제거됐다(상한 없는 게이지 금지). 노출은
+    # 이제 값으로 읽히고, 미확인은 여전히 사유와 함께 표시된다.
+    assert "function budgetBar(" not in ui
+    assert "esc(ex.reason || '노출 미확인')" in ui
     assert "countDisplay(today.gate_decisions, '건')" in ui
 
 

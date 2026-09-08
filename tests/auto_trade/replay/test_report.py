@@ -953,6 +953,7 @@ def test_same_inputs_produce_byte_identical_json(run_dir: Path) -> None:
         "dataset",
         "distribution",
         "acceptance",  # 인수 입력 생산 현황 (S05 — 승격 판정 ≠ 연구 재생)
+            "allocation",  # 배분 축 (S07 — 노출 R 곡선·defer census·짝 상태, 정책 A/B 비교면)
         "breakdowns",
         "daily_equity",  # W_d KST 자정 평가자산 경로 (S05 — R4 §4 비교 단위)
         "excursions",  # 여정 평면 요약 (MFE/MAE — 관리 축 채점 입력)
@@ -2117,3 +2118,29 @@ def test_a_backdated_close_the_ledger_learns_after_midnight_cannot_erase_that_da
     assert curve.days[0].equity == pytest.approx(9_500.0)
     assert curve.days[1].funding == pytest.approx(0.0)
     assert curve.days[1].equity == pytest.approx(10_000.0)
+
+
+def test_the_allocation_census_labels_cash_as_cash_not_as_r(run_dir) -> None:
+    """S07 배분 축의 **단위 라벨** 계약.
+
+    노출 곡선은 트레이드별 ``initial_risk_cash`` 를 원장 항등식(``net_r = net_pnl /
+    initial_risk_cash``)으로 역산해 세운다 — 그것은 **quote 현금**이지 R 이 아니다. 리포트는 그
+    시점의 R 분모(자본 x style_base_r)를 싣지 않으므로 R 로 환산할 수 없고, 현금을 ``_r`` 로
+    부르면 두 정책을 다른 자로 비교하게 만드는 거짓 라벨이 된다(구현 중 실제로 한 번 그렇게
+    나왔고 A/B 실측에서 잡혔다). 무차원 비교 축은 시드 자본 대비 비율이다.
+    """
+    census = _report(run_dir).as_document()["allocation"]
+    assert census["available"] in (True, False)
+    for cash_key in ("peak_gross_risk_cash", "peak_long_risk_cash", "peak_short_risk_cash"):
+        assert cash_key in census, cash_key
+    assert "peak_gross_fraction_of_seed" in census
+    # R 라벨이 되살아나지 않는다.
+    for retired in ("peak_gross_r", "peak_long_r", "peak_short_r"):
+        assert retired not in census, retired
+    for point in census["exposure_curve"]:
+        assert set(point) == {
+            "at", "long_risk_cash", "short_risk_cash", "gross_risk_cash", "open_positions"
+        }
+    # 부재는 빈 census 가 아니라 사유로 말한다(§3-O②).
+    if not census["available"]:
+        assert census["unavailable_reason"]

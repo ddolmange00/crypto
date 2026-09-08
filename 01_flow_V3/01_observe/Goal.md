@@ -139,6 +139,20 @@ MarketContext:
 
 ---
 
+### 2.E MarketView — 교차심볼 READING (S07 개정)
+
+`observe/market_view.py` 는 BTC 앵커 편향(`btc_bias`)과 심볼별 상대강도 순위(`rs_rank`), 그리고
+그 순위를 만든 원재료(`rs_inputs`)를 **관측으로만** 낸다.
+
+- **S07(R4 §2-c 항목 5) 이전**: 이 모듈이 3심볼 유니버스(앵커 + RS 1위/최하)와 고정 2R/2R/3R
+  방향 노출 예산까지 소유했고, 04 게이트가 그것을 후보 조립 **전**에 멤버십으로 적용했다.
+- **현재**: 두 규칙 모두 폐기됐다. 06 의 `risk/joint_allocation` 이 편향·순위를 **조건부 수익분포의
+  입력**(μ 조정항)으로 소비하고 크기는 공동 배분이 정한다. 이 계층은 아무것도 배제하지 않는다.
+- `inputs_active`(구 `selection_active`) = 그 READING 을 만들 수 있었나. False 면 06 은 조건부
+  조정을 적용하지 않을 뿐 공급을 줄이지 않는다(§3-O⑤ · 대표님 "핑계 금지").
+- 조건부 tilt 의 **계수**는 미측정이라 다이얼 `allocation.conditional_tilt_r` 기본값 0.0 이다
+  (0-A: 사이징 경로에 직관 하드코딩 금지). 측정은 S10(패밀리 ③ RS vs lead-lag) 소관.
+
 ## 3. 입·출력 · 경계
 
 | in | out | 금지 |

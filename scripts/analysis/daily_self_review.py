@@ -117,7 +117,10 @@ DENY_DOMINANCE_FLOOR = 10       # + 최소 건수(작은 표본의 비율 착시
 RR_GATE_SHARE = 0.30            # reward_to_risk_below_floor 가 전체 deny 에서 차지하는 비중
 DRIFT_MEDIAN_CEILING = 1.1      # 체결 리스크 drift 중앙값
 HOLD_RATIO_CEILING = 0.99       # 관리 액션이 사실상 hold 뿐
-MARKET_VIEW_ACTIVE_FLOOR = 0.5  # market_view 선택이 실제로 적용된 틱 비율
+#: S07 개명: 구 ``MARKET_VIEW_INPUTS_FLOOR`` (선별 규칙이 적용된 틱 비율의 하한). 선별 규칙은
+#: 폐기됐고 지금 이 바닥이 재는 것은 **조건부 입력을 읽을 수 있었던 틱의 비율**이다 — 이것이 낮으면
+#: 06 이 편향·상대강도 없이 배분하고 있다는 뜻이고, 그것은 여전히 보고할 가치가 있는 관측 결함이다.
+MARKET_VIEW_INPUTS_FLOOR = 0.5  # market_view 선택이 실제로 적용된 틱 비율
 UPTIME_GAP_MULTIPLE = 5.0       # 관측 간격 중앙값의 N배를 넘으면 '갭'
 
 #: 위 임계의 이름 있는 묶음 — ``build_report``/CLI 가 이 키 집합 하나로 주고받는다.
@@ -127,7 +130,7 @@ _DEFAULT_THRESHOLDS: Mapping[str, float] = {
     "rr_share": RR_GATE_SHARE,
     "drift_median": DRIFT_MEDIAN_CEILING,
     "hold_ratio": HOLD_RATIO_CEILING,
-    "market_view_active": MARKET_VIEW_ACTIVE_FLOOR,
+    "market_view_active": MARKET_VIEW_INPUTS_FLOOR,
     "gap_multiple": UPTIME_GAP_MULTIPLE,
 }
 
@@ -876,8 +879,8 @@ def risk_census_section(risk_db: Path, start: datetime, end: datetime) -> dict:
 def watch_defer_counts(watch_db: Optional[Path], start: datetime, end: datetime) -> dict:
     """05 watch 레인이 후보를 보류한 건수 — ``watch_dispositions.sqlite3`` (레그×단계×코드×시간버킷).
 
-    ``stage='gate'`` = opportunity gate 가 INTENT 판정을 미룬 것(``market_view:not_selected`` ·
-    ``market_view:exposure_budget`` · ``arbiter_deferred`` · ``outbox_conflict`` ...),
+    ``stage='gate'`` = opportunity gate 가 INTENT 판정을 미룬 것(``allocation:*`` ·
+    ``arbiter_deferred`` · ``outbox_conflict`` · ``strategy:not_entering`` ...),
     ``stage='watch'`` = watcher 자체 DEFER(``quarter_boundary_cooloff`` · ``mark_stale`` ·
     ``confirmation_no_longer_valid`` ...). 건수 = 5s 틱 단위 관측 횟수(후보 수가 아니다).
     시간버킷(UTC 정시)은 KST 일 경계(15:00Z)에 정렬되므로 창 안 버킷을 그대로 합산한다.
@@ -966,9 +969,11 @@ def market_view_section(
     ``candidate_defer_counts`` 는 2026-09-06 부터 ``watch_dispositions.sqlite3``
     (``learn/watch_disposition`` — ``app/ticks.py`` 가 watch 틱마다 레그×단계×코드×시간버킷으로
     upsert) 에서 읽는다. 그 전에는 ``WatchTickReport.defer_codes`` 인메모리에만 있어 "미기록"으로
-    적었고, 실제로 유일한 armed 레그가 ``market_view:not_selected`` 로 3.5h 보류된 것을 어떤
-    표면도 보지 못했다. 원장이 없으면(구 코드로 가동·파일 부재) 여전히 0 이 아니라 부재를 적는다.
-    **선택 규칙이 실제로 적용된 비율**(``selection_active``)과 방향 유니버스는 스냅샷 원장에서 낸다.
+    적었고, 실제로 유일한 armed 레그가 (S07 이 폐기한) ``market_view:not_selected`` 로 3.5h
+    보류된 것을 어떤 표면도 보지 못했다. 원장이 없으면(구 코드로 가동·파일 부재) 여전히 0 이 아니라 부재를 적는다.
+    **조건부 입력이 실제로 읽을 수 있었던 비율**(``inputs_active``)과 상대강도 순위 분포는 스냅샷
+    원장에서 낸다. S07(R4 §2-c): 3심볼 선별 규칙이 폐기돼 "방향 유니버스"는 더 이상 존재하지 않는다
+    — 대신 06 이 조건부 분포 입력으로 소비하는 **순위 자체**를 센다.
     """
 
     def run(connection: sqlite3.Connection) -> dict:
@@ -983,8 +988,8 @@ def market_view_section(
         unreadable = 0
         bias: dict[str, int] = {}
         reasons: dict[str, int] = {}
-        long_side: dict[str, int] = {}
-        short_side: dict[str, int] = {}
+        top_ranked: dict[str, int] = {}
+        anchors: dict[str, int] = {}
         for row in rows:
             raw = row["market_view_json"]
             if raw is None:
@@ -995,12 +1000,20 @@ def market_view_section(
                 unreadable += 1
                 continue
             _bump(bias, str(view.get("btc_bias") or "unknown"))
-            if view.get("selection_active") is True:
+            # S07 검수 (safety F12): rows written BEFORE the cutover carry the retired key
+            # ``selection_active`` for the same fact (the anchor was present and a peer was
+            # rankable). Reading only the new key scored every pre-cutover row as inactive, which
+            # dropped this section's own gate below its floor for any window that straddles the
+            # change — a measurement artefact reported as a degradation. Both keys, one meaning.
+            if view.get("inputs_active") is True or view.get("selection_active") is True:
                 active += 1
-                for symbol in view.get("long_symbols") or []:
-                    _bump(long_side, str(symbol))
-                for symbol in view.get("short_symbols") or []:
-                    _bump(short_side, str(symbol))
+                _bump(anchors, str(view.get("anchor_symbol") or "unknown"))
+                ranks = view.get("rs_rank") or {}
+                if isinstance(ranks, dict) and ranks:
+                    # 어떤 심볼이 얼마나 자주 최상위 상대강도였나 — 폐기된 "롱 유니버스" 대신
+                    # 실제로 06 에 들어가는 READING 의 분포다.
+                    strongest = min(ranks.items(), key=lambda kv: (kv[1], kv[0]))[0]
+                    _bump(top_ranked, str(strongest))
             for reason in view.get("reasons") or []:
                 _bump(reasons, str(reason))
         out.update({
@@ -1010,12 +1023,12 @@ def market_view_section(
             "with_market_view": recorded,
             "without_market_view": len(rows) - recorded,
             "unreadable": unreadable,
-            "selection_active": active,
-            "selection_active_rate": _ratio(active, recorded - unreadable),
+            "inputs_active": active,
+            "inputs_active_rate": _ratio(active, recorded - unreadable),
             "btc_bias": _census(bias),
             "inactive_reasons": _census(reasons),
-            "long_universe": _census(long_side, top=8),
-            "short_universe": _census(short_side, top=8),
+            "top_relative_strength": _census(top_ranked, top=8),
+            "anchor": _census(anchors, top=4),
             "candidate_defer_counts": watch_defer_counts(watch_db, start, end),
         })
         return out
@@ -2126,35 +2139,41 @@ def next_adjustments(report: Mapping[str, Any], *, thresholds: Mapping[str, floa
             })
 
     view = report.get("market_view") or {}
-    if view.get("available") and view.get("selection_active_rate") is not None:
-        if view["selection_active_rate"] < thresholds["market_view_active"]:
+    if view.get("available") and view.get("inputs_active_rate") is not None:
+        if view["inputs_active_rate"] < thresholds["market_view_active"]:
             items.append({
-                "rule": f"market_view 선택 적용률 < {thresholds['market_view_active']:.0%}",
+                "rule": f"market_view 조건부 입력 가용률 < {thresholds['market_view_active']:.0%}",
                 "measured": {
-                    "rate": view["selection_active_rate"],
+                    "rate": view["inputs_active_rate"],
                     "top_inactive_reasons": (view.get("inactive_reasons") or [])[:3],
                 },
-                "candidate": "선택이 비활성인 사유(앵커 구조·레짐) 해소 — 규칙이 놀고 있다",
+                "candidate": (
+                    "편향·상대강도를 읽지 못한 사유(앵커 구조·레짐·봉 정렬) 해소 — 06 이 조건부 "
+                    "입력 없이 배분하고 있다"
+                ),
             })
     defers = view.get("candidate_defer_counts") or {}
     risk = report.get("risk_census") or {}
     if defers.get("available") and risk.get("available"):
-        not_selected = sum(
+        # S07: 구 멤버십 코드(``market_view:not_selected``)는 폐기됐다. 같은 결함 — "05 는 계속
+        # 보류하는데 06 은 판정 자체가 0" — 을 새 배분 사유로 다시 센다. 코드 접두로 세므로 배분
+        # 사유가 늘어도 census 가 자동으로 따라온다(리터럴 한 개를 세던 구판의 취약점 제거).
+        allocation_holds = sum(
             item["count"] for item in (defers.get("gate_holds") or [])
-            if item["code"] == "market_view:not_selected"
+            if str(item.get("code", "")).startswith("allocation:")
         )
         entry_evaluations = int(risk.get("entry_allowed") or 0) + int(risk.get("entry_deny") or 0)
-        if not_selected > 0 and entry_evaluations == 0:
+        if allocation_holds > 0 and entry_evaluations == 0:
             items.append({
-                "rule": "05 gate 가 market_view:not_selected 로 보류한 틱 > 0 인데 06 진입 판정 0",
+                "rule": "05 gate 가 allocation:* 로 보류한 틱 > 0 인데 06 진입 판정 0",
                 "measured": {
-                    "not_selected_ticks": not_selected,
+                    "allocation_hold_ticks": allocation_holds,
                     "entry_evaluations": entry_evaluations,
                     "held_candidates": (defers.get("held_candidates") or [])[:3],
                 },
                 "candidate": (
-                    "창의 유일 공급이 시장관 유니버스 밖 — 선별 규칙(BTC+RS 1위/최하)×무기 로스터 "
-                    "정합은 대표님 판정 사항(규칙 자동 변경 없음)"
+                    "창의 유일 공급이 공동 배분에서 위험을 못 받음 — 상관 추정(Σ̂)·공유 자본·"
+                    "미측정 셀 탐색 예산 중 무엇이 묶고 있는지 배분 로그의 사유로 판정"
                 ),
             })
 
@@ -2453,8 +2472,8 @@ def _blocks(report: Mapping[str, Any]) -> list[str]:
         else:
             defer_line = f"05 보류 건수: 미기록 — {defers.get('reason')}"
         out.append(
-            f"🧲 market_view — 선택 적용 {_pct(view.get('selection_active_rate'))}"
-            f" ({view.get('selection_active')}/{view.get('with_market_view')} 스냅샷)\n"
+            f"🧲 market_view — 조건부 입력 가용 {_pct(view.get('inputs_active_rate'))}"
+            f" ({view.get('inputs_active')}/{view.get('with_market_view')} 스냅샷)\n"
             f"{defer_line}"
         )
 

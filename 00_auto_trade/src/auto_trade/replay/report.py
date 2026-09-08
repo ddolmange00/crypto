@@ -90,6 +90,10 @@ QUANT_REPORT_VERSION = 3
 QUANT_REPORT_FILENAME = "quant_report.json"
 
 RUNTIME_DB_FILENAME = "runtime.sqlite3"
+#: S07: the 05 watch lane's durable DEFER census (``learn/watch_disposition``), which the
+#: allocation section reads for the "why was this refused" axis. Same filename the runtime
+#: composition uses (``app/bootstrap._WATCH_DISPOSITIONS_DB_FILENAME``).
+WATCH_DISPOSITIONS_DB_FILENAME = "watch_dispositions.sqlite3"
 OBSERVATION_SNAPSHOTS_DB_FILENAME = "observation_snapshots.sqlite3"
 RISK_DECISIONS_DB_FILENAME = "risk_decisions.sqlite3"
 #: 청산 복기 레인이 쓰는 학습 평면 — ``position_excursions`` (MFE/MAE 원장)의 집.
@@ -592,6 +596,262 @@ class ExecutionFunnel:
             "open_positions_at_end": self.open_positions_at_end,
             "partially_closed_open_positions": self.partially_closed_open_positions,
         }
+
+
+# ── 배분 축 (S07, R4 §2-c) ────────────────────────────────────────────────────────
+@dataclass(frozen=True)
+class ExposurePoint:
+    """한 좌표의 방향별·총 약정 위험 (틱별 시계열의 한 점).
+
+    단위는 **quote 현금**(USDT)이다. 리포트는 R 단위(= 위험현금 / (자본 x 기준 리스크 비율))를
+    복원할 수 없다 — 원장은 트레이드별 ``initial_risk_cash`` 는 항등식으로 주지만 그 시점의 R
+    **분모**(자본 x style_base_r)는 싣지 않는다. 그래서 여기는 현금으로 말하고, 정책 비교용
+    무차원 축은 시드 자본 대비 비율(:attr:`AllocationCensus.peak_gross_fraction_of_seed`)로 낸다.
+    이름에 ``_r`` 을 붙여 현금을 담는 것은 두 정책을 다른 자로 비교하게 만드는 거짓 라벨이다.
+    """
+
+    at: datetime
+    long_risk_cash: float
+    short_risk_cash: float
+    open_positions: int
+
+    @property
+    def gross_risk_cash(self) -> float:
+        return self.long_risk_cash + self.short_risk_cash
+
+    def as_document(self) -> Dict[str, object]:
+        return {
+            "at": _iso(self.at),
+            "long_risk_cash": _round(self.long_risk_cash),
+            "short_risk_cash": _round(self.short_risk_cash),
+            "gross_risk_cash": _round(self.gross_risk_cash),
+            "open_positions": int(self.open_positions),
+        }
+
+
+@dataclass(frozen=True)
+class AllocationCensus:
+    """이 런의 **배분 축** — 정책 A/B 를 같은 자로 비교하기 위한 절 (S07).
+
+    사전 지도 §5 가 "추가 필요"로 지목한 다섯 가지가 여기 있다: ①틱별 노출 R 시계열 + 최대
+    동시 포지션 ②배제/축소 사유 census ③사용된 Σ̂ 요약 ④배분/정책 버전 ⑤부분체결·취소로 끝난
+    짝 상태. 이것들이 없으면 두 정책의 리포트를 나란히 놓아도 **무엇이 달랐는지** 말할 수 없다 —
+    실현 손익만으로는 "배분이 달라서"와 "운이 달라서"가 구분되지 않기 때문이다.
+
+    **생산되지 않은 것은 0 이 아니라 부재로 싣는다**(§3-O②): 배분 평면이 없는 런
+    (정책 A, 또는 배분이 한 번도 돌지 않은 런)은 ``available=False`` 로 그 사실을 말하고,
+    빈 census 로 위장하지 않는다.
+    """
+
+    available: bool
+    unavailable_reason: Optional[str]
+    #: 약정 위험 시계열(quote 현금) — 좌표 오름차순.
+    exposure_curve: Tuple[ExposurePoint, ...]
+    max_concurrent_positions: int
+    peak_gross_risk_cash: float
+    peak_long_risk_cash: float
+    peak_short_risk_cash: float
+    #: 시드 자본 대비 최대 총 약정 위험 — 두 정책을 같은 자로 비교하는 **무차원** 축.
+    peak_gross_fraction_of_seed: Optional[float]
+    #: defer 사유별 건수 (``allocation:*`` · ``arbiter_deferred`` · ``outbox_conflict`` · 정책 A 의
+    #: ``market_view:*``). 코드 문자열은 데이터이므로 정책이 바뀌어도 census 는 그대로 흐른다.
+    defer_census: Tuple[Tuple[str, int], ...]
+    #: 이 런이 실제로 쓴 Σ̂ 요약 (source·표본수·n_eff·수축량·창).
+    covariance_summary: Mapping[str, object]
+    #: 이 런의 배분 정책 정체 (``run_id`` 에 들어간 그 문자열).
+    allocation_policy: str
+    #: 부분체결·취소로 끝난 진입 주문 (짝 상태 — R4 "헤지 한쪽만 체결" 축).
+    partial_entries: int
+    cancelled_entries: int
+
+    def as_document(self) -> Dict[str, object]:
+        return {
+            "available": self.available,
+            "unavailable_reason": self.unavailable_reason,
+            "allocation_policy": self.allocation_policy,
+            "exposure_curve": [point.as_document() for point in self.exposure_curve],
+            "max_concurrent_positions": int(self.max_concurrent_positions),
+            "peak_gross_risk_cash": _round(self.peak_gross_risk_cash),
+            "peak_long_risk_cash": _round(self.peak_long_risk_cash),
+            "peak_short_risk_cash": _round(self.peak_short_risk_cash),
+            "peak_gross_fraction_of_seed": _round(self.peak_gross_fraction_of_seed),
+            "defer_census": [
+                {"code": code, "count": count} for code, count in self.defer_census
+            ],
+            "covariance": dict(self.covariance_summary),
+            "pair_states": {
+                "partial_entries": int(self.partial_entries),
+                "cancelled_entries": int(self.cancelled_entries),
+            },
+        }
+
+
+def _absent_allocation(reason: str, policy: str = "") -> AllocationCensus:
+    return AllocationCensus(
+        available=False,
+        unavailable_reason=reason,
+        exposure_curve=(),
+        max_concurrent_positions=0,
+        peak_gross_risk_cash=0.0,
+        peak_long_risk_cash=0.0,
+        peak_short_risk_cash=0.0,
+        peak_gross_fraction_of_seed=None,
+        defer_census=(),
+        covariance_summary={},
+        allocation_policy=policy,
+        partial_entries=0,
+        cancelled_entries=0,
+    )
+
+
+def _read_allocation_census(
+    base: Path,
+    fills: Sequence[Mapping[str, object]],
+    *,
+    allocation_policy: str,
+    seed_capital: float,
+) -> AllocationCensus:
+    """배분 축을 run store 에서 조립한다 (순수 읽기 — 아무것도 재판정하지 않는다).
+
+    노출 시계열은 **체결 원장(fills)** 에서 직접 재구성한다: 진입/ADD 체결은 그 시각에 자기
+    ``initial_risk_cash`` 만큼 방향 노출을 얹고, 청산 체결은 그 시각에 뺀다. 틱 단위 mark 노출이
+    아니라 **약정 위험** 축이라 정책 비교에 맞는 자다 — 두 정책이 다른 것은 "얼마나 걸었나"이지
+    "그 뒤 가격이 어디로 갔나"가 아니기 때문이다.
+
+    S07 검수 (Codex S2) — **접힌 트레이드가 아니라 체결에서 세는 이유**. 구판은 ``trades`` 를
+    돌면서 ``initial_risk_cash = net_pnl / net_r`` 로 분모를 역산했고, 그 결과 두 부류가 곡선에서
+    통째로 빠졌다: ① ``net_r`` 이 없거나 **정확히 0** 인 트레이드(분모를 역산할 수 없다) ②
+    **아직 열려 있는 포지션**(``_fold_trades`` 는 완전 청산만 접는다). 둘 다 노출은 **실제로
+    있었다** — 창이 끝날 때까지 열려 있던 포지션이야말로 그 창의 최대 동시 노출을 만든 장본인이다.
+    원장은 ``initial_risk_cash`` 를 체결 행에 직접 싣고 있으므로(``shadow_account_fills``) 역산도
+    제외도 필요 없다. 그 값이 0 이하인 행만 건너뛴다 — 지어내지 않는다(0-A).
+
+    defer census 는 ``watch_dispositions`` 의 ``stage='gate'`` 행을 코드별로 합산한다. 그 평면이
+    없는 런(관측 평면 미기록)은 빈 census 가 아니라 **부재 사유**를 싣는다.
+    """
+    curve: list = []
+    events: list = []
+    committed: Dict[str, float] = {}
+    for fill in sorted(fills, key=lambda item: (item["observed_at"], item["event_id"])):
+        position_id = str(fill["position_id"])
+        side = str(fill["side"] or "").strip().lower()
+        risk = fill["initial_risk_cash"]
+        risk = 0.0 if risk is None else abs(float(risk))
+        if str(fill["action"]) in _CLOSE_ACTIONS:
+            # A close releases what this position actually committed — never more (a partial close
+            # of an unrecorded entry would otherwise drive the curve negative).
+            release = min(committed.get(position_id, 0.0), risk)
+            if release <= 0.0:
+                continue
+            committed[position_id] -= release
+            events.append((fill["observed_at"], side, -release))
+            continue
+        if not math.isfinite(risk) or risk <= 0.0:
+            continue
+        committed[position_id] = committed.get(position_id, 0.0) + risk
+        events.append((fill["observed_at"], side, +risk))
+    long_r = 0.0
+    short_r = 0.0
+    open_count = 0
+    max_open = 0
+    peak_gross = 0.0
+    peak_long = 0.0
+    peak_short = 0.0
+    for at, side, delta in sorted(events, key=lambda item: (item[0], item[1], item[2])):
+        if side == "short":
+            short_r += delta
+        else:
+            long_r += delta
+        open_count += 1 if delta > 0 else -1
+        max_open = max(max_open, open_count)
+        peak_long = max(peak_long, long_r)
+        peak_short = max(peak_short, short_r)
+        peak_gross = max(peak_gross, long_r + short_r)
+        curve.append(
+            ExposurePoint(
+                at=at,
+                long_risk_cash=long_r,
+                short_risk_cash=short_r,
+                open_positions=max(0, open_count),
+            )
+        )
+
+    defer_census: Tuple[Tuple[str, int], ...] = ()
+    census_connection = _connect_readonly(base / WATCH_DISPOSITIONS_DB_FILENAME)
+    if census_connection is not None:
+        try:
+            rows = census_connection.execute(
+                "SELECT code, SUM(count) AS total FROM watch_dispositions "
+                "WHERE stage = 'gate' GROUP BY code ORDER BY total DESC, code ASC"
+            ).fetchall()
+            defer_census = tuple(
+                (str(row["code"]), int(row["total"])) for row in rows
+            )
+        except sqlite3.Error:
+            defer_census = ()
+        finally:
+            census_connection.close()
+
+    partial = 0
+    cancelled = 0
+    runtime_connection = _connect_readonly(base / RUNTIME_DB_FILENAME)
+    covariance_summary: Dict[str, object] = {}
+    if runtime_connection is not None:
+        try:
+            row = runtime_connection.execute(
+                "SELECT "
+                " SUM(CASE WHEN state = 'PARTIALLY_CONSUMED' THEN 1 ELSE 0 END) AS partial,"
+                " SUM(CASE WHEN state = 'RELEASED' THEN 1 ELSE 0 END) AS released"
+                " FROM risk_reservations"
+            ).fetchone()
+            if row is not None:
+                partial = int(row["partial"] or 0)
+                cancelled = int(row["released"] or 0)
+            # 이 런이 실제로 승인에 실은 배분 정체 — 값이 아니라 **몇 가지였나**를 싣는다
+            # (배분이 창 안에서 몇 번 갱신됐는지가 정책 비교의 관측치다).
+            versions = runtime_connection.execute(
+                "SELECT COUNT(DISTINCT allocation_version) AS n FROM execution_order_facts "
+                "WHERE allocation_version IS NOT NULL AND allocation_version <> ''"
+            ).fetchone()
+            # S07 검수 (quant #12): 결속이 없는 승인은 체결 재검에서 **영구 면제**된다("기록 없음"은
+            # "낡음"이 아니므로 통과가 맞다). 그 면제가 예외인지 상시인지는 세어야 알 수 있다 —
+            # 이 수가 진입 주문 수에 가까우면 재검 자체가 사실상 꺼져 있는 것이다.
+            binding = runtime_connection.execute(
+                "SELECT "
+                " SUM(CASE WHEN allocation_version IS NULL OR allocation_version = ''"
+                "          THEN 1 ELSE 0 END) AS missing,"
+                " COUNT(*) AS total"
+                " FROM execution_order_facts WHERE parent_client_order_id IS NULL"
+            ).fetchone()
+            covariance_summary = {
+                "distinct_allocation_versions": int((versions or {"n": 0})["n"] or 0),
+                "allocation_binding_missing": int((binding or {"missing": 0})["missing"] or 0),
+                "allocation_binding_orders": int((binding or {"total": 0})["total"] or 0),
+            }
+        except sqlite3.Error:
+            covariance_summary = {}
+        finally:
+            runtime_connection.close()
+
+    if not curve and not defer_census:
+        return _absent_allocation("no_allocation_evidence", allocation_policy)
+    return AllocationCensus(
+        available=True,
+        unavailable_reason=None,
+        exposure_curve=tuple(curve),
+        max_concurrent_positions=max_open,
+        peak_gross_risk_cash=peak_gross,
+        peak_long_risk_cash=peak_long,
+        peak_short_risk_cash=peak_short,
+        peak_gross_fraction_of_seed=(
+            None if seed_capital <= 0 else peak_gross / seed_capital
+        ),
+        defer_census=defer_census,
+        covariance_summary=covariance_summary,
+        allocation_policy=allocation_policy,
+        partial_entries=partial,
+        cancelled_entries=cancelled,
+    )
 
 
 # ── 분포 ──────────────────────────────────────────────────────────────────────────
@@ -1640,6 +1900,12 @@ class QuantReport:
     acceptance: AcceptanceReadiness
     trades: Tuple[TradeRecord, ...]
     warnings: Tuple[Tuple[str, str], ...]
+    #: 배분 축 (S07, R4 §2-c) — 정책 A/B 비교의 관측면. 기본값은 "계산 안 됨"이라는 **부재**이지
+    #: 빈 census 가 아니다(§3-O②): 이 절을 만들지 않은 호출자의 리포트가 "노출 0"으로 읽히면
+    #: 두 정책 비교가 조용히 틀린다.
+    allocation: AllocationCensus = field(
+        default_factory=lambda: _absent_allocation("not_computed")
+    )
     small_sample_minimum: int = SMALL_SAMPLE_MINIMUM
     report_version: int = QUANT_REPORT_VERSION
     # 코호트 위생 (grok T5 S1, 2026-08-04): 헤드라인·분해 성적은 SYSTEM-CLOSE(kill 등 운영 기인
@@ -1661,6 +1927,7 @@ class QuantReport:
             "excursions": self.excursions.as_document(),
             "daily_equity": self.daily_equity.as_document(),
             "acceptance": self.acceptance.as_document(),
+            "allocation": self.allocation.as_document(),
             "breakdowns": {
                 "by_regime": [cell.as_document() for cell in self.by_regime],
                 "by_market_direction": [
@@ -1696,6 +1963,7 @@ def build_quant_report(
     small_sample_minimum: int = SMALL_SAMPLE_MINIMUM,
     top_n: int = 5,
     oos_fraction: float = OOS_HOLDOUT_FRACTION,
+    allocation_policy: str = "",
 ) -> QuantReport:
     """격리 run store 를 읽어 :class:`QuantReport` 를 만든다 (순수 — 입력을 바꾸지 않는다).
 
@@ -1854,6 +2122,12 @@ def build_quant_report(
         daily_equity=daily_equity,
         acceptance=_acceptance_readiness(
             daily_equity=daily_equity, trades=strategy_trades
+        ),
+        # S07 배분 축. 노출 곡선은 **체결 원장 전건**에서 세운다 — SYSTEM-CLOSE 제외도, 미청산도,
+        # net-R=0 도 성적 코호트의 위생이지 "책이 실제로 얼마나 걸고 있었나"의 위생이 아니다
+        # (그 노출은 실제로 있었다 — S07 검수, Codex S2).
+        allocation=_read_allocation_census(
+            base, fills, allocation_policy=allocation_policy, seed_capital=seed
         ),
         trades=trades,
         system_close_excluded=system_close_excluded,

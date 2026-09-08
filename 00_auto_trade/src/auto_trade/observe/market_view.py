@@ -1,4 +1,4 @@
-"""Cross-symbol market view — the BTC anchor bias + relative-strength universe rule (V-2).
+"""Cross-symbol market view — the BTC anchor bias + relative-strength READINGS (V-2, S07).
 
 WHY THIS ORGAN EXISTS (2026-09-05 대표님 채택 설계, 09-04 실측 부검):
 On 2026-09-04 the bot held FIVE simultaneous altcoin LONGs. Every one of them was, in
@@ -22,26 +22,34 @@ This module answers exactly that, as OBSERVATION ONLY:
     high-beta alt does not out-rank a quiet one purely by being loud. Measured on CLOSED
     bars at the IDENTICAL ``close_time`` across symbols (a symbol whose newest closed H1
     bar does not align with the anchor's is excluded, never silently compared).
-  * ``selection`` — the binary universe rule the 04 admission gate consumes: BTC in the
-    bias direction, the strongest alt for LONG, the weakest alt for SHORT. Three symbols,
-    both directions ("위아래로 전부 발라먹기").
+
+WHAT THIS MODULE NO LONGER DOES (S07, 2026-09-08 — R4 §2-c item 5). Until this slice the module
+also owned a THREE-SYMBOL MEMBERSHIP RULE (BTC in the bias direction + the strongest alt for LONG
++ the weakest alt for SHORT) and a FIXED DIRECTIONAL R BUDGET (long <= 2R, short <= 2R, gross <=
+3R), both of which the 04 gate applied as pre-selection verdicts before a candidate was priced.
+R4 §2-c replaces both with one correlation-aware joint allocation
+(``risk/joint_allocation.py``): "BTC bias·RS는 조건부 수익분포의 입력으로 사용하며 3심볼 사전
+배제 규칙을 대체합니다". So this module is now purely a MEASUREMENT producer — it states the
+anchor's bias and the relative-strength ordering, and 06 decides what that is worth. The retired
+rules survive only as ``risk.joint_allocation.LegacyMembershipPolicy``, a replay comparison
+baseline that the live runtime never constructs.
 
 DISCIPLINE:
 
-  * NOTHING here is a score gate (구조확정 5). The output is a MEMBERSHIP set — a
-    ``(symbol, side)`` pair is either in this tick's universe or it is not. No candidate is
-    ever ranked, discounted or size-scaled by a market-view number.
+  * NOTHING here decides anything (S07). The output is an OBSERVATION — a bias, an ordering, and
+    the readings both were computed from. It admits nothing, refuses nothing and sizes nothing;
+    06 consumes it as a conditional-distribution input.
   * NO NEW MAGIC NUMBERS. The EMA pair (20/50) is the arsenal's own HTF structure pair
     (``weapons/A6_breakdown_short_swing/manifest.py:48-49``); every other input is a sign,
-    an ordering, or a ratio of two organs the snapshot already computed. The only declared
-    thresholds in this module are the exposure-budget R caps 대표님 fixed at 2R.
+    an ordering, or a ratio of two organs the snapshot already computed. Since S07 retired the
+    exposure-budget caps this module declares NO thresholds at all.
   * NO LOOKAHEAD. Every reading comes from the truncated CLOSED-bar window
     (``observe/builder.py`` derives ``trend_facts`` / ``range_vol_facts`` / ``bar_flow_facts``
     from exactly the bars the snapshot exposes) — never a forming bar, never a tick clock.
   * ABSENCE IS REASONED, NEVER SILENT (§3-O②). A view that could not be built is still a
-    :class:`MarketView` object with ``selection_active=False`` and the reason strings that
-    explain why; the consumer then applies NO selection (supply must never regress to zero
-    because an observation lane was blind) and that fact is recorded durably.
+    :class:`MarketView` object with ``inputs_active=False`` and the reason strings that explain
+    why; the consumer then applies NO conditional tilt (supply must never regress to zero because
+    an observation lane was blind) and that fact is recorded durably.
 
 LAYERING: this module imports ``observe`` only. Sides are the plain strings ``"long"`` /
 ``"short"`` rather than ``strategy.models.Side`` because 01 must not import 03
@@ -57,7 +65,7 @@ import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
-from typing import Iterable, Mapping, Optional, Sequence, Tuple
+from typing import Mapping, Optional, Sequence, Tuple
 
 from auto_trade.observe.indicators import DEFAULT_EMA_STACK_PERIODS, ema_lookback
 from auto_trade.observe.models import (
@@ -112,24 +120,6 @@ BIAS_NEUTRAL = "neutral"
 SIDE_LONG = "long"
 SIDE_SHORT = "short"
 
-#: Per-side and gross R ceilings for the three-symbol book (대표님 2026-09-05 "노출 예산 상한
-#: 승인"): the long book may risk at most 2R, the short book at most 2R, and the whole book at
-#: most 3R. "R" here is a COUNT OF UNIT TRADES — one R is the book's base per-trade risk
-#: fraction (``max(RiskLimits.style_base_r)`` = 1% of equity today), so 2R = two full-size day
-#: trades' worth of risk on one side. The first cut compared a bare equity FRACTION against
-#: 2.0 (safety + quant REFUTE S1, same day): with ``max_portfolio_heat_fraction`` = 6% the
-#: fraction could never exceed 0.06, so the approved guard was inert; the unit is now explicit
-#: (``side_exposure(..., unit_risk_fraction=...)``) and the ceilings are reachable.
-#:
-#: The third ceiling is GROSS (``long_r + short_r``), not the net imbalance the first cut wrote:
-#: with both sides already capped at 2R, ``|long_r - short_r| <= 2R`` was a tautology (quant
-#: REFUTE S2-2) while a 2R-long + 2R-short book — four correlated majors that can all lose on
-#: one whipsaw — passed as "0R net". 3R gross means a full 2R lean plus at most 1R the other
-#: way, or 1.5R/1.5R balanced. These are the module's ONLY declared magnitudes; both are
-#: registered as numeric dials (``infra/config`` ``market_view.max_side_r`` /
-#: ``market_view.max_gross_r``) so an operator can tighten them without a code change.
-DEFAULT_MAX_SIDE_R = 2.0
-DEFAULT_MAX_GROSS_R = 3.0
 
 
 def _finite(value: object) -> Optional[float]:
@@ -300,13 +290,17 @@ def build_market_view_input(snapshot: SymbolSnapshot) -> MarketViewInput:
 
 @dataclass(frozen=True)
 class MarketView:
-    """One tick's cross-symbol state + the binary universe it admits.
+    """One tick's cross-symbol state — a MEASUREMENT, not an admission verdict (S07).
 
-    ``selection_active`` is the honesty switch. False means the view could not be built well
-    enough to select on (no anchor frame, no rankable peer, misaligned bars) — the consumer
-    then applies NO selection and records ``reasons`` beside the fact, rather than starving
-    the entry lane because an observation organ was blind (§3-O⑤: 숨김은 해결이 아니다, and
-    the supply-regression red line 대표님 set: "핑계 금지").
+    ``inputs_active`` is the honesty switch. False means the view could not be built well enough
+    to condition on (no anchor frame, no rankable peer, misaligned bars) — 06 then applies NO
+    conditional tilt and records ``reasons`` beside the fact, rather than starving the entry lane
+    because an observation organ was blind (§3-O⑤: 숨김은 해결이 아니다, and the supply-regression
+    red line 대표님 set: "핑계 금지").
+
+    There is deliberately NO ``allows()`` and no ``long_symbols`` / ``short_symbols`` here: R4 §2-c
+    item 5 retired the membership rule those expressed, and re-exposing the same set under a new
+    name would let a consumer rebuild the gate this slice removed.
     """
 
     tick_as_of: datetime
@@ -315,9 +309,12 @@ class MarketView:
     #: 1 = strongest excess return per unit of own volatility. Anchor excluded (it IS the
     #: benchmark — its excess return is identically zero and ranking it would be circular).
     rs_rank: Mapping[str, int]
-    long_symbols: Tuple[str, ...]
-    short_symbols: Tuple[str, ...]
-    selection_active: bool
+    #: Are the conditional inputs (bias + ordering) usable this tick? False means the view could
+    #: not be built well enough to condition on (no anchor frame, no rankable peer, misaligned
+    #: bars) — 06 then applies NO tilt and records ``reasons`` beside the fact. S07 renamed this
+    #: from ``selection_active``: nothing is selected any more, so the honest question is whether
+    #: the READINGS exist, not whether a universe was chosen.
+    inputs_active: bool
     reasons: Tuple[str, ...]
     revision: int
     #: The per-symbol readings the ranking was computed FROM (2026-09-06, quant S2-1 "measurement
@@ -337,30 +334,8 @@ class MarketView:
             raise ValueError("tick_as_of must be timezone-aware")
         object.__setattr__(self, "anchor_symbol", self.anchor_symbol.strip().upper())
         object.__setattr__(self, "rs_rank", MappingProxyType(dict(self.rs_rank)))
-        object.__setattr__(
-            self, "long_symbols", tuple(sorted(set(self.long_symbols)))
-        )
-        object.__setattr__(
-            self, "short_symbols", tuple(sorted(set(self.short_symbols)))
-        )
         object.__setattr__(self, "reasons", tuple(self.reasons))
         object.__setattr__(self, "rs_inputs", MappingProxyType(dict(self.rs_inputs)))
-
-    def allows(self, symbol: str, side: str) -> bool:
-        """Is ``(symbol, side)`` inside this tick's universe? Binary — never a score.
-
-        Raises on an unrecognised side string: an unknown side is a WIRING error, and
-        answering it with a permissive default would silently disable the whole rule.
-        """
-        normalized_side = side.strip().lower()
-        if normalized_side not in (SIDE_LONG, SIDE_SHORT):
-            raise ValueError(f"unknown side for market view admission: {side}")
-        if not self.selection_active:
-            return True
-        target = symbol.strip().upper()
-        if normalized_side == SIDE_LONG:
-            return target in self.long_symbols
-        return target in self.short_symbols
 
     def payload(self) -> dict:
         """Canonical JSON-ready mirror (durable observation row + digest input)."""
@@ -369,9 +344,7 @@ class MarketView:
             "anchor_symbol": self.anchor_symbol,
             "btc_bias": self.btc_bias,
             "rs_rank": {symbol: int(rank) for symbol, rank in sorted(self.rs_rank.items())},
-            "long_symbols": list(self.long_symbols),
-            "short_symbols": list(self.short_symbols),
-            "selection_active": self.selection_active,
+            "inputs_active": self.inputs_active,
             "reasons": list(self.reasons),
             "revision": int(self.revision),
             # The readings behind ``rs_rank`` (quant S2-1 measurement-first): lets the ledger answer
@@ -573,160 +546,34 @@ def build_market_view(
 ) -> MarketView:
     """Assemble one tick's :class:`MarketView` from the per-symbol extracts (pure, total).
 
-    The selection table (대표님 채택 설계 — "비트코인 고정 + 롱/숏 각각 비트코인과 상대강도에
-    따라 선별", 세 심볼):
+    S07: this returns READINGS ONLY. The three-symbol selection table that used to live here
+    (up -> anchor + strongest, down -> anchor + weakest, neutral -> both) was a membership rule
+    R4 §2-c item 5 retired; 06's ``risk/joint_allocation`` now consumes ``btc_bias`` and
+    ``rs_rank`` as conditional-distribution inputs instead. The retired table is reproduced for
+    A/B comparison only, in ``risk.joint_allocation.LegacyMembershipPolicy.selected``.
 
-        ================  =========================  ==========================
-        ``btc_bias``      LONG universe              SHORT universe
-        ================  =========================  ==========================
-        ``up``            anchor + strongest peer    (empty)
-        ``down``          (empty)                    anchor + weakest peer
-        ``neutral``       anchor + strongest peer    anchor + weakest peer
-        ================  =========================  ==========================
-
-    The anchor is always in its permitted direction(s): it is the market, so "BTC itself is
-    not selected" is never a sensible outcome. With a single rankable peer that peer is both
-    the strongest and the weakest and can appear on both sides under a neutral bias — the 04
-    arbiter's existing ``side_conflict`` rule still forbids taking both at once, so this
-    admits an opportunity without ever admitting a hedge against itself.
+    ``inputs_active`` is True when the anchor was present AND at least one peer was rankable —
+    the same evidence condition the old ``selection_active`` used, now describing whether the
+    readings can be conditioned on rather than whether a universe was chosen.
     """
     normalized_anchor = anchor_symbol.strip().upper()
     bias, bias_reasons = resolve_bias(inputs.get(normalized_anchor))
     ranks, rank_reasons = relative_strength(inputs, anchor_symbol=normalized_anchor)
     reasons = list(bias_reasons) + list(rank_reasons)
 
-    long_symbols: list[str] = []
-    short_symbols: list[str] = []
-    selection_active = bool(ranks) and normalized_anchor in inputs
-    if not selection_active:
-        reasons.append("selection_inactive")
-    else:
-        ordered = [symbol for symbol, _ in sorted(ranks.items(), key=lambda kv: kv[1])]
-        if bias in (BIAS_UP, BIAS_NEUTRAL):
-            long_symbols.append(normalized_anchor)
-            long_symbols.append(ordered[0])
-        if bias in (BIAS_DOWN, BIAS_NEUTRAL):
-            short_symbols.append(normalized_anchor)
-            short_symbols.append(ordered[-1])
+    inputs_active = bool(ranks) and normalized_anchor in inputs
+    if not inputs_active:
+        reasons.append("inputs_inactive")
     return MarketView(
         tick_as_of=tick_as_of,
         anchor_symbol=normalized_anchor,
         btc_bias=bias,
         rs_rank=ranks,
-        long_symbols=tuple(long_symbols),
-        short_symbols=tuple(short_symbols),
-        selection_active=selection_active,
+        inputs_active=inputs_active,
         reasons=tuple(dict.fromkeys(reasons)),
         revision=revision,
         rs_inputs=_rs_inputs_payload(inputs, normalized_anchor),
     )
-
-
-# ── directional exposure budget (pure; the caller owns the portfolio types) ──────────────
-
-
-@dataclass(frozen=True)
-class SideExposure:
-    """Live risk already committed per direction, in R = multiples of one unit trade's risk.
-
-    ``long_r = long risk cash / (equity x unit_risk_fraction)``: a book carrying two full-size
-    day trades long reads ``long_r = 2.0``. See :func:`side_exposure` for the unit.
-    """
-
-    long_r: float
-    short_r: float
-
-    @property
-    def gross_r(self) -> float:
-        return self.long_r + self.short_r
-
-
-def side_exposure(
-    claims: Iterable[Tuple[str, float]],
-    equity: float,
-    *,
-    unit_risk_fraction: float,
-) -> SideExposure:
-    """Fold ``(side, risk_cash)`` claims into per-direction R (pure).
-
-    ``unit_risk_fraction`` is what ONE R means as a fraction of equity — the caller passes the
-    book's base per-trade risk (``max(RiskLimits.style_base_r.values())``; 06 owns that number,
-    this module only consumes it). Dividing by ``equity`` alone (the first cut) yields an equity
-    fraction that a 6% heat cap bounds at 0.06, so a 2.0 ceiling could never fire — the unit is
-    REQUIRED, not defaulted, so no caller can silently fall back to the inert reading.
-
-    Deliberately takes PRIMITIVES, not ``risk.models`` objects: 01 must not import 06
-    (``tests/auto_trade/observe/test_architecture.py``), and the caller — which already holds
-    the portfolio truth — is the right place to decide WHICH claims are live (open positions
-    plus active reservations, mirroring ``risk/heat._ACTIVE_RESERVATIONS``).
-    """
-    if not math.isfinite(equity) or equity <= 0:
-        raise ValueError("equity must be finite and positive")
-    unit = _finite(unit_risk_fraction)
-    if unit is None or unit <= 0:
-        raise ValueError("unit_risk_fraction must be finite and positive")
-    long_cash = 0.0
-    short_cash = 0.0
-    for side, risk_cash in claims:
-        amount = _finite(risk_cash)
-        if amount is None or amount <= 0:
-            continue
-        normalized = side.strip().lower()
-        if normalized == SIDE_LONG:
-            long_cash += amount
-        elif normalized == SIDE_SHORT:
-            short_cash += amount
-        else:
-            raise ValueError(f"unknown side in exposure claim: {side}")
-    unit_cash = equity * unit
-    return SideExposure(long_r=long_cash / unit_cash, short_r=short_cash / unit_cash)
-
-
-def exposure_budget_breach(
-    exposure: SideExposure,
-    side: str,
-    candidate_r: float,
-    *,
-    max_side_r: float = DEFAULT_MAX_SIDE_R,
-    max_gross_r: float = DEFAULT_MAX_GROSS_R,
-) -> Optional[str]:
-    """``None`` when the candidate fits the directional budget, else the breached limit.
-
-    Checks the three ceilings for the three-symbol book: ``long_r <= max_side_r``,
-    ``short_r <= max_side_r`` and ``long_r + short_r <= max_gross_r``, evaluated with the
-    candidate's own R ALREADY ADDED to its side (``candidate_r`` in the SAME unit as
-    ``exposure`` — the caller divides by the same ``unit_risk_fraction``). This is a
-    PRE-SELECTION membership rule (the candidate is either inside the budget or it waits),
-    never a size reduction — 06's heat/reducer keep sole ownership of shrinking anything.
-
-    The gross ceiling is what bounds a hedged-looking book: two correlated majors long and two
-    short is not "flat", it is four legs that all lose on the same whipsaw, so the budget counts
-    every leg. Reducing the imbalance is still never what this blocks — a short against a
-    lopsided long book fits as long as the book as a whole stays under ``max_gross_r``.
-
-    A non-finite or negative candidate R is treated as a breach: an unreadable claim must
-    not buy admission.
-    """
-    amount = _finite(candidate_r)
-    if amount is None or amount < 0:
-        return "candidate_r_unreadable"
-    normalized = side.strip().lower()
-    if normalized == SIDE_LONG:
-        long_r = exposure.long_r + amount
-        short_r = exposure.short_r
-    elif normalized == SIDE_SHORT:
-        long_r = exposure.long_r
-        short_r = exposure.short_r + amount
-    else:
-        raise ValueError(f"unknown side for exposure budget: {side}")
-    if long_r > max_side_r:
-        return f"long_r:{long_r:.3f}>{max_side_r:.3f}"
-    if short_r > max_side_r:
-        return f"short_r:{short_r:.3f}>{max_side_r:.3f}"
-    gross_r = long_r + short_r
-    if gross_r > max_gross_r:
-        return f"gross_r:{gross_r:.3f}>{max_gross_r:.3f}"
-    return None
 
 
 # ── publication seam ────────────────────────────────────────────────────────────────────
@@ -781,8 +628,6 @@ __all__ = [
     "BIAS_DOWN",
     "BIAS_NEUTRAL",
     "BIAS_UP",
-    "DEFAULT_MAX_GROSS_R",
-    "DEFAULT_MAX_SIDE_R",
     "MARKET_VIEW_H4_MIN_HISTORY_BARS",
     "MarketView",
     "MarketViewHolder",
@@ -793,13 +638,10 @@ __all__ = [
     "SIDE_SHORT",
     "STRUCTURE_EMA_FAST",
     "STRUCTURE_EMA_SLOW",
-    "SideExposure",
     "build_market_view",
     "build_market_view_input",
-    "exposure_budget_breach",
     "held_structure_direction",
     "relative_strength",
     "resolve_bias",
-    "side_exposure",
     "structure_direction",
 ]

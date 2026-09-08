@@ -110,6 +110,15 @@ class OpportunityArbiter:
         now: datetime,
         heat_budget: "HeatBudget",
     ) -> ArbitrationDecision:
+        """Rank by net edge, then serialize the batch against the portfolio's budgets.
+
+        S07 검수 (quant #7 / safety F6) — 이 순차 차감은 **후보 자기 위험액**(standalone cash)
+        그대로다. S07 초안은 여기서 상관을 반영한 joint L2 증분으로 차감했으나 그것은
+        ``HeatBudget`` 이 쓰는 노름(위험액의 **합**)과 다른 노름이었고, |ρ|<=1 에서 그 증분은 항상
+        자기 현금 이하라 하드 예산을 **완화하는 방향으로만** 작동했다. 상관 규율은 이 축이 아니라
+        06 사이징의 배분 캡(``risk.sizing`` 의 ``allocation_cap`` 후보)이 소유한다 — 그쪽은 수량을
+        **줄이는 방향으로만** 물리므로 예산과 노름이 충돌하지 않는다.
+        """
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("now must be timezone-aware")
         ordered = tuple(sorted(candidates, key=self._rank))

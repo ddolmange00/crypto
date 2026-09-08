@@ -428,3 +428,73 @@ def test_the_arbiter_ranks_cost_in_the_r_the_approval_will_divide_by():
     )
     with pytest.raises(ValueError, match="risk_per_unit_quote"):
         _candidate("bad", risk_per_unit_quote=0.0)
+
+
+# ── S07: the correlation coupling on the sequential budget deduction (R4 §2-c) ──────────
+
+
+def _covariance(symbols, rho, *, variance=1.0):
+    from auto_trade.risk.joint_allocation import CovarianceEstimate
+
+    size = len(symbols)
+    return CovarianceEstimate(
+        symbols=tuple(symbols),
+        matrix=tuple(
+            tuple(variance if i == j else rho * variance for j in range(size))
+            for i in range(size)
+        ),
+        sample_count=200,
+        n_eff=120.0,
+        shrinkage=0.05,
+        window_start=None,
+        window_end=None,
+        source="normal",
+    )
+
+
+def _two_symbol_batch():
+    """Two candidates on different symbols and clusters, each claiming real heat."""
+    return [
+        _candidate("scn-a", symbol="BTCUSDT", correlation_cluster="c", liquidity_pool="p-a"),
+        _candidate("scn-b", symbol="ETHUSDT", correlation_cluster="c", liquidity_pool="p-b"),
+    ]
+
+
+def test_the_heat_deduction_stays_in_the_budgets_own_unit(monkeypatch) -> None:
+    """S07 검수 (quant #7 / safety F6): 공유 heat 예산은 상관으로 완화되지 않는다.
+
+    S07 초안은 arbiter 의 순차 차감을 ``sqrt(c^T R c)`` 증분(joint L2 노름)으로 바꿨다. 그런데
+    ``HeatBudget.portfolio_remaining_cash`` 는 **표준편차가 아니라 표준위험액의 합**(열린 포지션·
+    예약의 risk_cash 를 더해 캡에서 뺀 값)이다 — 서로 다른 노름을 한 부등식의 양변에 두면 그
+    부등식은 더 이상 예산을 뜻하지 않는다. 게다가 상관 |ρ|<=1 에서 L2 증분은 **항상** 자기
+    현금 이하라, 이 결합은 구조적으로 예산을 **푸는 방향으로만** 작동했다(부호를 넣으면 반대
+    방향 다리가 사실상 공짜가 되어 더 위험하다 — R4 가 경고한 '한쪽만 체결된 헤지').
+
+    상관 규율은 여기가 아니라 **배분 캡**(S07 항목 1: ``allocation_cap`` 사이징 후보)이 소유한다.
+    이 테스트는 그 결합이 arbiter 예산 축에 되돌아오지 않게 잠근다.
+    """
+    arbiter = OpportunityArbiter()
+    one_claim = _two_symbol_batch()[0].provisional_risk_cash
+    # Room for one full standalone claim and a little more — never for two.
+    budget = _budget(portfolio=one_claim * 1.5, clusters={"c": one_claim * 1.5})
+    decision = arbiter.decide(_two_symbol_batch(), now=NOW, heat_budget=budget)
+    assert len(decision.selected_scenario_ids) == 1
+    # And there is no covariance seam to pass one through.
+    with pytest.raises(TypeError):
+        arbiter.decide(
+            _two_symbol_batch(),
+            now=NOW,
+            heat_budget=budget,
+            covariance=_covariance(("BTCUSDT", "ETHUSDT"), 0.0),
+        )
+
+
+def test_the_ranking_ssot_orders_the_batch_alone() -> None:
+    """``_rank`` remains the ordering SSOT — it takes the candidate and nothing else."""
+    arbiter = OpportunityArbiter()
+    batch = _two_symbol_batch()
+    generous = _budget(portfolio=1e9, clusters={"c": 1e9})
+    decision = arbiter.decide(batch, now=NOW, heat_budget=generous)
+    assert list(decision.selected_scenario_ids) == [
+        candidate.scenario_id for candidate in sorted(batch, key=arbiter._rank)
+    ]

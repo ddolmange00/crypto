@@ -158,6 +158,7 @@ from auto_trade.risk.liquidation import (
     projected_liquidation_price,
 )
 from auto_trade.risk.models import PortfolioRiskSnapshot, RiskLimits
+from auto_trade.risk.joint_allocation import AllocationBinding
 from auto_trade.risk.sizing import active_symbol_exposure, available_margin_at_fill
 from auto_trade.risk.units import fill_risk_drift, risk_geometry
 from auto_trade.risk.economic_geometry import (
@@ -400,6 +401,12 @@ class EntryExecutionPipeline:
         # ``None`` = 계수 없음 = ``kind_sample_count`` 0 = book 값 그대로(슬라이스 이전과
         # byte-identical). 미배선 상태이지 dormant 토글이 아니다.
         management_coefficient_source=None,
+        # S07 (R4 §2-c): reader for the CURRENT published joint allocation, used only to detect
+        # that a partial fill's allocation has been REPLACED. INJECTED, never a module global — a
+        # replay run must not compare against the allocation another run published (S07 검수,
+        # Codex ② / safety F8). ``None`` = no current allocation is knowable, and the re-check then
+        # treats an approved binding as replaced (fail-closed: the residual re-competes).
+        allocation_binding_reader=None,
         lease_owner_id: str,
         taker_fee_rate: float,
         latency_adverse_move_bps: float,
@@ -430,6 +437,7 @@ class EntryExecutionPipeline:
         protection_expiry: timedelta = timedelta(minutes=5),
         capture_manifest: Optional[SqliteCaptureCompletenessManifest] = None,
     ) -> None:
+        self._allocation_binding_reader = allocation_binding_reader
         if not lease_owner_id.strip():
             raise ValueError("lease_owner_id must be non-empty")
         # Execution economics are venue/config truths, not this module's to invent — they
@@ -1084,6 +1092,13 @@ class EntryExecutionPipeline:
         )
         bracket = self._bracket_port.current(intent.symbol, now)
 
+        # S07 (R4 §2-c): **이 후보를 입장시킨 그 배분**을 intent 의 durable 스탬프에서 읽는다
+        # (프로세스 전역 "최신 배분"이 아니다 — S07 검수 Codex ②). 판독 실패·스탬프 부재는 상한
+        # 해제가 아니라 **보류**다(S07 검수 R2): 소비 없이 다음 틱에 다시 경쟁한다.
+        allocation_binding, allocation_defer = self._allocation_stamp(intent)
+        if allocation_defer is not None:
+            return EntryExecutionOutcome.DEFERRED, None
+
         result = self._entry_service.prepare(
             intent=intent,
             feasibility=feasibility,
@@ -1106,6 +1121,10 @@ class EntryExecutionPipeline:
             sizing_reference=_adverse_top_of_book(quote, intent.side),
             # 세 영역 판정 지점(pre-claim · 06 resting · 체결 fence)이 한 정책을 읽는다.
             geometry_policy=self._geometry_policy,
+            # ``allocated_r`` 은 06 의 min-combine 에 상한으로 들어가고, 정체 두 문자열은 승인·
+            # 주문에 찍혀 체결 재검의 비교 기준이 된다(위에서 읽어 온 그 스탬프 — 없으면 이미
+            # 보류했으므로 여기 도달하는 것은 항상 결속된 후보다).
+            allocation_binding=allocation_binding,
         )
         if result.action is EntryPreparationAction.RISK_DENIED:
             # B6 F-3: ONE deny reason is a tick-local BUDGET fact, not a verdict on the setup —
@@ -1208,6 +1227,7 @@ class EntryExecutionPipeline:
             client_order_id,
             average_price=fill.average_fill_price,
             filled_quantity=fill.filled_quantity,
+            requested_quantity=projection.requested_quantity,
             now=now,
             book=book,
         )
@@ -1274,6 +1294,140 @@ class EntryExecutionPipeline:
             lease,
             position_markers=markers,
         )
+
+    def _allocation_stamp(
+        self, intent: EntryIntent
+    ) -> Tuple[Optional[AllocationBinding], Optional[str]]:
+        """The allocation THIS candidate was admitted under, from its own durable outbox row.
+
+        Returns ``(binding, None)``, or ``(None, defer reason)`` when this intent may not be sized
+        at all this tick.
+
+        S07 검수 (Codex ②). The first cut read a process-wide ``latest()`` here, which is a
+        different allocation from the one that admitted this candidate whenever the gate has ticked
+        since (it ticks every 5s) — and on a fresh boot it is the allocation of some other
+        candidate entirely. The stamp is written in the same transaction as the leg CAS
+        (``scenario_store.apply_leg_event``), so it is exactly the solve this leg was admitted by.
+
+        BOTH ABSENCES NOW DEFER (S07 검수 R2, Codex S1 반례 — 승인 수량 불증가). The second cut
+        returned ``None`` for both a read FAULT and a MISSING stamp, and 06 reads ``None`` as "no
+        allocation ceiling": one failed read therefore doubled a live approval (실측 반례, this
+        fixture: notional 757.5 -> 1515.0). An evidence read that failed is not evidence that the
+        candidate is unbounded, and a row with NO stamp is a candidate that no joint solve ever
+        admitted — every READY outbox row the 04 gate publishes carries its solve's identity in the
+        SAME transaction as the leg CAS. Letting either through uncapped is a path AROUND the joint
+        allocation, so both hold the intent (non-consuming) and re-compete next tick:
+
+          * ``allocation_stamp_unreadable`` — the durable read raised;
+          * ``allocation_binding_missing`` — the row carries no allocation identity.
+        """
+        try:
+            stamp = self._scenario_store.read_allocation_stamp(intent.intent_id)
+        except Exception:  # noqa: BLE001 — fail-CLOSED: a fault never lifts the ceiling
+            logger.warning(
+                "entry deferred: allocation stamp unreadable intent=%s — the intent is held "
+                "rather than sized without its allocation ceiling",
+                intent.intent_id, exc_info=True,
+            )
+            return None, "allocation_stamp_unreadable"
+        if stamp is None:
+            logger.info(
+                "entry deferred: no allocation binding on intent=%s symbol=%s — a candidate the "
+                "joint allocation never admitted is not sized without a ceiling",
+                intent.intent_id, intent.symbol,
+            )
+            return None, "allocation_binding_missing"
+        return (
+            AllocationBinding(
+                allocation_version=stamp[0],
+                distribution_digest=stamp[1],
+                allocated_r=stamp[2],
+            ),
+            None,
+        )
+
+    def _reallocation_reason(
+        self,
+        intent: EntryIntent,
+        client_order_id: str,
+        *,
+        filled_quantity: float,
+        requested_quantity: float,
+    ) -> Optional[str]:
+        """R4 §2-c: a PARTIAL fill may not ride the allocation the FULL order was approved under.
+
+        THE HAZARD R4 NAMES. "상관을 반영한 배분에서는 한쪽 수량만 줄이는 것이 항상 위험 감소가
+        아닙니다. 헤지의 한쪽만 체결되거나 취소되면 공동 위험이 커질 수 있습니다." A joint
+        allocation solves a VECTOR: each leg's size is only correct given the others. Fill one leg
+        at half size, or fill one side of an offsetting pair while the other cancels, and the book
+        that exists is not the book the allocator approved — and it can be RISKIER than either the
+        full vector or none of it. R4's answer is that the approval binds
+        ``(portfolio version, allocation version, distribution digest, quantity vector,
+        partial-fill conditions)`` and that "최종 전량 체결 상태뿐 아니라 가능한 부분체결·취소·
+        fallback 상태를 검증합니다".
+
+        THE PREDICATE, and why it is exactly this narrow:
+
+          * a fill under the SAME allocation is still inside that solve (the allocator's own
+            constraint set already bounds the leg from above, and a smaller same-direction fill is
+            covered by it) — never refused;
+          * a fill whose allocation has since been REPLACED is the R4 case: the residual is not
+            authorized by a solve that no longer describes the book, so it is abandoned and the leg
+            re-competes on the next tick through a fresh allocation.
+
+        THERE IS NO "COMPLETE ORDER" EXEMPTION (S07 검수 R2, Codex S1 반례). The check is ARMED only
+        by the top-up caller, whose order is by construction ALREADY PARTIALLY FILLED — so the one
+        state the exemption could ever describe is "the residual happens to finish the order", which
+        is not the same fact as "this vector was filled as solved". The second cut summed the prior
+        fill and this one (0.4 + 0.6 = 1.0 of 1.0) and read that as a full fill, which skipped the
+        binding lookup entirely: a residual under a REPLACED allocation went through unexamined,
+        the exact case R4 names ("한쪽 수량만 체결"). Every armed call now compares, and the
+        quantities are carried only so the log tells which shape was refused.
+
+        THE ORDER'S OWN QUANTITIES, NOT THE ATTEMPT'S (S07 검수, Codex ②). The caller passes the
+        ORDER's cumulative fill and ORIGINAL requested quantity rather than this attempt's, so the
+        log and the census describe the order this residual belongs to.
+
+        An order with NO recorded binding (management paths, legacy rows, or a tick whose allocation
+        could not be published) is NOT refused: "unrecorded" is not "stale", and turning an absent
+        record into an abandonment would convert a bookkeeping gap into a supply outage. It is logged
+        so the gap is visible rather than silent (§3-O②).
+        """
+        if filled_quantity <= 0 or requested_quantity <= 0:
+            return None
+        try:
+            approved = self._effect_store.read_allocation_binding(client_order_id)
+        except Exception:  # noqa: BLE001 — an evidence read never abandons a real fill
+            logger.warning(
+                "entry fill: allocation binding unreadable intent=%s — partial fill not re-checked",
+                intent.intent_id, exc_info=True,
+            )
+            return None
+        if approved is None:
+            logger.info(
+                "entry fill: residual with no recorded allocation binding intent=%s symbol=%s "
+                "filled=%s/%s — not re-checked",
+                intent.intent_id, intent.symbol, filled_quantity, requested_quantity,
+            )
+            return None
+        current = (
+            None
+            if self._allocation_binding_reader is None
+            else self._allocation_binding_reader()
+        )
+        if current is not None and (
+            current.allocation_version,
+            current.distribution_digest,
+        ) == approved:
+            return None
+        logger.info(
+            "entry fill abandoned on stale allocation intent=%s symbol=%s filled=%s/%s "
+            "approved_allocation=%s current_allocation=%s — the residual must be re-allocated",
+            intent.intent_id, intent.symbol, filled_quantity, requested_quantity,
+            approved[0][:12],
+            "none" if current is None else current.allocation_version[:12],
+        )
+        return "entry_fill_reallocation_required"
 
     def _fill_allocation_reason(
         self,
@@ -1473,10 +1627,26 @@ class EntryExecutionPipeline:
         *,
         average_price: float,
         filled_quantity: float,
+        requested_quantity: float,
         now: datetime,
         book: ShadowBook,
+        # S07 (R4 §2-c): the ORDER's cumulative fill and its ORIGINAL requested quantity, supplied
+        # ONLY by a TOP-UP attempt (the passive->taker fallback filling the residual of an
+        # already-partially-filled order). Their presence is what arms the joint-allocation
+        # re-check; every other check below judges the units being added right now.
+        #
+        # WHY THE SINGLE-SHOT PATH IS NOT ARMED (S07 검수, quant #11). ``allocation_version`` is
+        # re-solved on every 5s gate tick, so "the allocation changed since approval" is true for
+        # almost every fill. On the X6 single-shot path a refusal here does not release a residual —
+        # it ABANDONS THE WHOLE FILL, and that path never tops the order up afterwards, so the leg
+        # is simply lost. Applying it there would discard nearly every thin-book partial for a
+        # re-check that authorizes nothing. R4's requirement is about the AUTHORIZATION OF A
+        # RESIDUAL ("잔여를 옛 배분으로 자동 승인하지 않는다"), and the only path that actually
+        # grants one is the top-up. That is the path this guards.
+        order_filled_quantity: Optional[float] = None,
+        order_requested_quantity: Optional[float] = None,
     ) -> Optional[str]:
-        """fill-time 경제/자원 재검증 5종 — 거부 사유 토큰 또는 None (판정 SSOT).
+        """fill-time 경제/자원 재검증 6종 — 거부 사유 토큰 또는 None (판정 SSOT).
 
         X6 단발 fill 과 passive taker fallback(maker E)이 같은 판정을 공유한다 — 두 사본이
         갈라지면 fallback 이 X6 이 거부할 체결을 통과시키는 이원화가 된다. 순서·사유 토큰·
@@ -1495,7 +1665,11 @@ class EntryExecutionPipeline:
            가용 증거금**(타 예약 차감·자기 예약은 체결분으로 치환)을 넘는지 따로 검사한다
            — ``entry_fill_allocation_unfit``. 입력 판독 실패는 통과가 아니라 포기다
            — ``entry_fill_allocation_unreadable``
-        5. 집행 호가 영역 fence(집행 book mid 가 트리거 선언 영역 밖 — mark-inside-band 는
+        5. **공동 배분 재검**(S07, R4 §2-c) — **잔여 top-up** 시도인데 그 사이 공동 배분이
+           교체됐다면, 그 잔여는 더 이상 그 배분이 승인한 것이 아니다(헤지 한쪽만 체결 = 위험
+           감소가 아님). 잔여가 주문을 **완결시켜도** 대조한다(S07 검수 R2) — 같은 배분·배분
+           기록 없음·단발 체결만 통과 — ``entry_fill_reallocation_required``
+        6. 집행 호가 영역 fence(집행 book mid 가 트리거 선언 영역 밖 — mark-inside-band 는
            entry band, closed-reclaim 은 승인 stop~영역 스팬 천장) — ``entry_band_departed_at_fill``
 
         3 의 비용은 **청산 다리 것만** 청구한다 — 진입 슬리피지도 진입 지연 λ 도 이미 체결가에
@@ -1596,6 +1770,18 @@ class EntryExecutionPipeline:
         )
         if allocation_reason is not None:
             return allocation_reason
+        # S07 (R4 §2-c): TOPPING UP a partially filled order under a REPLACED joint allocation is
+        # not authorized by it. Armed only when the caller states the ORDER-level fill state (see
+        # the parameter note on why the single-shot path is deliberately not armed).
+        if order_filled_quantity is not None and order_requested_quantity is not None:
+            reallocation_reason = self._reallocation_reason(
+                intent,
+                client_order_id,
+                filled_quantity=order_filled_quantity,
+                requested_quantity=order_requested_quantity,
+            )
+            if reallocation_reason is not None:
+                return reallocation_reason
         # 집행 호가 band fence — 허용 영역은 pre-claim 게이트(``_prepare_and_claim``)와 **같은
         # 트리거 선언**에서 나온다. 두 지점이 서로 다른 영역을 쓰면 pre-claim 이 통과시킨 진입을
         # 이 게이트가 terminal 로 버려(보류 아님·소비됨) reclaim 계열 확정이 그대로 죽는다.
@@ -2318,8 +2504,18 @@ class EntryExecutionPipeline:
             # 게이트는 **이번에 얹는** taker 분만 판정한다 — 이미 확정된 maker 체결분은 durable
             # 사실이라 되돌릴 수 없고, 합산 노출은 아래 자원 축이 포지션 스냅샷으로 따로 본다.
             filled_quantity=fill.filled_quantity,
+            # 이 다리가 요청한 양은 **잔여**다 — 경제·자원 축은 지금 얹는 taker 분만 판정한다.
+            requested_quantity=residual,
             now=now,
             book=book,
+            # 공동 배분 재검만은 **주문 전체**로 잰다: 잔여를 전량 채워도 그 주문은 부분체결이고,
+            # 옛 배분으로 그 잔여를 자동 승인하지 않는 것이 R4 의 요구다(S07 검수, Codex ②).
+            # 이 두 수는 재검을 **무장**시키고 로그에 어느 모양이었는지 남길 뿐이며, 완결
+            # 여부가 면제 사유가 되지는 않는다(S07 검수 R2).
+            order_filled_quantity=(
+                projection.cumulative_filled_quantity + fill.filled_quantity
+            ),
+            order_requested_quantity=projection.requested_quantity,
         )
         if gate_reason is not None:
             logger.info(

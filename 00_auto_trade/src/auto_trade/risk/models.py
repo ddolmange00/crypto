@@ -559,6 +559,12 @@ class RiskReservation:
     created_at: datetime
     expires_at: datetime
     allocation_frac: float = 1.0
+    #: S07 (R4 §2-c): the joint allocation this reservation was solved inside. ``""`` = solved
+    #: outside an allocation context. RECORDED ONLY — ``EffectStore.prepare`` keeps the pre-S07
+    #: UNSCOPED ``MIN(cap)`` re-application (S07 검수, quant #3·#4 / safety F5·F9: scoping that
+    #: minimum by allocation would let a new solve release a live reservation's tighter cap, which
+    #: loosens a hard safety line rather than removing a ratchet).
+    allocation_version: str = ""
     group_risk_cap_cash: Optional[float] = None
     portfolio_risk_cap_cash: Optional[float] = None
     cluster_risk_cap_cash: Optional[float] = None
@@ -839,6 +845,13 @@ class RiskApproval:
     #: ``learn.risk_decisions.RiskDecisionRecord.geometry_json`` 이 durable 로 싣는다(캡 해제 census 의
     #: 입력). ``infra/effect_store`` 스키마에는 아직 컬럼이 없어 digest 대조는 원장 축에서만 가능하다.
     geometry_digest: str
+    #: S07 (R4 §2-c): the joint allocation this approval was granted under. ``""`` = the approval
+    #: was made outside an allocation context (management / risk-reducing paths, and unit scopes
+    #: that construct an approval directly) — the fill-time re-check treats an unrecorded binding as
+    #: "nothing to compare", never as "verified". Both strings travel onto the ``ApprovedOrder``
+    #: payload digest, so an order cannot be silently re-attributed to a different solve.
+    allocation_version: str = ""
+    distribution_digest: str = ""
 
     def __post_init__(self) -> None:
         for name in (

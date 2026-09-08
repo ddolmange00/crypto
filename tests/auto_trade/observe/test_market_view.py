@@ -1,4 +1,4 @@
-"""V-2 cross-symbol market view: bias state, relative strength, universe rule, R budget.
+"""V-2 cross-symbol market view: bias state, relative strength, and the READINGS 06 conditions on.
 
 The behaviours locked here are the ones a later change could silently break while every other
 test still passes:
@@ -9,9 +9,15 @@ test still passes:
     win the ranking by amplitude alone (this is the whole point of dividing by ``gk_vol``);
   * bar-close ALIGNMENT as a precondition for comparison — the fix for the per-symbol capture
     clock drift that made "BTC vs ETH" physically meaningless before this slice;
-  * NO-SELECTION as a first-class, reasoned outcome that admits everything — the supply-to-zero
-    regression 대표님 forbade;
-  * the directional R budget as a membership verdict with the candidate's own R included.
+  * INACTIVE INPUTS as a first-class, reasoned outcome — the supply-to-zero regression 대표님
+    forbade, now expressed as "no conditional tilt" rather than "no selection".
+
+S07 (R4 §2-c item 5) RETIRED the two rules this file used to lock: the three-symbol universe
+membership and the fixed 2R/2R/3R directional budget. Both are now one correlation-aware joint
+allocation in 06 (``tests/auto_trade/risk/test_joint_allocation.py``), and this module produces
+only measurements. The tests below therefore assert the ABSENCE of the retired decision surface
+as deliberately as they assert the readings — a re-added ``allows()`` would rebuild the gate this
+slice removed.
 """
 
 from __future__ import annotations
@@ -33,13 +39,10 @@ from auto_trade.observe.market_view import (
     MarketView,
     MarketViewHolder,
     MarketViewInput,
-    SideExposure,
     build_market_view,
     build_market_view_input,
-    exposure_budget_breach,
     relative_strength,
     resolve_bias,
-    side_exposure,
     structure_direction,
 )
 from auto_trade.observe.models import (
@@ -261,7 +264,7 @@ def test_a_symbol_without_a_usable_volatility_is_excluded_not_divided_by_zero():
     assert any(reason.startswith("reading_absent:ETHUSDT") for reason in reasons)
 
 
-# ── the selection table ─────────────────────────────────────────────────────────────────
+# ── the conditional readings (S07: measurements, not a selection table) ─────────────────
 
 
 def _three_symbol_book(**anchor_kwargs) -> dict:
@@ -272,65 +275,78 @@ def _three_symbol_book(**anchor_kwargs) -> dict:
     }
 
 
-def test_neutral_bias_opens_both_directions_anchor_plus_extreme():
+def test_a_neutral_anchor_still_publishes_a_full_ranking():
+    """Bias and ranking are INDEPENDENT readings — a neutral anchor does not blank the ordering.
+
+    Under the retired rule a neutral bias opened both directions over three symbols; now the same
+    inputs simply produce a bias of ``neutral`` and a complete rank map, and 06 decides what a
+    neutral anchor is worth.
+    """
     view = build_market_view(
         _three_symbol_book(regime=MarketRegime.RANGE), tick_as_of=NOW, revision=1
     )
     assert view.btc_bias == BIAS_NEUTRAL
-    assert view.long_symbols == tuple(sorted((ANCHOR_SYMBOL, "ETHUSDT")))
-    assert view.short_symbols == tuple(sorted((ANCHOR_SYMBOL, "XRPUSDT")))
-    # Three symbols, both directions — 대표님 "위아래로 전부 발라먹기".
-    assert set(view.long_symbols) | set(view.short_symbols) == {
-        ANCHOR_SYMBOL,
-        "ETHUSDT",
-        "XRPUSDT",
-    }
+    assert view.inputs_active is True
+    assert view.rs_rank == {"ETHUSDT": 1, "XRPUSDT": 2}
 
 
-def test_up_bias_admits_longs_only():
-    view = build_market_view(_three_symbol_book(), tick_as_of=NOW, revision=2)
+def test_bias_and_rank_are_published_for_every_peer_not_just_the_extremes():
+    """The retired rule kept ONLY the strongest / weakest peer; the ranking keeps them all.
+
+    This is the substance of R4 §2-c item 5: a mid-ranked symbol is no longer deleted before it is
+    priced, it simply carries a weaker conditional reading into 06's allocation.
+    """
+    book = _three_symbol_book()
+    book["SOLUSDT"] = _input("SOLUSDT", returns={1: 0.01, 4: 0.01})
+    view = build_market_view(book, tick_as_of=NOW, revision=2)
     assert view.btc_bias == BIAS_UP
-    assert view.long_symbols == tuple(sorted((ANCHOR_SYMBOL, "ETHUSDT")))
-    assert view.short_symbols == ()
-    assert view.allows("ETHUSDT", SIDE_LONG) is True
-    assert view.allows("ETHUSDT", SIDE_SHORT) is False
-    assert view.allows("XRPUSDT", SIDE_LONG) is False
+    assert view.rs_rank == {"ETHUSDT": 1, "SOLUSDT": 2, "XRPUSDT": 3}
 
 
-def test_down_bias_admits_shorts_only_and_picks_the_weakest():
+def test_a_down_bias_is_reported_as_a_state_without_naming_a_short_book():
     view = build_market_view(
         _three_symbol_book(h1=BIAS_DOWN, h4=BIAS_DOWN), tick_as_of=NOW, revision=3
     )
     assert view.btc_bias == BIAS_DOWN
-    assert view.long_symbols == ()
-    assert view.short_symbols == tuple(sorted((ANCHOR_SYMBOL, "XRPUSDT")))
-    assert view.allows("XRPUSDT", SIDE_SHORT) is True
-    assert view.allows("ETHUSDT", SIDE_SHORT) is False
+    assert view.rs_rank["XRPUSDT"] == 2  # weakest — a reading, not a short-book membership
 
 
-def test_a_view_that_could_not_select_admits_everything_and_says_why():
+def test_the_retired_membership_surface_is_gone_not_renamed():
+    """S07: no ``allows`` / ``long_symbols`` / ``short_symbols`` may come back under any name.
+
+    Re-exposing the retired set would let a consumer rebuild the pre-selection gate R4 §2-c
+    replaced — the failure mode is a rename, not a revert, so the attribute names are asserted
+    absent explicitly.
+    """
+    view = build_market_view(_three_symbol_book(), tick_as_of=NOW, revision=4)
+    for retired in ("allows", "long_symbols", "short_symbols", "selection_active"):
+        assert not hasattr(view, retired), retired
+    assert set(view.payload()) == {
+        "tick_as_of",
+        "anchor_symbol",
+        "btc_bias",
+        "rs_rank",
+        "inputs_active",
+        "reasons",
+        "revision",
+        "rs_inputs",
+    }
+
+
+def test_a_view_that_could_not_be_built_says_why_and_blocks_nothing():
     """No supply regression: a blind observation lane must not close the entry lane."""
-    view = build_market_view({}, tick_as_of=NOW, revision=4)
-    assert view.selection_active is False
+    view = build_market_view({}, tick_as_of=NOW, revision=5)
+    assert view.inputs_active is False
     assert "anchor_frame_missing" in view.reasons
-    assert "selection_inactive" in view.reasons
-    for symbol in ("BTCUSDT", "ETHUSDT", "XRPUSDT"):
-        assert view.allows(symbol, SIDE_LONG) is True
-        assert view.allows(symbol, SIDE_SHORT) is True
+    assert "inputs_inactive" in view.reasons
+    assert view.rs_rank == {}
 
 
-def test_selection_is_inactive_when_no_peer_could_be_ranked():
+def test_inputs_are_inactive_when_no_peer_could_be_ranked():
     view = build_market_view(
-        {ANCHOR_SYMBOL: _input(ANCHOR_SYMBOL)}, tick_as_of=NOW, revision=5
+        {ANCHOR_SYMBOL: _input(ANCHOR_SYMBOL)}, tick_as_of=NOW, revision=6
     )
-    assert view.selection_active is False
-    assert view.allows("ETHUSDT", SIDE_LONG) is True
-
-
-def test_allows_rejects_an_unknown_side_rather_than_silently_permitting():
-    view = build_market_view(_three_symbol_book(), tick_as_of=NOW, revision=6)
-    with pytest.raises(ValueError):
-        view.allows("ETHUSDT", "flat")
+    assert view.inputs_active is False
 
 
 def test_digest_tracks_content_and_payload_round_trips():
@@ -343,7 +359,7 @@ def test_digest_tracks_content_and_payload_round_trips():
     assert first.digest != other.digest
     payload = first.payload()
     assert payload["btc_bias"] == BIAS_UP
-    assert payload["selection_active"] is True
+    assert payload["inputs_active"] is True
     assert payload["revision"] == 7
 
 
@@ -435,92 +451,6 @@ def test_extract_abstains_on_a_window_too_short_for_a_horizon():
     assert 4 not in extracted.h1_returns
 
 
-# ── directional exposure budget (V-4) ───────────────────────────────────────────────────
-
-
-def test_side_exposure_counts_unit_trades_not_equity_fractions():
-    """R = risk cash / (equity x unit fraction): 10,000 equity at a 1% unit makes 100 USDT one R.
-
-    The first cut divided by bare equity (0.15 here) against a 2.0 ceiling — a reading the 6%
-    heat cap bounds at 0.06, so the approved budget could never fire (safety + quant REFUTE S1).
-    """
-    exposure = side_exposure(
-        [(SIDE_LONG, 100.0), (SIDE_LONG, 50.0), (SIDE_SHORT, 30.0)],
-        equity=10_000.0,
-        unit_risk_fraction=0.01,
-    )
-    assert exposure.long_r == pytest.approx(1.5)
-    assert exposure.short_r == pytest.approx(0.3)
-    assert exposure.gross_r == pytest.approx(1.8)
-
-
-def test_three_unit_trades_on_one_side_breach_the_two_r_ceiling():
-    """The regression the inert first cut could not fail: 3 x 1R long against a 2R side cap."""
-    exposure = side_exposure(
-        [(SIDE_LONG, 100.0)] * 3, equity=10_000.0, unit_risk_fraction=0.01
-    )
-    assert exposure.long_r == pytest.approx(3.0)
-    breach = exposure_budget_breach(exposure, SIDE_LONG, 0.0)
-    assert breach is not None and breach.startswith("long_r:")
-
-
-def test_side_exposure_rejects_a_non_positive_equity_rather_than_dividing():
-    with pytest.raises(ValueError):
-        side_exposure([(SIDE_LONG, 10.0)], equity=0.0, unit_risk_fraction=0.01)
-
-
-def test_side_exposure_rejects_a_non_positive_unit_rather_than_going_inert():
-    for unit in (0.0, -0.01, float("nan")):
-        with pytest.raises(ValueError):
-            side_exposure([(SIDE_LONG, 10.0)], equity=1_000.0, unit_risk_fraction=unit)
-
-
-def test_budget_admits_a_candidate_that_fits_and_blocks_the_one_that_overflows():
-    exposure = SideExposure(long_r=1.5, short_r=0.0)
-    assert (
-        exposure_budget_breach(
-            exposure, SIDE_LONG, 0.4, max_side_r=2.0, max_gross_r=3.0
-        )
-        is None
-    )
-    breach = exposure_budget_breach(
-        exposure, SIDE_LONG, 0.9, max_side_r=2.0, max_gross_r=3.0
-    )
-    assert breach is not None and breach.startswith("long_r:")
-
-
-def test_budget_blocks_a_gross_overflow_even_when_each_side_fits():
-    # Long 1.5R + short 1.4R: both sides are inside the 2R side ceiling, but the book already
-    # carries 2.9R of legs that can all lose on one whipsaw; 0.2R more long = 3.1R > the 3R
-    # gross ceiling. (The first cut's ``|long - short| <= 2R`` could never fire under two 2R side
-    # caps — quant REFUTE S2-2.)
-    exposure = SideExposure(long_r=1.5, short_r=1.4)
-    breach = exposure_budget_breach(
-        exposure, SIDE_LONG, 0.2, max_side_r=2.0, max_gross_r=3.0
-    )
-    assert breach is not None and breach.startswith("gross_r:")
-
-
-def test_budget_treats_an_unreadable_candidate_r_as_a_breach():
-    exposure = SideExposure(long_r=0.0, short_r=0.0)
-    assert (
-        exposure_budget_breach(exposure, SIDE_LONG, float("nan"))
-        == "candidate_r_unreadable"
-    )
-    assert exposure_budget_breach(exposure, SIDE_LONG, -1.0) == "candidate_r_unreadable"
-
-
-def test_a_short_candidate_offsets_a_long_book_instead_of_being_blocked():
-    """A short against a lopsided long book fits while the whole book stays under the gross cap."""
-    exposure = SideExposure(long_r=1.9, short_r=0.0)
-    assert (
-        exposure_budget_breach(
-            exposure, SIDE_SHORT, 0.5, max_side_r=2.0, max_gross_r=3.0
-        )
-        is None
-    )
-
-
 def test_market_view_rejects_a_naive_timestamp():
     with pytest.raises(ValueError):
         MarketView(
@@ -528,9 +458,7 @@ def test_market_view_rejects_a_naive_timestamp():
             anchor_symbol=ANCHOR_SYMBOL,
             btc_bias=BIAS_NEUTRAL,
             rs_rank={},
-            long_symbols=(),
-            short_symbols=(),
-            selection_active=False,
+            inputs_active=False,
             reasons=(),
             revision=0,
         )

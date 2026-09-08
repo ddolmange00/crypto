@@ -34,22 +34,32 @@ import logging
 import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Tuple
 
 from auto_trade.app.types import DEFAULT_SCAN_INTERVAL_SECONDS
 from auto_trade.entry.execution_policy import entry_region_verdict
 from auto_trade.observe.market_view import (
-    DEFAULT_MAX_GROSS_R,
-    DEFAULT_MAX_SIDE_R,
     SHARED_MARKET_VIEW_HOLDER,
     SIDE_LONG,
     SIDE_SHORT,
     MarketView,
-    SideExposure,
-    exposure_budget_breach,
-    side_exposure,
 )
 from auto_trade.risk.edge_policy import build_risk_budgeted_candidate
+from auto_trade.risk.joint_allocation import (
+    ALLOCATION_CAPITAL_EXHAUSTED,
+    ALLOCATION_NO_HEADROOM,
+    ALLOCATION_ZERO_WEIGHT,
+    AllocationBinding,
+    AllocationOpportunity,
+    AllocationResult,
+    ConditionalInputs,
+    CovarianceWindows,
+    JointAllocationPolicy,
+    absent_windows,
+    binding_for,
+    binding_of,
+)
 from auto_trade.risk.heat import project_heat
 from auto_trade.risk.models import ReservationState
 from auto_trade.scenario.arbiter import OpportunityArbiter
@@ -57,6 +67,7 @@ from auto_trade.risk.economic_geometry import (
     DEFAULT_ENTRY_GEOMETRY_POLICY,
     EntryGeometryPolicy,
     planning_stop_distance,
+    sizing_coordinate,
     sizing_risk_per_unit,
 )
 from auto_trade.scenario.feasibility_builder import build_execution_feasibility
@@ -72,12 +83,32 @@ DEFER_ASSEMBLY_ERROR = "opportunity_assembly_error"
 DEFER_ARBITER = "arbiter_deferred"
 DEFER_GATE_ERROR = "opportunity_gate_error"
 DEFER_OUTBOX_CONFLICT = "outbox_conflict"
-#: V-3: the ``(symbol, side)`` is outside this tick's cross-symbol universe (``observe/market_view``).
-#: A MEMBERSHIP verdict, never a score — the candidate is not ranked down, it is simply not one of
-#: the three symbols the book is trading this tick, and it re-competes the moment the view changes.
-DEFER_MARKET_VIEW_NOT_SELECTED = "market_view:not_selected"
-#: V-4: admitting this candidate would push the directional R budget past its ceiling.
-DEFER_MARKET_VIEW_EXPOSURE = "market_view:exposure_budget"
+#: S07 (R4 §2-c): the correlation-aware joint allocation put NO risk on this candidate — its
+#: expected R did not survive its covariance with what the book already holds (and with the rival
+#: candidates of this same tick). This REPLACES the two membership codes the retired rules emitted
+#: (``market_view:not_selected`` — outside the three-symbol universe — and
+#: ``market_view:exposure_budget`` — past a fixed 2R/2R/3R ceiling). The difference is not
+#: cosmetic: those said "you are not eligible", this says "the joint optimum prefers other risk
+#: right now", which changes the moment the book or the candidate's edge changes.
+DEFER_ALLOCATION_ZERO_WEIGHT = ALLOCATION_ZERO_WEIGHT
+#: The shared capital was fully consumed by better-placed risk before this candidate was reached.
+DEFER_ALLOCATION_CAPITAL = ALLOCATION_CAPITAL_EXHAUSTED
+#: The candidate's own constraint set (depth / capacity / provisional sizing) left it no room.
+DEFER_ALLOCATION_NO_HEADROOM = ALLOCATION_NO_HEADROOM
+#: S07 검수 item 12 (safety F9) — the FAIL-CLOSED allocation faults. Each one leaves the book's
+#: STATE unknown on a RISK-INCREASING publish, so the batch is held rather than admitted on the
+#: pre-existing gates alone. Held, never consumed: the legs re-compete next tick.
+#:
+#: An ABSENT covariance is deliberately NOT one of them: not having measured a correlation is a
+#: KNOWN unknown, and the solver treats an unmeasured pair as maximally risk-adding, which is the
+#: conservative direction (``joint_allocation.solve_allocation``). Deferring on it would convert a
+#: warm-up window into "trade nothing" — a different thing from an unreadable book.
+#: The incumbent book (positions / reservations / outstanding intents) could not be read, so the
+#: allocation would have been solved against an EMPTY book — the permissive direction.
+DEFER_ALLOCATION_BOOK = "allocation:book_unreadable"
+#: The solve itself raised, or the R unit could not be resolved from equity.
+DEFER_ALLOCATION_SOLVER = "allocation:solver_failed"
+DEFER_ALLOCATION_UNIT = "allocation:unit_unreadable"
 #: Roster defence-in-depth: the intent's weapon no longer holds ENTERING rights (demoted to
 #: ``PASSIVE_OBSERVE`` or disabled after the scenario was written). ``scenario/materializer``
 #: guards NEW candidates only; a durable scenario that predates the demotion would otherwise keep
@@ -107,6 +138,40 @@ _ACTIVE_RESERVATIONS = frozenset(
 DEFAULT_MARKET_VIEW_MAX_AGE = timedelta(seconds=3 * DEFAULT_SCAN_INTERVAL_SECONDS)
 
 
+def _intent_risk_unit_fraction(intent: "EntryIntent") -> float:
+    """이 다리의 **R 분모를 가격분수로** — ``|사이징 좌표 − 무장 스톱| / 사이징 좌표``.
+
+    S07 검수 R2 (Codex S1). 공동 배분의 공분산은 관측 레인이 준 **분수 가격수익**이고 ``mu_r`` 은
+    거래당 R 이라, 둘을 한 ``M`` 에 담기 전에 심볼 수익을 그 다리의 위험단위로 나눠야 한다. 그 자는
+    S03 경제기하가 이미 소유한 단일 R 분모(``sizing_risk_per_unit`` / ``sizing_coordinate``)이며,
+    여기서 재유도하지 않고 그 함수 둘을 그대로 부른다 — 사본이 갈라지면 06 이 수량을 나누는 자와
+    배분이 위험을 재는 자가 달라진다.
+
+    승인 시점 호가(``sizing_reference``)는 넣지 않는다: 이 게이트는 그 호가를 쥐고 있지 않고, 밴드
+    손실측 끝 기준은 06 이 호가로 더 불리해지면 R 이 **커지는** 쪽이라 분모를 작게(=위험을 크게)
+    잡는 보수적 방향이다. 좌표가 퇴화(비유한·비양수)면 ``0.0`` = "이 열의 분모는 모른다"이고,
+    그 심볼은 추정에서 빠져 솔버의 미측정 경로가 선언 단위로 보수적으로 청구한다.
+    """
+    reference = float(intent.entry_band.reference)
+    low = float(intent.entry_band.low)
+    high = float(intent.entry_band.high)
+    coordinate = sizing_coordinate(
+        side=intent.side, entry_reference=reference, band_low=low, band_high=high
+    )
+    distance = sizing_risk_per_unit(
+        side=intent.side,
+        entry_reference=reference,
+        band_low=low,
+        band_high=high,
+        armed_stop=float(intent.invalidation.boundary),
+    )
+    if not math.isfinite(coordinate) or coordinate <= 0.0:
+        return 0.0
+    if not math.isfinite(distance) or distance <= 0.0:
+        return 0.0
+    return distance / coordinate
+
+
 @dataclass(frozen=True)
 class PendingEntryIntent:
     """One INTENT verdict held between watch phase-1 (pure eval) and phase-2 (commit)."""
@@ -126,6 +191,13 @@ class AdmissionReport:
 
     admitted: frozenset
     deferred: Mapping[Tuple[str, str], str]
+    #: S07 (R4 §2-c): per-admitted-key ``(allocation version, distribution digest, allocated R)``.
+    #: The batch solve is a VECTOR, so what a candidate was admitted WITH is a per-candidate fact —
+    #: a process-wide "latest allocation" would hand the entry lane a solve that never contained
+    #: this candidate (S07 검수, Codex ②). ``watch`` writes it durably in the SAME transaction as
+    #: the leg CAS, and the entry lane reads it back to bound the approved size and to re-check a
+    #: partial fill. Empty = no allocation context (``AdmitAllGate``, unit scopes).
+    allocations: Mapping[Tuple[str, str], AllocationBinding] = MappingProxyType({})
 
 
 class AdmitAllGate:
@@ -165,8 +237,9 @@ class ArbiterOpportunityGate:
         market_view_reader=SHARED_MARKET_VIEW_HOLDER.latest,
         market_view_max_age: timedelta = DEFAULT_MARKET_VIEW_MAX_AGE,
         exposure_unit_r_fraction: Optional[float] = None,
-        max_side_r: float = DEFAULT_MAX_SIDE_R,
-        max_gross_r: float = DEFAULT_MAX_GROSS_R,
+        allocation_policy: Optional[JointAllocationPolicy] = None,
+        covariance_source=None,
+        allocation_binding_publisher=None,
         demoted_strategy_ids: Optional[frozenset] = None,
         # S03: reclaim 진입 허용영역 스팬(등록 다이얼 ``entry.reclaim_region_span_mult``). 이
         # 게이트의 심볼 점유 판정은 진입 tick 의 pre-claim 게이트와 **같은 영역**을 재야 한다 —
@@ -194,12 +267,17 @@ class ArbiterOpportunityGate:
         # 최대 2배 heat 를 청구해 정상 후보를 굶긴다. None = 정적 limits(단위 스코프).
         self._limits_resolver = limits_resolver
         self._arbiter = arbiter or OpportunityArbiter()
-        # V-3/V-4 (2026-09-05 대표님 채택 설계). The cross-symbol universe rule: BTC 고정 + 롱/숏
-        # 각각 상대강도 1위/최하위 = 세 심볼, plus the per-direction R budget (롱 ≤ 2R, 숏 ≤ 2R,
-        # gross ≤ 3R; R = one unit trade's risk fraction, see ``exposure_unit_r_fraction``). Both
-        # are PRE-SELECTION membership rules applied before arbitration; neither scales a size (06
-        # keeps sole ownership of that) and neither can approve anything 06 would not.
-        # ``market_view_reader=None`` disables the rule outright.
+        # S07 (R4 §2-c). The two PRE-SELECTION MEMBERSHIP rules that used to sit here — the
+        # three-symbol universe and the fixed 2R/2R/3R directional budget — are replaced by ONE
+        # correlation-aware joint allocation (``risk/joint_allocation``): every pending candidate is
+        # priced, placed in a vector beside the risk the book already carries (open positions,
+        # active reservations, outstanding READY intents), and given a continuous R weight by
+        # ``max mu^T r - 1/2 r^T M r`` over the capital / depth constraint set. A candidate that
+        # receives zero weight is deferred with an ``allocation:*`` code; it is never "ineligible".
+        #
+        # The market view is still read, but only as a CONDITIONAL-DISTRIBUTION input: bias and
+        # relative-strength rank tilt the candidate's mu (``conditional_mu_adjustment``), they no
+        # longer decide membership. ``market_view_reader=None`` drops the tilt, not the allocation.
         #
         # THE UNIT (safety + quant REFUTE S1, 2026-09-05). ``exposure_unit_r_fraction`` is what one
         # R means as a fraction of equity. ``None`` derives it from ``limits.style_base_r`` (the
@@ -208,6 +286,13 @@ class ArbiterOpportunityGate:
         # by bare equity (the first cut) can never exceed the 6% heat cap, so the 2.0 ceiling was
         # unreachable and the approved guard was inert.
         #
+        # ``covariance_source`` is the per-tick Sigma_hat producer (a callable taking the decision
+        # instant and returning a ``CovarianceWindows`` — both regimes, reconciled by the allocation
+        # against the book's own leg signs). ``None`` = no measured covariance, which is DECLARED
+        # rather than assumed: every consumer sees ``absent:unwired`` in the estimate's source, and
+        # the solver charges every unmeasured pair as maximally risk-adding (the conservative
+        # direction) instead of assuming independence.
+        #
         # The default reader is the process-wide holder the scan lane publishes to
         # (``observe/market_view.SHARED_MARKET_VIEW_HOLDER``) — see that module's note on why the
         # seam is a module default rather than a bootstrap injection today.
@@ -215,9 +300,19 @@ class ArbiterOpportunityGate:
             raise ValueError("market_view_reader must be callable or None")
         if market_view_max_age <= timedelta(0):
             raise ValueError("market_view_max_age must be positive")
-        for name, value in (("max_side_r", max_side_r), ("max_gross_r", max_gross_r)):
-            if not math.isfinite(value) or value <= 0:
-                raise ValueError(f"{name} must be finite and positive")
+        if covariance_source is not None and not callable(covariance_source):
+            raise ValueError("covariance_source must be callable or None")
+        # Duck-typed on purpose: the replay A/B axis substitutes a DIFFERENT policy object (the
+        # legacy-membership baseline), and requiring one concrete class would make the comparison
+        # impossible to express without a flag inside the judgment. The contract is the two members
+        # used below, and a policy missing either fails loudly here rather than at admission time.
+        if allocation_policy is not None and not (
+            callable(getattr(allocation_policy, "allocate", None))
+            and hasattr(allocation_policy, "conditional_tilt_r")
+        ):
+            raise ValueError(
+                "allocation_policy must expose allocate(...) and conditional_tilt_r"
+            )
         if exposure_unit_r_fraction is None:
             style_base_r = getattr(limits, "style_base_r", None)
             if not style_base_r:
@@ -239,8 +334,19 @@ class ArbiterOpportunityGate:
         self._market_view_reader = market_view_reader
         self._market_view_max_age = market_view_max_age
         self._exposure_unit_r_fraction = float(exposure_unit_r_fraction)
-        self._max_side_r = float(max_side_r)
-        self._max_gross_r = float(max_gross_r)
+        self._allocation_policy = allocation_policy or JointAllocationPolicy()
+        self._covariance_source = covariance_source
+        # R4 §2-c binds the approval to the allocation it was granted under. Per-candidate stamps
+        # travel durably with the intent (``AdmissionReport.allocations``); this publisher carries
+        # the BATCH identity to the lanes that have no candidate column — the management / ADD lane,
+        # and the fill-time "has the allocation been replaced?" comparison. INJECTED, never a module
+        # global: a replay run must not publish into another run's seam (S07 검수, Codex ② /
+        # safety F8). ``None`` = nothing is published (unit scopes).
+        if allocation_binding_publisher is not None and not callable(
+            allocation_binding_publisher
+        ):
+            raise ValueError("allocation_binding_publisher must be callable or None")
+        self._allocation_binding_publisher = allocation_binding_publisher
         self._demoted_strategy_ids = demoted_strategy_ids or frozenset()
         # E-5 로그 래치 — 마지막으로 기록한 outbox 점유 상태(심볼·점유 intent·밀린 시나리오).
         # 관측 전용이라 판정에 닿지 않고, 프로세스 로컬이라 재기동 시 한 줄 더 나올 뿐이다.
@@ -248,12 +354,12 @@ class ArbiterOpportunityGate:
         # Same latch discipline for the market-view state: the universe changes on the ~45s scan
         # cadence while this gate runs every 5s, so an unlatched line would repeat one fact ~9x.
         self._logged_market_view: Optional[Tuple] = None
-        # V-3 membership rejections use the E-5 latch too (2026-09-06 실사고): the only armed leg in
-        # the book was ``market_view:not_selected`` on every 5s tick for 3.5h and — because that
-        # branch ``continue``s before assembly and the summary line sits behind ``if not
-        # candidates`` — produced ZERO log lines. State = the set of held (symbol, side, weapon,
-        # scenario); one line when it changes, silence while it holds.
-        self._logged_not_selected: frozenset = frozenset()
+        # Allocation refusals use the E-5 latch too (2026-09-06 실사고, inherited): the retired
+        # membership rule held the book's only armed leg on every 5s tick for 3.5h and produced ZERO
+        # log lines, because its branch ``continue``d before assembly while the summary line sat
+        # behind ``if not candidates``. State = the set of refused (symbol, side, weapon, scenario,
+        # code); one line when it changes, silence while it holds.
+        self._logged_allocation_refusals: frozenset = frozenset()
 
     def admit(
         self, pending: Sequence[PendingEntryIntent], *, now: datetime
@@ -346,18 +452,27 @@ class ArbiterOpportunityGate:
         for item in pending:
             by_scenario.setdefault(item.scenario_id, []).append(item)
 
-        # V-3/V-4 inputs, resolved ONCE for the whole batch so every candidate of this tick is
-        # judged against one universe and one exposure reading (a per-candidate re-read could admit
-        # two candidates against the same remaining budget).
+        # S07 allocation inputs, resolved ONCE for the whole batch so every candidate of this tick
+        # is judged against one distribution and one book reading (a per-candidate re-read could
+        # allocate two candidates against the same remaining capital).
         market_view, market_view_reason = self._resolve_market_view(now)
         self._log_market_view(market_view, market_view_reason)
-        base_exposure = self._base_side_exposure(portfolio)
+        windows = self._resolve_covariance(now)
+        incumbents = self._incumbent_opportunities(portfolio, outstanding)
+        if incumbents is None:
+            # FAIL-CLOSED (S07 검수 item 12): an unreadable book would be allocated as an EMPTY
+            # one, which deletes every correlation discount the live positions should impose.
+            return AdmissionReport(
+                admitted=frozenset(),
+                deferred={item.key: DEFER_ALLOCATION_BOOK for item in pending},
+            )
 
         deferred: dict[Tuple[str, str], str] = {}
         candidates = []
+        # scenario_id -> (candidate, side, symbol, strategy_id, items)
+        priced: dict = {}
         evidence_now = now
         outbox_conflicts: list[Tuple[str, str, str]] = []
-        not_selected: list[Tuple[str, str, str, str]] = []  # (symbol, side, weapon, scenario)
         for scenario_id, items in by_scenario.items():
             symbol = items[0].intent.symbol
             if symbol in outstanding_symbols:
@@ -375,19 +490,10 @@ class ArbiterOpportunityGate:
                     deferred[item.key] = DEFER_STRATEGY_NOT_ENTERING
                 continue
             side_value = self._intent_side(items[0].intent)
-            # V-3 universe membership. Checked BEFORE assembly: a symbol that is not in this tick's
-            # book should not be costing the gate two live public GETs to price.
-            if (
-                market_view is not None
-                and side_value is not None
-                and not self._selected(market_view, symbol, side_value)
-            ):
-                for item in items:
-                    deferred[item.key] = DEFER_MARKET_VIEW_NOT_SELECTED
-                not_selected.append(
-                    (symbol, side_value, str(items[0].intent.strategy_id), scenario_id)
-                )
-                continue
+            # S07: EVERY surviving candidate is priced. The retired universe rule skipped assembly
+            # for non-selected symbols to save two public GETs — but an unpriced candidate cannot
+            # enter an allocation vector at all, and "cheap to refuse" was exactly the property
+            # that let a membership rule delete the book's only live opportunity unseen.
             try:
                 # The scenario's heat claim = the SUM of its pending legs' allocations
                 # (grok S2): pricing only items[0]'s share while admitting every leg would
@@ -402,32 +508,16 @@ class ArbiterOpportunityGate:
                     # The depth GET happened regardless of the verdict below, so its receive clock
                     # is real evidence time and must not be discarded by a later defer.
                     evidence_now = candidate_as_of
-                # V-4 directional budget, charged against the CURRENT book (open positions + active
-                # reservations) with this candidate's own provisional R added to its side. Measured
-                # against the live portfolio rather than an in-batch running total on purpose: the
-                # arbiter's heat lattice already serializes the batch, and double-charging here
-                # would defer candidates 06 would approve.
-                if base_exposure is not None and side_value is not None:
-                    breach = exposure_budget_breach(
-                        base_exposure,
-                        side_value,
-                        # Same unit as ``base_exposure``: R = risk cash / (equity x unit fraction).
-                        candidate.provisional_risk_cash
-                        / (portfolio.equity * self._exposure_unit_r_fraction),
-                        max_side_r=self._max_side_r,
-                        max_gross_r=self._max_gross_r,
-                    )
-                    if breach is not None:
-                        for item in items:
-                            deferred[item.key] = DEFER_MARKET_VIEW_EXPOSURE
-                        logger.info(
-                            "opportunity gate: %s %s deferred — directional budget %s "
-                            "(book long=%.3fR short=%.3fR)",
-                            scenario_id, side_value, breach,
-                            base_exposure.long_r, base_exposure.short_r,
-                        )
-                        continue
-                candidates.append(candidate)
+                # ``strategy_id`` is LOG-ONLY here, so it is read totally: raising inside this
+                # fail-closed block would let a missing observability attribute delete a live,
+                # fully-priced candidate — an assembly guard turning into a supply outage.
+                priced[scenario_id] = (
+                    candidate,
+                    side_value,
+                    symbol,
+                    str(getattr(items[0].intent, "strategy_id", "?")),
+                    items,
+                )
             except Exception as exc:  # noqa: BLE001 — per-candidate isolation, fail-closed
                 logger.warning(
                     "opportunity gate: candidate assembly failed for %s — deferred "
@@ -454,22 +544,86 @@ class ArbiterOpportunityGate:
                         for symbol, intent_id, scenario_id in sorted(outbox_conflicts)
                     ),
                 )
-        # V-3 membership rejections — same latch discipline as the outbox line above (2026-09-06
-        # 실사고: the book's ONLY armed leg was held here every 5s tick for 3.5h with zero trace).
-        selection_state = frozenset(not_selected)
-        if selection_state != self._logged_not_selected:
-            self._logged_not_selected = selection_state
-            if not_selected and market_view is not None:
+        # ── S07: the joint allocation (R4 §2-c) ─────────────────────────────────────────────
+        # ONE solve for the whole batch: the priced candidates compete against EACH OTHER and
+        # against the risk the book already carries, through the covariance rather than through a
+        # membership table. Candidates that receive a weight go on to the arbiter; the rest are
+        # deferred with the allocator's own verdict code.
+        allocation = self._allocate(
+            priced,
+            incumbents=incumbents,
+            windows=windows,
+            portfolio=portfolio,
+            heat_budget=heat_budget,
+            market_view=market_view,
+        )
+        if isinstance(allocation, str):
+            # FAIL-CLOSED (S07 검수 item 12): the priced candidates are HELD, not admitted on the
+            # pre-existing gates alone. They re-compete next tick against a readable solve.
+            for item in pending:
+                deferred.setdefault(item.key, allocation)
+            return AdmissionReport(admitted=frozenset(), deferred=deferred)
+        if allocation.allocation_version and self._allocation_binding_publisher is not None:
+            try:
+                # The BATCH identity (allocated_r = the shared capital this solve left UNSPENT) is
+                # what the management / ADD lane binds to: an ADD is not a column of this vector, so
+                # the only quantity this solve produced for it is the residual capital. Per-candidate
+                # stamps below carry that candidate's own solved R instead.
+                self._allocation_binding_publisher(binding_of(allocation))
+            except Exception as exc:  # noqa: BLE001 — a publication fault never blocks admission
+                logger.warning(
+                    "opportunity gate: allocation binding not published — approvals of this tick "
+                    "will carry no binding (%s: %s)", type(exc).__name__, exc,
+                )
+        refusals: list[Tuple[str, str, str, str, str]] = []
+        stamps: dict = {}
+        for scenario_id, (candidate, side_value, symbol, strategy_id, items) in priced.items():
+            refusal = allocation.refusals.get(scenario_id)
+            if refusal is not None:
+                for item in items:
+                    deferred[item.key] = refusal
+                refusals.append(
+                    (symbol, side_value or "?", strategy_id, scenario_id, refusal)
+                )
+                continue
+            # R4 §2-c "quantity vector": the R this scenario was admitted WITH, split across its
+            # pending legs in proportion to the share each leg claims — 06 sizes each leg at
+            # ``allocation_frac x style risk``, so a leg must not inherit the whole scenario's R.
+            stamp = binding_for(allocation, scenario_id)
+            claims = [max(0.0, float(item.intent.allocation_frac)) for item in items]
+            total_claim = sum(claims)
+            for item, claim in zip(items, claims):
+                stamps[item.key] = AllocationBinding(
+                    allocation_version=stamp.allocation_version,
+                    distribution_digest=stamp.distribution_digest,
+                    allocated_r=(
+                        stamp.allocated_r
+                        if total_claim <= 0
+                        else stamp.allocated_r * claim / total_claim
+                    ),
+                )
+            candidates.append(candidate)
+
+        # Allocation refusals — same latch discipline as the outbox line above (2026-09-06 실사고:
+        # the book's ONLY armed leg was held by the RETIRED membership rule here every 5s tick for
+        # 3.5h with zero trace, because that branch continued before assembly while the summary
+        # line sat behind ``if not candidates``).
+        refusal_state = frozenset(refusals)
+        if refusal_state != self._logged_allocation_refusals:
+            self._logged_allocation_refusals = refusal_state
+            if refusals:
                 logger.info(
-                    "opportunity gate: %d scenario(s) deferred — outside market view[%d] "
-                    "universe (long=%s short=%s): %s",
-                    len(not_selected),
-                    market_view.revision,
-                    list(market_view.long_symbols),
-                    list(market_view.short_symbols),
+                    "opportunity gate: %d scenario(s) deferred by joint allocation "
+                    "(capital=%.3fR allocated=%.3fR sigma=%s samples=%d shrink=%.3f): %s",
+                    len(refusals),
+                    allocation.capital_r,
+                    allocation.allocated_r,
+                    allocation.covariance.source,
+                    allocation.covariance.sample_count,
+                    allocation.covariance.shrinkage,
                     "; ".join(
-                        f"{symbol}/{side} {strategy_id} {scenario_id}"
-                        for symbol, side, strategy_id, scenario_id in sorted(not_selected)
+                        f"{symbol}/{side} {strategy_id} {scenario_id} -> {code}"
+                        for symbol, side, strategy_id, scenario_id, code in sorted(refusals)
                     ),
                 )
         if not candidates:
@@ -482,7 +636,9 @@ class ArbiterOpportunityGate:
             # the LATEST evidence receive time across the batch (>= now), the same
             # ``max(now, book_received_at)`` doctrine the 06 risk-decision record uses.
             decision = self._arbiter.decide(
-                candidates, now=evidence_now, heat_budget=heat_budget
+                candidates,
+                now=evidence_now,
+                heat_budget=heat_budget,
             )
         except Exception as exc:  # noqa: BLE001 — arbiter fault: publish 0
             logger.warning(
@@ -507,24 +663,33 @@ class ArbiterOpportunityGate:
                 "for next tick", len(selected), len(by_scenario), decision.reason,
                 len(deferred),
             )
-        return AdmissionReport(admitted=admitted, deferred=deferred)
+        return AdmissionReport(
+            admitted=admitted,
+            deferred=deferred,
+            allocations=MappingProxyType(
+                {key: stamp for key, stamp in stamps.items() if key in admitted}
+            ),
+        )
 
     def _resolve_market_view(
         self, now: datetime
     ) -> Tuple[Optional[MarketView], str]:
-        """This tick's usable universe rule, or ``(None, reason)`` when there is none.
+        """This tick's usable CONDITIONAL READINGS, or ``(None, reason)`` when there are none.
+
+        S07: the returned view no longer decides membership — it supplies ``btc_bias`` and
+        ``rs_rank`` to :func:`conditional_mu_adjustment`, which tilts a candidate's expected R
+        inside the joint allocation. ``None`` therefore means "no tilt", not "no filtering".
 
         FAIL-OPEN BY DESIGN, and that direction is deliberate. Every other guard in this gate fails
         CLOSED because it protects against a risk-INCREASING publish on degraded truth. This one is
-        the opposite kind of rule: it NARROWS an already-approved opportunity set to the three
-        symbols worth trading. Failing it closed would mean "the observation lane blinked, therefore
-        trade nothing" — the supply-to-zero regression 대표님 ruled out ("핑계 금지"), and a strictly
-        worse outcome than the pre-slice behaviour (which selected nothing and still traded). So an
-        absent / stale / inactive view releases the rule and the reason is logged and, on the scan
-        side, recorded durably on every observation row. 06 remains the risk gate throughout.
+        the opposite kind of input: it can only move an already-priced candidate's expectation.
+        Failing it closed would mean "the observation lane blinked, therefore trade nothing" — the
+        supply-to-zero regression 대표님 ruled out ("핑계 금지"). So an absent / stale / inactive view
+        drops the tilt, and the reason is logged and, on the scan side, recorded durably on every
+        observation row. 06 remains the risk gate throughout.
 
         Staleness is measured on the view's own tick coordinate, so a dead scan lane cannot keep a
-        frozen universe alive: past ``market_view_max_age`` the rule simply stops applying.
+        frozen reading alive: past ``market_view_max_age`` the tilt simply stops applying.
         """
         if self._market_view_reader is None:
             return None, "unwired"
@@ -532,7 +697,7 @@ class ArbiterOpportunityGate:
             view = self._market_view_reader()
         except Exception as exc:  # noqa: BLE001 — an observation read never blocks admission
             logger.warning(
-                "opportunity gate: market view unreadable — selection not applied (%s: %s)",
+                "opportunity gate: market view unreadable — no conditional tilt (%s: %s)",
                 type(exc).__name__, exc,
             )
             return None, "read_failed"
@@ -540,11 +705,11 @@ class ArbiterOpportunityGate:
             return None, "not_published"
         if not isinstance(view, MarketView):
             logger.warning(
-                "opportunity gate: market view reader returned %s — selection not applied",
+                "opportunity gate: market view reader returned %s — no conditional tilt",
                 type(view).__name__,
             )
             return None, "wrong_type"
-        if not view.selection_active:
+        if not view.inputs_active:
             return None, f"inactive:{','.join(view.reasons) or 'unknown'}"
         age = now - view.tick_as_of
         if age > self._market_view_max_age:
@@ -558,22 +723,24 @@ class ArbiterOpportunityGate:
         state = (
             reason,
             None if view is None else view.revision,
-            () if view is None else view.long_symbols,
-            () if view is None else view.short_symbols,
+            None if view is None else view.btc_bias,
+            ()
+            if view is None
+            else tuple(sorted(view.rs_rank.items(), key=lambda item: (item[1], item[0]))),
         )
         if state == self._logged_market_view:
             return
         self._logged_market_view = state
         if view is None:
             logger.info(
-                "opportunity gate: market view selection NOT applied (%s) — every "
-                "(symbol, side) stays admissible", reason,
+                "opportunity gate: no conditional market-view tilt (%s) — candidates are "
+                "allocated on their measured edge alone", reason,
             )
         else:
             logger.info(
-                "opportunity gate: market view[%d] bias=%s long=%s short=%s",
+                "opportunity gate: market view[%d] bias=%s ranks=%s",
                 view.revision, view.btc_bias,
-                list(view.long_symbols), list(view.short_symbols),
+                dict(sorted(view.rs_rank.items(), key=lambda item: item[1])),
             )
 
     @staticmethod
@@ -596,51 +763,308 @@ class ArbiterOpportunityGate:
         )
         return None
 
-    @staticmethod
-    def _selected(view: MarketView, symbol: str, side: str) -> bool:
-        """Membership verdict, total: an unreadable side releases the rule for that candidate."""
-        try:
-            return view.allows(symbol, side)
-        except Exception as exc:  # noqa: BLE001 — a rule fault never blocks admission
-            logger.warning(
-                "opportunity gate: market view could not judge %s/%s — admitting (%s: %s)",
-                symbol, side, type(exc).__name__, exc,
-            )
-            return True
+    def _resolve_covariance(self, now: datetime) -> CovarianceWindows:
+        """This tick's two Sigma_hat windows, or a DECLARED absence (§3-O②: never silent).
 
-    def _base_side_exposure(
-        self, portfolio: "PortfolioRiskSnapshot"
-    ) -> Optional[SideExposure]:
-        """Per-direction R already committed by the live book, or ``None`` when unreadable.
+        Returns BOTH windows rather than a reconciled estimate: "which window is worse" is only
+        answerable against the leg SIGNS of the book being solved, which this method does not know
+        (S07 검수, Codex ⑤ — see ``joint_allocation.conservative_covariance``). :meth:`_allocate`
+        rescales the pair into R units and reconciles it.
 
-        Claims = open positions' MARK-based ``risk_cash`` plus ACTIVE reservations' ``risk_cash``,
-        the same two populations ``risk/heat.project_heat`` sums (one definition of "live claim").
-        A position with no protective stop carries ``risk_cash is None`` and is skipped here — that
-        exact condition already makes ``project_heat`` return an unknown budget, which defers the
-        whole batch upstream, so skipping it cannot buy anything admission.
+        An unwired / failing / mistyped estimator degrades to the independent problem and the
+        absence carries its reason to the log, the report and the durable ledger. That direction is
+        deliberate: the allocation NARROWS a candidate set, so a blind estimator must release the
+        narrowing rather than starve the entry lane ("핑계 금지"). The FAIL-CLOSED half of S07 검수
+        item 12 lives elsewhere: an absent covariance is handled CONSERVATIVELY by the solver
+        (an unmeasured pair is maximally risk-adding), and an incumbent-book read that fails defers
+        instead of pretending the book is empty.
         """
+        if self._covariance_source is None:
+            return absent_windows("unwired")
         try:
-            claims = [
-                (position.side.value, position.risk_cash)
-                for position in portfolio.positions
-                if position.risk_cash is not None
-            ]
-            claims.extend(
-                (reservation.side.value, reservation.risk_cash)
-                for reservation in portfolio.reservations
-                if reservation.state in _ACTIVE_RESERVATIONS
-            )
-            return side_exposure(
-                claims,
-                portfolio.equity,
-                unit_risk_fraction=self._exposure_unit_r_fraction,
-            )
-        except Exception as exc:  # noqa: BLE001 — see _resolve_market_view on fail-open
+            windows = self._covariance_source(now)
+        except Exception as exc:  # noqa: BLE001 — an evidence read never blocks admission
             logger.warning(
-                "opportunity gate: directional exposure unreadable — budget not applied "
-                "(%s: %s)", type(exc).__name__, exc,
+                "opportunity gate: covariance unreadable — allocating independently (%s: %s)",
+                type(exc).__name__, exc,
+            )
+            return absent_windows("read_failed")
+        if windows is None:
+            return absent_windows("not_produced")
+        if not isinstance(windows, CovarianceWindows):
+            logger.warning(
+                "opportunity gate: covariance source returned %s — allocating independently",
+                type(windows).__name__,
+            )
+            return absent_windows("wrong_type")
+        return windows
+
+    def _incumbent_opportunities(
+        self, portfolio: "PortfolioRiskSnapshot", outstanding
+    ) -> Optional[Tuple[AllocationOpportunity, ...]]:
+        """The risk the book ALREADY carries, as fixed columns of the allocation vector.
+
+        R4's constraint set ``A_t`` is explicit that the free allocation is solved GIVEN existing
+        positions, unfilled orders and reserved capital — that is precisely what makes a candidate
+        correlated with the current book worth less than the same candidate on an empty book. Three
+        populations, the same three the heat budget and the retired directional reading counted:
+
+          * open positions (mark-based ``risk_cash``; a position with no protective stop carries
+            ``None`` and is skipped — that condition already makes ``project_heat`` unknown, which
+            defers the whole batch upstream, so skipping it here cannot buy anything admission);
+          * ACTIVE reservations (``_ACTIVE_RESERVATIONS``, mirroring ``risk/heat``);
+          * outstanding READY intents, which are NOT yet positions or reservations and so are
+            invisible to the portfolio truth — the same blind spot ``_deduct_outstanding_heat``
+            covers for heat, covered here for correlation.
+
+        UNREADABLE INPUT RETURNS ``None`` = FAIL-CLOSED (S07 검수, safety F9). The first cut swallowed
+        the fault and allocated against an EMPTY book, which is the one direction that actually
+        matters: an empty incumbent vector removes every correlation discount the live book should
+        impose, so a fault in reading the book became a licence to stack five correlated legs — the
+        2026-09-04 failure, re-entered through the error path. The caller defers the batch instead;
+        the candidates re-compete next tick on a readable book.
+        """
+        unit_cash = portfolio.equity * self._exposure_unit_r_fraction
+        if not math.isfinite(unit_cash) or unit_cash <= 0:
+            return None
+        incumbents: list = []
+        try:
+            for position in portfolio.positions:
+                if position.risk_cash is None:
+                    continue
+                key = f"position:{position.symbol}:{position.side.value}"
+                incumbents.append(
+                    AllocationOpportunity(
+                        key=key,
+                        symbol=position.symbol,
+                        side=position.side.value,
+                        mu_r=0.0,
+                        max_r=0.0,
+                        setup_id=key,
+                        fixed_r=max(0.0, float(position.risk_cash) / unit_cash),
+                        # 이 열의 R 분모 = **그 포지션의 armed stop 거리**(마크 기준 분수) — 후보가
+                        # 없는 심볼도 배분이 위험을 R 로 잴 수 있어야 한다(S07 검수 R2).
+                        risk_unit_fraction=(
+                            0.0
+                            if position.stop_price is None
+                            or not math.isfinite(float(position.mark_price))
+                            or float(position.mark_price) <= 0.0
+                            else abs(
+                                float(position.mark_price) - float(position.stop_price)
+                            )
+                            / float(position.mark_price)
+                        ),
+                    )
+                )
+            for reservation in portfolio.reservations:
+                if reservation.state not in _ACTIVE_RESERVATIONS:
+                    continue
+                key = f"reservation:{reservation.symbol}:{reservation.side.value}"
+                incumbents.append(
+                    AllocationOpportunity(
+                        key=key,
+                        symbol=reservation.symbol,
+                        side=reservation.side.value,
+                        mu_r=0.0,
+                        max_r=0.0,
+                        setup_id=key,
+                        fixed_r=max(0.0, float(reservation.risk_cash) / unit_cash),
+                        # 예약 행이 이미 싣고 있는 같은 자: 위험현금/명목가 = |진입−스톱|/진입.
+                        risk_unit_fraction=(
+                            0.0
+                            if not math.isfinite(float(reservation.notional))
+                            or float(reservation.notional) <= 0.0
+                            else max(
+                                0.0,
+                                float(reservation.risk_cash)
+                                / float(reservation.notional),
+                            )
+                        ),
+                    )
+                )
+            for intent in outstanding:
+                side_value = self._intent_side(intent)
+                if side_value is None:
+                    continue
+                key = f"intent:{intent.symbol}:{side_value}"
+                incumbents.append(
+                    AllocationOpportunity(
+                        key=key,
+                        symbol=intent.symbol,
+                        side=side_value,
+                        mu_r=0.0,
+                        max_r=0.0,
+                        setup_id=key,
+                        # Same upper-bound claim ``_deduct_outstanding_heat`` charges for heat
+                        # (allocation share x the most 06 could approve), expressed in R.
+                        fixed_r=max(
+                            0.0,
+                            float(intent.allocation_frac)
+                            * self._limits.max_trade_risk_fraction
+                            / self._exposure_unit_r_fraction,
+                        ),
+                        # 아직 포지션도 예약도 아니지만 도면은 있다 — 후보와 **같은 자**로 잰다.
+                        risk_unit_fraction=_intent_risk_unit_fraction(intent),
+                    )
+                )
+        except Exception as exc:  # noqa: BLE001 — see the docstring on why this fails CLOSED
+            logger.warning(
+                "opportunity gate: incumbent risk unreadable — the batch is deferred rather "
+                "than allocated against an empty book (%s: %s)", type(exc).__name__, exc,
             )
             return None
+        # Fold duplicates: two positions of one (symbol, side) are ONE incumbent column, and the
+        # allocator refuses duplicate keys by contract.
+        folded: dict = {}
+        for item in incumbents:
+            existing = folded.get(item.key)
+            folded[item.key] = (
+                item if existing is None
+                else AllocationOpportunity(
+                    key=item.key, symbol=item.symbol, side=item.side, mu_r=0.0, max_r=0.0,
+                    setup_id=item.setup_id, fixed_r=existing.fixed_r + item.fixed_r,
+                    # 두 행이 한 열로 접히면 **더 좁은** 스톱을 남긴다(같은 tape 에서 R 분산이
+                    # 더 큰 쪽 = 보수적). 한쪽이 미지(0.0)면 아는 쪽을 쓴다.
+                    risk_unit_fraction=min(
+                        (
+                            value
+                            for value in (
+                                existing.risk_unit_fraction,
+                                item.risk_unit_fraction,
+                            )
+                            if value > 0.0
+                        ),
+                        default=0.0,
+                    ),
+                )
+            )
+        return tuple(folded[key] for key in sorted(folded))
+
+    def _allocate(
+        self,
+        priced: Mapping[str, Tuple],
+        *,
+        incumbents: Sequence[AllocationOpportunity],
+        windows: CovarianceWindows,
+        portfolio: "PortfolioRiskSnapshot",
+        heat_budget,
+        market_view: Optional[MarketView],
+    ):
+        """Solve this tick's joint allocation over candidates + incumbents (R4 §2-c).
+
+        Returns an :class:`AllocationResult`, or a DEFER REASON string when the solve cannot be
+        made on trustworthy evidence (S07 검수 item 12 — see the fail-closed note below).
+
+        Units: everything is R = risk cash / (equity x ``exposure_unit_r_fraction``) — the same unit
+        the retired directional budget counted in, so the capital ceiling and the incumbent book are
+        directly comparable.
+
+        ``mu`` = the candidate's measured net edge LCB after execution cost, which is the SAME
+        number the arbiter ranks on (``scenario/arbiter._rank``) so 04's ordering and 06's
+        allocation cannot read two different expectations of one candidate, plus the bias/RS
+        conditional tilt. ``max_r`` = the candidate's own provisional claim, which already folds
+        depth and capacity through ``build_risk_budgeted_candidate``. ``capital_r`` = the batch's
+        remaining portfolio heat — the shared capital the candidates actually compete for.
+
+        THE COVARIANCE IS PUT IN THE SAME COORDINATES AS ``mu`` FIRST (S07 검수, Codex ③). The
+        observation lane measures FRACTIONAL PRICE returns over one cadence; ``mu`` is R per trade.
+        ``to_unit_risk_scale`` divides each symbol out by its own risk unit — which at the trade's
+        own horizon is its own dispersion, so the result is the correlation structure on the
+        declared unit diagonal — and only then are the two windows compared on the book's own leg
+        signs (``CovarianceWindows.reconcile``).
+
+        FAIL-CLOSED (S07 검수 item 12 / safety F9). Two FAULTS used to release the narrowing and
+        admit the batch on the pre-existing gates alone. Each is now a DEFER with its own code,
+        because each leaves the book's STATE unknown on a RISK-INCREASING publish:
+
+          * ``allocation:book_unreadable`` — the incumbent book could not be read (see
+            :meth:`_incumbent_opportunities`).
+          * ``allocation:solver_failed`` — the solve raised.
+        """
+        unit_cash = portfolio.equity * self._exposure_unit_r_fraction
+        if not math.isfinite(unit_cash) or unit_cash <= 0:
+            return DEFER_ALLOCATION_UNIT
+        try:
+            opportunities = list(incumbents)
+            for scenario_id, (candidate, side_value, symbol, _strategy, _items) in priced.items():
+                cost_tail_r = (
+                    candidate.feasibility.conservative_cost_tail_r
+                    if candidate.risk_per_unit_quote is None
+                    else candidate.feasibility.cost_tail_r_for(candidate.risk_per_unit_quote)
+                )
+                mu_r = float(candidate.edge.net_lcb_after_execution_cost(cost_tail_r))
+                opportunities.append(
+                    AllocationOpportunity(
+                        key=scenario_id,
+                        symbol=symbol,
+                        side=side_value or SIDE_LONG,
+                        mu_r=mu_r,
+                        max_r=max(0.0, candidate.provisional_risk_cash / unit_cash),
+                        # R4 §2-c item 4: the setup identity, so two geometries / two legs of ONE
+                        # thesis can never claim independent capacity. ``thesis_key`` is already the
+                        # canonical setup id this gate competes on (``symbol:strategy:side``).
+                        setup_id=candidate.thesis_key,
+                        # An UNGRADUATED cell has no measured edge, so its LCB is negative because
+                        # nothing was measured — not because a loss was observed. Marking it keeps
+                        # the allocator from reading "unknown" as "loses" and deleting every
+                        # unmeasured setup (R4 §15.4; the arbiter likewise exempts ungraduated
+                        # candidates from ``economically_selectable``). Its size is then R4 §2-d's
+                        # EVSI exploration budget, solved AFTER the measured columns.
+                        explore=not candidate.edge.graduated,
+                        # S07 검수 R2 (Codex S1): 이 후보의 R 분모(가격분수). 공분산을 R 좌표로
+                        # 옮기는 자이며, 06 이 수량을 나누는 자와 **같은 함수**에서 나온다.
+                        risk_unit_fraction=_intent_risk_unit_fraction(_items[0].intent),
+                    )
+                )
+            # THE R DENOMINATOR PER SYMBOL (S07 검수 R2, Codex S1): the covariance arrives in PRICE
+            # coordinates and each column carries the stop distance that converts it. Two columns of
+            # one symbol keep the SMALLER denominator — a tighter stop is more R of variance per
+            # unit of tape, which is the conservative reading. A symbol no column can price is
+            # simply absent from the map and gets dropped from the estimate, so the solver charges
+            # it at the declared unit instead of at an invented denominator.
+            risk_units: dict = {}
+            for item in opportunities:
+                if item.risk_unit_fraction <= 0.0:
+                    continue
+                previous = risk_units.get(item.symbol)
+                risk_units[item.symbol] = (
+                    item.risk_unit_fraction
+                    if previous is None
+                    else min(previous, item.risk_unit_fraction)
+                )
+            covariance = windows.in_unit_risk_scale(risk_units).reconcile(
+                {item.symbol: item.sign for item in opportunities}
+            )
+            capital_r = max(0.0, float(heat_budget.portfolio_remaining_cash) / unit_cash)
+            # The POLICY owns what to do with the cross-symbol readings — the live one tilts ``mu``
+            # by them, the replay baseline treats them as a membership table. Handing over the
+            # readings rather than a pre-applied tilt is what makes the A/B a clean substitution.
+            conditional = (
+                ConditionalInputs()
+                if market_view is None
+                else ConditionalInputs(
+                    anchor_symbol=market_view.anchor_symbol,
+                    btc_bias=market_view.btc_bias,
+                    rs_rank=market_view.rs_rank,
+                    active=True,
+                )
+            )
+            return self._allocation_policy.allocate(
+                opportunities,
+                covariance,
+                capital_r=capital_r,
+                # R counts trades, the objective counts WEALTH — one R is this fraction of equity
+                # (``joint_allocation.solve_allocation``). Same number the capital ceiling and the
+                # incumbent book above are expressed in, so nothing here reads two units.
+                wealth_unit_r=self._exposure_unit_r_fraction,
+                conditional=conditional,
+            )
+        except Exception as exc:  # noqa: BLE001 — fail-CLOSED (see the docstring)
+            logger.warning(
+                "opportunity gate: joint allocation failed — the batch is deferred "
+                "(%s: %s)", type(exc).__name__, exc,
+            )
+            return DEFER_ALLOCATION_SOLVER
 
     def _occupies_symbol(self, intent: "EntryIntent", now: datetime) -> bool:
         """Does this outstanding READY intent still hold its symbol against rival candidates?
@@ -869,8 +1293,12 @@ __all__ = [
     "DEFER_ARBITER",
     "DEFER_ASSEMBLY_ERROR",
     "DEFER_GATE_ERROR",
-    "DEFER_MARKET_VIEW_EXPOSURE",
-    "DEFER_MARKET_VIEW_NOT_SELECTED",
+    "DEFER_ALLOCATION_BOOK",
+    "DEFER_ALLOCATION_CAPITAL",
+    "DEFER_ALLOCATION_NO_HEADROOM",
+    "DEFER_ALLOCATION_SOLVER",
+    "DEFER_ALLOCATION_UNIT",
+    "DEFER_ALLOCATION_ZERO_WEIGHT",
     "DEFER_OUTBOX_CONFLICT",
     "DEFER_STRATEGY_NOT_ENTERING",
     "PendingEntryIntent",

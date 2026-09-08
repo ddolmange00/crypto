@@ -1,18 +1,9 @@
 /* 포트폴리오 노출·호가 표시 */
-/* ── 시장관 밴드 (2026-09-05 캠페인 3차 표면화) ──────────────────────────────────────
-   생산자(observe/market_view · 04 노출 예산 · OBI 로컬 호가북 · WS 평면)의 첫 화면 소비자.
-   값과 이름만 그린다 — 해석·주장은 봇 판정(게이트 사유)이 말한다. 빈 값은 사유와 함께. */
-function budgetBar(label, used, cap) {
-  if (!isNum(used) || !isNum(cap) || Number(cap) <= 0) {
-    return `<div class="budget"><div class="budget-h"><span class="k">${esc(label)}</span><span class="v sub">${MISSING_DISPLAY}</span></div></div>`;
-  }
-  const u = Number(used), c = Number(cap);
-  const share = Math.min(100, Math.max(0, u / c * 100));
-  const tone = u > c ? 'over' : (share >= 75 ? 'warm' : '');
-  return `<div class="budget"><div class="budget-h"><span class="k">${esc(label)}</span>` +
-    `<span class="v ${u > c ? 'bad' : ''}">${u.toFixed(2)}R <span class="sub">/ ${c.toFixed(1)}R</span></span></div>` +
-    `<div class="budget-bar ${tone}" role="meter" aria-valuemin="0" aria-valuemax="${c}" aria-valuenow="${u.toFixed(2)}" aria-label="${esc(label)}"><i style="width:${share.toFixed(1)}%"></i></div></div>`;
-}
+/* ── 시장관 밴드 (2026-09-05 캠페인 3차 표면화 · S07 개정) ─────────────────────────────
+   생산자(observe/market_view READINGS · 방향 노출 관측 · OBI 로컬 호가북 · WS 평면)의 첫 화면
+   소비자. 값과 이름만 그린다 — 해석·주장은 봇 판정(게이트 사유)이 말한다. 빈 값은 사유와 함께.
+   S07(R4 §2-c): 고정 2R/2R/3R 예산이 폐기되면서 ``budgetBar`` 게이지도 함께 제거됐다 — 상한이
+   없는데 게이지를 남기면 존재하지 않는 게이트를 그리게 된다. */
 function obiRow(ob) {
   const sym = esc((ob && ob.short) || '');
   if (!ob || !ob.available || !isNum(ob.bid_share_pct)) {
@@ -97,14 +88,20 @@ function renderPortfolioBoard(j) {
   const unitRisk = isNum(ex.unit_r_fraction)
     ? `${(Number(ex.unit_r_fraction) * 100).toFixed(1)}%`
     : whyText(ex.unit_r_fraction_reason, '1R 비율 미산출');
+  // S07 (R4 §2-c): 고정 2R/2R/3R 상한이 폐기돼 그릴 "예산 바"가 없다. 상한 없는 게이지를 남기면
+  // 대표님이 존재하지 않는 게이트를 보게 되므로, 카드는 **현재 노출 자체**를 값으로 읽는다.
+  // 노출을 실제로 제약하는 것은 06 의 공동 배분 + heat 이고, 그 판정은 기회 화면이 싣는다.
   const exBody = ex.available
-    ? budgetBar('롱', ex.long_r, ex.max_side_r) + budgetBar('숏', ex.short_r, ex.max_side_r) + budgetBar('합계(gross)', ex.gross_r, ex.max_gross_r) +
-      `<div class="fnote">1R = 자본 ${unitRisk} = ${num(ex.unit_cash, 0)} USDT · 자본 ${num(ex.equity, 0)} · 청구 ${(ex.claims || []).length}건(${esc(ex.basis_kr || '')})</div>`
-    : `<div class="line missing">${MISSING_DISPLAY} · ${esc(ex.reason || '노출 예산 미확인')}</div>`;
+    ? `<div class="kv"><span class="k">롱</span><span class="v">${isNum(ex.long_r) ? Number(ex.long_r).toFixed(2) + 'R' : MISSING_DISPLAY}</span></div>` +
+      `<div class="kv"><span class="k">숏</span><span class="v">${isNum(ex.short_r) ? Number(ex.short_r).toFixed(2) + 'R' : MISSING_DISPLAY}</span></div>` +
+      `<div class="kv"><span class="k">합계(gross)</span><span class="v">${isNum(ex.gross_r) ? Number(ex.gross_r).toFixed(2) + 'R' : MISSING_DISPLAY}</span></div>` +
+      `<div class="fnote">1R = 자본 ${unitRisk} = ${num(ex.unit_cash, 0)} USDT · 자본 ${num(ex.equity, 0)} · 청구 ${(ex.claims || []).length}건(${esc(ex.basis_kr || '')})</div>` +
+      `<div class="fnote">고정 R 상한 없음 — 노출은 06 공동 배분(상관·자본·깊이)과 heat 가 정한다.</div>`
+    : `<div class="line missing">${MISSING_DISPLAY} · ${esc(ex.reason || '노출 미확인')}</div>`;
   const stream = sp.available
     ? `<div class="kv"><span class="k">로컬 호가북 동기</span><span class="v">${(sp.synced || []).length}/${sp.symbols_total ?? MISSING_DISPLAY}</span></div><div class="kv"><span class="k">침묵 스트림</span><span class="v sub">${(sp.silent || []).length ? sp.silent.map(esc).join(', ') + ' → REST' : '없음'}</span></div><div class="fnote">${esc(sp.host_note || '')}</div>`
     : `<div class="line missing">${MISSING_DISPLAY} · ${esc(sp.reason || 'WS 평면 미확인')}</div>`;
-  host.innerHTML = `<div class="card t1" data-card="exposure-budget" data-area="priority" data-tier="D"><h3>방향 노출 예산 <span class="note">포지션 + 활성 예약 · R 기준</span></h3>${exBody}</div>` +
+  host.innerHTML = `<div class="card t1" data-card="exposure-budget" data-area="priority" data-tier="D"><h3>방향 노출 <span class="note">포지션 + 활성 예약 · R 기준</span></h3>${exBody}</div>` +
     `<div class="cols" style="margin-top:10px"><div class="col"><div class="card t2" data-card="orderbook-pressure" data-area="detail" data-tier="G"><h3>호가 압력 ±10bp <span class="note">매수·매도 명목 · 코어 ${books.length}</span></h3>${books.map(obiRow).join('') || `<div class="line missing">${MISSING_DISPLAY} · 호가북 미확인</div>`}</div></div>` +
     `<div class="col"><div class="card t2" data-card="stream-plane" data-area="detail" data-tier="G"><h3>호가 원천 건강도 <span class="note">WS 동기·REST 폴백</span></h3>${stream}</div></div></div>`;
 }

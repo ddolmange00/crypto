@@ -88,6 +88,8 @@ def _payload_fields(
     legacy_compat: bool = False,
     execution_route: EntryExecutionRoute = EntryExecutionRoute.TAKER,
     source_decision_id: Optional[str] = None,
+    allocation_version: str = "",
+    distribution_digest: str = "",
 ) -> dict[str, object]:
     fields = {
         "approval_id": approval_id,
@@ -149,6 +151,13 @@ def _payload_fields(
         fields["execution_route"] = execution_route.value
     if source_decision_id is not None:
         fields["source_decision_id"] = source_decision_id
+    # S07 (R4 §2-c): the allocation identity, folded in ONLY when it exists — every order approved
+    # outside an allocation context (management / risk-reducing) and every stored pre-S07 digest
+    # stays byte-identical, exactly as the ``execution_route`` key does above.
+    if allocation_version:
+        fields["allocation_version"] = allocation_version
+    if distribution_digest:
+        fields["distribution_digest"] = distribution_digest
     return fields
 
 
@@ -297,6 +306,11 @@ class ApprovedOrder:
     #: 잔여를 같은 logical plan 안에서 taker 로 채울 권한"을 함께 승인한 것이다(계약 13).
     execution_route: EntryExecutionRoute = EntryExecutionRoute.TAKER
     source_decision_id: Optional[str] = None
+    #: S07 (R4 §2-c): the joint allocation this order was approved under. ``""`` = approved outside
+    #: an allocation context (management / risk-reducing paths), which the fill-time re-check reads
+    #: as "nothing to compare" rather than as "verified".
+    allocation_version: str = ""
+    distribution_digest: str = ""
 
     def __post_init__(self) -> None:
         for name in (
@@ -469,6 +483,8 @@ class ApprovedOrder:
                 cell_key=self.cell_key,
                 execution_route=self.execution_route,
                 source_decision_id=self.source_decision_id,
+                allocation_version=self.allocation_version,
+                distribution_digest=self.distribution_digest,
             )
         )
         if self.payload_digest != expected:
@@ -634,6 +650,10 @@ def _build_risk_increasing_order(
         expires_at=approval.expires_at,
         cell_key=cell_key,
         execution_route=execution_route,
+        # S07 (R4 §2-c): the allocation identity travels from the approval onto the order and into
+        # its payload digest, so an order can never be silently re-attributed to a different solve.
+        allocation_version=approval.allocation_version,
+        distribution_digest=approval.distribution_digest,
     )
     return ApprovedOrder(
         approval_id=approval.approval_id,
@@ -675,6 +695,8 @@ def _build_risk_increasing_order(
         expires_at=approval.expires_at,
         cell_key=cell_key,
         execution_route=execution_route,
+        allocation_version=approval.allocation_version,
+        distribution_digest=approval.distribution_digest,
     )
 
 

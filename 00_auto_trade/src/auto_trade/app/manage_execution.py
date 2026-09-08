@@ -946,6 +946,11 @@ class ManageExecutionPipeline:
         # no_inputs). Optional so existing constructions stay byte-identical — None = the ADD verdicts
         # remain logger-only, exactly as before.
         risk_decision_store: Optional[RiskDecisionSink] = None,
+        # S07 (R4 §2-c): reader for the latest published joint allocation — the seam this lane
+        # binds an ADD to. INJECTED, never a module global: a replay run must not read the
+        # allocation another run published (S07 검수, Codex ② / safety F8). ``None`` = no
+        # allocation context, and the ADD then carries no allocation ceiling (byte-identical).
+        allocation_binding_reader=None,
         decision_journal: Optional[SqliteDecisionJournal] = None,
         event_ledger: Optional[SqliteEventLedger] = None,
         level_config: Optional[LevelConfig] = None,
@@ -1053,6 +1058,7 @@ class ManageExecutionPipeline:
                 raise ValueError(f"{name} must be positive")
         self._effect_store = effect_store
         self._scenario_store = scenario_store
+        self._allocation_binding_reader = allocation_binding_reader
         self._snapshot_source = snapshot_source
         # Mark-freshness SSOT (same policy the watch tick + registry use). Optional so the pre-existing
         # reduce/protect-only callers/tests construct byte-identically (gate dormant = no frame-age
@@ -6767,6 +6773,22 @@ class ManageExecutionPipeline:
             size_multiplier=self._hazard_size_multiplier(now, symbol=intent.symbol),
             attempt_identity=attempt_identity,
             sizing_trace=capture.sizing,
+            # S07 (R4 §2-c) — ADD 레인 판정: **적용한다**. R4 항목 4 는 ADD 를 부모 포지션과 같은
+            # 셋업 열에 놓으므로(ADD 를 새 독립 표본으로 세지 않는다), ADD 가 배분이 준 적 없는
+            # 용량을 따로 주장할 수 있으면 그 계약이 깨진다. 결속의 실효는 세 가지다:
+            #   ① 승인·예약에 allocation version/digest 가 찍혀, 예약 cap 재적용이 그 배분으로
+            #      스코프된다(``infra/effect_store.prepare``);
+            #   ② 부분 체결 뒤 배분이 교체됐으면 잔여가 자동 승인되지 않는다;
+            #   ③ 체결된 ADD 의 리스크는 다음 04 배분에서 incumbent 열로 들어가 같은 심볼의
+            #      후속 후보를 상관만큼 줄인다.
+            # **아직 아닌 것(침묵하지 않고 기록)**: manage tick 에서 후보 벡터를 다시 조립해 ADD
+            # 크기 자체를 공동 해로 푸는 것은 S07 범위가 아니다 — ADD 사이징은 06 의 min-combine +
+            # blended 청산버퍼 + heat 가 계속 소유하고, 성장최적 공동 사이징은 S15(R4 §2·§3)다.
+            allocation_binding=(
+                None
+                if self._allocation_binding_reader is None
+                else self._allocation_binding_reader()
+            ),
         )
         if not decision.allowed:
             # A refusal ends this intent's tick work, so recording it here delays nothing.

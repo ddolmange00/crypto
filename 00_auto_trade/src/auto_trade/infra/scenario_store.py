@@ -775,7 +775,14 @@ class SqliteScenarioStore:
                     intent_id TEXT PRIMARY KEY,
                     intent_json TEXT NOT NULL,
                     state TEXT NOT NULL,
-                    created_at TEXT NOT NULL
+                    created_at TEXT NOT NULL,
+                    -- S07 (R4 §2-c): the joint allocation THIS candidate was admitted under, and
+                    -- the R that solve granted it. Written in the SAME transaction as the leg CAS,
+                    -- so a landed CAS means the size ceiling is durable too; read back by the entry
+                    -- lane to bound 06's sizing. NULL = admitted with no allocation context.
+                    allocation_version TEXT,
+                    distribution_digest TEXT,
+                    allocated_r REAL
                 );
                 -- Reap-path index: ``reap_expired`` filters ``WHERE expires_at <= now`` every
                 -- watch tick. Without this, that filter is a full table scan; with the unbounded
@@ -821,6 +828,20 @@ class SqliteScenarioStore:
         for column in ("symbol", "strategy_id", "side", "geometry_digest"):
             if column not in columns:
                 connection.execute(f"ALTER TABLE scenarios ADD COLUMN {column} TEXT")
+        # S07 (R4 2-c): the per-candidate allocation stamp on the intent outbox. Additive; legacy
+        # rows stay NULL, which reads as "admitted with no allocation context".
+        intent_columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(intents)").fetchall()
+        }
+        for column, sql_type in (
+            ("allocation_version", "TEXT"),
+            ("distribution_digest", "TEXT"),
+            ("allocated_r", "REAL"),
+        ):
+            if column not in intent_columns:
+                connection.execute(
+                    f"ALTER TABLE intents ADD COLUMN {column} {sql_type}"
+                )
         # ``created_at`` is a lexical SQL ordering key in setup selection and bounded oldest-first
         # cleanup. Normalize legacy aware offsets in place; otherwise equal/near instants encoded
         # as +09:00 and +00:00 can sort in the wrong chronological order. Naive/corrupt values are
@@ -1294,6 +1315,7 @@ class SqliteScenarioStore:
         *,
         expected_revision: int,
         intent: Optional[EntryIntent] = None,
+        allocation: Optional[object] = None,
     ) -> bool:
         """Compare-and-swap the leg runtime forward by exactly one revision.
 
@@ -1314,6 +1336,13 @@ class SqliteScenarioStore:
         crash-replay divergence (the outbox already holds a different payload for this
         logical key), so the write raises and the transaction rolls back — including the
         CAS — restoring the "a landed CAS means *this* payload was recorded" contract.
+
+        ``allocation`` (S07, R4 §2-c) is the ``AllocationBinding`` the 04 gate admitted THIS
+        candidate under — its ``(allocation_version, distribution_digest, allocated_r)``. It rides
+        the same transaction as the intent for the same reason the intent rides the CAS: a landed
+        admission whose size ceiling did not persist would let the entry lane size the leg with no
+        ceiling at all after a crash. ``None`` (a gate with no allocation context, a unit scope)
+        writes NULLs, which the reader reports as "no binding recorded" — never as "ceiling 0".
         """
         if runtime.revision != expected_revision + 1:
             raise ValueError(
@@ -1346,14 +1375,18 @@ class SqliteScenarioStore:
                 inserted = connection.execute(
                     """
                     INSERT OR IGNORE INTO intents (
-                        intent_id, intent_json, state, created_at
-                    ) VALUES (?, ?, ?, ?)
+                        intent_id, intent_json, state, created_at,
+                        allocation_version, distribution_digest, allocated_r
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         intent.intent_id,
                         serialize_intent(intent),
                         INTENT_READY,
                         intent.created_at.isoformat(),
+                        None if allocation is None else (allocation.allocation_version or None),
+                        None if allocation is None else (allocation.distribution_digest or None),
+                        None if allocation is None else float(allocation.allocated_r),
                     ),
                 ).rowcount
                 if inserted == 0:
@@ -1382,6 +1415,32 @@ class SqliteScenarioStore:
             raise
         finally:
             connection.close()
+
+    def read_allocation_stamp(self, intent_id: str) -> Optional[Tuple[str, str, float]]:
+        """``(allocation_version, distribution_digest, allocated_r)`` for one outbox intent.
+
+        S07 (R4 §2-c). ``None`` = NO BINDING WAS RECORDED — an intent admitted by a gate with no
+        allocation context, or a row written before these columns existed. The entry lane reads that
+        as "no allocation ceiling and nothing to compare", which is honest: an unrecorded ceiling is
+        not a ceiling of zero, and an unrecorded identity is neither a match nor a mismatch.
+        """
+        connection = self._connect()
+        try:
+            row = connection.execute(
+                "SELECT allocation_version, distribution_digest, allocated_r "
+                "FROM intents WHERE intent_id = ?",
+                (intent_id,),
+            ).fetchone()
+        finally:
+            connection.close()
+        if row is None:
+            return None
+        version = row["allocation_version"]
+        digest = row["distribution_digest"]
+        if not version or not digest:
+            return None
+        allocated = row["allocated_r"]
+        return (str(version), str(digest), 0.0 if allocated is None else float(allocated))
 
     def read_ready_intents(self) -> Tuple[EntryIntent, ...]:
         """Return the durable outbox intents still awaiting consumption (READY).

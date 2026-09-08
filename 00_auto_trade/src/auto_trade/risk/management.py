@@ -64,6 +64,7 @@ from auto_trade.risk.economic_geometry import (
 from auto_trade.risk.engine import _identity, _source_digest
 from auto_trade.risk.heat import project_heat
 from auto_trade.risk.liquidation import projected_liquidation_price
+from auto_trade.risk.joint_allocation import AllocationBinding
 from auto_trade.risk.models import (
     OpenPositionContext,
     PortfolioRiskSnapshot,
@@ -113,6 +114,7 @@ def evaluate_management_intent(
     size_multiplier: float = 1.0,
     attempt_identity: Optional[str] = None,
     sizing_trace: Optional[SizingTrace] = None,
+    allocation_binding: Optional[AllocationBinding] = None,
 ) -> RiskDecision:
     """Approve or deny an 08 risk-increasing ADD against blended portfolio state.
 
@@ -419,6 +421,20 @@ def evaluate_management_intent(
         # ``min(every existing cap, max_add_quantity)``. ``None`` (a LADDER / unproven position)
         # leaves the candidate set unchanged.
         max_quantity=intent.max_add_quantity,
+        # S07 (R4 §2-c) — ADD 레인도 같은 배분 상한을 문다. ADD 는 배분 벡터의 **자유 열이 아니라**
+        # 부모 포지션과 같은 셋업 열(R4 항목 4)이므로 이 레인에는 자기 몫의 해가 없다. 그래서 04
+        # 게이트가 발행하는 배치 결속의 ``allocated_r`` = **그 해가 쓰지 않고 남긴 공유 자본**을
+        # 상한으로 쓴다: ADD 는 마지막 공동 해가 남겨둔 여유 안에서만 자랄 수 있고, 그 해가 이미
+        # 다 배분했으면 0 이다. 상한이라 수량을 줄이기만 하며, 결속이 없으면(관리 단독 기동·구
+        # 행) ``None`` 으로 종전과 byte-identical. **아직 아닌 것(침묵하지 않고 기록)**: manage
+        # tick 에서 후보 벡터를 다시 조립해 ADD 크기 자체를 공동 해로 푸는 것은 S15 다.
+        max_risk_cash=(
+            None
+            if allocation_binding is None
+            else allocation_binding.allocated_r
+            * portfolio.equity
+            * max(limits.style_base_r.values())
+        ),
         # HF-3 — the hazard is applied to the min-combine's WINNER (one place, after every cap has been
         # evaluated at full strength), so the approved ADD is exactly ``m`` times the calm ADD no matter
         # which cap bound it, and the durable caps this leg records stay UNSCALED (a hazard-scaled
@@ -506,6 +522,7 @@ def evaluate_management_intent(
         created_at=now,
         expires_at=expiry,
         allocation_frac=1.0,
+        allocation_version="" if allocation_binding is None else allocation_binding.allocation_version,
         group_risk_cap_cash=resolved.group_risk_cap_cash,
         portfolio_risk_cap_cash=resolved.portfolio_risk_cap_cash,
         cluster_risk_cap_cash=resolved.cluster_risk_cap_cash,
@@ -577,6 +594,14 @@ def evaluate_management_intent(
         expires_at=expiry,
         policy_version="management-add-blended-buffer-v4",
         geometry_digest=geometry.digest(),
+        # S07 (R4 §2-c): the ADD lane binds to the joint allocation exactly as the entry lane does.
+        # R4 item 4 puts an ADD in the SAME setup column as the position it grows ("동일 셋업·ADD·
+        # 부분체결을 새로운 독립 표본으로 세지 않습니다"), so an ADD must not be able to claim
+        # capacity the allocation never granted the setup. Binding it here is what makes that true
+        # downstream: the reservation's cap re-application is scoped to this allocation, and a
+        # partial ADD fill under a REPLACED allocation is re-checked rather than auto-approved.
+        allocation_version="" if allocation_binding is None else allocation_binding.allocation_version,
+        distribution_digest="" if allocation_binding is None else allocation_binding.distribution_digest,
     )
     return RiskDecision(True, (), approval, reservation, geometry=geometry)
 

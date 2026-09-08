@@ -48,7 +48,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 from auto_trade.infra.sqlite_conn import SqliteConnectionPool
 
@@ -137,11 +137,12 @@ class ObservationSnapshotRow:
     # NULL = the row predates the column, or the tick clock itself was unreadable.
     tick_as_of: Optional[datetime] = None
     # Additive (V-2, 2026-09-05): the cross-symbol :class:`~auto_trade.observe.market_view.MarketView`
-    # THAT WAS IN EFFECT while this frame was captured — i.e. the view the 04 admission gate was
-    # selecting on at that moment (normally the previous tick's, since this tick's view can only be
-    # assembled after every symbol's frame exists). It carries ``selection_active`` and ``reasons``,
-    # so a tick where selection was NOT applied is durably visible with its cause instead of looking
-    # identical to a tick where everything happened to be selected (§3-O② 조용한 폴백 금지).
+    # THAT WAS IN EFFECT while this frame was captured — i.e. the readings the 04 admission gate was
+    # conditioning on at that moment (normally the previous tick's, since this tick's view can only
+    # be assembled after every symbol's frame exists). It carries ``inputs_active`` and ``reasons``,
+    # so a tick where the readings were UNUSABLE is durably visible with its cause instead of
+    # looking identical to a tick where they were fine (§3-O② 조용한 폴백 금지). S07 renamed the
+    # flag from ``selection_active``: the three-symbol membership rule it used to gate is gone.
     # NULL = the row predates the column, or no view had been published yet (first tick after boot).
     market_view_json: Optional[str] = None
 
@@ -412,6 +413,55 @@ class SqliteObservationSnapshotStore:
                     (normalized, lower, upper, upper),
                 ).fetchall()
         return [(_aware(row["observed_at"]), float(row["mark_price"])) for row in rows]
+
+    def marks_by_tick(
+        self,
+        symbols: Sequence[str],
+        after: datetime,
+        *,
+        until: datetime,
+    ) -> List[Tuple[datetime, str, float]]:
+        """``(tick_as_of, symbol, mark_price)`` rows in ``(after, until]``, for a covariance panel.
+
+        S07 (R4 §2-c item 1: "공분산은 동기화된 손익에서 추정하고"). A cross-symbol covariance is
+        only legitimate when the readings share a clock, and ``observed_at`` does NOT: the scan lane
+        reads its clock once per symbol, so per-symbol capture drifts seconds-to-tens-of-seconds
+        inside one tick. ``tick_as_of`` is the tick's own start coordinate — identical for every
+        symbol of that tick — so grouping on it is what makes the returns synchronous. Rows whose
+        ``tick_as_of`` was never written (pre-column history) are excluded rather than approximated
+        by ``observed_at``.
+
+        POINT-IN-TIME HONEST, exactly as :meth:`marks_after`: both the market coordinate
+        (``tick_as_of``) and the physical knowledge clock (``captured_at``) are bounded by ``until``,
+        so an estimate made at ``now`` can never read a mark the process learned afterwards. This is
+        a pure read of already-observed marks — the return series and the covariance are derived by
+        the risk layer (``risk/joint_allocation``), never here.
+
+        Ascending by ``(tick_as_of, symbol)`` so the caller's panel is deterministic.
+        """
+        normalized = sorted({symbol.strip().upper() for symbol in symbols})
+        if not normalized:
+            return []
+        lower = _epoch(after, "after")
+        upper = _epoch(until, "until")
+        placeholders = ",".join("?" for _ in normalized)
+        with self._connect() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT tick_as_of, symbol, mark_price FROM observation_snapshots
+                WHERE symbol IN ({placeholders})
+                  AND tick_as_of IS NOT NULL
+                  AND tick_as_of > ? AND tick_as_of <= ?
+                  AND captured_at <= ?
+                  AND mark_price IS NOT NULL
+                ORDER BY tick_as_of ASC, symbol ASC
+                """,
+                (*normalized, lower, upper, upper),
+            ).fetchall()
+        return [
+            (_aware(row["tick_as_of"]), str(row["symbol"]), float(row["mark_price"]))
+            for row in rows
+        ]
 
     # -- retention -----------------------------------------------------------
 

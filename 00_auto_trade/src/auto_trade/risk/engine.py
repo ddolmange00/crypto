@@ -27,6 +27,7 @@ from auto_trade.risk.economic_geometry import (
     solve_economic_geometry,
 )
 from auto_trade.risk.edge_policy import edge_sizing
+from auto_trade.risk.joint_allocation import AllocationBinding
 from auto_trade.risk.heat import project_heat
 from auto_trade.risk.liquidation import projected_liquidation_price
 from auto_trade.risk.models import (
@@ -87,6 +88,7 @@ def evaluate_entry_intent(
     execution_plan: Optional[EntryExecutionPlan] = None,
     sizing_reference: Optional[float] = None,
     geometry_policy: EntryGeometryPolicy = DEFAULT_ENTRY_GEOMETRY_POLICY,
+    allocation_binding: Optional["AllocationBinding"] = None,
 ) -> RiskDecision:
     """Approve or deny one 05 entry intent (deterministic min-combine).
 
@@ -99,6 +101,19 @@ def evaluate_entry_intent(
     ``execution_plan`` (maker E) — 05 resolver 의 resolved 집행 계획. ``None``/TAKER 는 기존
     거동과 byte-identical. PASSIVE_THEN_TAKER 만 reservation/approval TTL 을 resting 예산에
     묶는다(아래 expiry 주석) — 판정(min-combine·게이트)은 경로와 무관하게 동일하다.
+
+    ``allocation_binding`` (S07, R4 §2-c) — 이 후보가 **어느 공동 배분에서 얼마의 R 을 받았는지**
+    (allocation version + distribution digest + ``allocated_r``). 04 게이트가 후보를 입장시킬 때
+    intent 에 durable 로 찍고(``infra/scenario_store``), 진입 tick 이 그 스탬프를 읽어 여기로
+    넘긴다 — 프로세스 전역 "최신 배분"이 아니라 **이 후보를 입장시킨 그 배분**이다(S07 검수,
+    Codex ②).
+
+    ``allocated_r`` 은 사이징의 **상한**으로 들어간다(min-combine 후보 ``allocation_cap``,
+    ``risk.sizing.resolve_leg_sizing``): 승인 수량 = min(기존 사이징, 배분이 준 R 환산 수량).
+    상한이므로 수량을 **줄이기만** 한다 — 어떤 예산·하드캡·청산 검사도 이 값으로 완화되지 않는다.
+    정체 두 문자열은 판정에 닿지 않고 승인에 찍히기만 하며, 읽는 곳은 체결 시 재검이다.
+    ``None`` = 배분 맥락 밖 승인(관리 경로·단위 스코프)이며 그때 approval 의 두 필드는 ``""`` 로
+    남아 "비교할 것이 없음"을 뜻한다(= "검증됨"이 아니다). 기록되지 않은 상한은 0 상한이 아니다.
 
     ``sizing_reference`` (E-4) — 승인 시점의 **adverse top-of-book**(LONG=best ask,
     SHORT=best bid). 호출자(entry tick)만이 그 book 을 손에 쥐고 있으므로 주입식이며,
@@ -356,6 +371,16 @@ def evaluate_entry_intent(
         limits=limits,
         heat=heat,
         capacity_exhausted_reason="risk_capacity_exhausted",
+        # S07 (R4 §2-c): 이 후보가 공동 배분에서 받은 R 을 현금으로 환산한 상한. 단위는 게이트가
+        # 배분을 푼 것과 **같은 자** — R = 위험현금 / (자본 x max(style_base_r)) — 이므로
+        # 되돌리는 곱셈도 같은 자를 쓴다(``app/opportunity_gate`` exposure_unit_r_fraction).
+        max_risk_cash=(
+            None
+            if allocation_binding is None
+            else allocation_binding.allocated_r
+            * portfolio.equity
+            * max(limits.style_base_r.values())
+        ),
         trace=sizing_trace,
     )
     if isinstance(resolved, str):
@@ -425,6 +450,7 @@ def evaluate_entry_intent(
         created_at=now,
         expires_at=expiry,
         allocation_frac=intent.allocation_frac,
+        allocation_version="" if allocation_binding is None else allocation_binding.allocation_version,
         group_risk_cap_cash=resolved.group_risk_cap_cash,
         portfolio_risk_cap_cash=resolved.portfolio_risk_cap_cash,
         cluster_risk_cap_cash=resolved.cluster_risk_cap_cash,
@@ -458,6 +484,11 @@ def evaluate_entry_intent(
         expires_at=expiry,
         policy_version="economic-geometry-min-combine-v5",
         geometry_digest=geometry.digest(),
+        # S07 (R4 §2-c): the joint allocation this approval was granted under. Stamped, never read
+        # here — this function's judgment is byte-identical with or without it. Its consumer is the
+        # FILL-time re-check, which compares it against the allocation current at that moment.
+        allocation_version="" if allocation_binding is None else allocation_binding.allocation_version,
+        distribution_digest="" if allocation_binding is None else allocation_binding.distribution_digest,
     )
     return RiskDecision(True, (), approval, reservation, geometry=geometry)
 

@@ -111,5 +111,9 @@
   "manage.profit_barrier_min_favorable_r": 0.3,
   "_manage.profit_barrier_min_favorable_r": "배리어 거부 익절의 승자 하한 R. 올리면 더 큰 이익에서만 뱅크한다. 범위 (0,5].",
 
+  "_9_공동_배분": "관찰 유니버스(5심볼) != 실행 배분. 어느 기회에 얼마나 걸지는 상관·비용·자본을 함께 푼 공동 해가 정한다(R4 §2-c)",
+  "allocation.conditional_tilt_r": 0.0,
+  "_allocation.conditional_tilt_r": "BTC 편향·상대강도(RS)가 후보의 기대 R(mu)을 얼마나 밀어주나 — 그 **스케일**(R 단위). 방향 점수는 측정치다(앵커는 편향과 같은 방향이면 +1, 반대면 -1; 다른 심볼은 RS 순위를 [-1,+1]로 편 뒤 side 부호를 곱한다 — 롱x최강, 숏x최약이 +1). 곱해지는 이 계수만이 **미측정**이라 기본값 0.0 이다. 0 은 '그 축을 봉쇄'가 아니라 '그 축의 측정된 효과가 아직 0' 이라는 뜻이며, 여기에 근거 없는 값을 적는 것은 사이징 경로에 직관을 하드코딩하는 것이다(0-A). 측정은 S10(패밀리 3: RS vs lead-lag 분리 실험) 소관이고, 그 결과가 나오면 이 다이얼에 값이 들어간다. 음수도 유효하다 — '상위 RS 가 오히려 불리하다'(평균회귀)는 측정 결과일 수 있고, 그것을 표현 못 하는 다이얼은 측정 결과를 못 싣는다. 범위 [-1,1] 개구간 하한(-1.0 자체는 거부) — 폭 1R 은 후보 1건의 기대 R 을 통째로 뒤집는 크기라 오타 차단선으로만 쓴다. **[삭제됨 2026-09-08 S07] market_view.max_side_r / market_view.max_gross_r** = 구 고정 2R/2R/3R 방향 노출 예산. 공동 배분이 대체했고 등록이 해제됐으므로, 옛 파일에 이 키가 남아 있으면 **부팅이 실패한다**(조용한 무시 없음) — 지우면 된다.",
+
   "_8_참고": "그 외 다이얼도 같은 파일에서 조정 가능하다 (entry.quarter_cooloff_seconds, manage.invalidation_decisive_atr_mult*, conditions.*, app.*_interval_seconds, execution.*, venue.*, macro.* 등). 전체 목록·범위는 00_auto_trade/src/auto_trade/infra/config.py 의 NUMERIC_TUNING_KEYS / NUMERIC_TUNING_BOUNDS 참조."
 }

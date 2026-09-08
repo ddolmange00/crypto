@@ -1003,10 +1003,10 @@ class ScanPipeline:
         """Assemble and publish this tick's cross-symbol view (fail-soft, end of tick).
 
         Runs AFTER every symbol has been judged — the view is a statement about the whole book, so
-        it cannot exist earlier. It is deliberately published even when it could not select
-        (``selection_active=False`` plus its reasons): the consumer must be able to tell "the rule
-        admitted nothing" from "the rule was never evaluated", and a silently absent view collapses
-        the two (§3-O②). A missing tick coordinate is the one case that skips publication, because a
+        it cannot exist earlier. It is deliberately published even when its readings are unusable
+        (``inputs_active=False`` plus its reasons): the consumer must be able to tell "the readings
+        said nothing" from "the readings were never taken", and a silently absent view collapses the
+        two (§3-O②). A missing tick coordinate is the one case that skips publication, because a
         view with no instant cannot be aged by its reader.
         """
         holder = self._market_view_holder
@@ -1021,12 +1021,10 @@ class ScanPipeline:
             )
             holder.publish(view)
             logger.info(
-                "market view[%d]: bias=%s active=%s long=%s short=%s ranks=%s reasons=%s",
+                "market view[%d]: bias=%s active=%s ranks=%s reasons=%s",
                 view.revision,
                 view.btc_bias,
-                view.selection_active,
-                list(view.long_symbols),
-                list(view.short_symbols),
+                view.inputs_active,
                 dict(sorted(view.rs_rank.items(), key=lambda item: item[1])),
                 list(view.reasons),
             )

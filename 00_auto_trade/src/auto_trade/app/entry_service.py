@@ -35,6 +35,7 @@ from auto_trade.risk.economic_geometry import (
 )
 from auto_trade.risk.edge_policy import edge_sizing
 from auto_trade.risk.engine import evaluate_entry_intent
+from auto_trade.risk.joint_allocation import AllocationBinding
 from auto_trade.risk.models import (
     PortfolioRiskSnapshot,
     RiskDecision,
@@ -261,6 +262,12 @@ class EntryPreparationService:
         # composition root 가 진입 tick·04 게이트·06 에 **같은 객체**를 주입해야 세 지점의 영역이
         # 갈라지지 않는다.
         geometry_policy: EntryGeometryPolicy = DEFAULT_ENTRY_GEOMETRY_POLICY,
+        # S07 (R4 §2-c): the joint allocation THIS candidate was admitted under, read by the entry
+        # lane off the intent's own durable stamp (``scenario_store.read_allocation_stamp``). Its
+        # ``allocated_r`` becomes a sizing CEILING in 06 and its identity is stamped on the approval
+        # for the fill-time re-check. ``None`` = no allocation context (a management path, a unit
+        # scope, a gate that published nothing) — no ceiling, and nothing to compare.
+        allocation_binding: Optional[AllocationBinding] = None,
     ) -> EntryPreparationResult:
         edge = self._calibration_store.lookup(
             intent.cell_key,
@@ -286,6 +293,7 @@ class EntryPreparationService:
             execution_plan=execution_plan,
             sizing_reference=sizing_reference,
             geometry_policy=geometry_policy,
+            allocation_binding=allocation_binding,
         )
         try:
             # Same tail 06 sized against — a verdict record whose ``arming_state`` was computed

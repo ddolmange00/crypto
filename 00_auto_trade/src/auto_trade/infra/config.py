@@ -293,13 +293,13 @@ NUMERIC_TUNING_KEYS = frozenset(
         "macro.risk_weight_vixy",
         "macro.risk_neutral_band",
         "macro.hold_floor_r",
-        # V-4 방향별 노출 예산 (대표님 2026-09-05 채택 설계): 롱 R 합 / 숏 R 합의 상한과
-        # gross(롱+숏) 상한. R = 기준 트레이드 1건의 리스크 배수(``max(style_base_r)``).
-        # 기본 *값*은 consumer 소유(``observe/market_view.py`` ``DEFAULT_MAX_SIDE_R`` = 2.0 /
-        # ``DEFAULT_MAX_GROSS_R`` = 3.0) — 다른 다이얼과 동일 규약. (구 ``max_net_r`` 은 양측 상한
-        # 아래서 항진명제라 폐기 — 등록 안 된 키는 부팅 실패이므로 옛 파일은 여기서 잡힌다.)
-        "market_view.max_side_r",
-        "market_view.max_gross_r",
+        # S07 (R4 §2-c): BTC bias·RS 조건부 tilt 의 **스케일**(R 단위). 후보의 μ 에 더해지는
+        # 방향 점수(±1, 측정치)에 곱해지는 계수다. 기본 0.0 = "아직 측정 안 된 효과는 0" —
+        # 계수를 여기서 지어내면 사이징 경로에 직관 하드코딩이 앉는다(0-A). 측정은 S10
+        # (패밀리 ③ RS vs lead-lag 분리 실험) 소관이고, 그때 이 다이얼에 값이 들어간다.
+        # (구 ``market_view.max_side_r`` / ``max_gross_r`` = 고정 2R/2R/3R 노출 예산은 S07 에서
+        # 공동 배분으로 대체돼 **폐기**. 등록 안 된 키는 부팅 실패이므로 옛 파일은 여기서 잡힌다.)
+        "allocation.conditional_tilt_r",
     }
 )
 NUMERIC_TUNING_BOUNDS = MappingProxyType(
@@ -512,11 +512,13 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         "macro.risk_weight_vixy": (-1.0, 1.0),
         "macro.risk_neutral_band": (0.0, 1.0),
         "macro.hold_floor_r": (-1.0, 0.0),
-        # 방향별 R 예산. bounds 는 lower-EXCLUSIVE 라 0 은 거부된다 — 0 은 "그 방향 영구
-        # 봉쇄"라 다이얼이 아니라 정책 변경이다. 상한 10R = 3심볼 북에서 그 값이면 예산이
-        # 무의미해지는 선(현재 2R 의 5배)이라 오타 차단선으로만 쓴다. 조이는 방향은 항상 허용.
-        "market_view.max_side_r": (0.0, 10.0),
-        "market_view.max_gross_r": (0.0, 10.0),
+        # 조건부 tilt 스케일(R). 양방향 대칭이라 하한이 음수다 — 음의 계수는 "RS 상위가 오히려
+        # 불리하다"는 **측정 결과**일 수 있고(평균회귀 가설), 그것을 표현 못 하는 다이얼은
+        # 측정 결과를 못 싣는다. 폭 ±1R = 후보 1건의 기대 R 을 통째로 뒤집는 크기라 오타
+        # 차단선으로만 쓴다(현재 기본 0.0). 공용 규약 ``(low, high]`` 아래서 0.0 은
+        # -1.0 < 0.0 <= 1.0 이라 **유효**하다 — 다른 다이얼과 달리 0 을 거부하지 않는 것이
+        # 맞다. 여기서 0 은 "그 축을 봉쇄"가 아니라 "그 축의 측정된 효과가 아직 0"이기 때문.
+        "allocation.conditional_tilt_r": (-1.0, 1.0),
     }
 )
 
