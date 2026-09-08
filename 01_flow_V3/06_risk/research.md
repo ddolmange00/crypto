@@ -1542,3 +1542,132 @@ END_OF_PMB_S03_R5
 
 PM-B S03 R6: sign — R5 차단 2건 해소, 자기 예약 비대칭은 누수 방향이 아닙니다.
 END_OF_PMB_S03_R6
+
+---
+
+## 2026-09-08 — S07 사전 지도: 상관 인지 공동 배분 (opus researcher, 읽기 전용 · HEAD `2b177f52` 기준, R4 인용 좌표 드리프트 정정 포함)
+
+# S07 (상관 인지 공동 배분) 사전 지형도 — read-only 조사
+
+**권위 확인:** `PHASE.md:21`(V2 rebuild 실행 중) → `01_flow_V3/PLAN.md:25-29`(S01·S02·S03·S04 완료 ✅, **S05 미착수**). S07 선행 = S03·S04·S05 이므로 **지금은 착수 전 사전 지형도만 유효**(`DESIGN_V2_REBUILD.md:266`).
+**계약 원문:** §7 기회 배분 = `01_flow_V3/DESIGN_V2_REBUILD.md:158` · §11 S07 행 = `:266` · R4 §2-c 전문 = `01_flow_V3/06_risk/research.md:533-593`.
+**참조선 드리프트(중요):** R4 가 인용한 좌표 중 `market_view.py:567`(`build_market_view`)만 현재도 정확하다. `opportunity_gate.py:367` 은 지금 outbox 점유 `continue` 줄이고 **유니버스 멤버십 판정은 `:380-390`**, 예산 판정은 `:410-429` 다. `arbiter.py:77` 은 빈 줄, 실제 랭킹은 `:88-104`, heat 차감 루프는 `:176-201` 이다(S03 편집으로 밀림). 다른 작업자가 `P/replay/**`·`P/learn/**`·`P/app/bootstrap.py` 를 편집 중이라 해당 3경로의 행번호는 유동으로 취급한다.
+
+---
+
+## 1. 현 체인: 관찰 유니버스(5) → 실행 배분
+
+| # | 단계 | file:line | 소비 입력 | 산출 |
+|---|---|---|---|---|
+| 1 | 심볼 5 선언 | `P/infra/config.py:14-21` (`CORE_SYMBOLS` BTC/ETH/SOL/XRP/BNB, DOGE 제외) | — | `config.symbols` |
+| 2 | 심볼별 스냅샷 추출 | `P/app/scan.py:1205-1211` `build_market_view_input(snapshot)` | closed-bar H1 수익률(1·4봉)·GK 변동성·H1/H4 EMA 구조·taker delta ratio (`P/observe/market_view.py:148-193`) | `MarketViewInput` |
+| 3 | BTC 편향 + RS 순위 | `P/observe/market_view.py:486-532` (`relative_strength`: `(own_ret−anchor_ret)/gk_vol`, 두 지평 평균 프랙셔널 랭크, **전 지평 참여 심볼만** `:513-524`) · `resolve_bias`(H1∧H4 EMA20/50 순서+기울기, regime·taker 부호 교차확인, 모듈 주석 `:15-19`) | 2 의 결과 | `MarketView(btc_bias, rs_rank, long_symbols, short_symbols, selection_active, rs_inputs)` |
+| 4 | **3심볼 선별 규칙** | `P/observe/market_view.py:598-610` — up=앵커+최강, down=앵커+최약, neutral=양쪽(표 `:576-591`) | 3 | 멤버십 집합 |
+| 5 | 발행 seam | `P/app/scan.py:1012-1022` (`holder.next_revision()`→`publish`) · 홀더 `P/observe/market_view.py:735-776` · 조립 `P/app/bootstrap.py:1124,1130,1410` | — | 프로세스 1개 최신 view |
+| 6 | 관측 원장 기록 | `P/app/scan.py:1938-1939` → `observation_snapshots.market_view_json` (`P/infra/observation_snapshots.py:197-219,258`) | — | durable(틱마다 전 심볼 행) |
+| 7 | 게이트 진입 | `P/app/opportunity_gate.py:258-355`: portfolio 조회→`project_heat`(`P/risk/heat.py:62-113`)→READY outbox 점유/heat 차감(`:306-329`, `_deduct_outstanding_heat:703-746`)→`_resolve_market_view`(`:512-552`, **fail-open**: 미발행·stale·inactive 면 규칙 해제)→`_base_side_exposure`(`:611-643`) | 열린 포지션 risk_cash + 활성 예약 risk_cash(`_ACTIVE_RESERVATIONS:91-98`), equity | 배치 1회 해석된 view + `SideExposure` |
+| 8 | **V-3 멤버십 배제** | `P/app/opportunity_gate.py:380-390` (`view.allows`) — 조립 **전**에 `continue` | 4, 후보 심볼·side | `market_view:not_selected` defer |
+| 9 | 후보 조립 | `P/app/opportunity_gate.py:748-861`: `book_ticker`+`depth`→`build_execution_feasibility`→`calibration.lookup`(edge)→`build_risk_budgeted_candidate`, cluster=`portfolio.correlation_clusters` | 호가·깊이(capacity)·edge·hazard limits·allocation_frac | `OpportunityCandidate`(+`risk_per_unit_quote`) |
+| 10 | **V-4 고정 2R/2R/3R** | `P/app/opportunity_gate.py:410-429` → `exposure_budget_breach`(`P/observe/market_view.py:685-729`), 단위 = `side_exposure`(`:644-682`), unit = `max(style_base_r)`(`opportunity_gate.py:221-227`, bootstrap `:1416`) | 7 의 SideExposure + 후보 provisional_risk_cash | `market_view:exposure_budget` defer |
+| 11 | 중재(LCB 순 heat 차감) | `P/scenario/arbiter.py:88-104`(랭킹 = `−net_lcb_after_execution_cost`, `−net_r_mean`, `−capacity`, id) · `:176-201`(같은 thesis·side_conflict·cluster/portfolio 현금·pool claim 순차 차감) | heat_budget, 후보들 | `selected_scenario_ids` |
+| 12 | 06 승인 | `P/risk/engine.py:145-…`(`solve_economic_geometry`), 동일심볼 중복 `:262,275` `symbol_position_exists` | 최신 portfolio·bracket·kill | `ApprovedOrder`/`RiskApproval` |
+| 13 | 예약 원자 검사 | `P/infra/effect_store.py:4105-4169` (`prepare`: group cap · **기존 예약 cap 최솟값 재적용** `:4126-4131,:4152-4168`) | 예약 원장 | reservation |
+| 14 | 체결 시 재검(S03) | `P/app/entry_execution.py:1351-1426` — `active_symbol_exposure`(`P/risk/sizing.py:147-182`), `available_margin_at_fill`(`:185-…`), 블렌드 청산가·안전 레버리지 | portfolio·bracket·체결가·수량 | 통과/`entry_fill_allocation_*` |
+| 15 | ADD 레인 | `P/app/manage_execution.py:6554-6565`(같은 `active_symbol_exposure`) — **market_view 선택·노출예산 미적용**(임포트는 `:247-251` 구조방향 3개뿐) | — | 08→06→07 |
+
+**비대칭 사실 2건(S07 설계 입력):** ①4·10 의 규칙은 **ENTRY watch 레인에만** 걸리고 ADD(08)는 통과한다(15). ②상관 인지의 유일한 현존 기관은 `correlation_cluster` 인데 **전 심볼 단일 상수** `"crypto-majors"`(`P/app/bootstrap.py:178,323-324` — 주석 `:174-175` "measured per-symbol correlation map in a follow-up slice") → 클러스터 heat 는 사실상 포트 전체 캡이다.
+
+---
+
+## 2. R4 §2-c 항목 5 가 교체하라는 두 규칙 + 소비자 전수
+
+| 교체 대상 | 정의 위치 | 배선 | 소비자(깨지는 지점) |
+|---|---|---|---|
+| **BTC/RS 사전 3심볼 배제** | `P/observe/market_view.py:598-610`(+`allows`) | 생산 `P/app/scan.py:1012-1022`, 소비 `P/app/opportunity_gate.py:380-390` | ① 게이트 로그·래치 `:457-474,554-577` ② 관측 원장 컬럼 `P/infra/observation_snapshots.py:258` ③ Desk `scripts/ops/desk_data.py:6861-6940`(`market_view_payload`/`market_view_for_symbol`), `scripts/ops/crypto_desk.py:1728-1730,1910` ④ 일일 리포트 절 `scripts/analysis/daily_self_review.py:958-1011,2128-2151`(임계 `MARKET_VIEW_ACTIVE_FLOOR=0.5` `:120,130`) ⑤ watch 처분 census(defer code 저장) ⑥ 테스트 = §6 |
+| **고정 2R/2R/3R 예산** | 상수 `P/observe/market_view.py:115-132`, 판정 `:685-729`, 단위 `:644-682` | 다이얼 등록 `P/infra/config.py:298-302,518-519`, 주입 `P/app/bootstrap.py:1416-1420`, 판정 `P/app/opportunity_gate.py:410-429` | ① Desk 재구현 사본 `scripts/ops/desk_data.py:7037-7069`(`exposure_from_claims`)·`:7072-7155`(`exposure_budget_payload`, 다이얼 재조회 `:7145-7146`) ② Desk 라우트 계약 `tests/test_desk_route_contract.py:83,649` ③ 일일 리포트 defer census `daily_self_review.py:879-880` ④ 테스트 = §6 |
+
+> 두 규칙 모두 **사이즈를 줄이지 않는 멤버십 판정**이다(`market_view.py:699-700`, `opportunity_gate.py:197-201`). R4 가 요구하는 조건부 분포 입력형 배분은 "멤버십 → 연속 배분"으로 **판정의 종류 자체를 바꾸므로**, 위 소비자들이 읽는 `defer code 2종`·`long_symbols/short_symbols`·`max_side_r/max_gross_r` 계약이 전부 재배선 대상이다(§3-O① 생산자만 바꾸면 미완).
+
+---
+
+## 3. 공분산 추정에 쓸 동기 손익 데이터
+
+| 자산 | 위치 | 판정 | 근거 |
+|---|---|---|---|
+| 심볼별 mark 시계열(틱 동기) | `observation_snapshots(symbol, observed_at, captured_at, mark_price, tick_as_of)` `P/infra/observation_snapshots.py:197-219,244-258`; PIT 조회 `:390-414`(`captured_at ≤ until`) | **DONE(원자재)** | 5심볼 × 스캔 틱(~30~45s)마다 1행, `tick_as_of` 로 같은 틱 묶임 |
+| 심볼별 정규화 수익·변동성(이미 계산됨) | `MarketView.rs_inputs` = `_rs_inputs_payload` `P/observe/market_view.py:535-564`(심볼별 `returns{1,4}`·`gk_vol`·`h1_close_time`, 제외 심볼도 기록) → `market_view_json` 에 durable | **DONE** — 정렬된 H1 close_time 좌표까지 실려 있어 공분산 입력으로 바로 쓸 수 있다 |
+| 보존기간 | 스캔 레인 retention prune `P/app/scan.py:1850,1945`(주석 "3-day retention" `:345,392`) | **제약** | 3일 창 → 장기 공분산은 리플레이 아카이브로 추정해야 함 |
+| 체결·수수료·펀딩 | 리포트 `TradeRecord`(`P/replay/report.py:348-372` net_pnl·net_r·fees·funding), 펀딩 정산 시계열 `_read_funding_settlements:1247-1261`, 계좌 `shadow_account_state`(`P/risk/portfolio_reducer.py:286,406`) | **PARTIAL** | 계좌는 **singleton 덮어쓰기**라 자기자본 시계열이 없다; 리포트가 실현 곡선을 재구성(`CapitalSimulation.curve` `:506-524`) |
+| 포지션 내 편차 | `P/learn/excursion_stats.py:1-40`(mfe_r·mae_r·peak_giveback_r·time_to_peak, 셀 단위 수축) | **MISSING(교차심볼용)** | 포지션당 스칼라이고 **공통 시계 벡터가 아니다**(모듈 자체가 "보유 중 관측"만 저장) |
+| 상관·공분산 추정기 | grep `covarian\|ledoit\|shrinkage\|pearson\|corr_matrix` 전수 | **MISSING(공분산)** / **PARTIAL(부품)** | 존재하는 것 = 2변량 Pearson+베타+lag `P/observe/macro_relation.py:130-195`(매크로↔심볼 전용) · Bühlmann 신뢰도 수축 `P/learn/calibration.py:197-284`(스칼라 k=EPV/VHM) · `P/learn/effective_n.py`. **행렬·PSD 투영·Ledoit-Wolf 는 0건** |
+| 상관 클러스터 | `P/app/bootstrap.py:323-324` 상수 1개 | **MISSING(측정치)** | 위 §1 비대칭 ② |
+
+---
+
+## 4. 승인 결속: R4 가 요구한 5요소 대비 현황
+
+| R4 요소 | 현 상태 | file:line |
+|---|---|---|
+| portfolio version | **있음** | `P/execute/models.py:78,275,460`; 생산 `P/risk/engine.py:416,437`·`P/risk/management.py:497,556`; 스냅샷 일치 검사 `P/risk/models.py:676` |
+| distribution digest | **부분 대체물만** — 기하 지문 `geometry.digest()`(`P/risk/economic_geometry.py:537-563`) → `RiskApproval.geometry_digest`(`P/risk/models.py:841`), edge/feasibility digest(`P/execute/models.py:273-274`). **분포(μ,Σ,수축 k)의 digest 는 없음** | — |
+| allocation version | **없음** — grep `allocation_version` 0건 | — |
+| quantity vector(복수 다리 동시) | **없음** — 승인은 레그 1개 수량 스칼라(`EconomicGeometry.quantity` `:353`), 배치 동시 승인 개념 없음 | — |
+| partial-fill conditions | **부분** — 예약 잔량 전이(`residual_*`, `PARTIALLY_CONSUMED`) `P/infra/effect_store.py:4114,4141-4146`, 체결 재검 `P/app/entry_execution.py:1388-1400`. **"헤지 한쪽만 체결" 같은 짝 조건은 없음**(짝 개념 자체가 부재) | — |
+| 예약 cap 재적용(R4 개정 대상) | 있음 — `prepare` 가 기존 예약 cap 최솟값을 다시 적용 | `P/infra/effect_store.py:4126-4131,4152-4168` |
+
+---
+
+## 5. 리플레이 훅(S04 위) — 공유 자본 A/B 가능성
+
+| 항목 | 현황 | file:line |
+|---|---|---|
+| 다심볼 1시계·1자본·1 reservation·1 kill | **완비** | `P/replay/driver.py:606-617`(계약 문장), `load_universe`/교집합 축 `P/replay/universe.py:116-233,235-257`, `_refuse_uncovered_symbols` `driver.py:1218-1243` |
+| 심볼 열거 순서 불변성 | 정렬 정규화 + digest | `driver.py:669-678,1206-1215`; PLAN 실측 "3심볼 정/역 byte-identical" `PLAN.md:28` |
+| 정책 파라미터 seam | **부분** — `run_replay(config=…)` 로 `numeric_tuning` 주입 가능하고 `config.digest` 가 run identity 에 들어감 → `market_view.max_side_r/max_gross_r` A/B 는 **지금도 가능**. 그러나 **3심볼 선별 규칙엔 다이얼이 없다**(off 스위치는 `market_view_reader=None` 뿐, bootstrap 은 항상 홀더 주입 `P/app/bootstrap.py:1124,1410`) → 정책 A/B 는 코드 seam 신설 필요 | — |
+| 배치 비교기 | **전략별**만 비교(정책축 없음) | `P/replay/batch.py:299-358` |
+| 리포트 필드(현재) | 심볼별 성과 `by_symbol` `P/replay/report.py:1462,1670`, 자본곡선·MDD `:492-524`, 깔때기 `:550-562`, 거래행 `:348-372` | — |
+| **추가 필요 필드(제안)** | ① 틱별 방향/총 노출 R 시계열 + 최대 동시 포지션 ② defer 사유 census(`market_view:not_selected`/`exposure_budget`/`arbiter_deferred`) — 현재 리포트에 grep 0건 ③ 배제된 후보의 반사실 성적(선별이 죽인 기회) ④ 공동 배분 판정 근거(사용된 Σ̂·수축량·정책/allocation 버전) ⑤ 부분체결·취소로 끝난 짝 상태 | — |
+
+---
+
+## 6. 현 거동을 잠그는 테스트(교체 시 깨질 것)
+
+| 파일 | 3심볼 선별 잠금 | 고정 예산 잠금 |
+|---|---|---|
+| `T/observe/test_market_view.py` | `:275 neutral…anchor_plus_extreme` · `:290 up_bias_admits_longs_only` · `:300 down_bias…weakest` · `:311,:322 selection inactive` · `:330 allows_rejects_unknown_side` · `:336 digest/payload` · `:572,:601 rs_inputs 기록` | `:441 side_exposure_counts_unit_trades` · `:457 three_unit_trades…two_r_ceiling` · `:467,:472 거부` · `:478 budget_admits/blocks` · `:492 gross_overflow` · `:504 unreadable=breach` · `:513 short_offsets_long_book` |
+| `T/scenario/test_arbiter_universe.py`(게이트 통합 — 계획서가 지목한 `T/app/test_opportunity_gate.py` 아님) | `:211 deferred_before_priced` · `:239 wrong_side` · `:254 neutral_pair` · `:279,:286,:300,:314,:326,:337 fail-open 5종` · `:347 never_overrides_arbiter` · `:551,:580 로그 래치` | `:413 fits_admitted` · `:427 side_ceiling` · `:445 opposite_side` · `:464 active_reservations_charged` · `:496 no-stop skip` · `:509 unreadable→release` · `:518 selection_first_then_budget` |
+| `T/app/test_opportunity_gate.py` | 선별 assertion 없음 | 공유 heat 축만: `:202 two_symbols_contend_for_one_shared_heat_budget` · `:263 shared_cluster_budget` · `:363 allocation_frac` · `:421 outstanding_heat_deducted` · `:568 drifted_intent_claims_heat`(다수 stub arbiter 가 `heat_budget` 폐기 `:61-62`) |
+| `T/scenario/test_edge_arbiter.py` | — | `:196 cluster_heat_cap` · `:232 select_set` · `:312 one_arbiter_unit` · `:343,:358 unknown heat` |
+| `T/risk/test_r4_tier_sizing.py` | — | `:166 heat_budget_is_cash_based` · `:185 unregistered_cluster_fail_closed` |
+| `T/risk/test_portfolio_reducer.py` | 23 테스트, 선별·예산 assertion **0건**(grep) | — |
+| 외곽 소비자 | `tests/test_daily_self_review.py:551,563-569,588-602,934-947` (defer 코드·`selection_active_rate` 임계) · `tests/test_crypto_desk.py:2928-2998,3038-3059` · `tests/test_desk_route_contract.py:82-83,107,649` | 동일 |
+| 미확인 | `T/risk/test_heat*.py` 는 **파일 없음**(glob 0건) — heat 테스트는 `test_r4_tier_sizing.py`·`test_engine.py` 에 산재 | — |
+
+---
+
+## 7. 권장 최소 쓰기 집합 · 경계 · A+ 기준
+
+**쓰기 집합(제안, 6+2):**
+
+| 파일 | 변경 성격 |
+|---|---|
+| `P/risk/` 신규 1파일(예: `joint_allocation.py`) | 순수 함수 — Σ̂ 추정(수축·PSD)·제약 하 배분 벡터·배분 버전/분포 digest 생산. 06 소유(01 은 06 을 import 못 함, `T/observe/test_architecture.py`) |
+| `P/observe/market_view.py` | 3심볼 선별을 **조건부 분포 입력**(bias·RS 를 μ 조정항으로)으로 강등, `long_symbols/short_symbols` 는 소비자 호환 위해 유지 여부 판정 |
+| `P/app/opportunity_gate.py` | `:380-390` 멤버십 배제 → 배분 입력화, `:410-429` 고정 R 상한 → 공동 배분 판정 |
+| `P/scenario/arbiter.py` | `:176-201` 순차 heat 차감에 상관 항 결합(랭킹 SSOT 유지) |
+| `P/app/bootstrap.py` | 배분 정책·Σ̂ 소스 주입(**다른 작업자와 직렬** — `DESIGN:234` 계약) |
+| `P/replay/report.py`(+`driver.py`) | §5 추가 필드 |
+| `scripts/ops/desk_data.py`·`scripts/analysis/daily_self_review.py` | 소비자 재배선(생산자만 바꾸면 미완, §3-O①) |
+
+**손대지 않는 경계:** `P/execute/**`(섀도우 집행·보호주문) · `P/infra/kill.py` · transport/clock(`P/observe/sources/**`, `P/replay/clock.py`, `P/replay/transport.py`) · 신규 주문 경로 0 · 심볼 5 고정(`P/infra/config.py:14`) · mutation 단일경로(`(05|08)→06→07`, 위험감소 `08→07`) · 승인 수량 불증가 · PIT(`available_at`) 규약.
+
+**A+ 기준(검증 가능):**
+1. 동일 유니버스·동일 시드에서 **정책 A(현행 3심볼+2R/2R/3R) vs 정책 B(공동 배분)** 를 같은 공유 자본으로 재생해 두 리포트가 산출되고, 심볼 **열거 순서를 뒤집어도 각 정책의 경제 결과가 byte-identical**(S04 가 확립한 불변식 `PLAN.md:28` 를 정책축에서 재현).
+2. Σ̂ 추정이 **PSD 이고 수축량·n_eff·데이터 창이 리포트/원장에 기록**되며, 동일 상관 ρ 인 5기회 합성 입력에서 배분이 이론값 `1/(1+4ρ)`(R4 `research.md:563-569`) 오차 이내로 수렴하는 단위 테스트 통과.
+3. 승인에 **allocation_version + distribution digest** 가 실려 `ApprovedOrder` digest 검증(`P/execute/models.py:429-475`)을 통과하고, **부분체결·취소·짝 한쪽만 체결** 시나리오에서 공동 위험이 재평가돼 남은 다리가 자동 승인되지 않음을 실증하는 테스트 ≥3건.
+4. 배제/축소된 후보가 **사유와 함께 durable 기록**되고 Desk·일일 리포트가 옛 코드(`market_view:not_selected` 등) 대신 새 사유를 읽는다 — 죽은 소스 참조 grep 0.
+5. 회귀 전량(`tests/auto_trade` + `test_crypto_desk.py` + `test_daily_self_review.py`) green + `scripts/diagnostics/safety_invariant_check.py` PASS, 그리고 **ADD 레인(§1-15)의 공동 배분 적용 여부가 명시적으로 판정·기록**된다(현재 비대칭을 침묵으로 넘기지 않음).
+
+**남은 미확인:** ①S05 미완이라 S07 선행조건 미충족(착수 시점 판단은 lead 몫) ②`P/learn/watch_disposition.py` 의 defer 코드 저장 경로는 테스트·리포트 측 증거로만 확인했고 소스 직접 확인 미실시 ③리플레이 아카이브(5년 4심볼)로 Σ̂ 를 추정할 때의 커버리지·BNB 부재 영향 미확인.
+
+END_OF_S07_PREMAP
