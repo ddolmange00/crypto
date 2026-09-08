@@ -64,24 +64,40 @@ class StrategyBundle:
             overrides[key] = float(value)
         object.__setattr__(self, "parameter_overrides", MappingProxyType(overrides))
 
+    def _digest_payload(self, *, labelled: bool) -> str:
+        payload = {
+            "strategy_id": self.strategy_id,
+            "playbook": self.playbook.digest,
+            "parameter_overrides": dict(self.parameter_overrides),
+            # 강제 상태는 그 런이 **무엇을 채점했는지**를 바꾼다(관측 전용 무기가 진입한다)
+            # — identity 에 넣지 않으면 강제 런과 로스터 런이 같은 run_id 아래 같은 store 를
+            # 다툰다. None = "" 로 실어 축 없는 번들도 한 가지 표현만 갖는다.
+            "force_state": "" if self.force_state is None else self.force_state.value,
+        }
+        if labelled:
+            payload["bundle_id"] = self.bundle_id
+        return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
     @property
     def digest(self) -> str:
-        """번들 identity — 재현성 계약의 입력 축(동일 digest = 동일 백테스트 거동)."""
-        payload = json.dumps(
-            {
-                "bundle_id": self.bundle_id,
-                "strategy_id": self.strategy_id,
-                "playbook": self.playbook.digest,
-                "parameter_overrides": dict(self.parameter_overrides),
-                # 강제 상태는 그 런이 **무엇을 채점했는지**를 바꾼다(관측 전용 무기가 진입한다)
-                # — identity 에 넣지 않으면 강제 런과 로스터 런이 같은 run_id 아래 같은 store 를
-                # 다툰다. None = "" 로 실어 축 없는 번들도 한 가지 표현만 갖는다.
-                "force_state": "" if self.force_state is None else self.force_state.value,
-            },
-            sort_keys=True,
-            separators=(",", ":"),
-        )
-        return hashlib.sha256(payload.encode()).hexdigest()
+        """번들 identity — 재현성 계약의 입력 축(동일 digest = 동일 백테스트 거동).
+
+        ``bundle_id`` 를 **포함**한다: 이 축은 런 저장소를 가르는 라벨이므로, 같은 거동을 두
+        이름으로 돌린 두 런이 같은 run_id 아래 같은 store 를 다투면 안 된다.
+        """
+        return hashlib.sha256(self._digest_payload(labelled=True).encode()).hexdigest()
+
+    @property
+    def behavior_digest(self) -> str:
+        """**거동** 축만의 digest — 라벨(``bundle_id``)·메모를 뺀 전략·매뉴얼·오버라이드·강제 상태.
+
+        왜 두 개인가(2026-09-09 검수 S2): "두 팔이 다른 것을 재는가"는 라벨의 질문이 아니다.
+        ``digest`` 하나로 A/B 동일성을 판정하면 내용이 같고 이름만 다른 두 번들이 정당한 대조로
+        통과해 Δℓ≡0 성적표가 "차이 없음"이라는 **측정 결과**로 읽힌다(실제로는 같은 것을 두 번
+        잰 것). 러너의 동일성 거절과 계보 trial 키는 이 축을 쓰고, 런 저장소를 가르는 identity 는
+        위 ``digest`` 가 그대로 진다.
+        """
+        return hashlib.sha256(self._digest_payload(labelled=False).encode()).hexdigest()
 
 
 class BundleDocumentError(ValueError):

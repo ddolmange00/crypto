@@ -15,13 +15,18 @@ reliability·문턱·트리거 대기·TTL)을 각 무기 manifest ``SPEC.parame
 from __future__ import annotations
 
 import ast
-import importlib
 import pathlib
 
 import pytest
 
 import auto_trade.weapons as weapons_package
+import auto_trade.strategy.promoted_parameters as promoted_module
 from auto_trade.app.composition import discover_weapon_manifests
+from auto_trade.strategy.promoted_parameters import (
+    accessor_defaults,
+    parameter_bound_violations,
+    weapon_parameter_accessors,
+)
 
 
 # (strategy_id, parameter, 승격 전 리터럴). 값 변경은 이 표를 함께 고쳐야 한다 = 의도된 변경만.
@@ -131,49 +136,10 @@ def test_promoted_parameter_is_declared_with_its_legacy_value(
     assert float(spec.parameters[name]) == legacy_value
 
 
-def _accessor_defaults(package_name: str) -> tuple[tuple[str, float, int, str], ...]:
-    """무기 소스에서 ``parameter``/``integer_parameter`` 의 (키, 숫자 default) 를 뽑는다.
-
-    default 가 **모듈 상수 이름**이면(``_TIMEFRAME_TTL_BARS``·``H1_HISTORY_DEFAULT`` 등) 그
-    모듈을 임포트해 실제 값을 읽는다(2026-08-16 검수 S2): 이름 default 를 건너뛰면 상수를 3 으로
-    바꿔도 SPEC 이 2.0 인 채 테스트가 초록이라, 화면·번들이 말하는 값과 계산값이 갈린다. 계산식
-    상수(``ema_lookback(50)``)도 임포트로 해석되므로 AST 만으로는 못 보던 5+3 개가 덮인다.
-    """
-    directory = pathlib.Path(weapons_package.__path__[0]) / package_name
-    found: list[tuple[str, float, int, str]] = []
-    for file_name in ("detectors.py", "blueprint.py", "evaluators.py"):
-        path = directory / file_name
-        if not path.exists():
-            continue
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if not isinstance(node, ast.Call) or len(node.args) < 3:
-                continue
-            if getattr(node.func, "id", None) not in ("parameter", "integer_parameter"):
-                continue
-            key, default = node.args[1], node.args[2]
-            if not isinstance(key, ast.Constant) or not isinstance(key.value, str):
-                continue
-            if isinstance(default, ast.Constant) and isinstance(default.value, (int, float)):
-                value = float(default.value)
-            elif (
-                isinstance(default, ast.Call)
-                and getattr(default.func, "id", "") == "float"
-                and default.args
-                and isinstance(default.args[0], ast.Constant)
-            ):
-                value = float(default.args[0].value)
-            elif isinstance(default, ast.Name):
-                module = importlib.import_module(
-                    f"{weapons_package.__name__}.{package_name}.{file_name[:-3]}"
-                )
-                resolved = getattr(module, default.id, None)
-                if isinstance(resolved, bool) or not isinstance(resolved, (int, float)):
-                    continue  # 수치가 아닌 이름은 이 검사의 대상이 아니다
-                value = float(resolved)
-            else:
-                continue  # 지역변수·표현식 default 는 이 검사의 대상이 아니다
-            found.append((key.value, value, node.lineno, file_name))
-    return tuple(found)
+#: 무기 소스 AST 인구조사는 **프로덕션이 SSOT** 다 (S09 §2-3): 조립이 오버라이드 범위를
+#: 대조할 때 같은 추출기를 쓰므로, 테스트가 사본을 들고 있으면 둘이 갈라진다. 여기서는 그
+#: SSOT 를 import 해 (키, default, 줄번호, 파일) 형태로만 소비한다.
+_accessor_defaults = accessor_defaults
 
 
 def test_every_weapon_accessor_default_matches_its_manifest_declaration() -> None:
@@ -455,3 +421,196 @@ def test_every_construction_bound_manifest_has_a_byte_equivalent_default_factory
         rebuilt = manifest.rebuild_blueprint(manifest.spec)
         assert type(rebuilt) is type(manifest.blueprint), strategy_id
         assert rebuilt.__dict__ == manifest.blueprint.__dict__, strategy_id
+
+
+# ── 접근자 도메인(범위) 인구조사 — S09 §2-3 ───────────────────────────────────────
+def test_every_accessor_site_declares_a_resolvable_lower_and_upper_bound() -> None:
+    """모든 판독 지점이 **범위를 선언**하고 그 범위가 정적으로 읽히는지 (조립 검사의 전제).
+
+    한 지점이라도 범위를 정적으로 못 읽으면 그 다이얼의 오버라이드는 조립을 통과해 런
+    중간에 ``DetectorConfigurationError`` 로 죽는다 — 그 눈먼 자리를 여기서 센다.
+    """
+    blind = [
+        (item.strategy_id, item.name, item.site)
+        for strategy_id in sorted(
+            manifest.strategy_id for manifest in discover_weapon_manifests()
+        )
+        for item in weapon_parameter_accessors(strategy_id)
+        if item.lower is None or item.upper is None
+    ]
+
+    assert blind == []
+
+
+def test_every_declared_spec_value_passes_its_own_accessor_domain() -> None:
+    """무기가 선언한 값 자체가 그 무기 detector 의 범위 안에 있는지 (선언↔소비 정합).
+
+    어긋나면 오버라이드 없이 도는 라이브 런이 그 detector 에서 죽는다 — 조립 검사보다 먼저
+    성립해야 하는 사실이다.
+    """
+    violations = {
+        manifest.strategy_id: parameter_bound_violations(
+            manifest.strategy_id, dict(manifest.spec.parameters)
+        )
+        for manifest in discover_weapon_manifests()
+    }
+
+    assert {key: value for key, value in violations.items() if value} == {}
+
+
+def test_the_bound_checker_reproduces_the_runtime_accessor_inequalities() -> None:
+    """범위 판정식이 런타임 접근자와 **같은 부등호**인지 — 두 규칙의 이원화 금지.
+
+    각 지점의 하한/상한 경계값을 실제 접근자에 먹여 같은 판정이 나오는지 대조한다(하한 배타
+    다이얼의 하한값, 정수 다이얼의 비정수, 상한 초과).
+    """
+    from auto_trade.strategy.detector import DetectorConfigurationError
+    from auto_trade.strategy.primitives import integer_parameter, parameter
+
+    class _Spec:
+        def __init__(self, parameters) -> None:
+            self.parameters = parameters
+
+    class _Context:
+        """``parameter``/``integer_parameter`` 가 실제로 만지는 것만 든 최소 컨텍스트.
+
+        진짜 ``StrategySpec`` 을 쓰면 창·organ 계약이 먼저 거절해 **접근자 부등호**를 못
+        본다 — 여기서 재는 것은 그 부등호 하나다.
+        """
+
+        def __init__(self, parameters) -> None:
+            self.strategy = _Spec(parameters)
+
+    checked = 0
+    for manifest in discover_weapon_manifests():
+        for accessor in weapon_parameter_accessors(manifest.strategy_id):
+            if accessor.lower is None or accessor.upper is None:
+                continue
+            probes = (
+                accessor.lower,
+                accessor.upper,
+                accessor.upper + 1.0,
+                accessor.lower - 1.0,
+                accessor.lower + 0.5,
+            )
+            for probe in probes:
+                context = _Context({accessor.name: probe})
+                try:
+                    if accessor.integer:
+                        integer_parameter(
+                            context,
+                            accessor.name,
+                            int(accessor.lower),
+                            lower=int(accessor.lower),
+                            upper=int(accessor.upper),
+                        )
+                    else:
+                        parameter(
+                            context,
+                            accessor.name,
+                            accessor.lower,
+                            lower=accessor.lower,
+                            upper=accessor.upper,
+                            lower_inclusive=accessor.lower_inclusive,
+                        )
+                except DetectorConfigurationError:
+                    runtime_rejects = True
+                else:
+                    runtime_rejects = False
+                assert runtime_rejects == (
+                    accessor.violation(probe) is not None
+                ), f"{accessor.site} {accessor.name}={probe}"
+                checked += 1
+
+    assert checked > 1000  # 인구조사가 조용히 비지 않았다는 하한
+
+
+# ── 미해석 판독 지점 = fail-closed (Codex astra S2, 2026-09-09) ────────────────────
+def _fake_arsenal(monkeypatch, tmp_path, sources: dict[str, str]) -> None:
+    """AST 인구조사가 볼 임시 무기고 — 각 항목은 ``strategy_id → detectors.py 소스``."""
+    for strategy_id, source in sources.items():
+        directory = tmp_path / strategy_id
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "detectors.py").write_text(source, encoding="utf-8")
+    monkeypatch.setattr(promoted_module, "_weapons_root", lambda: tmp_path)
+
+
+_ALIASED_AND_KEYWORD_SOURCE = '''
+from auto_trade.strategy.primitives import parameter as dial
+
+
+def _floor():
+    return 1.0
+
+
+def build(context):
+    return (
+        dial(context, "aliased_key", 1.0, lower=0.0, upper=2.0),
+        parameter(context, name="keyword_key", default=1.0, lower=0.0, upper=2.0),
+        parameter(context, "loose_key", 1.0, lower=_floor(), upper=2.0),
+    )
+'''
+
+_OPAQUE_KEY_SOURCE = '''
+KEY_NAME = "hidden_key"
+
+
+def build(context):
+    return parameter(context, KEY_NAME, 1.0, lower=0.0, upper=2.0)
+'''
+
+
+def test_an_aliased_or_keyword_accessor_call_is_still_seen_by_the_census(
+    tmp_path, monkeypatch
+) -> None:
+    """별칭 import 와 키워드 호출도 판독 지점이다 — 놓치면 도메인 밖 값이 조용히 통과한다."""
+    _fake_arsenal(monkeypatch, tmp_path, {"FAKE_readable": _ALIASED_AND_KEYWORD_SOURCE})
+
+    names = {item.name for item in weapon_parameter_accessors("FAKE_readable")}
+
+    assert {"aliased_key", "keyword_key", "loose_key"} <= names
+    assert parameter_bound_violations("FAKE_readable", {"aliased_key": 1.5}) == ()
+    assert parameter_bound_violations("FAKE_readable", {"keyword_key": 1.5}) == ()
+    for key in ("aliased_key", "keyword_key"):
+        assert any(
+            "above the detector bound" in message
+            for message in parameter_bound_violations("FAKE_readable", {key: 3.0})
+        ), key
+
+
+def test_an_unreadable_bound_refuses_the_override_instead_of_passing_it(
+    tmp_path, monkeypatch
+) -> None:
+    """하한을 정적으로 못 읽으면 그 키는 **거절**이다 — 없는 제약을 통과로 읽지 않는다."""
+    _fake_arsenal(monkeypatch, tmp_path, {"FAKE_readable": _ALIASED_AND_KEYWORD_SOURCE})
+
+    messages = parameter_bound_violations("FAKE_readable", {"loose_key": 1.5})
+
+    assert messages and all("accessor_unresolved" in item for item in messages)
+
+
+def test_a_dial_name_the_census_cannot_read_refuses_every_override_of_that_weapon(
+    tmp_path, monkeypatch
+) -> None:
+    """다이얼 **이름**을 정적으로 못 읽는 지점이 하나라도 있으면 그 무기의 오버라이드는 전부 거절.
+
+    그 지점이 어떤 키를 읽는지 모르므로, 어떤 키의 오버라이드도 "범위 안"이라 말할 수 없다.
+    """
+    _fake_arsenal(monkeypatch, tmp_path, {"FAKE_opaque": _OPAQUE_KEY_SOURCE})
+
+    assert promoted_module.weapon_unresolved_accessor_sites("FAKE_opaque")
+    messages = parameter_bound_violations("FAKE_opaque", {"any_key": 1.0})
+
+    assert messages and all("accessor_unresolved" in item for item in messages)
+
+
+def test_the_live_arsenal_has_no_unreadable_accessor_site() -> None:
+    """실 무기고(19)는 판독 지점을 전부 해석한다 — fail-closed 가 라이브를 막지 않는다."""
+    blind = {
+        manifest.strategy_id: promoted_module.weapon_unresolved_accessor_sites(
+            manifest.strategy_id
+        )
+        for manifest in discover_weapon_manifests()
+    }
+
+    assert {key: value for key, value in blind.items() if value} == {}

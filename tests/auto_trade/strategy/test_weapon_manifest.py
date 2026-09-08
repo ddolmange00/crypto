@@ -808,3 +808,150 @@ def test_discovered_arsenal_validates_every_observed_weapon_and_reports_exact_di
         "B_breakout_day",
         "S_sweep_reversal_swing",
     }
+
+
+# ── 불변식 적용 **범위** (S09 인계 #4) ──────────────────────────────────────────
+def test_weapon_invariants_1_to_9_apply_to_the_whole_discovered_arsenal() -> None:
+    """비활성(``DISABLED_MAINTENANCE``) 무기의 선언 결함도 **부팅에서** 잡힌다.
+
+    종전에는 조립이 ``runs_detectors`` 무기만 넘겼으므로, 꺼져 있는 무기의 도메인 밖 family·
+    근거 없는 evidence 상향·깨진 trigger 선언은 아무도 보지 않았다 — 그 무기를 다시 켜는 날에야
+    터진다. 무기 단위 불변식은 **선언**에 대한 검사이므로 상태와 무관하다.
+    """
+    entering = _manifest(strategy_id="entering")
+    disabled = _manifest(
+        strategy_id="dormant",
+        spec=replace(
+            _spec(strategy_id="dormant", family="momentum_burst", variant="dormant_variant"),
+            state=StrategyState.DISABLED_MAINTENANCE,
+            disabled_reason="정비 중",
+        ),
+    )
+
+    with pytest.raises(WeaponInvariantError) as exc_info:
+        validate_arsenal((entering, disabled))
+    violations = exc_info.value.violations
+    assert any(
+        item.strategy_id == "dormant"
+        and item.invariant == 9
+        and "family is outside the declared domain" in item.item
+        for item in violations
+    )
+
+
+def test_arsenal_uniqueness_covers_dormant_weapons_because_the_registry_holds_them() -> None:
+    """중복 검사의 범위도 **발견 전량**이다 — 레지스트리가 비활성 무기까지 담기 때문.
+
+    조립은 ``StrategyRegistry(specs=발견 전량)`` 을 세우고(``app/composition``), 그 생성자는
+    ``strategy_id``/``blueprint_id``/``detector_id`` 유일성을 전량에 요구한다. 중복 검사를
+    진입분으로 좁히면 "무기고 불변식은 통과했는데 4줄 뒤 레지스트리가 타입 없는 ``ValueError``
+    로 죽는" 이원화가 생긴다 — 계약은 하나다: **중복 id 는 꺼져 있어도 금지**.
+    """
+    entering = _manifest(strategy_id="entering")
+    dormant = _manifest(
+        strategy_id="dormant",  # 같은 blueprint_id/detector_id/(family, variant)
+        spec=replace(
+            _spec(strategy_id="dormant"),
+            state=StrategyState.DISABLED_MAINTENANCE,
+            disabled_reason="정비 중",
+        ),
+    )
+
+    with pytest.raises(WeaponInvariantError) as exc_info:
+        validate_arsenal((entering, dormant))
+    items = {item.item for item in exc_info.value.violations}
+    assert any("duplicate arsenal blueprint id" in item for item in items)
+    assert any("duplicate arsenal detector id" in item for item in items)
+
+
+def test_the_live_assembly_never_lets_the_registry_raise_an_untyped_duplicate_error(
+    monkeypatch,
+) -> None:
+    """같은 픽스처가 **조립**을 지나면 무기고 어휘로 죽는다 (레지스트리 ``ValueError`` 경로 부재).
+
+    ``assemble_weapons`` 는 무기고 검증 4줄 뒤에 ``StrategyRegistry`` 를 세운다. 검증이 중복을
+    놓치면 그 생성자가 ``WeaponAssemblyError`` 밖의 ``ValueError`` 로 새어 부팅 실패가 무기고
+    사유 없이 나온다 — 그 경로가 남지 않았음을 실제 조립으로 잠근다(소스 문자열 대조 아님).
+    """
+    from auto_trade.app import composition
+
+    entering = _manifest(strategy_id="entering")
+    dormant = _manifest(
+        strategy_id="dormant",
+        spec=replace(
+            _spec(strategy_id="dormant"),
+            state=StrategyState.DISABLED_MAINTENANCE,
+            disabled_reason="정비 중",
+        ),
+    )
+    monkeypatch.setattr(
+        composition, "discover_weapon_manifests", lambda: (entering, dormant)
+    )
+
+    with pytest.raises(composition.WeaponAssemblyError) as exc_info:
+        composition.assemble_weapons()
+    assert any(
+        "duplicate arsenal blueprint id" in item.item
+        for item in exc_info.value.violations
+    )
+
+
+# ── family 타입 승격 (S09 §2-5) ─────────────────────────────────────────────────
+def test_every_weapon_family_is_a_typed_enum_member_not_a_bare_string() -> None:
+    """도메인 안의 값은 ``StrategyFamily`` 로 승격돼 소비자가 항상 멤버를 본다.
+
+    ``str, Enum`` 이라 값 비교·**JSON 직렬화**·dict 키·str 연산은 그대로다 — 그 무변경을
+    여기서 전부 단언한다. **바뀐 것 하나**: ``str()``/f-string 보간은 값이 아니라
+    ``StrategyFamily.<NAME>`` 을 준다(파이썬 3.12 실측 — ``str, Enum`` 은 ``StrEnum`` 이
+    아니다). 그래서 무변경 주장을 거기까지 넓히지 않고 **차이 자체를 단언**해, 보간 소비자가
+    새로 생기면 이 계약을 다시 보게 한다(현재 트리 보간 소비자 0 건 — 유일 매치는 invariant 9
+    위반 메시지의 ``!r``).
+    """
+    import json
+
+    for manifest in discover_weapon_manifests():
+        family = manifest.spec.family
+        assert isinstance(family, StrategyFamily), manifest.strategy_id
+        assert family == family.value  # 값 비교 무변경
+        assert {family: 1}[family.value] == 1  # dict 키 무변경
+        assert json.dumps(family) == json.dumps(family.value)  # JSON 직렬화 무변경
+        assert family.strip() == family.value  # str 연산 결과는 평문 값
+        assert f"{family}" == f"StrategyFamily.{family.name}"  # ← 유일한 변경점
+        assert f"{family}" != family.value
+
+
+def test_a_domain_family_string_is_promoted_and_an_unknown_one_is_left_for_boot() -> None:
+    """문자열 선언도 도메인 안이면 승격된다. 도메인 밖은 생성자가 아니라 **부팅**이 죽인다."""
+    promoted = _spec(family="trend_continuation_expansion")
+    assert promoted.family is StrategyFamily.TREND_CONTINUATION_EXPANSION
+
+    outside = _spec(family="momentum_burst")
+    assert outside.family == "momentum_burst"
+    assert not isinstance(outside.family, StrategyFamily)
+    _assert_violation(_manifest(spec=outside), 9)
+
+
+def test_specs_in_family_is_typed_and_rejects_an_unknown_family() -> None:
+    from auto_trade.strategy.registry import StrategyRegistry
+
+    manifests = tuple(discover_weapon_manifests())
+    specs = tuple(manifest.spec for manifest in manifests)
+    registry = StrategyRegistry(
+        specs=specs,
+        blueprint_ids=frozenset(spec.blueprint_id for spec in specs),
+        revision=1,
+    )
+
+    by_member = registry.specs_in_family(StrategyFamily.TREND_CONTINUATION_EXPANSION)
+    by_value = registry.specs_in_family("trend_continuation_expansion")
+    assert by_member == by_value and by_member
+    assert registry.specs_in_family(StrategyFamily.CROSS_SYMBOL_RELATIVE) == ()
+    with pytest.raises(KeyError):
+        registry.specs_in_family("momentum_burst")
+
+
+def test_the_variant_token_contract_rejects_a_shaken_spelling() -> None:
+    """변주명은 소문자 snake_case 토큰이다 — 표기가 흔들리면 같은 변주가 둘로 세진다."""
+    for bad in ("Trendline Bounce", "trendline-bounce", "TRENDLINE", "1st_variant", ""):
+        with pytest.raises(ValueError):
+            _spec(variant=bad)

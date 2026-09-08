@@ -22,6 +22,7 @@ from auto_trade.strategy.manifest import (
     WeaponViolation,
     validate_arsenal,
 )
+from auto_trade.strategy.promoted_parameters import parameter_bound_violations
 from auto_trade.strategy.registry import StrategyRegistry
 from auto_trade.strategy.spec import StrategyState
 
@@ -269,7 +270,7 @@ def _apply_parameter_overrides(
     ``effective_candle_bars`` 의 요구 창까지 전부 먹이므로, 바꾼 값이 어느 소비자에게는
     닿고 어느 소비자에게는 안 닿는 이원화가 생기지 않는다.
 
-    세 fail-closed 규칙:
+    네 fail-closed 규칙:
 
     * **좁힘 필수** — 오버라이드는 "이 전략의 다이얼"이다. 무기고 전체(또는 2개 이상)에 같은 키를
       얹으면 어느 무기의 성적인지 말할 수 없고, 같은 이름의 다른 무기 다이얼을 조용히 함께
@@ -277,6 +278,11 @@ def _apply_parameter_overrides(
     * **선언된 키만** — SPEC 에 없는 키는 조용히 무시되면(=detector 기본값 그대로) "오버라이드된
       digest 아래의 오버라이드 안 된 런"이 된다. 오타 하나가 성적표를 거짓말로 만들므로 선언 키
       전량을 인용하며 거절한다.
+    * **선언된 범위 안** — 키가 SPEC 에 있고 유한해도 detector 접근자
+      (``parameter(..., lower=, upper=)``)의 도메인 밖이면 그 런은 **매 틱 전 셀이**
+      ``DetectorConfigurationError`` 로 죽는다 — 종전에는 그 사실이 몇 시간짜리 런이 끝난 뒤
+      드라이버의 사후 게이트(``replay/driver._refuse_misconfigured_run``)에서만 보였다. 같은
+      선언을 소스에서 정적으로 읽어(``strategy/promoted_parameters``) 여기서 거절한다.
     * **생성자 다이얼 재조립** — ``construction_bound_parameters`` 중 하나가 바뀌면 manifest의
       deterministic ``blueprint_factory``로 도면을 새 spec에서 다시 만든다. factory가 없거나 새
       도면이 계약을 어기면 조립 전체가 fail-closed 된다.
@@ -334,6 +340,20 @@ def _apply_parameter_overrides(
                 ),
             )
         ) from exc
+    bound_violations = parameter_bound_violations(
+        manifest.strategy_id, {key: declared[key] for key in parameter_overrides}
+    )
+    if bound_violations:
+        raise WeaponParameterOverrideError(
+            tuple(
+                WeaponViolation(
+                    manifest.strategy_id,
+                    2,
+                    f"parameter override outside the detector bound: {message}",
+                )
+                for message in bound_violations
+            )
+        )
     blueprint = manifest.blueprint
     if set(parameter_overrides) & set(manifest.construction_bound_parameters):
         try:
@@ -413,7 +433,10 @@ def assemble_weapons(
         if manifest.spec.state.runs_detectors
     )
     try:
-        validate_arsenal(active)
+        # 검증 범위 = **발견 전량**(비활성 무기의 선언 결함도 부팅에서 보이게 · S09 인계 #4).
+        # 중복 검사도 같은 범위여야 한다: 아래 ``StrategyRegistry`` 가 전량을 담으므로, 진입분만
+        # 보면 무기고는 통과시키고 레지스트리가 타입 없는 ``ValueError`` 로 죽는다.
+        validate_arsenal(copied)
     except WeaponInvariantError as exc:
         raise WeaponAssemblyError(exc.violations) from exc
 

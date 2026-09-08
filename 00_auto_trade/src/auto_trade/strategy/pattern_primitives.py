@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 from collections.abc import Mapping, Sequence
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 
 from auto_trade.observe.indicators import (  # re-export (relocated to observe organ)
     warmed_wilder_adx,
@@ -951,9 +951,751 @@ def pattern_config_fingerprint(parameters: Mapping[str, float], names: Sequence[
     return hashlib.sha256(encoded).hexdigest()
 
 
+
+# ── 미러 detector 커널 (C1/C2 상하 대칭 쌍의 공용 기하) ──────────────────────────
+#
+# C1 의 double top/bottom · head&shoulders/inverse · rising/falling wedge 와 C2 의 bear/bull
+# flag · descending/ascending triangle 은 **같은 기하를 가격축에서 뒤집은 것**이다(무기 파일의
+# docstring 이 이미 "Price-axis mirror of ..." 라고 말한다). 종전에는 그 쌍이 각각 통째로
+# 복제돼 있어 한쪽만 고친 판정이 다른 쪽에 안 닿는 이원화가 열려 있었다.
+#
+# 무엇을 여기로 옮기고 무엇을 무기에 남기나 (S08 §⑤(b) 처방 그대로):
+#   * 여기(공용) = 부호·비교연산자만 다른 **기하 계산**. 축은 :class:`MirrorAxis` 하나로 받는다.
+#   * 무기(남김) = ``detector_id`` · **abstain 가드 코드명**(census 계보 키) · ``parameter(...)``
+#     다이얼 읽기(AST 인구조사 가시성) · 마지막 height/measured 가드(쌍마다 코드가 다르다) ·
+#     ``PatternGeometry``/앵커/emit 조립.
+# 커널은 가드 코드를 모른다: 실패는 :class:`MirrorReject` 의 **중립 key + margin** 으로 돌려주고,
+# 무기가 그 key 를 자기 코드명으로 옮긴다(무기별 매핑 표는 커널의 ``*_REJECTS`` 전량을 덮어야
+# 하며 그 전수성은 테스트가 잠근다).
+
+
+class MirrorAxis(str, Enum):
+    """가격축 방향 — 미러 쌍의 커널에 부호와 비교 방향을 주는 유일한 인자.
+
+    ``BEARISH`` = 천장형/이탈/SHORT(더블탑·H&S·상승쐐기·베어플래그·하락삼각), ``BULLISH`` =
+    바닥형/돌파/LONG(그 미러). ``sign`` 은 "패턴이 노리는 방향"을 +1/-1 로 표현해 부등호를
+    한 벌로 만든다.
+    """
+
+    BEARISH = "bearish"
+    BULLISH = "bullish"
+
+    @property
+    def sign(self) -> float:
+        return 1.0 if self is MirrorAxis.BEARISH else -1.0
+
+    @property
+    def side(self) -> Side:
+        return Side.SHORT if self is MirrorAxis.BEARISH else Side.LONG
+
+    @property
+    def pivot_kind(self) -> PatternPivotKind:
+        """패턴을 정의하는 극점 종류(더블탑의 두 고점 / 더블바텀의 두 저점)."""
+        return (
+            PatternPivotKind.HIGH
+            if self is MirrorAxis.BEARISH
+            else PatternPivotKind.LOW
+        )
+
+    @property
+    def counter_kind(self) -> PatternPivotKind:
+        """반대쪽 극점 종류(넥라인이 앉는 축)."""
+        return (
+            PatternPivotKind.LOW
+            if self is MirrorAxis.BEARISH
+            else PatternPivotKind.HIGH
+        )
+
+    def outermost(self, values: Sequence[float]) -> float:
+        """패턴 방향에서 가장 바깥값 — 천장형은 최대, 바닥형은 최소."""
+        return max(values) if self is MirrorAxis.BEARISH else min(values)
+
+    def counter_value(self, bar: CandleBar) -> float:
+        return bar.low if self is MirrorAxis.BEARISH else bar.high
+
+    def counter_extreme_index(
+        self, series: Sequence[CandleBar], start: int, end: int
+    ) -> int:
+        """``[start, end]`` 에서 넥라인이 앉는 봉 — 천장형은 최저 저가, 바닥형은 최고 고가."""
+        span = range(start, end + 1)
+        if self is MirrorAxis.BEARISH:
+            return min(span, key=lambda index: series[index].low)
+        return max(span, key=lambda index: series[index].high)
+
+    def broke(self, close: float, boundary: float, tolerance: float) -> bool:
+        """종가가 허용치를 넘어 경계를 **관통**했는가(천장형은 아래로, 바닥형은 위로)."""
+        if self is MirrorAxis.BEARISH:
+            return close < boundary - tolerance
+        return close > boundary + tolerance
+
+    def boundary_line(self, upper: PatternLine, lower: PatternLine) -> PatternLine:
+        """가격이 뚫고 나가는 선(천장형=지지선, 바닥형=저항선)."""
+        return lower if self is MirrorAxis.BEARISH else upper
+
+    def counter_line(self, upper: PatternLine, lower: PatternLine) -> PatternLine:
+        """무효화가 앉는 반대편 선."""
+        return upper if self is MirrorAxis.BEARISH else lower
+
+
+@dataclass(frozen=True)
+class MirrorReject:
+    """커널이 멈춘 지점 — **중립 key** 와 그 가드의 마진(문턱 가드일 때만)."""
+
+    key: str
+    margin: float | None = None
+
+    def __post_init__(self) -> None:
+        _text(self.key, "reject key")
+        if self.margin is not None and not math.isfinite(float(self.margin)):
+            raise ValueError("reject margin must be finite or None")
+
+
+def directional_prior_trend(
+    fit: Sequence[CandleBar],
+    formation_start_index: int,
+    *,
+    rising: bool,
+    lookback: int,
+    min_move_atr: float,
+    directional_step_fraction: float,
+    atr: float,
+) -> bool:
+    """형성 구간 **앞**에 선언한 방향의 추세가 있었는가 (선행 상승/하락추세 한 벌).
+
+    ``rising`` 은 **선행 추세 자신의 방향**이지 패턴 축이 아니다 — 반전형(C1 더블탑)은 선행
+    상승을, 지속형(C2 베어플래그)은 선행 하락을 요구하므로 그 관계는 무기가 선언한다. 판정은
+    부호 하나로 뒤집히는 같은 식이다(이동폭 ≥ ``min_move_atr × ATR`` ∧ 방향 스텝 비율 충족).
+    """
+    end = max(1, formation_start_index)
+    start = end - lookback
+    if start < 0:
+        return False
+    window = tuple(item.close for item in fit[start:end])
+    if len(window) < lookback:
+        return False
+    sign = 1.0 if rising else -1.0
+    steps = sum(sign * (right - left) > 0 for left, right in zip(window, window[1:]))
+    required_steps = math.ceil((len(window) - 1) * directional_step_fraction)
+    return (
+        sign * (window[-1] - window[0]) >= min_move_atr * atr
+        and steps >= required_steps
+    )
+
+
+#: 커널이 낼 수 있는 중립 reject key 전량 — 무기 매핑표의 전수성 검사가 이 집합을 쓴다.
+DOUBLE_PATTERN_REJECTS: frozenset[str] = frozenset(
+    {
+        "pivots_insufficient",
+        "separation_below_min",
+        "age_above_max",
+        "pivots_not_equal",
+        "no_prior_trend",
+        "no_break",
+    }
+)
+
+
+@dataclass(frozen=True)
+class DoublePatternSolution:
+    first: PatternPivot
+    second: PatternPivot
+    neckline_index: int
+    neckline: float
+    invalidation: float
+    height: float
+    line_tolerance: float
+
+
+def solve_double_pattern(
+    fit: Sequence[CandleBar],
+    trigger: CandleBar,
+    *,
+    axis: MirrorAxis,
+    atr: float,
+    formation_lookback: int,
+    pivot_width: int,
+    min_separation: int,
+    max_age: int,
+    tolerance_atr: float,
+    tolerance_fraction: float,
+    neckline_tolerance_atr: float,
+    prior_trend: Callable[[int], bool],
+) -> MirrorReject | DoublePatternSolution:
+    """더블 탑/바텀 — 같은 높이의 두 극점 + 넥라인 관통.
+
+    ``height`` 는 축 방향 양수(넥라인에서 무효화 경계까지)이며, 목표(``measured``)와 그
+    비양수 가드는 **무기가 소유한다**(쌍마다 가드 코드가 다르다).
+    """
+    start = max(0, len(fit) - formation_lookback)
+    pivots = right_confirmed_pivots(
+        fit, axis.pivot_kind, pivot_width, start_index=start
+    )
+    if len(pivots) < 2:
+        return MirrorReject("pivots_insufficient")
+    first, second = pivots[-2:]
+    separation = second.source_index - first.source_index
+    age = len(fit) - 1 - second.source_index
+    if separation < min_separation:
+        return MirrorReject(
+            "separation_below_min",
+            separation / min_separation if min_separation > 0 else None,
+        )
+    if age > max_age:
+        return MirrorReject("age_above_max", max_age / age if age > 0 else None)
+    tolerance = max(tolerance_atr * atr, tolerance_fraction * second.price)
+    gap = abs(first.price - second.price)
+    if gap > tolerance:
+        return MirrorReject("pivots_not_equal", tolerance / gap if gap > 0 else None)
+    if not prior_trend(first.source_index):
+        return MirrorReject("no_prior_trend")
+    neckline_index = axis.counter_extreme_index(
+        fit, first.source_index, second.source_index
+    )
+    neckline = axis.counter_value(fit[neckline_index])
+    line_tolerance = neckline_tolerance_atr * atr
+    if not axis.broke(trigger.close, neckline, line_tolerance):
+        return MirrorReject("no_break")
+    invalidation = axis.outermost((first.price, second.price))
+    return DoublePatternSolution(
+        first=first,
+        second=second,
+        neckline_index=neckline_index,
+        neckline=neckline,
+        invalidation=invalidation,
+        height=axis.sign * (invalidation - neckline),
+        line_tolerance=line_tolerance,
+    )
+
+
+HEAD_SHOULDERS_REJECTS: frozenset[str] = frozenset(
+    {
+        "pivots_insufficient",
+        "separation_below_min",
+        "age_above_max",
+        "head_not_beyond_shoulders",
+        "shoulders_not_level",
+        "no_prior_trend",
+        "no_break",
+    }
+)
+
+
+@dataclass(frozen=True)
+class HeadShouldersSolution:
+    left: PatternPivot
+    head: PatternPivot
+    right: PatternPivot
+    counter_indices: tuple[int, int]
+    neckline: float
+    height: float
+    line_tolerance: float
+
+
+def solve_head_shoulders(
+    fit: Sequence[CandleBar],
+    trigger: CandleBar,
+    *,
+    axis: MirrorAxis,
+    atr: float,
+    formation_lookback: int,
+    pivot_width: int,
+    min_separation: int,
+    max_age: int,
+    head_margin_atr: float,
+    shoulder_tolerance_atr: float,
+    shoulder_tolerance_fraction: float,
+    neckline_tolerance_atr: float,
+    prior_trend: Callable[[int], bool],
+) -> MirrorReject | HeadShouldersSolution:
+    """머리어깨형 / 역머리어깨형 — 축 방향으로 튀어나온 머리 + 수평 어깨 + 넥라인 관통."""
+    start = max(0, len(fit) - formation_lookback)
+    pivots = right_confirmed_pivots(
+        fit, axis.pivot_kind, pivot_width, start_index=start
+    )
+    if len(pivots) < 3:
+        return MirrorReject("pivots_insufficient")
+    left, head, right = pivots[-3:]
+    left_gap = head.source_index - left.source_index
+    right_gap = right.source_index - head.source_index
+    shoulder_age = len(fit) - 1 - right.source_index
+    if left_gap < min_separation or right_gap < min_separation:
+        return MirrorReject(
+            "separation_below_min",
+            min(left_gap, right_gap) / min_separation if min_separation > 0 else None,
+        )
+    if shoulder_age > max_age:
+        return MirrorReject(
+            "age_above_max", max_age / shoulder_age if shoulder_age > 0 else None
+        )
+    head_margin = head_margin_atr * atr
+    if not (
+        axis.sign * (head.price - left.price) > head_margin
+        and axis.sign * (head.price - right.price) > head_margin
+    ):
+        head_excess = axis.sign * (
+            head.price - axis.outermost((left.price, right.price))
+        )
+        return MirrorReject(
+            "head_not_beyond_shoulders",
+            head_excess / head_margin if head_margin > 0 else None,
+        )
+    shoulder_tolerance = max(
+        shoulder_tolerance_atr * atr, shoulder_tolerance_fraction * head.price
+    )
+    shoulder_gap = abs(left.price - right.price)
+    if shoulder_gap > shoulder_tolerance:
+        return MirrorReject(
+            "shoulders_not_level",
+            shoulder_tolerance / shoulder_gap if shoulder_gap > 0 else None,
+        )
+    if not prior_trend(left.source_index):
+        return MirrorReject("no_prior_trend")
+    first_index = axis.counter_extreme_index(fit, left.source_index, head.source_index)
+    second_index = axis.counter_extreme_index(
+        fit, head.source_index, right.source_index
+    )
+    neckline = (
+        axis.counter_value(fit[first_index]) + axis.counter_value(fit[second_index])
+    ) / 2.0
+    line_tolerance = neckline_tolerance_atr * atr
+    if not axis.broke(trigger.close, neckline, line_tolerance):
+        return MirrorReject("no_break")
+    return HeadShouldersSolution(
+        left=left,
+        head=head,
+        right=right,
+        counter_indices=(first_index, second_index),
+        neckline=neckline,
+        height=axis.sign * (head.price - neckline),
+        line_tolerance=line_tolerance,
+    )
+
+
+WEDGE_REJECTS: frozenset[str] = frozenset(
+    {
+        "pivots_insufficient",
+        "line_unavailable",
+        "no_wedge_slope",
+        "apex_missing",
+        "apex_behind_confirmation",
+        "apex_beyond_horizon",
+        "no_break",
+        "lines_crossed",
+        "no_prior_trend",
+    }
+)
+
+
+@dataclass(frozen=True)
+class WedgeSolution:
+    highs: tuple[PatternPivot, ...]
+    lows: tuple[PatternPivot, ...]
+    upper: PatternLine
+    lower: PatternLine
+    apex_index: float
+    boundary_at_break: float
+    counter_at_break: float
+    formation_start_index: int
+    line_tolerance: float
+
+
+def solve_wedge(
+    fit: Sequence[CandleBar],
+    trigger: CandleBar,
+    *,
+    axis: MirrorAxis,
+    atr: float,
+    formation_lookback: int,
+    pivot_width: int,
+    slope_threshold_atr: float,
+    apex_max_horizon_bars: int,
+    neckline_tolerance_atr: float,
+    prior_trend: Callable[[int], bool],
+) -> MirrorReject | WedgeSolution:
+    """상승쐐기 / 하락쐐기 — 두 선이 같은 방향으로 기울고 수렴하다 경계를 관통.
+
+    선의 **순서**(지지선 기울기 > 저항선 기울기)와 교차 가드(위 선이 아래 선 위)는 축에
+    무관하다 — 상승쐐기의 "지지가 더 가파르게 오른다"와 하락쐐기의 "저항이 더 가파르게
+    내린다"는 같은 부등식이다.
+    """
+    start = max(0, len(fit) - formation_lookback)
+    highs = right_confirmed_pivots(
+        fit, PatternPivotKind.HIGH, pivot_width, start_index=start
+    )
+    lows = right_confirmed_pivots(
+        fit, PatternPivotKind.LOW, pivot_width, start_index=start
+    )
+    if len(highs) < 3 or len(lows) < 3:
+        return MirrorReject("pivots_insufficient")
+    highs = highs[-4:]
+    lows = lows[-4:]
+    line_tolerance = neckline_tolerance_atr * atr
+    upper = fit_pattern_line(
+        highs,
+        PatternLineRole.RESISTANCE,
+        fit_start=fit[start].close_time,
+        fit_end=fit[-1].close_time,
+        tolerance_price=line_tolerance,
+        confirmation_index=len(fit),
+    )
+    lower = fit_pattern_line(
+        lows,
+        PatternLineRole.SUPPORT,
+        fit_start=fit[start].close_time,
+        fit_end=fit[-1].close_time,
+        tolerance_price=line_tolerance,
+        confirmation_index=len(fit),
+    )
+    if upper is None or lower is None:
+        return MirrorReject("line_unavailable")
+    threshold = slope_threshold_atr * atr
+    if not (
+        axis.sign * upper.slope_per_bar > threshold
+        and axis.sign * lower.slope_per_bar > threshold
+        and lower.slope_per_bar > upper.slope_per_bar
+    ):
+        # 기울기 다이얼만 비율을 갖는다(선의 ORDERING 은 문턱이 아니다). 두 선이 다 놓치면
+        # 구속하는(가장 작은) 비율을 보고한다.
+        slope_ratios = [
+            axis.sign * slope / threshold
+            for slope in (upper.slope_per_bar, lower.slope_per_bar)
+            if threshold > 0 and axis.sign * slope <= threshold
+        ]
+        return MirrorReject(
+            "no_wedge_slope", min(slope_ratios) if slope_ratios else None
+        )
+    apex = pattern_apex_index(upper, lower)
+    apex_horizon_limit = len(fit) - 1 + apex_max_horizon_bars
+    if apex is None or apex <= len(fit) - 1 or apex > apex_horizon_limit:
+        # 선이 수렴하지 않거나, 확정봉 뒤에서 / 지평 다이얼 너머에서 수렴한다.
+        # 지평 다이얼만 비율을 갖는다 — 나머지 두 원인은 부재다.
+        apex_distance = apex - (len(fit) - 1) if apex is not None else 0.0
+        return MirrorReject(
+            "apex_missing"
+            if apex is None
+            else "apex_behind_confirmation"
+            if apex <= len(fit) - 1
+            else "apex_beyond_horizon",
+            (
+                apex_max_horizon_bars / apex_distance
+                if apex is not None
+                and apex > apex_horizon_limit
+                and apex_distance > 0
+                else None
+            ),
+        )
+    boundary_at_break = axis.boundary_line(upper, lower).value_at(len(fit))
+    counter_at_break = axis.counter_line(upper, lower).value_at(len(fit))
+    if not axis.broke(trigger.close, boundary_at_break, line_tolerance):
+        return MirrorReject("no_break")
+    if upper.value_at(len(fit)) <= lower.value_at(len(fit)):
+        return MirrorReject("lines_crossed")
+    formation_start_index = min(highs[0].source_index, lows[0].source_index)
+    if not prior_trend(formation_start_index):
+        return MirrorReject("no_prior_trend")
+    return WedgeSolution(
+        highs=highs,
+        lows=lows,
+        upper=upper,
+        lower=lower,
+        apex_index=apex,
+        boundary_at_break=boundary_at_break,
+        counter_at_break=counter_at_break,
+        formation_start_index=formation_start_index,
+        line_tolerance=line_tolerance,
+    )
+
+
+FLAG_REJECTS: frozenset[str] = frozenset(
+    {
+        "window_below_minimum",
+        "no_prior_trend",
+        "pole_below_min",
+        "flag_range_above_max",
+        "line_unavailable",
+        "flag_not_counter_trend",
+        "lines_not_parallel",
+        "no_break",
+    }
+)
+
+
+@dataclass(frozen=True)
+class FlagSolution:
+    pole_start: int
+    pole_end: int
+    flag_start: int
+    pole_length: float
+    upper: PatternLine
+    lower: PatternLine
+    neckline: float
+    invalidation: float
+    line_tolerance: float
+
+
+def flag_edge_pivots(
+    fit: Sequence[CandleBar], flag_start: int, kind: PatternPivotKind
+) -> tuple[PatternPivot, ...]:
+    """깃발의 두 끝 봉을 선 적합용 pivot 으로 — 깃발은 pivot 탐색이 아니라 구간 양끝이다."""
+    confirmation_index = len(fit) - 1
+    return tuple(
+        PatternPivot(
+            kind=kind,
+            price=fit[index].high if kind is PatternPivotKind.HIGH else fit[index].low,
+            bar_close_time=fit[index].close_time,
+            confirmed_at=fit[confirmation_index].close_time,
+            source_index=index,
+        )
+        for index in (flag_start, len(fit) - 1)
+    )
+
+
+def solve_flag(
+    fit: Sequence[CandleBar],
+    trigger: CandleBar,
+    *,
+    axis: MirrorAxis,
+    atr: float,
+    prior_lookback: int,
+    pole_bars: int,
+    flag_bars: int,
+    pole_min_atr: float,
+    max_range_atr: float,
+    parallel_tolerance_atr: float,
+    neckline_tolerance_atr: float,
+    prior_trend: Callable[[int], bool],
+) -> MirrorReject | FlagSolution:
+    """베어 / 불 플래그 — 축 방향의 깃대 + 역방향으로 기운 평행 깃발 + 경계 관통."""
+    flag_start = len(fit) - flag_bars
+    pole_start = flag_start - pole_bars
+    pole_end = flag_start - 1
+    if pole_start < prior_lookback:
+        return MirrorReject("window_below_minimum")
+    if not prior_trend(pole_start):
+        return MirrorReject("no_prior_trend")
+    pole_length = axis.sign * (fit[pole_start].close - fit[pole_end].close)
+    pole_minimum = pole_min_atr * atr
+    if pole_length < pole_minimum:
+        return MirrorReject(
+            "pole_below_min", pole_length / pole_minimum if pole_minimum > 0 else None
+        )
+    flag = fit[flag_start:]
+    flag_range = max(item.high for item in flag) - min(item.low for item in flag)
+    flag_range_limit = max_range_atr * atr
+    if flag_range > flag_range_limit:
+        return MirrorReject(
+            "flag_range_above_max",
+            flag_range_limit / flag_range if flag_range > 0 else None,
+        )
+    line_tolerance = neckline_tolerance_atr * atr
+    upper = fit_pattern_line(
+        flag_edge_pivots(fit, flag_start, PatternPivotKind.HIGH),
+        PatternLineRole.RESISTANCE,
+        fit_start=fit[flag_start].close_time,
+        fit_end=fit[-1].close_time,
+        tolerance_price=line_tolerance,
+        confirmation_index=len(fit),
+    )
+    lower = fit_pattern_line(
+        flag_edge_pivots(fit, flag_start, PatternPivotKind.LOW),
+        PatternLineRole.SUPPORT,
+        fit_start=fit[flag_start].close_time,
+        fit_end=fit[-1].close_time,
+        tolerance_price=line_tolerance,
+        confirmation_index=len(fit),
+    )
+    if upper is None or lower is None:
+        return MirrorReject("line_unavailable")
+    if axis.sign * upper.slope_per_bar < 0 or axis.sign * lower.slope_per_bar < 0:
+        return MirrorReject("flag_not_counter_trend")
+    slope_gap = abs(upper.slope_per_bar - lower.slope_per_bar)
+    parallel_tolerance = parallel_tolerance_atr * atr
+    if slope_gap > parallel_tolerance:
+        return MirrorReject(
+            "lines_not_parallel",
+            parallel_tolerance / slope_gap if slope_gap > 0 else None,
+        )
+    neckline = axis.boundary_line(upper, lower).value_at(len(fit))
+    invalidation = axis.counter_line(upper, lower).value_at(len(fit))
+    if axis.sign * (invalidation - neckline) <= 0 or not axis.broke(
+        trigger.close, neckline, line_tolerance
+    ):
+        return MirrorReject("no_break")
+    return FlagSolution(
+        pole_start=pole_start,
+        pole_end=pole_end,
+        flag_start=flag_start,
+        pole_length=pole_length,
+        upper=upper,
+        lower=lower,
+        neckline=neckline,
+        invalidation=invalidation,
+        line_tolerance=line_tolerance,
+    )
+
+
+TRIANGLE_REJECTS: frozenset[str] = frozenset(
+    {
+        "pivots_insufficient",
+        "sloping_side_not_directional",
+        "flat_side_not_flat",
+        "no_prior_trend",
+        "line_unavailable",
+        "flat_line_not_flat",
+        "sloping_line_not_directional",
+        "apex_out_of_horizon",
+        "no_break",
+    }
+)
+
+
+@dataclass(frozen=True)
+class TriangleSolution:
+    highs: tuple[PatternPivot, ...]
+    lows: tuple[PatternPivot, ...]
+    upper: PatternLine
+    lower: PatternLine
+    apex_index: float
+    formation_start_index: int
+    neckline: float
+    invalidation: float
+    height: float
+    line_tolerance: float
+
+
+def solve_triangle(
+    fit: Sequence[CandleBar],
+    trigger: CandleBar,
+    *,
+    axis: MirrorAxis,
+    atr: float,
+    formation_lookback: int,
+    pivot_width: int,
+    flat_tolerance_atr: float,
+    flat_slope_atr: float,
+    directional_slope_atr: float,
+    apex_max_horizon_bars: int,
+    neckline_tolerance_atr: float,
+    prior_trend: Callable[[int], bool],
+) -> MirrorReject | TriangleSolution:
+    """하락삼각 / 상승삼각 — 축 방향으로 기우는 한 변 + 수평인 반대 변 + 경계 관통."""
+    start = max(0, len(fit) - formation_lookback)
+    highs = right_confirmed_pivots(
+        fit, PatternPivotKind.HIGH, pivot_width, start_index=start
+    )
+    lows = right_confirmed_pivots(
+        fit, PatternPivotKind.LOW, pivot_width, start_index=start
+    )
+    if len(highs) < 3 or len(lows) < 3:
+        return MirrorReject("pivots_insufficient")
+    highs = highs[-4:]
+    lows = lows[-4:]
+    sloping_pivots = highs if axis is MirrorAxis.BEARISH else lows
+    flat_pivots = lows if axis is MirrorAxis.BEARISH else highs
+    if not all(
+        axis.sign * (left.price - right.price) > 0
+        for left, right in zip(sloping_pivots, sloping_pivots[1:])
+    ):
+        return MirrorReject("sloping_side_not_directional")
+    flat_spread = max(item.price for item in flat_pivots) - min(
+        item.price for item in flat_pivots
+    )
+    flat_tolerance = flat_tolerance_atr * atr
+    if flat_spread > flat_tolerance:
+        return MirrorReject(
+            "flat_side_not_flat",
+            flat_tolerance / flat_spread if flat_spread > 0 else None,
+        )
+    formation_start_index = min(highs[0].source_index, lows[0].source_index)
+    if not prior_trend(formation_start_index):
+        return MirrorReject("no_prior_trend")
+    line_tolerance = neckline_tolerance_atr * atr
+    upper = fit_pattern_line(
+        highs,
+        PatternLineRole.RESISTANCE,
+        fit_start=fit[formation_start_index].close_time,
+        fit_end=fit[-1].close_time,
+        tolerance_price=line_tolerance,
+        confirmation_index=len(fit),
+    )
+    lower = fit_pattern_line(
+        lows,
+        PatternLineRole.SUPPORT,
+        fit_start=fit[formation_start_index].close_time,
+        fit_end=fit[-1].close_time,
+        tolerance_price=line_tolerance,
+        confirmation_index=len(fit),
+    )
+    if upper is None or lower is None:
+        return MirrorReject("line_unavailable")
+    # 삼각형은 쐐기·플래그와 달리 **평평한 변**이 가격이 뚫는 경계다(하락삼각 = 수평 지지
+    # 이탈, 상승삼각 = 수평 저항 돌파) — 기우는 변이 무효화를 쥔다.
+    flat_line = axis.boundary_line(upper, lower)
+    sloping_line = axis.counter_line(upper, lower)
+    flat_limit = flat_slope_atr * atr
+    directional_limit = directional_slope_atr * atr
+    if abs(flat_line.slope_per_bar) >= flat_limit:
+        return MirrorReject(
+            "flat_line_not_flat",
+            flat_limit / abs(flat_line.slope_per_bar)
+            if flat_line.slope_per_bar
+            else None,
+        )
+    if axis.sign * sloping_line.slope_per_bar > -directional_limit:
+        # 기우는 변의 **진행률**에 대한 최소측: 축 방향으로 최소 ``directional_limit``/봉.
+        return MirrorReject(
+            "sloping_line_not_directional",
+            -axis.sign * sloping_line.slope_per_bar / directional_limit
+            if directional_limit > 0
+            else None,
+        )
+    apex = pattern_apex_index(upper, lower)
+    latest_pivot = max(item.source_index for item in highs + lows)
+    apex_horizon_limit = len(fit) - 1 + apex_max_horizon_bars
+    if apex is None or apex <= latest_pivot or apex > apex_horizon_limit:
+        # 지평 다이얼만 비율을 갖는다 — 부재하거나 뒤로 수렴하는 apex 는 문턱 미달이 아니다.
+        apex_distance = apex - (len(fit) - 1) if apex is not None else 0.0
+        return MirrorReject(
+            "apex_out_of_horizon",
+            (
+                apex_max_horizon_bars / apex_distance
+                if apex is not None
+                and apex > apex_horizon_limit
+                and apex_distance > 0
+                else None
+            ),
+        )
+    neckline = flat_line.value_at(len(fit))
+    invalidation = sloping_line.value_at(len(fit))
+    if axis.sign * (invalidation - neckline) <= 0 or not axis.broke(
+        trigger.close, neckline, line_tolerance
+    ):
+        return MirrorReject("no_break")
+    return TriangleSolution(
+        highs=highs,
+        lows=lows,
+        upper=upper,
+        lower=lower,
+        apex_index=apex,
+        formation_start_index=formation_start_index,
+        neckline=neckline,
+        invalidation=invalidation,
+        height=max(item.price for item in highs) - min(item.price for item in lows),
+        line_tolerance=line_tolerance,
+    )
+
+
 __all__ = [
     "ApproachCharacter",
     "BollingerBands",
+    "DOUBLE_PATTERN_REJECTS",
+    "DoublePatternSolution",
+    "FLAG_REJECTS",
+    "FlagSolution",
+    "HEAD_SHOULDERS_REJECTS",
+    "HeadShouldersSolution",
+    "MirrorAxis",
+    "MirrorReject",
     "PatternGeometry",
     "PatternLine",
     "PatternLineRole",
@@ -961,23 +1703,34 @@ __all__ = [
     "PatternPivotKind",
     "ShortBounceVolState",
     "SuperTrendPoint",
+    "TRIANGLE_REJECTS",
+    "TriangleSolution",
+    "WEDGE_REJECTS",
+    "WedgeSolution",
     "bollinger_bands",
     "bollinger_bandwidth_series",
     "classify_approach_character",
+    "directional_prior_trend",
     "directional_reversal_pattern",
     "fit_pattern_line",
+    "flag_edge_pivots",
     "pattern_apex_index",
     "pattern_config_fingerprint",
     "prior_window_mean_volume",
     "right_confirmed_pivots",
     "short_bounce_vol_state",
+    "solve_double_pattern",
+    "solve_flag",
+    "solve_head_shoulders",
+    "solve_triangle",
+    "solve_wedge",
     "supertrend",
     "supertrend_lookback",
+    "vwap_sigma_band",
     "warmed_supertrend",
     "warmed_wilder_adx",
     "warmed_wilder_atr",
     "warmed_wilder_rsi",
-    "vwap_sigma_band",
     "wilder_adx",
     "wilder_adx_lookback",
     "wilder_atr",

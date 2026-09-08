@@ -2099,7 +2099,9 @@ def test_an_out_of_domain_override_refuses_to_score_instead_of_writing_a_clean_r
     dataset_root = build_scripted_dataset(tmp_path)
     runs_root = tmp_path / "runs"
 
-    with pytest.raises(ReplayMisconfigured) as exc_info:
+    # S09 이후: 도메인 밖 값은 조립 전 ``_refuse_invalid_parameter_overrides`` 가 detector 접근자
+    # bound 로 거절한다 — 런이 시작조차 하지 않는다(더 이르고 더 강한 거절, store 디렉터리 생성 0).
+    with pytest.raises(ReplayRefused) as exc_info:
         run_replay(
             dataset_root,
             bundle=_bundle(overrides={"a5_htf_min_separation_atr": 0.0}),
@@ -2111,8 +2113,12 @@ def test_an_out_of_domain_override_refuses_to_score_instead_of_writing_a_clean_r
         )
 
     message = str(exc_info.value)
-    assert "detector_configuration_error:a5_htf_trend_alignment" in message
-    assert isinstance(exc_info.value, ReplayRefused)  # 기존 거절 계보 유지
+    assert "outside the detector bound" in message and "a5_htf_min_separation_atr" in message
+    # 거절이 **런 밖**에서 났다는 판별식: 런 루트 자체가 생기지 않았다(부작용 0). 종전의
+    # 사후 거절(``ReplayMisconfigured``)은 런을 끝까지 돌린 뒤였으므로 이 단언이 두 거동을
+    # 가른다 — ``ReplayMisconfigured`` 는 ``ReplayRefused`` 의 서브클래스라 위 ``raises`` 만으로는
+    # 구 거동도 통과한다.
+    assert not runs_root.exists()
     # 성적표가 없으므로 batch 재사용 경로(_existing_report)도 이 런을 주워 담지 않는다.
     assert [path.name for path in runs_root.rglob(REPORT_FILENAME)] == []
 

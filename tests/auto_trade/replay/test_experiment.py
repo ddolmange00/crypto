@@ -371,3 +371,279 @@ def test_a_different_evaluation_window_is_a_different_trial_row(tmp_path, monkey
     # 행 자체가 어떤 창을 돈 것인지 말한다(불투명한 중복 행이 아니다).
     assert all("max_ticks=300" in trial.hypothesis for trial in ledger.trials[:2])
     assert all("max_ticks=600" in trial.hypothesis for trial in ledger.trials[2:4])
+
+
+# ── 팔의 두 번째 축 = 번들 (S09 §4 갭 1·2) ──────────────────────────────────────
+_BASE_BUNDLE = {
+    "bundle_id": "l3-base",
+    "strategy_id": "L3_trendline_bounce_day",
+    "parameter_overrides": {},
+    "force_state": "active",
+}
+_RELAXED_BUNDLE = {
+    "bundle_id": "l3-volume-relax5",
+    "strategy_id": "L3_trendline_bounce_day",
+    "parameter_overrides": {"trendline_volume_ratio": 1.14},
+    "force_state": "active",
+}
+
+
+def _bundle_digest(document) -> str:
+    from auto_trade.replay.bundle import bundle_from_document
+
+    return bundle_from_document(document).digest
+
+
+def test_the_same_tree_with_two_different_bundles_is_a_valid_ab_contrast(
+    tmp_path, monkeypatch
+) -> None:
+    """같은 소스 트리 + 다른 번들 = 정당한 A/B (다이얼 완화 대조의 유일한 경로).
+
+    종전 러너는 팔의 축이 소스 트리 하나뿐이라 이 대조를 **구조적으로** 거절했다.
+    """
+    returns = _series([0.01, 0.02, 0.03])
+    arm_a = ArmResult(
+        **{
+            **_arm("A", source="same-tree", returns=returns).__dict__,
+            "bundle_id": "l3-base",
+            "bundle_digest": _bundle_digest(_BASE_BUNDLE),
+        }
+    )
+    arm_b = ArmResult(
+        **{
+            **_arm("B", source="same-tree", returns=returns).__dict__,
+            "bundle_id": "l3-volume-relax5",
+            "bundle_digest": _bundle_digest(_RELAXED_BUNDLE),
+        }
+    )
+    _patch_arms(monkeypatch, arm_a, arm_b)
+    ledger = _RecordingLedger()
+
+    result = run_experiment(
+        **_kwargs(tmp_path, ledger),
+        arm_a_bundle=_BASE_BUNDLE,
+        arm_b_bundle=_RELAXED_BUNDLE,
+    )
+
+    assert result.arm_a.bundle_digest != result.arm_b.bundle_digest
+    document = result.as_document()
+    assert document["arm_b"]["bundle_id"] == "l3-volume-relax5"
+    # 계보: 두 팔이 서로 다른 trial 행이고, 번들 축이 키에 들어간다.
+    assert len({trial.trial_id for trial in ledger.trials}) == 2
+    assert all("bundle=" in trial.hypothesis for trial in ledger.trials)
+
+
+def test_the_same_tree_with_the_same_bundle_is_still_refused(tmp_path, monkeypatch) -> None:
+    """번들 축이 생겨도 "소스도 번들도 같음"은 여전히 하나를 두 번 잰 것이다."""
+    returns = _series([0.01, 0.02, 0.03])
+    same = {
+        "bundle_id": "l3-base",
+        "bundle_digest": _bundle_digest(_BASE_BUNDLE),
+    }
+    _patch_arms(
+        monkeypatch,
+        ArmResult(**{**_arm("A", source="same-tree", returns=returns).__dict__, **same}),
+        ArmResult(**{**_arm("B", source="same-tree", returns=returns).__dict__, **same}),
+    )
+
+    with pytest.raises(ExperimentRefused, match="same bundle"):
+        run_experiment(
+            **_kwargs(tmp_path),
+            arm_a_bundle=_BASE_BUNDLE,
+            arm_b_bundle=dict(_BASE_BUNDLE),
+        )
+
+
+def test_an_arm_that_ran_a_bundle_the_lineage_does_not_name_is_refused(
+    tmp_path, monkeypatch
+) -> None:
+    """계보 행에 적은 번들 축이 실제로 돈 그것이어야 한다 (config 축과 같은 계약)."""
+    returns = _series([0.01, 0.02, 0.03])
+    _patch_arms(
+        monkeypatch,
+        ArmResult(
+            **{
+                **_arm("A", source="tree-a", returns=returns).__dict__,
+                "bundle_digest": "a-digest-that-was-never-declared",
+            }
+        ),
+        ArmResult(
+            **{
+                **_arm("B", source="tree-b", returns=returns).__dict__,
+                "bundle_digest": _bundle_digest(_RELAXED_BUNDLE),
+            }
+        ),
+    )
+
+    with pytest.raises(ExperimentRefused, match="lineage row does not name"):
+        run_experiment(
+            **_kwargs(tmp_path),
+            arm_a_bundle=_BASE_BUNDLE,
+            arm_b_bundle=_RELAXED_BUNDLE,
+        )
+
+
+def test_a_malformed_bundle_document_is_refused_before_any_arm_runs(
+    tmp_path, monkeypatch
+) -> None:
+    """오타난 번들은 몇 시간짜리 런 뒤가 아니라 **시작 전에** 죽는다."""
+    from auto_trade.replay.bundle import BundleDocumentError
+
+    returns = _series([0.01, 0.02, 0.03])
+    _patch_arms(
+        monkeypatch,
+        _arm("A", source="tree-a", returns=returns),
+        _arm("B", source="tree-b", returns=returns),
+    )
+
+    with pytest.raises(BundleDocumentError):
+        run_experiment(
+            **_kwargs(tmp_path),
+            arm_a_bundle=_BASE_BUNDLE,
+            arm_b_bundle={**_RELAXED_BUNDLE, "unknown_key": 1},
+        )
+
+
+def test_the_arm_script_hands_the_bundle_to_the_existing_run_replay_argument() -> None:
+    """드라이버 시그니처는 손대지 않는다 — 자식이 기존 ``bundle`` 인자를 구성한다."""
+    script = experiment_module._arm_script()
+
+    assert "from auto_trade.replay.bundle import bundle_from_document" in script
+    assert "bundle = None if document is None else bundle_from_document(document)" in script
+    assert "    bundle=bundle,\n" in script
+
+
+def test_the_assembly_smoke_assembles_the_arms_own_bundle() -> None:
+    """번들 축이 있으면 조립 스모크가 **그 번들의 조립**을 확인한다(범위 밖 다이얼 조기 거절)."""
+    smoke = experiment_module._ASSEMBLY_SMOKE
+
+    assert "strategy_ids=(bundle.strategy_id,)" in smoke
+    assert "parameter_overrides=bundle.parameter_overrides" in smoke
+    assert "force_state=bundle.force_state" in smoke
+
+
+def test_the_cli_reads_a_bundle_file_or_declares_no_axis(tmp_path) -> None:
+    import json
+
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(_RELAXED_BUNDLE), encoding="utf-8")
+
+    assert experiment_module._bundle_document(None) is None
+    assert experiment_module._bundle_document(str(path)) == _RELAXED_BUNDLE
+
+
+# ── 동일성은 라벨이 아니라 거동 축으로 (opus 검수 S2, 2026-09-09) ─────────────────
+def test_a_bundle_that_only_renames_the_same_behaviour_is_not_a_second_arm(
+    tmp_path, monkeypatch
+) -> None:
+    """이름만 다른 두 번들은 A/B 가 아니다 — Δℓ≡0 성적표를 정당한 대조로 통과시키지 않는다.
+
+    ``bundle_id`` 는 identity 축(런 저장소를 가르는 라벨)이라 ``digest`` 에는 남아야 하지만,
+    "두 팔이 실제로 다른 것을 재는가"는 **거동 축**(전략·오버라이드·강제 상태·매뉴얼)의 질문이다.
+    """
+    relabelled = {**_BASE_BUNDLE, "bundle_id": "l3-base-copy", "notes": "이름만 다르다"}
+    assert _bundle_digest(_BASE_BUNDLE) != _bundle_digest(relabelled)  # 라벨은 identity 축
+
+    returns = _series([0.01, 0.02, 0.03])
+    _patch_arms(
+        monkeypatch,
+        ArmResult(
+            **{
+                **_arm("A", source="same-tree", returns=returns).__dict__,
+                "bundle_id": "l3-base",
+                "bundle_digest": _bundle_digest(_BASE_BUNDLE),
+            }
+        ),
+        ArmResult(
+            **{
+                **_arm("B", source="same-tree", returns=returns).__dict__,
+                "bundle_id": "l3-base-copy",
+                "bundle_digest": _bundle_digest(relabelled),
+            }
+        ),
+    )
+
+    with pytest.raises(ExperimentRefused, match="same bundle"):
+        run_experiment(
+            **_kwargs(tmp_path),
+            arm_a_bundle=_BASE_BUNDLE,
+            arm_b_bundle=relabelled,
+        )
+
+
+def test_the_behaviour_digest_ignores_the_label_but_not_the_dials() -> None:
+    """거동 축 digest 의 계약: 라벨·메모는 빼고 전략·오버라이드·강제 상태·매뉴얼은 넣는다."""
+    from auto_trade.replay.bundle import bundle_from_document
+
+    base = bundle_from_document(_BASE_BUNDLE)
+    relabelled = bundle_from_document(
+        {**_BASE_BUNDLE, "bundle_id": "another-name", "notes": "메모"}
+    )
+    relaxed = bundle_from_document(_RELAXED_BUNDLE)
+    restated = bundle_from_document({**_BASE_BUNDLE, "force_state": "passive_observe"})
+
+    assert base.behavior_digest == relabelled.behavior_digest
+    assert base.digest != relabelled.digest  # identity 는 여전히 라벨을 센다
+    assert base.behavior_digest != relaxed.behavior_digest
+    assert base.behavior_digest != restated.behavior_digest
+
+
+def test_the_trial_row_keys_on_the_behaviour_axis_not_the_label(
+    tmp_path, monkeypatch
+) -> None:
+    """계보 trial 키의 번들 축 = 거동 digest — 이름만 바꾼 반복 시험이 새 행으로 늘지 않는다."""
+    from auto_trade.replay.bundle import bundle_from_document
+
+    returns = _series([0.01, 0.02, 0.03])
+    _patch_arms(
+        monkeypatch,
+        ArmResult(
+            **{
+                **_arm("A", source="tree-a", returns=returns).__dict__,
+                "bundle_digest": _bundle_digest(_BASE_BUNDLE),
+            }
+        ),
+        ArmResult(
+            **{
+                **_arm("B", source="tree-b", returns=returns).__dict__,
+                "bundle_digest": _bundle_digest(_RELAXED_BUNDLE),
+            }
+        ),
+    )
+    ledger = _RecordingLedger()
+
+    run_experiment(
+        **_kwargs(tmp_path, ledger),
+        arm_a_bundle=_BASE_BUNDLE,
+        arm_b_bundle=_RELAXED_BUNDLE,
+    )
+
+    behaviour = bundle_from_document(_BASE_BUNDLE).behavior_digest
+    assert any(behaviour[:12] in trial.hypothesis for trial in ledger.trials)
+
+
+def test_an_arm_report_without_a_bundle_block_is_read_as_no_axis_not_refused(
+    tmp_path,
+) -> None:
+    """옛 판 리포트(번들 블록 없음)를 팔로 써도 완주 뒤 거절되지 않는다 — 축 없음 = ``""``."""
+    payload = {
+        "report": {
+            "run_id": "replay-old",
+            "runtime_source_digest": "code-old",
+            "config_digest": "config-1",
+            "dataset": {
+                "digest": "universe-1",
+                "window_start": "2026-06-01T00:00:00+00:00",
+                "window_end": "2026-06-05T00:00:00+00:00",
+            },
+            "review": {"evaluation_mode": "research_replay"},
+            "time_axis": {"planned_total": 300},
+            "funnel": {"scan_errors": 0},
+        },
+        "daily_equity": {"days": [{"day": "2026-06-01", "log_return": 0.01}]},
+    }
+
+    result = experiment_module._arm_result("A", tmp_path / "a", payload)
+
+    assert (result.bundle_id, result.bundle_digest) == ("", "")
+    assert result.n_days == 1

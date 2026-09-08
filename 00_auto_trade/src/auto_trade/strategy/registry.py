@@ -9,9 +9,6 @@ from typing import Tuple
 from auto_trade.strategy.spec import StrategyFamily, StrategySpec, StrategyState
 
 
-_FAMILY_VALUES = frozenset(item.value for item in StrategyFamily)
-
-
 @dataclass(frozen=True)
 class StrategyRegistry:
     specs: Tuple[StrategySpec, ...]
@@ -96,10 +93,18 @@ class StrategyRegistry:
         조용한 빈 결과가 아니라 즉시 실패다 — 오타 하나가 "그 패밀리엔 무기가 없다"로 둔갑하면
         패밀리 감사가 통째로 거짓이 된다.
         """
-        value = family.value if isinstance(family, StrategyFamily) else str(family).strip()
-        if value not in _FAMILY_VALUES:
-            raise KeyError(f"unknown strategy family: {value!r}")
-        return tuple(spec for spec in self.specs if spec.family == value)
+        if isinstance(family, StrategyFamily):
+            resolved = family
+        else:
+            try:
+                resolved = StrategyFamily(str(family).strip())
+            except ValueError:
+                raise KeyError(
+                    f"unknown strategy family: {str(family).strip()!r}"
+                ) from None
+        # ``spec.family`` 는 타입이다(S09 §2-5) — 도메인 밖 값은 승격되지 않으므로 멤버
+        # 동일성 비교가 곧 도메인 검사다.
+        return tuple(spec for spec in self.specs if spec.family is resolved)
 
     def require(self, strategy_id: str) -> StrategySpec:
         try:

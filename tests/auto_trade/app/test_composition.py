@@ -548,3 +548,53 @@ def test_weapon_import_lint_detects_dynamic_and_literal_cross_weapon_paths(
         "weapon_a/dynamic.py:auto_trade.weapons.weapon_b.evaluators",
         "weapon_a/dynamic.py:auto_trade.weapons.weapon_b.manifest",
     )
+
+
+# ── 조립이 detector 접근자 도메인을 본다 (S09 §2-3) ─────────────────────────────
+def test_parameter_overrides_outside_the_detector_bound_are_rejected_at_assembly() -> None:
+    """SPEC 에 있고 유한해도 detector 범위 밖이면 **조립에서** 죽는다.
+
+    종전에는 이 값이 조립을 통과해 런이 돌기 시작하고, 매 틱 전 셀이
+    ``DetectorConfigurationError`` 로 강등된 뒤 드라이버의 사후 게이트에서만 잡혔다 —
+    몇 시간짜리 런을 버린 뒤에야 오타를 아는 순서였다.
+    """
+    composition = _composition_module()
+    # L3 의 볼륨 비율 다이얼은 하한 1.0(포함) — 20% 완화(0.96)는 도메인 밖이다.
+    with pytest.raises(
+        composition.WeaponParameterOverrideError, match="outside the detector bound"
+    ):
+        composition.assemble_weapons(
+            strategy_ids=("L3_trendline_bounce_day",),
+            parameter_overrides={"trendline_volume_ratio": 0.96},
+        )
+    # 같은 다이얼의 5% 완화(1.14)는 도메인 안이라 조립된다.
+    assembly = composition.assemble_weapons(
+        strategy_ids=("L3_trendline_bounce_day",),
+        parameter_overrides={"trendline_volume_ratio": 1.14},
+    )
+    spec = assembly.strategy_registry.require("L3_trendline_bounce_day")
+    assert float(spec.parameters["trendline_volume_ratio"]) == 1.14
+
+
+def test_the_pre_assembly_override_gate_shares_the_bound_rule() -> None:
+    """``validate_parameter_overrides`` 도 같은 함수를 통과한다 — 두 경로의 이원화 금지."""
+    composition = _composition_module()
+    with pytest.raises(
+        composition.WeaponParameterOverrideError, match="outside the detector bound"
+    ):
+        composition.validate_parameter_overrides(
+            ("L3_trendline_bounce_day",), {"trendline_volume_ratio": 0.96}
+        )
+
+
+def test_integer_only_dials_reject_a_fractional_override_at_assembly() -> None:
+    """정수 접근자(``integer_parameter``)의 도메인도 조립이 본다."""
+    composition = _composition_module()
+    with pytest.raises(
+        composition.WeaponParameterOverrideError,
+        match="must be an integer|rejected by the weapon spec",
+    ):
+        composition.assemble_weapons(
+            strategy_ids=("L3_trendline_bounce_day",),
+            parameter_overrides={"trendline_volume_lookback": 20.5},
+        )

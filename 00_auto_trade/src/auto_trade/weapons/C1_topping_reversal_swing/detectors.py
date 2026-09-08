@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import ClassVar, Optional, Sequence
+from typing import ClassVar, Mapping, Optional, Sequence
 
 from auto_trade.levels.models import LevelRole
 from auto_trade.observe.models import (
@@ -25,15 +24,24 @@ from auto_trade.strategy.models import (
     SignalDetection,
 )
 from auto_trade.strategy.pattern_primitives import (
+    DOUBLE_PATTERN_REJECTS,
+    HEAD_SHOULDERS_REJECTS,
+    WEDGE_REJECTS,
+    DoublePatternSolution,
+    HeadShouldersSolution,
+    MirrorAxis,
+    MirrorReject,
     PatternGeometry,
     PatternLine,
     PatternLineRole,
     PatternPivot,
     PatternPivotKind,
-    fit_pattern_line,
-    pattern_apex_index,
+    WedgeSolution,
+    directional_prior_trend,
     pattern_config_fingerprint,
-    right_confirmed_pivots,
+    solve_double_pattern,
+    solve_head_shoulders,
+    solve_wedge,
     warmed_wilder_atr,
     wilder_lookback,
 )
@@ -243,49 +251,22 @@ def _common(context: DetectionContext):
     return fit, series[-1], atr, config, fingerprint
 
 
-def _prior_uptrend(
+def _prior_trend(
     fit: Sequence[CandleBar],
     formation_start_index: int,
     config: _Configuration,
     atr: float,
+    axis: MirrorAxis,
 ) -> bool:
-    end = max(1, formation_start_index)
-    start = end - config.prior_lookback
-    if start < 0:
-        return False
-    window = tuple(item.close for item in fit[start:end])
-    if len(window) < config.prior_lookback:
-        return False
-    rising_steps = sum(right > left for left, right in zip(window, window[1:]))
-    required_steps = math.ceil(
-        (len(window) - 1) * config.prior_directional_step_fraction
-    )
-    return (
-        window[-1] - window[0] >= config.prior_min_move_atr * atr
-        and rising_steps >= required_steps
-    )
-
-
-def _prior_downtrend(
-    fit: Sequence[CandleBar],
-    formation_start_index: int,
-    config: _Configuration,
-    atr: float,
-) -> bool:
-    end = max(1, formation_start_index)
-    start = end - config.prior_lookback
-    if start < 0:
-        return False
-    window = tuple(item.close for item in fit[start:end])
-    if len(window) < config.prior_lookback:
-        return False
-    falling_steps = sum(right < left for left, right in zip(window, window[1:]))
-    required_steps = math.ceil(
-        (len(window) - 1) * config.prior_directional_step_fraction
-    )
-    return (
-        window[0] - window[-1] >= config.prior_min_move_atr * atr
-        and falling_steps >= required_steps
+    """선행 추세 판정 — **반전형**이므로 천장형은 선행 상승을, 바닥형은 선행 하락을 요구한다."""
+    return directional_prior_trend(
+        fit,
+        formation_start_index,
+        rising=axis is MirrorAxis.BEARISH,
+        lookback=config.prior_lookback,
+        min_move_atr=config.prior_min_move_atr,
+        directional_step_fraction=config.prior_directional_step_fraction,
+        atr=atr,
     )
 
 
@@ -428,6 +409,269 @@ def _emit(
     )
 
 
+# 커널의 중립 reject key → 이 detector 의 census 가드 코드명. 코드명은 성과·근접실패 계보의
+# 키이므로 **무기 파일에 남는다**(S08 §2 동결) — 커널은 코드명을 모르고, 매핑이 커널의
+# ``*_REJECTS`` 전량을 덮는지는 테스트가 잠근다(누락 = KeyError 가 아니라 조립 전 실패).
+_DOUBLE_TOP_GUARDS: dict[str, str] = {
+    "pivots_insufficient": "pivot_highs_insufficient",
+    "separation_below_min": "pivot_separation_below_min",
+    "age_above_max": "pivot_age_above_max",
+    "pivots_not_equal": "pivots_not_equal_within_tolerance",
+    "no_prior_trend": "no_prior_uptrend",
+    "no_break": "no_neckline_breakdown",
+}
+_DOUBLE_BOTTOM_GUARDS: dict[str, str] = {
+    "pivots_insufficient": "pivot_lows_insufficient",
+    "separation_below_min": "pivot_separation_below_min",
+    "age_above_max": "pivot_age_above_max",
+    "pivots_not_equal": "pivots_not_equal_within_tolerance",
+    "no_prior_trend": "no_prior_downtrend",
+    "no_break": "no_neckline_breakout",
+}
+_HEAD_SHOULDERS_GUARDS: dict[str, str] = {
+    "pivots_insufficient": "pivot_highs_insufficient",
+    "separation_below_min": "shoulder_separation_below_min",
+    "age_above_max": "shoulder_age_above_max",
+    "head_not_beyond_shoulders": "head_not_above_shoulders",
+    "shoulders_not_level": "shoulders_not_level_within_tolerance",
+    "no_prior_trend": "no_prior_uptrend",
+    "no_break": "no_neckline_breakdown",
+}
+_INVERSE_HEAD_SHOULDERS_GUARDS: dict[str, str] = {
+    "pivots_insufficient": "pivot_lows_insufficient",
+    "separation_below_min": "shoulder_separation_below_min",
+    "age_above_max": "shoulder_age_above_max",
+    "head_not_beyond_shoulders": "head_not_below_shoulders",
+    "shoulders_not_level": "shoulders_not_level_within_tolerance",
+    "no_prior_trend": "no_prior_downtrend",
+    "no_break": "no_neckline_breakout",
+}
+_RISING_WEDGE_GUARDS: dict[str, str] = {
+    "pivots_insufficient": "wedge_pivots_insufficient",
+    "line_unavailable": "wedge_line_unavailable",
+    "no_wedge_slope": "no_rising_wedge_slope",
+    "apex_missing": "apex_missing",
+    "apex_behind_confirmation": "apex_behind_confirmation",
+    "apex_beyond_horizon": "apex_beyond_horizon",
+    "no_break": "no_neckline_breakdown",
+    "lines_crossed": "wedge_lines_crossed",
+    "no_prior_trend": "no_prior_uptrend",
+}
+_FALLING_WEDGE_GUARDS: dict[str, str] = {
+    "pivots_insufficient": "wedge_pivots_insufficient",
+    "line_unavailable": "wedge_line_unavailable",
+    "no_wedge_slope": "no_falling_wedge_slope",
+    "apex_missing": "apex_missing",
+    "apex_behind_confirmation": "apex_behind_confirmation",
+    "apex_beyond_horizon": "apex_beyond_horizon",
+    "no_break": "no_neckline_breakout",
+    "lines_crossed": "wedge_lines_crossed",
+    "no_prior_trend": "no_prior_downtrend",
+}
+
+#: (detector_id → 매핑, 커널 key 집합) — 전수성 계약의 SSOT (테스트가 읽는다).
+MIRROR_GUARD_MAPS: tuple[tuple[str, dict[str, str], frozenset[str]], ...] = (
+    ("c1_double_top_structure", _DOUBLE_TOP_GUARDS, DOUBLE_PATTERN_REJECTS),
+    ("c1_double_bottom_structure", _DOUBLE_BOTTOM_GUARDS, DOUBLE_PATTERN_REJECTS),
+    ("c1_head_shoulders_structure", _HEAD_SHOULDERS_GUARDS, HEAD_SHOULDERS_REJECTS),
+    (
+        "c1_inverse_head_shoulders_structure",
+        _INVERSE_HEAD_SHOULDERS_GUARDS,
+        HEAD_SHOULDERS_REJECTS,
+    ),
+    ("c1_rising_wedge_structure", _RISING_WEDGE_GUARDS, WEDGE_REJECTS),
+    ("c1_falling_wedge_structure", _FALLING_WEDGE_GUARDS, WEDGE_REJECTS),
+)
+
+
+def _reject(
+    context: DetectionContext, guards: Mapping[str, str], reject: MirrorReject
+) -> None:
+    """커널의 중립 key 를 이 무기의 census 코드로 옮겨 기권한다 (마진은 그대로 탄다)."""
+    return abstain(context, guards[reject.key], margin=reject.margin)
+
+
+def _solve_double(
+    context: DetectionContext, axis: MirrorAxis
+) -> tuple[object, ...] | None:
+    common = _common(context)
+    if common is None:
+        return None
+    fit, trigger, atr, config, config_fingerprint = common
+    outcome = solve_double_pattern(
+        fit,
+        trigger,
+        axis=axis,
+        atr=atr,
+        formation_lookback=config.formation_lookback,
+        pivot_width=config.pivot_width,
+        min_separation=config.double_min_separation,
+        max_age=config.double_max_age,
+        tolerance_atr=config.double_tolerance_atr,
+        tolerance_fraction=config.double_tolerance_fraction,
+        neckline_tolerance_atr=config.neckline_tolerance_atr,
+        prior_trend=lambda index: _prior_trend(fit, index, config, atr, axis),
+    )
+    return fit, trigger, atr, config, config_fingerprint, outcome
+
+
+def _solve_head_shoulders(
+    context: DetectionContext, axis: MirrorAxis
+) -> tuple[object, ...] | None:
+    common = _common(context)
+    if common is None:
+        return None
+    fit, trigger, atr, config, config_fingerprint = common
+    outcome = solve_head_shoulders(
+        fit,
+        trigger,
+        axis=axis,
+        atr=atr,
+        formation_lookback=config.formation_lookback,
+        pivot_width=config.pivot_width,
+        min_separation=config.head_min_separation,
+        max_age=config.head_max_age,
+        head_margin_atr=config.head_margin_atr,
+        shoulder_tolerance_atr=config.shoulder_tolerance_atr,
+        shoulder_tolerance_fraction=config.shoulder_tolerance_fraction,
+        neckline_tolerance_atr=config.neckline_tolerance_atr,
+        prior_trend=lambda index: _prior_trend(fit, index, config, atr, axis),
+    )
+    return fit, trigger, atr, config, config_fingerprint, outcome
+
+
+def _solve_wedge(context: DetectionContext, axis: MirrorAxis) -> tuple[object, ...] | None:
+    common = _common(context)
+    if common is None:
+        return None
+    fit, trigger, atr, config, config_fingerprint = common
+    outcome = solve_wedge(
+        fit,
+        trigger,
+        axis=axis,
+        atr=atr,
+        formation_lookback=config.formation_lookback,
+        pivot_width=config.pivot_width,
+        slope_threshold_atr=config.wedge_slope_threshold_atr,
+        apex_max_horizon_bars=config.apex_max_horizon_bars,
+        neckline_tolerance_atr=config.neckline_tolerance_atr,
+        prior_trend=lambda index: _prior_trend(fit, index, config, atr, axis),
+    )
+    return fit, trigger, atr, config, config_fingerprint, outcome
+
+
+def _double_geometry(
+    fit: Sequence[CandleBar],
+    trigger: CandleBar,
+    config: _Configuration,
+    config_fingerprint: str,
+    solution: DoublePatternSolution,
+    *,
+    axis: MirrorAxis,
+    atr: float,
+    pattern_type: str,
+) -> PatternGeometry:
+    pivots = (
+        solution.first,
+        _pivot_at(fit, solution.neckline_index, axis.counter_kind, config.pivot_width),
+        solution.second,
+    )
+    line = _scalar_line(
+        solution.neckline,
+        PatternLineRole.NECKLINE,
+        fit,
+        solution.first.source_index,
+        solution.line_tolerance,
+    )
+    return PatternGeometry(
+        pattern_type=pattern_type,
+        timeframe=Timeframe.M15,
+        pivots=pivots,
+        neckline=line,
+        upper_line=None,
+        lower_line=None,
+        apex_index=None,
+        formation_start=fit[solution.first.source_index].close_time,
+        formation_end=fit[-1].close_time,
+        break_bar_close_time=trigger.close_time,
+        atr_at_confirmation=atr,
+        config_fingerprint=config_fingerprint,
+    )
+
+
+def _head_shoulders_geometry(
+    fit: Sequence[CandleBar],
+    trigger: CandleBar,
+    config: _Configuration,
+    config_fingerprint: str,
+    solution: HeadShouldersSolution,
+    *,
+    axis: MirrorAxis,
+    atr: float,
+    pattern_type: str,
+) -> PatternGeometry:
+    first_index, second_index = solution.counter_indices
+    pivots = (
+        solution.left,
+        _pivot_at(fit, first_index, axis.counter_kind, config.pivot_width),
+        solution.head,
+        _pivot_at(fit, second_index, axis.counter_kind, config.pivot_width),
+        solution.right,
+    )
+    line = _scalar_line(
+        solution.neckline,
+        PatternLineRole.NECKLINE,
+        fit,
+        solution.left.source_index,
+        solution.line_tolerance,
+    )
+    return PatternGeometry(
+        pattern_type=pattern_type,
+        timeframe=Timeframe.M15,
+        pivots=pivots,
+        neckline=line,
+        upper_line=None,
+        lower_line=None,
+        apex_index=None,
+        formation_start=fit[solution.left.source_index].close_time,
+        formation_end=fit[-1].close_time,
+        break_bar_close_time=trigger.close_time,
+        atr_at_confirmation=atr,
+        config_fingerprint=config_fingerprint,
+    )
+
+
+def _wedge_geometry(
+    fit: Sequence[CandleBar],
+    trigger: CandleBar,
+    config_fingerprint: str,
+    solution: WedgeSolution,
+    *,
+    axis: MirrorAxis,
+    atr: float,
+    pattern_type: str,
+) -> PatternGeometry:
+    return PatternGeometry(
+        pattern_type=pattern_type,
+        timeframe=Timeframe.M15,
+        pivots=tuple(
+            sorted(
+                solution.highs + solution.lows,
+                key=lambda item: (item.source_index, item.kind.value),
+            )
+        ),
+        neckline=axis.boundary_line(solution.upper, solution.lower),
+        upper_line=solution.upper,
+        lower_line=solution.lower,
+        apex_index=solution.apex_index,
+        formation_start=fit[solution.formation_start_index].close_time,
+        formation_end=fit[-1].close_time,
+        break_bar_close_time=trigger.close_time,
+        atr_at_confirmation=atr,
+        config_fingerprint=config_fingerprint,
+    )
+
+
 @dataclass(frozen=True)
 class DoubleTopStructureDetector:
     produced_anchor_kinds: ClassVar[frozenset[str]] = frozenset(
@@ -438,91 +682,32 @@ class DoubleTopStructureDetector:
     evidence_group: EvidenceGroup = EvidenceGroup.STRUCTURE
 
     def evaluate(self, context: DetectionContext) -> SignalDetection | None:
-        common = _common(context)
-        if common is None:
+        solved = _solve_double(context, MirrorAxis.BEARISH)
+        if solved is None:
             return None
-        fit, trigger, atr, config, config_fingerprint = common
-        start = max(0, len(fit) - config.formation_lookback)
-        highs = right_confirmed_pivots(
-            fit,
-            PatternPivotKind.HIGH,
-            config.pivot_width,
-            start_index=start,
-        )
-        if len(highs) < 2:
-            return abstain(context, "pivot_highs_insufficient")
-        first, second = highs[-2:]
-        pivot_separation = second.source_index - first.source_index
-        pivot_age = len(fit) - 1 - second.source_index
-        if (
-            pivot_separation < config.double_min_separation
-            or pivot_age > config.double_max_age
-        ):
-            return abstain(
-                context,
-                "pivot_separation_below_min"
-                if pivot_separation < config.double_min_separation
-                else "pivot_age_above_max",
-                margin=(
-                    (
-                        pivot_separation / config.double_min_separation
-                        if config.double_min_separation > 0
-                        else None
-                    )
-                    if pivot_separation < config.double_min_separation
-                    else (
-                        config.double_max_age / pivot_age if pivot_age > 0 else None
-                    )
-                ),
-            )
-        tolerance = max(
-            config.double_tolerance_atr * atr,
-            config.double_tolerance_fraction * second.price,
-        )
-        pivot_gap = abs(first.price - second.price)
-        if pivot_gap > tolerance:
-            return abstain(
-                context,
-                "pivots_not_equal_within_tolerance",
-                margin=tolerance / pivot_gap if pivot_gap > 0 else None,
-            )
-        if not _prior_uptrend(fit, first.source_index, config, atr):
-            return abstain(context, "no_prior_uptrend")
-        neckline_index = min(
-            range(first.source_index, second.source_index + 1),
-            key=lambda index: fit[index].low,
-        )
-        neckline = fit[neckline_index].low
-        line_tolerance = config.neckline_tolerance_atr * atr
-        if trigger.close >= neckline - line_tolerance:
-            return abstain(context, "no_neckline_breakdown")
-        invalidation = max(first.price, second.price)
-        height = invalidation - neckline
-        if height <= 0 or neckline - height <= 0:
+        fit, trigger, atr, config, config_fingerprint, outcome = solved
+        if isinstance(outcome, MirrorReject):
+            return _reject(context, _DOUBLE_TOP_GUARDS, outcome)
+        height = outcome.height
+        if height <= 0 or outcome.neckline - height <= 0:
             return abstain(context, "pattern_height_nonpositive")
-        pivots = (first, _pivot_at(fit, neckline_index, PatternPivotKind.LOW, config.pivot_width), second)
-        line = _scalar_line(neckline, PatternLineRole.NECKLINE, fit, first.source_index, line_tolerance)
-        geometry = PatternGeometry(
+        geometry = _double_geometry(
+            fit,
+            trigger,
+            config,
+            config_fingerprint,
+            outcome,
+            axis=MirrorAxis.BEARISH,
+            atr=atr,
             pattern_type="double_top",
-            timeframe=Timeframe.M15,
-            pivots=pivots,
-            neckline=line,
-            upper_line=None,
-            lower_line=None,
-            apex_index=None,
-            formation_start=fit[first.source_index].close_time,
-            formation_end=fit[-1].close_time,
-            break_bar_close_time=trigger.close_time,
-            atr_at_confirmation=atr,
-            config_fingerprint=config_fingerprint,
         )
         anchors = _anchors(
             context,
             geometry,
-            neckline_value=neckline,
-            invalidation_value=invalidation,
-            tolerance=line_tolerance,
-            measured_value=neckline - height,
+            neckline_value=outcome.neckline,
+            invalidation_value=outcome.invalidation,
+            tolerance=outcome.line_tolerance,
+            measured_value=outcome.neckline - height,
             ttl_seconds=config.anchor_ttl_seconds,
         )
         return _emit(context, self.detector_id, geometry, anchors, config)
@@ -536,124 +721,32 @@ class HeadShouldersStructureDetector:
     evidence_group: EvidenceGroup = EvidenceGroup.STRUCTURE
 
     def evaluate(self, context: DetectionContext) -> SignalDetection | None:
-        common = _common(context)
-        if common is None:
+        solved = _solve_head_shoulders(context, MirrorAxis.BEARISH)
+        if solved is None:
             return None
-        fit, trigger, atr, config, config_fingerprint = common
-        start = max(0, len(fit) - config.formation_lookback)
-        highs = right_confirmed_pivots(
-            fit,
-            PatternPivotKind.HIGH,
-            config.pivot_width,
-            start_index=start,
-        )
-        if len(highs) < 3:
-            return abstain(context, "pivot_highs_insufficient")
-        left, head, right = highs[-3:]
-        left_gap = head.source_index - left.source_index
-        right_gap = right.source_index - head.source_index
-        shoulder_age = len(fit) - 1 - right.source_index
-        if (
-            left_gap < config.head_min_separation
-            or right_gap < config.head_min_separation
-            or shoulder_age > config.head_max_age
-        ):
-            separation_below_min = (
-                left_gap < config.head_min_separation
-                or right_gap < config.head_min_separation
-            )
-            return abstain(
-                context,
-                "shoulder_separation_below_min"
-                if separation_below_min
-                else "shoulder_age_above_max",
-                margin=(
-                    (
-                        min(left_gap, right_gap) / config.head_min_separation
-                        if config.head_min_separation > 0
-                        else None
-                    )
-                    if separation_below_min
-                    else (
-                        config.head_max_age / shoulder_age
-                        if shoulder_age > 0
-                        else None
-                    )
-                ),
-            )
-        head_margin = config.head_margin_atr * atr
-        if not (
-            head.price > left.price + head_margin
-            and head.price > right.price + head_margin
-        ):
-            return abstain(
-                context,
-                "head_not_above_shoulders",
-                margin=(
-                    (head.price - max(left.price, right.price)) / head_margin
-                    if head_margin > 0
-                    else None
-                ),
-            )
-        shoulder_tolerance = max(
-            config.shoulder_tolerance_atr * atr,
-            config.shoulder_tolerance_fraction * head.price,
-        )
-        shoulder_gap = abs(left.price - right.price)
-        if shoulder_gap > shoulder_tolerance:
-            return abstain(
-                context,
-                "shoulders_not_level_within_tolerance",
-                margin=(
-                    shoulder_tolerance / shoulder_gap if shoulder_gap > 0 else None
-                ),
-            )
-        if not _prior_uptrend(fit, left.source_index, config, atr):
-            return abstain(context, "no_prior_uptrend")
-        trough1_index = min(
-            range(left.source_index, head.source_index + 1),
-            key=lambda index: fit[index].low,
-        )
-        trough2_index = min(
-            range(head.source_index, right.source_index + 1),
-            key=lambda index: fit[index].low,
-        )
-        neckline = (fit[trough1_index].low + fit[trough2_index].low) / 2.0
-        line_tolerance = config.neckline_tolerance_atr * atr
-        if trigger.close >= neckline - line_tolerance:
-            return abstain(context, "no_neckline_breakdown")
-        height = head.price - neckline
-        if height <= 0 or neckline - height <= 0:
+        fit, trigger, atr, config, config_fingerprint, outcome = solved
+        if isinstance(outcome, MirrorReject):
+            return _reject(context, _HEAD_SHOULDERS_GUARDS, outcome)
+        height = outcome.height
+        if height <= 0 or outcome.neckline - height <= 0:
             return abstain(context, "pattern_height_nonpositive")
-        pivots = (
-            left,
-            _pivot_at(fit, trough1_index, PatternPivotKind.LOW, config.pivot_width),
-            head,
-            _pivot_at(fit, trough2_index, PatternPivotKind.LOW, config.pivot_width),
-            right,
-        )
-        line = _scalar_line(neckline, PatternLineRole.NECKLINE, fit, left.source_index, line_tolerance)
-        geometry = PatternGeometry(
+        geometry = _head_shoulders_geometry(
+            fit,
+            trigger,
+            config,
+            config_fingerprint,
+            outcome,
+            axis=MirrorAxis.BEARISH,
+            atr=atr,
             pattern_type="head_shoulders",
-            timeframe=Timeframe.M15,
-            pivots=pivots,
-            neckline=line,
-            upper_line=None,
-            lower_line=None,
-            apex_index=None,
-            formation_start=fit[left.source_index].close_time,
-            formation_end=fit[-1].close_time,
-            break_bar_close_time=trigger.close_time,
-            atr_at_confirmation=atr,
-            config_fingerprint=config_fingerprint,
         )
         anchors = _anchors(
             context,
             geometry,
-            neckline_value=neckline,
-            invalidation_value=right.price,
-            tolerance=line_tolerance,
-            measured_value=neckline - height,
+            neckline_value=outcome.neckline,
+            invalidation_value=outcome.right.price,
+            tolerance=outcome.line_tolerance,
+            measured_value=outcome.neckline - height,
             ttl_seconds=config.anchor_ttl_seconds,
         )
         return _emit(context, self.detector_id, geometry, anchors, config)
@@ -669,118 +762,31 @@ class RisingWedgeStructureDetector:
     evidence_group: EvidenceGroup = EvidenceGroup.STRUCTURE
 
     def evaluate(self, context: DetectionContext) -> SignalDetection | None:
-        common = _common(context)
-        if common is None:
+        solved = _solve_wedge(context, MirrorAxis.BEARISH)
+        if solved is None:
             return None
-        fit, trigger, atr, config, config_fingerprint = common
-        start = max(0, len(fit) - config.formation_lookback)
-        highs = right_confirmed_pivots(
+        fit, trigger, atr, config, config_fingerprint, outcome = solved
+        if isinstance(outcome, MirrorReject):
+            return _reject(context, _RISING_WEDGE_GUARDS, outcome)
+        geometry = _wedge_geometry(
             fit,
-            PatternPivotKind.HIGH,
-            config.pivot_width,
-            start_index=start,
-        )
-        lows = right_confirmed_pivots(
-            fit,
-            PatternPivotKind.LOW,
-            config.pivot_width,
-            start_index=start,
-        )
-        if len(highs) < 3 or len(lows) < 3:
-            return abstain(context, "wedge_pivots_insufficient")
-        highs = highs[-4:]
-        lows = lows[-4:]
-        line_tolerance = config.neckline_tolerance_atr * atr
-        upper = fit_pattern_line(
-            highs,
-            PatternLineRole.RESISTANCE,
-            fit_start=fit[start].close_time,
-            fit_end=fit[-1].close_time,
-            tolerance_price=line_tolerance,
-            confirmation_index=len(fit),
-        )
-        lower = fit_pattern_line(
-            lows,
-            PatternLineRole.SUPPORT,
-            fit_start=fit[start].close_time,
-            fit_end=fit[-1].close_time,
-            tolerance_price=line_tolerance,
-            confirmation_index=len(fit),
-        )
-        if upper is None or lower is None:
-            return abstain(context, "wedge_line_unavailable")
-        threshold = config.wedge_slope_threshold_atr * atr
-        if not (
-            upper.slope_per_bar > threshold
-            and lower.slope_per_bar > threshold
-            and lower.slope_per_bar > upper.slope_per_bar
-        ):
-            # only the slope dial carries a ratio (the line ORDERING does not); when both lines
-            # miss it the binding (smallest) ratio is reported
-            slope_ratios = [
-                slope / threshold
-                for slope in (upper.slope_per_bar, lower.slope_per_bar)
-                if threshold > 0 and slope <= threshold
-            ]
-            return abstain(
-                context,
-                "no_rising_wedge_slope",
-                margin=min(slope_ratios) if slope_ratios else None,
-            )
-        apex = pattern_apex_index(upper, lower)
-        apex_horizon_limit = len(fit) - 1 + config.apex_max_horizon_bars
-        if apex is None or apex <= len(fit) - 1 or apex > apex_horizon_limit:
-            # the lines never converge, or converge behind the confirmation bar / beyond the horizon dial
-            # only the horizon dial carries a ratio; the other two causes are absences
-            apex_distance = apex - (len(fit) - 1) if apex is not None else 0.0
-            return abstain(
-                context,
-                "apex_missing"
-                if apex is None
-                else "apex_behind_confirmation"
-                if apex <= len(fit) - 1
-                else "apex_beyond_horizon",
-                margin=(
-                    config.apex_max_horizon_bars / apex_distance
-                    if apex is not None
-                    and apex > apex_horizon_limit
-                    and apex_distance > 0
-                    else None
-                ),
-            )
-        support_at_break = lower.value_at(len(fit))
-        upper_at_break = upper.value_at(len(fit))
-        if trigger.close >= support_at_break - line_tolerance:
-            return abstain(context, "no_neckline_breakdown")
-        if upper_at_break <= support_at_break:
-            return abstain(context, "wedge_lines_crossed")
-        formation_start_index = min(highs[0].source_index, lows[0].source_index)
-        if not _prior_uptrend(fit, formation_start_index, config, atr):
-            return abstain(context, "no_prior_uptrend")
-        geometry = PatternGeometry(
+            trigger,
+            config_fingerprint,
+            outcome,
+            axis=MirrorAxis.BEARISH,
+            atr=atr,
             pattern_type="rising_wedge",
-            timeframe=Timeframe.M15,
-            pivots=tuple(sorted(highs + lows, key=lambda item: (item.source_index, item.kind.value))),
-            neckline=lower,
-            upper_line=upper,
-            lower_line=lower,
-            apex_index=apex,
-            formation_start=fit[formation_start_index].close_time,
-            formation_end=fit[-1].close_time,
-            break_bar_close_time=trigger.close_time,
-            atr_at_confirmation=atr,
-            config_fingerprint=config_fingerprint,
         )
         anchors = _anchors(
             context,
             geometry,
-            neckline_value=support_at_break,
+            neckline_value=outcome.boundary_at_break,
             # SHORT invalidation = recovery of the upper wedge line (reaction
             # high), not the broken support — mirrors H&S right-shoulder
             # invalidation (판정 3). Using support here put the hard stop just
             # above the breakdown, killing normal retests (grok S1, slice 16).
-            invalidation_value=upper_at_break,
-            tolerance=line_tolerance,
+            invalidation_value=outcome.counter_at_break,
+            tolerance=outcome.line_tolerance,
             measured_value=None,
             ttl_seconds=config.anchor_ttl_seconds,
         )
@@ -799,94 +805,32 @@ class DoubleBottomStructureDetector:
     evidence_group: EvidenceGroup = EvidenceGroup.STRUCTURE
 
     def evaluate(self, context: DetectionContext) -> SignalDetection | None:
-        common = _common(context)
-        if common is None:
+        solved = _solve_double(context, MirrorAxis.BULLISH)
+        if solved is None:
             return None
-        fit, trigger, atr, config, config_fingerprint = common
-        start = max(0, len(fit) - config.formation_lookback)
-        lows = right_confirmed_pivots(
-            fit, PatternPivotKind.LOW, config.pivot_width, start_index=start
-        )
-        if len(lows) < 2:
-            return abstain(context, "pivot_lows_insufficient")
-        first, second = lows[-2:]
-        pivot_separation = second.source_index - first.source_index
-        pivot_age = len(fit) - 1 - second.source_index
-        if (
-            pivot_separation < config.double_min_separation
-            or pivot_age > config.double_max_age
-        ):
-            return abstain(
-                context,
-                "pivot_separation_below_min"
-                if pivot_separation < config.double_min_separation
-                else "pivot_age_above_max",
-                margin=(
-                    (
-                        pivot_separation / config.double_min_separation
-                        if config.double_min_separation > 0
-                        else None
-                    )
-                    if pivot_separation < config.double_min_separation
-                    else (
-                        config.double_max_age / pivot_age if pivot_age > 0 else None
-                    )
-                ),
-            )
-        tolerance = max(
-            config.double_tolerance_atr * atr,
-            config.double_tolerance_fraction * second.price,
-        )
-        pivot_gap = abs(first.price - second.price)
-        if pivot_gap > tolerance:
-            return abstain(
-                context,
-                "pivots_not_equal_within_tolerance",
-                margin=tolerance / pivot_gap if pivot_gap > 0 else None,
-            )
-        if not _prior_downtrend(fit, first.source_index, config, atr):
-            return abstain(context, "no_prior_downtrend")
-        neckline_index = max(
-            range(first.source_index, second.source_index + 1),
-            key=lambda index: fit[index].high,
-        )
-        neckline = fit[neckline_index].high
-        line_tolerance = config.neckline_tolerance_atr * atr
-        if trigger.close <= neckline + line_tolerance:
-            return abstain(context, "no_neckline_breakout")
-        invalidation = min(first.price, second.price)
-        height = neckline - invalidation
+        fit, trigger, atr, config, config_fingerprint, outcome = solved
+        if isinstance(outcome, MirrorReject):
+            return _reject(context, _DOUBLE_BOTTOM_GUARDS, outcome)
+        height = outcome.height
         if height <= 0:
             return abstain(context, "pattern_height_nonpositive")
-        pivots = (
-            first,
-            _pivot_at(fit, neckline_index, PatternPivotKind.HIGH, config.pivot_width),
-            second,
-        )
-        line = _scalar_line(
-            neckline, PatternLineRole.NECKLINE, fit, first.source_index, line_tolerance
-        )
-        geometry = PatternGeometry(
+        geometry = _double_geometry(
+            fit,
+            trigger,
+            config,
+            config_fingerprint,
+            outcome,
+            axis=MirrorAxis.BULLISH,
+            atr=atr,
             pattern_type="double_bottom",
-            timeframe=Timeframe.M15,
-            pivots=pivots,
-            neckline=line,
-            upper_line=None,
-            lower_line=None,
-            apex_index=None,
-            formation_start=fit[first.source_index].close_time,
-            formation_end=fit[-1].close_time,
-            break_bar_close_time=trigger.close_time,
-            atr_at_confirmation=atr,
-            config_fingerprint=config_fingerprint,
         )
         anchors = _anchors(
             context,
             geometry,
-            neckline_value=neckline,
-            invalidation_value=invalidation,
-            tolerance=line_tolerance,
-            measured_value=neckline + height,
+            neckline_value=outcome.neckline,
+            invalidation_value=outcome.invalidation,
+            tolerance=outcome.line_tolerance,
+            measured_value=outcome.neckline + height,
             ttl_seconds=config.anchor_ttl_seconds,
             side=Side.LONG,
         )
@@ -895,6 +839,8 @@ class DoubleBottomStructureDetector:
 
 @dataclass(frozen=True)
 class InverseHeadShouldersStructureDetector:
+    """Price-axis mirror of :class:`HeadShouldersStructureDetector` for LONG reversals."""
+
     produced_anchor_kinds: ClassVar[frozenset[str]] = (
         DoubleTopStructureDetector.produced_anchor_kinds
     )
@@ -903,123 +849,32 @@ class InverseHeadShouldersStructureDetector:
     evidence_group: EvidenceGroup = EvidenceGroup.STRUCTURE
 
     def evaluate(self, context: DetectionContext) -> SignalDetection | None:
-        common = _common(context)
-        if common is None:
+        solved = _solve_head_shoulders(context, MirrorAxis.BULLISH)
+        if solved is None:
             return None
-        fit, trigger, atr, config, config_fingerprint = common
-        start = max(0, len(fit) - config.formation_lookback)
-        lows = right_confirmed_pivots(
-            fit, PatternPivotKind.LOW, config.pivot_width, start_index=start
-        )
-        if len(lows) < 3:
-            return abstain(context, "pivot_lows_insufficient")
-        left, head, right = lows[-3:]
-        left_gap = head.source_index - left.source_index
-        right_gap = right.source_index - head.source_index
-        shoulder_age = len(fit) - 1 - right.source_index
-        if (
-            left_gap < config.head_min_separation
-            or right_gap < config.head_min_separation
-            or shoulder_age > config.head_max_age
-        ):
-            separation_below_min = (
-                left_gap < config.head_min_separation
-                or right_gap < config.head_min_separation
-            )
-            return abstain(
-                context,
-                "shoulder_separation_below_min"
-                if separation_below_min
-                else "shoulder_age_above_max",
-                margin=(
-                    (
-                        min(left_gap, right_gap) / config.head_min_separation
-                        if config.head_min_separation > 0
-                        else None
-                    )
-                    if separation_below_min
-                    else (
-                        config.head_max_age / shoulder_age
-                        if shoulder_age > 0
-                        else None
-                    )
-                ),
-            )
-        head_margin = config.head_margin_atr * atr
-        if not (
-            head.price < left.price - head_margin
-            and head.price < right.price - head_margin
-        ):
-            return abstain(
-                context,
-                "head_not_below_shoulders",
-                margin=(
-                    (min(left.price, right.price) - head.price) / head_margin
-                    if head_margin > 0
-                    else None
-                ),
-            )
-        shoulder_tolerance = max(
-            config.shoulder_tolerance_atr * atr,
-            config.shoulder_tolerance_fraction * head.price,
-        )
-        shoulder_gap = abs(left.price - right.price)
-        if shoulder_gap > shoulder_tolerance:
-            return abstain(
-                context,
-                "shoulders_not_level_within_tolerance",
-                margin=(
-                    shoulder_tolerance / shoulder_gap if shoulder_gap > 0 else None
-                ),
-            )
-        if not _prior_downtrend(fit, left.source_index, config, atr):
-            return abstain(context, "no_prior_downtrend")
-        crest1_index = max(
-            range(left.source_index, head.source_index + 1),
-            key=lambda index: fit[index].high,
-        )
-        crest2_index = max(
-            range(head.source_index, right.source_index + 1),
-            key=lambda index: fit[index].high,
-        )
-        neckline = (fit[crest1_index].high + fit[crest2_index].high) / 2.0
-        line_tolerance = config.neckline_tolerance_atr * atr
-        if trigger.close <= neckline + line_tolerance:
-            return abstain(context, "no_neckline_breakout")
-        height = neckline - head.price
+        fit, trigger, atr, config, config_fingerprint, outcome = solved
+        if isinstance(outcome, MirrorReject):
+            return _reject(context, _INVERSE_HEAD_SHOULDERS_GUARDS, outcome)
+        height = outcome.height
         if height <= 0:
             return abstain(context, "pattern_height_nonpositive")
-        pivots = (
-            left,
-            _pivot_at(fit, crest1_index, PatternPivotKind.HIGH, config.pivot_width),
-            head,
-            _pivot_at(fit, crest2_index, PatternPivotKind.HIGH, config.pivot_width),
-            right,
-        )
-        line = _scalar_line(
-            neckline, PatternLineRole.NECKLINE, fit, left.source_index, line_tolerance
-        )
-        geometry = PatternGeometry(
+        geometry = _head_shoulders_geometry(
+            fit,
+            trigger,
+            config,
+            config_fingerprint,
+            outcome,
+            axis=MirrorAxis.BULLISH,
+            atr=atr,
             pattern_type="inverse_head_shoulders",
-            timeframe=Timeframe.M15,
-            pivots=pivots,
-            neckline=line,
-            upper_line=None,
-            lower_line=None,
-            apex_index=None,
-            formation_start=fit[left.source_index].close_time,
-            formation_end=fit[-1].close_time,
-            break_bar_close_time=trigger.close_time,
-            atr_at_confirmation=atr,
-            config_fingerprint=config_fingerprint,
         )
         anchors = _anchors(
             context,
             geometry,
-            neckline_value=neckline,
-            invalidation_value=right.price,
-            tolerance=line_tolerance,
-            measured_value=neckline + height,
+            neckline_value=outcome.neckline,
+            invalidation_value=outcome.right.price,
+            tolerance=outcome.line_tolerance,
+            measured_value=outcome.neckline + height,
             ttl_seconds=config.anchor_ttl_seconds,
             side=Side.LONG,
         )
@@ -1028,6 +883,8 @@ class InverseHeadShouldersStructureDetector:
 
 @dataclass(frozen=True)
 class FallingWedgeStructureDetector:
+    """Price-axis mirror of :class:`RisingWedgeStructureDetector` for LONG breakouts."""
+
     produced_anchor_kinds: ClassVar[frozenset[str]] = (
         RisingWedgeStructureDetector.produced_anchor_kinds
     )
@@ -1036,107 +893,27 @@ class FallingWedgeStructureDetector:
     evidence_group: EvidenceGroup = EvidenceGroup.STRUCTURE
 
     def evaluate(self, context: DetectionContext) -> SignalDetection | None:
-        common = _common(context)
-        if common is None:
+        solved = _solve_wedge(context, MirrorAxis.BULLISH)
+        if solved is None:
             return None
-        fit, trigger, atr, config, config_fingerprint = common
-        start = max(0, len(fit) - config.formation_lookback)
-        highs = right_confirmed_pivots(
-            fit, PatternPivotKind.HIGH, config.pivot_width, start_index=start
-        )[-4:]
-        lows = right_confirmed_pivots(
-            fit, PatternPivotKind.LOW, config.pivot_width, start_index=start
-        )[-4:]
-        if len(highs) < 3 or len(lows) < 3:
-            return abstain(context, "wedge_pivots_insufficient")
-        line_tolerance = config.neckline_tolerance_atr * atr
-        upper = fit_pattern_line(
-            highs,
-            PatternLineRole.RESISTANCE,
-            fit_start=fit[start].close_time,
-            fit_end=fit[-1].close_time,
-            tolerance_price=line_tolerance,
-            confirmation_index=len(fit),
-        )
-        lower = fit_pattern_line(
-            lows,
-            PatternLineRole.SUPPORT,
-            fit_start=fit[start].close_time,
-            fit_end=fit[-1].close_time,
-            tolerance_price=line_tolerance,
-            confirmation_index=len(fit),
-        )
-        if upper is None or lower is None:
-            return abstain(context, "wedge_line_unavailable")
-        threshold = config.wedge_slope_threshold_atr * atr
-        if not (
-            upper.slope_per_bar < -threshold
-            and lower.slope_per_bar < -threshold
-            and upper.slope_per_bar < lower.slope_per_bar
-        ):
-            # mirror of the rising wedge: the DESCENT rate is measured against the same dial
-            slope_ratios = [
-                -slope / threshold
-                for slope in (upper.slope_per_bar, lower.slope_per_bar)
-                if threshold > 0 and -slope <= threshold
-            ]
-            return abstain(
-                context,
-                "no_falling_wedge_slope",
-                margin=min(slope_ratios) if slope_ratios else None,
-            )
-        apex = pattern_apex_index(upper, lower)
-        apex_horizon_limit = len(fit) - 1 + config.apex_max_horizon_bars
-        if apex is None or apex <= len(fit) - 1 or apex > apex_horizon_limit:
-            # the lines never converge, or converge behind the confirmation bar / beyond the horizon dial
-            # only the horizon dial carries a ratio; the other two causes are absences
-            apex_distance = apex - (len(fit) - 1) if apex is not None else 0.0
-            return abstain(
-                context,
-                "apex_missing"
-                if apex is None
-                else "apex_behind_confirmation"
-                if apex <= len(fit) - 1
-                else "apex_beyond_horizon",
-                margin=(
-                    config.apex_max_horizon_bars / apex_distance
-                    if apex is not None
-                    and apex > apex_horizon_limit
-                    and apex_distance > 0
-                    else None
-                ),
-            )
-        resistance_at_break = upper.value_at(len(fit))
-        lower_at_break = lower.value_at(len(fit))
-        if trigger.close <= resistance_at_break + line_tolerance:
-            return abstain(context, "no_neckline_breakout")
-        if resistance_at_break <= lower_at_break:
-            return abstain(context, "wedge_lines_crossed")
-        formation_start_index = min(highs[0].source_index, lows[0].source_index)
-        if not _prior_downtrend(fit, formation_start_index, config, atr):
-            return abstain(context, "no_prior_downtrend")
-        geometry = PatternGeometry(
+        fit, trigger, atr, config, config_fingerprint, outcome = solved
+        if isinstance(outcome, MirrorReject):
+            return _reject(context, _FALLING_WEDGE_GUARDS, outcome)
+        geometry = _wedge_geometry(
+            fit,
+            trigger,
+            config_fingerprint,
+            outcome,
+            axis=MirrorAxis.BULLISH,
+            atr=atr,
             pattern_type="falling_wedge",
-            timeframe=Timeframe.M15,
-            pivots=tuple(
-                sorted(highs + lows, key=lambda item: (item.source_index, item.kind.value))
-            ),
-            neckline=upper,
-            upper_line=upper,
-            lower_line=lower,
-            apex_index=apex,
-            formation_start=fit[formation_start_index].close_time,
-            formation_end=fit[-1].close_time,
-            break_bar_close_time=trigger.close_time,
-            atr_at_confirmation=atr,
-            config_fingerprint=config_fingerprint,
         )
         anchors = _anchors(
             context,
             geometry,
-            neckline_value=resistance_at_break,
-            invalidation_value=lower_at_break,
-            tolerance=line_tolerance,
+            neckline_value=outcome.boundary_at_break,
+            invalidation_value=outcome.counter_at_break,
+            tolerance=outcome.line_tolerance,
             measured_value=None,
             ttl_seconds=config.anchor_ttl_seconds,
             side=Side.LONG,

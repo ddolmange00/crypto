@@ -405,3 +405,42 @@ def test_c2_reports_how_far_the_trend_strength_was_from_the_dial() -> None:
     absent = _guard_trace(bear, _context(_bear_flag(prior_downtrend=False)))
     assert absent.reason_for(bear.detector_id) == "no_prior_downtrend"
     assert absent.margin_for(bear.detector_id) is None
+
+
+# ── 미러 병합 계약 (S09) ─────────────────────────────────────────────────────────
+def test_every_mirror_guard_map_covers_the_shared_kernel_reject_vocabulary() -> None:
+    """공용 커널의 중립 reject key 전량이 이 무기의 census 코드로 옮겨지는지 — 전수성."""
+    from auto_trade.weapons.C2_bear_continuation_swing.detectors import (
+        MIRROR_GUARD_MAPS,
+    )
+
+    declared = {row[0] for row in MIRROR_GUARD_MAPS}
+    assert declared == {detector.detector_id for detector in WEAPON.detectors}
+    for detector_id, guards, kernel_keys in MIRROR_GUARD_MAPS:
+        assert set(guards) == set(kernel_keys), detector_id
+        assert all(code and code.strip() == code for code in guards.values()), detector_id
+
+
+@pytest.mark.parametrize(
+    ("detector", "series"),
+    (
+        (BearFlagStructureDetector(), _bear_flag()),
+        (BullFlagStructureDetector(), _reflect(_bear_flag())),
+        (DescendingTriangleStructureDetector(), _descending_triangle()),
+        (AscendingTriangleStructureDetector(), _reflect(_descending_triangle())),
+    ),
+)
+def test_emission_dials_are_read_after_the_guards_not_before(detector, series) -> None:
+    """``pattern_strength`` 판독은 **가드 뒤**여야 한다 — 병합이 그 순서를 앞당기지 않았음.
+
+    범위 밖 다이얼로도 **기권 프레임은 기권**해야 하고(설정 오류로 죽지 않는다), **발화
+    프레임은 죽어야** 한다(다이얼이 실제로 읽힌다는 증거 = 이 테스트가 공허하지 않다).
+    """
+    from auto_trade.strategy.detector import DetectorConfigurationError
+
+    out_of_bounds = {"pattern_strength": 1.5}
+    flat = _bars([100.0] * 64)
+
+    assert detector.evaluate(_context(flat, parameters=out_of_bounds)) is None
+    with pytest.raises(DetectorConfigurationError):
+        detector.evaluate(_context(series, parameters=out_of_bounds))

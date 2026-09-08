@@ -30,9 +30,6 @@ Evaluator = Callable[..., object]
 _LEVEL_SOURCED_ANCHOR_KINDS = frozenset(
     kind.value for kind in LevelKind
 ) - frozenset(kind.value for kind in AnchorKind)
-#: Invariant 9 의 패밀리 값 도메인. ``StrategySpec`` 은 ``family`` 를 정규화된 문자열로 굳히므로
-#: (str Enum 을 넘겨도 값 문자열이 남는다) 비교 대상도 값 집합이다.
-_STRATEGY_FAMILY_VALUES = frozenset(item.value for item in StrategyFamily)
 
 
 @dataclass(frozen=True)
@@ -376,7 +373,9 @@ def _collect_weapon_violations(manifest: WeaponManifest) -> Tuple[WeaponViolatio
         )
 
     if isinstance(spec, StrategySpec):
-        if spec.family not in _STRATEGY_FAMILY_VALUES:
+        # ``StrategySpec.__post_init__`` 이 도메인 안의 값을 ``StrategyFamily`` 로 승격하므로,
+        # 멤버가 아니라는 것은 곧 도메인 밖이라는 뜻이다(S09 §2-5 타입 승격).
+        if not isinstance(spec.family, StrategyFamily):
             violations.append(
                 _violation(
                     manifest,
@@ -409,6 +408,18 @@ def validate_weapon(manifest: WeaponManifest) -> None:
 
 
 def validate_arsenal(manifests: Iterable[WeaponManifest]) -> None:
+    """무기 단위 불변식(1~9)과 무기고 단위 유일성을 **발견된 무기고 전량**에 건다.
+
+    범위가 하나인 이유(2026-09-09 검수 S2): 조립은 ``StrategyRegistry(specs=발견 전량)`` 을
+    세우고(``app/composition.assemble_weapons``), 그 생성자는 ``strategy_id``/``blueprint_id``/
+    ``detector_id`` 유일성을 **전량에** 요구한다. 중복 검사를 "이번에 진입하는 무기"로 좁히면
+    무기고 검증은 통과하는데 네 줄 뒤 레지스트리가 ``ValueError`` 로 죽어 부팅 실패가 무기고
+    어휘(``WeaponInvariantError``) 밖으로 샌다. 계약은 하나다: **중복 id 는 꺼져 있어도 금지**.
+
+    상태와 무관한 것도 같은 이유다 — 무기 단위 불변식은 **선언**에 대한 검사이므로
+    ``DISABLED_MAINTENANCE`` 무기의 도메인 밖 family·근거 없는 evidence 상향·깨진 trigger
+    선언도 그 무기를 다시 켜는 날이 아니라 **부팅에서** 보여야 한다(S09 인계 #4).
+    """
     copied = tuple(manifests)
     if any(not isinstance(item, WeaponManifest) for item in copied):
         raise TypeError("arsenal must contain WeaponManifest values")

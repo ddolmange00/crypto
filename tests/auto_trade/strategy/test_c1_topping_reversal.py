@@ -471,3 +471,47 @@ def test_c1_reports_how_far_the_pivot_geometry_was_from_the_dial() -> None:
     absent = _guard_trace(detector, _context(_double_top(prior_uptrend=False)))
     assert absent.reason_for(detector.detector_id) == "no_prior_uptrend"
     assert absent.margin_for(detector.detector_id) is None
+
+
+# ── 미러 병합 계약 (S09) ─────────────────────────────────────────────────────────
+def test_every_mirror_guard_map_covers_the_shared_kernel_reject_vocabulary() -> None:
+    """공용 커널의 중립 reject key 전량이 이 무기의 census 코드로 옮겨지는지 — 전수성.
+
+    누락은 런타임 ``KeyError`` 가 되므로(그 프레임이 사유 없이 죽는다) 계약을 여기서 잠근다.
+    반대로 남는 키는 죽은 매핑이라 실제 커널 어휘와 갈라진 것이다.
+    """
+    from auto_trade.weapons.C1_topping_reversal_swing.detectors import MIRROR_GUARD_MAPS
+
+    declared = {row[0] for row in MIRROR_GUARD_MAPS}
+    assert declared == {detector.detector_id for detector in WEAPON.detectors}
+    for detector_id, guards, kernel_keys in MIRROR_GUARD_MAPS:
+        assert set(guards) == set(kernel_keys), detector_id
+        assert all(code and code.strip() == code for code in guards.values()), detector_id
+
+
+@pytest.mark.parametrize(
+    ("detector", "series"),
+    (
+        (DoubleTopStructureDetector(), _double_top()),
+        (DoubleBottomStructureDetector(), _reflect(_double_top())),
+        (HeadShouldersStructureDetector(), _head_shoulders()),
+        (InverseHeadShouldersStructureDetector(), _reflect(_head_shoulders())),
+        (RisingWedgeStructureDetector(), _rising_wedge()),
+        (FallingWedgeStructureDetector(), _reflect(_rising_wedge())),
+    ),
+)
+def test_emission_dials_are_read_after_the_guards_not_before(detector, series) -> None:
+    """``pattern_strength`` 판독은 **가드 뒤**여야 한다 — 병합이 그 순서를 앞당기지 않았음.
+
+    반례 계약(S08 Codex S2 회귀): 범위 밖 다이얼을 얹은 채 **기권하는** 프레임은 여전히
+    기권해야 한다(설정 오류로 죽지 않는다). 같은 다이얼로 **발화하는** 프레임은 죽어야
+    한다 — 그래야 이 테스트가 공허하지 않다(다이얼이 실제로 읽힌다는 증거).
+    """
+    from auto_trade.strategy.detector import DetectorConfigurationError
+
+    out_of_bounds = {"pattern_strength": 1.5}
+    flat = _bars([100.0] * 64)
+
+    assert detector.evaluate(_context(flat, parameters=out_of_bounds)) is None
+    with pytest.raises(DetectorConfigurationError):
+        detector.evaluate(_context(series, parameters=out_of_bounds))

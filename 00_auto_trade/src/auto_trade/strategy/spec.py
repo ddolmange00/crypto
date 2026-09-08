@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from types import MappingProxyType
@@ -298,6 +299,14 @@ class CandleRequirement:
             raise ValueError("candle freshness must be finite and non-negative")
 
 
+#: 도메인 안의 값 → 멤버. 여기 없는 값은 문자열로 남고 부팅 invariant 9 가 잡는다
+#: (``StrategySpec`` 은 무기 아닌 픽스처에도 쓰이므로 생성자가 죽이지 않는다).
+_FAMILY_BY_VALUE = {item.value: item for item in StrategyFamily}
+
+#: 변주명 표기 계약 — 패밀리 안 비교 축의 이름이라 표기가 흔들리면 같은 변주가 둘로 세진다.
+_VARIANT_TOKEN = re.compile(r"[a-z][a-z0-9_]*")
+
+
 def _required(value: str, name: str) -> str:
     normalized = value.strip()
     if not normalized:
@@ -309,7 +318,7 @@ def _required(value: str, name: str) -> str:
 class StrategySpec:
     strategy_id: str
     label: str
-    family: str
+    family: StrategyFamily
     style: str
     detector_ids: Tuple[str, ...]
     blueprint_id: str
@@ -329,8 +338,9 @@ class StrategySpec:
     # reinterpret its final ``disabled_reason`` argument as a macro declaration.
     macro_requirements: Tuple[MacroRequirement, ...] = ()
     organ_requirements: Tuple[OrganRequirement, ...] = ()
-    #: 패밀리 안에서 이 무기가 무엇을 달리 하는가 (S08). 같은 패밀리 안에서 유일해야 한다
-    #: (boot invariant 9) — 두 무기가 같은 변주명을 달면 "무엇을 비교 중인지"가 사라진다.
+    #: 패밀리 안에서 이 무기가 무엇을 달리 하는가 (S08). 같은 패밀리 안에서 유일해야 하고
+    #: (boot invariant 9) 소문자 snake_case 토큰이다 — 두 무기가 같은 변주명을 달거나 표기가
+    #: 흔들리면 "무엇을 비교 중인지"가 사라진다. 무기마다 고유값이라 Enum 이 아니다.
     variant: str = ""
     #: 엣지 메커니즘 1 문장. 사람이 읽는 가설 선언이지 런타임이 분기하는 값이 아니다.
     mechanism: str = ""
@@ -350,6 +360,18 @@ class StrategySpec:
             "mechanism",
         ):
             object.__setattr__(self, name, _required(getattr(self, name), name))
+        # 패밀리는 타입이다 (S09 §2-5): 도메인 안의 값은 여기서 ``StrategyFamily`` 로 승격돼
+        # 소비자가 항상 멤버를 본다. ``str, Enum`` 이라 값 비교·직렬화·dict 키는 그대로다.
+        # 도메인 **밖** 문자열은 여기서 죽이지 않고 정규화된 문자열로 남긴다 — 무기고 계약은
+        # 부팅 invariant 9 가 지고(``strategy/manifest``), ``StrategySpec`` 자체는 무기가 아닌
+        # 픽스처에도 쓰이기 때문이다(그 경계는 기존 테스트가 잠근 설계다).
+        promoted = _FAMILY_BY_VALUE.get(self.family)
+        if promoted is not None:
+            object.__setattr__(self, "family", promoted)
+        if not _VARIANT_TOKEN.fullmatch(self.variant):
+            raise ValueError(
+                "variant must be a lowercase snake_case token: " f"{self.variant!r}"
+            )
         detector_ids = tuple(_required(value, "detector_id") for value in self.detector_ids)
         if not detector_ids:
             raise ValueError("detector_ids must be non-empty")

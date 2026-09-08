@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import math
 import statistics
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import ClassVar, Sequence
+from typing import ClassVar, Mapping, Sequence
 
 from auto_trade.levels.models import LevelRole
 from auto_trade.observe.models import (
@@ -26,14 +25,20 @@ from auto_trade.strategy.models import (
     SignalDetection,
 )
 from auto_trade.strategy.pattern_primitives import (
+    FLAG_REJECTS,
+    TRIANGLE_REJECTS,
+    FlagSolution,
+    MirrorAxis,
+    MirrorReject,
     PatternGeometry,
-    PatternLineRole,
     PatternPivot,
     PatternPivotKind,
-    fit_pattern_line,
-    pattern_apex_index,
+    TriangleSolution,
+    directional_prior_trend,
+    flag_edge_pivots,
     pattern_config_fingerprint,
-    right_confirmed_pivots,
+    solve_flag,
+    solve_triangle,
     warmed_wilder_adx,
     warmed_wilder_atr,
     wilder_adx_lookback,
@@ -280,49 +285,22 @@ def _common(context: DetectionContext):
     return fit, series[-1], atr, adx, config, fingerprint
 
 
-def _prior_downtrend(
+def _prior_trend(
     fit: Sequence[CandleBar],
     formation_start_index: int,
     config: _Configuration,
     atr: float,
+    axis: MirrorAxis,
 ) -> bool:
-    end = max(1, formation_start_index)
-    start = end - config.prior_lookback
-    if start < 0:
-        return False
-    window = tuple(item.close for item in fit[start:end])
-    if len(window) < config.prior_lookback:
-        return False
-    falling_steps = sum(right < left for left, right in zip(window, window[1:]))
-    required_steps = math.ceil(
-        (len(window) - 1) * config.prior_directional_step_fraction
-    )
-    return (
-        window[0] - window[-1] >= config.prior_min_move_atr * atr
-        and falling_steps >= required_steps
-    )
-
-
-def _prior_uptrend(
-    fit: Sequence[CandleBar],
-    formation_start_index: int,
-    config: _Configuration,
-    atr: float,
-) -> bool:
-    end = max(1, formation_start_index)
-    start = end - config.prior_lookback
-    if start < 0:
-        return False
-    window = tuple(item.close for item in fit[start:end])
-    if len(window) < config.prior_lookback:
-        return False
-    rising_steps = sum(right > left for left, right in zip(window, window[1:]))
-    required_steps = math.ceil(
-        (len(window) - 1) * config.prior_directional_step_fraction
-    )
-    return (
-        window[-1] - window[0] >= config.prior_min_move_atr * atr
-        and rising_steps >= required_steps
+    """선행 추세 판정 — **지속형**이므로 하락 패턴은 선행 하락을, 상승 패턴은 선행 상승을 요구한다."""
+    return directional_prior_trend(
+        fit,
+        formation_start_index,
+        rising=axis is MirrorAxis.BULLISH,
+        lookback=config.prior_lookback,
+        min_move_atr=config.prior_min_move_atr,
+        directional_step_fraction=config.prior_directional_step_fraction,
+        atr=atr,
     )
 
 
@@ -453,6 +431,185 @@ def _emit(
     )
 
 
+# 커널의 중립 reject key → 이 detector 의 census 가드 코드명. 코드명은 근접실패 계보의 키이므로
+# **무기 파일에 남는다**(S08 §2 동결). 매핑이 커널의 ``*_REJECTS`` 전량을 덮는지는 테스트가 잠근다.
+_BEAR_FLAG_GUARDS: dict[str, str] = {
+    "window_below_minimum": "window_below_minimum",
+    "no_prior_trend": "no_prior_downtrend",
+    "pole_below_min": "pole_below_min",
+    "flag_range_above_max": "flag_range_above_max",
+    "line_unavailable": "pattern_line_unfit",
+    "flag_not_counter_trend": "flag_not_counter_trend",
+    "lines_not_parallel": "flag_lines_not_parallel",
+    "no_break": "no_neckline_break",
+}
+_BULL_FLAG_GUARDS: dict[str, str] = {
+    "window_below_minimum": "window_below_minimum",
+    "no_prior_trend": "no_prior_uptrend",
+    "pole_below_min": "pole_below_min",
+    "flag_range_above_max": "flag_range_above_max",
+    "line_unavailable": "pattern_line_unfit",
+    "flag_not_counter_trend": "flag_not_counter_trend",
+    "lines_not_parallel": "flag_lines_not_parallel",
+    "no_break": "no_neckline_break",
+}
+_DESCENDING_TRIANGLE_GUARDS: dict[str, str] = {
+    "pivots_insufficient": "pivots_insufficient",
+    "sloping_side_not_directional": "highs_not_descending",
+    "flat_side_not_flat": "lows_not_flat",
+    "no_prior_trend": "no_prior_downtrend",
+    "line_unavailable": "pattern_line_unfit",
+    "flat_line_not_flat": "support_not_flat",
+    "sloping_line_not_directional": "resistance_not_descending",
+    "apex_out_of_horizon": "apex_out_of_horizon",
+    "no_break": "no_neckline_break",
+}
+_ASCENDING_TRIANGLE_GUARDS: dict[str, str] = {
+    "pivots_insufficient": "pivots_insufficient",
+    "sloping_side_not_directional": "lows_not_ascending",
+    "flat_side_not_flat": "highs_not_flat",
+    "no_prior_trend": "no_prior_uptrend",
+    "line_unavailable": "pattern_line_unfit",
+    "flat_line_not_flat": "resistance_not_flat",
+    "sloping_line_not_directional": "support_not_rising",
+    "apex_out_of_horizon": "apex_out_of_horizon",
+    "no_break": "no_neckline_break",
+}
+
+#: (detector_id → 매핑, 커널 key 집합) — 전수성 계약의 SSOT (테스트가 읽는다).
+MIRROR_GUARD_MAPS: tuple[tuple[str, dict[str, str], frozenset[str]], ...] = (
+    ("c2_bear_flag_structure", _BEAR_FLAG_GUARDS, FLAG_REJECTS),
+    ("c2_bull_flag_structure", _BULL_FLAG_GUARDS, FLAG_REJECTS),
+    (
+        "c2_descending_triangle_structure",
+        _DESCENDING_TRIANGLE_GUARDS,
+        TRIANGLE_REJECTS,
+    ),
+    ("c2_ascending_triangle_structure", _ASCENDING_TRIANGLE_GUARDS, TRIANGLE_REJECTS),
+)
+
+
+def _reject(
+    context: DetectionContext, guards: Mapping[str, str], reject: MirrorReject
+) -> None:
+    """커널의 중립 key 를 이 무기의 census 코드로 옮겨 기권한다 (마진은 그대로 탄다)."""
+    return abstain(context, guards[reject.key], margin=reject.margin)
+
+
+def _solve_flag(context: DetectionContext, axis: MirrorAxis) -> tuple[object, ...] | None:
+    common = _common(context)
+    if common is None:
+        return None
+    fit, trigger, atr, adx, config, config_fingerprint = common
+    outcome = solve_flag(
+        fit,
+        trigger,
+        axis=axis,
+        atr=atr,
+        prior_lookback=config.prior_lookback,
+        pole_bars=config.flag_pole_bars,
+        flag_bars=config.flag_bars,
+        pole_min_atr=config.flag_pole_min_atr,
+        max_range_atr=config.flag_max_range_atr,
+        parallel_tolerance_atr=config.flag_parallel_tolerance_atr,
+        neckline_tolerance_atr=config.neckline_tolerance_atr,
+        prior_trend=lambda index: _prior_trend(fit, index, config, atr, axis),
+    )
+    return fit, trigger, atr, adx, config, config_fingerprint, outcome
+
+
+def _solve_triangle(
+    context: DetectionContext, axis: MirrorAxis
+) -> tuple[object, ...] | None:
+    common = _common(context)
+    if common is None:
+        return None
+    fit, trigger, atr, adx, config, config_fingerprint = common
+    outcome = solve_triangle(
+        fit,
+        trigger,
+        axis=axis,
+        atr=atr,
+        formation_lookback=config.formation_lookback,
+        pivot_width=config.pivot_width,
+        flat_tolerance_atr=config.triangle_low_tolerance_atr,
+        flat_slope_atr=config.triangle_support_slope_atr,
+        directional_slope_atr=config.triangle_resistance_slope_atr,
+        apex_max_horizon_bars=config.apex_max_horizon_bars,
+        neckline_tolerance_atr=config.neckline_tolerance_atr,
+        prior_trend=lambda index: _prior_trend(fit, index, config, atr, axis),
+    )
+    return fit, trigger, atr, adx, config, config_fingerprint, outcome
+
+
+def _flag_geometry(
+    fit: Sequence[CandleBar],
+    trigger: CandleBar,
+    config_fingerprint: str,
+    solution: FlagSolution,
+    *,
+    axis: MirrorAxis,
+    atr: float,
+    pattern_type: str,
+) -> PatternGeometry:
+    confirmation_index = len(fit) - 1
+    upper_pivots = flag_edge_pivots(fit, solution.flag_start, PatternPivotKind.HIGH)
+    lower_pivots = flag_edge_pivots(fit, solution.flag_start, PatternPivotKind.LOW)
+    pivots = (
+        _pivot_at(fit, solution.pole_start, axis.pivot_kind, confirmation_index),
+        _pivot_at(fit, solution.pole_end, axis.counter_kind, confirmation_index),
+        upper_pivots[0],
+        lower_pivots[0],
+        upper_pivots[1],
+        lower_pivots[1],
+    )
+    return PatternGeometry(
+        pattern_type=pattern_type,
+        timeframe=Timeframe.M15,
+        pivots=pivots,
+        neckline=axis.boundary_line(solution.upper, solution.lower),
+        upper_line=solution.upper,
+        lower_line=solution.lower,
+        apex_index=None,
+        formation_start=fit[solution.pole_start].close_time,
+        formation_end=fit[-1].close_time,
+        break_bar_close_time=trigger.close_time,
+        atr_at_confirmation=atr,
+        config_fingerprint=config_fingerprint,
+    )
+
+
+def _triangle_geometry(
+    fit: Sequence[CandleBar],
+    trigger: CandleBar,
+    config_fingerprint: str,
+    solution: TriangleSolution,
+    *,
+    axis: MirrorAxis,
+    atr: float,
+    pattern_type: str,
+) -> PatternGeometry:
+    return PatternGeometry(
+        pattern_type=pattern_type,
+        timeframe=Timeframe.M15,
+        pivots=tuple(
+            sorted(
+                solution.highs + solution.lows,
+                key=lambda item: (item.source_index, item.kind.value),
+            )
+        ),
+        neckline=axis.boundary_line(solution.upper, solution.lower),
+        upper_line=solution.upper,
+        lower_line=solution.lower,
+        apex_index=solution.apex_index,
+        formation_start=fit[solution.formation_start_index].close_time,
+        formation_end=fit[-1].close_time,
+        break_bar_close_time=trigger.close_time,
+        atr_at_confirmation=atr,
+        config_fingerprint=config_fingerprint,
+    )
+
+
 @dataclass(frozen=True)
 class BearFlagStructureDetector:
     produced_anchor_kinds: ClassVar[frozenset[str]] = frozenset(
@@ -463,108 +620,30 @@ class BearFlagStructureDetector:
     evidence_group: EvidenceGroup = EvidenceGroup.STRUCTURE
 
     def evaluate(self, context: DetectionContext) -> SignalDetection | None:
-        common = _common(context)
-        if common is None:
+        solved = _solve_flag(context, MirrorAxis.BEARISH)
+        if solved is None:
             return None
-        fit, trigger, atr, adx, config, config_fingerprint = common
-        flag_start = len(fit) - config.flag_bars
-        pole_start = flag_start - config.flag_pole_bars
-        pole_end = flag_start - 1
-        if pole_start < config.prior_lookback:
-            return abstain(context, "window_below_minimum")
-        if not _prior_downtrend(fit, pole_start, config, atr):
-            return abstain(context, "no_prior_downtrend")
-        pole_length = fit[pole_start].close - fit[pole_end].close
-        pole_minimum = config.flag_pole_min_atr * atr
-        if pole_length < pole_minimum:
-            return abstain(
-                context,
-                "pole_below_min",
-                margin=pole_length / pole_minimum if pole_minimum > 0 else None,
-            )
-        flag = fit[flag_start:]
-        flag_range = max(item.high for item in flag) - min(item.low for item in flag)
-        flag_range_limit = config.flag_max_range_atr * atr
-        if flag_range > flag_range_limit:
-            return abstain(
-                context,
-                "flag_range_above_max",
-                margin=flag_range_limit / flag_range if flag_range > 0 else None,
-            )
-
-        confirmation_index = len(fit) - 1
-        upper_pivots = (
-            _pivot_at(fit, flag_start, PatternPivotKind.HIGH, confirmation_index),
-            _pivot_at(fit, len(fit) - 1, PatternPivotKind.HIGH, confirmation_index),
-        )
-        lower_pivots = (
-            _pivot_at(fit, flag_start, PatternPivotKind.LOW, confirmation_index),
-            _pivot_at(fit, len(fit) - 1, PatternPivotKind.LOW, confirmation_index),
-        )
-        line_tolerance = config.neckline_tolerance_atr * atr
-        upper = fit_pattern_line(
-            upper_pivots,
-            PatternLineRole.RESISTANCE,
-            fit_start=fit[flag_start].close_time,
-            fit_end=fit[-1].close_time,
-            tolerance_price=line_tolerance,
-            confirmation_index=len(fit),
-        )
-        lower = fit_pattern_line(
-            lower_pivots,
-            PatternLineRole.SUPPORT,
-            fit_start=fit[flag_start].close_time,
-            fit_end=fit[-1].close_time,
-            tolerance_price=line_tolerance,
-            confirmation_index=len(fit),
-        )
-        if upper is None or lower is None:
-            return abstain(context, "pattern_line_unfit")
-        if upper.slope_per_bar < 0 or lower.slope_per_bar < 0:
-            return abstain(context, "flag_not_counter_trend")
-        slope_gap = abs(upper.slope_per_bar - lower.slope_per_bar)
-        parallel_tolerance = config.flag_parallel_tolerance_atr * atr
-        if slope_gap > parallel_tolerance:
-            return abstain(
-                context,
-                "flag_lines_not_parallel",
-                margin=parallel_tolerance / slope_gap if slope_gap > 0 else None,
-            )
-        neckline = lower.value_at(len(fit))
-        invalidation = upper.value_at(len(fit))
-        if invalidation <= neckline or trigger.close >= neckline - line_tolerance:
-            return abstain(context, "no_neckline_break")
-        measured = neckline - pole_length
+        fit, trigger, atr, adx, config, config_fingerprint, outcome = solved
+        if isinstance(outcome, MirrorReject):
+            return _reject(context, _BEAR_FLAG_GUARDS, outcome)
+        measured = outcome.neckline - outcome.pole_length
         if measured <= 0:
             return abstain(context, "measured_move_nonpositive")
-        pivots = (
-            _pivot_at(fit, pole_start, PatternPivotKind.HIGH, confirmation_index),
-            _pivot_at(fit, pole_end, PatternPivotKind.LOW, confirmation_index),
-            upper_pivots[0],
-            lower_pivots[0],
-            upper_pivots[1],
-            lower_pivots[1],
-        )
-        geometry = PatternGeometry(
+        geometry = _flag_geometry(
+            fit,
+            trigger,
+            config_fingerprint,
+            outcome,
+            axis=MirrorAxis.BEARISH,
+            atr=atr,
             pattern_type="bear_flag",
-            timeframe=Timeframe.M15,
-            pivots=pivots,
-            neckline=lower,
-            upper_line=upper,
-            lower_line=lower,
-            apex_index=None,
-            formation_start=fit[pole_start].close_time,
-            formation_end=fit[-1].close_time,
-            break_bar_close_time=trigger.close_time,
-            atr_at_confirmation=atr,
-            config_fingerprint=config_fingerprint,
         )
         anchors = _anchors(
             context,
             geometry,
-            neckline_value=neckline,
-            invalidation_value=invalidation,
-            tolerance=line_tolerance,
+            neckline_value=outcome.neckline,
+            invalidation_value=outcome.invalidation,
+            tolerance=outcome.line_tolerance,
             measured_value=measured,
             ttl_seconds=config.anchor_ttl_seconds,
         )
@@ -574,7 +653,7 @@ class BearFlagStructureDetector:
             geometry,
             anchors,
             adx,
-            _volume_ratio(fit, pole_start),
+            _volume_ratio(fit, outcome.pole_start),
             config,
         )
 
@@ -587,130 +666,31 @@ class DescendingTriangleStructureDetector:
     evidence_group: EvidenceGroup = EvidenceGroup.STRUCTURE
 
     def evaluate(self, context: DetectionContext) -> SignalDetection | None:
-        common = _common(context)
-        if common is None:
+        solved = _solve_triangle(context, MirrorAxis.BEARISH)
+        if solved is None:
             return None
-        fit, trigger, atr, adx, config, config_fingerprint = common
-        start = max(0, len(fit) - config.formation_lookback)
-        highs = right_confirmed_pivots(
-            fit,
-            PatternPivotKind.HIGH,
-            config.pivot_width,
-            start_index=start,
-        )
-        lows = right_confirmed_pivots(
-            fit,
-            PatternPivotKind.LOW,
-            config.pivot_width,
-            start_index=start,
-        )
-        if len(highs) < 3 or len(lows) < 3:
-            return abstain(context, "pivots_insufficient")
-        highs = highs[-4:]
-        lows = lows[-4:]
-        if not all(left.price > right.price for left, right in zip(highs, highs[1:])):
-            return abstain(context, "highs_not_descending")
-        low_spread = max(item.price for item in lows) - min(item.price for item in lows)
-        low_flat_tolerance = config.triangle_low_tolerance_atr * atr
-        if low_spread > low_flat_tolerance:
-            return abstain(
-                context,
-                "lows_not_flat",
-                margin=low_flat_tolerance / low_spread if low_spread > 0 else None,
-            )
-        formation_start = min(highs[0].source_index, lows[0].source_index)
-        if not _prior_downtrend(fit, formation_start, config, atr):
-            return abstain(context, "no_prior_downtrend")
-        line_tolerance = config.neckline_tolerance_atr * atr
-        upper = fit_pattern_line(
-            highs,
-            PatternLineRole.RESISTANCE,
-            fit_start=fit[formation_start].close_time,
-            fit_end=fit[-1].close_time,
-            tolerance_price=line_tolerance,
-            confirmation_index=len(fit),
-        )
-        lower = fit_pattern_line(
-            lows,
-            PatternLineRole.SUPPORT,
-            fit_start=fit[formation_start].close_time,
-            fit_end=fit[-1].close_time,
-            tolerance_price=line_tolerance,
-            confirmation_index=len(fit),
-        )
-        if upper is None or lower is None:
-            return abstain(context, "pattern_line_unfit")
-        support_limit = config.triangle_support_slope_atr * atr
-        resistance_limit = config.triangle_resistance_slope_atr * atr
-        if abs(lower.slope_per_bar) >= support_limit:
-            return abstain(
-                context,
-                "support_not_flat",
-                margin=(
-                    support_limit / abs(lower.slope_per_bar)
-                    if lower.slope_per_bar
-                    else None
-                ),
-            )
-        if upper.slope_per_bar > -resistance_limit:
-            # min side on the DESCENT rate: the line must fall at least ``resistance_limit``/bar
-            return abstain(
-                context,
-                "resistance_not_descending",
-                margin=(
-                    -upper.slope_per_bar / resistance_limit
-                    if resistance_limit > 0
-                    else None
-                ),
-            )
-        apex = pattern_apex_index(upper, lower)
-        latest_pivot = max(item.source_index for item in highs + lows)
-        apex_horizon_limit = len(fit) - 1 + config.apex_max_horizon_bars
-        if apex is None or apex <= latest_pivot or apex > apex_horizon_limit:
-            # only the horizon dial carries a ratio — a missing or backward apex is not a
-            # threshold miss, so those two causes report no margin
-            apex_distance = apex - (len(fit) - 1) if apex is not None else 0.0
-            return abstain(
-                context,
-                "apex_out_of_horizon",
-                margin=(
-                    config.apex_max_horizon_bars / apex_distance
-                    if apex is not None
-                    and apex > apex_horizon_limit
-                    and apex_distance > 0
-                    else None
-                ),
-            )
-        neckline = lower.value_at(len(fit))
-        invalidation = upper.value_at(len(fit))
-        if invalidation <= neckline or trigger.close >= neckline - line_tolerance:
-            return abstain(context, "no_neckline_break")
-        height = max(item.price for item in highs) - min(item.price for item in lows)
-        measured = neckline - height
+        fit, trigger, atr, adx, config, config_fingerprint, outcome = solved
+        if isinstance(outcome, MirrorReject):
+            return _reject(context, _DESCENDING_TRIANGLE_GUARDS, outcome)
+        height = outcome.height
+        measured = outcome.neckline - height
         if height <= 0 or measured <= 0:
             return abstain(context, "measured_move_nonpositive")
-        geometry = PatternGeometry(
+        geometry = _triangle_geometry(
+            fit,
+            trigger,
+            config_fingerprint,
+            outcome,
+            axis=MirrorAxis.BEARISH,
+            atr=atr,
             pattern_type="descending_triangle",
-            timeframe=Timeframe.M15,
-            pivots=tuple(
-                sorted(highs + lows, key=lambda item: (item.source_index, item.kind.value))
-            ),
-            neckline=lower,
-            upper_line=upper,
-            lower_line=lower,
-            apex_index=apex,
-            formation_start=fit[formation_start].close_time,
-            formation_end=fit[-1].close_time,
-            break_bar_close_time=trigger.close_time,
-            atr_at_confirmation=atr,
-            config_fingerprint=config_fingerprint,
         )
         anchors = _anchors(
             context,
             geometry,
-            neckline_value=neckline,
-            invalidation_value=invalidation,
-            tolerance=line_tolerance,
+            neckline_value=outcome.neckline,
+            invalidation_value=outcome.invalidation,
+            tolerance=outcome.line_tolerance,
             measured_value=measured,
             ttl_seconds=config.anchor_ttl_seconds,
         )
@@ -720,13 +700,15 @@ class DescendingTriangleStructureDetector:
             geometry,
             anchors,
             adx,
-            _volume_ratio(fit, formation_start),
+            _volume_ratio(fit, outcome.formation_start_index),
             config,
         )
 
 
 @dataclass(frozen=True)
 class BullFlagStructureDetector:
+    """Price-axis mirror of :class:`BearFlagStructureDetector` for LONG continuations."""
+
     produced_anchor_kinds: ClassVar[frozenset[str]] = (
         BearFlagStructureDetector.produced_anchor_kinds
     )
@@ -735,105 +717,28 @@ class BullFlagStructureDetector:
     evidence_group: EvidenceGroup = EvidenceGroup.STRUCTURE
 
     def evaluate(self, context: DetectionContext) -> SignalDetection | None:
-        common = _common(context)
-        if common is None:
+        solved = _solve_flag(context, MirrorAxis.BULLISH)
+        if solved is None:
             return None
-        fit, trigger, atr, adx, config, config_fingerprint = common
-        flag_start = len(fit) - config.flag_bars
-        pole_start = flag_start - config.flag_pole_bars
-        pole_end = flag_start - 1
-        if pole_start < config.prior_lookback:
-            return abstain(context, "window_below_minimum")
-        if not _prior_uptrend(fit, pole_start, config, atr):
-            return abstain(context, "no_prior_uptrend")
-        pole_length = fit[pole_end].close - fit[pole_start].close
-        pole_minimum = config.flag_pole_min_atr * atr
-        if pole_length < pole_minimum:
-            return abstain(
-                context,
-                "pole_below_min",
-                margin=pole_length / pole_minimum if pole_minimum > 0 else None,
-            )
-        flag = fit[flag_start:]
-        flag_range = max(item.high for item in flag) - min(item.low for item in flag)
-        flag_range_limit = config.flag_max_range_atr * atr
-        if flag_range > flag_range_limit:
-            return abstain(
-                context,
-                "flag_range_above_max",
-                margin=flag_range_limit / flag_range if flag_range > 0 else None,
-            )
-        confirmation_index = len(fit) - 1
-        upper_pivots = (
-            _pivot_at(fit, flag_start, PatternPivotKind.HIGH, confirmation_index),
-            _pivot_at(fit, len(fit) - 1, PatternPivotKind.HIGH, confirmation_index),
-        )
-        lower_pivots = (
-            _pivot_at(fit, flag_start, PatternPivotKind.LOW, confirmation_index),
-            _pivot_at(fit, len(fit) - 1, PatternPivotKind.LOW, confirmation_index),
-        )
-        line_tolerance = config.neckline_tolerance_atr * atr
-        upper = fit_pattern_line(
-            upper_pivots,
-            PatternLineRole.RESISTANCE,
-            fit_start=fit[flag_start].close_time,
-            fit_end=fit[-1].close_time,
-            tolerance_price=line_tolerance,
-            confirmation_index=len(fit),
-        )
-        lower = fit_pattern_line(
-            lower_pivots,
-            PatternLineRole.SUPPORT,
-            fit_start=fit[flag_start].close_time,
-            fit_end=fit[-1].close_time,
-            tolerance_price=line_tolerance,
-            confirmation_index=len(fit),
-        )
-        if upper is None or lower is None:
-            return abstain(context, "pattern_line_unfit")
-        if upper.slope_per_bar > 0 or lower.slope_per_bar > 0:
-            return abstain(context, "flag_not_counter_trend")
-        slope_gap = abs(upper.slope_per_bar - lower.slope_per_bar)
-        parallel_tolerance = config.flag_parallel_tolerance_atr * atr
-        if slope_gap > parallel_tolerance:
-            return abstain(
-                context,
-                "flag_lines_not_parallel",
-                margin=parallel_tolerance / slope_gap if slope_gap > 0 else None,
-            )
-        neckline = upper.value_at(len(fit))
-        invalidation = lower.value_at(len(fit))
-        if invalidation >= neckline or trigger.close <= neckline + line_tolerance:
-            return abstain(context, "no_neckline_break")
-        measured = neckline + pole_length
-        pivots = (
-            _pivot_at(fit, pole_start, PatternPivotKind.LOW, confirmation_index),
-            _pivot_at(fit, pole_end, PatternPivotKind.HIGH, confirmation_index),
-            upper_pivots[0],
-            lower_pivots[0],
-            upper_pivots[1],
-            lower_pivots[1],
-        )
-        geometry = PatternGeometry(
+        fit, trigger, atr, adx, config, config_fingerprint, outcome = solved
+        if isinstance(outcome, MirrorReject):
+            return _reject(context, _BULL_FLAG_GUARDS, outcome)
+        measured = outcome.neckline + outcome.pole_length
+        geometry = _flag_geometry(
+            fit,
+            trigger,
+            config_fingerprint,
+            outcome,
+            axis=MirrorAxis.BULLISH,
+            atr=atr,
             pattern_type="bull_flag",
-            timeframe=Timeframe.M15,
-            pivots=pivots,
-            neckline=upper,
-            upper_line=upper,
-            lower_line=lower,
-            apex_index=None,
-            formation_start=fit[pole_start].close_time,
-            formation_end=fit[-1].close_time,
-            break_bar_close_time=trigger.close_time,
-            atr_at_confirmation=atr,
-            config_fingerprint=config_fingerprint,
         )
         anchors = _anchors(
             context,
             geometry,
-            neckline_value=neckline,
-            invalidation_value=invalidation,
-            tolerance=line_tolerance,
+            neckline_value=outcome.neckline,
+            invalidation_value=outcome.invalidation,
+            tolerance=outcome.line_tolerance,
             measured_value=measured,
             ttl_seconds=config.anchor_ttl_seconds,
             side=Side.LONG,
@@ -844,7 +749,7 @@ class BullFlagStructureDetector:
             geometry,
             anchors,
             adx,
-            _volume_ratio(fit, pole_start),
+            _volume_ratio(fit, outcome.pole_start),
             config,
             Side.LONG,
         )
@@ -852,6 +757,8 @@ class BullFlagStructureDetector:
 
 @dataclass(frozen=True)
 class AscendingTriangleStructureDetector:
+    """Price-axis mirror of :class:`DescendingTriangleStructureDetector` for LONG breakouts."""
+
     produced_anchor_kinds: ClassVar[frozenset[str]] = (
         BearFlagStructureDetector.produced_anchor_kinds
     )
@@ -860,121 +767,31 @@ class AscendingTriangleStructureDetector:
     evidence_group: EvidenceGroup = EvidenceGroup.STRUCTURE
 
     def evaluate(self, context: DetectionContext) -> SignalDetection | None:
-        common = _common(context)
-        if common is None:
+        solved = _solve_triangle(context, MirrorAxis.BULLISH)
+        if solved is None:
             return None
-        fit, trigger, atr, adx, config, config_fingerprint = common
-        start = max(0, len(fit) - config.formation_lookback)
-        highs = right_confirmed_pivots(
-            fit, PatternPivotKind.HIGH, config.pivot_width, start_index=start
-        )
-        lows = right_confirmed_pivots(
-            fit, PatternPivotKind.LOW, config.pivot_width, start_index=start
-        )
-        if len(highs) < 3 or len(lows) < 3:
-            return abstain(context, "pivots_insufficient")
-        highs = highs[-4:]
-        lows = lows[-4:]
-        if not all(left.price < right.price for left, right in zip(lows, lows[1:])):
-            return abstain(context, "lows_not_ascending")
-        high_spread = max(item.price for item in highs) - min(item.price for item in highs)
-        high_flat_tolerance = config.triangle_low_tolerance_atr * atr
-        if high_spread > high_flat_tolerance:
-            return abstain(
-                context,
-                "highs_not_flat",
-                margin=high_flat_tolerance / high_spread if high_spread > 0 else None,
-            )
-        formation_start = min(highs[0].source_index, lows[0].source_index)
-        if not _prior_uptrend(fit, formation_start, config, atr):
-            return abstain(context, "no_prior_uptrend")
-        line_tolerance = config.neckline_tolerance_atr * atr
-        upper = fit_pattern_line(
-            highs,
-            PatternLineRole.RESISTANCE,
-            fit_start=fit[formation_start].close_time,
-            fit_end=fit[-1].close_time,
-            tolerance_price=line_tolerance,
-            confirmation_index=len(fit),
-        )
-        lower = fit_pattern_line(
-            lows,
-            PatternLineRole.SUPPORT,
-            fit_start=fit[formation_start].close_time,
-            fit_end=fit[-1].close_time,
-            tolerance_price=line_tolerance,
-            confirmation_index=len(fit),
-        )
-        if upper is None or lower is None:
-            return abstain(context, "pattern_line_unfit")
-        flat_limit = config.triangle_support_slope_atr * atr
-        rising_limit = config.triangle_resistance_slope_atr * atr
-        if abs(upper.slope_per_bar) >= flat_limit:
-            return abstain(
-                context,
-                "resistance_not_flat",
-                margin=(
-                    flat_limit / abs(upper.slope_per_bar)
-                    if upper.slope_per_bar
-                    else None
-                ),
-            )
-        if lower.slope_per_bar < rising_limit:
-            return abstain(
-                context,
-                "support_not_rising",
-                margin=(
-                    lower.slope_per_bar / rising_limit if rising_limit > 0 else None
-                ),
-            )
-        apex = pattern_apex_index(upper, lower)
-        latest_pivot = max(item.source_index for item in highs + lows)
-        apex_horizon_limit = len(fit) - 1 + config.apex_max_horizon_bars
-        if apex is None or apex <= latest_pivot or apex > apex_horizon_limit:
-            # only the horizon dial carries a ratio — a missing or backward apex is not a
-            # threshold miss, so those two causes report no margin
-            apex_distance = apex - (len(fit) - 1) if apex is not None else 0.0
-            return abstain(
-                context,
-                "apex_out_of_horizon",
-                margin=(
-                    config.apex_max_horizon_bars / apex_distance
-                    if apex is not None
-                    and apex > apex_horizon_limit
-                    and apex_distance > 0
-                    else None
-                ),
-            )
-        neckline = upper.value_at(len(fit))
-        invalidation = lower.value_at(len(fit))
-        if invalidation >= neckline or trigger.close <= neckline + line_tolerance:
-            return abstain(context, "no_neckline_break")
-        height = max(item.price for item in highs) - min(item.price for item in lows)
-        measured = neckline + height
+        fit, trigger, atr, adx, config, config_fingerprint, outcome = solved
+        if isinstance(outcome, MirrorReject):
+            return _reject(context, _ASCENDING_TRIANGLE_GUARDS, outcome)
+        height = outcome.height
+        measured = outcome.neckline + height
         if height <= 0:
             return abstain(context, "pattern_height_nonpositive")
-        geometry = PatternGeometry(
+        geometry = _triangle_geometry(
+            fit,
+            trigger,
+            config_fingerprint,
+            outcome,
+            axis=MirrorAxis.BULLISH,
+            atr=atr,
             pattern_type="ascending_triangle",
-            timeframe=Timeframe.M15,
-            pivots=tuple(
-                sorted(highs + lows, key=lambda item: (item.source_index, item.kind.value))
-            ),
-            neckline=upper,
-            upper_line=upper,
-            lower_line=lower,
-            apex_index=apex,
-            formation_start=fit[formation_start].close_time,
-            formation_end=fit[-1].close_time,
-            break_bar_close_time=trigger.close_time,
-            atr_at_confirmation=atr,
-            config_fingerprint=config_fingerprint,
         )
         anchors = _anchors(
             context,
             geometry,
-            neckline_value=neckline,
-            invalidation_value=invalidation,
-            tolerance=line_tolerance,
+            neckline_value=outcome.neckline,
+            invalidation_value=outcome.invalidation,
+            tolerance=outcome.line_tolerance,
             measured_value=measured,
             ttl_seconds=config.anchor_ttl_seconds,
             side=Side.LONG,
@@ -985,7 +802,7 @@ class AscendingTriangleStructureDetector:
             geometry,
             anchors,
             adx,
-            _volume_ratio(fit, formation_start),
+            _volume_ratio(fit, outcome.formation_start_index),
             config,
             Side.LONG,
         )
