@@ -44,6 +44,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -1595,7 +1596,8 @@ class DeskHandler(BaseHTTPRequestHandler):
             return {}
 
     def do_GET(self) -> None:  # noqa: N802 — http.server contract
-        if self.path == "/" or self.path.startswith("/index"):
+        request_path = urllib.parse.urlsplit(self.path).path
+        if request_path == "/" or request_path.startswith("/index"):
             try:
                 body = _DESK_SHELL_PATH.read_text(encoding="utf-8").encode("utf-8")
             except OSError:
@@ -1607,7 +1609,9 @@ class DeskHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        asset_path = _DESK_ASSETS.get(self.path)
+        # Cache-busting query(`?v=`)는 정적 자산 이름의 일부가 아니다. path만
+        # allowlist와 정확히 비교하여 임의 파일 서빙·경로 탐색 차단은 유지한다.
+        asset_path = _DESK_ASSETS.get(request_path)
         if asset_path is not None:
             try:
                 body = asset_path.read_bytes()
@@ -1644,7 +1648,6 @@ class DeskHandler(BaseHTTPRequestHandler):
             # LLM 컨텍스트 단일 표면 — "지금 상태 + 최근 판정 + 그 근거"를 스키마 버전·토큰
             # 예산과 함께 한 번에 준다(§2-D L1). 읽기 전용이고 조립 SSOT 는 desk_data.llm_context
             # 하나뿐이다 — 인프로세스 소비자(로컬 LLM 스크립트)는 같은 함수를 직접 부른다.
-            import urllib.parse
             import desk_data
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             raw_budget = (query.get("token_budget") or [None])[0]
@@ -1676,7 +1679,6 @@ class DeskHandler(BaseHTTPRequestHandler):
             return
         if self.path.startswith("/api/observe/ai"):
             # AI 방향성 판독 — LLM 생성이 수십 초라 페이지 로딩과 분리(UI 가 비동기로 채움)
-            import urllib.parse
             import desk_data
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             symbol = (query.get("symbol") or ["BTCUSDT"])[0].upper()
@@ -1685,7 +1687,6 @@ class DeskHandler(BaseHTTPRequestHandler):
             self._json(200, desk_data.direction_ai(symbol, panel, extras))
             return
         if self.path.startswith("/api/observe"):
-            import urllib.parse
             import desk_data
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             symbol = (query.get("symbol") or ["BTCUSDT"])[0]
@@ -1739,7 +1740,6 @@ class DeskHandler(BaseHTTPRequestHandler):
             self._json(200, {"available": True, "entries": entries})
             return
         if self.path.startswith("/api/replay/compare"):
-            import urllib.parse
             import desk_data
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             self._json(200, desk_data.replay_comparison(
@@ -1748,7 +1748,6 @@ class DeskHandler(BaseHTTPRequestHandler):
             return
         if self.path.startswith("/api/replay/dials"):
             # 파라미터 변주 폼 재료 — 전략의 오버라이드 가능 다이얼 + 현재값(SPEC 인용).
-            import urllib.parse
             import desk_data
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             self._json(200, desk_data.strategy_dials((query.get("strategy") or [""])[0]))
@@ -1915,7 +1914,6 @@ class DeskHandler(BaseHTTPRequestHandler):
             })
             return
         if self.path.startswith("/api/logs"):
-            import urllib.parse
             import desk_data
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             self._json(200, desk_data.logs_tail(

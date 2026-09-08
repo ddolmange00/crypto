@@ -89,7 +89,7 @@ async function loadTrade() {
         `<div class="fnote">거리 부호 = 양수면 아직 그 방향으로 남았다 · R 환산 분모 = per_unit_risk(봇이 favorable_r 에 쓰는 그 분모) · 판정 = 이 포지션에 내려진 관리 판정 수</div>`
       : emptyState('열린 포지션 없음', posEmptyMsg, '<button class="btn mini" type="button" onclick="go(\'opportunity\')">기회 화면 보기</button>');
 
-    setIfChanged('trade-left', `<div class="card t1"><h3>열린 포지션·보호선 <span class="note">${positions.length}건</span></h3>${posPanel}</div>`);
+    setIfChanged('trade-left', `<div class="card t1"><h3>지금 내 자리 <span class="note">열린 포지션·보호선 · ${positions.length}건</span></h3>${posPanel}</div>`);
 
     const decRows = (j.decisions || []).map(d0 =>
       `<tr><td style="color:var(--tertiary)">${esc(fmtDeskTime(d0.ts))}</td><td>${esc(d0.symbol || '')}</td><td>${esc(d0.situation || '')}</td><td>${esc(d0.action || '')}</td><td style="color:var(--secondary)">${esc(d0.verdict || '')}</td></tr>`).join('');
@@ -229,10 +229,6 @@ async function loadPerf() {
       `<div class="cell"><span class="k">비용 차감 net</span><span class="v${isNum(costs.net_after_costs) ? '' : ' sm'}">${isNum(costs.net_after_costs) ? fmtQuote(costs.net_after_costs) : whyText(costs.reason, '순손익 미산출')}</span></div>`;
     paintPerfStrip();
   } catch (e) { dataFail('perf-left', '성과', 'loadPerf'); }
-}
-function paintPerfStrip() {
-  const extra = window._perfExtraStrip || '';
-  $('perf-strip').innerHTML = (window._perfBaseStrip || '') + extra;
 }
 document.getElementById('perf-period').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-p]');

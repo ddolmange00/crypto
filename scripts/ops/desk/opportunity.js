@@ -1,5 +1,5 @@
 /* 경제지표 월 달력 (브리핑 우측) */
-let calOffset = 0, lastMarkets = null, briefLens = 'today';
+let calOffset = 0, lastMarkets = null;
 function setBriefLens(lens) {
   const allowed = new Set(['today','macro','people','whales','flow']);
   briefLens = allowed.has(lens) ? lens : 'today';
@@ -245,7 +245,7 @@ async function loadBrief() {
   const mvB = (tradeNow && tradeNow.market_view) || {};
   const booksB = (((tradeNow || {}).order_books || {}).symbols) || [];
   const cryptoRows = m.crypto || [];
-  const tapeRows = ['BTC', 'ETH', 'SOL', 'XRP', 'BNB'].map(s => {
+  const tapeRows = SYMS.map(s => s.replace('USDT', '')).map(s => {
     const c = cryptoRows.find(x => x.symbol === s) || {};
     const ob = booksB.find(b => b.short === s);
     const mvs = ((mvB.symbols || []).find(x => x.short === s)) || {};
@@ -325,7 +325,7 @@ async function loadBrief() {
       `<div class="sect"><div class="sl">관측 해석</div><div class="line">${analysis.what_changed ? esc(analysis.what_changed) : MISSING_DISPLAY + ' · 실제값 기반 해석 미생성'}</div>` +
       `<div class="line"><span style="color:var(--tertiary)">세부지표</span> — ${componentLine(analysis.components)}</div></div>` +
       `<div class="sect"><div class="sl">발표 후 반응</div><div class="cellgrid">` +
-      ['BTC','ETH','NQ','DXY'].map(asset => `<div class="c"><div class="k">${asset}</div><div class="v">${reactionValue(reactions[asset])}</div></div>`).join('') +
+      Object.entries(reactions).map(([asset, value]) => `<div class="c"><div class="k">${esc(asset)}</div><div class="v">${reactionValue(value)}</div></div>`).join('') +
       `</div><div class="line"><span style="color:var(--tertiary)">확인 방향</span> — ${analysis.confirmation ? esc(analysis.confirmation) : MISSING_DISPLAY}</div></div>` +
       `<div class="line"><span style="color:var(--warn)">반대 시나리오</span> — ${analysis.counter_case ? esc(analysis.counter_case) : MISSING_DISPLAY}</div>` +
       `<div class="line"><span style="color:var(--tertiary)">무효화/보류선</span> — ${analysis.invalidates_at ? esc(analysis.invalidates_at) : MISSING_DISPLAY}</div>` +
@@ -364,7 +364,7 @@ async function loadBrief() {
   const flowLeft = `<div class="card"><h3>크로스마켓 흐름</h3><div class="cellgrid">${idx || '<div class="line">미장 시세 없음</div>'}</div></div>` +
     `<div class="card"><h3>크립토 24시간</h3>${cr ? `<table><tr><th>심볼</th><th>가격</th><th>24h</th><th>대금</th></tr>${cr}</table>` : '<div class="line">시세 없음</div>'}</div>` + deskCard;
   // 렌즈 전환은 **이미 받은 이 응답으로** 그린다 — 재fetch 없이 조성만 갈아끼운다.
-  // 대입은 전부 setIfChanged: 15초 폴링이 같은 내용을 다시 파싱·레이아웃하지 않게 한다.
+  // 대입은 전부 setIfChanged: 12초 관찰 폴링이 같은 내용을 다시 파싱·레이아웃하지 않게 한다.
   if (briefLens === 'macro') {
     setIfChanged('brief-left', releaseCards || `<div class="card t1"><div class="line">${esc(releaseSection.blank_reason || '발표 수치 관측 대기')}</div></div>`);
     setIfChanged('brief-right', `<div id="cal-wrap">${renderMacroCalendar(m.calendar || [], m.calendar_guide || {})}</div>${sourceHealthCard}${guideRows}`);
@@ -429,14 +429,14 @@ function ladderHtml(lad) {
 }
 
 /* ══ 관찰 ══ */
-function symTabs() {
-  $('sym-tabs').innerHTML = SYMS.map(s =>
-    `<button class="btn mini ${s === curSym ? 'onx' : ''}" onclick="curSym='${s}';loadWatch()">${s.replace('USDT', '')}</button>`).join('');
-}
 function setTf(tf) { curTf = tf; loadWatch(); }
 let watchWarmPromise = null;
 let watchWarmStartedAt = 0;
 function warmWatchAtBoot() {
+  if (!curSym) {
+    watchWarmPromise = null;
+    return null;
+  }
   if (!watchWarmPromise) {
     watchWarmStartedAt = Date.now();
     watchWarmPromise = fetch('/api/observe?symbol=' + encodeURIComponent(curSym) + '&tf=15m')
@@ -446,6 +446,14 @@ function warmWatchAtBoot() {
   return watchWarmPromise;
 }
 function loadWatch(keepSkeleton) {
+  if (!curSym) {
+    watchWarmPromise = null;
+    symTabs();
+    setIfChanged('watch-strip', '');
+    setIfChanged('watch-main', emptyState('관찰 대기', `${MISSING_DISPLAY} · 서버 유니버스 미수신`, '7초 상태 갱신에서 다시 확인합니다.'));
+    const meta = $('watch-meta'); if (meta) meta.innerHTML = whyText(null, '빈 심볼 관찰 요청 차단');
+    return;
+  }
   // 렌더 실패가 아래 폴링 세팅(watchTimer)과 호출부 go() 의 setupPagePoll 까지 죽이지 않도록 격리한다.
   try {
     symTabs();
@@ -475,6 +483,10 @@ function loadWatch(keepSkeleton) {
   if (!watchTimer) {
     watchTimer = setInterval(() => {
       if (curPage !== 'opportunity' || document.hidden) return;
+      if (!curSym) {
+        setIfChanged('watch-main', emptyState('관찰 대기', `${MISSING_DISPLAY} · 서버 유니버스 미수신`, '7초 상태 갱신에서 다시 확인합니다.'));
+        return;
+      }
       fetch(`/api/observe?symbol=${curSym}&tf=${curTf}`).then(r => r.json()).then(j => {
         lastWatch = j; watchStaleSince = null; fillWatch(j, true); setWatchStale(null);
       }).catch(() => {
@@ -482,7 +494,7 @@ function loadWatch(keepSkeleton) {
         if (!watchStaleSince) watchStaleSince = Date.now();
         setWatchStale(watchStaleSince);
       });
-    }, 15000);
+    }, WATCH_POLL_MS);
   }
 }
 let watchStaleSince = null;
@@ -576,6 +588,10 @@ function renderWatchAiLoading() {
 async function loadWatchAi(force = false) {
   const symbol = curSym;  // 늦은 응답이 다른 심볼 DOM을 덮지 않도록 요청 시점 캡처
   if (!$('side-ai')) return;
+  if (!symbol) {
+    renderWatchAi({available: false, blank_reason: `${MISSING_DISPLAY} · 서버 유니버스 미수신`});
+    return;
+  }
   const cached = watchAiState.get(symbol);
   if (cached) {
     renderWatchAi(cached.payload);  // skeleton이 새 DOM을 만들어도 실제 payload로 즉시 복원
@@ -622,12 +638,8 @@ function flashSet(id, html) {
   if (typeof el.getAnimations === 'function') el.getAnimations().forEach(a => a.cancel());
   requestAnimationFrame(() => requestAnimationFrame(() => { el.classList.add('flash'); }));
 }
-/* 애니메이션 없는 diff 대입 — 내용이 같으면 파싱·스타일·레이아웃을 아예 만들지 않는다.
-   관찰 서브트리는 12초마다 통째로 다시 조립되므로 대입 지점 전부가 이 게이트를 통과한다. */
-function setIfChanged(id, html) {
-  const el = $(id); if (!el) return;
-  if (el.innerHTML !== html) el.innerHTML = html;
-}
+/* 관찰 서브트리는 12초마다 재조립되지만, 모든 대입은 셀 공용
+   setIfChanged 게이트를 통과해 동일 HTML의 재파싱·레이아웃을 피한다. */
 function fillWatch(j, silent) {
   const live = j.live || {};
   const livePrice = Number(live.last);
@@ -1015,98 +1027,6 @@ function fillWatch(j, silent) {
   setIfChanged('side-evidence', (o.evidence || []).map(t => `<div class="line">${esc(t)}</div>`).join('')
     || '<div class="line" style="color:var(--secondary)">기록 없음</div>');
 }
-function drawCandles(canvas, candles, markers, st, plan, tfMs, showMicro) {
-  if (!canvas || !candles.length) return;
-  const ctx = canvas.getContext('2d');
-  const { W, Hh } = fitCanvasDpr(canvas, ctx);
-  const PADR = 150, volH = Math.round(Hh * 0.12), priceH = Hh - volH - 8;
-  // 구간 선별·역할 재분류·세로 창은 lightweight-charts 경로와 같은 판정을 쓴다(이원화 방지).
-  const kept = watchChartLevels(st || {}, candles[candles.length - 1].c, showMicro);
-  const { lo, hi } = watchChartRange(candles, kept, plan);
-  const X = (i) => (i / (candles.length - 1)) * (W - PADR - 16) + 8;
-  const Y = (v) => priceH - ((v - lo) / (hi - lo)) * (priceH - 20) - 10;
-  const measuredVolumes = candles.filter(c => isNum(c.v)).map(c => Number(c.v));
-  const vmax = Math.max(...measuredVolumes, 1);
-  const bw = Math.max(2, (W - PADR - 24) / candles.length * 0.62);
-  candles.forEach((c, i) => {
-    if (!isNum(c.v)) return;
-    const h = (Number(c.v) / vmax) * (volH - 4);
-    ctx.fillStyle = c.c >= c.o ? 'rgba(255,69,58,0.28)' : 'rgba(10,132,255,0.28)';
-    ctx.fillRect(X(i) - bw / 2, Hh - h - 2, bw, h);
-  });
-  const inRange = kept.filter(x => x.price >= lo && x.price <= hi);
-  for (const x of inRange.filter(x0 => x0.layer === 'zone' && x0.high > x0.low)) {
-    const top = Y(Math.min(hi, x.high)), bottom = Y(Math.max(lo, x.low));
-    ctx.fillStyle = lvColor(x.role, 0.09);
-    ctx.fillRect(0, top, W - PADR, Math.max(2, bottom - top));
-  }
-  for (const x of inRange.filter(x0 => x0.layer !== 'zone')) {
-    // 단기 구간 = 얇은 파선 · 매물대 = 더 옅은 점선(구조 구간과 한눈에 구분).
-    ctx.strokeStyle = lvColor(x.role, x.layer === 'micro' ? 0.3 : 0.22); ctx.lineWidth = 1;
-    ctx.setLineDash(x.layer === 'micro' ? [4, 4] : [2, 6]);
-    ctx.beginPath(); ctx.moveTo(0, Y(x.price)); ctx.lineTo(W - PADR, Y(x.price)); ctx.stroke();
-  }
-  const labeled = [];
-  for (const x of inRange.filter(x0 => x0.layer === 'zone').sort((a, b) => Y(a.price) - Y(b.price))) {
-    ctx.strokeStyle = lvColor(x.role, 0.8); ctx.lineWidth = x.weight; ctx.setLineDash([7, 5]);
-    ctx.beginPath(); ctx.moveTo(0, Y(x.price)); ctx.lineTo(W - PADR + 4, Y(x.price)); ctx.stroke();
-    // 우측 여백(150px)에는 좌표 한 줄이 한계라 근거(TF·합류·확인)는 아래 작은 줄로 내린다 —
-    // 같은 사실을 lightweight-charts 는 축 라벨 제목(x.label)에 통째로 싣는다.
-    labeled.push({ y: Y(x.price), color: lvColor(x.role, 0.95),
-                   text: `${x.head} ${num(x.price, 1)}`, sub: x.sub });
-  }
-  if (plan) {
-    // 이 도면은 항상 '대기'(트리거 전 시나리오 — 활성 포지션 SL/TP 아님, 2026-08-01 대표님
-    // 실지적: 굵은 실선이 활성 손절처럼 읽혔다) — 얇은 점선 + '대기' 라벨로 완화.
-    if (plan.stop != null && plan.stop >= lo && plan.stop <= hi) {
-      ctx.strokeStyle = 'rgba(255,69,58,0.7)'; ctx.lineWidth = 1.4; ctx.setLineDash([4, 5]);
-      ctx.beginPath(); ctx.moveTo(0, Y(plan.stop)); ctx.lineTo(W - PADR + 4, Y(plan.stop)); ctx.stroke();
-      labeled.push({ y: Y(plan.stop), color: 'rgba(255,69,58,0.85)', text: '대기손절 ' + num(plan.stop, 1) });
-    }
-    if (plan.tp1 != null && plan.tp1 >= lo && plan.tp1 <= hi) {
-      ctx.strokeStyle = 'rgba(48,209,88,0.7)'; ctx.lineWidth = 1.4; ctx.setLineDash([4, 5]);
-      ctx.beginPath(); ctx.moveTo(0, Y(plan.tp1)); ctx.lineTo(W - PADR + 4, Y(plan.tp1)); ctx.stroke();
-      labeled.push({ y: Y(plan.tp1), color: 'rgba(48,209,88,0.85)', text: '대기익절 ' + num(plan.tp1, 1) });
-    }
-    for (const band of watchEntryBands(plan)) {
-      ctx.fillStyle = 'rgba(255,214,10,0.07)';
-      ctx.fillRect(0, Math.min(Y(band.low), Y(band.high)), W - PADR,
-        Math.abs(Y(band.high) - Y(band.low)) || 2);
-    }
-  }
-  ctx.setLineDash([]);
-  candles.forEach((c, i) => {
-    const up = c.c >= c.o;
-    ctx.strokeStyle = ctx.fillStyle = up ? '#FF453A' : '#0A84FF';
-    ctx.lineWidth = 1.4;
-    ctx.beginPath(); ctx.moveTo(X(i), Y(c.h)); ctx.lineTo(X(i), Y(c.l)); ctx.stroke();
-    ctx.fillRect(X(i) - bw / 2, Math.min(Y(c.o), Y(c.c)), bw, Math.max(2, Math.abs(Y(c.c) - Y(c.o))));
-  });
-  const last = candles[candles.length - 1].c;
-  ctx.strokeStyle = 'rgba(245,245,247,0.55)'; ctx.lineWidth = 1.2; ctx.setLineDash([3, 4]);
-  ctx.beginPath(); ctx.moveTo(0, Y(last)); ctx.lineTo(W - PADR + 4, Y(last)); ctx.stroke(); ctx.setLineDash([]);
-  labeled.push({ y: Y(last), color: '#F5F5F7', text: '현재 ' + num(last, 1), bold: true });
-  labeled.sort((a, b) => a.y - b.y);
-  for (let i = 1; i < labeled.length; i++) {
-    if (labeled[i].y - labeled[i - 1].y < 28) labeled[i].y = labeled[i - 1].y + 28;
-  }
-  for (const L of labeled) {
-    const y = Math.min(Hh - 6, Math.max(16, L.y + 6));
-    ctx.fillStyle = L.color; ctx.font = (L.bold ? '600 ' : '') + '17px -apple-system';
-    ctx.fillText(L.text, W - PADR + 10, y);
-    if (L.sub) {
-      ctx.fillStyle = 'rgba(226,230,242,0.55)'; ctx.font = '11px -apple-system';
-      ctx.fillText(L.sub, W - PADR + 10, Math.min(Hh - 1, y + 12));
-    }
-  }
-  const t0 = candles[0].t, t1 = candles[candles.length - 1].t + tfMs;
-  (markers || []).forEach(m => {
-    const ts = Date.parse(m.ts); if (!(ts >= t0 && ts <= t1)) return;
-    const i = Math.min(candles.length - 1, Math.max(0, Math.round((ts - t0) / tfMs)));
-    ctx.fillStyle = '#FFD60A'; ctx.font = '22px -apple-system';
-    ctx.fillText(m.entry ? '▲' : '▼', X(i) - 8, Y(m.price) + (m.entry ? 26 : -12));
-  });
-}
 function mountTv(tvSymbol) {
   if (!tvSymbol) return;
   const key = tvSymbol + ':' + curTf;
@@ -1161,7 +1081,7 @@ async function loadOpportunityDecision() {
       `<div class="cols" style="margin-top:10px"><div class="col">` +
       `<div class="card t1" data-card="active-scenarios" data-area="priority" data-tier="D"><h3>활성 시나리오 <span class="note">대기·활성 ${rows.length}건</span></h3>${scn ? `<div class="xscroll"><table><tr><th>심볼</th><th>방향</th><th>전략</th><th>진입 밴드</th><th>손절</th><th>익절1</th><th>상태</th><th>TTL</th></tr>${scn}</table></div>` : emptyState('활성 시나리오 없음', '현재 원장에 대기·활성 진입 도면이 없습니다.', '')}</div>` +
       `</div><div class="col"><div class="card t1" data-card="gate-margins" data-area="priority" data-tier="D"><h3>게이트 사유·여유 <span class="note">최근 판정 + 원장 누적</span></h3>${gateRows ? `<div class="xscroll"><table><tr><th>시각</th><th>판정</th><th>전략</th><th>레짐</th><th>사유</th></tr>${gateRows}</table></div>` : '<div class="line">판정 기록 없음</div>'}${reasons}</div>` +
-      `<div class="card t2" data-card="market-context" data-area="evidence" data-tier="C"><h3>결정 근거의 시장관 <span class="note">시장관은 주문 실행기가 아닙니다</span></h3>${opportunityMarketContext(j.market_view)}</div></div></div>`;
+      `<div class="card t2" data-card="market-context" data-area="evidence" data-tier="C"><h3>시장관 <span class="note">결정 근거 · 주문 실행기 아님</span></h3>${opportunityMarketContext(j.market_view)}</div></div></div>`;
   } catch (e) { dataFail('opportunity-decision', '기회 판정', 'loadOpportunityDecision'); }
 }
 function loadOpportunity() {

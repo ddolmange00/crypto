@@ -1,5 +1,5 @@
 /* ══ 백테스트 ══ */
-let btSetup = null, btPollTimer = null;
+let btSetup = null;
 async function genBundle(draftId, btn) {
   if (btn) { btn.disabled = true; btn.textContent = '생성 중…'; }
   toast('번들 생성 중 — 로컬 AI(최대 1~2분)…');

@@ -6194,10 +6194,11 @@ _CONTEXT_MAX_TOKEN_BUDGET = 64_000
 _CONTEXT_DECISION_LIMIT = 20
 _CONTEXT_ROSTER_LIMIT = 24
 _CONTEXT_REPLAY_LIMIT = 12
-# 현행 배치 채점 축 판 — SSOT = auto_trade/replay/batch.BATCH_VERSION (8 = 격자/라이브 거울
-# + ENTRY/ADD 분모 분리). 런타임 import 로 무거운 replay 그래프를 데스크에 끌어오지 않기 위해
+# 현행 배치 채점 축 판 — SSOT = auto_trade/replay/batch.BATCH_VERSION (9 = 다중 데이터셋
+# 유니버스 + 격자/라이브 거울 + ENTRY/ADD 분모 분리). 런타임 import 로 무거운 replay
+# 그래프를 데스크에 끌어오지 않기 위해
 # 상수 복제하되, 동기화는 테스트가 잠근다(test_crypto_desk — 드리프트 시 red).
-_CURRENT_BATCH_VERSION = 8
+_CURRENT_BATCH_VERSION = 9
 _CONTEXT_TTL = 15.0
 #: 예산 초과 시 꼬리를 먼저 잃는 순서 — 가장 늦게 잘리는 것이 "지금 상태"(계정·포지션)다.
 _CONTEXT_TRUNCATION_ORDER: tuple[tuple[str, tuple[str, ...]], ...] = (

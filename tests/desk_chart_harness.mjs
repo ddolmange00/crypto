@@ -17,8 +17,8 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-// DESK_UI_PATH = 뮤테이션 프로브용(사본을 깨뜨려 하니스가 실제로 잡는지 확인). 기본은 실파일.
-const UI_PATH = process.env.DESK_UI_PATH || join(HERE, '..', 'scripts', 'ops', 'desk_ui.html');
+const UI_PATH = process.env.DESK_UI_PATH || join(HERE, '..', 'scripts', 'ops', 'desk', 'shell.html');
+const UI_DIR = dirname(UI_PATH);
 
 const failures = [];
 const notes = [];
@@ -165,9 +165,14 @@ function makeLibSpy() {
   return { lib, log };
 }
 
-/* ── 샌드박스 (desk_ui.html 의 <script> 를 그대로 실행) ───────────────────── */
+/* ── 샌드박스 (공통 셸 + 여섯 JS 모듈을 서버 순서로 실행) ────────────────── */
 const HTML = readFileSync(UI_PATH, 'utf-8');
-const SRC = HTML.slice(HTML.indexOf('<script>') + '<script>'.length, HTML.indexOf('</script>'));
+const commonMatch = HTML.match(/<script>\s*(const H =[\s\S]*?)<\/script>/);
+if (!commonMatch) throw new Error('공통 셸 스크립트를 찾지 못했습니다');
+const common = commonMatch[1];
+const modules = ['charts.js', 'ops.js', 'opportunity.js', 'portfolio.js', 'research.js', 'learning.js']
+  .map(name => readFileSync(join(UI_DIR, name), 'utf-8'));
+const SRC = [common, ...modules].join('\n');
 // 하니스 전용 후미(프로덕션 파일 미변경): 스크립트 렉시컬 스코프의 상태를 관측·주입한다.
 const EPILOGUE = `
 ;globalThis.__probe = () => ({ lwcState, LWC_SRC, TV_ATTRIB, lastPerfSeries, lastWatch });
@@ -207,7 +212,7 @@ function boot({ scriptMode }) {
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
-  new vm.Script(SRC + EPILOGUE, { filename: 'desk_ui.html<script>' }).runInContext(sandbox);
+  new vm.Script(SRC + EPILOGUE, { filename: 'desk-v2-bundle.js' }).runInContext(sandbox);
   return { sandbox, doc, scripts, getLib: () => libSpy };
 }
 

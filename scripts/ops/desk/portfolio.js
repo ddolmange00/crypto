@@ -32,9 +32,12 @@ function obiRow(ob) {
 function renderPortfolioBoard(j) {
   const host = $('portfolio-market'); if (!host) return;
   const ex = j.exposure || {}, sp = j.stream_plane || {}, books = ((j.order_books || {}).symbols) || [];
+  const unitRisk = isNum(ex.unit_r_fraction)
+    ? `${(Number(ex.unit_r_fraction) * 100).toFixed(1)}%`
+    : whyText(ex.unit_r_fraction_reason, '1R 비율 미산출');
   const exBody = ex.available
     ? budgetBar('롱', ex.long_r, ex.max_side_r) + budgetBar('숏', ex.short_r, ex.max_side_r) + budgetBar('합계(gross)', ex.gross_r, ex.max_gross_r) +
-      `<div class="fnote">1R = 자본 ${(Number(ex.unit_r_fraction) * 100).toFixed(1)}% = ${num(ex.unit_cash, 0)} USDT · 자본 ${num(ex.equity, 0)} · 청구 ${(ex.claims || []).length}건(${esc(ex.basis_kr || '')})</div>`
+      `<div class="fnote">1R = 자본 ${unitRisk} = ${num(ex.unit_cash, 0)} USDT · 자본 ${num(ex.equity, 0)} · 청구 ${(ex.claims || []).length}건(${esc(ex.basis_kr || '')})</div>`
     : `<div class="line missing">${MISSING_DISPLAY} · ${esc(ex.reason || '노출 예산 미확인')}</div>`;
   const stream = sp.available
     ? `<div class="kv"><span class="k">로컬 호가북 동기</span><span class="v">${(sp.synced || []).length}/${sp.symbols_total ?? MISSING_DISPLAY}</span></div><div class="kv"><span class="k">침묵 스트림</span><span class="v sub">${(sp.silent || []).length ? sp.silent.map(esc).join(', ') + ' → REST' : '없음'}</span></div><div class="fnote">${esc(sp.host_note || '')}</div>`

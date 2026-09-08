@@ -162,7 +162,7 @@ function paintWatchChart(candles, markers, st, plan, tfMs, showMicro) {
   if (!lib || !box || !candles || !candles.length) {
     useCanvas();
     if (candles && candles.length) {
-      lwcWhenReady(() => { if (curPage === 'opportunity' && lastWatch) fillWatch(lastWatch, true); });
+      lwcWhenReady(refreshVisibleWatchFromChart);
     }
     return;
   }
@@ -521,6 +521,98 @@ function fitCanvasDpr(canvas, ctx) {
   ctx.setTransform(dpr / 2, 0, 0, dpr / 2, 0, 0);
   return { W: canvas.clientWidth * 2, Hh: canvas.clientHeight * 2 };
 }
+function drawCandles(canvas, candles, markers, st, plan, tfMs, showMicro) {
+  if (!canvas || !candles.length) return;
+  const ctx = canvas.getContext('2d');
+  const { W, Hh } = fitCanvasDpr(canvas, ctx);
+  const PADR = 150, volH = Math.round(Hh * 0.12), priceH = Hh - volH - 8;
+  // 구간 선별·역할 재분류·세로 창은 lightweight-charts 경로와 같은 판정을 쓴다(이원화 방지).
+  const kept = watchChartLevels(st || {}, candles[candles.length - 1].c, showMicro);
+  const { lo, hi } = watchChartRange(candles, kept, plan);
+  const X = (i) => (i / (candles.length - 1)) * (W - PADR - 16) + 8;
+  const Y = (v) => priceH - ((v - lo) / (hi - lo)) * (priceH - 20) - 10;
+  const measuredVolumes = candles.filter(c => isNum(c.v)).map(c => Number(c.v));
+  const vmax = Math.max(...measuredVolumes, 1);
+  const bw = Math.max(2, (W - PADR - 24) / candles.length * 0.62);
+  candles.forEach((c, i) => {
+    if (!isNum(c.v)) return;
+    const h = (Number(c.v) / vmax) * (volH - 4);
+    ctx.fillStyle = c.c >= c.o ? 'rgba(255,69,58,0.28)' : 'rgba(10,132,255,0.28)';
+    ctx.fillRect(X(i) - bw / 2, Hh - h - 2, bw, h);
+  });
+  const inRange = kept.filter(x => x.price >= lo && x.price <= hi);
+  for (const x of inRange.filter(x0 => x0.layer === 'zone' && x0.high > x0.low)) {
+    const top = Y(Math.min(hi, x.high)), bottom = Y(Math.max(lo, x.low));
+    ctx.fillStyle = lvColor(x.role, 0.09);
+    ctx.fillRect(0, top, W - PADR, Math.max(2, bottom - top));
+  }
+  for (const x of inRange.filter(x0 => x0.layer !== 'zone')) {
+    // 단기 구간 = 얇은 파선 · 매물대 = 더 옆은 점선(구조 구간과 한눈에 구분).
+    ctx.strokeStyle = lvColor(x.role, x.layer === 'micro' ? 0.3 : 0.22); ctx.lineWidth = 1;
+    ctx.setLineDash(x.layer === 'micro' ? [4, 4] : [2, 6]);
+    ctx.beginPath(); ctx.moveTo(0, Y(x.price)); ctx.lineTo(W - PADR, Y(x.price)); ctx.stroke();
+  }
+  const labeled = [];
+  for (const x of inRange.filter(x0 => x0.layer === 'zone').sort((a, b) => Y(a.price) - Y(b.price))) {
+    ctx.strokeStyle = lvColor(x.role, 0.8); ctx.lineWidth = x.weight; ctx.setLineDash([7, 5]);
+    ctx.beginPath(); ctx.moveTo(0, Y(x.price)); ctx.lineTo(W - PADR + 4, Y(x.price)); ctx.stroke();
+    // 우측 여백(150px)에는 좌표 한 줄이 한계라 근거(TF·합류·확인)는 아래 작은 줄로 내린다 —
+    // 같은 사실을 lightweight-charts 는 축 라벨 제목(x.label)에 통째로 싣는다.
+    labeled.push({ y: Y(x.price), color: lvColor(x.role, 0.95),
+                   text: `${x.head} ${num(x.price, 1)}`, sub: x.sub });
+  }
+  if (plan) {
+    // 이 도면은 항상 '대기'(트리거 전 시나리오 — 활성 포지션 SL/TP 아님, 2026-08-01 대표님
+    // 실지적: 굵은 실선이 활성 손절처럼 읽혔다) — 얇은 점선 + '대기' 라벨로 완화.
+    if (plan.stop != null && plan.stop >= lo && plan.stop <= hi) {
+      ctx.strokeStyle = 'rgba(255,69,58,0.7)'; ctx.lineWidth = 1.4; ctx.setLineDash([4, 5]);
+      ctx.beginPath(); ctx.moveTo(0, Y(plan.stop)); ctx.lineTo(W - PADR + 4, Y(plan.stop)); ctx.stroke();
+      labeled.push({ y: Y(plan.stop), color: 'rgba(255,69,58,0.85)', text: '대기손절 ' + num(plan.stop, 1) });
+    }
+    if (plan.tp1 != null && plan.tp1 >= lo && plan.tp1 <= hi) {
+      ctx.strokeStyle = 'rgba(48,209,88,0.7)'; ctx.lineWidth = 1.4; ctx.setLineDash([4, 5]);
+      ctx.beginPath(); ctx.moveTo(0, Y(plan.tp1)); ctx.lineTo(W - PADR + 4, Y(plan.tp1)); ctx.stroke();
+      labeled.push({ y: Y(plan.tp1), color: 'rgba(48,209,88,0.85)', text: '대기익절 ' + num(plan.tp1, 1) });
+    }
+    for (const band of watchEntryBands(plan)) {
+      ctx.fillStyle = 'rgba(255,214,10,0.07)';
+      ctx.fillRect(0, Math.min(Y(band.low), Y(band.high)), W - PADR,
+        Math.abs(Y(band.high) - Y(band.low)) || 2);
+    }
+  }
+  ctx.setLineDash([]);
+  candles.forEach((c, i) => {
+    const up = c.c >= c.o;
+    ctx.strokeStyle = ctx.fillStyle = up ? '#FF453A' : '#0A84FF';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.moveTo(X(i), Y(c.h)); ctx.lineTo(X(i), Y(c.l)); ctx.stroke();
+    ctx.fillRect(X(i) - bw / 2, Math.min(Y(c.o), Y(c.c)), bw, Math.max(2, Math.abs(Y(c.c) - Y(c.o))));
+  });
+  const last = candles[candles.length - 1].c;
+  ctx.strokeStyle = 'rgba(245,245,247,0.55)'; ctx.lineWidth = 1.2; ctx.setLineDash([3, 4]);
+  ctx.beginPath(); ctx.moveTo(0, Y(last)); ctx.lineTo(W - PADR + 4, Y(last)); ctx.stroke(); ctx.setLineDash([]);
+  labeled.push({ y: Y(last), color: '#F5F5F7', text: '현재 ' + num(last, 1), bold: true });
+  labeled.sort((a, b) => a.y - b.y);
+  for (let i = 1; i < labeled.length; i++) {
+    if (labeled[i].y - labeled[i - 1].y < 28) labeled[i].y = labeled[i - 1].y + 28;
+  }
+  for (const L of labeled) {
+    const y = Math.min(Hh - 6, Math.max(16, L.y + 6));
+    ctx.fillStyle = L.color; ctx.font = (L.bold ? '600 ' : '') + '17px -apple-system';
+    ctx.fillText(L.text, W - PADR + 10, y);
+    if (L.sub) {
+      ctx.fillStyle = 'rgba(226,230,242,0.55)'; ctx.font = '11px -apple-system';
+      ctx.fillText(L.sub, W - PADR + 10, Math.min(Hh - 1, y + 12));
+    }
+  }
+  const t0 = candles[0].t, t1 = candles[candles.length - 1].t + tfMs;
+  (markers || []).forEach(m => {
+    const ts = Date.parse(m.ts); if (!(ts >= t0 && ts <= t1)) return;
+    const i = Math.min(candles.length - 1, Math.max(0, Math.round((ts - t0) / tfMs)));
+    ctx.fillStyle = '#FFD60A'; ctx.font = '22px -apple-system';
+    ctx.fillText(m.entry ? '▲' : '▼', X(i) - 8, Y(m.price) + (m.entry ? 26 : -12));
+  });
+}
 function drawSeries(canvas, seriesList, opts = {}) {
   if (!canvas) return;
   const tip = $(canvas.id + '-tip');
@@ -651,6 +743,10 @@ function perfChartsFail(reason) {
   perfChartsHost = null;   // 카드가 사라졌다 = 다음 성공 렌더는 호스트부터 다시 만든다
   $('perf-charts').innerHTML =
     `<div class="empty">성과 시계열을 불러오지 못했습니다${reason ? ' — ' + esc(String(reason)) : ''}</div>`;
+}
+function paintPerfStrip() {
+  const extra = window._perfExtraStrip || '';
+  $('perf-strip').innerHTML = (window._perfBaseStrip || '') + extra;
 }
 function loadPerfCharts() {
   fetch('/api/perf_series').then(r => r.json()).then(s => {
