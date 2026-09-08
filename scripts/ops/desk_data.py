@@ -331,6 +331,16 @@ def _cached_reason(key: str) -> str | None:
     return _CACHE_REASONS.get(key)
 
 
+def desk_lane_freshness(lane: str) -> dict:
+    """Read shared job/thread receipt metadata without creating runtime state."""
+    try:
+        from scripts.ops import desk_jobs
+
+        return desk_jobs.lane_freshness(lane)
+    except Exception:
+        return {"last_produced_kst": None, "age_min": None, "producer": None}
+
+
 class _CollectFailure:
     """수집 실패 sentinel — 사유(예외명)를 캐시에 실어 '실패'를 '빈 값'으로 위장하지 않는다."""
 
@@ -1105,9 +1115,12 @@ def markets_payload(reader=None) -> dict:
             "observational_only": True,
         }
     macro_releases = dict(briefing["macro_releases"])
+    macro_releases.update(desk_lane_freshness("macro-releases"))
     macro_releases["rows"] = _macro_surface_rows(
         macro_releases.get("rows") or []
     )
+    public_figures = dict(briefing["public_figures"])
+    public_figures.update(desk_lane_freshness("public-figures"))
     calendar = _cached("macro_calendar", 3600.0, _calendar)
     now = datetime.now(timezone.utc)
     payload = {
@@ -1121,7 +1134,7 @@ def markets_payload(reader=None) -> dict:
         "calendar_guide": CALENDAR_GUIDE,
         "news": _cached("news", 300.0, _news),
         "macro_releases": macro_releases,
-        "public_figures": briefing["public_figures"],
+        "public_figures": public_figures,
         "briefing_source_health": briefing["source_health"],
         "briefing_as_of": briefing["as_of"],
         "as_of": now.isoformat(),
@@ -4166,14 +4179,22 @@ def llm_review_panel() -> dict:
     빈 결과를 "없음"으로 조용히 접지 않는다(§3-O⑤): 표본 0이면 그 사실과 **왜 비었는지**
     (생산자·저장소 이름)를 함께 싣고, 읽기 실패는 사유 문자열로 표면화한다.
     """
-    out: dict = {"available": True, "note": "로컬 LLM 사후 관측 — 봇 매매·재판정에 미사용(표시 전용)."}
+    out: dict = {
+        "available": True,
+        "note": "로컬 LLM 사후 관측 — 봇 매매·재판정에 미사용(표시 전용).",
+        **desk_lane_freshness("llm-scheduler"),
+    }
     try:
         from dashboard.crypto_reader import (
             _read_ollama_manage_shadow,
             _read_ollama_reviews,
         )
     except Exception as exc:
-        return {"available": False, "reason": f"복기 리더 로드 실패: {type(exc).__name__}: {exc}"}
+        return {
+            **out,
+            "available": False,
+            "reason": f"복기 리더 로드 실패: {type(exc).__name__}: {exc}",
+        }
 
     reviews = _cached("llm_reviews", 30.0, _read_ollama_reviews) or {}
     shadow = _cached("llm_manage_shadow", 30.0, _read_ollama_manage_shadow) or {}
@@ -5172,7 +5193,8 @@ def direction_panel(symbol: str = "BTCUSDT") -> dict:
 # ── 방향 데이터 영구 기록 (2026-08-02 대표님: "데이터만 남겨줘 실시간으로 — 나중에 GPU 업글
 # 후 이 데이터로 전략 수립·시나리오·진입 배선") ──────────────────────────────────────────
 # append-only sqlite 시계열. raw(숫자 원값)가 후속 학습·백테스트 조인축이고, 표시 문자열은
-# 사람 검수용 사본이다. 기록 주체 = desk 백그라운드 데몬(crypto_desk._direction_recorder_loop).
+# 사람 검수용 사본이다. 기록 주체 = desk thread 또는 control job이며 둘 다 desk_jobs receipt를
+# 먼저 claim한다. 생산 로직 = crypto_desk._direction_recorder_loop(once=True) 단일 본체.
 _DIRECTION_FEED_DB = PROJECT_ROOT / "data" / "direction_feed" / "direction_feed.sqlite3"
 
 
@@ -5230,16 +5252,29 @@ def record_direction_feed(symbol: str, panel: dict) -> int:
 
 def direction_feed_stats() -> dict:
     """기록 현황(관찰탭 표시용) — 총 행수·최근 기록 시각."""
+    freshness = desk_lane_freshness("direction-recorder")
     if not _DIRECTION_FEED_DB.exists():
-        return {"available": False, "rows": None, "last_at": None, "reason": "방향 기록 DB — / 계측 없음"}
+        return {
+            "available": False,
+            "rows": None,
+            "last_at": None,
+            "reason": "방향 기록 DB — / 계측 없음",
+            **freshness,
+        }
     conn = sqlite3.connect(f"file:{_DIRECTION_FEED_DB}?mode=ro", uri=True, timeout=2.0)
     try:
         total, last = conn.execute(
             "SELECT COUNT(*), MAX(observed_at) FROM direction_axes"
         ).fetchone()
-        return {"available": True, "rows": int(total), "last_at": last}
+        return {"available": True, "rows": int(total), "last_at": last, **freshness}
     except sqlite3.OperationalError as exc:
-        return {"available": False, "rows": None, "last_at": None, "reason": f"방향 기록 읽기 실패: {exc}"}
+        return {
+            "available": False,
+            "rows": None,
+            "last_at": None,
+            "reason": f"방향 기록 읽기 실패: {exc}",
+            **freshness,
+        }
     finally:
         conn.close()
 

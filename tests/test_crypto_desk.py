@@ -594,12 +594,23 @@ def _seed_llm_review_stores(tmp_path, monkeypatch):
 def test_llm_review_panel_projects_both_retired_surfaces(tmp_path, monkeypatch):
     desk_data = _desk_data()
     _seed_llm_review_stores(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        desk_data,
+        "desk_lane_freshness",
+        lambda lane: {
+            "last_produced_kst": "2026-09-08T15:00:00+09:00",
+            "age_min": 12.5,
+            "producer": "thread",
+        },
+    )
     desk_data._CACHE.pop("llm_reviews", None)
     desk_data._CACHE.pop("llm_manage_shadow", None)
 
     panel = desk_data.llm_review_panel()
 
     assert panel["available"] is True
+    assert panel["last_produced_kst"] == "2026-09-08T15:00:00+09:00"
+    assert panel["age_min"] == 12.5 and panel["producer"] == "thread"
     reviews = panel["reviews"]
     assert reviews["count"] == 2 and reviews["blank_reason"] is None
     a5 = next(a for a in reviews["by_strategy"] if a["signal"] == "A5")
@@ -1492,6 +1503,19 @@ def test_briefing_observations_are_wired_through_markets_and_lenses(monkeypatch)
     for name in ("_us_indices", "_crypto_board", "_btc_dominance", "_calendar", "_news"):
         monkeypatch.setattr(desk_data, name, lambda: None)
     desk_data._CACHE.clear()
+    freshness = {
+        "macro-releases": {
+            "last_produced_kst": "2026-09-08T15:03:00+09:00",
+            "age_min": 9.0,
+            "producer": "job",
+        },
+        "public-figures": {
+            "last_produced_kst": "2026-09-08T15:04:00+09:00",
+            "age_min": 8.0,
+            "producer": "thread",
+        },
+    }
+    monkeypatch.setattr(desk_data, "desk_lane_freshness", freshness.__getitem__)
 
     class BriefingReader:
         def briefing_observations(self):
@@ -1506,7 +1530,11 @@ def test_briefing_observations_are_wired_through_markets_and_lenses(monkeypatch)
 
     payload = desk_data.markets_payload(BriefingReader())
     assert payload["macro_releases"]["rows"][0]["actual"] == 2.7
+    assert payload["macro_releases"]["producer"] == "job"
+    assert payload["macro_releases"]["age_min"] == 9.0
     assert payload["public_figures"]["rows"][0]["post_id"] == "fed-1"
+    assert payload["public_figures"]["producer"] == "thread"
+    assert payload["public_figures"]["last_produced_kst"].endswith("+09:00")
     assert payload["briefing_source_health"][0]["source"] == "BLS"
     assert payload["briefing_as_of"] == "2026-08-21T15:00:00+00:00"
 
@@ -1824,21 +1852,75 @@ def test_calendar_release_merge_never_overwrites_local_hazard_time():
     assert merged[0]["actual"] == 2.7
 
 
-def test_briefing_collector_lane_is_observation_only_and_owned_by_desk():
-    loop = inspect.getsource(desk._briefing_observation_collector_loop)
-    assert "fetch_macro_releases" in loop and "fetch_public_figure_posts" in loop
-    assert "broker" not in loop.lower() and "order" not in loop.lower()
-    serve = inspect.getsource(desk.serve)
-    assert 'name="briefing-observations"' in serve
+def test_serve_starts_notifier_and_four_receipted_producer_lanes(monkeypatch):
+    from types import SimpleNamespace
+
+    started = []
+
+    class FakeThread:
+        def __init__(self, *, target, args=(), daemon=None, name=None):
+            del target, args, daemon
+            self.name = name
+
+        def start(self):
+            started.append(self.name)
+
+    class FakeServer:
+        def __init__(self, *_args):
+            self.served = False
+
+        def serve_forever(self):
+            self.served = True
+
+    server = FakeServer()
+    monkeypatch.setattr(desk, "ThreadingHTTPServer", lambda *_args: server)
+    monkeypatch.setattr(desk, "threading", SimpleNamespace(Thread=FakeThread))
+
+    desk.serve()
+
+    assert server.served is True
+    assert started == [
+        "desk-notifier",
+        "direction-recorder",
+        "llm-scheduler",
+        "hyperliquid-cohort",
+        "briefing-observations",
+    ]
 
 
-def test_briefing_scheduler_uses_source_isolated_cadences():
-    refresh_source = inspect.getsource(desk._macro_refresh_seconds)
-    for interval in ("30.0", "60.0", "120.0", "86400.0"):
-        assert interval in refresh_source
-    loop_source = inspect.getsource(desk._briefing_observation_collector_loop)
-    assert "_receipt_retry_seconds" not in loop_source
-    assert "next_people = monotonic_now + 300.0" in loop_source
+def test_briefing_thread_calls_both_receipted_sublanes(monkeypatch):
+    calls = []
+
+    class StopLoop(RuntimeError):
+        pass
+
+    monkeypatch.setattr(desk, "_run_receipted_lane", lambda lane: calls.append(lane))
+    monkeypatch.setattr(desk.time, "sleep", lambda _seconds: (_ for _ in ()).throw(StopLoop()))
+
+    with pytest.raises(StopLoop):
+        desk._briefing_observation_collector_loop()
+
+    assert calls == ["macro-releases", "public-figures"]
+
+
+def test_manual_llm_refresh_runs_through_the_shared_receipt(monkeypatch):
+    calls = []
+
+    class ImmediateThread:
+        def __init__(self, *, target, **_kwargs):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+    monkeypatch.setattr(desk, "_run_receipted_lane", lambda lane: calls.append(lane) or {})
+    monkeypatch.setattr(desk.threading, "Thread", ImmediateThread)
+    with desk._LLM_STATE_LOCK:
+        desk._LLM_STATE["running"] = False
+
+    assert desk._trigger_llm_cycle() is True
+    assert calls == ["llm-scheduler"]
+    assert desk._LLM_STATE["running"] is False
 
 
 def test_macro_scheduler_wakes_at_the_pre_release_window(monkeypatch):
@@ -1856,6 +1938,91 @@ def test_macro_scheduler_wakes_at_the_pre_release_window(monkeypatch):
     assert desk._macro_refresh_seconds(
         datetime(2026, 9, 4, 11, 30, tzinfo=timezone.utc)
     ) == 120.0
+
+
+def test_briefing_api_projects_macro_and_public_producer_freshness(monkeypatch):
+    desk_data = _desk_data()
+
+    class Reader:
+        def daily_review(self):
+            return {
+                "kst_day": "2026-09-08",
+                "graded": {"available": True, "today": {"count": 0}, "recent_days": []},
+                "entries": {"available": True, "today": {"count": 0}},
+                "missed": {},
+                "repeat_patterns": [],
+                "note": None,
+            }
+
+        def v3_account(self, _limit):
+            return {"available": False, "reason": "fixture"}
+
+    monkeypatch.setattr(desk, "_reader", lambda: Reader())
+    monkeypatch.setattr(desk, "_cached", lambda _key, producer: producer())
+    monkeypatch.setattr(desk, "_funnel", lambda: {"available": False, "reason": "fixture"})
+    monkeypatch.setattr(desk_data, "desk_view", lambda _reader: None)
+    monkeypatch.setattr(desk_data, "kst_calendar_performance_days", lambda *_a, **_k: [])
+    monkeypatch.setattr(
+        desk,
+        "_lane_freshness",
+        lambda lane: {
+            "last_produced_kst": f"2026-09-08T15:0{3 if lane == 'macro-releases' else 4}:00+09:00",
+            "age_min": 9.0 if lane == "macro-releases" else 8.0,
+            "producer": "job" if lane == "macro-releases" else "thread",
+        },
+    )
+    from dashboard import crypto_reader
+
+    monkeypatch.setattr(crypto_reader, "_build_desk_brief", lambda: {"blank_reason": "fixture"})
+
+    payload = desk._briefing()
+
+    assert payload["producer_status"]["macro_releases"] == {
+        "last_produced_kst": "2026-09-08T15:03:00+09:00",
+        "age_min": 9.0,
+        "producer": "job",
+    }
+    assert payload["producer_status"]["public_figures"]["producer"] == "thread"
+
+
+def test_hyperliquid_api_projects_receipt_freshness(desk_server, monkeypatch):
+    class Reader:
+        def hyperliquid_cohort(self):
+            return {"available": True, "status": "OBSERVED", "rows": []}
+
+    desk._CACHE.pop("hyperliquid_cohort", None)
+    monkeypatch.setattr(desk, "_reader", lambda: Reader())
+    monkeypatch.setattr(
+        desk,
+        "_lane_freshness",
+        lambda lane: {
+            "last_produced_kst": "2026-09-08T15:06:00+09:00",
+            "age_min": 6.0,
+            "producer": "job",
+        },
+    )
+
+    with urllib.request.urlopen(desk_server + "/api/hyperliquid/cohort", timeout=20) as resp:
+        payload = json.loads(resp.read())
+
+    assert payload["last_produced_kst"] == "2026-09-08T15:06:00+09:00"
+    assert payload["age_min"] == 6.0 and payload["producer"] == "job"
+
+
+def test_direction_feed_status_projects_nullable_receipt_metadata(tmp_path, monkeypatch):
+    desk_data = _desk_data()
+    monkeypatch.setattr(desk_data, "_DIRECTION_FEED_DB", tmp_path / "missing.sqlite3")
+    monkeypatch.setattr(
+        desk_data,
+        "desk_lane_freshness",
+        lambda lane: {"last_produced_kst": None, "age_min": None, "producer": None},
+    )
+
+    status = desk_data.direction_feed_stats()
+
+    assert status["available"] is False
+    assert status["last_produced_kst"] is None
+    assert status["age_min"] is None and status["producer"] is None
 
 
 def test_desk_macro_capabilities_are_secret_free_and_ui_visible(monkeypatch):
