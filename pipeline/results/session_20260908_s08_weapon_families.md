@@ -266,3 +266,6 @@ safety invariant check: PASS
 > R1 원본 그리드 BM2/BM3 **176/176**, RF4/RF6 **140/140** 출력 일치; 추가 경계 16건도 일치했습니다. 검수 범위 내 신규 S1 이상 없습니다(`P/strategy/primitives.py:191`, `:251`).
 > PM-B S08 R2: sign
 > END_OF_PMB_S08_R2
+
+### 커밋 트리 전체 회귀 (lead, `2b177f52` 격리 워크트리)
+`6764 passed, 1 skipped in 513.48s` · `safety invariant check: PASS`
