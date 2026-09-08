@@ -91,8 +91,15 @@ from auto_trade.infra.market_data import PublicRestRequest
 from auto_trade.infra.notify import TelegramNotifier
 from auto_trade.manage.models import ManageMode
 from auto_trade.manage.service import REASON_MANUAL_ONLY_SUPPRESSED
+from auto_trade.learn.exit_review import DEFAULT_MARKOUT_WAIT_DEADLINE_SECONDS
+from auto_trade.learn.attribution import DEFAULT_MARKOUT_HORIZON_BARS
 from auto_trade.learn.risk_decisions import RiskVerdict
 from auto_trade.learn.scan_disposition import ScanDisposition
+from auto_trade.learn.trials import (
+    TRIAL_MODE_FINAL_HOLDOUT,
+    TRIAL_MODE_RESEARCH,
+    TrialRecord,
+)
 from auto_trade.strategy.evaluator import DETECTOR_CONFIGURATION_ERROR_PREFIX
 from auto_trade.observe.sources.base import TransportResponse
 from auto_trade.replay.book_model import MODELED_GRADE, ModeledBook
@@ -108,6 +115,8 @@ from auto_trade.replay.universe import (
     DatasetRef,
     ReplayUniverse,
     load_universe,
+    manifest_refs,
+    universe_data_identity,
 )
 
 logger = logging.getLogger(__name__)
@@ -160,7 +169,11 @@ _TICK_BUDGET_SECONDS = 86_400.0
 #: (쿨오프 종료·인텐트/시나리오 TTL)을 좌표로 밟는다 — 레인 순서는 모든 좌표에서 라이브 워커
 #: 순서 그대로다(``_LIVE_LANE_ORDER``). 판 6 이하는 쿨오프를 끄고(0.0) 봉 경계만 밟았으므로 **결정 시각 자체가 다른 런**
 #: 이다 — 같은 잣대로 비교하지 않는다.
-REPORT_VERSION = 7
+#: 판 8 = **09 복기 계약**(S05): 성적표가 이 런의 성숙 지평(``review.markout_*``)과 평가 용도
+#: (``review.evaluation_mode`` — 연구 재생 / 승격 평가)를 싣는다. 판 7 이하는 지평이 라이브
+#: 선언값 하나로 고정이었고 용도 라벨이 없었다 — excursion 0 행이 "되돌림이 없었다"인지 "창이
+#: 지평보다 짧아 아직 복기 전"인지 성적표만 보고 답할 수 없었다.
+REPORT_VERSION = 8
 #: 집행 fidelity 등급 (lead 판정 2026-08-01, 11_replay/plan.md "게이트 진행" ⑤):
 #: "진입 집행 = 모델 체결 + fidelity 등급 명시(MODELED)로 우회 — R1-7 리포트에 등급 필수 인용".
 #: 어휘 SSOT 는 모델이 소유한다(등급 문자열이 두 곳에서 갈라지면 리포트가 거짓말한다).
@@ -453,6 +466,36 @@ class ReplayTimeAxis:
         return dict(sorted(asdict(self).items()))
 
 
+#: 이 런이 무엇을 위해 돌았는가 (S05 — 연구 재생 / 승격 평가 분리). 두 용도는 같은 코드로 같은
+#: 창을 돌지만 **규율이 다르다**: 연구 재생은 몇 번이든 다시 돌려도 되고(계보 원장을 건드리지
+#: 않는다), 승격 평가는 캠페인의 최종 holdout 을 1회 열고 그 캠페인을 봉인한다. 성적표가 자기
+#: 용도를 말하지 않으면 연구용으로 수십 번 돌린 창의 성적이 나중에 "홀드아웃 성적"으로 읽힌다.
+EVALUATION_MODE_RESEARCH = "research_replay"
+EVALUATION_MODE_PROMOTION = "promotion_evaluation"
+
+
+@dataclass(frozen=True)
+class ReplayReview:
+    """이 런의 09 복기 계약 — 성숙 지평과 평가 용도.
+
+    지평을 싣는 이유: excursion 이 0 행인 성적표를 보고 "이 전략은 되돌림이 없었다"와 "창이
+    지평보다 짧아 아직 복기되지 않았다"를 구분할 수 있어야 한다(리포트 census 의 ``pending``
+    과 짝). 성숙 지평은 런 파라미터이므로 성적표가 그 값을 인용한다.
+    """
+
+    #: 복기 성숙 조건 ① — 청산 후 이만큼의 마크 봉이 쌓이면 성숙.
+    markout_horizon_bars: int
+    #: 복기 성숙 조건 ② — 청산 후 이 초가 지나면(마크가 부족해도) 있는 것으로 성숙 판정.
+    markout_wait_deadline_seconds: float
+    #: :data:`EVALUATION_MODE_RESEARCH` 또는 :data:`EVALUATION_MODE_PROMOTION`.
+    evaluation_mode: str
+    #: 승격 평가일 때 이 런이 홀드아웃을 연 캠페인 (연구 재생이면 빈 문자열).
+    campaign_id: str = ""
+
+    def as_document(self) -> Dict[str, object]:
+        return dict(sorted(asdict(self).items()))
+
+
 @dataclass(frozen=True)
 class ReplayReport:
     """한 리플레이 런의 성적표 — 벽시계 필드 0(같은 입력 = byte-동일 JSON)."""
@@ -478,6 +521,7 @@ class ReplayReport:
     economics: ReplayEconomics
     fidelity: ReplayFidelity
     time_axis: ReplayTimeAxis
+    review: ReplayReview
     bundle_id: str = ""
     bundle_digest: str = ""
     #: 번들이 이 런에 **실제로 무엇을 했는지** — 라벨이 아니라 적용된 축의 목록이다
@@ -537,6 +581,7 @@ class ReplayReport:
             "economics": self.economics.as_document(),
             "fidelity": self.fidelity.as_document(),
             "time_axis": self.time_axis.as_document(),
+            "review": self.review.as_document(),
         }
 
     def to_json(self, *, indent: int = 2) -> str:
@@ -556,6 +601,12 @@ def run_replay(
     warmup_ticks: int = 0,
     max_ticks: Optional[int] = None,
     manage_mode: ManageMode = DEFAULT_REPLAY_MANAGE_MODE,
+    markout_horizon_bars: int = DEFAULT_MARKOUT_HORIZON_BARS,
+    markout_wait_deadline_seconds: float = DEFAULT_MARKOUT_WAIT_DEADLINE_SECONDS,
+    trial_ledger: Optional[object] = None,
+    campaign_id: str = "",
+    holdout_reason: str = "",
+    final_holdout: bool = False,
 ) -> ReplayReport:
     """데이터셋 창을 종단 재생하고 :class:`ReplayReport` 를 돌려준다.
 
@@ -593,20 +644,67 @@ def run_replay(
     ``parameter_overrides`` 를 그 무기의 SPEC 파라미터에 얹고, 매뉴얼을 08 레인에 주입한다
     (리포트 ``bundle.effect`` 가 적용된 축을, ``bundle.parameter_overrides`` 가 적용값을 싣는다).
 
+    ``markout_horizon_bars`` / ``markout_wait_deadline_seconds`` = 09 청산 복기의 **성숙 지평**
+    (기본 = 라이브 선언값 240 봉 / 7200s). 리플레이 창이 그보다 짧으면 종결 포지션이 끝내
+    복기되지 않아 excursion 이 **한 행도 없는** 런이 되므로(그 상태는 리포트 census 의
+    ``pending`` 이 말한다), 짧은 하니스 창은 이 값을 줄여 창 안에서 성숙에 도달시킨다. 두 값은
+    ``run_id`` 에 들어가므로 다른 지평의 성적표는 자동으로 **다른 런**이다(같은 store 를 다투지
+    않는다) — 지평이 다르면 채점한 질문 자체가 다르기 때문이다.
+
+    ``trial_ledger``/``campaign_id``/``holdout_reason``/``final_holdout`` = 연구 계보 결속(S05).
+    원장을 주면 **데이터를 로드하기 전에** 이 런의 정체(데이터 내용 정체 + config digest +
+    런타임 소스 digest + 번들)가 trial 로 기록된다 — 그 자체는 몇 번이든 일어난다(스윕의 19
+    런 = 19 trial, 다중 시험 보정의 분모).
+
+    ``final_holdout=True`` 인 런만 **최종 홀드아웃을 연다**: 데이터 정체당 1 회이고, 그 뒤 그
+    캠페인은 봉인된다(추가 trial 거부). 재시작·캠페인 id 변경·holdout id 변경·dataset_id
+    변경으로 "이미 본 구간"이 미사용으로 돌아가지 않는다 — 봉인 키가 이름이 아니라 데이터
+    내용이기 때문이다. 원장을 준 연구 재생(``final_holdout=False``)은 홀드아웃을 열지 않으므로
+    봉인과 무관하고, ``review.evaluation_mode`` 는 그 사실대로 ``research_replay`` 다.
+
     리포트의 ``window_start``/``window_end`` 가 실제로 돈 구간을 말한다.
     """
     _refuse_invalid_parameter_overrides(bundle)
     if not isinstance(manage_mode, ManageMode):
         raise ReplayMisconfigured("manage_mode must be a ManageMode")
+    if markout_horizon_bars <= 0:
+        raise ReplayMisconfigured("markout_horizon_bars must be > 0")
+    if (
+        not math.isfinite(markout_wait_deadline_seconds)
+        or markout_wait_deadline_seconds <= 0
+    ):
+        raise ReplayMisconfigured("markout_wait_deadline_seconds must be finite and > 0")
     # 데이터셋 로드가 길어져도 run identity 는 호출 시점의 dirty source tree 를 가리킨다.
     runtime_source_digest = runtime_source_content_digest()
+    # 심볼 열은 manifest 만으로 정해진다 — 유니버스 로드는 같은 심볼 집합을 정렬해 돌려주므로
+    # (``ReplayUniverse.symbols``) 기본 config 는 종전과 **같은 값**이고, 이 순서를 앞당기는
+    # 이유는 계보 게이트가 로드 **전에** config digest 를 필요로 하기 때문이다.
+    refs = manifest_refs(dataset_dirs)
+    config = _normalized_symbol_order(
+        config
+        or RuntimeConfig(
+            mode=RuntimeMode.SHADOW, symbols=tuple(sorted({ref.symbol for ref in refs}))
+        )
+    )
+    # 계보 게이트는 **로드 앞**이다 (S05): 봉인된 캠페인이 데이터를 한 바이트라도 읽은 뒤
+    # 거절되면 그 열람은 이미 일어난 것이고, "홀드아웃 1회" 규율은 열람 자체를 막는 규율이다.
+    # 결속 키는 이 런의 정체 셋 — 유니버스 digest(별칭·경로가 아니라 **내용**), config digest,
+    # 런타임 소스 digest. manifest 만 읽어 유니버스 digest 를 얻으므로(``manifest_refs``,
+    # 배치와 같은 SSOT) 시리즈 바이트는 게이트 통과 전에는 열리지 않는다.
+    _bind_trial_lineage(
+        trial_ledger,
+        campaign_id=campaign_id,
+        holdout_reason=holdout_reason,
+        refs=refs,
+        config_digest=config.digest,
+        runtime_source_digest=runtime_source_digest,
+        bundle=bundle,
+        final_holdout=final_holdout,
+    )
     universe = load_universe(dataset_dirs)
     for loaded in universe.datasets:
         _refuse_incomplete_dataset(loaded)
 
-    config = _normalized_symbol_order(
-        config or RuntimeConfig(mode=RuntimeMode.SHADOW, symbols=universe.symbols)
-    )
     _refuse_uncovered_symbols(config, universe)
     intervals = universe.intervals
     if step_interval not in intervals:
@@ -670,6 +768,8 @@ def run_replay(
         mark_price_interval=mark_price_interval,
         runtime_source_digest=runtime_source_digest,
         manage_mode=manage_mode,
+        markout_horizon_bars=markout_horizon_bars,
+        markout_wait_deadline_seconds=markout_wait_deadline_seconds,
     )
     base_path = Path(runs_root) / run_id
     if base_path.exists() and any(base_path.iterdir()):
@@ -734,6 +834,10 @@ def run_replay(
         # 파일**이고 아무도 그것을 바꾸지 않는다. 판정 코드는 그대로다(같은 클래스 상속,
         # _connect 만 다름) — 조립에서만 갈린다. 30일 풀런 report.json 은 sha256 동일.
         pooled_authority_store=True,
+        # 성숙 지평 (S05) — 창 안에서 복기가 성숙하게 하는 런 파라미터. 기본값은 라이브 선언값
+        # 그대로이므로 기존 런의 거동은 바뀌지 않는다.
+        markout_horizon_bars=markout_horizon_bars,
+        markout_wait_deadline_seconds=markout_wait_deadline_seconds,
     )
     window_end = _instant(boundaries[-1])
     logger.info(
@@ -774,6 +878,18 @@ def run_replay(
             window_end=window_end,
             ticks=len(boundaries) + deadline_ticks,
             manage_mode=manage_mode,
+            review=ReplayReview(
+                markout_horizon_bars=markout_horizon_bars,
+                markout_wait_deadline_seconds=markout_wait_deadline_seconds,
+                # 승격 평가 = **홀드아웃을 연** 런이다. 원장에 계보만 기록한 런은 여전히
+                # 연구 재생이다(봉인을 쓰지 않았으므로) — 라벨이 그 사실대로 말한다.
+                evaluation_mode=(
+                    EVALUATION_MODE_PROMOTION
+                    if final_holdout
+                    else EVALUATION_MODE_RESEARCH
+                ),
+                campaign_id="" if trial_ledger is None else campaign_id.strip(),
+            ),
             time_axis=ReplayTimeAxis(
                 planned_bars=len(frozenset(bars) & planned),
                 planned_funding=len(funding_coordinates),
@@ -933,6 +1049,123 @@ def _deadline_coordinates(
 
 
 # ── 게이트 ────────────────────────────────────────────────────────────────────────
+def trial_lineage_key(
+    *,
+    refs: Sequence[DatasetRef],
+    config_digest: str,
+    runtime_source_digest: str,
+) -> Tuple[str, str, str]:
+    """이 런의 **결속 키** — (data, config, code) 세 digest.
+
+    데이터 축은 디렉터리 이름도 ``dataset_id`` 도 아니고 **내용 정체**
+    (:func:`~auto_trade.replay.universe.universe_data_identity` — manifest 내용 digest 집합)다.
+    구판은 ``universe_digest`` 를 썼는데 그 값은 ``dataset_id`` 를 먹으므로 manifest 의 이름만
+    바꾼 사본이 "새 데이터"가 됐다(2026-09-08 검수 S1 #4 ③). 같은 바이트는 폴더명·데이터셋 id·
+    캠페인 이름 무엇을 바꿔도 같은 구간이고, 데이터가 한 바이트라도 다르면 다른 구간이다.
+    """
+    return (
+        universe_data_identity(refs),
+        config_digest,
+        runtime_source_digest,
+    )
+
+
+def _bind_trial_lineage(
+    trial_ledger: Optional[object],
+    *,
+    campaign_id: str,
+    holdout_reason: str,
+    refs: Sequence[DatasetRef],
+    config_digest: str,
+    runtime_source_digest: str,
+    bundle: Optional[StrategyBundle] = None,
+    final_holdout: bool = False,
+) -> None:
+    """이 런의 계보를 **데이터 로드 전에** 원장에 기록한다 (S05).
+
+    원장(``learn/trials``)은 이미 있는 자산이고 여기서 새 규율을 만들지 않는다 — trial 추가,
+    홀드아웃 1회 열람, 열람 뒤 봉인, 그 사실의 durable 생존이 전부 그쪽 계약이다. 이 함수는
+    그 계약을 리플레이 진입점에 연결한다.
+
+    **두 행위는 분리돼 있다** (2026-09-08 검수 S2 #6): ``append_trial`` 은 이 런의 정체를 쌓는
+    기록이라 캠페인당 몇 번이든 일어나고(스윕 19 전략 = 19 trial 행 — DSR/PBO 의 분모가 될
+    시도 전량), ``open_final_holdout`` 은 **최종 홀드아웃을 여는 그 런에서만** 일어난다
+    (``final_holdout=True``). 구판은 둘을 한 콜로 묶어 첫 런이 캠페인을 봉인했으므로 캠페인당
+    런이 1 회뿐이었고, 승격 A/B(두 팔 = 두 런)조차 불가능했다. 반대로 홀드아웃 런에서는 계보
+    행과 열람이 **한 트랜잭션**이어야 한다 — 따로 쓰면 모드 라벨만 남기고 열람을 소모하지 않는
+    런이 생기고, 봉인은 연구 행만 세므로 같은 창이 그 뒤에도 승인된다(R4 검수 S1).
+
+    trial_id 는 (캠페인·데이터 정체·config·code·**번들**) 의 내용 해시다. 번들을 넣는 이유는
+    스윕이다: 같은 데이터·설정·코드에서 전략만 바꿔 도는 19 런이 번들 없이는 **한 trial 로
+    합쳐져** 계보가 1 행이 된다(같은 입력의 재실행만 멱등이어야 한다).
+
+    **연구가 이미 읽은 창은 홀드아웃이 될 수 없다** (2026-09-08 R2 검수 S1): 열람은 그
+    정체성이 **연구 모드** trial 행에 나타나면 거절된다(``holdout_already_used_in_research``).
+    이 런의 계보 행은 그 검사 **뒤에** 같은 트랜잭션에서 쓰이므로 자기 자신을 물지 않는다 —
+    구판은 행을 먼저 쓰고 trial_id 로 제외했는데, 계보 다섯 축이 연구 런과 똑같은 홀드아웃
+    런이 **연구 행 자체**를 자기 행으로 제외해 봉인을 통째로 우회했다(2026-09-08 R3 검수 S1).
+    모드는 여전히 trial_id 에 들어간다 — 두 용도의 런은 다른 행이어야 한다.
+    """
+    if trial_ledger is None:
+        if campaign_id.strip() or holdout_reason.strip() or final_holdout:
+            raise ReplayMisconfigured(
+                "campaign_id/holdout_reason/final_holdout need a trial_ledger "
+                "(lineage cannot be recorded)"
+            )
+        return
+    if not campaign_id.strip():
+        raise ReplayMisconfigured("a trial_ledger needs a campaign_id")
+    reason = holdout_reason.strip()
+    if not reason:
+        raise ReplayMisconfigured(
+            "a recorded run needs a reason (the ledger records WHY this window was opened)"
+        )
+    data_identity, config_key, source_key = trial_lineage_key(
+        refs=refs,
+        config_digest=config_digest,
+        runtime_source_digest=runtime_source_digest,
+    )
+    mode = TRIAL_MODE_FINAL_HOLDOUT if final_holdout else TRIAL_MODE_RESEARCH
+    trial_id = "trial-" + hashlib.sha256(
+        json.dumps(
+            {
+                "campaign": campaign_id.strip(),
+                "data": data_identity,
+                "config": config_key,
+                "code": source_key,
+                "bundle": "" if bundle is None else bundle.digest,
+                "mode": mode,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+    ).hexdigest()[:24]
+    # 원장 시각은 벽시계다(계보는 "언제 열었나"의 사실이지 재현성 축이 아니다 — run_id 에
+    # 들어가지 않으므로 성적표의 byte-동일성은 그대로다).
+    requested_at = datetime.now(timezone.utc)
+    record = TrialRecord(
+        trial_id=trial_id,
+        campaign_id=campaign_id.strip(),
+        hypothesis=reason,
+        code_digest=source_key,
+        data_digest=data_identity,
+        config_digest=config_key,
+        created_at=requested_at,
+        mode=mode,
+    )
+    if final_holdout:
+        # 홀드아웃 런은 계보 행과 열람을 **한 콜·한 트랜잭션**으로 쓴다: 둘을 따로 쓰면 모드
+        # 라벨만 남기고 아무것도 소모하지 않는 런이 가능하다(2026-09-08 R4 검수 S1).
+        trial_ledger.open_final_holdout(
+            record,
+            requested_at=requested_at,
+            reason=reason,
+            data_identity=data_identity,
+        )
+    else:
+        trial_ledger.append_trial(record)
+
+
 def _refuse_invalid_parameter_overrides(bundle: Optional[StrategyBundle]) -> None:
     """번들의 ``parameter_overrides`` 를 **런을 시작하기 전에** 무기 SPEC 과 대조한다 (A3-b).
 
@@ -1084,6 +1317,7 @@ def _build_report(
     window_end: datetime,
     ticks: int,
     time_axis: ReplayTimeAxis,
+    review: ReplayReview,
     manage_mode: ManageMode = DEFAULT_REPLAY_MANAGE_MODE,
 ) -> ReplayReport:
     fills = runtime.effect_store.read_shadow_fills(
@@ -1108,6 +1342,7 @@ def _build_report(
         economics=_economics(fills=fills, account=account),
         fidelity=_fidelity(universe, transport, window_end=window_end),
         time_axis=time_axis,
+        review=review,
         bundle_id="" if bundle is None else bundle.bundle_id,
         bundle_digest="" if bundle is None else bundle.digest,
         bundle_effect=_bundle_effect(bundle),
@@ -1383,6 +1618,8 @@ def _run_id(
     mark_price_interval: str,
     runtime_source_digest: str,
     manage_mode: ManageMode = DEFAULT_REPLAY_MANAGE_MODE,
+    markout_horizon_bars: int = DEFAULT_MARKOUT_HORIZON_BARS,
+    markout_wait_deadline_seconds: float = DEFAULT_MARKOUT_WAIT_DEADLINE_SECONDS,
 ) -> str:
     payload = json.dumps(
         {
@@ -1414,6 +1651,12 @@ def _run_id(
             # 같은 run_id 를 갖고, 배치의 "기존 리포트 재사용" 경로가 **매뉴얼-only 행에 격자 성적을
             # 조용히 되먹인다** — 재현성 축의 구멍이자 §3-O 조용한 폴백.
             "manage_mode": manage_mode.value,
+            # 성숙 지평은 **무엇을 채점했는가**를 바꾼다 (S05): 지평이 짧으면 더 이른 markout 으로
+            # verdict·excursion 이 봉인되므로 같은 창의 두 지평은 서로 다른 성적표다. id 에 넣지
+            # 않으면 그 둘이 같은 run store 를 다투고, 배치의 "기존 리포트 재사용"이 지평 A 의
+            # 성적을 지평 B 의 행에 조용히 먹인다.
+            "markout_horizon_bars": markout_horizon_bars,
+            "markout_wait_deadline_seconds": markout_wait_deadline_seconds,
             # 실제 package source 바이트를 먹으므로 같은 commit 의 dirty tree 도 다른 런이다.
             "runtime_source_digest": runtime_source_digest,
         },

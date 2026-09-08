@@ -37,6 +37,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, Iterable, Mapping, Optional, Sequence, Tuple
 
+from auto_trade.replay.dataset import DatasetManifest
 from auto_trade.replay.loader import LoadedDataset, load_dataset
 from auto_trade.replay.transport import (
     FUNDING_RATE_SERIES,
@@ -68,6 +69,9 @@ class DatasetRef:
     dataset_id: str
     digest: str
     symbol: str
+    #: 이름(``dataset_id``)을 뺀 **내용** digest — 홀드아웃 봉인의 데이터 축
+    #: (``dataset.DatasetManifest.content_digest``). 이름을 바꾼 사본은 이 값이 같다.
+    content_digest: str = ""
 
     def as_document(self) -> Dict[str, str]:
         return {"id": self.dataset_id, "digest": self.digest, "symbol": self.symbol}
@@ -96,6 +100,29 @@ def universe_identity(refs: Sequence[DatasetRef]) -> Tuple[str, str]:
         return ordered[0].dataset_id, digest
     symbols = "+".join(ref.symbol for ref in ordered)
     return f"{symbols}_{digest[:12]}", digest
+
+
+def universe_data_identity(refs: Sequence[DatasetRef]) -> str:
+    """이 유니버스가 여는 **데이터 그 자체**의 정체 — 이름·별칭·경로·캠페인과 무관.
+
+    :func:`universe_identity` 와 왜 다른가: 그쪽은 **run identity** 축이라 데이터셋 이름을
+    포함한다(성적표·배치 파일명이 그 이름으로 불린다). 홀드아웃 봉인은 다른 질문을 묻는다 —
+    "이 바이트를 이미 열어 봤나". 이름이 열람 권한을 만들면 안 되므로(2026-09-08 검수 S1 #4:
+    캠페인 rename·holdout rename·dataset_id 변경 세 경로가 전부 결속 키를 바꿨다) 이 좌표는
+    **내용 digest 집합**만으로 선다. 심볼도 넣지 않는다: 심볼은 내용 digest 안에 이미 있다.
+    """
+    if not refs:
+        raise UniverseRefused("a universe needs at least one dataset")
+    missing = sorted(ref.dataset_id for ref in refs if not ref.content_digest)
+    if missing:
+        raise UniverseRefused(
+            f"dataset refs carry no content digest: {missing} — the holdout seal key cannot be "
+            "built from a name"
+        )
+    payload = json.dumps(
+        sorted(ref.content_digest for ref in refs), separators=(",", ":")
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -147,6 +174,7 @@ class ReplayUniverse:
                 dataset_id=loaded.manifest.dataset_id,
                 digest=loaded.manifest.digest,
                 symbol=loaded.manifest.symbol,
+                content_digest=loaded.manifest.content_digest,
             )
             for loaded in self.datasets
         )
@@ -311,6 +339,43 @@ def dataset_directories(
     return directories
 
 
+def manifest_refs(
+    dataset_dirs: str | Path | Iterable[str | Path],
+) -> Tuple[DatasetRef, ...]:
+    """데이터셋 **정체만** 읽는다 — 시리즈 바이트는 열지 않는다 (정렬 = 유니버스와 동일 규칙).
+
+    두 소비자가 이 함수 하나를 쓴다: 배치는 애초에 데이터셋을 로드하지 않고, 드라이버의 연구
+    계보 게이트(``_bind_trial_lineage``)는 **로드 전에** 유니버스 digest 를 알아야 한다("홀드아웃
+    1회"는 열람 자체를 막는 규율이라 로드 후 거절은 이미 늦다). 문서의 ``digest`` 는 manifest 가
+    스스로 계산해 적은 값이고 로더가 읽는 값과 같다(2026-09-08 실측 대조).
+
+    문서를 그대로 믿지 않는다: :meth:`DatasetManifest.from_document` 로 세워 기록된 ``digest``
+    를 **재계산과 대조**하고(불일치면 ``DatasetIntegrityError``), 봉인 키가 쓰는 내용 digest 도
+    거기서 다시 계산한다 — manifest 의 자기보고 값이 결속 키를 바꿀 수 없다(검수 S3 #13).
+    """
+    directories = dataset_directories(dataset_dirs)
+    manifests = [
+        DatasetManifest.from_document(
+            json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+        )
+        for directory in directories
+    ]
+    return tuple(
+        sorted(
+            (
+                DatasetRef(
+                    dataset_id=manifest.dataset_id,
+                    digest=manifest.digest,
+                    symbol=manifest.symbol,
+                    content_digest=manifest.content_digest,
+                )
+                for manifest in manifests
+            ),
+            key=lambda ref: (ref.symbol, ref.dataset_id),
+        )
+    )
+
+
 def load_universe(dataset_dirs: str | Path | Iterable[str | Path]) -> ReplayUniverse:
     """데이터셋 디렉터리들을 읽어 하나의 유니버스로 묶는다 (체크섬 재대조는 로더가 한다)."""
     directories = list(dataset_directories(dataset_dirs))
@@ -413,5 +478,6 @@ __all__ = [
     "UniverseRefused",
     "dataset_directories",
     "load_universe",
+    "manifest_refs",
     "universe_identity",
 ]

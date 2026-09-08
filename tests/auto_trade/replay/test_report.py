@@ -21,6 +21,7 @@ P5    BTC   15:00    16:30     +30(부분)  —       manage:tp1_reached        
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -948,10 +949,12 @@ def test_same_inputs_produce_byte_identical_json(run_dir: Path) -> None:
     document = json.loads(first)
     # 벽시계 필드가 새어 들어오면 재현성이 깨진다 — 상위 키 전수 확인.
     assert set(document) == {
-        "breakdowns",
         "capital",
         "dataset",
         "distribution",
+        "acceptance",  # 인수 입력 생산 현황 (S05 — 승격 판정 ≠ 연구 재생)
+        "breakdowns",
+        "daily_equity",  # W_d KST 자정 평가자산 경로 (S05 — R4 §4 비교 단위)
         "excursions",  # 여정 평면 요약 (MFE/MAE — 관리 축 채점 입력)
         "fidelity",
         "funnel",
@@ -1404,11 +1407,24 @@ def test_excursion_census_summarises_the_recorded_journeys(run_dir: Path) -> Non
 
 
 def test_an_empty_excursion_plane_is_zero_not_absent(run_dir: Path) -> None:
-    """평면은 있는데 행이 0 = "아직 아무 포지션도 복기되지 않았다" — 사유 없는 정직한 0."""
+    """평면은 있는데 행이 0 — 그리고 **왜** 0 인지를 네 번째 상태가 말한다 (S05).
+
+    구판은 여기서 ``{available, count}`` 두 키가 전부였다. 그런데 이 픽스처의 런은 종결
+    트레이드를 가지고 있으므로 "되돌림이 0 이었다"가 아니라 "아직 아무도 복기하지 않았다"가
+    참이다 — ``pending`` 이 그 크기를, ``pending_reason`` 이 그 이유를 싣는다.
+    """
+    from auto_trade.learn.exit_review import SqliteExitReviewStore
+
     SqlitePositionExcursionStore(run_dir / LEARNING_DB_FILENAME)
+    SqliteExitReviewStore(run_dir / LEARNING_DB_FILENAME)  # 실런처럼 verdict 평면도 존재
     document = json.loads(_report(run_dir).to_json())["excursions"]
 
-    assert document == {"available": True, "count": 0}
+    assert document["available"] is True
+    assert document["count"] == 0
+    # 이 픽스처의 종결 트레이드 전량이 미복기 상태다 — 0 행이 곧 "관리 성적 0" 이 아니다.
+    assert document["pending"] == len(json.loads(_report(run_dir).to_json())["trades"])
+    assert document["pending"] > 0
+    assert "not reviewed yet" in document["pending_reason"]
 
 
 def test_an_absent_excursion_plane_says_why_instead_of_scoring_zero(run_dir: Path) -> None:
@@ -1419,6 +1435,8 @@ def test_an_absent_excursion_plane_says_why_instead_of_scoring_zero(run_dir: Pat
     assert document["available"] is False
     assert LEARNING_DB_FILENAME in document["reason"]
     assert "count" not in document
+    # 평면이 없어도 pending 은 말한다 — 종결은 종결이고, 복기가 없다는 사실이 곧 크기다.
+    assert document["pending"] > 0
 
 
 def test_an_excursion_table_absent_from_the_plane_is_reported_not_swallowed(
@@ -1434,3 +1452,668 @@ def test_an_excursion_table_absent_from_the_plane_is_reported_not_swallowed(
     assert document["available"] is False
     assert "position_excursions" in document["reason"]
 
+
+# ── 8. W_d 일별 평가자산 · 승격 평가 분리 (S05 · R4 §4) ───────────────────────────
+def _fill(
+    *,
+    event_id: str,
+    position_id: str,
+    action: str,
+    side: str,
+    quantity: float,
+    price: float,
+    observed_at: datetime,
+    realized_pnl: float = 0.0,
+    fee_quote: float = 0.0,
+    symbol: str = "BTCUSDT",
+    available_at: datetime | None = None,
+) -> dict:
+    """``report._read_fills`` 가 만드는 것과 같은 모양의 정규화된 체결 하나.
+
+    ``available_at`` 을 안 주면 관측시각과 같다(= 그 순간 바로 원장에 실린 체결).
+    """
+    return {
+        "event_id": event_id,
+        "position_id": position_id,
+        "action": action,
+        "side": side,
+        "quantity": quantity,
+        "price": price,
+        "realized_pnl": realized_pnl,
+        "fee_quote": fee_quote,
+        "net_pnl": None,
+        "net_r": None,
+        "initial_risk_cash": 100.0,
+        "funding_quote": 0.0,
+        "close_reason": None,
+        "observed_at": observed_at,
+        "available_at": observed_at if available_at is None else available_at,
+        "symbol": symbol,
+        "strategy_id": "A5_htf_day_pullback",
+        "regime": "trend",
+        "style": "day",
+    }
+
+
+def _marks(*points: tuple) -> dict:
+    """심볼 → (관측시각, 마크, **수집시각**) 평행 배열 (``report._read_observations`` 계약).
+
+    항목은 ``(symbol, observed_at, mark)`` 또는 ``(symbol, observed_at, mark, captured_at)``.
+    수집시각을 안 주면 관측시각과 같다(= 그 순간 바로 손에 들어온 행).
+    """
+    series: dict = {}
+    for point in points:
+        symbol, at, mark = point[0], point[1], point[2]
+        captured = point[3] if len(point) > 3 else at
+        times, values, stamps = series.setdefault(symbol.upper(), ([], [], []))
+        times.append(at.timestamp())
+        values.append(mark)
+        stamps.append(captured.timestamp())
+    return series
+
+
+def test_daily_equity_matches_the_hand_computed_marked_identity() -> None:
+    """손계산 대조 — W_d = cash + funding + unrealized, KST 자정마다.
+
+    픽스처(모든 기대값을 손으로 계산한다). 창 = 06-10 00:00 UTC(=09:00 KST) ~ 06-13 00:00 UTC,
+    그 안의 KST 자정 = 06-10 15:00 · 06-11 15:00 · 06-12 15:00 UTC 셋:
+
+    * seed = 10,000.
+    * 06-10 06:00 UTC: BTC 1.0 을 100.0 에 진입, 수수료 1.0 → cash = 10,000 − 1 = 9,999.
+    * **첫 자정(06-10 15:00 UTC)은 행이 아니라 기준선이다** — 그 자정으로 끝나는 06-10 은
+      창이 09:00 KST 에 시작해 15 시간짜리 토막이고 완전한 달력일이 아니다. 그 시점 마크
+      110.0 → unrealized +10.0 → **W_0(기준선) = 9,999 + 0 + 10 = 10,009.0**.
+    * 06-11 03:00 UTC: 펀딩 정산 −2.0.
+    * 06-11 06:00 UTC: 1.0 을 120.0 에 청산 → realized +20.0, 수수료 1.2
+      → cash = 9,999 + 20 − 1.2 = 10,017.8, 열린 포지션 0 → unrealized = 0.
+    * **첫 행 = 06-11**(06-10 15:00 ~ 06-11 15:00 UTC = 완전한 KST 하루).
+      → **W_1 = 10,017.8 + (−2.0) + 0 = 10,015.8**, ℓ_1 = ln(10,015.8 / 10,009).
+    * 06-12 는 체결도 정산도 없다 — 그래도 달력일이므로 행이 있고 자산은 그대로다.
+      → **W_2 = 10,015.8**, ℓ_2 = ln(1) = 0.
+    """
+    seed = 10_000.0
+    fills = [
+        _fill(
+            event_id="e1",
+            position_id="p1",
+            action="entry",
+            side="long",
+            quantity=1.0,
+            price=100.0,
+            observed_at=datetime(2026, 6, 10, 6, tzinfo=timezone.utc),
+            fee_quote=1.0,
+        ),
+        _fill(
+            event_id="e2",
+            position_id="p1",
+            action="reduce",
+            side="long",
+            quantity=1.0,
+            price=120.0,
+            observed_at=datetime(2026, 6, 11, 6, tzinfo=timezone.utc),
+            realized_pnl=20.0,
+            fee_quote=1.2,
+        ),
+    ]
+    settlements = [
+        report_module.FundingSettlement(
+            position_id="p1",
+            settlement_at=datetime(2026, 6, 11, 3, tzinfo=timezone.utc),
+            observed_at=datetime(2026, 6, 11, 3, tzinfo=timezone.utc),
+            available_at=datetime(2026, 6, 11, 3, tzinfo=timezone.utc),
+            amount=-2.0,
+        )
+    ]
+    marks = _marks(
+        ("BTCUSDT", datetime(2026, 6, 10, 14, tzinfo=timezone.utc), 110.0),
+        ("BTCUSDT", datetime(2026, 6, 11, 14, tzinfo=timezone.utc), 130.0),
+    )
+
+    curve = report_module.reconstruct_daily_equity(
+        fills=fills,
+        settlements=settlements,
+        marks=marks,
+        seed_equity=seed,
+        window_start=datetime(2026, 6, 10, tzinfo=timezone.utc),
+        window_end=datetime(2026, 6, 13, tzinfo=timezone.utc),
+    )
+
+    assert curve.available is True
+    days = curve.days
+    # 앞 토막(06-10)은 완전한 달력일이 아니므로 행이 아니다 — 기준선만 만든다.
+    assert [day.day for day in days] == ["2026-06-11", "2026-06-12"]
+    assert [day.at.isoformat() for day in days] == [
+        "2026-06-11T15:00:00+00:00",
+        "2026-06-12T15:00:00+00:00",
+    ]
+    assert curve.baseline_equity == pytest.approx(10_009.0)
+
+    assert days[0].cash == pytest.approx(10_017.8)
+    assert days[0].funding == pytest.approx(-2.0)
+    assert days[0].unrealized == pytest.approx(0.0)
+    assert days[0].equity == pytest.approx(10_015.8)
+    # 첫 ℓ_d 의 분모는 seed 가 아니라 **전일 자정 자산**이다.
+    assert days[0].log_return == pytest.approx(math.log(10_015.8 / 10_009.0))
+    assert days[0].traded is True
+
+    # 무거래일도 달력에서 빠지지 않는다 — 자산은 그대로이고 로그수익은 정확히 0 이다.
+    assert days[1].traded is False
+    assert days[1].equity == pytest.approx(10_015.8)
+    assert days[1].log_return == pytest.approx(0.0)
+    assert curve.as_document()["no_trade_days"] == 1
+    assert curve.as_document()["baseline_equity"] == pytest.approx(10_009.0)
+
+
+def test_a_midnight_without_a_mark_for_an_open_position_is_missing_not_zero() -> None:
+    """자정에 열린 포지션의 마크가 없으면 그 날은 **결측**이다 (0 채움·마지막 값 끌기 금지)."""
+    fills = [
+        _fill(
+            event_id="e1",
+            position_id="p1",
+            action="entry",
+            side="long",
+            quantity=1.0,
+            price=100.0,
+            observed_at=datetime(2026, 6, 10, 6, tzinfo=timezone.utc),
+            fee_quote=1.0,
+        )
+    ]
+
+    curve = report_module.reconstruct_daily_equity(
+        fills=fills,
+        settlements=(),
+        marks={},  # 관측 평면이 비어 있다
+        seed_equity=10_000.0,
+        window_start=datetime(2026, 6, 10, tzinfo=timezone.utc),
+        # 자정 3개 = 완전한 달력일 2개(06-11 · 06-12). 앞 토막 06-10 은 기준선 자리다.
+        window_end=datetime(2026, 6, 13, tzinfo=timezone.utc),
+    )
+
+    assert curve.available is True
+    day = curve.days[0]
+    assert day.equity is None
+    assert day.unrealized is None
+    assert day.log_return is None
+    assert "BTCUSDT" in day.reason
+    # 결측은 사슬을 끊는다 — 다음 날의 ℓ_d 를 결측 자산과 비교하지 않는다.
+    assert curve.days[1].log_return is None
+    document = curve.as_document()
+    assert document["missing_days"] == 2
+    assert document["terminal_day"] is None
+    # 기준선 자정도 마크가 없어 결측이다 — 없는 것을 seed 로 메우지 않는다.
+    assert curve.baseline_equity is None
+
+
+def test_a_bankrupt_account_is_a_terminal_row_not_a_finite_return() -> None:
+    """계좌 0 이하 = log 0 = −∞ — 유한 페널티로 바꾸지 않고 terminal 로 남긴다 (R4 §4)."""
+    fills = [
+        _fill(
+            event_id="e1",
+            position_id="p1",
+            action="entry",
+            side="long",
+            quantity=1.0,
+            price=100.0,
+            observed_at=datetime(2026, 6, 10, 6, tzinfo=timezone.utc),
+        ),
+        _fill(
+            event_id="e2",
+            position_id="p1",
+            action="reduce",
+            side="long",
+            quantity=1.0,
+            price=1.0,
+            observed_at=datetime(2026, 6, 10, 12, tzinfo=timezone.utc),
+            realized_pnl=-1_000.0,
+        ),
+    ]
+
+    curve = report_module.reconstruct_daily_equity(
+        fills=fills,
+        settlements=(),
+        marks={},
+        seed_equity=900.0,  # 실현 −1,000 → cash = −100
+        # 자정 3개(06-09·06-10·06-11 15:00 UTC) → 기준선 + 완전한 달력일 2개.
+        window_start=datetime(2026, 6, 9, 12, tzinfo=timezone.utc),
+        window_end=datetime(2026, 6, 12, tzinfo=timezone.utc),
+    )
+
+    assert curve.baseline_equity == pytest.approx(900.0)  # 체결 전이라 seed 그대로
+    first, second = curve.days
+    assert first.equity == pytest.approx(-100.0)
+    assert first.terminal == report_module.DAILY_EQUITY_TERMINAL_BANKRUPT
+    assert first.log_return is None
+    # 파산 이후의 날도 사라지지 않는다 — 계속 terminal 로 달력에 남는다.
+    assert second.terminal == report_module.DAILY_EQUITY_TERMINAL_BANKRUPT
+    assert second.equity is None
+    assert curve.as_document()["terminal_day"] == "2026-06-10"
+
+
+def test_a_window_without_a_full_kst_day_says_so_instead_of_inventing_one() -> None:
+    curve = report_module.reconstruct_daily_equity(
+        fills=(),
+        settlements=(),
+        marks={},
+        seed_equity=10_000.0,
+        window_start=datetime(2026, 6, 10, 16, tzinfo=timezone.utc),
+        window_end=datetime(2026, 6, 11, 2, tzinfo=timezone.utc),
+    )
+    assert curve.available is False
+    assert "full KST calendar day" in curve.reason
+    assert curve.days == ()
+
+
+def test_a_window_with_a_single_midnight_carries_no_complete_calendar_day() -> None:
+    """자정 직전 1분짜리 창도 하루가 아니다 — 자정이 **둘** 있어야 하루가 닫힌다.
+
+    구판은 창 안의 자정 개수만 셌으므로 이 창(자정 하나)이 완전일 1행이 되고, 그 행의 ℓ_d 는
+    전일 자정이 아니라 seed 대비였다(2026-09-08 검수 S1 #7). 1 분짜리 창이 하루로 계상되면
+    ``calendar_days`` 가 창 길이와 무관하게 부풀고 그 위에 인수 판정이 선다.
+    """
+    curve = report_module.reconstruct_daily_equity(
+        fills=(),
+        settlements=(),
+        marks={},
+        seed_equity=10_000.0,
+        window_start=datetime(2026, 6, 10, 14, 59, tzinfo=timezone.utc),
+        window_end=datetime(2026, 6, 10, 15, 1, tzinfo=timezone.utc),
+    )
+    assert curve.available is False
+    assert "full KST calendar day" in curve.reason
+    assert curve.days == ()
+    assert curve.baseline_equity is None
+
+
+def test_a_mark_captured_after_the_midnight_is_not_in_that_midnights_equity() -> None:
+    """자정 뒤에 **수집된** 마크는 그 자정의 W_d 에 들어가지 않는다 (S0 — PIT).
+
+    관측 원장의 PIT 계약은 두 시계다: ``observed_at ≤ until AND captured_at ≤ until``
+    (``infra/observation_snapshots.py:406-408``). 구판 리포트는 ``captured_at`` 을 버리고
+    관측시각만 봤으므로, 자정 10 초 뒤에 도착한 백필 행이 자정 평가자산에 섞였다.
+
+    픽스처: seed 10,000, BTC 1.0 @ 100.0 보유(수수료 0).
+    * 06-10 14:59:50 UTC 관측 · **06-10 15:00:10 UTC 수집** 의 마크 150.0 — 자정에 아직 없다.
+    * 06-10 14:00 UTC 관측·수집의 마크 110.0 — 자정에 손에 있던 마지막 값.
+    → W_0(기준선) = 10,000 + 1.0×(110−100) = **10,010.0** (150 을 썼다면 10,050 이 된다).
+    """
+    fills = [
+        _fill(
+            event_id="e1",
+            position_id="p1",
+            action="entry",
+            side="long",
+            quantity=1.0,
+            price=100.0,
+            observed_at=datetime(2026, 6, 10, 6, tzinfo=timezone.utc),
+            fee_quote=0.0,
+        )
+    ]
+    marks = _marks(
+        ("BTCUSDT", datetime(2026, 6, 10, 14, tzinfo=timezone.utc), 110.0),
+        (
+            "BTCUSDT",
+            datetime(2026, 6, 10, 14, 59, 50, tzinfo=timezone.utc),
+            150.0,
+            datetime(2026, 6, 10, 15, 0, 10, tzinfo=timezone.utc),
+        ),
+        # 다음 자정에는 그 백필 행이 이미 손에 있다.
+        ("BTCUSDT", datetime(2026, 6, 11, 14, tzinfo=timezone.utc), 120.0),
+    )
+
+    curve = report_module.reconstruct_daily_equity(
+        fills=fills,
+        settlements=(),
+        marks=marks,
+        seed_equity=10_000.0,
+        window_start=datetime(2026, 6, 10, tzinfo=timezone.utc),
+        window_end=datetime(2026, 6, 12, tzinfo=timezone.utc),
+    )
+
+    assert curve.baseline_equity == pytest.approx(10_010.0)
+    assert curve.baseline_equity != pytest.approx(10_050.0)
+    # 다음 자정은 그 시점에 손에 있던 마지막 마크(120.0)를 쓴다 — 행이 사라지지는 않는다.
+    assert curve.days[0].unrealized == pytest.approx(20.0)
+
+
+def _closed_trade(position_id: str, symbol: str, opened, closed, net_r: float):
+    """`_acceptance_readiness` 가 읽는 축(심볼·구간·net_r)만 채운 종결 트레이드."""
+    return report_module.TradeRecord(
+        position_id=position_id,
+        symbol=symbol,
+        side="long",
+        strategy_id="A_pullback_swing",
+        regime="trend",
+        regime_source="order_fact",
+        opened_at=opened,
+        closed_at=closed,
+        holding_seconds=(closed - opened).total_seconds(),
+        quantity=1.0,
+        entry_price=100.0,
+        exit_price=101.0,
+        net_pnl=net_r,
+        net_r=net_r,
+        fees_quote=0.0,
+        funding_quote=0.0,
+        close_reason="take_profit",
+        exit_family="take_profit",
+        market_return=None,
+        market_direction=report_module.MARKET_DIRECTION_UNRECORDED,
+        economics_complete=True,
+    )
+
+
+def _equity_curve(*values: float) -> "report_module.DailyEquityCurve":
+    """자산 값 열 → 완전일 곡선 (첫 값 = 기준선, 나머지가 행)."""
+    baseline, *rest = values
+    days = []
+    previous = baseline
+    for index, equity in enumerate(rest):
+        days.append(
+            report_module.DailyEquityPoint(
+                day=f"2026-06-{10 + index:02d}",
+                at=datetime(2026, 6, 11 + index, 15, tzinfo=timezone.utc),
+                equity=equity,
+                cash=equity,
+                funding=0.0,
+                unrealized=0.0,
+                log_return=math.log(equity / previous),
+                traded=True,
+            )
+        )
+        previous = equity
+    return report_module.DailyEquityCurve(
+        available=True, days=tuple(days), baseline_equity=baseline
+    )
+
+
+def test_a_first_day_loss_is_a_drawdown_not_a_new_peak() -> None:
+    """낙폭 경로의 시작 고점은 **기준선**이다 — 첫날 −10% 가 0 으로 보고되면 안 된다.
+
+    구판은 ``peak = -inf`` 로 시작해 첫 행이 무조건 신고점이 됐다(2026-09-08 검수 S2 #9).
+    기준선 10,000 → 첫날 9,000 이면 낙폭은 정확히 0.1 이고 그 상태가 1 일 이어진다.
+    """
+    curve = _equity_curve(10_000.0, 9_000.0)
+
+    readiness = report_module._acceptance_readiness(daily_equity=curve, trades=())
+
+    assert readiness.produced["max_drawdown_fraction"] == pytest.approx(0.1)
+    assert readiness.produced["max_drawdown_duration_days"] == 1
+
+
+def test_the_daily_tail_is_reported_in_its_own_unit_not_as_an_r_threshold_input() -> None:
+    """일 로그수익 꼬리는 **R 임계와 비교되지 않는다** (2026-09-08 검수 S1 #3).
+
+    ``maximum_expected_shortfall_r`` = 2.0 의 단위는 R 인데 이 리포트가 재는 것은 일 로그수익의
+    꼬리다 — 그 둘을 같은 게이트에 넣으면 어떤 값이든 통과하는 상시-통과 게이트가 된다. 그래서
+    R 칸은 미생산이고, 잰 값은 단위를 이름에 박아 ``observed`` 로 나간다.
+
+    산식 대조: 20 일 수익 중 최악 5% = 1 일 → 그 하루의 값 그대로. 손실만 골라 tail 로 나누는
+    구판과 달리 **정렬한 하위 5% 의 평균**이다.
+    """
+    equities = [10_000.0]
+    # 19 일 +0.1%, 1 일 −5%: 최악 5%(=1일) 평균 = ln(0.95).
+    for _ in range(19):
+        equities.append(equities[-1] * 1.001)
+    equities.append(equities[-1] * 0.95)
+    curve = _equity_curve(*equities)
+
+    readiness = report_module._acceptance_readiness(daily_equity=curve, trades=())
+
+    assert "expected_shortfall_r" not in readiness.produced
+    assert "expected_shortfall_r" in readiness.unproduced
+    assert "metric_not_produced:expected_shortfall_r" in readiness.reasons
+    assert readiness.observed[
+        report_module.OBSERVED_DAILY_TAIL_FIELD
+    ] == pytest.approx(math.log(0.95))
+    assert readiness.as_document()["observed"][
+        report_module.OBSERVED_DAILY_TAIL_FIELD
+    ] == pytest.approx(math.log(0.95), abs=1e-9)
+
+
+def test_concurrent_positions_in_one_correlation_cluster_are_not_three_samples() -> None:
+    """유효표본의 군집 축은 **상관 클러스터**다 (심볼이 아니다 — 2026-09-08 검수 S2 #9).
+
+    같은 시각에 열려 같은 충격을 맞는 세 심볼을 심볼 축으로 세면 n_eff = 3 이 되어 인수 판정이
+    실제보다 강한 증거를 주장한다. 라이브 조립의 맵(``app/bootstrap.correlation_clusters_for``)
+    은 현재 전 심볼을 ``crypto-majors`` 하나에 넣으므로, 완전히 겹치는 셋의 정직한 값은 1 이다.
+    """
+    opened = datetime(2026, 6, 10, 6, tzinfo=timezone.utc)
+    closed = datetime(2026, 6, 10, 12, tzinfo=timezone.utc)
+    trades = [
+        _closed_trade("p1", "BTCUSDT", opened, closed, 1.0),
+        _closed_trade("p2", "ETHUSDT", opened, closed, -0.5),
+        _closed_trade("p3", "SOLUSDT", opened, closed, 0.25),
+    ]
+
+    readiness = report_module._acceptance_readiness(
+        daily_equity=report_module.DailyEquityCurve(available=False, reason="none"),
+        trades=trades,
+    )
+
+    assert readiness.produced["n_eff"] == pytest.approx(1.0)
+
+
+def test_the_report_never_prints_an_acceptance_verdict_it_cannot_support(
+    run_dir: Path,
+) -> None:
+    """승격 평가 분리 (S05): 생산 못 한 입력에 임의 통과값을 넣지 않는다."""
+    document = json.loads(_report(run_dir).to_json())["acceptance"]
+
+    assert document["mode"] == report_module.ACCEPTANCE_MODE_RESEARCH
+    assert document["disposition"] == "inconclusive"
+    # 생산자가 없는 축은 이름 그대로 사유가 된다 — 통과도 탈락도 아니다.
+    for field_name in report_module.ACCEPTANCE_UNPRODUCED_FIELDS:
+        assert field_name in document["unproduced"]
+        assert f"metric_not_produced:{field_name}" in document["reasons"]
+        assert field_name not in document["produced"]
+    # DSR/PBO/fill-rate 자리에 숫자가 들어가 있으면 그 자체가 위반이다.
+    assert "dsr_probability" not in document["produced"]
+    assert "reported_fill_rate" not in document["produced"]
+    # 실제로 만든 것은 만들었다고 말한다(빈 보고가 아니다).
+    assert "n_eff" in document["produced"]
+    assert document["produced"]["n_eff"] >= 0
+    assert document["spec_version"] == "stage-one-v1"
+
+
+def test_funding_recognised_after_a_backdated_close_never_reaches_the_equity_path() -> None:
+    """소급 청산 뒤에 **인식된** 정산은 W_d 의 funding 에 들어가지 않는다 (검수 S2 #9).
+
+    라이브 원장은 청산이 과거 봉으로 소급되면 그 뒤 인식된 정산을 ``funding_pnl`` 에서 빼낸다
+    (``infra/effect_store.py:9337-9406``) — 그 포지션은 실제로 그 정산을 들고 있지 않았다.
+    ``shadow_funding_settlements`` 행은 감사 증거로 **남으므로**, 오프라인이 그 행을 그대로
+    더하면 W_d 의 funding 이 리듀서의 값보다 크다.
+
+    픽스처: seed 10,000. p1 을 06-10 06:00 에 열고 **06-10 08:00 로 소급 청산**(realized 0,
+    수수료 0). 정산 두 건 모두 06-10 09:00 경계지만 인식 시각이 다르다 — 07:00 인식분(−1.0)은
+    보유 중이었고, 10:00 인식분(−5.0)은 청산 뒤다.
+    → W_d 의 funding = **−1.0**(−6.0 이 아니다).
+    """
+    fills = [
+        _fill(
+            event_id="e1", position_id="p1", action="entry", side="long",
+            quantity=1.0, price=100.0,
+            observed_at=datetime(2026, 6, 10, 6, tzinfo=timezone.utc), fee_quote=0.0,
+        ),
+        _fill(
+            event_id="e2", position_id="p1", action="reduce", side="long",
+            quantity=1.0, price=100.0,
+            observed_at=datetime(2026, 6, 10, 8, tzinfo=timezone.utc),
+            realized_pnl=0.0, fee_quote=0.0,
+        ),
+    ]
+    settlements = [
+        report_module.FundingSettlement(
+            position_id="p1",
+            settlement_at=datetime(2026, 6, 10, 9, tzinfo=timezone.utc),
+            observed_at=datetime(2026, 6, 10, 7, tzinfo=timezone.utc),
+            available_at=datetime(2026, 6, 10, 9, tzinfo=timezone.utc),
+            amount=-1.0,
+        ),
+        report_module.FundingSettlement(
+            position_id="p1",
+            settlement_at=datetime(2026, 6, 10, 9, tzinfo=timezone.utc),
+            observed_at=datetime(2026, 6, 10, 10, tzinfo=timezone.utc),
+            available_at=datetime(2026, 6, 10, 10, tzinfo=timezone.utc),
+            amount=-5.0,
+        ),
+    ]
+
+    curve = report_module.reconstruct_daily_equity(
+        fills=fills,
+        settlements=settlements,
+        marks={},
+        seed_equity=10_000.0,
+        window_start=datetime(2026, 6, 10, tzinfo=timezone.utc),
+        window_end=datetime(2026, 6, 12, tzinfo=timezone.utc),
+    )
+
+    assert curve.baseline_equity == pytest.approx(9_999.0)  # 10,000 − 1.0
+    assert curve.days[0].funding == pytest.approx(-1.0)
+
+
+def test_a_funding_settlement_known_only_after_midnight_stays_out_of_that_equity() -> None:
+    """정산 시각이 자정 이전이어도 **원장이 그것을 알기 전**이면 그 자정 자산에 없다 (R2 S0).
+
+    라이브의 정산 계약은 두 시계를 다 본다(``infra/effect_store.py:6503`` —
+    ``settlement_at <= now AND available_at <= now``). 오프라인 W_d 가 정산 시각만 보면 UTC
+    17:00 에 원장에 실린 +500 이 UTC 15:00(KST 자정) 자산에 미리 유입돼 그 날의 ℓ_d 가 미래를
+    먹는다(2026-09-08 R2 검수 S0 재현: 10,000 → 10,500).
+
+    픽스처: seed 10,000 · 06-10 06:00 UTC 에 BTC 1.0 을 100.0 에 진입(수수료 0, 마크 100.0
+    고정이라 미실현 0, 포지션은 창 끝까지 열려 있다) · 정산 +500 은 06-11 08:00 에 정산됐지만
+    원장 가용 시각은 06-11 17:00.
+    → 06-11 15:00 자정(days[0]) 자산 = **10,000**(그 자정엔 아직 모른다) ·
+      06-12 15:00 자정(days[1]) 자산 = 10,500.
+    """
+    fills = [
+        _fill(
+            event_id="e1", position_id="p1", action="entry", side="long",
+            quantity=1.0, price=100.0,
+            observed_at=datetime(2026, 6, 10, 6, tzinfo=timezone.utc), fee_quote=0.0,
+        ),
+    ]
+    settlements = [
+        report_module.FundingSettlement(
+            position_id="p1",
+            settlement_at=datetime(2026, 6, 11, 8, tzinfo=timezone.utc),
+            observed_at=datetime(2026, 6, 11, 8, tzinfo=timezone.utc),
+            available_at=datetime(2026, 6, 11, 17, tzinfo=timezone.utc),
+            amount=500.0,
+        )
+    ]
+    marks = _marks(("BTCUSDT", datetime(2026, 6, 10, 0, tzinfo=timezone.utc), 100.0))
+
+    curve = report_module.reconstruct_daily_equity(
+        fills=fills,
+        settlements=settlements,
+        marks=marks,
+        seed_equity=10_000.0,
+        window_start=datetime(2026, 6, 10, tzinfo=timezone.utc),
+        window_end=datetime(2026, 6, 13, tzinfo=timezone.utc),
+    )
+
+    assert [day.day for day in curve.days] == ["2026-06-11", "2026-06-12"]
+    assert curve.days[0].funding == pytest.approx(0.0)
+    assert curve.days[0].equity == pytest.approx(10_000.0)
+    assert curve.days[1].funding == pytest.approx(500.0)
+    assert curve.days[1].equity == pytest.approx(10_500.0)
+
+
+def test_a_fill_the_ledger_learned_after_midnight_stays_out_of_that_cash() -> None:
+    """체결 행도 같은 두 시계 계약을 쓴다 — 원장이 알기 전의 체결은 그 자정 현금이 아니다.
+
+    ``shadow_account_fills`` 는 관측시각과 별개로 ``available_at`` 을 싣는다
+    (``infra/effect_store.py:9513``). 그것을 버리면 자정 뒤에 원장에 들어온 청산의 실현손익이
+    자정 자산에 미리 잡힌다 — 펀딩 정산과 같은 종류의 미래 섭취다(R2 검수 S0 동류).
+
+    픽스처: seed 10,000 · 06-10 06:00 에 1.0 을 100.0 에 진입 · 06-11 08:00 에 전량 청산해
+    실현 +300(수수료 0)이지만 그 체결의 원장 가용 시각은 06-11 17:00 · 마크 100.0 고정.
+    → 06-11 15:00 자정(days[0]) = 10,000(포지션이 아직 열린 것으로 보인다) ·
+      06-12 15:00 자정(days[1]) = 10,300.
+    """
+    fills = [
+        _fill(
+            event_id="e1", position_id="p1", action="entry", side="long",
+            quantity=1.0, price=100.0,
+            observed_at=datetime(2026, 6, 10, 6, tzinfo=timezone.utc), fee_quote=0.0,
+        ),
+        _fill(
+            event_id="e2", position_id="p1", action="reduce", side="long",
+            quantity=1.0, price=130.0,
+            observed_at=datetime(2026, 6, 11, 8, tzinfo=timezone.utc),
+            realized_pnl=300.0, fee_quote=0.0,
+            available_at=datetime(2026, 6, 11, 17, tzinfo=timezone.utc),
+        ),
+    ]
+    marks = _marks(("BTCUSDT", datetime(2026, 6, 10, 0, tzinfo=timezone.utc), 100.0))
+
+    curve = report_module.reconstruct_daily_equity(
+        fills=fills,
+        settlements=(),
+        marks=marks,
+        seed_equity=10_000.0,
+        window_start=datetime(2026, 6, 10, tzinfo=timezone.utc),
+        window_end=datetime(2026, 6, 13, tzinfo=timezone.utc),
+    )
+
+    assert [day.day for day in curve.days] == ["2026-06-11", "2026-06-12"]
+    assert curve.days[0].cash == pytest.approx(10_000.0)
+    assert curve.days[0].equity == pytest.approx(10_000.0)
+    assert curve.days[1].cash == pytest.approx(10_300.0)
+    assert curve.days[1].equity == pytest.approx(10_300.0)
+
+
+def test_a_backdated_close_the_ledger_learns_after_midnight_cannot_erase_that_days_funding() -> None:
+    """소급 청산의 funding 역보정도 **그 자정에 보이는 체결로만** 판정한다 (R3 검수 S0).
+
+    역보정 자체는 옳다(``_funding_accrued``) — 그러나 그 판정의 입력인 "포지션이 언제 0 이
+    됐나"를 **전체** 체결로 만들면, 자정 **뒤에** 원장이 알게 된 소급 청산이 자정 **전** 자산에
+    소급 적용된다: 그 자정엔 아직 열려 있던 포지션의 펀딩 손실이 그 자정 W_d 에서 사라진다.
+    체결·정산 두 평면이 ``available_at`` 을 지키는데 그 사이의 파생값 하나가 미래를 먹는 경로다
+    (Codex R3 재현: 9,500 → 10,000).
+
+    픽스처: seed 10,000 · 06-10 06:00 에 BTC 1.0 을 100.0 에 진입(수수료 0, 마크 100.0 고정이라
+    미실현 0) · 펀딩 −500 은 06-11 08:00 에 정산·인식·가용(= 그 자정에 이미 원장의 사실) ·
+    청산 체결은 06-11 07:00 로 **소급**됐고(펀딩 인식보다 앞) 원장 가용 시각은 06-11 17:00.
+    → 06-11 15:00 자정(days[0]) = **9,500** — 그 자정엔 청산을 모르므로 펀딩이 accrue 돼 있다 ·
+      06-12 15:00 자정(days[1]) = 10,000 — 청산이 원장에 실린 뒤 역보정이 반영된다.
+    """
+    fills = [
+        _fill(
+            event_id="e1", position_id="p1", action="entry", side="long",
+            quantity=1.0, price=100.0,
+            observed_at=datetime(2026, 6, 10, 6, tzinfo=timezone.utc), fee_quote=0.0,
+        ),
+        _fill(
+            event_id="e2", position_id="p1", action="reduce", side="long",
+            quantity=1.0, price=100.0,
+            observed_at=datetime(2026, 6, 11, 7, tzinfo=timezone.utc),
+            realized_pnl=0.0, fee_quote=0.0,
+            available_at=datetime(2026, 6, 11, 17, tzinfo=timezone.utc),
+        ),
+    ]
+    settlements = [
+        report_module.FundingSettlement(
+            position_id="p1",
+            settlement_at=datetime(2026, 6, 11, 8, tzinfo=timezone.utc),
+            observed_at=datetime(2026, 6, 11, 8, tzinfo=timezone.utc),
+            available_at=datetime(2026, 6, 11, 8, tzinfo=timezone.utc),
+            amount=-500.0,
+        )
+    ]
+    marks = _marks(("BTCUSDT", datetime(2026, 6, 10, 0, tzinfo=timezone.utc), 100.0))
+
+    curve = report_module.reconstruct_daily_equity(
+        fills=fills,
+        settlements=settlements,
+        marks=marks,
+        seed_equity=10_000.0,
+        window_start=datetime(2026, 6, 10, tzinfo=timezone.utc),
+        window_end=datetime(2026, 6, 13, tzinfo=timezone.utc),
+    )
+
+    assert [day.day for day in curve.days] == ["2026-06-11", "2026-06-12"]
+    assert curve.days[0].funding == pytest.approx(-500.0)
+    assert curve.days[0].equity == pytest.approx(9_500.0)
+    assert curve.days[1].funding == pytest.approx(0.0)
+    assert curve.days[1].equity == pytest.approx(10_000.0)

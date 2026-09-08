@@ -18,6 +18,9 @@ param(
     [string]$RunsRoot = "data/replay/runs",
     [string]$BatchOutputRoot = "data/replay/batches",
     [string]$LogRoot = "data/replay/logs/batch_pipeline",
+    # 연구 계보(S05): 배치는 계보 원장 없이 돌지 않는다 — 스윕 전량이 trial 로 기록된다.
+    [string]$TrialLedger = "data/replay/trials.sqlite3",
+    [string]$Campaign = "replay-sweep",
     [switch]$DryRun
 )
 
@@ -25,6 +28,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 $script:RepoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\.."))
+$script:ResolvedTrialLedger = $null
 $script:SourceRoot = Join-Path $script:RepoRoot "00_auto_trade\src"
 $script:PipelineLog = $null
 
@@ -158,7 +162,9 @@ function Get-BatchArguments {
         "--dataset", $DatasetPath,
         "--step", $Step,
         "--runs-root", $ResolvedRunsRoot,
-        "--batches-root", $BatchesRoot
+        "--batches-root", $BatchesRoot,
+        "--trial-ledger", $script:ResolvedTrialLedger,
+        "--campaign", $Campaign
     )
     if (-not [string]::IsNullOrWhiteSpace($Strategies)) {
         $arguments += @("--strategies", $Strategies)
@@ -249,6 +255,7 @@ try {
     $resolvedRunsRoot = Resolve-ProjectPath $RunsRoot
     $resolvedBatchRoot = Resolve-ProjectPath $BatchOutputRoot
     $resolvedLogRoot = Resolve-ProjectPath $LogRoot
+    $script:ResolvedTrialLedger = Resolve-ProjectPath $TrialLedger
 
     $seenDatasetIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $contexts = @()

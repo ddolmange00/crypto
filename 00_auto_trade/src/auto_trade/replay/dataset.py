@@ -615,21 +615,25 @@ class DatasetManifest:
                 "(excluded means never requested — a row would read as a download hole)"
             )
 
-    @property
-    def digest(self) -> str:
+    def _digest_document(self, *, named: bool) -> Dict[str, Any]:
+        """digest 입력 문서. ``named=False`` 면 **정체(내용)만** — 이름도 출처 주소도 뺀다."""
         document: Dict[str, Any] = {
             "manifest_version": self.manifest_version,
-            "dataset_id": self.dataset_id,
             "symbol": self.symbol,
             "start_date": self.start_date.isoformat(),
             "end_date": self.end_date.isoformat(),
             "intervals": list(self.intervals),
-            "source_base_url": self.source_base_url,
             "files": sorted(
                 (entry.as_payload() for entry in self.files),
                 key=lambda item: item["relative_path"],
             ),
         }
+        if named:
+            # 이름과 **출처 주소**는 run identity 축의 사실이다(어디서 받았나). 내용 축에서는
+            # 빠진다: 같은 바이트를 미러에서 받거나 끝의 ``/`` 하나가 다르다고 다른 데이터가
+            # 되면, 이미 열어 본 홀드아웃 창이 미사용으로 돌아온다(2026-09-08 R2 검수 S1).
+            document["dataset_id"] = self.dataset_id
+            document["source_base_url"] = self.source_base_url
         if self.exchange_info is not None:
             # 없을 때 키를 넣지 **않는** 것이 하위호환의 전부다: 스냅샷 이전에 만들어진
             # manifest 문서의 기록 digest 가 그대로 재계산돼 통과한다.
@@ -637,7 +641,32 @@ class DatasetManifest:
         if self.excluded_series:
             # 같은 규율: 제외가 없으면 키가 없다 = 구 manifest 의 기록 digest 가 그대로 통과한다.
             document["excluded_series"] = list(self.excluded_series)
-        payload = json.dumps(document, sort_keys=True, separators=(",", ":"))
+        return document
+
+    @property
+    def digest(self) -> str:
+        payload = json.dumps(
+            self._digest_document(named=True), sort_keys=True, separators=(",", ":")
+        )
+        return hashlib.sha256(payload.encode()).hexdigest()
+
+    @property
+    def content_digest(self) -> str:
+        """이름·출처를 뺀 **데이터 내용**의 digest — 홀드아웃 봉인 키의 데이터 축.
+
+        ``digest`` 는 ``dataset_id`` 와 ``source_base_url`` 을 먹으므로 manifest 의 이름만 바꾼
+        사본, 또는 같은 바이트를 미러/끝 ``/`` 가 다른 주소에서 받은 사본이 **다른 데이터**로
+        보인다. 그러면 "이미 열어 본 구간"이 이름·주소 변경 하나로 미사용으로 돌아간다
+        (S05 검수 S1 #4 = 이름 축, 2026-09-08 R2 검수 S1 = 출처 URL 축). 봉인이 지키는 것은
+        이름도 주소도 아니라 그 바이트이므로, 결속 키는 이 값이 쓴다(``digest`` 는 run identity·
+        배치 파일명 축 그대로 — 두 축은 다른 질문이다).
+
+        파일 바이트를 다시 읽지 않는다: manifest 가 이미 파일별 sha256 을 싣고 있고 그 목록이
+        내용 문서의 일부다(로더가 실제 바이트와 대조한다, :func:`load_dataset`).
+        """
+        payload = json.dumps(
+            self._digest_document(named=False), sort_keys=True, separators=(",", ":")
+        )
         return hashlib.sha256(payload.encode()).hexdigest()
 
     def with_exchange_info(self, snapshot: ExchangeInfoSnapshot) -> "DatasetManifest":

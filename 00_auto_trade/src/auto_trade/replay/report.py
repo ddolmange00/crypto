@@ -59,7 +59,7 @@ import sqlite3
 import statistics
 from bisect import bisect_right
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
@@ -70,11 +70,22 @@ from auto_trade.manage.models import Situation
 
 logger = logging.getLogger(__name__)
 
+#: 관측 평면의 한 시계열 = (관측시각, 값, **수집시각**) 평행 배열. 세 번째 축이 PIT 계약의
+#: 나머지 절반이다 — :func:`_value_at` 이 두 시계를 모두 대조한다(늦게 수집된 행은 그 수집
+#: 시점 전에는 존재하지 않는다). 값의 타입은 소비자별로 다르다(마크=float, 레짐=str).
+_Series = Tuple[List[float], List, List[float]]
+
 
 #: 판 2 = IS/OOS 홀드아웃 분할 블록(``split`` — 코호트 R 공간 낙폭 · 학습상태 프로브 포함)을
 #: 싣는 첫 판. 판 1 성적표는 그 블록이 없으므로 "과적합 가드 없이 읽힌 단일 창 성적"이다 —
 #: 새 성적표와 같은 잣대로 비교하지 않는다.
-QUANT_REPORT_VERSION = 2
+#: 판 3 = **W_d 일별 평가자산 경로**(``daily_equity`` — R4 §4 비교 계약의 단위: 미실현·펀딩
+#: 포함, 전체 KST 달력일, 무거래일 포함, 결측은 결측, 파산은 terminal)와 **인수 입력 생산
+#: 현황**(``acceptance`` — 생산한 것만 판정하고 못 만든 것은 이름으로 돌려주는 INCONCLUSIVE),
+#: 그리고 여정 census 의 네 번째 상태(``excursions.pending``). 판 2 이하는 실현 곡선만 있어
+#: 낙폭·꼬리를 미실현 없이 셌고, census 의 ``count=0`` 이 "되돌림 없음"과 "아직 복기 전"을
+#: 한 얼굴로 냈다.
+QUANT_REPORT_VERSION = 3
 #: 런 store 안의 성적표 파일명(드라이버의 ``report.json`` 과 별개 산출물).
 QUANT_REPORT_FILENAME = "quant_report.json"
 
@@ -91,6 +102,19 @@ LEARNING_DB_FILENAME = "learning.sqlite3"
 EXCURSION_HIT_RATE_NOTE = (
     "hit_rate_mfe_ge_1r = share of closed positions whose MFE reached 1.0R. The ledger carries no "
     "per-position TP1 coordinate, so this is a PROXY for 'reached TP1 distance', not a TP1 hit rate."
+)
+
+#: ``pending`` 의 뜻 — 무엇을 기다리는가. 세 게이트를 그대로 인용한다(``learn/exit_review``:
+#: 성숙 지평 / 정산 증빙 / 귀속 셀). "복기가 안 됐다"를 "되돌림이 0 이었다"로 읽지 않게 한다.
+EXCURSION_PENDING_REASON = (
+    "closed positions with no exit-review verdict yet: the run window ended before the markout "
+    "maturity horizon, or the exit fill's funding proof / birth cell was not yet resolved "
+    "(learn/exit_review). This is NOT 'no give-back' — it is 'not reviewed yet'."
+)
+#: verdict 평면 자체를 못 읽은 경우 — 뺄셈을 하지 않고 종결 전량을 pending 으로 두되 그 사실을 말한다.
+EXCURSION_PENDING_REVIEWS_UNREADABLE = (
+    "the exit_reviews plane is unreadable in this run store, so every closed position is counted "
+    "as pending (an unreadable plane is not evidence of zero reviews)."
 )
 
 #: 표본이 이 수 미만이면 모든 셀에 ``small_sample`` 라벨이 붙는다. 근거는 이 모듈이 아니라
@@ -780,8 +804,15 @@ class ExcursionCensus:
     청산 복기 레인이 포지션마다 한 번 봉인한 여정(``learn/excursion_stats``)을 그대로 요약한다
     — 이 리포트는 아무것도 다시 계산하지 않는다.
 
-    세 가지 상태를 구분해 말한다(빈 화면·조용한 0 금지): 평면이 없다(``available=False`` + 사유) /
-    평면은 있는데 행이 없다(``available=True``, ``count=0``) / 행이 있다(요약 전량).
+    **네 가지** 상태를 구분해 말한다(빈 화면·조용한 0 금지): 평면이 없다(``available=False`` +
+    사유) / 평면은 있는데 행이 없다(``available=True``, ``count=0``) / 행이 있다(요약 전량) /
+    그리고 어느 경우든 **``pending``** — 완전종결됐는데 아직 복기 verdict 가 없는 포지션 수.
+
+    ``pending`` 이 네 번째 상태인 이유 (S05): 구판의 ``count=0`` 은 두 개의 아주 다른 사실을
+    한 얼굴로 냈다 — "이 창의 거래는 되돌림이 없었다"와 "창이 성숙 지평보다 짧아 **아직 아무도
+    복기하지 않았다**". 후자는 데이터가 없는 것이 아니라 **아직 시간이 안 된 것**이고, 그 창의
+    관리 성적을 0 으로 읽으면 안 된다. 그래서 종결 포지션 수에서 verdict 가 있는 포지션 수를
+    빼서 그 크기를 세고, 사유(``pending_reason``)로 무엇을 기다리는지 말한다.
     """
 
     available: bool
@@ -792,12 +823,21 @@ class ExcursionCensus:
     peak_giveback_r: Mapping[str, float | None] = field(default_factory=dict)
     time_to_peak_seconds: Mapping[str, float | None] = field(default_factory=dict)
     hit_rate_mfe_ge_1r: float | None = None
+    #: 완전종결됐으나 복기 verdict 가 아직 없는 포지션 수 (미성숙 / 펀딩 미완 / 셀 없음).
+    pending: int = 0
+    pending_reason: str | None = None
+
+    def _pending_document(self) -> dict[str, object]:
+        document: dict[str, object] = {"pending": self.pending}
+        if self.pending:
+            document["pending_reason"] = self.pending_reason or EXCURSION_PENDING_REASON
+        return document
 
     def as_document(self) -> dict[str, object]:
         if not self.available:
-            return {"available": False, "reason": self.reason}
+            return {"available": False, "reason": self.reason, **self._pending_document()}
         if self.count == 0:
-            return {"available": True, "count": 0}
+            return {"available": True, "count": 0, **self._pending_document()}
         return {
             "available": True,
             "count": self.count,
@@ -807,6 +847,7 @@ class ExcursionCensus:
             "time_to_peak_seconds": dict(self.time_to_peak_seconds),
             "hit_rate_mfe_ge_1r": _round(self.hit_rate_mfe_ge_1r),
             "hit_rate_note": EXCURSION_HIT_RATE_NOTE,
+            **self._pending_document(),
         }
 
 
@@ -824,13 +865,52 @@ def _excursion_summary(values: Sequence[float]) -> dict[str, float | None]:
     }
 
 
-def _read_excursions(path: Path) -> ExcursionCensus:
-    """런 store 의 학습 평면에서 여정 원장을 읽는다 (read-only — 이 리포트는 쓰지 않는다)."""
+def _reviewed_position_ids(path: Path) -> Tuple[frozenset, bool]:
+    """복기 verdict 를 가진 position_id 전량과 "그 평면을 읽을 수 있었나".
+
+    ``pending`` 의 분자다: 종결 − 복기됨. 평면을 못 읽으면 뺄셈을 하지 않는다(못 읽은 것을
+    "복기 0 건"으로 세면 종결 전량이 pending 으로 부풀어 거짓 사실이 된다).
+    """
+    connection = _connect_readonly(path)
+    if connection is None:
+        return frozenset(), False
+    try:
+        rows = connection.execute("SELECT position_id FROM exit_reviews").fetchall()
+    except sqlite3.Error:
+        return frozenset(), False
+    finally:
+        connection.close()
+    return frozenset(str(row["position_id"]) for row in rows), True
+
+
+def _read_excursions(
+    path: Path, *, closed_position_ids: Sequence[str] = ()
+) -> ExcursionCensus:
+    """런 store 의 학습 평면에서 여정 원장을 읽는다 (read-only — 이 리포트는 쓰지 않는다).
+
+    ``closed_position_ids`` = 이 창에서 **완전종결**된 포지션 전량. 그중 복기 verdict 가 없는
+    것이 ``pending`` 이다 — 창이 성숙 지평보다 짧거나(가장 흔함), 정산 증빙이 아직 없거나,
+    귀속 셀이 서지 않은 포지션. 이 수를 세지 않으면 "행 0"이 두 사실을 한 얼굴로 낸다.
+    """
+    reviewed, reviews_readable = _reviewed_position_ids(path)
+    pending_ids = (
+        [item for item in closed_position_ids if item not in reviewed]
+        if reviews_readable
+        else list(closed_position_ids)
+    )
+    pending = len(pending_ids)
+    pending_reason = (
+        EXCURSION_PENDING_REASON
+        if reviews_readable
+        else EXCURSION_PENDING_REVIEWS_UNREADABLE
+    )
     connection = _connect_readonly(path)
     if connection is None:
         return ExcursionCensus(
             available=False,
             reason=f"run store has no readable {path.name} (the exit-review lane wrote none)",
+            pending=pending,
+            pending_reason=pending_reason,
         )
     try:
         rows = connection.execute(
@@ -842,6 +922,8 @@ def _read_excursions(path: Path) -> ExcursionCensus:
         return ExcursionCensus(
             available=False,
             reason=f"position_excursions plane is unreadable in {path.name}: {exc}",
+            pending=pending,
+            pending_reason=pending_reason,
         )
     finally:
         connection.close()
@@ -859,11 +941,15 @@ def _read_excursions(path: Path) -> ExcursionCensus:
         if value is not None
     ]
     if not rows:
-        return ExcursionCensus(available=True, count=0)
+        return ExcursionCensus(
+            available=True, count=0, pending=pending, pending_reason=pending_reason
+        )
     _, time_median, _ = _quartiles(sorted(time_to_peak))
     return ExcursionCensus(
         available=True,
         count=len(rows),
+        pending=pending,
+        pending_reason=pending_reason,
         mfe_r=_excursion_summary(mfe),
         mae_r=_excursion_summary(mae),
         peak_giveback_r=_excursion_summary(giveback),
@@ -876,6 +962,652 @@ def _read_excursions(path: Path) -> ExcursionCensus:
         hit_rate_mfe_ge_1r=(
             sum(1 for value in mfe if value >= 1.0) / len(mfe) if mfe else None
         ),
+    )
+
+
+# ── 일별 평가자산 W_d (R4 §4 측정 단위) ───────────────────────────────────────────
+#: 평가자산의 정의 — 리듀서가 라이브에서 쓰는 그 식 하나다(``risk/portfolio_reducer.py:337``
+#: ``equity = cash_balance + funding_pnl + unrealized_pnl``). 여기서 다시 정의하지 않고
+#: **오프라인에서 같은 식을 재구성**한다: 런 store 에는 틱별 equity 원장이 없고
+#: (``shadow_account_state`` 는 singleton 을 덮어쓴다) 실현 곡선(``capital.curve``)은 청산
+#: 시각에만 점이 찍히므로, KST 자정의 미실현 포함 자산은 세 평면에서 다시 세워야 한다.
+DAILY_EQUITY_DEFINITION = (
+    "W_d = cash + funding + unrealized at KST midnight, rebuilt offline from three run-store "
+    "planes: fills (cash = seed + Σrealized − Σfee, and the open-position book), funding "
+    "settlements (Σ funding_amount), and observation-snapshot marks (unrealized). Same identity "
+    "as risk/portfolio_reducer's marked equity. ℓ_d = ln(W_d / W_{d-1})."
+)
+#: 자정에 열린 포지션이 있는데 그 심볼의 마크 관측이 없으면 그 날의 W_d 는 **결측**이다.
+#: 0 으로 채우거나 마지막 값으로 끌고 가지 않는다(R4 §4: "자정 평가 미확인은 0 채움 금지").
+DAILY_EQUITY_MARK_MISSING = "mark unavailable at the KST midnight for an open position"
+#: 계좌가 0 이하가 된 날 — log 0 = −∞ 이므로 유한 수익률로 바꾸지 않고 terminal 로 남긴다.
+DAILY_EQUITY_TERMINAL_BANKRUPT = "bankrupt"
+
+_KST = timezone(timedelta(hours=9))
+
+
+@dataclass(frozen=True)
+class DailyEquityPoint:
+    """KST 달력일 하루의 종료 시점(다음 자정) 평가자산과 그 날의 로그수익."""
+
+    #: KST 달력일 (ISO date).
+    day: str
+    #: 이 날을 끝내는 KST 자정 (UTC 표기).
+    at: datetime
+    equity: Optional[float]
+    cash: Optional[float]
+    funding: Optional[float]
+    unrealized: Optional[float]
+    #: ℓ_d = ln(W_d / W_{d-1}). 어느 한쪽이 결측·파산이면 ``None``.
+    log_return: Optional[float]
+    #: 이 날 체결이 하나라도 있었나 (무거래일도 달력에서 빠지지 않는다).
+    traded: bool
+    #: ``bankrupt`` 이면 계좌가 0 이하 — 이후 날은 전부 terminal 이다.
+    terminal: Optional[str] = None
+    #: 결측 사유 (``equity is None`` 일 때만).
+    reason: Optional[str] = None
+
+    def as_document(self) -> dict[str, object]:
+        return {
+            "day": self.day,
+            "at": self.at.isoformat(),
+            "equity": _round(self.equity),
+            "cash": _round(self.cash),
+            "funding": _round(self.funding),
+            "unrealized": _round(self.unrealized),
+            "log_return": _round(self.log_return),
+            "traded": self.traded,
+            "terminal": self.terminal,
+            "reason": self.reason,
+        }
+
+
+@dataclass(frozen=True)
+class FundingSettlement:
+    """정산 1건 — W_d 의 funding 항이 라이브 원장과 **같은 규칙**을 쓰기 위해 필요한 축 전부.
+
+    두 시각이 다른 질문에 답한다:
+
+    * ``settlement_at`` = 거래소가 정산한 경계. "이 자정까지 정산됐나"는 이 시각이 답한다.
+    * ``observed_at`` = 원장이 그 정산을 인식한 순간. 라이브는 **이 시각**으로 소급 청산
+      (backdated close)의 역보정을 판정한다: 청산이 과거 봉으로 소급되면 그 뒤 인식된 정산은
+      그 포지션이 실제로 들고 있지 않았으므로 ``funding_pnl`` 에서 빼낸다
+      (``infra/effect_store.py:9337-9406``). 오프라인 재구성이 이 규칙을 빼면 W_d 의 funding 이
+      리듀서의 ``funding_pnl`` 보다 크다(2026-09-08 검수 S2 #9).
+    * ``available_at`` = **원장이 그 정산을 쓸 수 있게 된 시각** = 행의 ``available_at`` 과
+      ``written_at`` 중 늦은 쪽. 라이브 정산 게이트가 두 시계를 다 보므로
+      (``infra/effect_store.py:6503`` — ``settlement_at <= now AND available_at <= now``)
+      오프라인도 같은 계약을 쓴다. 이것을 버리면 UTC 17:00 에 원장에 실린 정산이 UTC 15:00
+      (KST 자정) 자산에 유입돼 그 날의 ℓ_d 가 미래를 먹는다(2026-09-08 R2 검수 S0 재현:
+      10,000 → 10,500).
+    """
+
+    position_id: str
+    settlement_at: datetime
+    observed_at: datetime
+    available_at: datetime
+    amount: float
+
+
+@dataclass(frozen=True)
+class DailyEquityCurve:
+    """전체 KST 달력일의 W_d 경로 — R4 §4 비교 계약의 단위."""
+
+    available: bool
+    reason: Optional[str] = None
+    days: Tuple[DailyEquityPoint, ...] = ()
+    #: 첫 행의 하루가 **시작될 때**의 평가자산 = 창의 첫 KST 자정 자산. 첫 ℓ_d 의 분모이고,
+    #: 낙폭 경로의 시작 고점이다(``None`` = 그 자정이 결측·파산이라 기준선이 없다).
+    baseline_equity: Optional[float] = None
+
+    def as_document(self) -> dict[str, object]:
+        document: dict[str, object] = {
+            "available": self.available,
+            "definition": DAILY_EQUITY_DEFINITION,
+            "baseline_equity": _round(self.baseline_equity),
+            "n_days": len(self.days),
+            "missing_days": sum(1 for day in self.days if day.equity is None),
+            "no_trade_days": sum(1 for day in self.days if not day.traded),
+            "terminal_day": next(
+                (day.day for day in self.days if day.terminal is not None), None
+            ),
+            "days": [day.as_document() for day in self.days],
+        }
+        if not self.available:
+            document["reason"] = self.reason
+        return document
+
+
+def _kst_midnights(start: datetime, end: datetime) -> Tuple[datetime, ...]:
+    """``[start, end]`` 안의 KST 자정 순간들 — 좌표 SSOT 는 유니버스가 소유한다.
+
+    ``replay/universe._kst_midnight_coordinates`` 가 전진 좌표(자정−1ms)를 만드는 그 함수이고,
+    리플레이의 kill·리스크 일 경계가 실제로 밟는 순간이 그것이다. 여기서 같은 달력 산수를 두
+    번째로 구현하면 "리포트가 부르는 자정"과 "런이 밟은 자정"이 갈라진다(사설 이름을 그대로
+    쓰는 이유 = ``universe.py`` 에 공개 별칭을 새로 만들지 않기 위함, driver 의 전례와 동일).
+    """
+    from auto_trade.replay.universe import _kst_midnight_coordinates
+
+    start_ms = int(start.timestamp() * 1000)
+    end_ms = int(end.timestamp() * 1000)
+    return tuple(
+        datetime.fromtimestamp((coordinate + 1) / 1000.0, tz=timezone.utc)
+        for coordinate in _kst_midnight_coordinates(start_ms, end_ms)
+    )
+
+
+def reconstruct_daily_equity(
+    *,
+    fills: Sequence[Mapping[str, object]],
+    settlements: Sequence[FundingSettlement],
+    marks: Mapping[str, _Series],
+    seed_equity: float,
+    window_start: datetime,
+    window_end: datetime,
+) -> DailyEquityCurve:
+    """세 평면에서 KST 자정 평가자산 경로를 다시 세운다 (순수 함수 — I/O 0).
+
+    **완전한 KST 달력일만 싣는다**: 한 행이 되려면 그 날의 시작 자정과 끝 자정이 **둘 다** 창
+    안에 있어야 한다. 그래서 첫 행은 창의 **두 번째** 자정으로 끝나는 날이고, 첫 자정 앞 토막
+    (예: 09:00 KST 에 시작한 창의 그날 나머지 15 시간)은 하루가 아니므로 행이 되지 않는다.
+    체결이 하나도 없던 날은 빠지지 않는다(R4 §4 "전체 달력일·무거래일 포함").
+
+    기준선 W_0 = **첫 자정의 평가자산**이다(창 시작의 ``seed_equity`` 가 아니다). 앞 토막을
+    행으로 세지 않는 것과 같은 이유다: 첫 ℓ_d 가 seed 대비면 그것은 "하루의 수익률"이 아니라
+    "토막 + 하루"의 수익률이고, 그 수를 달력일 통계에 섞으면 첫날만 창 길이에 따라 값이 변한다
+    (2026-09-08 검수 S1 #7/#5). 첫 자정 자산이 결측·파산이면 첫 행의 ℓ_d 는 ``None`` 이다.
+    """
+    midnights = _kst_midnights(window_start, window_end)
+    if len(midnights) < 2:
+        return DailyEquityCurve(
+            available=False,
+            reason=(
+                "the run window does not contain a full KST calendar day "
+                f"({window_start.isoformat()} .. {window_end.isoformat()}) — a complete day "
+                "needs the midnight that starts it and the midnight that ends it"
+            ),
+        )
+    ordered = sorted(
+        fills, key=lambda fill: (fill["observed_at"], str(fill.get("event_id", "")))
+    )
+    settled = sorted(settlements, key=lambda item: (item.settlement_at, item.position_id))
+    traded_days = {
+        fill["observed_at"].astimezone(_KST).date().isoformat() for fill in ordered
+    }
+
+    points: list = []
+    baseline: Optional[float] = None
+    # 첫 자정은 **기준선만** 만든다 — 그 자정으로 끝나는 하루는 창 안에서 시작하지 않았으므로
+    # 행이 아니다. 자산 계산은 똑같이 돌려서(아래 ``emit``) 기준선·파산 상태를 세운다.
+    previous_equity: Optional[float] = float(seed_equity)
+    bankrupt = False
+    for index, at in enumerate(midnights):
+        emit = index > 0
+        day = (at.astimezone(_KST).date() - timedelta(days=1)).isoformat()
+        traded = day in traded_days
+        if bankrupt:
+            if emit:
+                points.append(
+                    DailyEquityPoint(
+                        day=day,
+                        at=at,
+                        equity=None,
+                        cash=None,
+                        funding=None,
+                        unrealized=None,
+                        log_return=None,
+                        traded=traded,
+                        terminal=DAILY_EQUITY_TERMINAL_BANKRUPT,
+                    )
+                )
+            continue
+        cash = float(seed_equity)
+        book: dict = {}
+        for fill in ordered:
+            if fill["observed_at"] > at:
+                break
+            if fill["available_at"] > at:
+                # 시장 사건은 자정 이전이지만 원장은 자정 뒤에 알았다 — 그 자정의 현금·장부가
+                # 아니다(정산과 같은 두 시계 계약, ``infra/effect_store.py:9513``).
+                continue
+            cash += float(fill["realized_pnl"]) - float(fill["fee_quote"])
+            _apply_fill_to_book(book, fill)
+        # 포지션별 **완전 청산 시각** — 라이브의 역보정이 기준으로 삼는 그 순간(청산 체결의
+        # ``observed_at``). **이 자정에 원장이 보는 체결로만** 세운다: 전체 체결로 세우면 자정
+        # 뒤에 원장이 알게 된 소급 청산이 자정 전 펀딩 손실을 그 자정 자산에서 지운다(현금·
+        # 정산 두 평면이 ``available_at`` 을 지키는데 그 사이의 파생값 하나가 미래를 먹는
+        # 경로 — 2026-09-08 R3 검수 S0 재현: 9,500 → 10,000).
+        closed_at = _position_close_times(ordered, at=at)
+        funding = sum(
+            row.amount
+            for row in settled
+            # 정산 경계와 **원장 가용 시각**을 다 대조한다 — 라이브 정산 게이트와 같은 계약
+            # (``infra/effect_store.py:6503``). 정산 시각만 보면 자정 뒤에 원장이 알게 된
+            # 금액이 그 자정 자산에 미리 들어간다(R2 검수 S0).
+            if row.settlement_at <= at
+            and row.available_at <= at
+            and _funding_accrued(row, closed_at)
+        )
+        unrealized, missing_symbol = _unrealized_at(book, marks=marks, at=at)
+        if unrealized is None:
+            if emit:
+                points.append(
+                    DailyEquityPoint(
+                        day=day,
+                        at=at,
+                        equity=None,
+                        cash=float(cash),
+                        funding=float(funding),
+                        unrealized=None,
+                        log_return=None,
+                        traded=traded,
+                        reason=f"{DAILY_EQUITY_MARK_MISSING} ({missing_symbol})",
+                    )
+                )
+            # 결측은 사슬을 끊는다 — 다음 날의 ℓ_d 는 결측 자산과 비교할 수 없다.
+            previous_equity = None
+            continue
+        equity = cash + funding + unrealized
+        if equity <= 0:
+            bankrupt = True
+            if emit:
+                points.append(
+                    DailyEquityPoint(
+                        day=day,
+                        at=at,
+                        equity=float(equity),
+                        cash=float(cash),
+                        funding=float(funding),
+                        unrealized=float(unrealized),
+                        log_return=None,
+                        traded=traded,
+                        terminal=DAILY_EQUITY_TERMINAL_BANKRUPT,
+                    )
+                )
+            previous_equity = None
+            continue
+        log_return = (
+            math.log(equity / previous_equity)
+            if previous_equity is not None and previous_equity > 0
+            else None
+        )
+        if emit:
+            points.append(
+                DailyEquityPoint(
+                    day=day,
+                    at=at,
+                    equity=float(equity),
+                    cash=float(cash),
+                    funding=float(funding),
+                    unrealized=float(unrealized),
+                    log_return=log_return,
+                    traded=traded,
+                )
+            )
+        else:
+            baseline = float(equity)
+        previous_equity = equity
+    return DailyEquityCurve(
+        available=True, days=tuple(points), baseline_equity=baseline
+    )
+
+
+def _position_close_times(
+    ordered: Sequence[Mapping[str, object]], *, at: datetime
+) -> Dict[str, datetime]:
+    """포지션 id → 그 포지션이 **0 이 된** 체결의 ``observed_at`` (열린 채면 키 없음).
+
+    ``at`` 시점의 **원장이 보는** 체결만 센다 — 현금·장부를 세우는 그 필터와 같은 두 시계
+    계약(``observed_at <= at`` 그리고 ``available_at <= at``)이다. 이것이 없으면 미래에 원장에
+    실릴 소급 청산이 과거 자정의 펀딩 역보정을 앞당긴다(R3 검수 S0).
+    """
+    book: dict = {}
+    closed: Dict[str, datetime] = {}
+    for fill in ordered:
+        if fill["observed_at"] > at:
+            break
+        if fill["available_at"] > at:
+            continue
+        position_id = str(fill["position_id"])
+        was_open = position_id in book
+        _apply_fill_to_book(book, fill)
+        if was_open and position_id not in book:
+            closed[position_id] = fill["observed_at"]
+    return closed
+
+
+def _funding_accrued(
+    row: "FundingSettlement", closed_at: Mapping[str, datetime]
+) -> bool:
+    """이 정산이 그 포지션에 실제로 accrue 됐나 — 라이브 역보정과 같은 판정.
+
+    소급 청산(backdated close)은 청산 체결의 ``observed_at`` 보다 **뒤에 인식된** 정산을
+    ``funding_pnl`` 에서 빼낸다(``infra/effect_store.py:9337-9406``). 오프라인도 같은 잣대를
+    써야 W_d 의 funding 이 리듀서의 그 값과 같다.
+    """
+    closed = closed_at.get(row.position_id)
+    return closed is None or row.observed_at <= closed
+
+
+def _apply_fill_to_book(book: dict, fill: Mapping[str, object]) -> None:
+    """체결 하나를 열린-포지션 장부에 적용한다 (수량·가중평균 진입가만 — 판정 0)."""
+    position_id = str(fill["position_id"])
+    action = str(fill["action"])
+    quantity = float(fill["quantity"])
+    price = float(fill["price"])
+    entry = book.get(position_id)
+    if action in _OPEN_ACTIONS:
+        if entry is None:
+            book[position_id] = {
+                "symbol": fill.get("symbol"),
+                "side": str(fill["side"]),
+                "quantity": quantity,
+                "entry_price": price,
+            }
+            return
+        total = entry["quantity"] + quantity
+        if total <= _OPEN_QTY_EPS:
+            book.pop(position_id, None)
+            return
+        entry["entry_price"] = (
+            entry["entry_price"] * entry["quantity"] + price * quantity
+        ) / total
+        entry["quantity"] = total
+        return
+    if entry is None:
+        return
+    entry["quantity"] -= quantity
+    if entry["quantity"] <= _OPEN_QTY_EPS:
+        book.pop(position_id, None)
+
+
+def _unrealized_at(
+    book: Mapping[str, Mapping[str, object]],
+    *,
+    marks: Mapping[str, _Series],
+    at: datetime,
+) -> Tuple[Optional[float], Optional[str]]:
+    """열린 장부의 미실현 손익 — 마크가 하나라도 없으면 ``(None, 그 심볼)``.
+
+    fail-closed 인 이유는 라이브 리듀서와 같다(``MarkUnavailable``): 한 심볼의 마크가 없는데
+    나머지만 더하면 그 날의 평가자산이 **조용히 틀린 수**가 된다. 없는 것은 없다고 말한다.
+    """
+    total = 0.0
+    stamp = at.timestamp()
+    for entry in book.values():
+        symbol = entry.get("symbol")
+        if not symbol:
+            return None, UNRECORDED
+        mark = _value_at(marks.get(str(symbol).upper()), stamp)
+        if mark is None:
+            return None, str(symbol)
+        move = float(mark) - float(entry["entry_price"])
+        signed = move if str(entry["side"]).lower() == "long" else -move
+        total += float(entry["quantity"]) * signed
+    return total, None
+
+
+def _read_funding_settlements(path: Path) -> Tuple[FundingSettlement, ...]:
+    """``shadow_funding_settlements`` 행 전량 — W_d 의 funding 항.
+
+    정산 시각은 ``settlement_at``(거래소가 정산한 그 경계)를 쓰고, 옛 행처럼 비어 있으면
+    ``observed_at`` 으로 내려간다. **원장 가용 시각도 함께 읽는다**(``available_at``·
+    ``written_at`` 중 늦은 쪽): 라이브 정산 게이트가 두 시계를 다 보는데
+    (``infra/effect_store.py:6503``) 오프라인이 정산 시각만 보면 자정 뒤에 원장에 실린 금액이
+    그 자정 자산에 들어간다(R2 검수 S0). 두 컬럼이 다 비어 있는 옛 행은 그 행이 들고 있는
+    가장 늦은 시계(``settlement_at``·``observed_at``)로 내려간다 — 없는 시각을 지어내지 않고,
+    그 행이 증명할 수 있는 만큼만 쓴다. **인식 시각(``observed_at``)과 포지션 id 도 함께 싣는다**:
+    라이브 원장이 소급 청산의 역보정을 그 두 축으로 판정하므로, 그것 없이는 오프라인 W_d 가
+    라이브 ``funding_pnl`` 과 다른 수가 된다(:class:`FundingSettlement`).
+
+    파싱 못 하는 행은 **버리지 않고** 런을 조용히 낙관적으로 만들지 않기 위해 로그로 드러낸 뒤
+    제외한다(그 사실은 W_d 의 결측이 아니라 금액 누락이므로 합계가 계좌 원장과 어긋나며,
+    재구성 검증 테스트가 그것을 잡는다).
+    """
+    connection = _connect_readonly(path)
+    if connection is None:
+        return ()
+    try:
+        rows = connection.execute(
+            # ``SELECT *`` 인 이유: 가용 시각 컬럼을 이름으로 골라 읽으면 그 컬럼이 없는 세대의
+            # DB 에서 쿼리 자체가 죽고, 아래 except 가 그것을 "정산 0 건"으로 삼킨다(조용한
+            # 폴백). 열은 :func:`_row_value` 로 있으면 읽고 없으면 없다고 말한다.
+            "SELECT * FROM shadow_funding_settlements ORDER BY settlement_at, observed_at"
+        ).fetchall()
+    except sqlite3.Error as exc:
+        logger.warning("quant report cannot read funding settlements: %s", exc)
+        return ()
+    finally:
+        connection.close()
+    settlements = []
+    for row in rows:
+        observed = _instant(row["observed_at"])
+        raw = row["settlement_at"] or row["observed_at"]
+        parsed = _instant(raw)
+        if parsed is None or observed is None:
+            logger.warning("funding settlement row has an unparseable time: %r", raw)
+            continue
+        known = [
+            stamp
+            for stamp in (
+                _instant(_row_value(row, "available_at")),
+                _instant(_row_value(row, "written_at")),
+            )
+            if stamp is not None
+        ]
+        available = max(known) if known else max(parsed, observed)
+        settlements.append(
+            FundingSettlement(
+                position_id=str(row["position_id"]),
+                settlement_at=parsed,
+                observed_at=observed,
+                available_at=available,
+                amount=float(row["funding_amount"]),
+            )
+        )
+    return tuple(settlements)
+
+
+# ── 승격 평가 (연구 재생과 분리) ──────────────────────────────────────────────────
+#: 이 성적표가 어떤 용도의 산출인가. 리플레이 리포트는 **연구 재생**이 기본이다 — 같은 창을
+#: 몇 번이든 다시 채점해도 되는 측정이고, 캠페인 홀드아웃을 열지 않는다. 승격 평가는 별개
+#: 규율(캠페인 1회 열람·봉인)이며 그 라벨은 드라이버 리포트의 ``review.evaluation_mode`` 가
+#: 소유한다. 여기서는 "이 리포트가 인수 판정의 입력을 얼마나 생산했는가"만 정직하게 낸다.
+ACCEPTANCE_MODE_RESEARCH = "research_replay"
+#: 생산자가 **구조적으로 없는** 입력 — 임의 통과값을 넣지 않고 이름을 그대로 돌려준다.
+#: 왜 각각 없는지(추측이 아니라 이 리포트가 읽는 평면에 그 사실이 없다):
+#: * ``dsr_probability``/``pbo``/``bh_q`` — 다중 시험 보정은 **시도 전량의 계보**를 요구하는데
+#:   이 리포트는 런 하나만 본다(계보는 ``learn/trials`` 평면의 몫).
+#: * ``worst_core_cell_net_r_lcb`` — 셀별 하한은 졸업 평면(``learn/calibration``)의 산출이다.
+#: * ``base_cost_passed``/``stressed_cost_passed`` — 비용 스트레스는 다른 비용 가정으로 창을
+#:   **다시 돌려야** 나온다(한 런의 사후 계산으로는 만들 수 없다).
+#: * ``outer_fold_direction_consistent``/``holdout_direction_consistent`` — 캠페인 축(폴드·홀드
+#:   아웃 간 부호 일관)이지 런 축이 아니다. 같은 이름의 IS/OOS 분할(``split``)은 **이 창을 둘로
+#:   자른 것**이라 외부 폴드가 아니다 — 그것으로 이 칸을 채우면 라벨이 거짓말한다.
+#: * ``reported_capacity_notional``/``reported_fill_rate`` — 호가 깊이 실측이 필요한데 이 런의
+#:   체결은 **모델 북** 위에 서 있다(``fidelity.execution == MODELED``): 모델이 만든 체결률을
+#:   실측 체결률로 보고하면 그 자체가 거짓 증거다.
+#: * ``net_r_lcb``/``profit_factor_lcb`` — 이 리포트가 내는 것은 **점추정**(net_r 합·PF)이고
+#:   인수 기준이 요구하는 것은 **하한**이다. 점추정을 하한 칸에 넣는 것은 불확실성을 0 으로
+#:   선언하는 것과 같다.
+#: * ``regime_coverage`` — "충분한 레짐을 봤나"는 선언된 레짐 모집단이 있어야 분모가 선다.
+#:   이 런은 자기가 만난 레짐만 알 뿐 모집단을 모른다.
+#: * ``expected_shortfall_r`` — 인수 임계(``maximum_expected_shortfall_r`` = 2.0)의 단위는
+#:   **R**(트레이드 리스크 배수)인데 이 리포트가 잴 수 있는 꼬리는 **일 로그수익**의 꼬리다.
+#:   두 단위를 같은 게이트에 넣으면 로그수익 0.03 이 임계 2.0 을 언제나 통과해 "상시 통과
+#:   게이트"가 된다(2026-09-08 검수 S1 #3 — 임의 통과값 금지 계약 위반). 그래서 R 칸은
+#:   **미생산**으로 두고, 실제로 잰 일 로그수익 꼬리는 단위를 이름에 박아
+#:   :data:`OBSERVED_DAILY_TAIL_FIELD` 로 ``acceptance.observed`` 에 따로 싣는다.
+ACCEPTANCE_UNPRODUCED_FIELDS: Tuple[str, ...] = (
+    "bh_q",
+    "base_cost_passed",
+    "dsr_probability",
+    "expected_shortfall_r",
+    "holdout_direction_consistent",
+    "net_r_lcb",
+    "outer_fold_direction_consistent",
+    "pbo",
+    "profit_factor_lcb",
+    "regime_coverage",
+    "reported_capacity_notional",
+    "reported_fill_rate",
+    "stressed_cost_passed",
+    "worst_core_cell_net_r_lcb",
+)
+#: W_d 경로가 있어야만 생산되는 입력 — 창에 완전한 KST 달력일이 없으면 이것들도 미생산이다.
+ACCEPTANCE_DAILY_EQUITY_FIELDS: Tuple[str, ...] = (
+    "calendar_days",
+    "max_drawdown_duration_days",
+    "max_drawdown_fraction",
+)
+#: 인수 입력이 **아닌** 관측치의 이름 — 단위를 이름이 싣는다. 최악 5% 일의 평균 로그수익
+#: (부호 그대로: 음수 = 손실). "손실만 골라 tail 로 나누기"가 아니라 **정렬한 일 수익 하위
+#: 5% 의 평균**이다 — 손실 날이 tail 보다 적으면 분모가 tail 이라 꼬리를 과소평가한다
+#: (2026-09-08 검수 S2 #4).
+OBSERVED_DAILY_TAIL_FIELD = "expected_shortfall_daily_log"
+#: 꼬리 분위 — 최악 5%.
+DAILY_TAIL_FRACTION = 0.05
+
+
+@dataclass(frozen=True)
+class AcceptanceReadiness:
+    """인수 기준 대비 이 런의 **입력 생산 현황** — 판정이 아니라 판정 가능성의 보고.
+
+    왜 ``evaluate_acceptance`` 를 그대로 부르지 않는가 (§3-O③): 그 함수는 18개 입력 전량을
+    요구하는데 이 런은 8개만 생산한다. 나머지에 그럴듯한 값을 채우면 아무도 측정하지 않은
+    숫자로 산 ACCEPT 나 placeholder 가 찍은 REJECT 가 나온다. 그래서 생산한 것만 **같은 게이트
+    표**로 판정하고(``learn/acceptance.ACCEPTANCE_GATES``), 못 만든 것은 이름을 그대로
+    ``metric_not_produced:<field>`` 로 올려 그 자체가 INCONCLUSIVE 의 사유가 되게 한다.
+    """
+
+    mode: str
+    spec_version: str
+    spec_digest: str
+    disposition: str
+    reasons: Tuple[str, ...]
+    produced: Mapping[str, object]
+    unproduced: Tuple[str, ...]
+    #: 이 창에서 **실제로 잰** 값이지만 인수 입력이 아닌 것 — 단위가 spec 의 그 축과 다르다.
+    #: 판정에 쓰이지 않으므로 게이트 표에 넣지 않고 이름에 단위를 박아 따로 싣는다.
+    observed: Mapping[str, object] = field(default_factory=dict)
+
+    def as_document(self) -> dict[str, object]:
+        return {
+            "mode": self.mode,
+            "spec_version": self.spec_version,
+            "spec_digest": self.spec_digest,
+            "disposition": self.disposition,
+            "reasons": list(self.reasons),
+            "produced": {
+                key: (value if isinstance(value, (bool, int)) else _round(value))
+                for key, value in sorted(self.produced.items())
+            },
+            "unproduced": list(self.unproduced),
+            "observed": {
+                key: (value if isinstance(value, (bool, int)) else _round(value))
+                for key, value in sorted(self.observed.items())
+            },
+        }
+
+
+def _acceptance_readiness(
+    *,
+    daily_equity: DailyEquityCurve,
+    trades: Sequence["TradeRecord"],
+) -> AcceptanceReadiness:
+    """생산 가능한 인수 입력만 만들고 나머지는 이름으로 돌려준다.
+
+    ``n_eff`` 는 종결 트레이드에서 기존 산출기(``learn/effective_n``)가 만들고, 낙폭·달력일은
+    **W_d 경로**에서 만든다(실현 곡선이 아니다 — 실현 곡선의 낙폭은 미실현을 빼고 세므로 인수
+    기준이 말하는 낙폭이 아니다). W_d 가 없으면 그 둘도 미생산이다. 일 수익의 꼬리는 인수 입력
+    이 아니라 관측치로 낸다(:data:`OBSERVED_DAILY_TAIL_FIELD` — 단위가 R 이 아니다).
+    """
+    from auto_trade.app.bootstrap import correlation_clusters_for
+    from auto_trade.learn.acceptance import AcceptanceSpec, evaluate_partial_acceptance
+    from auto_trade.learn.effective_n import (
+        EffectiveObservation,
+        effective_sample_size,
+    )
+
+    # 군집 축 = 라이브 조립이 쓰는 그 상관 클러스터 맵(``app/bootstrap`` SSOT). 심볼을 축으로
+    # 쓰면 같은 충격을 함께 맞는 동시 포지션들이 **독립 표본으로 세어져** 유효표본이 부풀고
+    # (동일 군집 3 종목 동시 보유 → n_eff 3, 군집 축이면 1), 그 위에 선 인수 판정은 실제보다
+    # 강한 증거를 주장한다(2026-09-08 검수 S2 #9). 현재 맵은 전 심볼 → ``crypto-majors`` 하나라
+    # 동시 보유가 1 로 접히는 것이 **정직한 값**이다.
+    clusters = correlation_clusters_for(
+        sorted({trade.symbol for trade in trades if trade.symbol})
+    )
+    observations = [
+        EffectiveObservation(
+            position_id=trade.position_id,
+            net_r=float(trade.net_r),
+            opened_at=trade.opened_at,
+            closed_at=trade.closed_at,
+            correlation_cluster=clusters.get(trade.symbol) or trade.symbol,
+        )
+        for trade in trades
+        if trade.opened_at is not None
+        and trade.net_r is not None
+        and math.isfinite(float(trade.net_r))
+    ]
+    produced: Dict[str, object] = {"n_eff": float(effective_sample_size(observations))}
+    observed: Dict[str, object] = {}
+    unproduced = list(ACCEPTANCE_UNPRODUCED_FIELDS)
+    if not daily_equity.available:
+        unproduced.extend(ACCEPTANCE_DAILY_EQUITY_FIELDS)
+    else:
+        equities = [day.equity for day in daily_equity.days if day.equity is not None]
+        returns = [
+            day.log_return for day in daily_equity.days if day.log_return is not None
+        ]
+        # 시작 고점 = 경로의 **기준선**(첫 자정 자산)이다. ``-inf`` 로 시작하면 첫 행이 무조건
+        # 새 고점이 되어 "첫날 −10%" 가 낙폭 0 으로 보고된다(2026-09-08 검수 S2 #9). 기준선이
+        # 결측이면(첫 자정 자산 없음) 첫 관측 자산이 고점이 되는 종전 거동으로 내려간다.
+        peak = (
+            float(daily_equity.baseline_equity)
+            if daily_equity.baseline_equity is not None
+            else float("-inf")
+        )
+        max_drawdown = 0.0
+        longest = 0
+        current = 0
+        for day in daily_equity.days:
+            if day.equity is None:
+                continue
+            if day.equity >= peak:
+                peak = day.equity
+                current = 0
+            else:
+                current += 1
+                longest = max(longest, current)
+                max_drawdown = max(max_drawdown, (peak - day.equity) / peak)
+        # 꼬리 = **정렬한 일 로그수익의 하위 5% 평균**(부호 그대로 — 음수가 손실이다). 손실만
+        # 골라 ``tail`` 로 나누면 손실 날이 tail 보다 적을 때 분모가 커져 꼬리를 과소평가한다
+        # (2026-09-08 검수 S2 #4). 잰 날이 없으면 값이 아니라 빈칸이다.
+        produced["calendar_days"] = len(daily_equity.days)
+        produced["max_drawdown_fraction"] = max_drawdown
+        produced["max_drawdown_duration_days"] = longest
+        if returns:
+            tail = max(1, int(round(len(returns) * DAILY_TAIL_FRACTION)))
+            worst = sorted(returns)[:tail]
+            observed[OBSERVED_DAILY_TAIL_FIELD] = sum(worst) / len(worst)
+        if not equities:  # 전 일자가 결측이면 위 셋은 값이 아니라 빈칸이다
+            for field_name in ACCEPTANCE_DAILY_EQUITY_FIELDS:
+                produced.pop(field_name, None)
+            unproduced.extend(ACCEPTANCE_DAILY_EQUITY_FIELDS)
+    spec = AcceptanceSpec.stage_one_default()
+    result = evaluate_partial_acceptance(
+        spec, produced, unproduced=sorted(unproduced)
+    )
+    return AcceptanceReadiness(
+        mode=ACCEPTANCE_MODE_RESEARCH,
+        spec_version=spec.version,
+        spec_digest=spec.digest,
+        disposition=result.disposition.value,
+        reasons=result.reasons,
+        produced=produced,
+        unproduced=tuple(sorted(unproduced)),
+        observed=observed,
     )
 
 
@@ -902,6 +1634,10 @@ class QuantReport:
     regime_source_counts: Mapping[str, int]
     #: 여정 평면 요약 (MFE/MAE/give-back/time-to-peak). 실현 R 만으로는 관리 축을 채점할 수 없다.
     excursions: ExcursionCensus
+    #: KST 달력일 평가자산 경로 W_d (R4 §4 비교 계약의 단위 — 실현 곡선과 다른 축).
+    daily_equity: DailyEquityCurve
+    #: 인수 기준 대비 입력 생산 현황 (승격 판정 ≠ 연구 재생 — 임의 통과값 금지).
+    acceptance: AcceptanceReadiness
     trades: Tuple[TradeRecord, ...]
     warnings: Tuple[Tuple[str, str], ...]
     small_sample_minimum: int = SMALL_SAMPLE_MINIMUM
@@ -923,6 +1659,8 @@ class QuantReport:
             "distribution": self.distribution.as_document(),
             "split": self.split.as_document(),
             "excursions": self.excursions.as_document(),
+            "daily_equity": self.daily_equity.as_document(),
+            "acceptance": self.acceptance.as_document(),
             "breakdowns": {
                 "by_regime": [cell.as_document() for cell in self.by_regime],
                 "by_market_direction": [
@@ -1004,8 +1742,6 @@ def build_quant_report(
     risk_counts, deny_reasons, risk_available = _read_entry_risk_decisions(
         base / RISK_DECISIONS_DB_FILENAME
     )
-    excursions = _read_excursions(base / LEARNING_DB_FILENAME)
-
     trades, partial_open = _build_trades(
         fills,
         open_position_ids=open_position_ids,
@@ -1021,7 +1757,30 @@ def build_quant_report(
         trade for trade in trades if trade.close_reason not in SYSTEM_CLOSE_REASONS
     )
     system_close_excluded = len(trades) - len(strategy_trades)
+    # census 의 pending 분모 = 이 창에서 **완전종결**된 포지션(부분청산만 된 열린 포지션 제외).
+    excursions = _read_excursions(
+        base / LEARNING_DB_FILENAME,
+        closed_position_ids=tuple(trade.position_id for trade in trades),
+    )
     capital = _simulate_capital(fills, seed=seed, account=account)
+    # W_d (R4 §4): 실현 곡선과 **다른 축**이다 — 미실현·펀딩을 포함한 KST 자정 평가자산.
+    # 창 좌표는 성적표가 인용하는 데이터셋 창 그대로다(리포트가 창을 새로 정의하지 않는다).
+    window_start = _instant(str(dataset_document.get("window_start")))
+    window_end = _instant(str(dataset_document.get("window_end")))
+    if window_start is None or window_end is None:
+        daily_equity = DailyEquityCurve(
+            available=False,
+            reason="dataset_meta carries no parseable window_start/window_end",
+        )
+    else:
+        daily_equity = reconstruct_daily_equity(
+            fills=fills,
+            settlements=_read_funding_settlements(base / RUNTIME_DB_FILENAME),
+            marks=marks,
+            seed_equity=seed,
+            window_start=window_start,
+            window_end=window_end,
+        )
     funnel = ExecutionFunnel(
         risk_plane_available=risk_available,
         entry_evaluations=sum(risk_counts.values()),
@@ -1092,6 +1851,10 @@ def build_quant_report(
         ),
         regime_source_counts=_counts(trade.regime_source for trade in trades),
         excursions=excursions,
+        daily_equity=daily_equity,
+        acceptance=_acceptance_readiness(
+            daily_equity=daily_equity, trades=strategy_trades
+        ),
         trades=trades,
         system_close_excluded=system_close_excluded,
         warnings=_warnings(
@@ -1143,7 +1906,14 @@ def _quoted_fidelity(fidelity: Mapping[str, object]) -> Dict[str, object]:
 
 # ── store 읽기 (전부 read-only) ───────────────────────────────────────────────────
 def _read_fills(connection: sqlite3.Connection) -> Tuple[Dict[str, object], ...]:
-    """체결 원장 + 그 주문이 OPEN 에 묶어 적은 라벨(심볼·전략·레짐·스타일)."""
+    """체결 원장 + 그 주문이 OPEN 에 묶어 적은 라벨(심볼·전략·레짐·스타일).
+
+    ``available_at`` = 그 체결을 **원장이 쓸 수 있게 된 시각**(행의 ``available_at``·
+    ``visible_at`` 중 늦은 쪽, 관측시각 하한). 라이브 쓰기가 두 시계를 따로 싣고
+    (``infra/effect_store.py:9513``) PIT 소비자는 둘 다 대조해야 한다 — 관측시각만 보면 자정
+    뒤에 원장에 들어온 청산의 실현손익이 그 자정 자산에 미리 잡힌다(R2 검수 S0 동류).
+    옛 행처럼 두 컬럼이 비면 관측시각 = 가용시각이다(그 행이 아는 유일한 시계).
+    """
     rows = connection.execute(
         """
         SELECT s.*,
@@ -1182,6 +1952,7 @@ def _read_fills(connection: sqlite3.Connection) -> Tuple[Dict[str, object], ...]
                 "funding_quote": float(_row_value(row, "allocated_funding_quote", 0.0) or 0.0),
                 "close_reason": _optional_text(_row_value(row, "close_reason")),
                 "observed_at": observed_at,
+                "available_at": _fill_available_at(row, observed_at),
                 "symbol": _optional_text(row["fact_symbol"]),
                 "strategy_id": _optional_text(row["fact_strategy_id"]),
                 "regime": _optional_text(row["fact_regime"]),
@@ -1189,6 +1960,23 @@ def _read_fills(connection: sqlite3.Connection) -> Tuple[Dict[str, object], ...]
             }
         )
     return tuple(fills)
+
+
+def _fill_available_at(row: sqlite3.Row, observed_at: datetime) -> datetime:
+    """체결 행의 원장 가용 시각 — ``available_at``·``visible_at`` 중 늦은 쪽(관측시각 하한).
+
+    ``visible_at`` 은 COMMIT 가시성 봉인(epoch 실수)이고 ``available_at`` 은 그 체결의 출처
+    가용시각(ISO)이다(``infra/effect_store.py:5697-5711``). 둘 중 하나만 보면 늦게 봉인된
+    행 또는 늦게 도착한 출처 하나를 놓친다.
+    """
+    stamps = [observed_at]
+    parsed = _instant(_row_value(row, "available_at"))
+    if parsed is not None:
+        stamps.append(parsed)
+    visible = _optional_float(_row_value(row, "visible_at"))
+    if visible is not None:
+        stamps.append(datetime.fromtimestamp(visible, tz=timezone.utc))
+    return max(stamps)
 
 
 def _read_open_position_ids(connection: sqlite3.Connection) -> Tuple[str, ...]:
@@ -1218,15 +2006,22 @@ def _read_account_state(connection: sqlite3.Connection) -> Optional[Dict[str, fl
 
 def _read_observations(
     path: Path,
-) -> Tuple[Dict[str, Tuple[List[float], List[float]]], Dict[str, Tuple[List[float], List[str]]]]:
-    """심볼별 (마크 시계열, 레짐 시계열). 파일이 없으면 둘 다 빈 사전 = '미기록'."""
+) -> Tuple[Dict[str, _Series], Dict[str, _Series]]:
+    """심볼별 (마크 시계열, 레짐 시계열). 파일이 없으면 둘 다 빈 사전 = '미기록'.
+
+    **두 시계를 다 싣는다** (S05 검수 S0): 관측 원장의 PIT 계약은 ``observed_at`` 하나가 아니라
+    ``observed_at ≤ until AND captured_at ≤ until`` 이다(``infra/observation_snapshots.py:406-408``
+    — 늦게 도착한 마크는 시장 사건 시각을 유지하되 프로세스가 실제로 알기 전에는 보이면 안
+    된다). 여기서 ``captured_at`` 을 버리면 자정 10 초 뒤에 수집된 값이 자정 평가자산에 들어가
+    W_d 가 미래를 먹는다 — 그래서 열을 함께 읽어 :func:`_value_at` 이 둘 다 대조한다.
+    """
     connection = _connect_readonly(path)
     if connection is None:
         return {}, {}
     try:
         rows = connection.execute(
-            "SELECT symbol, observed_at, mark_price, regime FROM observation_snapshots "
-            "ORDER BY symbol, observed_at"
+            "SELECT symbol, observed_at, captured_at, mark_price, regime FROM "
+            "observation_snapshots ORDER BY symbol, observed_at"
         ).fetchall()
     except sqlite3.Error as exc:
         logger.warning("quant report cannot read observation snapshots: %s", exc)
@@ -1234,21 +2029,24 @@ def _read_observations(
     finally:
         connection.close()
 
-    marks: Dict[str, Tuple[List[float], List[float]]] = {}
-    regimes: Dict[str, Tuple[List[float], List[str]]] = {}
+    marks: Dict[str, _Series] = {}
+    regimes: Dict[str, _Series] = {}
     for row in rows:
         symbol = str(row["symbol"]).upper()
         at = float(row["observed_at"])
+        captured = float(row["captured_at"])
         mark = _optional_float(row["mark_price"])
         if mark is not None and mark > 0:
-            times, values = marks.setdefault(symbol, ([], []))
+            times, values, stamps = marks.setdefault(symbol, ([], [], []))
             times.append(at)
             values.append(mark)
+            stamps.append(captured)
         regime = _optional_text(row["regime"])
         if regime:
-            times_r, values_r = regimes.setdefault(symbol, ([], []))
+            times_r, values_r, stamps_r = regimes.setdefault(symbol, ([], [], []))
             times_r.append(at)
             values_r.append(regime)
+            stamps_r.append(captured)
     return marks, regimes
 
 
@@ -1300,8 +2098,8 @@ def _build_trades(
     fills: Sequence[Mapping[str, object]],
     *,
     open_position_ids: Sequence[str],
-    marks: Mapping[str, Tuple[List[float], List[float]]],
-    regime_series: Mapping[str, Tuple[List[float], List[str]]],
+    marks: Mapping[str, _Series],
+    regime_series: Mapping[str, _Series],
     flat_band_fraction: float,
 ) -> Tuple[Tuple[TradeRecord, ...], int]:
     """완전 청산된 포지션만 트레이드로 접는다. 두 번째 반환값 = 부분청산 상태로 열린 포지션 수."""
@@ -1339,8 +2137,8 @@ def _trade(
     position_fills: Sequence[Mapping[str, object]],
     closes: Sequence[Mapping[str, object]],
     *,
-    marks: Mapping[str, Tuple[List[float], List[float]]],
-    regime_series: Mapping[str, Tuple[List[float], List[str]]],
+    marks: Mapping[str, _Series],
+    regime_series: Mapping[str, _Series],
     flat_band_fraction: float,
 ) -> TradeRecord:
     opens = [fill for fill in position_fills if fill["action"] in _OPEN_ACTIONS]
@@ -1421,7 +2219,7 @@ def _regime_for(
     *,
     symbol: str,
     opened_at: Optional[datetime],
-    regime_series: Mapping[str, Tuple[List[float], List[str]]],
+    regime_series: Mapping[str, _Series],
 ) -> Tuple[Optional[str], str]:
     """진입 시점 레짐 — ①진입 주문 사실 ②진입 이전 마지막 관측 스냅샷 ③미기록."""
     for fill in opens:
@@ -1439,7 +2237,7 @@ def _market_return(
     *,
     opened_at: Optional[datetime],
     closed_at: datetime,
-    marks: Mapping[str, Tuple[List[float], List[float]]],
+    marks: Mapping[str, _Series],
 ) -> Optional[float]:
     """보유 구간 심볼 마크 수익률 — 양 끝 모두 관측이 있을 때만(보간·외삽 금지)."""
     if opened_at is None:
@@ -1455,14 +2253,23 @@ def _market_return(
 
 
 def _value_at(series, at: float):
-    """``at`` **이하**의 마지막 관측(PIT — 미래 관측은 절대 쓰지 않는다). 없으면 None."""
+    """``at`` 시점에 **그 프로세스가 실제로 들고 있던** 마지막 관측. 없으면 None.
+
+    두 시계를 다 대조한다(``observed_at ≤ at`` **그리고** ``captured_at ≤ at``) — 관측 원장이
+    라이브에서 쓰는 그 PIT 계약 그대로다(``infra/observation_snapshots.py:406-408``). 시장
+    사건 시각만 보면, 자정 직전에 일어난 일이지만 자정 뒤에 수집된 행이 자정 좌표에 섞인다.
+    관측시각 역순으로 내려가며 수집시각이 늦은 행을 건너뛴다(백필 행은 보통 소수라 첫 후보에서
+    끝난다).
+    """
     if not series:
         return None
-    times, values = series
+    times, values, captured = series
     index = bisect_right(times, at)
-    if index == 0:
-        return None
-    return values[index - 1]
+    while index > 0:
+        index -= 1
+        if captured[index] <= at:
+            return values[index]
+    return None
 
 
 def _market_direction(market_return: Optional[float], *, band: float) -> str:
@@ -2012,10 +2819,17 @@ __all__ = [
     "CONSISTENCY_EXPECTANCY_UNRECORDED",
     "CONSISTENCY_INSUFFICIENT_N",
     "CONSISTENCY_LEARNING_NOT_FROZEN",
+    "ACCEPTANCE_MODE_RESEARCH",
+    "ACCEPTANCE_UNPRODUCED_FIELDS",
+    "AcceptanceReadiness",
     "CONSISTENCY_UNAVAILABLE",
     "ConsistencyVerdict",
+    "DAILY_EQUITY_DEFINITION",
     "DRAWDOWN_BASIS",
+    "DailyEquityCurve",
+    "DailyEquityPoint",
     "EXCURSION_HIT_RATE_NOTE",
+    "EXCURSION_PENDING_REASON",
     "EquityPoint",
     "ExcursionCensus",
     "ExecutionFunnel",
@@ -2046,4 +2860,5 @@ __all__ = [
     "TradeRecord",
     "UNRECORDED",
     "build_quant_report",
+    "reconstruct_daily_equity",
 ]

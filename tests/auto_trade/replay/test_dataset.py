@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from dataclasses import replace
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -300,6 +301,29 @@ def test_manifest_digest_is_data_bound_and_order_independent() -> None:
     assert _manifest((first, second)).digest == _manifest((second, first)).digest
     changed = _file("daily/klines/BTCUSDT/1m/BTCUSDT-1m-2025-06-02.zip", b"b!")
     assert _manifest((first, second)).digest != _manifest((first, changed)).digest
+
+
+def test_content_identity_is_the_bytes_and_ignores_the_name_and_the_source_url() -> None:
+    """봉인 정체성 = **내용**뿐 — 이름(dataset_id)도 출처 URL 도 정체를 바꾸지 못한다.
+
+    같은 파티션·같은 sha256 을 받아도 미러 주소나 끝의 ``/`` 하나가 다르면 ``content_digest``
+    가 달라졌다 — 그러면 이미 열어 본 홀드아웃 창이 "미사용"으로 돌아온다(2026-09-08 R2 검수
+    S1). 출처 URL 은 **기록 필드**(``as_document``·``digest``)로 남고 정체성에는 들어가지
+    않는다. 반대로 파일 바이트가 바뀌면 정체성은 반드시 바뀐다.
+    """
+    entry = _file("daily/klines/BTCUSDT/1m/BTCUSDT-1m-2025-06-01.zip", b"a")
+    base = _manifest((entry,))
+    renamed = replace(base, dataset_id=f"{base.dataset_id}-copy")
+    mirrored = replace(base, source_base_url=f"{base.source_base_url}/")
+
+    assert renamed.content_digest == base.content_digest
+    assert mirrored.content_digest == base.content_digest
+    # 그래도 run identity 축(``digest``)은 그 둘을 구분한다 — 두 축은 다른 질문이다.
+    assert renamed.digest != base.digest
+    assert mirrored.digest != base.digest
+    # 바이트가 바뀌면 정체성도 바뀐다(가드가 정체성을 뭉개지 않는다).
+    changed = _manifest((_file("daily/klines/BTCUSDT/1m/BTCUSDT-1m-2025-06-01.zip", b"b"),))
+    assert changed.content_digest != base.content_digest
 
 
 def test_manifest_digest_ignores_wall_clock_but_document_round_trips() -> None:

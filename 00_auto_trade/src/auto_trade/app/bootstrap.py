@@ -35,7 +35,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Collection, Mapping, Optional
+from typing import Collection, Iterable, Mapping, Optional
 
 from auto_trade.app.boot import AppBoot
 from auto_trade.app.composition import WeaponAssembly, assemble_weapons
@@ -320,8 +320,19 @@ def _mark_freshness_policy(
     raise RuntimeError("builder requirements are missing the mark field")
 
 
+def correlation_clusters_for(symbols: Iterable[str]) -> Mapping[str, str]:
+    """심볼 → 상관 클러스터 (이 조립의 SSOT — 오프라인 소비자도 **이 함수**를 부른다).
+
+    라이브 스냅샷과 오프라인 성적표가 서로 다른 군집 축을 쓰면 같은 이름의 ``n_eff`` 가 다른
+    수를 뜻하게 된다(리포트가 심볼을 축으로 쓰다가 동시 보유를 독립 표본으로 세었던 것이 그
+    사고 — 2026-09-08 검수 S2 #9). 축은 하나여야 하므로 config 를 들지 않은 소비자용 진입점을
+    여기에 둔다(맵의 내용은 그대로 이 모듈이 소유한다).
+    """
+    return {symbol: _DEFAULT_CORRELATION_CLUSTER for symbol in symbols}
+
+
 def _correlation_clusters(config: RuntimeConfig) -> Mapping[str, str]:
-    return {symbol: _DEFAULT_CORRELATION_CLUSTER for symbol in config.symbols}
+    return correlation_clusters_for(config.symbols)
 
 
 def _risk_limits_from_tuning(
@@ -611,6 +622,8 @@ def build_runtime(
     manage_mode: ManageMode = ManageMode.LATTICE,
     quarter_cooloff_seconds: Optional[float] = None,
     pooled_authority_store: bool = False,
+    markout_horizon_bars: Optional[int] = None,
+    markout_wait_deadline_seconds: Optional[float] = None,
 ) -> AssembledRuntime:
     """Compose the paper-shadow runtime. ``transport`` is injected as a fake under test.
 
@@ -652,6 +665,15 @@ def build_runtime(
     fingerprint — a live runtime builds both itself), so "replay-only" is a property of the
     composition root rather than a convention a future caller can quietly break.
 
+    ``markout_horizon_bars`` / ``markout_wait_deadline_seconds`` (S05) are the exit-review
+    maturity dials. ``None`` (the live path) keeps ``learn/exit_review``'s declared defaults
+    (240 post-exit bars / 7200s), so live assembly is byte-identical. A replay window is often
+    shorter than either, which would leave every close un-reviewed and the excursion census
+    permanently empty; passing them lets a scripted window actually reach maturity. They are
+    replay-only under the SAME structural gate as ``manage_mode`` because a shorter horizon
+    scores a DIFFERENT question, and the run identity must carry that (the replay driver folds
+    both into ``run_id``; the verdict's ``review_config_digest`` seals them per row).
+
     ``pooled_authority_store`` (11_replay, 3라운드 perf) swaps the kill authority for
     :class:`_ReplayPooledAuthorityVersionStore` — the SAME judgments over a reused connection. It is
     replay-only under the SAME structural gate as ``manage_mode`` and for a policy reason: the
@@ -668,6 +690,17 @@ def build_runtime(
         raise ValueError(
             "pooled_authority_store is a replay-only seam: it requires BOTH an injected transport "
             "and an injected clock (a live runtime must keep the unpooled kill authority)"
+        )
+    if (
+        markout_horizon_bars is not None or markout_wait_deadline_seconds is not None
+    ) and (transport is None or clock is None):
+        # 성숙 지평은 **무엇을 채점했는가**를 바꾼다: 지평을 줄이면 더 짧은 markout 으로 verdict 를
+        # 봉인하므로 라이브 학습 원장이 조용히 다른 잣대로 채워진다. 그래서 리플레이의 구조적
+        # 지문(transport+clock 동시 주입)을 요구하고, 라이브에서는 아예 조립되지 않는다
+        # (assert 아닌 raise — ``python -O`` 로 사라지면 게이트가 아니다).
+        raise ValueError(
+            "markout horizon dials are a replay-only seam: they require BOTH an injected "
+            "transport and an injected clock (a live runtime must use the declared defaults)"
         )
     if manage_mode is not ManageMode.LATTICE and (transport is None or clock is None):
         # 리플레이 하네스는 **둘 다** 주입한다: 과거 데이터를 서빙하는 transport 와 그 과거를 가리키는
@@ -930,12 +963,22 @@ def build_runtime(
     excursion_store = SqlitePositionExcursionStore(
         learning_db, knowledge_clock=exchange_clock.now
     )
+    # 성숙 다이얼은 **런 파라미터**다 (S05): ``None`` = 라이브 기본값(240 봉 / 7200s,
+    # ``learn/exit_review`` 소유) 이므로 라이브 조립은 종전과 byte-identical 하고, 리플레이만
+    # 값을 주어 창 안에서 성숙에 도달시킨다. 두 값은 verdict 의 ``review_config_digest`` 와
+    # 리플레이 ``run_id`` 에 함께 들어가므로 다른 지평의 성적표는 자동으로 다른 런이다.
+    review_dials = {}
+    if markout_horizon_bars is not None:
+        review_dials["horizon_bars"] = markout_horizon_bars
+    if markout_wait_deadline_seconds is not None:
+        review_dials["wait_deadline_seconds"] = markout_wait_deadline_seconds
     exit_review_store = SqliteExitReviewStore(
         learning_db,
         capture_manifest=capture_manifest,
         counterfactual_store=counterfactual_outcome_store,
         knowledge_clock=exchange_clock.now,
         excursion_store=excursion_store,
+        **review_dials,
     )
     if capture_manifest is not None:
         capture_manifest.reconcile_source(

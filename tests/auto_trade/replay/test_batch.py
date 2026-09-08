@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 import sys
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,6 +19,9 @@ from auto_trade.manage.playbook import (
 from auto_trade.replay import batch
 from auto_trade.replay import driver as driver_module
 from auto_trade.replay import report as report_module
+from auto_trade.learn.acceptance import AcceptanceSpec
+from auto_trade.learn.trials import Campaign, SqliteTrialLedger
+from auto_trade.replay.dataset import DatasetManifest
 from auto_trade.replay.driver import ReplayStoreExists
 from tests.auto_trade.replay.test_driver import SYMBOL, _BUNDLE_WEAPON, build_dataset
 
@@ -66,23 +71,51 @@ def _manage_mode(captured: dict) -> ManageMode:
     return captured["runtime"].ticks._manage_pipeline._manage_mode
 
 
+def _lineage(tmp_path: Path, campaign: str = "campaign-batch"):
+    """이 배치의 계보 원장 — 스윕은 계보 없이 돌 수 없다(검수 S2 #7)."""
+    ledger = SqliteTrialLedger(tmp_path / "trials.sqlite3")
+    ledger.register_campaign(
+        Campaign(
+            campaign_id=campaign,
+            acceptance_spec_digest=AcceptanceSpec.stage_one_default().digest,
+            final_holdout_id=f"holdout-{campaign}",
+            registered_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        )
+    )
+    return {"trial_ledger": ledger, "campaign_id": campaign}
+
+
+def _write_manifest(directory: Path, dataset_id: str, *, symbol: str = "BTCUSDT") -> str:
+    """최소지만 **유효한** manifest 를 쓰고 그 digest 를 돌려준다(기록 digest = 재계산 값)."""
+    manifest = DatasetManifest(
+        dataset_id=dataset_id,
+        symbol=symbol,
+        start_date=date(2026, 1, 1),
+        end_date=date(2026, 1, 2),
+        intervals=("5m",),
+        files=(),
+        source_base_url="https://data.binance.vision",
+    )
+    (directory / "manifest.json").write_text(
+        json.dumps(
+            manifest.as_document(built_at=datetime(2026, 1, 3, tzinfo=timezone.utc)),
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return manifest.digest
+
+
 def test_existing_report_reuse_does_not_parse_platform_path_separators(
     tmp_path: Path, monkeypatch
 ) -> None:
     dataset = tmp_path / "dataset"
     dataset.mkdir()
-    (dataset / "manifest.json").write_text(
-        json.dumps(
-            {
-                "dataset_id": "dataset-1",
-                "digest": "d" * 64,
-                "symbol": "BTCUSDT",
-                "start_date": "2026-01-01",
-                "end_date": "2026-01-02",
-            }
-        ),
-        encoding="utf-8",
-    )
+    # manifest 는 **읽히는 실물**이어야 한다: 계보 게이트가 문서를 재계산·대조하므로
+    # (``universe.manifest_refs`` → ``DatasetManifest.from_document``) 반쪽 문서는 거절된다.
+    _write_manifest(dataset, "dataset-1")
     runs = tmp_path / "runs"
     existing = runs / "replay-windows-path"
     existing.mkdir(parents=True)
@@ -119,6 +152,7 @@ def test_existing_report_reuse_does_not_parse_platform_path_separators(
         strategy_ids=["strategy-a"],
         runs_root=runs,
         batches_root=tmp_path / "batches",
+        **_lineage(tmp_path),
     )
     row = json.loads(output.read_text(encoding="utf-8"))["rows"][0]
 
@@ -149,6 +183,7 @@ def test_the_baseline_manual_reaches_the_manage_lane_of_every_scored_run(
         strategy_ids=[_BUNDLE_WEAPON],
         runs_root=tmp_path / "runs",
         batches_root=tmp_path / "batches",
+        **_lineage(tmp_path),
     )
 
     assert _injected_playbook(captured) is batch.BASELINE_SCORING_PLAYBOOK
@@ -220,6 +255,7 @@ def test_a_two_dataset_batch_scores_one_universe(tmp_path, monkeypatch) -> None:
         strategy_ids=[_BUNDLE_WEAPON],
         runs_root=tmp_path / "runs",
         batches_root=tmp_path / "batches",
+        **_lineage(tmp_path),
     )
     document = json.loads(output.read_text(encoding="utf-8"))
 
@@ -268,6 +304,7 @@ def test_a_supplied_manual_wins_over_the_baseline_and_is_a_different_run(
         strategy_ids=[_BUNDLE_WEAPON],
         runs_root=tmp_path / "runs",
         batches_root=tmp_path / "batches-baseline",
+        **_lineage(tmp_path),
     )
     assert _injected_playbook(baseline_captured) is batch.BASELINE_SCORING_PLAYBOOK
 
@@ -278,6 +315,7 @@ def test_a_supplied_manual_wins_over_the_baseline_and_is_a_different_run(
         playbooks={_BUNDLE_WEAPON: _SUPPLIED_MANUAL},
         runs_root=tmp_path / "runs",
         batches_root=tmp_path / "batches-supplied",
+        **_lineage(tmp_path),
     )
     assert _injected_playbook(supplied_captured) is _SUPPLIED_MANUAL
 
@@ -311,6 +349,7 @@ def test_every_row_carries_the_declared_holdout_split(tmp_path, monkeypatch) -> 
         strategy_ids=[_BUNDLE_WEAPON],
         runs_root=tmp_path / "runs",
         batches_root=tmp_path / "batches",
+        **_lineage(tmp_path),
     )
     document = json.loads(output.read_text(encoding="utf-8"))
     row = document["rows"][0]
@@ -387,8 +426,25 @@ def test_batch_cli_does_not_hide_capture_failures(monkeypatch) -> None:
     capture_logger = logging.getLogger("auto_trade.observe.capture")
     previous_level = capture_logger.level
     capture_logger.setLevel(logging.WARNING)
-    monkeypatch.setattr(sys, "argv", ["auto_trade.replay.batch", "--dataset", "unused"])
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "auto_trade.replay.batch",
+            "--dataset", "unused",
+            # 계보 인자는 CLI 에서도 필수다 — 기록할 곳 없이 스윕을 돌리지 않는다.
+            "--trial-ledger", "unused-ledger",
+            "--campaign", "campaign-cli",
+        ],
+    )
     monkeypatch.setattr(batch, "run_batch", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        batch,
+        "SqliteTrialLedger",
+        lambda *_args, **_kwargs: SimpleNamespace(register_campaign=lambda campaign: campaign),
+    )
+    monkeypatch.setattr(batch, "manifest_refs", lambda *_args, **_kwargs: ())
+    monkeypatch.setattr(batch, "universe_data_identity", lambda *_args, **_kwargs: "d")
     try:
         batch.main()
         assert capture_logger.level == logging.WARNING
@@ -437,4 +493,53 @@ def test_a_manual_for_an_unscored_strategy_is_refused(tmp_path, monkeypatch) -> 
             playbooks={"strategy-b": _SUPPLIED_MANUAL},
             runs_root=tmp_path / "runs",
             batches_root=tmp_path / "batches",
+        **_lineage(tmp_path),
+    )
+
+
+def test_a_sweep_records_one_trial_per_strategy_and_refuses_to_run_unrecorded(
+    tmp_path, monkeypatch
+) -> None:
+    """스윕은 계보 없이 돌지 않고, 전략마다 **자기 trial 행**을 남긴다 (검수 S1 #4 · S2 #7).
+
+    구판 배치는 ``trial_ledger`` 없이 ``run_replay`` 를 불렀다 — 19 전략 스윕 전량이 원장에
+    한 줄도 남지 않았고(다중 시험 보정의 분모 0), 그 상태가 조용했다.
+    """
+    _short_runs(monkeypatch)
+    dataset = build_dataset(tmp_path / "btc")
+    lineage = _lineage(tmp_path)
+
+    with pytest.raises(ValueError, match="record its lineage"):
+        batch.run_batch(
+            dataset,
+            strategy_ids=[_BUNDLE_WEAPON],
+            runs_root=tmp_path / "runs-none",
+            batches_root=tmp_path / "batches-none",
+            trial_ledger=None,
+            campaign_id="campaign-batch",
         )
+
+    batch.run_batch(
+        dataset,
+        strategy_ids=[_BUNDLE_WEAPON, "B_breakout_day"],
+        runs_root=tmp_path / "runs",
+        batches_root=tmp_path / "batches",
+        **lineage,
+    )
+
+    connection = sqlite3.connect(tmp_path / "trials.sqlite3")
+    try:
+        rows = connection.execute(
+            "SELECT hypothesis FROM trial_records WHERE campaign_id = ? ORDER BY hypothesis",
+            ("campaign-batch",),
+        ).fetchall()
+        spent = connection.execute("SELECT COUNT(*) FROM holdout_access").fetchone()[0]
+    finally:
+        connection.close()
+
+    assert [row[0] for row in rows] == [
+        f"strategy sweep: {_BUNDLE_WEAPON}",
+        "strategy sweep: B_breakout_day",
+    ]
+    # 스윕은 최종 홀드아웃을 열지 않는다 — 열람은 승격 평가 런의 명시 행위다.
+    assert spent == 0

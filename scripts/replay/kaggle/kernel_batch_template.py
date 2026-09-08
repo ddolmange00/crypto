@@ -29,10 +29,25 @@ with tarfile.open(DATA, mode="r:gz") as tf:
     tf.extractall(WORK / "datasets")
 sys.path.insert(0, str(WORK / "src"))
 
+from datetime import datetime, timezone  # noqa: E402
+
+from auto_trade.learn.acceptance import AcceptanceSpec  # noqa: E402
+from auto_trade.learn.trials import Campaign, SqliteTrialLedger  # noqa: E402
 from auto_trade.replay.batch import run_batch  # noqa: E402
 
 dataset_dir = next((WORK / "datasets").iterdir())
 chunk = "{{CHUNK}}".split(",")
+
+# 연구 계보(S05): 스윕은 계보 원장 없이 돌지 않는다 — 청크의 전략마다 trial 1 행.
+ledger = SqliteTrialLedger(WORK / "trials.sqlite3")
+ledger.register_campaign(
+    Campaign(
+        campaign_id="kaggle-sweep",
+        acceptance_spec_digest=AcceptanceSpec.stage_one_default().digest,
+        final_holdout_id="holdout:kaggle-sweep",
+        registered_at=datetime.now(timezone.utc),
+    )
+)
 
 out = run_batch(
     dataset_dir,
@@ -40,12 +55,15 @@ out = run_batch(
     runs_root=WORK / "runs",
     batches_root=WORK / "batches",
     step_interval="{{STEP}}",
+    trial_ledger=ledger,
+    campaign_id="kaggle-sweep",
+    hypothesis="kaggle chunk sweep",
 )
 print("batch output:", out)
 
 # 성적표만 남긴다 — run store 는 GB 급이라 output 에서 제외
 import shutil  # noqa: E402
 
-shutil.rmtree(WORK / "runs", ignore_errors=True)
+shutil.rmtree(WORK / "runs", ignore_errors=True)  # 계보 원장(trials.sqlite3)은 남긴다
 shutil.rmtree(WORK / "src", ignore_errors=True)
 shutil.rmtree(WORK / "datasets", ignore_errors=True)

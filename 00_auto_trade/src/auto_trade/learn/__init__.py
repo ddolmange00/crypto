@@ -15,6 +15,12 @@ from auto_trade.learn.acceptance import (
     AcceptanceResult,
     AcceptanceSpec,
     evaluate_acceptance,
+    evaluate_partial_acceptance,
+)
+from auto_trade.learn.paired_block import (
+    PairedBlockRefused,
+    PairedBlockResult,
+    paired_block_bootstrap,
 )
 from auto_trade.learn.point_in_time import FeatureValue, latest_available
 from auto_trade.learn.trials import (
@@ -53,6 +59,8 @@ __all__ = [
     "GraduationState",
     "HoldoutAccess",
     "InMemoryTrialLedger",
+    "PairedBlockRefused",
+    "PairedBlockResult",
     "RiskDecisionRecord",
     "RiskLane",
     "RiskVerdict",
@@ -67,8 +75,10 @@ __all__ = [
     "TrialRecord",
     "build_event",
     "latest_available",
+    "paired_block_bootstrap",
     "classify_reasons",
     "evaluate_acceptance",
+    "evaluate_partial_acceptance",
     "effective_sample_size",
     "resolve_edge_estimate",
 ]

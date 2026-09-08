@@ -321,7 +321,7 @@ DatasetManifest
 |---|---|
 | research / train | 자유 탐색 가능, trial 기록 의무 |
 | validation | purged / embargo 적용 |
-| holdout | **1회 개봉**, `TrialLedger.access_final_holdout` 기록 |
+| holdout | **1회 개봉**, `TrialLedger.open_final_holdout` 기록(계보 행 + 열람이 한 트랜잭션) |
 | already burned | manifest에 `burned_by_trial_ids[]` — 재사용 시 promotion 등급 박탈 |
 
 데이터가 볼 때마다 소모된다는 사실을 **제품 기능**으로 넣는다.

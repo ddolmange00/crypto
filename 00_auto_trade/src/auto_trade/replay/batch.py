@@ -62,9 +62,12 @@ from auto_trade.replay.report import (
     SPLIT_ATTRIBUTION,
     build_quant_report,
 )
+from auto_trade.learn.acceptance import AcceptanceSpec
+from auto_trade.learn.trials import Campaign, SqliteTrialLedger
 from auto_trade.replay.universe import (
-    DatasetRef,
     dataset_directories as _dataset_directories,
+    manifest_refs,
+    universe_data_identity,
     universe_identity,
 )
 
@@ -305,6 +308,9 @@ def run_batch(
     batches_root: str | Path = DEFAULT_BATCHES_ROOT,
     seed_capital: float | None = None,
     step_interval: str = "5m",
+    trial_ledger: object,
+    campaign_id: str,
+    hypothesis: str = "strategy sweep",
 ) -> Path:
     """전략별 1런 성적표를 쓰고 그 JSON 경로를 돌려준다.
 
@@ -316,7 +322,23 @@ def run_batch(
     없는 전략은 :data:`BASELINE_SCORING_PLAYBOOK` 으로 채점한다 — **번들 매뉴얼이 baseline 을
     이긴다**. 이 창에서 돌지 않는 전략의 매뉴얼을 넘기면 조용히 무시하지 않고 거절한다
     (성적표에 반영되지 않은 입력은 "반영된 척"의 씨앗이다).
+
+    ``trial_ledger``/``campaign_id`` = **필수**다(2026-09-08 검수 S1 #4·S2 #7). 스윕은 이
+    저장소에서 가장 많은 시험을 만드는 경로인데 구판은 계보 인자 없이 ``run_replay`` 를 불러
+    19 전략 전량이 **미기록**으로 지나갔다 — 그러면 다중 시험 보정(DSR/PBO)의 분모가 될 시도
+    전량이 원장에 없다. 조용한 미기록 대신 큰 실패로 막는다. 스윕은 최종 홀드아웃을 열지
+    않는다(``final_holdout=False``): 열람은 승격 평가 런의 명시 행위다.
     """
+    if trial_ledger is None:
+        raise ValueError(
+            "a batch must record its lineage: pass a trial_ledger (19 unrecorded sweep runs "
+            "are 19 trials that the multiple-testing correction will never see)"
+        )
+    if not str(campaign_id).strip():
+        raise ValueError("a batch needs a campaign_id (the lineage row's owner)")
+    note = str(hypothesis).strip()
+    if not note:
+        raise ValueError("a batch needs a hypothesis (the ledger records WHY it ran)")
     directories = _dataset_directories(dataset_dirs)
     runs_root = Path(runs_root)
     batches_root = Path(batches_root)
@@ -334,20 +356,10 @@ def run_batch(
         json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
         for directory in directories
     ]
-    # 문서의 ``digest`` 는 manifest 가 스스로 계산해 적은 값이고 로더가 읽는 값과 같다
-    # (2026-09-08 실측 대조) — 배치는 데이터셋을 로드하지 않으므로 그 값을 그대로 인용한다.
-    # 정렬은 유니버스와 같은 규칙(symbol, dataset_id)이라 입력 나열 순서가 산출을 바꾸지 않는다.
-    refs = sorted(
-        (
-            DatasetRef(
-                dataset_id=str(document["dataset_id"]),
-                digest=str(document["digest"]),
-                symbol=str(document["symbol"]),
-            )
-            for document in manifests
-        ),
-        key=lambda ref: (ref.symbol, ref.dataset_id),
-    )
+    # 데이터셋 정체 읽기는 ``replay/universe.manifest_refs`` 하나가 소유한다(SSOT): 배치와
+    # 드라이버의 계보 게이트가 같은 규칙(문서 digest 인용 + (symbol, dataset_id) 정렬)을 써야
+    # 배치 파일명·run identity·holdout 결속 키가 갈라지지 않는다.
+    refs = manifest_refs(directories)
     # 유니버스 좌표는 드라이버와 **같은 함수**가 만든다 — 배치 파일명과 run identity 가
     # 갈라지지 않게(SSOT = ``replay/universe.universe_identity``).
     universe_id, universe_digest = universe_identity(refs)
@@ -382,6 +394,11 @@ def run_batch(
                 report = run_replay(
                     directories, bundle=bundle, runs_root=runs_root,
                     step_interval=step_interval,
+                    trial_ledger=trial_ledger,
+                    campaign_id=str(campaign_id).strip(),
+                    # 이 행이 무엇을 시험했는지 — 전략마다 다른 trial 행이 된다(번들이 결속
+                    # 키에 들어가므로 19 런 = 19 trial).
+                    holdout_reason=f"{note}: {strategy_id}",
                 )
                 doc = report.as_document()
             except ReplayStoreExists as exc:
@@ -573,6 +590,21 @@ def main() -> None:
         help="batch JSON/snapshot output root (parallel callers must use separate roots)",
     )
     parser.add_argument("--step", default="5m", help="replay step interval (기본 5m — 최단 레그 대기 900s 도 관측되는 실측 판정값)")
+    parser.add_argument(
+        "--trial-ledger",
+        required=True,
+        help="research lineage ledger (sqlite path) — every sweep run is recorded as a trial",
+    )
+    parser.add_argument(
+        "--campaign",
+        required=True,
+        help="campaign id that owns this sweep's trials (registered on first use)",
+    )
+    parser.add_argument(
+        "--hypothesis",
+        default="strategy sweep",
+        help="why this sweep ran (recorded on every trial row)",
+    )
     args = parser.parse_args()
     ids = [s.strip() for s in args.strategies.split(",") if s.strip()] or None
     directories = [item.strip() for item in args.datasets.split(",") if item.strip()]
@@ -584,12 +616,26 @@ def main() -> None:
         directories = [args.dataset]
     if not directories:
         parser.error("--dataset or --datasets is required")
+    ledger = SqliteTrialLedger(args.trial_ledger)
+    # 캠페인은 계보 행의 주인일 뿐이다 — 등록은 홀드아웃 열람이 아니므로 봉인과 무관하고,
+    # 같은 값의 재등록은 멱등이다(다른 값이면 원장이 거절한다).
+    ledger.register_campaign(
+        Campaign(
+            campaign_id=args.campaign.strip(),
+            acceptance_spec_digest=AcceptanceSpec.stage_one_default().digest,
+            final_holdout_id=f"holdout:{universe_data_identity(manifest_refs(directories))}",
+            registered_at=datetime.now(timezone.utc),
+        )
+    )
     run_batch(
         directories,
         strategy_ids=ids,
         runs_root=args.runs_root,
         batches_root=args.batches_root,
         step_interval=args.step,
+        trial_ledger=ledger,
+        campaign_id=args.campaign.strip(),
+        hypothesis=args.hypothesis,
     )
 
 

@@ -18,6 +18,8 @@ import io
 import json
 import logging
 import math
+import shutil
+import sqlite3
 import zipfile
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -68,11 +70,16 @@ from auto_trade.entry.watcher import QUARTER_COOLOFF_SECONDS, WatchAction
 from tests.auto_trade.entry.test_watcher import _watch_at
 from auto_trade.replay.driver import (
     DEFAULT_BOOK_MODEL,
+    DEFAULT_MARKOUT_HORIZON_BARS,
+    DEFAULT_MARKOUT_WAIT_DEADLINE_SECONDS,
+    EVALUATION_MODE_PROMOTION,
+    EVALUATION_MODE_RESEARCH,
     REPORT_FILENAME,
     ReplayMisconfigured,
     ReplayRefused,
     run_replay,
 )
+from auto_trade.replay.report import build_quant_report
 from auto_trade.replay.loader import (
     FUNDING_CSV_HEADER,
     KLINE_CSV_HEADER,
@@ -87,7 +94,10 @@ from auto_trade.replay.transport import (
     SeriesKey,
 )
 from auto_trade.replay import universe as universe_module
-from auto_trade.replay.universe import UniverseRefused, load_universe
+from auto_trade.replay.universe import UniverseRefused, load_universe, manifest_refs
+from auto_trade.app.bootstrap import build_runtime
+from auto_trade.learn.acceptance import AcceptanceSpec
+from auto_trade.learn.trials import Campaign, SqliteTrialLedger
 
 
 SYMBOL = "BTCUSDT"
@@ -192,19 +202,43 @@ def _metrics_csv(partition: str, symbol: str = SYMBOL) -> str:
 
 
 def _funding_csv(partition: str) -> str:
-    """월 파티션 fundingRate CSV — 8시간 정산 (실측 3열 헤더)."""
+    """월 파티션 fundingRate CSV — 8시간 정산 (실측 3열 헤더), **그 달 전체**.
+
+    구판은 5일치(15행)만 실었다. 그 뒤의 경계는 아카이브에 없는 것이 아니라 픽스처가 안 실은
+    것인데, ``FundingSchedule.expected_between`` 은 히스토리 마지막 행에서 **앞으로 투영**하므로
+    (``observe/models.py:865-871``) 창 안의 포지션이 "이미 지난 8h 경계 13개가 전부 미정산"인
+    상태로 보였다 → 청산 체결의 ``funding_complete`` 가 영원히 0 → 09 복기가 무기한 보류
+    (excursion 0행). 아카이브는 그 달의 모든 경계를 싣는다 — 픽스처도 그렇게 싣는다.
+    """
     month_start = datetime.fromisoformat(f"{partition}-01").replace(tzinfo=timezone.utc)
     lines = [",".join(FUNDING_CSV_HEADER)]
-    for index in range(3 * 5):  # 5일치면 미니 창을 덮고도 남는다
-        stamp = int((month_start + timedelta(hours=8 * index)).timestamp() * 1000)
+    index = 0
+    while True:
+        settlement = month_start + timedelta(hours=8 * index)
+        if settlement.month != month_start.month:
+            break
+        stamp = int(settlement.timestamp() * 1000)
         lines.append(f"{stamp},8,0.0000{index % 9 + 1}000")
+        index += 1
     return "\n".join(lines) + "\n"
 
 
 def _zip_bytes(member: str, text: str) -> bytes:
+    """같은 내용 = **같은 바이트** (zip 헤더의 mtime 을 0 으로 고정).
+
+    ``writestr(name, text)`` 은 벽시계를 zip 엔트리에 굽는다 — 그래서 같은 픽스처를 두 번
+    빌드하면 sha256 이 달라지고, manifest digest → universe digest → ``run_id`` 까지 전부
+    달라진다(2026-09-08 실측: 두 빌드의 117 파티션 sha 가 전부 상이, 크기는 동일). 그 상태로는
+    "같은 데이터를 두 구현으로 돌린다"는 대조 실험의 전제를 픽스처가 스스로 깬다. 아카이브
+    스냅샷(``replay/batch._strategy_source_snapshot``)이 tar mtime 을 0 으로 고정하는 것과 같은
+    이유·같은 처방이다.
+    """
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
-        bundle.writestr(member, text)
+        info = zipfile.ZipInfo(member, date_time=(1980, 1, 1, 0, 0, 0))
+        info.compress_type = zipfile.ZIP_DEFLATED
+        info.external_attr = 0o600 << 16
+        bundle.writestr(info, text)
     return buffer.getvalue()
 
 
@@ -1353,6 +1387,9 @@ _SCRIPT_START = datetime(2026, 6, 1, tzinfo=timezone.utc)
 _SCRIPT_DAYS = 9
 _SCRIPT_MINUTES = _SCRIPT_DAYS * 24 * 60
 _D = 1440
+#: 생애 하니스(S05)가 덧붙이는 하루 — 진입→부분청산→완전청산→성숙 복기까지 한 창에서 밟는다.
+_LIFECYCLE_DAYS = _SCRIPT_DAYS + 1
+_LIFECYCLE_MINUTES = _LIFECYCLE_DAYS * 24 * 60
 _SCRIPT_ANCHORS = (
     (0, 60000.0),
     (6 * _D, 70500.0),          # 6일 추세 (1h EMA20 이 EMA50 위로 크게 벌어진다)
@@ -1377,6 +1414,16 @@ _SCRIPT_ANCHORS = (
     (8 * _D + 1305, 74260.0),   # ... 마감
     (8 * _D + 1380, 74700.0),   # 구조(이중 고점)로 이어지는 연장
     (_SCRIPT_MINUTES, 74750.0),
+    # ── 생애 하니스 구간 (S05) — 10일차. 위 좌표는 **한 줄도 건드리지 않는다**: 앵커를 뒤에
+    # 덧붙이는 것은 minute <= _SCRIPT_MINUTES 의 보간을 바꾸지 않으므로(bisect 가 같은 구간을
+    # 고른다) 9일 데이터셋의 바이트와 기존 테스트의 체결가 oracle 이 그대로다.
+    #
+    # 좌표의 뜻: 10일차 00:30 까지 74750 → 73600 으로 내리 꽂아 **보호 스톱 좌표를 관통**시키고
+    # (진입 74075.06 · stop_distance 333.47 → 스톱 ≈ 73741.6), 그 뒤 하루를 잔잔히 흘려 청산
+    # 후 마크가 쌓이게 한다(복기 성숙). 하강 구간은 선형이므로 통과 시각이 손계산된다:
+    # 12960 + 30·(74750−73741.6)/(74750−73600) ≈ 12986 (= 10일차 00:26) → 00:25~00:30 5m 봉.
+    (_SCRIPT_MINUTES + 30, 73600.0),
+    (_LIFECYCLE_MINUTES, 73560.0),
 )
 _SCRIPT_XS = tuple(x for x, _ in _SCRIPT_ANCHORS)
 _SCRIPT_YS = tuple(y for _, y in _SCRIPT_ANCHORS)
@@ -1388,6 +1435,7 @@ _SCRIPT_NOISE_AMPLITUDE = 0.00010
 _SCRIPT_CALM_FROM = 7 * _D
 _SCRIPT_START_DATE = date(2026, 6, 1)
 _SCRIPT_END_DATE = date(2026, 6, 9)
+_LIFECYCLE_END_DATE = date(2026, 6, 10)
 # 5m 스텝으로 20:45 직후부터 재생한다(= 돌파봉이 닫힌 순간). 15m 스텝이면 레그 lifecycle 3틱이
 # 트리거 TTL(4 봉)을 그대로 태워 ARMED 상태로 만료된다 — 라이브는 30s cadence 라 같은
 # lifecycle 이 수 초에 끝난다. 스텝은 판정이 아니라 **관측 해상도**다.
@@ -1480,12 +1528,21 @@ def _script_close_at(instant: datetime) -> float:
     return round(_script_minute_bar(minute)[3], 2)
 
 
-def build_scripted_dataset(root: Path, *, excluded_series: tuple = ()) -> Path:
-    """A5 셋업이 실제로 성립하는 9일 데이터셋(1m 시리즈에서 전 interval 집계)."""
+def build_scripted_dataset(
+    root: Path, *, excluded_series: tuple = (), lifecycle: bool = False
+) -> Path:
+    """A5 셋업이 실제로 성립하는 9일 데이터셋(1m 시리즈에서 전 interval 집계).
+
+    ``lifecycle=True`` = 하루를 더 실어 **거래 생애 전체**를 한 창에 담는다(S05): 진입 뒤 첫
+    이익 구간에서 선언 매뉴얼의 부분청산이 발화하고, 10일차 이른 새벽에 가격이 보호 스톱을
+    관통해 잔량이 완전청산되며, 그 뒤 남은 하루가 청산 후 마크를 쌓아 복기가 성숙한다.
+    9일 구간의 봉은 두 모드에서 **같은 바이트**다(가격 앵커를 뒤에 덧붙였을 뿐이라 보간이
+    바뀌지 않는다) — 다른 것은 데이터셋의 끝 날짜와 그에 따른 정체(digest) 뿐이다.
+    """
     spec = DatasetSpec(
         symbol=SYMBOL,
         start_date=_SCRIPT_START_DATE,
-        end_date=_SCRIPT_END_DATE,
+        end_date=_LIFECYCLE_END_DATE if lifecycle else _SCRIPT_END_DATE,
         intervals=INTERVALS,
         excluded_series=excluded_series,
     )
@@ -1664,7 +1721,7 @@ def test_replay_manage_mode_is_a_run_parameter_and_the_report_says_the_truth(
     assert captured["runtime"].ticks._manage_pipeline._manage_mode is ManageMode.LATTICE
     document = json.loads(report.to_json())
     assert document["manage_mode"] == "lattice"
-    assert document["report_version"] == driver_module.REPORT_VERSION == 7
+    assert document["report_version"] == driver_module.REPORT_VERSION == 8
     assert document["runtime_source_digest"] == report.runtime_source_digest
     assert report.runtime_source_digest == driver_module.runtime_source_content_digest()
     assert document["manage_mode_note"] == driver_module.LATTICE_MANAGE_MODE_NOTE
@@ -2504,3 +2561,715 @@ def test_the_forced_state_is_part_of_the_run_identity_and_is_quoted(tmp_path) ->
     assert document["bundle"]["force_state"] == "active"
     assert document["bundle"]["effect"] == "strategy_filter+forced_state"
 
+
+# ── 거래 생애 하니스 (S05) ────────────────────────────────────────────────────────
+#: 생애 런의 성숙 지평 — 창(약 5시간) 안에서 복기가 성숙하도록 줄인 **런 파라미터**다.
+#: 라이브 선언값(240봉 / 7200s)으로는 이 창이 끝날 때까지 성숙하지 않고, 그 상태는 아래
+#: ``pending`` 테스트가 따로 잠근다. 두 값은 ``run_id`` 에 들어가므로 두 런의 store 는 섞이지
+#: 않는다(같은 창·다른 지평 = 다른 성적표).
+_LIFECYCLE_MARKOUT_BARS = 6
+_LIFECYCLE_WAIT_DEADLINE_SECONDS = 600.0
+#: 진입→부분청산→완전청산→성숙까지 밟는 데 필요한 계획 좌표 수(20:45 ~ 다음날 01:40).
+_LIFECYCLE_TICKS = 60
+#: 선언 매뉴얼 = +0.5R 에서 원 수량의 40% 를 뱅킹. 08 격자가 아무것도 elect 하지 않은 틱에만
+#: 얹히므로(overlay 계약) 이 스텝이 부분청산의 **수작업 oracle** 이다: 수량은 0.206 × 0.4.
+_LIFECYCLE_BUNDLE = StrategyBundle(
+    bundle_id="s05-lifecycle",
+    strategy_id="A5_htf_day_pullback",
+    playbook=ManagementPlaybook(
+        playbook_id="s05_lifecycle_v1",
+        steps=(
+            PlaybookStep(
+                trigger_r=0.5, action=PlaybookAction.PARTIAL_EXIT, fraction=0.4
+            ),
+        ),
+    ),
+)
+
+
+def _run_lifecycle(tmp_path: Path, *, dataset: Path | None = None, runs: str = "runs", **overrides):
+    """생애 창을 한 번 재생하고 (리포트, 런 디렉터리) 를 돌려준다."""
+    parameters = {
+        "markout_horizon_bars": _LIFECYCLE_MARKOUT_BARS,
+        "markout_wait_deadline_seconds": _LIFECYCLE_WAIT_DEADLINE_SECONDS,
+    }
+    parameters.update(overrides)
+    report = run_replay(
+        dataset if dataset is not None else build_scripted_dataset(tmp_path, lifecycle=True),
+        runs_root=tmp_path / runs,
+        config=_SCRIPTED_CONFIG,
+        step_interval=_SCRIPT_STEP,
+        warmup_ticks=_SCRIPT_WARMUP_TICKS,
+        max_ticks=_LIFECYCLE_TICKS,
+        bundle=_LIFECYCLE_BUNDLE,
+        **parameters,
+    )
+    return report, tmp_path / runs / report.run_id
+
+
+def _lifecycle_fills(run_dir: Path):
+    connection = sqlite3.connect(run_dir / _MAIN_DB_FILENAME)
+    connection.row_factory = sqlite3.Row
+    try:
+        return [
+            dict(row)
+            for row in connection.execute(
+                "SELECT * FROM shadow_account_fills ORDER BY observed_at, event_id"
+            )
+        ]
+    finally:
+        connection.close()
+
+
+def _lifecycle_rows(run_dir: Path, table: str):
+    connection = sqlite3.connect(run_dir / "learning.sqlite3")
+    connection.row_factory = sqlite3.Row
+    try:
+        return [dict(row) for row in connection.execute(f"SELECT * FROM {table}")]
+    finally:
+        connection.close()
+
+
+def test_the_scripted_window_walks_a_whole_trade_life_to_a_matured_review(
+    tmp_path,
+) -> None:
+    """진입 → 부분청산 → 완전청산 → 성숙 복기 → excursion **행·값** 까지 한 창에서.
+
+    구판의 생애 검증은 "복기 레인이 호출됐다"와 "테이블이 존재한다"뿐이었다
+    (``test_driver.py`` 레인 순서 테스트) — 값이 한 번도 나온 적이 없으므로 MFE/MAE/give-back
+    이 정말 계산되는지, 그 수가 무엇에서 나오는지는 아무도 몰랐다. 이 테스트는 그 사슬 전체를
+    **값으로** 밟는다.
+
+    수작업 oracle:
+
+    * 부분청산 수량 = 원 수량 × 선언 분수(0.4). 매뉴얼이 선언한 그 수 그대로여야 한다.
+    * 잔량 항등식 = Σ(청산 수량) == 진입 수량 (먼지 남김 없이 완전종결).
+    * 비용 항등식 = Σ(fee_quote) == 성적표 ``fees_paid``, Σ(allocated_funding_quote) ==
+      성적표 ``funding_pnl``.
+    * net-R = Σ(청산 net_pnl) / Σ(청산 initial_risk_cash) — 포지션 단위 SSOT.
+    * MAE/give-back = 결정 저널의 in-trade 스칼라에서 **손으로 다시 계산한 값**
+      (``learn/excursion_stats.derive_excursion`` 의 선언 산식: MAE 는 크기,
+      give-back 은 첨두−현재의 최댓값).
+    """
+    report, run_dir = _run_lifecycle(tmp_path)
+
+    # ① 생애: 진입 1 · 청산 체결 여럿 · 완전종결 1 · 창 끝에 열린 포지션 0.
+    assert report.funnel.entry_fills == 1
+    assert report.funnel.closing_fills >= 2  # 부분청산 + 최종 청산
+    assert report.funnel.positions_closed == 1
+    assert report.funnel.open_positions_at_end == 0
+    assert report.funnel.partially_closed_open_positions == 0
+
+    fills = _lifecycle_fills(run_dir)
+    entries = [item for item in fills if item["action"] == OrderAction.ENTRY.value]
+    closes = [
+        item
+        for item in fills
+        if item["action"] in (OrderAction.REDUCE.value, OrderAction.PROTECT.value)
+    ]
+    assert len(entries) == 1
+    entry = entries[0]
+
+    # ② 부분청산은 **선언한 분수**다 — 매뉴얼이 oracle 이다.
+    declared = _LIFECYCLE_BUNDLE.playbook.steps[0]
+    playbook_closes = [
+        item
+        for item in closes
+        if str(item["close_reason"] or "").startswith("playbook:")
+    ]
+    assert len(playbook_closes) == 1
+    assert playbook_closes[0]["quantity"] == pytest.approx(
+        entry["quantity"] * declared.fraction
+    )
+
+    # ③ 잔량·비용 항등식 (손계산 = 원장 합계).
+    assert sum(item["quantity"] for item in closes) == pytest.approx(entry["quantity"])
+    assert sum(item["fee_quote"] for item in fills) == pytest.approx(
+        report.economics.fees_paid
+    )
+    assert sum(
+        item["allocated_funding_quote"] for item in fills
+    ) == pytest.approx(report.economics.funding_pnl)
+
+    # ④ net-R = Σnet_pnl / Σinitial_risk_cash (포지션 단위) — 성적표와 같은 수.
+    hand_net_r = sum(item["net_pnl"] for item in closes) / sum(
+        item["initial_risk_cash"] for item in closes
+    )
+    assert report.economics.net_r_sum == pytest.approx(hand_net_r)
+
+    # ④-b W_d 재구성이 딛는 **원장 항등식**을 실런에서 확인한다: 오프라인 현금 = 원장 현금,
+    #     오프라인 펀딩 = 원장 펀딩. 이 둘이 어긋나면 KST 자정 평가자산도 조용히 틀린다.
+    ledger = sqlite3.connect(run_dir / _MAIN_DB_FILENAME)
+    ledger.row_factory = sqlite3.Row
+    try:
+        account = ledger.execute(
+            "SELECT * FROM shadow_account_state WHERE singleton_id = 1"
+        ).fetchone()
+        settlements = [
+            float(row["funding_amount"])
+            for row in ledger.execute(
+                "SELECT funding_amount FROM shadow_funding_settlements"
+            )
+        ]
+    finally:
+        ledger.close()
+    rebuilt_cash = (
+        report.economics.seed_equity
+        + sum(item["realized_pnl"] for item in fills)
+        - sum(item["fee_quote"] for item in fills)
+    )
+    assert rebuilt_cash == pytest.approx(account["cash_balance"])
+    assert sum(settlements) == pytest.approx(account["funding_pnl"])
+
+    # ⑤ 복기가 성숙해 verdict 와 excursion 이 **각각 한 행**으로 봉인됐다.
+    reviews = _lifecycle_rows(run_dir, "exit_reviews")
+    excursions = _lifecycle_rows(run_dir, "position_excursions")
+    assert len(reviews) == 1
+    assert len(excursions) == 1
+    census = excursions[0]
+    assert census["position_id"] == entry["position_id"]
+    assert reviews[0]["realized_net_r"] == pytest.approx(hand_net_r)
+    assert census["net_r"] == pytest.approx(hand_net_r)
+
+    # ⑥ 귀속 폐포: 진입 체결이 실은 셀 그대로여야 한다(다른 셀로 새지 않는다).
+    facts = sqlite3.connect(run_dir / _MAIN_DB_FILENAME)
+    facts.row_factory = sqlite3.Row
+    try:
+        order_fact = facts.execute(
+            "SELECT strategy_id, regime, style, correlation_cluster "
+            "FROM execution_order_facts WHERE client_order_id = ?",
+            (entry["client_order_id"],),
+        ).fetchone()
+    finally:
+        facts.close()
+    assert census["strategy_id"] == order_fact["strategy_id"]
+    assert census["regime"] == order_fact["regime"]
+    assert census["style"] == order_fact["style"]
+    assert census["correlation_cluster"] == order_fact["correlation_cluster"]
+    assert census["side"] == entry["side"]
+
+    # ⑦ MFE/MAE/give-back 을 결정 저널에서 **손으로 다시 계산**해 대조한다.
+    #    (선언 산식 = excursion_stats.derive_excursion: peak_i = max(max_favorable_r, favorable_r),
+    #     MAE = max(0, −min favorable_r) 크기, give-back = max(peak_i − favorable_i).)
+    journal = [
+        json.loads(row["record_json"])
+        for row in sorted(
+            _lifecycle_rows(run_dir, "manage_decisions"), key=lambda row: row["seq"]
+        )
+    ]
+    closed_at = datetime.fromisoformat(census["closed_at"])
+    usable = [
+        (
+            datetime.fromisoformat(record["observed_at"]),
+            float(record["favorable_r"]),
+            max(float(record["max_favorable_r"]), float(record["favorable_r"])),
+        )
+        for record in journal
+        if record.get("favorable_r") is not None
+        and record.get("max_favorable_r") is not None
+    ]
+    assert usable, "생애 창이 in-trade 스칼라를 하나도 남기지 않았다"
+    assert census["sample_count"] == len(usable)
+    assert census["mae_r"] == pytest.approx(
+        max(0.0, -min(favorable for _, favorable, _ in usable))
+    )
+    assert census["peak_giveback_r"] == pytest.approx(
+        max(peak - favorable for _, favorable, peak in usable)
+    )
+    assert census["mfe_r"] == pytest.approx(max(peak for _, _, peak in usable))
+    assert census["holding_seconds"] == pytest.approx(
+        (closed_at - datetime.fromisoformat(census["opened_at"])).total_seconds()
+    )
+
+
+def test_the_review_lane_runs_every_coordinate_yet_seals_each_position_once(
+    tmp_path,
+) -> None:
+    """반복 복기 중복 0 — 성숙 뒤에도 레인은 매 좌표에 돌지만 행은 한 개다.
+
+    리플레이는 복기 레인을 **모든 전진 좌표**에서 부른다(라이브의 저주기 루프를 대신). 성숙
+    시점 이후의 좌표가 수십 개이므로, 봉인이 없으면 같은 포지션이 그만큼 재기록되어 여정
+    평면의 분모가 조용히 부풀 것이다. 여기서 세는 것은 "행 1개"와 "그 행의 시각이 첫 성숙
+    좌표"라는 두 사실이다.
+    """
+    report, run_dir = _run_lifecycle(tmp_path)
+
+    reviews = _lifecycle_rows(run_dir, "exit_reviews")
+    assert len(reviews) == 1
+    excursions = _lifecycle_rows(run_dir, "position_excursions")
+    assert len(excursions) == 1
+
+    reviewed_at = datetime.fromisoformat(reviews[0]["reviewed_at"])
+    closed_at = datetime.fromisoformat(reviews[0]["closed_at"])
+    elapsed = (reviewed_at - closed_at).total_seconds()
+    # 첫 성숙 좌표에서 봉인됐다: wait deadline 을 막 넘긴 첫 틱이지 창의 마지막 좌표가 아니다.
+    assert elapsed >= _LIFECYCLE_WAIT_DEADLINE_SECONDS
+    assert reviewed_at < report.window_end
+    assert excursions[0]["available_at"] == reviews[0]["reviewed_at"]
+
+
+def test_post_exit_markout_never_reaches_the_in_trade_excursion(tmp_path) -> None:
+    """미래 markout 의 과거 결정 유입 금지 (``as_of=min(now, closed_at)``).
+
+    생애 창의 가격은 청산 뒤에도 계속 내려간다(10일차 73,600 → 73,560). 그래서 markout 은 크게
+    음수가 되는데, **in-trade** 여정(MAE)은 그 하락을 볼 수 없어야 한다: 결정 저널을 접는
+    좌표가 청산 시각으로 상한되기 때문이다. 만약 미래가 새어 들어오면 MAE 가 markout 크기로
+    커지므로, 그 둘의 크기 차이가 곧 이 계약의 증거다.
+    """
+    _, run_dir = _run_lifecycle(tmp_path)
+
+    review = _lifecycle_rows(run_dir, "exit_reviews")[0]
+    census = _lifecycle_rows(run_dir, "position_excursions")[0]
+    closed_at = datetime.fromisoformat(review["closed_at"])
+
+    # 복기가 접은 결정은 전부 청산 시각 이하다(그 위의 관측은 존재해도 쓰이지 않는다).
+    journal = [
+        json.loads(row["record_json"])
+        for row in _lifecycle_rows(run_dir, "manage_decisions")
+    ]
+    for record in journal:
+        if record.get("favorable_r") is None:
+            continue
+        assert datetime.fromisoformat(record["observed_at"]) <= closed_at
+
+    markout = float(review["markout_final_r"])
+    assert markout < -1.0  # 청산 뒤 가격이 실제로 크게 불리해졌다
+    assert census["mae_r"] < abs(markout)  # 그런데 in-trade MAE 는 그 크기가 아니다
+    assert census["mae_r"] < 1.0
+
+
+def test_a_close_that_never_matures_is_pending_not_a_zero_give_back(tmp_path) -> None:
+    """창 끝 미성숙 종결 = census 의 **네 번째 상태** ``pending`` (0 행과 다른 사실).
+
+    같은 창을 라이브 선언 지평(7200s)으로 돌리면 청산(≈00:15)에서 창 끝(01:40)까지 85분뿐이라
+    성숙하지 않는다. 그 런의 여정 평면은 0 행인데, 그것은 "되돌림이 없었다"가 아니라 "아직
+    아무도 복기하지 않았다"다 — 성적표가 그 둘을 구분해 말해야 한다.
+    """
+    report, run_dir = _run_lifecycle(
+        tmp_path,
+        markout_horizon_bars=DEFAULT_MARKOUT_HORIZON_BARS,
+        markout_wait_deadline_seconds=DEFAULT_MARKOUT_WAIT_DEADLINE_SECONDS,
+    )
+
+    assert report.funnel.positions_closed == 1
+    assert _lifecycle_rows(run_dir, "exit_reviews") == []
+    assert _lifecycle_rows(run_dir, "position_excursions") == []
+    # 성적표가 이 런의 지평을 인용한다 — 0 행을 해석할 수 있는 유일한 근거다.
+    assert report.review.markout_wait_deadline_seconds == (
+        DEFAULT_MARKOUT_WAIT_DEADLINE_SECONDS
+    )
+    assert report.review.evaluation_mode == EVALUATION_MODE_RESEARCH
+
+    document = json.loads(report.to_json())
+    quant = build_quant_report(
+        run_dir,
+        seed_capital=report.economics.seed_equity,
+        dataset_meta=document["dataset"],
+        fidelity=document["fidelity"],
+    )
+    census = json.loads(quant.to_json())["excursions"]
+    assert census["available"] is True
+    assert census["count"] == 0
+    assert census["pending"] == 1
+    assert "not reviewed yet" in census["pending_reason"]
+
+
+def test_the_markout_horizon_is_part_of_the_run_identity(tmp_path) -> None:
+    """지평이 다르면 다른 런이다 — 같은 창의 두 지평이 같은 store 를 다투지 않는다."""
+    # 데이터셋 하나를 두 지평으로 돌린다 — 바뀐 축이 지평 하나뿐이어야 대조가 성립한다.
+    dataset = build_scripted_dataset(tmp_path, lifecycle=True)
+    short_report, _ = _run_lifecycle(tmp_path, dataset=dataset, runs="runs-short")
+    live_report, _ = _run_lifecycle(
+        tmp_path,
+        dataset=dataset,
+        runs="runs-live",
+        markout_horizon_bars=DEFAULT_MARKOUT_HORIZON_BARS,
+        markout_wait_deadline_seconds=DEFAULT_MARKOUT_WAIT_DEADLINE_SECONDS,
+    )
+
+    assert short_report.universe_digest == live_report.universe_digest
+    assert short_report.config_digest == live_report.config_digest
+    assert short_report.run_id != live_report.run_id
+    assert short_report.review.markout_horizon_bars == _LIFECYCLE_MARKOUT_BARS
+    assert live_report.review.markout_horizon_bars == DEFAULT_MARKOUT_HORIZON_BARS
+
+
+def test_the_live_path_cannot_assemble_a_shortened_markout_horizon() -> None:
+    """성숙 지평은 리플레이 전용 seam — 라이브 조립은 선언값 말고는 받지 않는다."""
+    with pytest.raises(ValueError, match="replay-only seam"):
+        build_runtime(
+            _SCRIPTED_CONFIG,
+            base_path="unused",
+            markout_wait_deadline_seconds=1.0,
+        )
+
+
+# ── 연구 계보: trial · holdout (S05) ──────────────────────────────────────────────
+def _campaign(ledger, campaign_id: str, holdout_id: str = "holdout-2026-h2"):
+    ledger.register_campaign(
+        Campaign(
+            campaign_id=campaign_id,
+            acceptance_spec_digest=AcceptanceSpec.stage_one_default().digest,
+            final_holdout_id=holdout_id,
+            registered_at=datetime(2026, 6, 1, tzinfo=timezone.utc),
+        )
+    )
+
+
+def _lineage_run(dataset, tmp_path, runs: str, *, ledger, campaign: str, reason: str,
+                 final_holdout: bool = False, bundle=None):
+    """계보 인자만 다른 최소 런 — 나머지 조건은 전부 같다."""
+    return run_replay(
+        dataset,
+        runs_root=tmp_path / runs,
+        config=_SCRIPTED_CONFIG,
+        step_interval=_SCRIPT_STEP,
+        warmup_ticks=_SCRIPT_WARMUP_TICKS,
+        max_ticks=1,
+        bundle=bundle,
+        trial_ledger=ledger,
+        campaign_id=campaign,
+        holdout_reason=reason,
+        final_holdout=final_holdout,
+    )
+
+
+def test_the_holdout_gate_runs_before_a_single_dataset_byte_is_read(tmp_path) -> None:
+    """봉인된 캠페인은 **데이터가 열리기 전에** 거절된다 (열람 후 거절은 이미 늦다).
+
+    "홀드아웃 1회"는 결과를 못 쓰게 하는 규율이 아니라 **보는 것 자체**를 막는 규율이다.
+    그래서 게이트는 로더 앞에 있어야 한다 — 여기서는 로더를 감시해 그 호출이 0 임을 센다.
+    """
+    ledger = SqliteTrialLedger(tmp_path / "trials.sqlite3")
+    _campaign(ledger, "campaign-1")
+    dataset = build_scripted_dataset(tmp_path)
+
+    # 홀드아웃을 **연** 런만 캠페인을 봉인한다.
+    first = _lineage_run(
+        dataset, tmp_path, "runs", ledger=ledger, campaign="campaign-1",
+        reason="stage-one final holdout", final_holdout=True,
+    )
+    assert first.review.evaluation_mode == EVALUATION_MODE_PROMOTION
+    assert first.review.campaign_id == "campaign-1"
+
+    loads = []
+    original = driver_module.load_universe
+
+    def _spy(dataset_dirs):
+        loads.append(dataset_dirs)
+        return original(dataset_dirs)
+
+    driver_module.load_universe = _spy
+    try:
+        with pytest.raises(RuntimeError, match="sealed"):
+            _lineage_run(
+                dataset, tmp_path, "runs-2", ledger=ledger, campaign="campaign-1",
+                reason="second look", final_holdout=True,
+            )
+    finally:
+        driver_module.load_universe = original
+    assert loads == []  # 데이터셋은 한 번도 열리지 않았다
+
+
+def test_a_campaign_records_every_run_and_seals_only_when_the_holdout_opens(tmp_path) -> None:
+    """trial 기록(다중)과 홀드아웃 열람(1회)은 **분리**돼 있다 (2026-09-08 검수 S2 #6).
+
+    구판은 둘을 한 콜로 묶어 첫 런이 캠페인을 봉인했다 — 그러면 캠페인당 런이 1 회뿐이라
+    ①DSR/PBO 의 분모가 될 시도 전량이 쌓이지 않고 ②승격 A/B(두 팔 = 두 런)가 불가능하다.
+    여기서는 같은 캠페인에서 번들만 다른 두 런이 **각각 trial 행**이 되는지, 그리고 홀드아웃을
+    연 뒤에야 봉인되는지를 원장 파일로 직접 확인한다. 홀드아웃 창은 **연구가 만진 적 없는**
+    창이어야 하므로(R2 검수 S1) 마지막 런만 다른 데이터셋을 연다.
+    """
+    path = tmp_path / "trials.sqlite3"
+    ledger = SqliteTrialLedger(path)
+    _campaign(ledger, "campaign-1")
+    dataset = build_scripted_dataset(tmp_path)
+    bundle_a = StrategyBundle(
+        bundle_id="bundle-a", strategy_id=_BUNDLE_WEAPON,
+        playbook=ManagementPlaybook(playbook_id="pb-a", steps=()),
+    )
+    bundle_b = StrategyBundle(
+        bundle_id="bundle-b", strategy_id=_BUNDLE_WEAPON,
+        playbook=ManagementPlaybook(playbook_id="pb-b", steps=()),
+    )
+
+    first = _lineage_run(
+        dataset, tmp_path, "runs-a", ledger=ledger, campaign="campaign-1",
+        reason="sweep leg a", bundle=bundle_a,
+    )
+    second = _lineage_run(
+        dataset, tmp_path, "runs-b", ledger=ledger, campaign="campaign-1",
+        reason="sweep leg b", bundle=bundle_b,
+    )
+
+    # 계보는 기록됐지만 홀드아웃은 열지 않았다 = 연구 재생.
+    assert first.review.evaluation_mode == EVALUATION_MODE_RESEARCH
+    assert second.review.evaluation_mode == EVALUATION_MODE_RESEARCH
+    connection = sqlite3.connect(path)
+    try:
+        trials = connection.execute(
+            "SELECT trial_id, hypothesis FROM trial_records WHERE campaign_id = ?",
+            ("campaign-1",),
+        ).fetchall()
+        spent = connection.execute("SELECT COUNT(*) FROM holdout_access").fetchone()[0]
+    finally:
+        connection.close()
+    assert len({row[0] for row in trials}) == 2  # 런 하나가 trial 하나
+    assert {row[1] for row in trials} == {"sweep leg a", "sweep leg b"}
+    assert spent == 0  # 아직 아무도 홀드아웃을 열지 않았다
+
+    # 연구가 이미 읽은 창은 홀드아웃이 될 수 없다 (2026-09-08 R2 검수 S1): 그 창으로 후보를
+    # 고른 뒤 같은 창으로 채점하면 승격 판정이 자기가 고른 데이터로 자기를 채점한다.
+    with pytest.raises(RuntimeError, match="holdout_already_used_in_research"):
+        _lineage_run(
+            dataset, tmp_path, "runs-same-window", ledger=ledger, campaign="campaign-1",
+            reason="final holdout on the research window", final_holdout=True,
+        )
+
+    # 연구가 만진 적 없는 창을 열면 그 캠페인은 봉인된다 — 그 뒤 trial 은 거부.
+    holdout_dataset = build_scripted_dataset(tmp_path, lifecycle=True)
+    _lineage_run(
+        holdout_dataset, tmp_path, "runs-final", ledger=ledger, campaign="campaign-1",
+        reason="final holdout", final_holdout=True,
+    )
+    with pytest.raises(RuntimeError, match="sealed"):
+        _lineage_run(
+            dataset, tmp_path, "runs-after", ledger=ledger, campaign="campaign-1",
+            reason="one more idea", bundle=bundle_a,
+        )
+
+
+def test_a_holdout_run_cannot_reuse_the_research_rows_identity_to_open_the_window(
+    tmp_path,
+) -> None:
+    """연구 런과 **모든 축이 같은** 홀드아웃 런도 그 창을 열지 못한다 (R3 검수 S1).
+
+    trial_id 는 (캠페인·데이터·config·code·번들) 의 내용 해시다 — 연구 런과 홀드아웃 런이 그
+    다섯을 다 공유하면 같은 id 가 되고, 원장은 그것을 멱등 재기록으로 받는다. 구판은 봉인
+    쿼리에서 "이 런이 방금 쓴 행"을 ``trial_id`` 로 제외했으므로, 그 한 행이 연구 행이면서
+    동시에 자기 행이 되어 **연구가 읽은 창이 그대로 홀드아웃으로 승인**됐다(Codex R3 재현).
+    제외 기준은 id 가 아니라 **행의 모드**여야 한다.
+    """
+    ledger = SqliteTrialLedger(tmp_path / "trials.sqlite3")
+    _campaign(ledger, "campaign-1")
+    dataset = build_scripted_dataset(tmp_path)
+
+    research = _lineage_run(
+        dataset, tmp_path, "runs-research", ledger=ledger, campaign="campaign-1",
+        reason="same wording as the holdout run",
+    )
+    assert research.review.evaluation_mode == EVALUATION_MODE_RESEARCH
+
+    with pytest.raises(RuntimeError, match="holdout_already_used_in_research"):
+        _lineage_run(
+            dataset, tmp_path, "runs-holdout", ledger=ledger, campaign="campaign-1",
+            reason="same wording as the holdout run", final_holdout=True,
+        )
+
+
+def test_a_restart_does_not_return_a_spent_holdout_to_unused(tmp_path) -> None:
+    """재시작(새 원장 핸들)으로 봉인이 풀리지 않는다 — 사실은 파일에 남는다."""
+    path = tmp_path / "trials.sqlite3"
+    ledger = SqliteTrialLedger(path)
+    _campaign(ledger, "campaign-1")
+    dataset = build_scripted_dataset(tmp_path)
+    _lineage_run(
+        dataset, tmp_path, "runs", ledger=ledger, campaign="campaign-1",
+        reason="stage-one final holdout", final_holdout=True,
+    )
+
+    reopened = SqliteTrialLedger(path)  # 새 프로세스 핸들
+    with pytest.raises(RuntimeError, match="sealed"):
+        _lineage_run(
+            dataset, tmp_path, "runs-2", ledger=reopened, campaign="campaign-1",
+            reason="after restart", final_holdout=True,
+        )
+
+
+def test_a_new_campaign_and_a_new_holdout_name_cannot_reopen_the_same_data(tmp_path) -> None:
+    """이름 셋 중 무엇을 바꿔도 **같은 데이터**는 다시 열리지 않는다.
+
+    회피 경로 ①캠페인 rename ②holdout rename — 봉인 키가 이름이면 둘 다 통과한다. 지키려는
+    것은 이름이 아니라 그 바이트이므로 데이터 정체로 대조한다(2026-09-08 검수 S1 #4).
+    """
+    ledger = SqliteTrialLedger(tmp_path / "trials.sqlite3")
+    _campaign(ledger, "campaign-1", holdout_id="holdout-1")
+    _campaign(ledger, "campaign-renamed", holdout_id="holdout-renamed")  # 이름 둘 다 새것
+    dataset = build_scripted_dataset(tmp_path)
+    _lineage_run(
+        dataset, tmp_path, "runs", ledger=ledger, campaign="campaign-1",
+        reason="stage-one final holdout", final_holdout=True,
+    )
+
+    with pytest.raises(RuntimeError, match="DATA was already accessed"):
+        _lineage_run(
+            dataset, tmp_path, "runs-2", ledger=ledger, campaign="campaign-renamed",
+            reason="renamed campaign and holdout", final_holdout=True,
+        )
+
+
+def test_a_dataset_alias_cannot_disguise_the_same_window_as_new_data(tmp_path) -> None:
+    """데이터 별칭 변경(같은 바이트·다른 경로)은 새 구간이 아니다 — 결속 키가 내용 digest 다."""
+    ledger = SqliteTrialLedger(tmp_path / "trials.sqlite3")
+    _campaign(ledger, "campaign-1")
+    original = build_scripted_dataset(tmp_path / "original")
+    alias_root = tmp_path / "alias"
+    alias_root.mkdir()
+    alias = alias_root / original.name
+    shutil.copytree(original, alias)
+
+    assert driver_module.trial_lineage_key(
+        refs=manifest_refs(original), config_digest="c", runtime_source_digest="s"
+    ) == driver_module.trial_lineage_key(
+        refs=manifest_refs(alias), config_digest="c", runtime_source_digest="s"
+    )
+
+    _lineage_run(
+        original, tmp_path, "runs", ledger=ledger, campaign="campaign-1",
+        reason="stage-one final holdout", final_holdout=True,
+    )
+    with pytest.raises(RuntimeError, match="sealed"):
+        _lineage_run(
+            alias, tmp_path, "runs-2", ledger=ledger, campaign="campaign-1",
+            reason="same bytes, new folder", final_holdout=True,
+        )
+
+
+def test_a_renamed_dataset_id_is_the_same_window_to_the_seal(tmp_path) -> None:
+    """회피 경로 ③ — manifest 의 ``dataset_id`` 를 바꾼 사본도 같은 구간이다.
+
+    구판 결속 키는 ``universe_digest`` 였고 그 값은 ``dataset_id`` 를 먹는다 → 이름 한 줄만
+    고치면 "새 데이터"가 되어 봉인이 풀렸다(2026-09-08 검수 S1 #4 ③). 봉인 키의 데이터 축은
+    이름을 뺀 내용 digest 여야 한다.
+    """
+    ledger = SqliteTrialLedger(tmp_path / "trials.sqlite3")
+    _campaign(ledger, "campaign-1", holdout_id="holdout-1")
+    _campaign(ledger, "campaign-2", holdout_id="holdout-2")
+    original = build_scripted_dataset(tmp_path / "original")
+
+    renamed_root = tmp_path / "renamed"
+    renamed_root.mkdir()
+    renamed = renamed_root / "renamed_dataset"
+    shutil.copytree(original, renamed)
+    document = json.loads((renamed / "manifest.json").read_text(encoding="utf-8"))
+    document["dataset_id"] = "RENAMED_DATASET_ID"
+    document.pop("digest")  # 이름이 바뀌면 기록 digest 도 다시 계산돼야 한다
+    manifest = DatasetManifest.from_document(document)
+    document["digest"] = manifest.digest
+    (renamed / "manifest.json").write_text(
+        json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+
+    # 이름 축(run identity)은 달라지지만 내용 축(봉인 키)은 같다.
+    assert manifest_refs(renamed)[0].digest != manifest_refs(original)[0].digest
+    assert driver_module.trial_lineage_key(
+        refs=manifest_refs(original), config_digest="c", runtime_source_digest="s"
+    ) == driver_module.trial_lineage_key(
+        refs=manifest_refs(renamed), config_digest="c", runtime_source_digest="s"
+    )
+
+    _lineage_run(
+        original, tmp_path, "runs", ledger=ledger, campaign="campaign-1",
+        reason="stage-one final holdout", final_holdout=True,
+    )
+    with pytest.raises(RuntimeError, match="DATA was already accessed"):
+        _lineage_run(
+            renamed, tmp_path, "runs-2", ledger=ledger, campaign="campaign-2",
+            reason="renamed dataset id", final_holdout=True,
+        )
+
+
+def test_a_tampered_manifest_digest_cannot_move_the_seal_key(tmp_path) -> None:
+    """manifest 의 **자기보고** digest 를 고쳐도 결속 키는 움직이지 않는다 (검수 S3 #13).
+
+    계보 게이트는 문서를 그대로 믿지 않고 :meth:`DatasetManifest.from_document` 로 재계산·
+    대조한다 — 기록 digest 가 내용과 어긋나면 그 자리에서 거절한다.
+    """
+    dataset = build_scripted_dataset(tmp_path)
+    document = json.loads((dataset / "manifest.json").read_text(encoding="utf-8"))
+    document["digest"] = "0" * 64
+    (dataset / "manifest.json").write_text(
+        json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+
+    with pytest.raises(DatasetIntegrityError, match="digest mismatch"):
+        manifest_refs(dataset)
+
+
+def test_a_research_replay_never_touches_the_lineage_ledger(tmp_path) -> None:
+    """원장을 주지 않은 런은 연구 재생 — 홀드아웃을 열지 않고 라벨이 그 사실을 말한다."""
+    report = run_replay(
+        build_scripted_dataset(tmp_path),
+        runs_root=tmp_path / "runs",
+        config=_SCRIPTED_CONFIG,
+        step_interval=_SCRIPT_STEP,
+        warmup_ticks=_SCRIPT_WARMUP_TICKS,
+        max_ticks=1,
+    )
+    assert report.review.evaluation_mode == EVALUATION_MODE_RESEARCH
+    assert report.review.campaign_id == ""
+    assert json.loads(report.to_json())["review"]["evaluation_mode"] == (
+        EVALUATION_MODE_RESEARCH
+    )
+
+
+def test_a_campaign_id_without_a_ledger_is_refused_instead_of_ignored(tmp_path) -> None:
+    """계보를 기록할 곳 없이 캠페인 id 만 주는 것은 조용히 무시하지 않는다."""
+    with pytest.raises(ReplayMisconfigured, match="trial_ledger"):
+        run_replay(
+            build_scripted_dataset(tmp_path),
+            runs_root=tmp_path / "runs",
+            config=_SCRIPTED_CONFIG,
+            step_interval=_SCRIPT_STEP,
+            warmup_ticks=_SCRIPT_WARMUP_TICKS,
+            max_ticks=1,
+            campaign_id="campaign-1",
+        )
+
+
+def test_opening_the_final_holdout_without_a_ledger_is_refused(tmp_path) -> None:
+    """원장 없이 "홀드아웃을 연다"고 선언하는 것은 봉인 없는 열람이다 — 거절한다."""
+    with pytest.raises(ReplayMisconfigured, match="trial_ledger"):
+        run_replay(
+            build_scripted_dataset(tmp_path),
+            runs_root=tmp_path / "runs",
+            config=_SCRIPTED_CONFIG,
+            step_interval=_SCRIPT_STEP,
+            warmup_ticks=_SCRIPT_WARMUP_TICKS,
+            max_ticks=1,
+            final_holdout=True,
+        )
+
+
+def test_the_experiment_runner_reads_only_keys_this_report_actually_produces(tmp_path) -> None:
+    """A/B 러너가 읽는 키가 **드라이버 리포트에 실제로 있는가** (§3-O② 계약 테스트).
+
+    러너는 팔의 리포트를 자식 프로세스의 JSON 으로만 본다 — 키 하나가 다른 자리에 있어도
+    조립에서도, 러너 단위테스트(팔을 stub 하므로)에서도 걸리지 않고 **몇 시간짜리 런이 끝난
+    뒤** KeyError 로 죽는다. 2026-09-08 실측이 정확히 그랬다: `window_start` 는 최상위가 아니라
+    `dataset` 안에 있어서, 팔 A 가 다 돈 뒤 파싱에서 터졌다. 그래서 실제 리포트를 만들어
+    러너의 키 목록을 그대로 대조한다.
+    """
+    from auto_trade.replay import experiment as experiment_module
+
+    report = run_replay(
+        build_scripted_dataset(tmp_path),
+        runs_root=tmp_path / "runs",
+        config=_SCRIPTED_CONFIG,
+        step_interval=_SCRIPT_STEP,
+        warmup_ticks=_SCRIPT_WARMUP_TICKS,
+        max_ticks=1,
+    )
+    document = json.loads(report.to_json())
+
+    for path in experiment_module.ARM_REPORT_KEY_PATHS:
+        # 없으면 ExperimentRefused 를 던진다 — 이 호출이 그 자리를 이름으로 말한다.
+        experiment_module.report_value(document, path)
+
+    # 그리고 그 값들이 실제로 러너가 기대하는 타입이다(문자열 자리에 dict 가 오면 안 된다).
+    assert isinstance(experiment_module.report_value(document, ("dataset", "window_start")), str)
+    assert isinstance(experiment_module.report_value(document, ("time_axis", "planned_total")), int)
+    assert isinstance(experiment_module.report_value(document, ("funnel", "scan_errors")), int)
+
+    with pytest.raises(experiment_module.ExperimentRefused, match="does not carry"):
+        experiment_module.report_value(document, ("dataset", "no_such_key"))
