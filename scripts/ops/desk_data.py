@@ -1615,6 +1615,577 @@ def funnel_summary(now: datetime | None = None) -> dict:
     return summary
 
 
+# Desk v2 S16-e — R4 producer slots.  These payloads deliberately do not derive the
+# future S14/S15/S17 policy values.  The only calculated fields are descriptive
+# aggregates over S03's already-durable ``risk_decisions.geometry_json`` evidence.
+_R4_SLOT_SCHEMA_VERSION = "desk.r4-slot.v1"
+
+
+def _r4_contract_base(*, producer_slice: str, reason: str, units: dict) -> dict:
+    return {
+        "schema_version": _R4_SLOT_SCHEMA_VERSION,
+        "available": True,
+        "produced": False,
+        "producer_slice": producer_slice,
+        "as_of_kst": datetime.now(timezone.utc).astimezone(KST).isoformat(timespec="seconds"),
+        "units": units,
+        "reason": f"미생산({producer_slice}) — {reason}",
+    }
+
+
+def _risk_decisions_db_path() -> Path:
+    """Resolve the live 06 evidence plane without opening or initializing it."""
+    from dashboard.crypto_reader import _v3_risk_decisions_db_path
+
+    return _v3_risk_decisions_db_path()
+
+
+def _r4_number(value) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _r4_quantile(sorted_values: list[float], q: float) -> float | None:
+    if not sorted_values:
+        return None
+    position = (len(sorted_values) - 1) * q
+    lower = math.floor(position)
+    upper = math.ceil(position)
+    if lower == upper:
+        return sorted_values[lower]
+    weight = position - lower
+    return sorted_values[lower] * (1.0 - weight) + sorted_values[upper] * weight
+
+
+def _r4_distribution(values: list[float], *, denominator: int) -> dict:
+    clean = sorted(number for value in values if (number := _r4_number(value)) is not None)
+    return {
+        "n": len(clean),
+        "missing_n": max(0, int(denominator) - len(clean)),
+        "min": clean[0] if clean else None,
+        "p10": _r4_quantile(clean, 0.10),
+        "p50": _r4_quantile(clean, 0.50),
+        "p90": _r4_quantile(clean, 0.90),
+        "max": clean[-1] if clean else None,
+    }
+
+
+def _r4_baseline_bucket() -> dict[str, int]:
+    return {
+        "evaluated_n": 0,
+        "unknown_verdict_n": 0,
+        "old_would_deny_n": 0,
+        "old_no_deny_n": 0,
+        "baseline_not_evaluable_n": 0,
+        "new_allowed_n": 0,
+        "new_deny_n": 0,
+        "new_no_inputs_n": 0,
+        "old_deny_new_allowed_n": 0,
+        "old_deny_new_deny_n": 0,
+        "old_no_deny_new_allowed_n": 0,
+        "old_no_deny_new_deny_n": 0,
+    }
+
+
+def _r4_increment(counts: dict[str, int], key: str) -> None:
+    counts[key] = counts[key] + 1 if key in counts else 1
+
+
+def _r4_empty_geometry_census(path: Path, *, reason: str | None = None) -> dict:
+    return {
+        "ledger_available": False,
+        "source": "risk_decisions.geometry_json",
+        "db_path": str(path),
+        "as_of_kst": datetime.now(timezone.utc).astimezone(KST).isoformat(timespec="seconds"),
+        "availability_axis": None,
+        "ledger_total_rows": None,
+        "total_rows": None,
+        "future_unavailable_rows": None,
+        "geometry_rows": None,
+        "missing_rows": None,
+        "malformed_rows": None,
+        "unsupported_version_rows": None,
+        "geometry_policy_versions": [],
+        "missing_by_lane": [],
+        "malformed_by_lane": [],
+        "unsupported_version_by_lane": [],
+        "baseline_lane_mismatch_rows": None,
+        "first_geometry_at_kst": None,
+        "last_geometry_at_kst": None,
+        "reason": reason,
+        "margin_distribution": _r4_distribution([], denominator=0),
+        "margin_equity_pct_distribution": _r4_distribution([], denominator=0),
+        "equity_distribution": _r4_distribution([], denominator=0),
+        "leverage_distribution": _r4_distribution([], denominator=0),
+        "liquidation_headroom_distribution": _r4_distribution([], denominator=0),
+        "blended_liquidation_headroom_distribution": _r4_distribution([], denominator=0),
+        "baseline_total": _r4_baseline_bucket(),
+        "baseline_by_lane": [],
+        "baseline_would_deny_reasons": [],
+    }
+
+
+def _r4_geometry_census() -> dict:
+    """Read S03 geometry facts in SQLite read-only mode; absent JSON stays missing."""
+    path = _risk_decisions_db_path()
+    result = _r4_empty_geometry_census(path)
+    as_of = datetime.now(timezone.utc)
+    result["as_of_kst"] = as_of.astimezone(KST).isoformat(timespec="seconds")
+    if not path.exists():
+        result["reason"] = "risk_decisions.sqlite3 없음 — S03 경제기하 원장을 확인할 수 없습니다."
+        return result
+
+    try:
+        connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
+        try:
+            connection.execute("PRAGMA query_only=ON")
+            columns = {
+                str(row[1])
+                for row in connection.execute("PRAGMA table_info(risk_decisions)").fetchall()
+            }
+            if not columns:
+                raise sqlite3.OperationalError("risk_decisions table not found")
+            if "evaluated_at" not in columns:
+                raise sqlite3.OperationalError("risk_decisions.evaluated_at column not found")
+            availability_axis = "available_at" if "available_at" in columns else "evaluated_at"
+            where_available = f"{availability_axis} <= ?"
+            ledger_total_rows = int(
+                connection.execute("SELECT COUNT(*) FROM risk_decisions").fetchone()[0]
+            )
+            total_rows = int(
+                connection.execute(
+                    f"SELECT COUNT(*) FROM risk_decisions WHERE {where_available}",
+                    (as_of.timestamp(),),
+                ).fetchone()[0]
+            )
+            if "geometry_json" not in columns:
+                rows = []
+                missing_rows = total_rows
+                missing_lane_rows = connection.execute(
+                    f"SELECT lane, COUNT(*) FROM risk_decisions WHERE {where_available} "
+                    "GROUP BY lane",
+                    (as_of.timestamp(),),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    "SELECT lane, verdict, evaluated_at, geometry_json "
+                    f"FROM risk_decisions WHERE geometry_json IS NOT NULL AND {where_available} "
+                    "ORDER BY seq ASC",
+                    (as_of.timestamp(),),
+                ).fetchall()
+                missing_rows = int(
+                    connection.execute(
+                        f"SELECT COUNT(*) FROM risk_decisions WHERE geometry_json IS NULL "
+                        f"AND {where_available}",
+                        (as_of.timestamp(),),
+                    ).fetchone()[0]
+                )
+                missing_lane_rows = connection.execute(
+                    "SELECT lane, COUNT(*) FROM risk_decisions "
+                    f"WHERE geometry_json IS NULL AND {where_available} GROUP BY lane",
+                    (as_of.timestamp(),),
+                ).fetchall()
+        finally:
+            connection.close()
+    except (sqlite3.Error, OSError) as exc:
+        result["reason"] = f"risk_decisions read-only 조회 실패: {type(exc).__name__}: {exc}"
+        return result
+
+    geometries: list[tuple[str, str, float, dict]] = []
+    malformed_rows = 0
+    malformed_by_lane: dict[str, int] = {}
+    unsupported_version_rows = 0
+    unsupported_version_by_lane: dict[str, int] = {}
+    version_counts: dict[str, int] = {}
+    for lane, verdict, evaluated_at, raw in rows:
+        try:
+            geometry = json.loads(raw)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            malformed_rows += 1
+            _r4_increment(malformed_by_lane, str(lane))
+            continue
+        if not isinstance(geometry, dict):
+            malformed_rows += 1
+            _r4_increment(malformed_by_lane, str(lane))
+            continue
+        instant = _r4_number(evaluated_at)
+        if instant is None:
+            malformed_rows += 1
+            _r4_increment(malformed_by_lane, str(lane))
+            continue
+        policy_version = str(geometry.get("policy_version") or "missing")
+        _r4_increment(version_counts, policy_version)
+        if policy_version != "economic-geometry-v1":
+            unsupported_version_rows += 1
+            _r4_increment(unsupported_version_by_lane, str(lane))
+            continue
+        geometries.append((str(lane), str(verdict), instant, geometry))
+
+    denominator = len(geometries)
+    result.update(
+        ledger_available=True,
+        availability_axis=availability_axis,
+        ledger_total_rows=ledger_total_rows,
+        total_rows=total_rows,
+        future_unavailable_rows=ledger_total_rows - total_rows,
+        geometry_rows=denominator,
+        missing_rows=missing_rows,
+        malformed_rows=malformed_rows,
+        unsupported_version_rows=unsupported_version_rows,
+    )
+    lane_order = {"entry": 0, "add": 1}
+    result["missing_by_lane"] = [
+        {"lane": str(lane), "count": int(count)}
+        for lane, count in sorted(
+            missing_lane_rows,
+            key=lambda item: (lane_order.get(str(item[0]), 9), str(item[0])),
+        )
+    ]
+    result["malformed_by_lane"] = [
+        {"lane": lane, "count": count}
+        for lane, count in sorted(
+            malformed_by_lane.items(),
+            key=lambda item: (lane_order.get(item[0], 9), item[0]),
+        )
+    ]
+    result["unsupported_version_by_lane"] = [
+        {"lane": lane, "count": count}
+        for lane, count in sorted(
+            unsupported_version_by_lane.items(),
+            key=lambda item: (lane_order.get(item[0], 9), item[0]),
+        )
+    ]
+    result["geometry_policy_versions"] = [
+        {"version": version, "count": count}
+        for version, count in sorted(version_counts.items())
+    ]
+
+    if geometries:
+        instants = [row[2] for row in geometries]
+        result["first_geometry_at_kst"] = datetime.fromtimestamp(
+            min(instants), timezone.utc
+        ).astimezone(KST).isoformat(timespec="seconds")
+        result["last_geometry_at_kst"] = datetime.fromtimestamp(
+            max(instants), timezone.utc
+        ).astimezone(KST).isoformat(timespec="seconds")
+    else:
+        result["reason"] = (
+            "S03 geometry_json 계측 행 없음 — 기존 행은 결측으로 보존하며 소급 계산하지 않습니다."
+        )
+
+    def values(key: str) -> list[float]:
+        return [geometry.get(key) for _lane, _verdict, _ts, geometry in geometries]
+
+    result["margin_distribution"] = _r4_distribution(
+        values("initial_margin_quote"), denominator=denominator
+    )
+    result["equity_distribution"] = _r4_distribution(
+        values("equity_quote"), denominator=denominator
+    )
+    result["leverage_distribution"] = _r4_distribution(
+        values("leverage"), denominator=denominator
+    )
+    result["liquidation_headroom_distribution"] = _r4_distribution(
+        values("liquidation_headroom_quote"), denominator=denominator
+    )
+    result["blended_liquidation_headroom_distribution"] = _r4_distribution(
+        values("blended_liquidation_headroom_quote"), denominator=denominator
+    )
+    margin_equity_pct = []
+    for _lane, _verdict, _ts, geometry in geometries:
+        margin = _r4_number(geometry.get("initial_margin_quote"))
+        equity = _r4_number(geometry.get("equity_quote"))
+        margin_equity_pct.append(
+            None if margin is None or equity is None or equity <= 0.0 else margin / equity * 100.0
+        )
+    result["margin_equity_pct_distribution"] = _r4_distribution(
+        margin_equity_pct, denominator=denominator
+    )
+
+    by_lane: dict[str, dict[str, int]] = {}
+    reason_counts: dict[str, int] = {}
+    baseline_lane_mismatch_rows = 0
+    for stored_lane, verdict, _ts, geometry in geometries:
+        baseline = geometry.get("baseline")
+        baseline = baseline if isinstance(baseline, dict) else {}
+        lane = str(stored_lane or "unknown").lower()
+        baseline_lane = str(baseline.get("lane") or "none").lower()
+        if baseline_lane in {"entry", "add"} and baseline_lane != lane:
+            baseline_lane_mismatch_rows += 1
+            continue
+        bucket = by_lane.setdefault(lane, _r4_baseline_bucket())
+        bucket["evaluated_n"] += 1
+        verdict_key = {
+            "allowed": "new_allowed_n",
+            "deny": "new_deny_n",
+            "no_inputs": "new_no_inputs_n",
+        }.get(verdict)
+        if verdict_key:
+            bucket[verdict_key] += 1
+        else:
+            # verdict 는 자유 TEXT 컬럼 — 미인식 값은 2×2 어느 칸에도 안 들어가므로
+            # 별도 버킷으로 세어 "전체 계측 > 2×2 합" 이 사유 없이 남지 않게 한다(S16-e 검수 S2).
+            bucket["unknown_verdict_n"] += 1
+        gates = baseline.get("gates") if isinstance(baseline.get("gates"), list) else []
+        would_deny = (
+            baseline.get("would_deny")
+            if isinstance(baseline.get("would_deny"), list)
+            else []
+        )
+        if would_deny:
+            bucket["old_would_deny_n"] += 1
+            if verdict == "allowed":
+                bucket["old_deny_new_allowed_n"] += 1
+            elif verdict == "deny":
+                bucket["old_deny_new_deny_n"] += 1
+            for code in {str(value) for value in would_deny if str(value).strip()}:
+                _r4_increment(reason_counts, code)
+        elif gates:
+            bucket["old_no_deny_n"] += 1
+            if verdict == "allowed":
+                bucket["old_no_deny_new_allowed_n"] += 1
+            elif verdict == "deny":
+                bucket["old_no_deny_new_deny_n"] += 1
+        else:
+            bucket["baseline_not_evaluable_n"] += 1
+
+    total = _r4_baseline_bucket()
+    for bucket in by_lane.values():
+        for key, value in bucket.items():
+            total[key] += value
+    result["baseline_total"] = total
+    result["baseline_lane_mismatch_rows"] = baseline_lane_mismatch_rows
+    result["baseline_by_lane"] = [
+        {"lane": lane, **bucket}
+        for lane, bucket in sorted(by_lane.items(), key=lambda item: (lane_order.get(item[0], 9), item[0]))
+    ]
+    result["baseline_would_deny_reasons"] = [
+        {"reason": reason, "count": count}
+        for reason, count in sorted(reason_counts.items(), key=lambda item: (-item[1], item[0]))
+    ]
+    return result
+
+
+def r4_growth_policy_payload() -> dict:
+    payload = _r4_contract_base(
+        producer_slice="S15",
+        reason="90 KST일 강건 로그 성장 하한과 CVaR₀.₉₅ MDD 생산자 없음",
+        units={
+            "evaluation_horizon_kst_days": "KST calendar days",
+            "robust_log_growth_lower_bound": "log-return/KST-day",
+            "cvar_mdd_0_95": "fraction of equity",
+            "valid_kst_days": "calendar days",
+            "missing_kst_days": "calendar days",
+        },
+    )
+    payload.update(
+        evaluation_horizon_kst_days=90,
+        robust_log_growth_lower_bound=None,
+        cvar_mdd_0_95=None,
+        valid_kst_days=None,
+        missing_kst_days=None,
+    )
+    return payload
+
+
+def r4_portfolio_payload(*, census: dict | None = None) -> dict:
+    census = _r4_geometry_census() if census is None else census
+    payload = _r4_contract_base(
+        producer_slice="S15",
+        reason="상관·공동 꼬리·공동 배분·증거금 최적점 c_M 생산자 없음",
+        units={
+            "correlation_rho": "correlation coefficient",
+            "joint_tail_cvar": "net R",
+            "correlation_shrinkage": "allocation fraction",
+            "allocation_version": "identifier",
+            "distribution_digest": "sha256 digest",
+            "partial_fill_condition": "allocation state contract",
+            "optimal_margin_c_m": "USDT",
+            "margin_distribution": "USDT initial margin",
+            "margin_equity_pct_distribution": "% of equity",
+            "equity_distribution": "USDT equity W",
+            "leverage_distribution": "x",
+            "liquidation_headroom_distribution": "USDT quote-price from armed stop",
+            "blended_liquidation_headroom_distribution": "USDT quote-price from armed stop",
+            "geometry_total_rows": "risk evaluations",
+            "geometry_ledger_total_rows": "risk evaluations",
+            "geometry_future_unavailable_rows": "risk evaluations",
+            "geometry_rows": "risk evaluations",
+            "geometry_missing_rows": "risk evaluations",
+            "geometry_malformed_rows": "risk evaluations",
+            "geometry_unsupported_version_rows": "risk evaluations",
+        },
+    )
+    payload.update(
+        correlation_rho=None,
+        joint_tail_cvar=None,
+        correlation_shrinkage=None,
+        allocation_version=None,
+        distribution_digest=None,
+        partial_fill_condition=None,
+        optimal_margin_c_m=None,
+        as_of_kst=census["as_of_kst"],
+        geometry_produced=True,
+        geometry_producer_slice="S03",
+        geometry_source=census["source"],
+        geometry_ledger_available=census["ledger_available"],
+        geometry_total_rows=census["total_rows"],
+        geometry_ledger_total_rows=census["ledger_total_rows"],
+        geometry_future_unavailable_rows=census["future_unavailable_rows"],
+        geometry_availability_axis=census["availability_axis"],
+        geometry_rows=census["geometry_rows"],
+        geometry_missing_rows=census["missing_rows"],
+        geometry_malformed_rows=census["malformed_rows"],
+        geometry_unsupported_version_rows=census["unsupported_version_rows"],
+        geometry_policy_versions=census["geometry_policy_versions"],
+        geometry_missing_by_lane=census["missing_by_lane"],
+        geometry_malformed_by_lane=census["malformed_by_lane"],
+        geometry_reason=census["reason"],
+        first_geometry_at_kst=census["first_geometry_at_kst"],
+        last_geometry_at_kst=census["last_geometry_at_kst"],
+        margin_distribution=census["margin_distribution"],
+        margin_equity_pct_distribution=census["margin_equity_pct_distribution"],
+        equity_distribution=census["equity_distribution"],
+        leverage_distribution=census["leverage_distribution"],
+        liquidation_headroom_distribution=census["liquidation_headroom_distribution"],
+        blended_liquidation_headroom_distribution=census[
+            "blended_liquidation_headroom_distribution"
+        ],
+    )
+    return payload
+
+
+def r4_sizing_cells_payload() -> dict:
+    payload = _r4_contract_base(
+        producer_slice="S15",
+        reason="미측정·불확실·음의 엣지·탐색 EVSI 4상태 생산자 없음",
+        units={
+            "unmeasured_cells": "cells",
+            "uncertain_cells": "cells",
+            "negative_edge_cells": "cells",
+            "exploration_evsi_cells": "cells",
+            "valid_cells": "cells",
+            "missing_cells": "cells",
+        },
+    )
+    payload.update(
+        unmeasured_cells=None,
+        uncertain_cells=None,
+        negative_edge_cells=None,
+        exploration_evsi_cells=None,
+        valid_cells=None,
+        missing_cells=None,
+    )
+    return payload
+
+
+def r4_risk_policy_payload(*, census: dict | None = None) -> dict:
+    census = _r4_geometry_census() if census is None else census
+    payload = _r4_contract_base(
+        producer_slice="S17",
+        reason="운용가치 UCB Δ와 e-process 기반 재무 kill 생산자 없음",
+        units={
+            "continuation_value_ucb_delta": "log-equity value",
+            "e_process": "likelihood ratio",
+            "financial_kill_decision": "policy verdict",
+            "financial_kill_policy_version": "identifier",
+            "baseline_total": "risk evaluations",
+            "baseline_by_lane": "risk evaluations",
+            "baseline_missing_geometry_rows": "risk evaluations",
+            "baseline_ledger_total_rows": "risk evaluations",
+            "baseline_future_unavailable_rows": "risk evaluations",
+            "baseline_malformed_geometry_rows": "risk evaluations",
+            "baseline_unsupported_version_rows": "risk evaluations",
+            "baseline_lane_mismatch_rows": "risk evaluations",
+        },
+    )
+    payload.update(
+        continuation_value_ucb_delta=None,
+        e_process=None,
+        financial_kill_decision=None,
+        financial_kill_policy_version=None,
+        as_of_kst=census["as_of_kst"],
+        baseline_census_produced=True,
+        baseline_census_producer_slice="S03",
+        baseline_source=census["source"],
+        baseline_ledger_available=census["ledger_available"],
+        baseline_geometry_rows=census["geometry_rows"],
+        baseline_ledger_total_rows=census["ledger_total_rows"],
+        baseline_future_unavailable_rows=census["future_unavailable_rows"],
+        baseline_availability_axis=census["availability_axis"],
+        baseline_missing_geometry_rows=census["missing_rows"],
+        baseline_malformed_geometry_rows=census["malformed_rows"],
+        baseline_unsupported_version_rows=census["unsupported_version_rows"],
+        baseline_geometry_policy_versions=census["geometry_policy_versions"],
+        baseline_lane_mismatch_rows=census["baseline_lane_mismatch_rows"],
+        baseline_missing_by_lane=census["missing_by_lane"],
+        baseline_malformed_by_lane=census["malformed_by_lane"],
+        baseline_reason=census["reason"],
+        baseline_total=census["baseline_total"],
+        baseline_by_lane=census["baseline_by_lane"],
+        baseline_would_deny_reasons=census["baseline_would_deny_reasons"],
+    )
+    return payload
+
+
+def r4_trials_payload() -> dict:
+    payload = _r4_contract_base(
+        producer_slice="S14",
+        reason="정책 비교 trial 이력·holdout 사용·봉인 상태의 Desk projection 생산자 없음",
+        units={
+            "trial_count": "trials",
+            "holdout_used_count": "trials",
+            "sealed_count": "trials",
+            "valid_trials": "trials",
+            "missing_trials": "trials",
+        },
+    )
+    payload.update(
+        trial_count=None,
+        holdout_used_count=None,
+        sealed_count=None,
+        valid_trials=None,
+        missing_trials=None,
+        trial_history=None,
+        holdout_usage=None,
+        seal_state=None,
+    )
+    return payload
+
+
+def r4_slot_failure_payload(route: str, failure_reason: str | None) -> dict:
+    """Keep the route schema intact when a producer raises or returns no payload."""
+    if route == "/api/growth_policy":
+        payload = r4_growth_policy_payload()
+    elif route == "/api/portfolio":
+        payload = r4_portfolio_payload(
+            census=_r4_empty_geometry_census(
+                Path("unavailable"), reason="S03 경제기하 원장 조회 실패"
+            )
+        )
+    elif route == "/api/sizing_cells":
+        payload = r4_sizing_cells_payload()
+    elif route == "/api/risk_policy":
+        payload = r4_risk_policy_payload(
+            census=_r4_empty_geometry_census(
+                Path("unavailable"), reason="S03 baseline 원장 조회 실패"
+            )
+        )
+    elif route == "/api/trials":
+        payload = r4_trials_payload()
+    else:
+        raise ValueError(f"unknown R4 route: {route}")
+    payload["available"] = False
+    payload["produced"] = False
+    payload["reason"] = f"조회 실패 — {failure_reason or 'producer returned no payload'}"
+    return payload
+
+
 def briefing_evidence(reader) -> dict:
     """Crypto-first evidence bundle for the local desk narrator.
 
@@ -7385,7 +7956,7 @@ def _context_replay(moment: datetime) -> dict:
         "verdict_counts": verdicts,
         "stale_axis_rows": stale_rows,
         "axis_note": (
-            "batch_version<%d 행은 매뉴얼-only 채점(구 축) — 격자(현행) 성적과 비교 금지, 재실행 대상"
+            "batch_version<%d 행은 구 축(판 8 이하 = 단일 데이터셋·유니버스 축 이전; 판 6 이하 = 매뉴얼-only 채점) — 현행 판과 비교 금지, 재실행 대상"
             % _CURRENT_BATCH_VERSION
         ) if stale_rows else None,
         "strategies": rows[:_CONTEXT_REPLAY_LIMIT],

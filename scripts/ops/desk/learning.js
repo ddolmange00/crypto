@@ -303,6 +303,53 @@ async function loadLearningTradeEvidence() {
     host.innerHTML = `<div class="card t2" data-card="excursion-learning" data-area="detail" data-tier="G"><h3>MFE·MAE·포착률 근거 <span class="note">청산 excursion ${num(xc.excursions, 0)}건</span></h3>${rows ? `<div class="xscroll"><table><tr><th>전략</th><th>레짐</th><th>방향</th><th>n</th><th>n_eff</th><th>반납 q75(R)</th></tr>${rows}</table></div>` : '<div class="line">측정 행 없음</div>'}<div class="fnote">${esc(xc.note || '')}</div></div>${journalCards}`;
   } catch (e) { dataFail('learning-trade', '학습 원장', 'loadLearningTradeEvidence'); }
 }
+
+function renderR4Policy(growth, risk) {
+  const host = $('learning-r4'); if (!host) return;
+  const growthBody = !growth.available
+    ? `<div class="line missing">${MISSING_DISPLAY} · ${esc(growth.reason || '성장 정책 조회 실패')}</div>`
+    : growth.produced
+    ? `<div class="kv"><span class="k">강건 로그 성장 하한</span><span class="v">${num(growth.robust_log_growth_lower_bound, 6)} / KST일</span></div>` +
+      `<div class="kv"><span class="k">CVaR₀.₉₅ MDD</span><span class="v">${isNum(growth.cvar_mdd_0_95) ? (Number(growth.cvar_mdd_0_95) * 100).toFixed(2) + '%' : MISSING_DISPLAY}</span></div>` +
+      `<div class="fnote">유효 ${countDisplay(growth.valid_kst_days, '일')} · 결측 ${countDisplay(growth.missing_kst_days, '일')}</div>`
+    : `<div class="line missing"><span class="chip dim">미생산(${esc(growth.producer_slice)})</span> ${esc(growth.reason || '')}</div>`;
+  const lanes = risk.baseline_by_lane || [];
+  const missingLanes = risk.baseline_missing_by_lane || [];
+  const malformedLanes = risk.baseline_malformed_by_lane || [];
+  const laneCounts = rows => rows.map(row => `${esc(row.lane || '')} ${countDisplay(row.count, '건')}`).join(' · ');
+  const laneRows = lanes.map(row => `<tr><td>${esc(row.lane || '')}</td><td>${countDisplay(row.evaluated_n, '건')}</td>` +
+    `<td>${countDisplay(row.old_would_deny_n, '건')}</td><td>${countDisplay(row.old_deny_new_allowed_n, '건')}</td>` +
+    `<td>${countDisplay(row.old_deny_new_deny_n, '건')}</td><td>${countDisplay(row.old_no_deny_new_allowed_n, '건')}</td>` +
+    `<td>${countDisplay(row.old_no_deny_new_deny_n, '건')}</td></tr>`).join('');
+  const total = risk.baseline_total || {};
+  const censusBody = !risk.available
+    ? `<div class="line missing">${MISSING_DISPLAY} · ${esc(risk.reason || '리스크 정책 조회 실패')}</div>`
+    : risk.baseline_census_produced && risk.baseline_ledger_available
+    ? `${laneRows ? `<div class="xscroll"><table><tr><th>레인</th><th>계측</th><th>옛 정책 거부</th><th>옛 거부→신 정책 허용</th><th>양쪽 거부</th><th>옛 비거부→신 허용</th><th>옛 비거부→신 거부</th></tr>${laneRows}</table></div>` : `<div class="line missing">${MISSING_DISPLAY} · ${esc(risk.baseline_reason || 'geometry_json 계측 행 없음')}</div>`}` +
+      `<div class="fnote">전체 계측 ${countDisplay(total.evaluated_n, '건')} · 옛 거부 ${countDisplay(total.old_would_deny_n, '건')} · 신 정책 허용 ${countDisplay(total.new_allowed_n, '건')} · baseline 평가불가 ${countDisplay(total.baseline_not_evaluable_n, '건')} · no-input ${countDisplay(total.new_no_inputs_n, '건')} · 결측 ${countDisplay(risk.baseline_missing_geometry_rows, '건')} (${laneCounts(missingLanes) || '없음'}) · 손상 ${countDisplay(risk.baseline_malformed_geometry_rows, '건')} (${laneCounts(malformedLanes) || '없음'}) · 타 버전 ${countDisplay(risk.baseline_unsupported_version_rows, '건')} · 레인 불일치 ${countDisplay(risk.baseline_lane_mismatch_rows, '건')} · PIT 제외 ${countDisplay(risk.baseline_future_unavailable_rows, '건')}</div>`
+    : `<div class="line missing">${MISSING_DISPLAY} · S03 baseline census 생산자 미확인</div>`;
+  const killBody = !risk.available
+    ? `<div class="line missing">${MISSING_DISPLAY} · ${esc(risk.reason || '재무 kill 조회 실패')}</div>`
+    : risk.produced
+    ? `<div class="kv"><span class="k">운용가치 UCB Δ</span><span class="v">${num(risk.continuation_value_ucb_delta, 6)}</span></div>` +
+      `<div class="kv"><span class="k">e-process E_T</span><span class="v">${num(risk.e_process, 6)}</span></div>` +
+      `<div class="kv"><span class="k">재무 kill 판정</span><span class="v">${esc(risk.financial_kill_decision || MISSING_DISPLAY)}</span></div>`
+    : `<div class="line missing"><span class="chip dim">미생산(${esc(risk.producer_slice)})</span> ${esc(risk.reason || '')}</div>`;
+  host.innerHTML = `<div class="cols half" style="margin-bottom:10px">` +
+    `<div class="col"><div class="card t1" data-card="growth-policy-r4" data-area="priority" data-tier="D"><h3>${isNum(growth.evaluation_horizon_kst_days) ? Number(growth.evaluation_horizon_kst_days) : MISSING_DISPLAY} KST일 성장 정책 <span class="note">G̲ · CVaR₀.₉₅ MDD</span></h3>${growthBody}</div></div>` +
+    `<div class="col"><div class="card t1" data-card="risk-policy-r4" data-area="priority" data-tier="D"><h3>리스크 정책 <span class="note">옛 기준 비교 ${risk.baseline_ledger_available ? '실집계(S03)' : '계측 없음(S03 생산자)'} · 재무 kill</span></h3>${censusBody}<div class="line" style="margin-top:6px"><b>재무 kill</b></div>${killBody}</div></div></div>`;
+}
+
+async function loadR4Policy() {
+  const host = $('learning-r4'); if (!host) return;
+  try {
+    const [growthResponse, riskResponse] = await Promise.all([
+      fetch('/api/growth_policy'), fetch('/api/risk_policy'),
+    ]);
+    renderR4Policy(await growthResponse.json(), await riskResponse.json());
+  } catch (e) { dataFail('learning-r4', 'R4 성장·리스크 정책', 'loadR4Policy'); }
+}
+
 function loadLearning() {
-  loadRoster(); loadGrow(); loadGraduation(); loadLogs(''); loadLearningTradeEvidence();
+  loadRoster(); loadR4Policy(); loadGrow(); loadGraduation(); loadLogs(''); loadLearningTradeEvidence();
 }

@@ -406,4 +406,25 @@ async function nlSubmit() {
 }
 
 
-function loadResearch() { loadBtest(); }
+function renderTrials(trials) {
+  const host = $('research-trials'); if (!host) return;
+  const body = !trials.available
+    ? `<div class="line missing">${MISSING_DISPLAY} · ${esc(trials.reason || 'trial 조회 실패')}</div>`
+    : trials.produced
+    ? `<div class="kv"><span class="k">trial 이력</span><span class="v">${countDisplay(trials.trial_count, '건')}</span></div>` +
+      `<div class="kv"><span class="k">holdout 사용</span><span class="v">${countDisplay(trials.holdout_used_count, '건')}</span></div>` +
+      `<div class="kv"><span class="k">봉인</span><span class="v">${countDisplay(trials.sealed_count, '건')}</span></div>` +
+      `<div class="fnote">유효 ${countDisplay(trials.valid_trials, '건')} · 결측 ${countDisplay(trials.missing_trials, '건')}</div>`
+    : `<div class="line missing"><span class="chip dim">미생산(${esc(trials.producer_slice)})</span> ${esc(trials.reason || '')}</div>`;
+  host.innerHTML = `<div class="card t1" data-card="trial-history-r4" data-area="priority" data-tier="D" style="margin-bottom:10px"><h3>Trial·holdout·봉인 상태 <span class="note">정책 비교 증거</span></h3>${body}</div>`;
+}
+
+async function loadTrials() {
+  const host = $('research-trials'); if (!host) return;
+  try {
+    const trials = await (await fetch('/api/trials')).json();
+    renderTrials(trials);
+  } catch (e) { dataFail('research-trials', 'trial 이력', 'loadTrials'); }
+}
+
+function loadResearch() { loadBtest(); loadTrials(); }

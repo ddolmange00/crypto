@@ -1631,6 +1631,33 @@ class DeskHandler(BaseHTTPRequestHandler):
         if self.path == "/api/funnel":
             self._json(200, _funnel())
             return
+        if self.path in {
+            "/api/growth_policy",
+            "/api/portfolio",
+            "/api/sizing_cells",
+            "/api/risk_policy",
+            "/api/trials",
+        }:
+            # S16-e contract-only routes.  S14/S15/S17 values remain explicitly
+            # unproduced; portfolio/risk payloads additionally quote S03's durable
+            # geometry census without opening a second decision path.
+            import desk_data
+
+            producers = {
+                "/api/growth_policy": desk_data.r4_growth_policy_payload,
+                "/api/portfolio": desk_data.r4_portfolio_payload,
+                "/api/sizing_cells": desk_data.r4_sizing_cells_payload,
+                "/api/risk_policy": desk_data.r4_risk_policy_payload,
+                "/api/trials": desk_data.r4_trials_payload,
+            }
+            cache_key = f"r4_slot:{self.path}"
+            payload = _cached(cache_key, producers[self.path])
+            if payload is None:
+                payload = desk_data.r4_slot_failure_payload(
+                    self.path, _cache_reason(cache_key)
+                )
+            self._json(200, payload)
+            return
         if self.path == "/api/briefing":
             self._json(200, _briefing())
             return

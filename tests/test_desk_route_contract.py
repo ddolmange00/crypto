@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -41,7 +42,7 @@ class _Reader:
 
 
 @pytest.fixture()
-def contract_server(monkeypatch):
+def contract_server(monkeypatch, tmp_path):
     admin = {
         "kill": {"available": True, "kill_entries": 0},
         "liveness": {"today": {}, "signals": []},
@@ -121,6 +122,12 @@ def contract_server(monkeypatch):
         "available": True, "reviews": {}, "manage_shadow": {}, "read_errors": [],
     })
     monkeypatch.setattr(desk_data, "replay_entries", lambda: [])
+    monkeypatch.setattr(
+        desk_data,
+        "_risk_decisions_db_path",
+        lambda: tmp_path / "risk_decisions.sqlite3",
+        raising=False,
+    )
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), desk.DeskHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -152,11 +159,16 @@ _RENDER_BINDINGS = {
         ("shell.html", "funnelCard", "fn", "/api/funnel"),
         ("opportunity.js", "loadOpportunityDecision", "j", "/api/trade"),
     ),
-    "portfolio": (("portfolio.js", "loadPortfolio", "j", "/api/trade"),),
+    "portfolio": (
+        ("portfolio.js", "loadPortfolio", "j", "/api/trade"),
+        ("portfolio.js", "renderR4Portfolio", "portfolio", "/api/portfolio"),
+        ("portfolio.js", "renderR4Portfolio", "sizing", "/api/sizing_cells"),
+    ),
     "research": (
         ("research.js", "loadBtest", "setup", "/api/replay/setup"),
         ("research.js", "loadBtest", "j", "/api/bundle_drafts"),
         ("research.js", "btLoadEntries", "j", "/api/replay/entries"),
+        ("research.js", "renderTrials", "trials", "/api/trials"),
     ),
     "learning": (
         ("learning.js", "loadRoster", "j", "/api/roster"),
@@ -165,6 +177,8 @@ _RENDER_BINDINGS = {
         ("learning.js", "loadLlmReviews", "j", "/api/llm/reviews"),
         ("learning.js", "loadLearningTradeEvidence", "j", "/api/trade"),
         ("learning.js", "loadLearningTradeEvidence", "brief", "/api/briefing"),
+        ("learning.js", "renderR4Policy", "growth", "/api/growth_policy"),
+        ("learning.js", "renderR4Policy", "risk", "/api/risk_policy"),
     ),
 }
 
@@ -263,6 +277,57 @@ process.stdout.write($("portfolio-market").innerHTML);
     )
     assert proc.returncode == 0, proc.stderr
     return proc.stdout
+
+
+def _render_r4_widgets(payloads: dict[str, dict]) -> dict[str, str]:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node executable is required for the Desk renderer contract")
+    script = r"""
+const fs = require('fs');
+const payloads = JSON.parse(fs.readFileSync(0, 'utf8'));
+const nodes = new Map();
+const $ = id => {
+  if (!nodes.has(id)) nodes.set(id, { id, innerHTML: '', textContent: '', style: {}, classList: { add() {}, remove() {}, toggle() {} } });
+  return nodes.get(id);
+};
+const MISSING_DISPLAY = '— / 계측 없음';
+const esc = value => String(value == null ? '' : value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const isNum = value => value !== null && value !== undefined && isFinite(Number(value));
+const num = (value, digits = 2) => isNum(value) ? Number(value).toLocaleString(undefined, {maximumFractionDigits: digits}) : MISSING_DISPLAY;
+const countDisplay = (value, suffix = '') => isNum(value) ? `${Number(value).toLocaleString()}${suffix}` : MISSING_DISPLAY;
+const whyText = (reason, fallback) => `<span class="why missing">${MISSING_DISPLAY} · ${esc(reason || fallback || '사유 미기재')}</span>`;
+for (const [file, exportLine] of [
+  [process.argv[1], ';globalThis.__renderR4Portfolio = renderR4Portfolio;'],
+  [process.argv[2], ';globalThis.__renderTrials = renderTrials;'],
+  [process.argv[3], ';globalThis.__renderR4Policy = renderR4Policy;'],
+]) eval(fs.readFileSync(file, 'utf8') + exportLine);
+globalThis.__renderR4Portfolio(payloads.portfolio, payloads.sizing);
+globalThis.__renderTrials(payloads.trials);
+globalThis.__renderR4Policy(payloads.growth, payloads.risk);
+process.stdout.write(JSON.stringify({
+  portfolio: $('portfolio-r4').innerHTML,
+  research: $('research-trials').innerHTML,
+  learning: $('learning-r4').innerHTML,
+}));
+"""
+    proc = subprocess.run(
+        [
+            node,
+            "-e",
+            script,
+            str(Path("scripts/ops/desk/portfolio.js").resolve()),
+            str(Path("scripts/ops/desk/research.js").resolve()),
+            str(Path("scripts/ops/desk/learning.js").resolve()),
+        ],
+        input=json.dumps(payloads, ensure_ascii=False),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
 
 
 def _run_universe_probe() -> dict:
@@ -445,6 +510,131 @@ def test_five_screen_widget_routes_produce_every_js_read_key(contract_server):
         payloads[route] = json.loads(body)
     _assert_widget_contract(contracts, payloads)
 
+    expected_slices = {
+        "/api/growth_policy": "S15",
+        "/api/portfolio": "S15",
+        "/api/sizing_cells": "S15",
+        "/api/risk_policy": "S17",
+        "/api/trials": "S14",
+    }
+    for route, producer_slice in expected_slices.items():
+        payload = payloads[route]
+        assert payload["schema_version"] == "desk.r4-slot.v1"
+        assert payload["available"] is True
+        assert payload["produced"] is False
+        assert payload["producer_slice"] == producer_slice
+        assert payload["reason"].startswith(f"미생산({producer_slice})")
+        assert payload["as_of_kst"].endswith("+09:00")
+        assert isinstance(payload["units"], dict) and payload["units"]
+    assert payloads["/api/portfolio"]["geometry_produced"] is True
+    assert payloads["/api/portfolio"]["geometry_producer_slice"] == "S03"
+    assert payloads["/api/risk_policy"]["baseline_census_produced"] is True
+    assert payloads["/api/risk_policy"]["baseline_census_producer_slice"] == "S03"
+    rendered = _render_r4_widgets(
+        {
+            "portfolio": payloads["/api/portfolio"],
+            "sizing": payloads["/api/sizing_cells"],
+            "trials": payloads["/api/trials"],
+            "growth": payloads["/api/growth_policy"],
+            "risk": payloads["/api/risk_policy"],
+        }
+    )
+    assert "계측 없음(S03 생산자)" in rendered["portfolio"]
+    assert "실집계(S03)" not in rendered["portfolio"]
+    assert "계측 없음(S03 생산자)" in rendered["learning"]
+
+
+def test_r4_loaders_fetch_exact_routes_and_call_their_renderers():
+    root = Path("scripts/ops/desk")
+    cases = (
+        ("portfolio.js", "loadR4Portfolio", {"/api/portfolio", "/api/sizing_cells"}, "renderR4Portfolio("),
+        ("research.js", "loadTrials", {"/api/trials"}, "renderTrials("),
+        ("learning.js", "loadR4Policy", {"/api/growth_policy", "/api/risk_policy"}, "renderR4Policy("),
+    )
+    for filename, loader, expected_routes, renderer_call in cases:
+        source = (root / filename).read_text(encoding="utf-8")
+        body = _js_function_body(source, loader)
+        routes = set(re.findall(r"fetch\(['\"]([^'\"]+)['\"]", body))
+        assert routes == expected_routes
+        assert renderer_call in body
+
+
+def test_each_r4_route_missing_key_is_detected_from_renderer_source(
+    contract_server,
+    monkeypatch,
+):
+    cases = (
+        ("portfolio", "/api/portfolio", "r4_portfolio_payload", "geometry_rows"),
+        ("portfolio", "/api/sizing_cells", "r4_sizing_cells_payload", "unmeasured_cells"),
+        ("research", "/api/trials", "r4_trials_payload", "trial_count"),
+        ("learning", "/api/growth_policy", "r4_growth_policy_payload", "evaluation_horizon_kst_days"),
+        ("learning", "/api/risk_policy", "r4_risk_policy_payload", "baseline_total"),
+    )
+    contracts = _contracts()
+    for screen, route, producer_name, removed_key in cases:
+        original = getattr(desk_data, producer_name)
+
+        def without_key(original=original, removed_key=removed_key):
+            payload = original()
+            payload.pop(removed_key)
+            return payload
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(desk_data, producer_name, without_key)
+            body, _headers = _get(contract_server, route)
+        payload = json.loads(body)
+        assert removed_key not in payload
+        with pytest.raises(AssertionError, match=removed_key):
+            _assert_widget_contract(
+                {screen: {route: contracts[screen][route]}},
+                {route: payload},
+            )
+
+
+def test_r4_producer_failure_keeps_schema_and_renders_as_missing(
+    contract_server,
+    monkeypatch,
+):
+    monkeypatch.setattr(desk, "_cached", lambda _key, _producer: None)
+    routes = (
+        "/api/growth_policy",
+        "/api/portfolio",
+        "/api/sizing_cells",
+        "/api/risk_policy",
+        "/api/trials",
+    )
+    payloads = {}
+    for route in routes:
+        body, _headers = _get(contract_server, route)
+        payload = json.loads(body)
+        payloads[route] = payload
+        assert payload["schema_version"] == "desk.r4-slot.v1"
+        assert payload["available"] is False
+        assert payload["produced"] is False
+        assert payload["producer_slice"] in {"S14", "S15", "S17"}
+        assert payload["units"]
+        assert payload["reason"].startswith("조회 실패 —")
+
+    contracts = _contracts()
+    r4_contracts = {
+        screen: {route: keys for route, keys in screen_routes.items() if route in routes}
+        for screen, screen_routes in contracts.items()
+    }
+    _assert_widget_contract(r4_contracts, payloads)
+    rendered = _render_r4_widgets(
+        {
+            "portfolio": payloads["/api/portfolio"],
+            "sizing": payloads["/api/sizing_cells"],
+            "trials": payloads["/api/trials"],
+            "growth": payloads["/api/growth_policy"],
+            "risk": payloads["/api/risk_policy"],
+        }
+    )
+    combined = " ".join(rendered.values())
+    assert "조회 실패" in combined
+    assert "undefined" not in combined
+    assert "NaN" not in combined
+
 
 def test_producer_key_removal_reaches_response_and_missing_renderer(
     contract_server,
@@ -473,6 +663,279 @@ def test_producer_key_removal_reaches_response_and_missing_renderer(
     rendered = _render_portfolio(payload)
     assert "— / 계측 없음" in rendered
     assert "1R 비율 미산출" in rendered
+
+
+def test_r4_geometry_census_uses_only_instrumented_rows_and_preserves_missing(
+    monkeypatch,
+    tmp_path,
+):
+    db = tmp_path / "risk_decisions.sqlite3"
+    with sqlite3.connect(db) as connection:
+        connection.execute(
+            "CREATE TABLE risk_decisions ("
+            "seq INTEGER PRIMARY KEY, lane TEXT NOT NULL, verdict TEXT NOT NULL, "
+            "evaluated_at REAL NOT NULL, geometry_json TEXT)"
+        )
+        geometries = [
+            {
+                "policy_version": "economic-geometry-v1",
+                "equity_quote": 1_000.0,
+                "initial_margin_quote": 100.0,
+                "leverage": 5.0,
+                "liquidation_headroom_quote": 5.0,
+                "blended_liquidation_headroom_quote": None,
+                "baseline": {
+                    "lane": "entry",
+                    "gates": ["reward_to_risk_below_floor"],
+                    "would_deny": ["reward_to_risk_below_floor"],
+                },
+            },
+            {
+                "policy_version": "economic-geometry-v1",
+                "equity_quote": 2_000.0,
+                "initial_margin_quote": 200.0,
+                "leverage": 10.0,
+                "liquidation_headroom_quote": 10.0,
+                "blended_liquidation_headroom_quote": None,
+                "baseline": {
+                    "lane": "entry",
+                    "gates": ["entry_cost_over_fee_floor"],
+                    "would_deny": ["entry_cost_over_fee_floor"],
+                },
+            },
+            {
+                "policy_version": "economic-geometry-v1",
+                "equity_quote": 1_500.0,
+                "initial_margin_quote": None,
+                "leverage": None,
+                "liquidation_headroom_quote": None,
+                "blended_liquidation_headroom_quote": 7.0,
+                "baseline": {
+                    "lane": "add",
+                    "gates": ["add_rung_reward_under_fee_floor"],
+                    "would_deny": [],
+                },
+            },
+        ]
+        connection.executemany(
+            "INSERT INTO risk_decisions(seq, lane, verdict, evaluated_at, geometry_json) "
+            "VALUES (?, ?, ?, ?, ?)",
+            [
+                (1, "entry", "allowed", 1_788_800_000.0, json.dumps(geometries[0])),
+                (2, "entry", "deny", 1_788_800_100.0, json.dumps(geometries[1])),
+                (3, "add", "deny", 1_788_800_200.0, json.dumps(geometries[2])),
+                (4, "entry", "deny", 1_788_700_000.0, None),
+                (5, "entry", "deny", 1_788_800_300.0, "{"),
+                (
+                    6,
+                    "add",
+                    "allowed",
+                    1_788_800_400.0,
+                    json.dumps({**geometries[2], "policy_version": "economic-geometry-v2"}),
+                ),
+                (
+                    7,
+                    "entry",
+                    "allowed",
+                    1_788_800_500.0,
+                    json.dumps(
+                        {
+                            "policy_version": "economic-geometry-v1",
+                            "baseline": {
+                                "lane": "add",
+                                "gates": ["add_rung_reward_under_fee_floor"],
+                                "would_deny": [],
+                            },
+                        }
+                    ),
+                ),
+            ],
+        )
+    monkeypatch.setattr(desk_data, "_risk_decisions_db_path", lambda: db)
+
+    portfolio = desk_data.r4_portfolio_payload()
+    risk = desk_data.r4_risk_policy_payload()
+
+    assert portfolio["geometry_total_rows"] == 7
+    assert portfolio["geometry_rows"] == 4
+    assert portfolio["geometry_missing_rows"] == 1
+    assert portfolio["geometry_malformed_rows"] == 1
+    assert portfolio["geometry_unsupported_version_rows"] == 1
+    assert portfolio["geometry_policy_versions"] == [
+        {"version": "economic-geometry-v1", "count": 4},
+        {"version": "economic-geometry-v2", "count": 1},
+    ]
+    assert portfolio["geometry_missing_by_lane"] == [{"lane": "entry", "count": 1}]
+    assert portfolio["geometry_malformed_by_lane"] == [{"lane": "entry", "count": 1}]
+    assert portfolio["margin_distribution"] == {
+        "n": 2,
+        "missing_n": 2,
+        "min": 100.0,
+        "p10": 110.0,
+        "p50": 150.0,
+        "p90": 190.0,
+        "max": 200.0,
+    }
+    assert portfolio["liquidation_headroom_distribution"]["p50"] == 7.5
+    assert portfolio["first_geometry_at_kst"].endswith("+09:00")
+    assert portfolio["last_geometry_at_kst"].endswith("+09:00")
+
+    assert risk["baseline_total"]["evaluated_n"] == 3
+    assert risk["baseline_total"]["old_would_deny_n"] == 2
+    assert risk["baseline_total"]["old_deny_new_allowed_n"] == 1
+    assert risk["baseline_total"]["old_deny_new_deny_n"] == 1
+    assert risk["baseline_total"]["old_no_deny_new_deny_n"] == 1
+    assert risk["baseline_total"]["old_no_deny_new_allowed_n"] == 0
+    assert risk["baseline_lane_mismatch_rows"] == 1
+    assert risk["baseline_missing_by_lane"] == [{"lane": "entry", "count": 1}]
+    assert risk["baseline_malformed_by_lane"] == [{"lane": "entry", "count": 1}]
+    by_lane = {row["lane"]: row for row in risk["baseline_by_lane"]}
+    assert by_lane["entry"]["old_would_deny_n"] == 2
+    assert by_lane["entry"]["old_no_deny_new_allowed_n"] == 0
+    assert by_lane["add"]["old_no_deny_new_deny_n"] == 1
+    assert risk["baseline_would_deny_reasons"] == [
+        {"reason": "entry_cost_over_fee_floor", "count": 1},
+        {"reason": "reward_to_risk_below_floor", "count": 1},
+    ]
+
+
+def test_r4_geometry_census_without_geometry_column_keeps_all_rows_missing(
+    monkeypatch,
+    tmp_path,
+):
+    db = tmp_path / "risk_decisions.sqlite3"
+    with sqlite3.connect(db) as connection:
+        connection.execute(
+            "CREATE TABLE risk_decisions ("
+            "seq INTEGER PRIMARY KEY, lane TEXT NOT NULL, verdict TEXT NOT NULL, "
+            "evaluated_at REAL NOT NULL)"
+        )
+        connection.executemany(
+            "INSERT INTO risk_decisions VALUES (?, ?, ?, ?)",
+            [
+                (1, "entry", "deny", 1_788_700_000.0),
+                (2, "add", "no_inputs", 1_788_700_100.0),
+            ],
+        )
+    monkeypatch.setattr(desk_data, "_risk_decisions_db_path", lambda: db)
+
+    portfolio = desk_data.r4_portfolio_payload()
+    risk = desk_data.r4_risk_policy_payload()
+
+    assert portfolio["geometry_ledger_available"] is True
+    assert portfolio["geometry_total_rows"] == 2
+    assert portfolio["geometry_rows"] == 0
+    assert portfolio["geometry_missing_rows"] == 2
+    assert portfolio["geometry_malformed_rows"] == 0
+    assert portfolio["geometry_missing_by_lane"] == [
+        {"lane": "entry", "count": 1},
+        {"lane": "add", "count": 1},
+    ]
+    assert risk["baseline_total"]["evaluated_n"] == 0
+
+
+def test_r4_geometry_census_excludes_rows_not_yet_available(
+    monkeypatch,
+    tmp_path,
+):
+    db = tmp_path / "risk_decisions.sqlite3"
+    geometry = json.dumps(
+        {
+            "policy_version": "economic-geometry-v1",
+            "equity_quote": 1_000.0,
+            "initial_margin_quote": 100.0,
+            "baseline": {
+                "lane": "entry",
+                "gates": ["reward_to_risk_below_floor"],
+                "would_deny": ["reward_to_risk_below_floor"],
+            },
+        }
+    )
+    with sqlite3.connect(db) as connection:
+        connection.execute(
+            "CREATE TABLE risk_decisions ("
+            "seq INTEGER PRIMARY KEY, lane TEXT NOT NULL, verdict TEXT NOT NULL, "
+            "evaluated_at REAL NOT NULL, available_at REAL NOT NULL, geometry_json TEXT)"
+        )
+        connection.executemany(
+            "INSERT INTO risk_decisions VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                (1, "entry", "allowed", 1_788_800_000.0, 1_788_800_000.0, geometry),
+                (2, "entry", "deny", 1_788_800_100.0, 9_999_999_999.0, geometry),
+            ],
+        )
+    monkeypatch.setattr(desk_data, "_risk_decisions_db_path", lambda: db)
+
+    portfolio = desk_data.r4_portfolio_payload()
+    risk = desk_data.r4_risk_policy_payload()
+
+    assert portfolio["geometry_availability_axis"] == "available_at"
+    assert portfolio["geometry_ledger_total_rows"] == 2
+    assert portfolio["geometry_total_rows"] == 1
+    assert portfolio["geometry_future_unavailable_rows"] == 1
+    assert portfolio["geometry_rows"] == 1
+    assert risk["baseline_ledger_total_rows"] == 2
+    assert risk["baseline_future_unavailable_rows"] == 1
+    assert risk["baseline_total"]["evaluated_n"] == 1
+
+
+def test_r4_widgets_keep_produced_census_distinct_from_unproduced_slots(
+    monkeypatch,
+    tmp_path,
+):
+    db = tmp_path / "risk_decisions.sqlite3"
+    with sqlite3.connect(db) as connection:
+        connection.execute(
+            "CREATE TABLE risk_decisions ("
+            "seq INTEGER PRIMARY KEY, lane TEXT NOT NULL, verdict TEXT NOT NULL, "
+            "evaluated_at REAL NOT NULL, geometry_json TEXT)"
+        )
+        connection.execute(
+            "INSERT INTO risk_decisions VALUES (?, ?, ?, ?, ?)",
+            (
+                1,
+                "entry",
+                "allowed",
+                1_788_800_000.0,
+                json.dumps(
+                    {
+                        "policy_version": "economic-geometry-v1",
+                        "equity_quote": 1_000.0,
+                        "initial_margin_quote": 100.0,
+                        "leverage": 5.0,
+                        "liquidation_headroom_quote": 5.0,
+                        "blended_liquidation_headroom_quote": None,
+                        "baseline": {
+                            "lane": "entry",
+                            "gates": ["reward_to_risk_below_floor"],
+                            "would_deny": ["reward_to_risk_below_floor"],
+                        },
+                    }
+                ),
+            ),
+        )
+    monkeypatch.setattr(desk_data, "_risk_decisions_db_path", lambda: db)
+    rendered = _render_r4_widgets(
+        {
+            "portfolio": desk_data.r4_portfolio_payload(),
+            "sizing": desk_data.r4_sizing_cells_payload(),
+            "trials": desk_data.r4_trials_payload(),
+            "growth": desk_data.r4_growth_policy_payload(),
+            "risk": desk_data.r4_risk_policy_payload(),
+        }
+    )
+
+    assert "실집계(S03)" in rendered["portfolio"]
+    assert "증거금 p50" in rendered["portfolio"] and "100" in rendered["portfolio"]
+    assert "평가자산 W p50" in rendered["portfolio"]
+    assert "미생산(S15)" in rendered["portfolio"]
+    assert "옛 정책 거부" in rendered["learning"]
+    assert "신 정책 허용" in rendered["learning"]
+    assert "옛 비거부→신 허용" in rendered["learning"]
+    assert "옛 비거부→신 거부" in rendered["learning"]
+    assert "미생산(S15)" in rendered["learning"]
+    assert "미생산(S17)" in rendered["learning"]
+    assert "미생산(S14)" in rendered["research"]
 
 
 class _ScreenParser(HTMLParser):
@@ -530,12 +993,13 @@ def test_routes_keyboard_polling_cards_and_forbidden_copy_contracts():
         "operating-state", "positions-protection", "decision-funnel", "active-scenarios",
         "gate-margins", "market-context", "exposure-budget", "orderbook-pressure",
         "replay-progress", "strategy-attribution", "graduation-queue", "excursion-learning",
-        "llm-reviews", "runtime-log",
+        "llm-reviews", "runtime-log", "margin-liquidation-r4", "joint-allocation-r4",
+        "sizing-cells-r4", "trial-history-r4", "growth-policy-r4", "risk-policy-r4",
     ):
         assert f'data-card="{card}"' in bundle, f"카드 귀속 누락: {card}"
     assert "<h3>지금 내 자리 " in bundle
     assert '<h3>시장관 <span class="note">결정 근거' in bundle
     assert '<h3>학습 셀 졸업 승인 큐 <span class="note">사람 승인 경계' in bundle
-    assert bundle.count("<h3>") == 94
+    assert bundle.count("<h3>") == 100
     assert "후보" not in bundle
     assert "통과율" not in bundle
