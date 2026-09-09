@@ -3,6 +3,7 @@ let tradeJournalRequest = 0;
 let tradeJournalData = null;
 let tradeEvidenceTab = 'decision';
 let tradeListScroll = 0;
+let tradeClosedVisible = 10;
 
 function tradeText(value, missing = '미기록') {
   if (value == null || value === '') return `<span class="evidence-missing">${esc(missing)}</span>`;
@@ -12,7 +13,8 @@ function tradeText(value, missing = '미기록') {
 }
 function tradeButton(p) {
   const side = {long:'롱',short:'숏',LONG:'롱',SHORT:'숏'}[p.side] || '방향 미기록';
-  return `<button type="button" data-position-id="${esc(p.position_id)}" aria-controls="trade-evidence" aria-pressed="${p.position_id === selectedTradeId}">${esc(p.symbol || '심볼 미기록')} <span class="sub">${esc(side)}</span><span class="evidence-meta">진입 ${esc(fmtDeskTime(p.opened_at))} · #${esc(String(p.position_id).slice(-10))}</span></button>`;
+  const shortId = String(p.position_id).replace(/^scenario-/, '').slice(0,12);
+  return `<button type="button" data-position-id="${esc(p.position_id)}" aria-controls="trade-evidence" aria-pressed="${p.position_id === selectedTradeId}">${esc(p.symbol || '심볼 미기록')} <span class="sub">${esc(side)}</span><span class="evidence-meta">진입 ${esc(fmtDeskTime(p.opened_at))}<br>#${esc(shortId)}</span></button>`;
 }
 function syncTradeSelection() {
   document.querySelectorAll('#pg-ops button[data-position-id]').forEach(button => {
@@ -22,15 +24,16 @@ function syncTradeSelection() {
   });
 }
 function updateTradeJournal(journal, positions) {
-  const rows = journal?.closed_positions || [];
+  const allRows = journal?.closed_positions || [], rows = allRows.slice(0,tradeClosedVisible);
   const warning = journal?.available === false ? journal.reason || '거래 목록을 읽지 못했습니다.'
     : !journal ? '거래 원장 응답이 없습니다.' : null;
-  setIfChanged('trade-journal-list', `<div class="card"><h3>최근 종결 거래 <span class="note">${rows.length}건 · 부분청산은 보유 거래에 포함</span></h3>` +
+  setIfChanged('trade-journal-list', `<div class="card"><h3>최근 종결 거래 <span class="note">${rows.length}/${allRows.length}건 · 부분청산은 보유 거래에 포함</span></h3>` +
     (warning ? `<p class="evidence-missing" role="status">${esc(warning)}</p>` : rows.length
       ? `<div class="xscroll"><table class="journal-table"><tr><th>거래</th><th>청산 이유</th><th>실현 손익</th><th>종결 시각</th></tr>` + rows.map(p =>
         `<tr class="${p.position_id === selectedTradeId ? 'trade-selected' : ''}"><td>${tradeButton(p)}</td><td>${tradeText(p.exit_reason_label || p.exit_reason, '청산 이유 미기록')}</td><td>${isNum(p.realized_net_pnl) ? fmtQuote(p.realized_net_pnl) : tradeText(null, '손익 미기록')}</td><td>${esc(fmtDeskTime(p.closed_at))}</td></tr>`).join('') + `</table></div>`
       : `<p class="evidence-empty">종결 거래가 쌓이면 이곳에서 진입부터 청산까지 확인할 수 있습니다.</p>`) +
-    (journal?.closed_truncated ? `<p class="evidence-meta">최근 ${journal.closed_limit}건을 표시합니다.</p>` : '') + `</div>`);
+    (rows.length < allRows.length ? '<button type="button" class="btn" data-trade-more>이전 거래 10건 더 보기</button>' : '') +
+    (journal?.closed_truncated ? `<p class="evidence-meta">최근 ${journal.closed_limit}건 범위에서 조회합니다.</p>` : '') + `</div>`);
   if (!selectedTradeId) selectedTradeId = positions.find(p => p.position_id)?.position_id || rows[0]?.position_id || null;
   syncTradeSelection();
   if (selectedTradeId) loadTradeEvidence();
@@ -140,6 +143,9 @@ function paintTradeEvidence() {
   ]);
   const issues = [...(j.missing || []), ...(j.errors || [])];
   const missing = issues.map(x => `<li>${esc(x.reason || x.code || '기록 미확인')}</li>`).join('');
+  const events = j.events || [], older = events.length > 12 ? events.slice(0,-12) : [];
+  const history = (older.length ? `<details class="evidence-raw" data-fold="${esc(selectedTradeId)}:older-events"><summary>이전 진입·판단·체결 ${older.length}건</summary>${evidenceTimeline(older)}</details>` : '') +
+    evidenceTimeline(older.length ? events.slice(-12) : events);
   const decision = `<section><h4>왜 진입했는가</h4><p class="evidence-summary">${tradeText(thesis.claim || p.entry_reason, '원래 진입 논지가 남아 있지 않습니다.')}</p>` +
     (entry.clock_quality === 'sealed' ? '<p class="evidence-meta">진입 시점에 보존한 원본 · 변경 불가</p>' : '') +
     (entry.clock_quality === 'legacy_unverified' ? '<p class="evidence-missing">기존 원본을 조회했습니다. 당시 저장 시각은 검증되지 않았습니다.</p>' : '') +
@@ -150,7 +156,7 @@ function paintTradeEvidence() {
       ['예상 경로',tradeText(thesis.expected_path)],['근거 참조',tradeText(thesis.evidence_refs)],
     ])}</details></section><section><h4>진입 이후의 판단과 체결</h4>` +
     `<p class="evidence-meta">판단은 체결과 구분합니다. 보호주문 청산을 직전 관리 판단의 결과로 추정하지 않습니다.</p>` +
-    (j.events?.length ? evidenceTimeline(j.events) : '<p class="evidence-missing">시간순 기록 미기록</p>') + `</section>`;
+    (events.length ? history : '<p class="evidence-missing">시간순 기록 미기록</p>') + `</section>`;
   const review = j.retrospective || {};
   const retrospective = `<section><h4>사후 복기</h4><p class="evidence-meta">청산 이후의 평가입니다. 진입·청산 당시 판단의 근거가 아닙니다.</p>` +
     (review.available ? evidenceRows([['복기 시각',esc(fmtDeskTime(review.reviewed_at))],['판정',tradeText(review.verdict)],['분류',tradeText(review.regret_kind)]]) + evidenceRaw(review,'review','복기 기록 펼치기')
@@ -181,6 +187,7 @@ document.getElementById('pg-ops').addEventListener('click', event => {
     [...document.querySelectorAll('#pg-ops button[data-position-id]')].find(b => b.dataset.positionId === selectedTradeId)?.focus({preventScroll:true});
   }
   if (event.target.closest('[data-trade-retry]')) loadTradeEvidence({focus:true});
+  if (event.target.closest('[data-trade-more]')) { tradeClosedVisible += 10; loadTrade().then(() => document.querySelector('[data-trade-more]')?.focus({preventScroll:true})); }
   if (event.target.closest('[data-trade-copy]')) Promise.resolve().then(()=>navigator.clipboard.writeText(selectedTradeId)).then(()=>toast('거래 ID 복사됨')).catch(()=>toast('복사 실패 · 표시된 거래 ID를 선택해 복사하세요.'));
   const tab = event.target.closest('[data-evidence-tab]');
   if (tab) { tradeEvidenceTab = tab.dataset.evidenceTab; paintTradeEvidence(); document.getElementById('trade-tab-' + tradeEvidenceTab)?.focus({preventScroll:true}); }

@@ -174,7 +174,8 @@ pre.log { font:13px/1.7 var(--code); color:var(--secondary); max-height:300px; o
 .trade-evidence-panel:empty::after { content:'거래 원장을 불러오는 중입니다.'; display:block; color:var(--tertiary); font-size:14px; margin-top:8px; }
 .journal-table { min-width:100%; }
 .journal-table th,.journal-table td { padding:11px 10px; }
-.journal-table button[data-position-id] { display:inline-flex; align-items:center; gap:8px; min-height:34px; padding:4px 8px; margin:-4px 0; border:1px solid transparent; border-radius:4px; color:var(--label); font-weight:600; text-align:left; }
+.journal-table button[data-position-id] { display:block; min-width:180px; max-width:30ch; white-space:normal; min-height:34px; padding:4px 8px; margin:-4px 0; border:1px solid transparent; border-radius:4px; color:var(--label); font-weight:600; text-align:left; }
+.journal-table button[data-position-id] .evidence-meta { display:block; margin-top:3px; font-weight:400; }
 .journal-table button[data-position-id]::after { content:'›'; color:var(--tertiary); }
 .journal-table button[data-position-id]:hover { background:var(--surface-2); border-color:var(--line-strong); }
 .journal-table .trade-selected td,.journal-table tr[aria-selected="true"] td { background:var(--primary-soft); }

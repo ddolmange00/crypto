@@ -45,11 +45,14 @@ const detail = id => ({schema_version:1,available:true,as_of:at,position:positio
         const payload=detail(id);
         if(mode==='missing') {payload.original_entry={status:'missing'};payload.position.entry_reason=null;payload.events=[];}
         if(mode==='hostile') payload.original_entry.thesis.claim='<img src=x onerror="window.injected=true">'+ '장문'.repeat(300);
+        if(mode==='bulk') payload.events=[payload.events[0], ...Array.from({length:20},(_,i)=>({event_id:'decision-'+i,kind:'manage',at,action:'hold',reason:'판단 '+i})),payload.events.at(-1)];
         return route.fulfill({json:payload});
       }
       if(u.pathname==='/api/status') return route.fulfill({json:{data_ok:true,bot_alive:true,kill_active:false,open_positions:0,universe:['SOLUSDT']}});
       if(u.pathname==='/api/trade') return route.fulfill({json:{available:true,kill:{kill_entries:false},open_positions:[],
-        processes:{bot:{verdict:'정상'}},trade_journal:{available:true,closed_positions:[position('first'),position('second')],closed_limit:50}}});
+        processes:{bot:{verdict:'정상'}},trade_journal:{available:true,closed_positions:mode==='bulk'
+          ? Array.from({length:25},(_,i)=>position('scenario-'+String(i).padStart(12,'0')+':leg1:SOLUSDT:long'))
+          : [position('first'),position('second')],closed_limit:50}}});
       return route.fulfill({json:{available:false,reason:'QA 미측정 응답'}});
     });
     await page.goto(origin+'/#ops');
@@ -94,6 +97,18 @@ const detail = id => ({schema_version:1,available:true,as_of:at,position:positio
     await page.waitForTimeout(350);
     if(await page.evaluate(()=>document.activeElement.dataset.positionId)!=='first') focusFailures.push('late response stole list focus');
     slow=false;
+    mode='bulk'; await page.setViewportSize({width:1440,height:1000});
+    await page.evaluate(()=>loadTrade());
+    assert.equal(await page.locator('#trade-journal-list button[data-position-id]').count(),10);
+    const labels=await page.locator('#trade-journal-list button[data-position-id]').allTextContents();
+    assert.notEqual(labels[0],labels[1]);
+    await page.locator('[data-trade-more]').click();
+    await page.waitForFunction(()=>document.querySelectorAll('#trade-journal-list button[data-position-id]').length===20);
+    const older=page.locator('details[data-fold$=":older-events"]');
+    assert.equal(await older.getAttribute('open'),null);
+    await older.locator(':scope > summary').click();
+    assert.match(await older.innerText(),/진입 체결/);
+    mode='normal'; await page.reload();await page.waitForSelector('#trade-evidence-heading');
     for(const width of [320,375,720,1440,1920]) {
       await page.setViewportSize({width,height:1000});
       if(width<=760) {

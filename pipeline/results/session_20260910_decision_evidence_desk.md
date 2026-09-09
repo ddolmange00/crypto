@@ -107,5 +107,24 @@ Lovelace의 중간305케이스는304pass+1fail 후 해당1건만 rerun1pass였�
 
 ## 배포 검증
 
-코드 검증 뒤 §15.5의 기존 위임 범위로 feature branch 커밋·push 및 paper/Desk 재기동을 수행하고,
-단일 프로세스·포지션/kill 복구·실제 API와 화면 결과를 이 절에 기록한다. 이 문장은 완료 증거가 아니다.
+구현 `935c3085`를 origin/feature/v2-rebuild에 push한 뒤 §15.5에 따라 `ctl.ps1 bot restart --grace 40`을
+실행했다. 구 PID47544는 graceful 종료했고 실제 새 runtime PID19632가 cwd+lock을 단독 소유한다.
+PID37588은 Windows venv launcher 부모이며 두 개의 봇이 아니다. 재기동 전후 보유0·kill_entries0/
+epoch43 및 `.env`/자동매매 의사 파일 hash가 동일하다. 새 archive schema10열이 운영 DB에 생성됐고
+행0은 아직 신규 intent가 발생하지 않았음을 뜻한다. 과거 행 백필 또는 운영 테스트 체결은 만들지 않았다.
+재기동 이후 첫 로그 구간 ERROR/Traceback0, 관측 heartbeat7초·5심볼 depth 동기화를 확인했다.
+
+Desk의 소유 확인된 PID42800을 기존 `--teardown`으로 종료하고 `--ensure`로 갱신했다.
+새 실제 Desk PID51480(부모 launcher28568), 봇 PID19632와 수명 분리. `/api/status`·`/api/trade` 및
+선택 거래 `/api/trade/journal`은 HTTP200, server 서명1이다. 새 목록schema1, open0/closed50,
+선택 거래closed·이벤트114·원본missing·errors0을 확인했다.
+실제 HTTP GET으로5화면×1440/375 총10조합을 렌더해pageerror0·가로overflow0을 확인하고 PNG를 읽었다.
+non-GET·외부 chart CDN은 차단했으므로 이번 검증은 외부 차트가 실제 장착됐다는 증거는 아니다.
+증거 `%TEMP%/decision-desk-deploy-20260910`의 pre/post-restart·log·HTTP·live-ui.json/PNG다.
+
+실제 화면에서는50행과114이벤트의 기본 펼침이 운영 페이지를17,433px로 늘리는 문제가 보였다.
+목록은10건씩 더 보기, 이전 이벤트는 펼침+최근12건 기본 표시, 같은 심볼에서 고유한 ID 앞부분과
+줄바꿈으로 개선했다. 원본 기록을 삭제하거나 API 조회 상한을 줄이지 않았다. 새 bulk25행/22이벤트의
+더 보기·이전 기록 접근, 기존 포커스·모바일25조합을 재검증했다(pageerror0/overflow0).
+관련127tests passed in25.23s. 기존287회귀에 겹치는 수치이므로 더하지 않는다.
+최종 브라우저 fixture 증거 `%TEMP%/desk-journal-20260910-final3`.
