@@ -47,7 +47,7 @@ tags: [crypto, flow_v3, plan, checklist, rebuild, aggressive, selectivity]
   · [검증 결과](../pipeline/results/session_20260910_decision_evidence_desk.md).
 
 - [~] S12 표본 생산·고정 측정 지평·maker 재생/A·B를 일반 계약으로 완성하고 나머지 슬라이스를 의존성 순서대로 수행한다. 전체 목표를 표적 테스트 통과로 축소하지 않는다.
-- [x] Desk 위젯 밀도·상태·반응형 재검수(09-10): GPT Web 이미지 실제 생성·화면 확인. 25라우트×폭 조합 page error/overflow0, 상태60/60·차트56/56, 관련197테스트 통과. funnel740→463px·ops 성능 섹션 y2085→826, KST 자정 fixture 반례도 교정. 실제 외부 차트 iframe과 기존 backend 실행본 import 오류는 별도 미확인/미반영 상태로 보존. [증거](../pipeline/results/session_20260908_s16d_screen_restructure.md).
+- [x] Desk 위젯 밀도·상태·반응형 재검수(09-10): GPT Web 이미지 실제 생성·화면 확인. 25라우트×폭 조합 page error/overflow0, 상태60/60·차트56/56, 관련197테스트 통과. funnel740→463px·ops 성능 섹션 y2085→826, KST 자정 fixture 반례도 교정. 당시 backend import 오류는 후속 재기동으로 교정·실제API 확인됐으며 외부 차트 장착 검증은 별도다. [초기 증거](../pipeline/results/session_20260908_s16d_screen_restructure.md) · [후속 배포](../pipeline/results/session_20260910_decision_evidence_desk.md).
 
 > **이 절이 설계·자료조사의 북극성이자 경계다.** 아래 상세(§설계 철학·§파이프라인·§Phase)와 각 층 `plan.md`은 이 그림을 구체화한 것일 뿐이다. **이 그림 안에서는 자유롭게·풍부하게·창의적으로 발산하라** — 넘지 못하는 선(§8 anti-idea·안전 불변식·env 정책)만 밖이다. 좁은 문자 구현이 아니라 폭넓은 조사와 발산이 기본값이다.
 
