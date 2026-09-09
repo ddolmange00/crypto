@@ -99,7 +99,7 @@ StrategyOpinion:
 |---|---|---|
 | `TREND_CONTINUATION_EXPANSION` ① | 방향 지속·확장 구간에서 비용보다 큰 이동 | B·A5·A6·A·L3·BM1·BM2·BM3·C2 (9) |
 | `STRUCTURE_RECLAIM_FAILED_BREAK` ② | 이탈 후 회복 = 지속 실패 | L1·S·L2·L4·RF1·C1 (6) |
-| `CROSS_SYMBOL_RELATIVE` ③ | BTC/동종 대비 상대 움직임의 후속 정보 | **0** (RS·시장관은 `observe/market_view.py` 기회 배분에만 있고 detector 없음 — S10) |
+| `CROSS_SYMBOL_RELATIVE` ③ | BTC/동종 대비 상대 움직임의 후속 정보 | **0** (RS·시장관은 `observe/market_view.py` 기회 배분에만 있고 detector 없음. **S10(2026-09-09) 이 무기 0 을 유지하기로 측정으로 확정**: RS 순위 IC 는 라이브 지평에서 유의하게 **음수**, lead-lag 는 공통 beta 제거 후 family 보정에서 살아남은 칸 0 — 엣지의 부호도 아직 tilt 계수로 옮기지 못했는데 무기를 세우는 것은 순서가 아니다. [증거](../pipeline/results/session_20260909_s10_rs_vs_leadlag.md)) |
 | `POSITIONING_FUNDING_IMBALANCE` ④ | 과밀 포지션·비용·청산 압력의 조건부 기회 | RF3·RF4·RF6·R (4) |
 | `EXECUTION_RESEARCH` (연구 가설) | 호가 불균형 마이크로 | **0** (집행 개선 근거로만 — S12) |
 

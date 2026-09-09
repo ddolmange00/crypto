@@ -1468,10 +1468,25 @@ def conditional_mu_adjustment(
     worth, and no study in this repo has measured it. Inventing a coefficient here would be a
     hardcoded intuition sitting on the sizing path, so the registered dial
     ``allocation.conditional_tilt_r`` defaults to ``0.0``: the mechanism is wired, tested and ready,
-    and it contributes nothing until the coefficient is MEASURED (S10 — "패밀리 ③ RS vs lead-lag
-    분리 실험" — is the slice that measures exactly this). Zero is not a disabled feature; it is the
-    honest estimate of an unmeasured effect, and it is strictly more information-preserving than the
-    retired rule, which applied an unmeasured coefficient of infinity.
+    and it contributes nothing until the coefficient is MEASURED. Zero is not a disabled feature; it
+    is the honest estimate of an unmeasured effect, and it is strictly more information-preserving
+    than the retired rule, which applied an unmeasured coefficient of infinity.
+
+    S10 MEASURED IT (2026-09-09) AND THE ANSWER WAS "NOT A POSITIVE NUMBER" — the dial stays 0.0.
+    On the 4-symbol archive (BNBUSDT has no dataset; peers=3 instead of the live 4), 40,858 hourly
+    cross-sections over 2021-12-01 ~ 2026-07-30, the RANK branch of this score has a
+    **significantly NEGATIVE** information coefficient at exactly the horizons the live reading uses
+    (``RS_HORIZON_BARS`` = 1 and 4 closed H1 bars): IC(1h) = -0.0347, family-corrected interval
+    [-0.0444, -0.0252]; IC(4h) = -0.0169, [-0.0287, -0.0036] — both entirely below zero at
+    alpha = 0.0125/6 per tail. Read plainly: over this window the strongest-ranked peer tended to
+    UNDER-perform the anchor next hour, so a POSITIVE tilt would have pushed mu the wrong way.
+    The dial is nonetheless left at 0.0 rather than flipped negative, because the SCALE is still
+    unmeasured: the pooled slope's interval covers zero (1h: [-8.0e-05, +2.4e-05] price-fraction per
+    orientation unit) and its unit is a price fraction, while this function's output is in R — the
+    missing denominator is the leg's ``risk_unit_fraction`` (|entry-stop|/entry), which an
+    archive-only study does not carry. Evidence:
+    ``pipeline/results/session_20260909_s10_rs_vs_leadlag.md``; scorer =
+    ``learn/cross_symbol_predictive``; runner = ``scripts/analysis/rs_leadlag_study.py``.
     """
     magnitude = _finite(tilt_r, "tilt_r")
     if magnitude == 0.0:

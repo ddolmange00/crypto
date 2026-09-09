@@ -632,3 +632,10 @@ subset 및 boot fail-closed는 `00_auto_trade/src/auto_trade/scenario/blueprint.
   근본 치료는 monotonic duration(`FieldMeta.received_monotonic` 은 이미 있고
   `observe/quality.py` 가 cache_age 를 그렇게 잰다)이지만 `SymbolSnapshot` 이 프레임의
   `monotonic_now` 를 들고 있지 않아 `observe/models.py` 필드 추가가 선행돼야 한다 — **이월**.
+
+
+## V2 rebuild S10 인수 (2026-09-09)
+
+- [x] RS/lead-lag 연구 경로의 실제 시간축·양측 오류예산·소표본·coverage·실험 계보 교정. 표적 97 passed, S06·S12 통합 전체 7194 passed/1 skipped. 기존 역사 S10-H1 로스터 작업과 다른 재구축 슬라이스다.
+- [ ] 교정된 증거 재측정·R 단위 계수 변환. `conditional_tilt_r=0.0`, INCONCLUSIVE를 유지한다.
+- 근거: [S10 세션](../../pipeline/results/session_20260909_s10_rs_vs_leadlag.md).

@@ -157,7 +157,13 @@ def _is_bankrupt(value: object) -> bool:
     return isinstance(value, float) and math.isinf(value) and value < 0.0
 
 
-def _default_block_length(count: int) -> int:
+def default_block_length(count: int) -> int:
+    """:data:`BLOCK_LENGTH_RULE` 의 유일한 구현 — 다른 모듈도 이 함수를 부른다.
+
+    2026-09-09(S10) 공개: ``learn/cross_symbol_predictive`` 가 같은 순환 블록 규칙으로 구간을
+    내면서 식을 한 벌 더 적으면, 같은 데이터에서 두 개의 다른 블록 길이(= 다른 하한)가 나온다.
+    규칙 문자열과 그 구현은 한 자리에 있어야 그 사고가 구조적으로 불가능하다.
+    """
     return max(1, int(round(count ** (1.0 / 3.0))))
 
 
@@ -255,7 +261,7 @@ def paired_block_bootstrap(
     terminal_verdict, terminal_reason = _bankrupt_verdict(
         bankrupt_a, bankrupt_b, finite_days_b=finite_b, minimum_days=minimum_days
     )
-    resolved_block = block_length if block_length is not None else _default_block_length(count)
+    resolved_block = block_length if block_length is not None else default_block_length(count)
     rule = "explicit" if block_length is not None else BLOCK_LENGTH_RULE
     if count == 0:
         return PairedBlockResult(
@@ -380,6 +386,7 @@ __all__ = [
     "ALTERNATIVE_GREATER",
     "ALTERNATIVE_LESS",
     "BLOCK_LENGTH_RULE",
+    "default_block_length",
     "DEFAULT_ALPHA",
     "DEFAULT_RESAMPLES",
     "PairedBlockRefused",
