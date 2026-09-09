@@ -1,6 +1,6 @@
 ---
 type: session_result
-status: in_progress
+status: complete
 updated: 2026-09-10
 tags: [crypto, desk, ux, pagination, replay, evidence]
 ---
@@ -78,6 +78,32 @@ Hubble read-only 결과, cutoff **2026-09-10 03:11:06 KST**, 최근30 완전종�
 
 ## 배포
 
-미완료. 03:47 KST 사전 RO status: bot PID19632, lockheld, heartbeat19초, kill0/epoch43, 보유1.
+코드 커밋 **ccc5d2c0**, origin/feature/v2-rebuild push 완료. `crypto_desk.py --teardown` → `--ensure`로 Desk만 갱신했다.
+03:47 KST 사전 RO status: bot PID19632, lockheld, heartbeat19초, kill0/epoch43, 보유1.
 status --log-lines 0은 기존 tail 구현이 전체로그를 출력하는 진단 함정이 있어 이후 bounded 양수만 사용한다.
 Desk 갱신과 실제 GET/브라우저 확인 뒤 최종 증거를 추가한다.
+
+
+03:55 KST 사후: bot PID19632/lock 유지, heartbeat29초, kill0/epoch43, 보유1.
+Desk listener PID41184, 바뀐 고정 asset allowlist·페이지/거절 route 실응답 확인.
+`.env`와 autotrade_enabled SHA-256 전후 동일. 봇은 자연 운용 중이므로 원장 mtime 불변을 주장하지 않는다.
+
+최종 실제 Chrome 검증(03:58~03:59 KST): 1440/375px × 8보기 = **16조합**,
+가로 overflow0, page error0, HTTP 오류0. frozen snapshot의 1→2→1 페이지 전환,
+각10행 이하·페이지간 중복0, 보유 BNB 숏 상세·판단/체결 내부 스크롤·모바일뒤로 확인.
+성과의 실제 LWC4차트 장착·동일높이·내부 불필요스크롤 제거를 스크린샷에서 확인했다.
+관측은 `lastWatch.symbol===curSym`의 실제 수신 완료 뒤 공개봉/호가/방향을 확인했다.
+거절원장은50최근risk roots를 반환하며 현재 결과 없는 행은 미측정 그대로다.
+백테스트는 날짜 입력·실제 데이터셋 범위가 표시되며 이 실화면 검증에서 POST/재생 실행은 하지 않았다.
+
+실화면 검증 중 첫2번 probe는 잘못된 canvas 하위 선택자와 모바일에서 숨긴 목록을 visible로 기다려
+중단됐다. 실제 DOM에 맞게 수정한 마지막 실행은 전체 통과했다. 제품 오류를 숨겨 통과시킨 것이 아니다.
+실제 화면에서 발견한 거절 페이지의 옛 `last-child grid-column` 잔재와 브리핑 긴 링크 밑줄은
+CSS로 교정 후 최종16조합 실행에 포함했다.
+
+로그/실화면: `%TEMP%/desk-task-deploy-20260910/live-ui-c.log`, `live-c/result.json`,
+`live-c/briefing-1440.png`, `live-c/trading-performance-1440.png`, `live-c/history-detail-375.png`,
+`live-c/observe-symbol-1440.png`. 최종 JS 경합보강 후 라우트20passed6.69s 재확인.
+
+UI 재구성 요청은 완료했다. S12 실제maker재생/A·B와 S13/S15의 진입/청산 정책 개선,
+기존 S16-c 정기 발화 검증 등은 중앙계획에 남아 있으며, 이번 UI 변경으로 수익성이 개선됐다고 주장하지 않는다.
