@@ -29,6 +29,10 @@ from auto_trade.infra.effect_store import (
     position_identity,
 )
 from auto_trade.infra.ownership import SqliteOwnershipStore
+from auto_trade.infra.passive_measurement_store import (
+    PassiveMeasurementCohort,
+    SqlitePassiveMeasurementStore,
+)
 from auto_trade.infra.scenario_store import (
     INTENT_READY,
     SqliteScenarioStore,
@@ -43,7 +47,7 @@ from auto_trade.risk.models import (
     RiskLimits,
     RiskReservation,
 )
-from auto_trade.scenario.models import PriceBand
+from auto_trade.scenario.models import EntryExecutionPreference, PriceBand
 from auto_trade.strategy.models import Side
 from tests.auto_trade.entry.test_models_idempotency import (
     _cell_key,
@@ -539,6 +543,7 @@ def _build(
     # ``tests/auto_trade/entry/test_execution_policy.py`` 가 잠근다.
     # ``None`` 을 넘기면 소스 미주입 = 미측정 = taker(=AGGRESSIVE_REQUIRED 기본 로스터와 동일).
     passive_statistics=_MEASURED_PASSIVE_STATISTICS,
+    passive_measurement_store=None,
 ):
     path = tmp_path / "entry-exec.sqlite3"
     intent = _intent() if intent is None else intent
@@ -588,6 +593,8 @@ def _build(
         ),
         taker_fee_rate=_TAKER_FEE_RATE,
         latency_adverse_move_bps=_LATENCY_ADVERSE_MOVE_BPS,
+        passive_measurement_store=passive_measurement_store,
+        knowledge_clock=lambda: NOW,
         passive_statistics_source=(
             None
             if passive_statistics is None
@@ -3437,3 +3444,297 @@ def test_the_allocated_r_is_the_approved_sizes_ceiling(tmp_path) -> None:
     assert half[0] == pytest.approx(unbounded[0] / 2.0, rel=1e-6)
     # Dust: the allocation grants an R the economic size floor refuses, so nothing is published.
     assert _approved(consumed_r * 1e-9) is None
+
+
+def _measurable_intent(preference=EntryExecutionPreference.ADAPTIVE):
+    intent = _intent()
+    trigger = _scenario().legs[0].trigger
+    updated = replace(intent, execution_preference=preference, trigger_evidence=replace(
+        intent.trigger_evidence,
+        facts={**intent.trigger_evidence.facts,
+               "trigger_event": trigger.event,
+               "trigger_confirmation": trigger.confirmation,
+               "trigger_timeframe": trigger.timeframe},
+    ))
+    return replace(updated, payload_digest=expected_entry_intent_payload_digest(updated))
+
+
+def test_unmeasured_taker_still_opens_same_approved_maker_measurement(tmp_path):
+    store = SqlitePassiveMeasurementStore(tmp_path / "cost.sqlite3", knowledge_clock=lambda: NOW)
+    harness = _build(tmp_path, intent=_measurable_intent(), passive_measurement_store=store)
+    report = harness.pipeline.run_once(NOW)
+    assert report.intent_errors == () and report.filled == 1
+    assert harness.effect_store.read_passive_order(harness.client_order_id) is None
+    row = store.read(harness.client_order_id)
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    assert row is not None and row.status == "pending"
+    assert row.state.spec.requested_quantity == projection.requested_quantity
+    assert row.state.spec.limit_price == 99.9
+    assert row.state.spec.decision_book.as_of == _deep_book().received_at
+    assert row.state.spec.accepted_at == NOW
+    assert row.state.spec.deadline == NOW + timedelta(seconds=120)
+    assert row.state.spec.provenance == "MODEL"
+    assert row.state.spec.observation_id == harness.client_order_id
+    assert store.samples(row.state.spec.context_key, NOW) == ()
+    harness.pipeline.run_once(NOW + timedelta(seconds=5))
+    assert len(store.revisions(harness.client_order_id)) == 1
+
+
+def test_hard_aggressive_requirement_does_not_open_passive_measurement(tmp_path):
+    store = SqlitePassiveMeasurementStore(tmp_path / "cost.sqlite3", knowledge_clock=lambda: NOW)
+    harness = _build(tmp_path, intent=_measurable_intent(EntryExecutionPreference.AGGRESSIVE_REQUIRED),
+                     passive_measurement_store=store)
+    assert harness.pipeline.run_once(NOW).filled == 1
+    assert store.pending() == ()
+
+
+def test_measurement_context_separates_trigger_side_horizon_and_fee_but_not_strategy(tmp_path):
+    harness = _build(tmp_path, intent=_measurable_intent())
+    pipeline, intent = harness.pipeline, harness.intent
+    context = pipeline._passive_measurement_context(intent)
+    assert context is not None
+    assert pipeline._passive_measurement_context(replace(
+        intent, strategy_id="other", cell_key=replace(intent.cell_key, strategy_id="other")
+    )) == context
+    assert pipeline._passive_measurement_context(replace(
+        intent, side=Side.SHORT, cell_key=replace(intent.cell_key, side=Side.SHORT)
+    )) != context
+    for name in ("trigger_event", "trigger_confirmation", "trigger_timeframe"):
+        changed = replace(intent, trigger_evidence=replace(intent.trigger_evidence,
+            facts={**intent.trigger_evidence.facts, name: "different"}))
+        assert pipeline._passive_measurement_context(changed) != context
+    assert pipeline._passive_measurement_context(_intent()) is None
+    pipeline._maker_fee_rate += 0.0001
+    assert pipeline._passive_measurement_context(intent) != context
+    fee_context = pipeline._passive_measurement_context(intent)
+    pipeline._passive_max_wait_seconds += 1
+    assert pipeline._passive_measurement_context(intent) != fee_context
+
+
+def test_measurement_birth_failure_does_not_interrupt_fill_or_protection(tmp_path, caplog):
+    class UnavailableStore:
+        def sample_cohort(self, context, as_of):
+            return PassiveMeasurementCohort((), ())
+
+        def open(self, spec, *, available_at):
+            raise OSError("test disk failure")
+
+    harness = _build(tmp_path, intent=_measurable_intent(),
+                     passive_measurement_store=UnavailableStore())
+    report = harness.pipeline.run_once(NOW)
+    assert report.filled == 1 and report.intent_errors == ()
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection.protected_quantity == projection.cumulative_filled_quantity
+    assert "passive measurement birth unavailable" in caplog.text
+
+
+def test_common_completed_measurements_feed_real_resolver_and_incremental_fallback_budget(tmp_path):
+    from auto_trade.execute.passive_measurement import PassiveMeasurementSpec
+    from auto_trade.execute.shadow import ShadowBook, ShadowLevel
+    from auto_trade.observe.models import PublicAggregateTrade
+
+    store = SqlitePassiveMeasurementStore(tmp_path / "cost.sqlite3", knowledge_clock=lambda: NOW)
+    harness = _build(tmp_path, intent=_measurable_intent(), passive_measurement_store=store)
+    context = harness.pipeline._passive_measurement_context(harness.intent)
+    start, deadline = NOW - timedelta(seconds=130), NOW - timedelta(seconds=10)
+    original = ShadowBook((ShadowLevel(99.9, 1),), (ShadowLevel(100.1, 1000),), "test-origin", start)
+    completion = replace(original, source_frame_id="test-completion", as_of=deadline)
+    for index in range(7):
+        spec = PassiveMeasurementSpec(
+            observation_id=f"test-cost-root-{index}", symbol="BTCUSDT", side=Side.LONG,
+            requested_quantity=5, limit_price=99.9, accepted_at=start, deadline=deadline,
+            decision_book=original, context_key=context, taker_fee_rate=_TAKER_FEE_RATE,
+            maker_fee_rate=0.0002, latency_adverse_move_bps=_LATENCY_ADVERSE_MOVE_BPS,
+        )
+        store.open(spec, available_at=start)
+        trade = PublicAggregateTrade(
+            symbol="BTCUSDT", aggregate_id=1, first_trade_id=1, last_trade_id=1,
+            price=99.9, quantity=5, event_time=start + timedelta(seconds=1), buyer_is_maker=True,
+        )
+        assert store.advance(spec.observation_id, 0, (trade,), deadline, completion,
+                             available_at=deadline)
+    assert store.samples(context, NOW - timedelta(microseconds=1)) == ()  # commit visibility
+    assert len(store.samples(context, NOW)) == 7
+    assert store.samples(context + ":other", NOW) == ()
+    report = harness.pipeline.run_once(NOW)
+    assert report.intent_errors == () and report.resting == 1
+    row = harness.effect_store.read_passive_order(harness.client_order_id)
+    assert row is not None
+    measurement = store.read(harness.client_order_id)
+    initial = measurement.state.initial_taker_price
+    tiny_budget = replace(row, wait_loss_budget_quote=0.01)
+    assert initial - row.limit_price > tiny_budget.wait_loss_budget_quote
+    assert harness.pipeline._passive_wait_loss_reason(harness.intent, tiny_budget, initial) is None
+    assert harness.pipeline._passive_wait_loss_reason(harness.intent, tiny_budget, initial + 0.02) == "passive_wait_loss_exceeded_budget"
+    restarted = SqlitePassiveMeasurementStore(tmp_path / "cost.sqlite3", knowledge_clock=lambda: NOW)
+    harness.pipeline._passive_measurement_store = restarted
+    assert harness.pipeline._passive_wait_loss_reason(harness.intent, tiny_budget, initial) is None
+    with sqlite3.connect(harness.path) as connection:
+        basis = connection.execute("SELECT execution_cost_basis FROM execution_order_facts WHERE client_order_id=?",
+                                   (harness.client_order_id,)).fetchone()[0]
+    assert "MODEL:paper_queue_model_v1" in basis and "passive_cost_samples=7" in basis
+
+
+def test_sized_cost_comparison_uses_order_quantity_not_feasibility_capacity(tmp_path):
+    from auto_trade.entry.execution_policy import EntryExecutionRoute
+
+    harness = _build(tmp_path, intent=_measurable_intent(),
+        limits=replace(RiskLimits(), round_trip_fee_fraction=0, latency_leg_cost_fraction=0),
+        passive_statistics=PassiveFillStatistics(0.5, 250, 0, 12))
+    pipeline = harness.pipeline
+    pipeline._maker_fee_rate = 0
+    depth = OrderBookSnapshot(
+        last_update_id=1, bids=(BookLevel(99, 100),),
+        asks=(BookLevel(101, 1), BookLevel(103, 100)), received_at=NOW,
+    )
+    small = pipeline._sized_execution_plan(harness.intent, depth, 1, None, NOW)
+    large = pipeline._sized_execution_plan(harness.intent, depth, 2, None, NOW)
+    assert small.comparison.taker_cost_bps == pytest.approx(100)
+    assert small.comparison.expected_maker_cost_bps == pytest.approx(125)
+    assert small.route is EntryExecutionRoute.TAKER
+    assert large.comparison.taker_cost_bps == pytest.approx(200)
+    assert large.comparison.expected_maker_cost_bps == pytest.approx(175)
+    assert large.route is EntryExecutionRoute.PASSIVE_THEN_TAKER
+
+
+@pytest.mark.parametrize("side", [Side.LONG, Side.SHORT], ids=["long", "short"])
+@pytest.mark.parametrize("quantity,taker_bps,maker_bps", [(1.0, 100.0, 125.0), (2.0, 200.0, 175.0)])
+def test_run_once_prices_and_captures_the_final_risk_quantity(
+    tmp_path, monkeypatch, side, quantity, taker_bps, maker_bps,
+):
+    """Real prepare/risk/effects: the second book level changes the selected route."""
+    from auto_trade.execution_costs import PassiveEntrySample
+
+    intent = _measurable_intent()
+    if side is Side.SHORT:
+        mirrored = _short_intent()
+        intent = replace(
+            mirrored, execution_preference=intent.execution_preference,
+            trigger_evidence=intent.trigger_evidence,
+        )
+        intent = replace(intent, payload_digest=expected_entry_intent_payload_digest(intent))
+    depth = OrderBookSnapshot(
+        last_update_id=101,
+        bids=(BookLevel(99, 100),) if side is Side.LONG else (BookLevel(99, 1), BookLevel(97, 100)),
+        asks=(BookLevel(101, 1), BookLevel(103, 100)) if side is Side.LONG else (BookLevel(101, 100),),
+        received_at=NOW,
+    )
+    limit_price, touch = (99.0, 101.0) if side is Side.LONG else (101.0, 99.0)
+    # Supply historical observations only. Their real aggregator yields p=.5,
+    # adverse selection=250 decision-mid bps and zero incremental wait loss.
+    samples = tuple(
+        PassiveEntrySample(
+            client_order_id=f"oracle-{index}", side=side, requested_quantity=2,
+            filled_quantity=1, limit_price=limit_price,
+            worst_markout_bps=-250 * 100 / limit_price,
+            fallback_taker_price=touch, decision_mid_price=100,
+            initial_taker_price=touch, taker_fee_rate=0,
+        )
+        for index in range(12)
+    )
+    measurement_path = tmp_path / "measurements.sqlite3"
+    measurements = SqlitePassiveMeasurementStore(measurement_path, knowledge_clock=lambda: NOW)
+    monkeypatch.setattr(
+        measurements, "sample_cohort", lambda context, as_of: PassiveMeasurementCohort(samples, ()),
+    )
+    harness = _build(
+        tmp_path, intent=intent, edge=_edge(side=side), depth_books=[depth],
+        limits=replace(
+            RiskLimits(), round_trip_fee_fraction=0, latency_leg_cost_fraction=0,
+            max_symbol_notional_fraction=quantity * touch / _portfolio().equity,
+            min_size_fraction_of_intent=0,
+        ),
+        passive_measurement_store=measurements,
+    )
+    pipeline = harness.pipeline
+    pipeline._taker_fee_rate = pipeline._maker_fee_rate = pipeline._latency_adverse_move_bps = 0
+    pipeline._book_source.quote = BookTickerQuote(
+        symbol=intent.symbol, bid_price=99, bid_quantity=depth.bids[0].quantity,
+        ask_price=101, ask_quantity=depth.asks[0].quantity, event_time=NOW,
+    )
+
+    report = pipeline.run_once(NOW)
+
+    assert report.intent_errors == ()
+    assert (report.filled, report.resting) == ((1, 0) if quantity == 1 else (0, 1))
+    # Reopen both durable products so an in-memory plan/measurement cannot pass.
+    with sqlite3.connect(harness.path) as connection:
+        facts = connection.execute(
+            "SELECT order_quantity, order_kind, execution_cost_basis FROM execution_order_facts "
+            "WHERE client_order_id = ?", (harness.client_order_id,),
+        ).fetchone()
+    assert facts is not None
+    assert facts[0] == pytest.approx(quantity)
+    assert facts[1] == ("market" if quantity == 1 else "limit")
+    assert f"taker_cost_bps={taker_bps:.4f}" in facts[2]
+    assert f"expected_maker_cost_bps={maker_bps:.4f}" in facts[2]
+    row = SqlitePassiveMeasurementStore(measurement_path, knowledge_clock=lambda: NOW).read(
+        harness.client_order_id,
+    )
+    assert row is not None
+    spec = row.state.spec
+    assert spec.provenance == "MODEL" and spec.side is side
+    assert spec.requested_quantity == facts[0]
+    assert spec.limit_price == limit_price
+    assert spec.taker_fee_rate == spec.maker_fee_rate == spec.latency_adverse_move_bps == 0
+    assert tuple((level.price, level.quantity) for level in spec.decision_book.bids) == tuple(
+        (level.price, level.quantity) for level in depth.bids
+    )
+    assert tuple((level.price, level.quantity) for level in spec.decision_book.asks) == tuple(
+        (level.price, level.quantity) for level in depth.asks
+    )
+
+
+def test_real_incomplete_measurement_cohort_reaches_taker_order_reason(tmp_path):
+    from auto_trade.execute.passive_measurement import PassiveMeasurementSpec
+    from auto_trade.execute.shadow import ShadowBook, ShadowLevel
+    from auto_trade.observe.models import PublicAggregateTrade
+
+    store = SqlitePassiveMeasurementStore(tmp_path / "cohort.sqlite3", knowledge_clock=lambda: NOW)
+    try:
+        harness = _build(tmp_path, intent=_measurable_intent(), passive_measurement_store=store)
+        pipeline = harness.pipeline
+        context = pipeline._passive_measurement_context(harness.intent)
+        start, deadline = NOW - timedelta(seconds=130), NOW - timedelta(seconds=10)
+        original = ShadowBook(
+            (ShadowLevel(99.9, 1),), (ShadowLevel(100.1, 1000),), "cohort-origin", start,
+        )
+        completion = replace(original, source_frame_id="cohort-full", as_of=deadline)
+        thin = replace(completion, asks=(ShadowLevel(100.1, 0.1),), source_frame_id="cohort-thin")
+        trade = PublicAggregateTrade(
+            symbol="BTCUSDT", aggregate_id=1, first_trade_id=1, last_trade_id=1,
+            price=99.9, quantity=6, event_time=start + timedelta(seconds=1), buyer_is_maker=True,
+        )
+        for index in range(14):
+            spec = PassiveMeasurementSpec(
+                observation_id=f"cohort-{index:02d}", symbol="BTCUSDT", side=Side.LONG,
+                requested_quantity=5, limit_price=99.9, accepted_at=start, deadline=deadline,
+                decision_book=original, context_key=context, taker_fee_rate=_TAKER_FEE_RATE,
+                maker_fee_rate=0.0002, latency_adverse_move_bps=_LATENCY_ADVERSE_MOVE_BPS,
+            )
+            assert store.open(spec, available_at=start)
+            assert store.advance(
+                spec.observation_id, 0, (trade,) if index < 7 else (), deadline,
+                completion if index < 7 else thin, available_at=deadline,
+            )
+        cohort = store.sample_cohort(context, NOW)
+        assert len(cohort.samples) == 7
+        assert cohort.unmeasured_observation_ids == tuple(f"cohort-{index:02d}" for index in range(7, 14))
+        assert store.samples(context, NOW) == ()
+        inputs = pipeline._entry_cost_inputs(harness.intent, 0.0, NOW)
+        assert inputs.statistics is None
+        assert inputs.unmeasured_reason == "passive_measurement_cohort_incomplete=7"
+
+        report = pipeline.run_once(NOW)
+
+        assert report.intent_errors == () and report.filled == 1 and report.resting == 0
+        with sqlite3.connect(harness.path) as connection:
+            kind, basis = connection.execute(
+                "SELECT order_kind, execution_cost_basis FROM execution_order_facts "
+                "WHERE client_order_id = ?", (harness.client_order_id,),
+            ).fetchone()
+        assert kind == "market"
+        assert "passive_measurement_cohort_incomplete=7" in basis
+        assert "expected_maker_cost_bps=unmeasured" in basis
+    finally:
+        store.close()

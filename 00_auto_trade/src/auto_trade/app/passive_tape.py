@@ -1,4 +1,4 @@
-"""Active-maker-only aggTrades tape collector (maker E — 설계 SSOT §② 수집 방식).
+"""Bounded maker-order and independent MODEL-measurement aggTrades collector.
 
 한 tick = working passive 주문을 round-robin 순회하며 각자의 durable cursor 에서
 REST `/fapi/v1/aggTrades` 를 이어 읽고(X7 incremental reducer 로 전진),
@@ -8,7 +8,7 @@ protection·reservation 전이는 entry lane(07 소비자)이 소유한다(mutat
 구조확정 2). 그래서 이 lane 은 reducer-serialize 대상이 아니다: 같은 행을 만지는 entry
 lane 의 cancel/terminal 과는 행 단위 CAS(version)가 직렬화한다.
 
-Poll 대상은 코어 심볼 전수가 아니라 **working maker 가 있는 주문뿐**이다(설계 §②:
+Order poll 대상은 코어 심볼 전수가 아니라 **working maker 가 있는 주문뿐**이다(설계 §②:
 6심볼 상시 poll 은 720 weight/min — active-only 는 평시 0). 페이지 예산이 남긴 backlog
 는 coverage 를 마지막 aggregate 까지만 전진시키고 다음 tick 이 이어받는다(as_of 를
 앞질러 전진시키지 않음 = expiry 를 불완전 tape 로 선언하지 않는 보수 계약).
@@ -17,6 +17,10 @@ tape 무결성 위반(cursor gap·비회귀 위반·24h 초과 복구 등 reduce
 ValueError)은 정상 빈 데이터가 아니라 **UNKNOWN_DATA** 다: 해당 주문을
 ``mark_passive_coverage_conflict`` 로 동결하고(추정 terminal 금지), 같은 심볼의 신규
 risk-increase 는 claim 게이트가 거부한다(``passive_tape_unknown``).
+
+Independent measurements run after orders, under the same lock and request budget,
+even when there are no working orders. Their own durable cursors, fixed deadlines,
+and failures belong only to the measurement store, never the effect/risk store.
 """
 
 from __future__ import annotations
@@ -25,11 +29,12 @@ import logging
 import math
 import threading
 import time
-from dataclasses import dataclass, field
-from datetime import datetime
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional, Protocol, Tuple
 
 from auto_trade.execute.queue_model import PassiveOutcome, advance_passive_fill
+from auto_trade.execute.shadow import ShadowBook, ShadowLevel
 from auto_trade.infra.effect_store import (
     PassiveConflictResolutionAction,
     PassiveOrderRow,
@@ -37,7 +42,10 @@ from auto_trade.infra.effect_store import (
     SqliteEffectStore,
     passive_recovery_proof_digest,
 )
-from auto_trade.observe.models import PublicAggregateTrade
+from auto_trade.infra.passive_measurement_store import (
+    SqlitePassiveMeasurementStore, StoredPassiveMeasurement,
+)
+from auto_trade.observe.models import OrderBookSnapshot, PublicAggregateTrade
 from auto_trade.observe.sources.binance_rest import AGG_TRADES_MAX_LIMIT
 from auto_trade.observe.sources.urllib_transport import DEFAULT_TIMEOUT_SECONDS
 
@@ -62,6 +70,10 @@ class AggTradesSource(Protocol):
     ) -> Tuple[PublicAggregateTrade, ...]: ...
 
 
+class MeasurementBookSource(Protocol):
+    def depth(self, symbol: str, limit: int) -> OrderBookSnapshot: ...
+
+
 @dataclass(frozen=True)
 class PassiveTapeReport:
     """한 collect tick 의 구조화 결과 (관측 전용 — 어떤 판정도 이 리포트를 읽지 않는다)."""
@@ -76,6 +88,15 @@ class PassiveTapeReport:
     deadline_deferred: int = 0
     overlap_skipped: int = 0
     errors: Tuple[Tuple[str, str], ...] = field(default=())
+    polled_measurements: int = 0
+    measurement_pages_fetched: int = 0
+    measurement_books_fetched: int = 0
+    measurement_advanced: int = 0
+    measurement_completed: int = 0
+    measurement_unmeasured: int = 0
+    measurement_deferred: int = 0
+    measurement_cas_misses: int = 0
+    measurement_errors: Tuple[Tuple[str, str], ...] = field(default=())
 
 
 class PassiveTapeCollector:
@@ -89,6 +110,9 @@ class PassiveTapeCollector:
         max_pages_per_order: int = _MAX_PAGES_PER_ORDER,
         request_timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
         monotonic: Callable[[], float] = time.monotonic,
+        measurement_store: SqlitePassiveMeasurementStore | None = None,
+        book_source: MeasurementBookSource | None = None,
+        knowledge_clock: Callable[[], datetime] | None = None,
     ) -> None:
         if max_pages_per_order < 1:
             raise ValueError("max_pages_per_order must be positive")
@@ -102,8 +126,12 @@ class PassiveTapeCollector:
         self._max_pages = max_pages_per_order
         self._request_timeout_seconds = float(request_timeout_seconds)
         self._monotonic = monotonic
+        self._measurement_store = measurement_store
+        self._book_source = book_source
+        self._knowledge_clock = knowledge_clock or (lambda: datetime.now(timezone.utc))
         self._run_lock = threading.Lock()
         self._next_order_index = 0
+        self._last_measurement_id: str | None = None
 
     def collect_once(
         self, now: datetime, deadline_monotonic: Optional[float] = None
@@ -125,6 +153,27 @@ class PassiveTapeCollector:
             raise ValueError("now must be timezone-aware")
         if deadline_monotonic is not None and not math.isfinite(deadline_monotonic):
             raise ValueError("deadline_monotonic must be finite when provided")
+        measurement_rows = ()
+        measurement_errors = ()
+        if self._measurement_store is not None:
+            try:
+                measurement_rows = self._measurement_store.pending()
+            except Exception as exc:
+                measurement_errors = (("pending", f"{type(exc).__name__}: {exc}"),)
+        order_deadline = deadline_monotonic
+        if (measurement_rows and deadline_monotonic is not None
+                and self._monotonic() + 2 * self._request_timeout_seconds <= deadline_monotonic):
+            # Orders still go first. When at least two requests fit, reserve one
+            # measurement request so continuously working makers cannot consume
+            # the entire lane every tick. Each population rotates independently.
+            order_deadline -= self._request_timeout_seconds
+        report = self._collect_orders(now, order_deadline)
+        report = replace(report, measurement_errors=measurement_errors)
+        return self._collect_measurements(report, measurement_rows, now, deadline_monotonic)
+
+    def _collect_orders(
+        self, now: datetime, deadline_monotonic: Optional[float]
+    ) -> PassiveTapeReport:
         raw_rows = self._effect_store.working_passive_orders()
         if not raw_rows:
             return PassiveTapeReport()
@@ -220,6 +269,201 @@ class PassiveTapeCollector:
             deadline_deferred=deadline_deferred,
             errors=tuple(errors),
         )
+
+    def _collect_measurements(
+        self, report: PassiveTapeReport, rows: tuple[StoredPassiveMeasurement, ...], now: datetime,
+        deadline_monotonic: Optional[float],
+    ) -> PassiveTapeReport:
+        if not rows:
+            return report
+        # Identity rather than an array index preserves fairness when completed
+        # rows disappear or new candidates arrive between ticks.
+        rows = tuple(sorted(rows, key=lambda row: row.state.spec.observation_id))
+        start = next((i for i, row in enumerate(rows) if self._last_measurement_id is None
+                      or row.state.spec.observation_id > self._last_measurement_id), 0)
+        rows = rows[start:] + rows[:start]
+        pages = books = advanced = completed = unmeasured = deferred = cas_misses = 0
+        errors: list[Tuple[str, str]] = []
+        for index, row in enumerate(rows):
+            if not self._request_fits(deadline_monotonic):
+                deferred += len(rows) - index
+                break
+            self._last_measurement_id = row.state.spec.observation_id
+            outcome = self._drive_measurement(row, now, deadline_monotonic)
+            pages += outcome.pages
+            books += outcome.books
+            advanced += outcome.advanced
+            completed += outcome.completed
+            unmeasured += outcome.unmeasured
+            deferred += outcome.deferred
+            cas_misses += outcome.cas_miss
+            if outcome.error is not None:
+                errors.append((row.state.spec.observation_id, outcome.error))
+        return replace(
+            report, polled_measurements=len(rows), measurement_pages_fetched=pages,
+            measurement_books_fetched=books, measurement_advanced=advanced,
+            measurement_completed=completed, measurement_unmeasured=unmeasured,
+            measurement_deferred=deferred, measurement_cas_misses=cas_misses,
+            measurement_errors=tuple(errors),
+        )
+
+    @dataclass
+    class _MeasurementOutcome:
+        pages: int = 0
+        books: int = 0
+        advanced: int = 0
+        completed: int = 0
+        unmeasured: int = 0
+        deferred: int = 0
+        cas_miss: int = 0
+        error: str | None = None
+
+    def _measurement_clock(self, *boundaries: datetime) -> datetime:
+        instant = self._knowledge_clock()
+        if not isinstance(instant, datetime) or instant.tzinfo is None or instant.utcoffset() is None:
+            raise ValueError("knowledge_clock must return a timezone-aware datetime")
+        return max(instant, *boundaries)
+
+    @staticmethod
+    def _completion_book(symbol: str, depth: OrderBookSnapshot) -> ShadowBook:
+        if depth.received_at is None:
+            raise ValueError("measurement depth requires its actual received_at")
+        return ShadowBook(
+            bids=tuple(ShadowLevel(level.price, level.quantity) for level in depth.bids),
+            asks=tuple(ShadowLevel(level.price, level.quantity) for level in depth.asks),
+            source_frame_id=f"depth:{symbol}:{depth.last_update_id}:{depth.received_at.isoformat()}",
+            as_of=depth.received_at,
+        )
+
+    @staticmethod
+    def _measurement_needs_tape(row: StoredPassiveMeasurement) -> bool:
+        state = row.state
+        # A contiguous event strictly beyond the inclusive cutoff proves the
+        # entire horizon even on a full page. At equality the durable completeness
+        # flag distinguishes a short/empty poll from an inclusive full-page tail.
+        return not (
+            state.coverage_as_of > state.spec.deadline
+            or (state.coverage_as_of == state.spec.deadline
+                and row.coverage_complete)
+        )
+
+    def _drive_measurement(
+        self, row: StoredPassiveMeasurement, now: datetime,
+        deadline_monotonic: Optional[float],
+    ) -> _MeasurementOutcome:
+        outcome = self._MeasurementOutcome()
+        store = self._measurement_store
+        spec = row.state.spec
+        observed_at = now
+
+        def advance(batch, as_of, *, book=None, coverage_complete=True):
+            nonlocal row, observed_at
+            boundaries = [now, as_of, observed_at]
+            if row.available_at is not None:
+                boundaries.append(row.available_at)
+            if book is not None:
+                boundaries.append(book.as_of)
+            for aggregate in batch:
+                boundaries.append(aggregate.event_time)
+                if aggregate.available_at is not None:
+                    boundaries.append(aggregate.available_at)
+            observed_at = self._measurement_clock(*boundaries)
+            if not store.advance(
+                spec.observation_id, row.version, batch, as_of, book,
+                available_at=observed_at, evaluation_at=observed_at,
+                coverage_complete=coverage_complete,
+            ):
+                outcome.cas_miss += 1
+                return False
+            outcome.advanced += 1
+            current = store.read(spec.observation_id)
+            if current is None or current.version != row.version + 1:
+                # Another collector won after our successful commit. Never
+                # consume another page using an unowned/version-guessed cursor.
+                outcome.cas_miss += 1
+                return False
+            row = current
+            outcome.completed += int(row.status == "completed")
+            outcome.unmeasured += int(row.status in ("unmeasured", "failed"))
+            return row.status == "pending"
+
+        try:
+            observed_at = self._measurement_clock(now, row.as_of)
+            if self._measurement_needs_tape(row) and (
+                observed_at - row.state.coverage_as_of > timedelta(hours=24)
+            ):
+                raise ValueError("aggregate tape recovery exceeds 24h")
+            # Capture and CAS the first actual postdeadline book BEFORE chasing
+            # a backlog. Staging it independently survives page failure/restart.
+            if (observed_at >= spec.deadline and row.completion_book is None
+                    and row.state.tape_state.filled_quantity < spec.requested_quantity
+                    and self._book_source is not None):
+                if not self._request_fits(deadline_monotonic):
+                    outcome.deferred = 1
+                    return outcome
+                depth = self._book_source.depth(spec.symbol, 100)
+                outcome.books += 1
+                book = self._completion_book(spec.symbol, depth)
+                observed_at = self._measurement_clock(observed_at, book.as_of)
+                if book.as_of < spec.deadline:
+                    outcome.deferred = 1
+                    outcome.error = "completion depth predates the original measurement deadline"
+                    return outcome
+                if not advance(
+                    (), row.state.coverage_as_of, book=book,
+                    coverage_complete=not self._measurement_needs_tape(row),
+                ):
+                    return outcome
+
+            for _ in range(self._max_pages):
+                if not self._measurement_needs_tape(row):
+                    # Tape beyond the original cutoff is irrelevant. Once its
+                    # completeness is proven, evaluate the retained depth without
+                    # requesting more trades just to reach its receive timestamp.
+                    if row.completion_book is None and (
+                        row.state.tape_state.filled_quantity < spec.requested_quantity
+                    ):
+                        outcome.deferred = 1
+                        return outcome
+                    # The book has its own receipt/evaluation clock; an empty
+                    # advance cannot extend the already proven tape watermark.
+                    advance((), row.state.coverage_as_of)
+                    return outcome
+                if not self._request_fits(deadline_monotonic):
+                    outcome.deferred = 1
+                    return outcome
+                request_at = self._measurement_clock(now, observed_at)
+                cursor = row.state.tape_state.last_aggregate_id
+                batch = (
+                    self._source.agg_trades(spec.symbol, start_time=spec.accepted_at)
+                    if cursor is None else
+                    self._source.agg_trades(spec.symbol, from_id=cursor + 1)
+                )
+                outcome.pages += 1
+                full_page = len(batch) >= AGG_TRADES_MAX_LIMIT
+                as_of = batch[-1].event_time if full_page else max(
+                    request_at, batch[-1].event_time if batch else request_at,
+                )
+                as_of = max(row.state.coverage_as_of, as_of)
+                if not advance(batch, as_of, coverage_complete=not full_page):
+                    return outcome
+                if not full_page:
+                    outcome.deferred = int(row.state.coverage_as_of >= spec.deadline)
+                    return outcome
+            outcome.deferred = 1  # bounded pages left a durable continuation
+            return outcome
+        except Exception as exc:
+            outcome.error = f"{type(exc).__name__}: {exc}"
+            try:
+                available_at = self._measurement_clock(now, observed_at, row.as_of)
+                freeze = store.mark_unmeasured if isinstance(exc, ValueError) else store.fail
+                if freeze(spec.observation_id, row.version, outcome.error[:200], available_at=available_at):
+                    outcome.unmeasured += 1
+                else:
+                    outcome.cas_miss += 1
+            except Exception as freeze_error:
+                outcome.error += f"; freeze failed: {type(freeze_error).__name__}: {freeze_error}"
+            return outcome
 
     def _request_fits(self, deadline_monotonic: Optional[float]) -> bool:
         return (

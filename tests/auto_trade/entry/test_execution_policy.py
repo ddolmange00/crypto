@@ -28,9 +28,11 @@ from auto_trade.execution_costs import (
     EntryExecutionCostComparison,
     PassiveFillStatistics,
     RoundTripCostRates,
+    compare_entry_execution_cost,
 )
 from auto_trade.scenario.models import EntryExecutionPreference, PriceBand
 from auto_trade.strategy.models import Side
+from auto_trade.execute.shadow import ShadowBook, ShadowLevel, simulate_aggressive_fill
 
 NOW = datetime(2026, 8, 5, 12, 0, tzinfo=timezone.utc)
 FAR_EXPIRY = NOW + timedelta(minutes=15)
@@ -184,6 +186,27 @@ def test_unmeasured_maker_terms_route_taker_and_say_so():
     assert "unmeasured:taker_impact_quote" in plan.comparison.basis
 
 
+def test_measurement_candidate_is_independent_of_selected_route():
+    quote = dict(bid_price=99.5, ask_price=100.5)
+    plans = (
+        _resolve(**quote, cost_inputs=None),
+        _resolve(**quote, cost_inputs=_inputs(statistics=False)),
+        _resolve(**quote, cost_inputs=_inputs(statistics=_statistics(fill=0.1, wait=500))),
+        _resolve(**quote),
+    )
+    assert [plan.route for plan in plans] == [
+        EntryExecutionRoute.TAKER,
+        EntryExecutionRoute.TAKER,
+        EntryExecutionRoute.TAKER,
+        EntryExecutionRoute.PASSIVE_THEN_TAKER,
+    ]
+    candidate = plans[-1].passive_candidate
+    assert candidate is not None
+    assert candidate.limit_price == 99.5
+    assert candidate.max_wait_seconds == DEFAULT_PASSIVE_MAX_WAIT_SECONDS
+    assert all(plan.passive_candidate == candidate for plan in plans)
+
+
 def test_wait_loss_above_saving_routes_taker():
     # (a) 기다려 아끼는 것보다 기다리다 잃는 것이 크면 taker.
     plan = _resolve(
@@ -226,6 +249,29 @@ def test_measured_impact_makes_the_taker_leg_more_expensive():
     with_impact = _resolve(cost_inputs=_inputs(impact=0.05)).comparison
     assert with_impact.taker_cost_bps > without.taker_cost_bps
     assert with_impact.saving_bps > without.saving_bps
+
+
+@pytest.mark.parametrize("side", [Side.LONG, Side.SHORT])
+def test_comparison_applies_fee_and_latency_to_full_depth_vwap_like_x6(side):
+    book = ShadowBook(
+        bids=(ShadowLevel(99, 1), ShadowLevel(97, 1)),
+        asks=(ShadowLevel(101, 1), ShadowLevel(103, 1)),
+        source_frame_id="two-level-test", as_of=NOW,
+    )
+    fill = simulate_aggressive_fill(
+        side=side, requested_quantity=2, reference_price=100, book=book,
+        accepted_at=NOW, taker_fee_rate=0.01, latency_adverse_move_bps=100,
+    )
+    comparison = compare_entry_execution_cost(
+        side=side, bid_price=99, ask_price=101,
+        limit_price=99 if side is Side.LONG else 101,
+        rates=RoundTripCostRates(0.01, 0.01), maker_fee_leg_fraction=0,
+        taker_impact_quote=1, statistics=_statistics(fill=1, adverse=504, wait=0),
+    )
+    direction = 1 if side is Side.LONG else -1
+    actual_cost = direction * (fill.average_fill_price - 100) + fill.fee_quote / 2
+    assert comparison.taker_cost_bps == pytest.approx(actual_cost / 100 * 10000)
+    assert comparison.passive_is_cheaper == (comparison.expected_maker_cost_bps < actual_cost / 100 * 10000)
 
 
 def test_declaration_only_breaks_the_exact_tie():
@@ -285,3 +331,4 @@ def test_hard_refusals_precede_the_cost_comparison():
         assert plan.route is EntryExecutionRoute.TAKER, overrides
         assert plan.reasons == (reason,)
         assert plan.comparison is None, overrides
+        assert plan.passive_candidate is None, overrides

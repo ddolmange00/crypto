@@ -133,6 +133,11 @@ def test_build_runtime_assembles_every_port(tmp_path) -> None:
     assert assembled.watch_disposition_store is not None
     assert assembled.ticks._watch_disposition_store is assembled.watch_disposition_store
     assert callable(getattr(assembled.source, "live_quote_mid", None))
+    cost_store = assembled.passive_measurement_store
+    assert cost_store is not None
+    assert assembled.ticks._entry_pipeline._passive_measurement_store is cost_store
+    assert assembled.ticks._entry_pipeline._passive_statistics_source is None
+    assert assembled.ticks._passive_tape_collector._measurement_store is cost_store
 
 
 def test_fee_co_injection_is_the_real_path(tmp_path) -> None:

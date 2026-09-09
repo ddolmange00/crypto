@@ -1135,7 +1135,8 @@ def test_review_exact_drift_case_uses_original_quote_budget_without_fresh_statis
     )
     realized_bps = (taker_price - row.limit_price) / row.limit_price * 10000.0
     assert row.wait_loss_budget_quote == pytest.approx(88.034002 * 100.0 / 10000.0)
-    assert widened.wait_loss_budget_bps == pytest.approx(487.364378, rel=1e-8)
+    # Fees/latency apply to depth VWAP, including the impact cross-terms.
+    assert widened.wait_loss_budget_bps == pytest.approx(487.3667807942526, rel=1e-8)
     assert realized_bps == pytest.approx(121.132132, rel=1e-8)
     assert realized_bps < widened.wait_loss_budget_bps  # The former moving-budget test admitted it.
     assert harness.effect_store.advance_passive_order(

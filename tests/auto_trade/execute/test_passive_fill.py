@@ -198,3 +198,30 @@ def test_short_side_symmetry_buyer_taker_consumes_the_ask_queue():
     )
     assert advanced.state.effective_queue_remaining == 0.0
     assert advanced.delta_filled_quantity == pytest.approx(2.0)
+
+
+@pytest.mark.parametrize("side", (Side.LONG, Side.SHORT))
+@pytest.mark.parametrize("partition", ((1, 1, 1), (1, 2), (2, 1), (3,)))
+def test_full_fill_and_markout_are_invariant_to_poll_partition(side, partition):
+    initial = PassiveTapeState(0.0, 0.0, None, None, None)
+    adverse = 99.0 if side is Side.LONG else 101.0
+    tape = (
+        _agg(10, 100.0, 2.0, 1, seller_taker=side is Side.LONG),
+        _agg(11, adverse, 1.0, 2, seller_taker=side is Side.SHORT),
+        _agg(12, 100.0, 1.0, 3, seller_taker=side is Side.SHORT),
+    )
+    expected = _advance(initial, tape, as_of_s=4, deadline_s=4, side=side)
+    state, cursor, total_fill = initial, 0, 0.0
+    for width in partition:
+        chunk = tape[cursor:cursor + width]
+        actual = _advance(state, chunk, as_of_s=cursor + width, deadline_s=4, side=side)
+        cursor += width
+        total_fill += actual.delta_filled_quantity
+        state = actual.state
+    # Measurement ends after the order filled, with no further trades.
+    final = _advance(state, (), as_of_s=5, deadline_s=4, side=side)
+    assert total_fill == pytest.approx(2.0)
+    assert final.delta_filled_quantity == 0.0
+    assert final.outcome is expected.outcome is PassiveOutcome.FILLED
+    assert final.state == expected.state
+    assert final.state.worst_markout_bps == pytest.approx(-100.0)

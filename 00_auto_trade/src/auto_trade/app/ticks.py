@@ -917,7 +917,7 @@ class RuntimeTicks:
         No-op when the collector is unwired (직접 조립 하니스). REST GET 이 있으므로 executor
         로 내리고(clock/calibration 패턴), **reducer 락을 잡지 않는다** — 이 lane 은 passive
         큐 상태 축만 CAS 로 만지며 체결 사실 기록(record_execution)은 entry lane 소유다.
-        평시(working maker 0)는 sqlite 1회 조회의 즉시 반환이다. 결정 시계는 다른 레인과
+        working 주문과 미완료 MODEL 비용 측정을 같은 수집 예산으로 처리한다. 결정 시계는 다른 레인과
         동일한 exchange-보정 벽시계(_wall_now) — accepted_at/deadline 과 한 타임라인.
         """
         collector = self._passive_tape_collector
@@ -955,6 +955,17 @@ class RuntimeTicks:
                 "passive tape tick: %d coverage conflict(s) frozen — same-symbol risk "
                 "increases are blocked until resolved",
                 report.conflicts,
+            )
+        if report.measurement_completed or report.measurement_unmeasured:
+            logger.info(
+                "passive MODEL cost measurement: completed=%d unmeasured=%d pending_polled=%d",
+                report.measurement_completed, report.measurement_unmeasured,
+                report.polled_measurements,
+            )
+        if report.measurement_errors:
+            logger.warning(
+                "passive MODEL cost measurement unavailable: %s",
+                "; ".join(f"{root}: {err}" for root, err in report.measurement_errors[:5]),
             )
 
     async def exit_review_tick(self, tick: TickContext) -> None:

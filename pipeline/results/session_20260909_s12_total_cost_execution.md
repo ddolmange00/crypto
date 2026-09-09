@@ -379,3 +379,118 @@ PHASE·CHECKLIST·중앙 PLAN·소유 layer plan을 같은 증거로 동기화�
 S06·S10·S12 구현의 인수·결함 교정·통합 회귀이며 세 슬라이스 전체 완료가 아니다. 다음 구현
 커서는 `07_execute/plan.md`의 S12 공통 표본 생산/측정 완료 계약이다. S10의 미측정 R 단위
 계수와 S06의 나머지 가속은 각 소유 plan에 유지한다.
+
+## 13. 공통 MODEL 측정 배선 (09-09~09-10 KST 후속, 통합 검증 반영)
+
+대표님 후속 지시의 전체 범위는 S01~S18와 Desk 실화면 검수다. 이번 변경은 S12의 공통
+측정 계약이며 S12 전체나 봇 목표 달성으로 간주하지 않는다. 이전 §12의 7194개 전체 회귀는
+이 후속 변경 **이전** 트리의 증거다. 새 전체 회귀는 통합 검수 후 별도 기록한다.
+
+- `execute/passive_measurement.py`: `paper_queue_model_v1`, provenance `MODEL`.
+  최초 depth·승인 수량·join 가격·taker 기준값·요율·120초 기본 지평을 불변 spec으로 보존한다.
+  전량 체결 뒤에도 지평까지 markout을 수집하며, 실제 체결/수익/edge 원장에 기록하지 않는다.
+- `infra/passive_measurement_store.py`: root별 immutable spec, CAS와 원시 tape/book/revision,
+  최초 postdeadline book 고정, 실제 UTC 마이크로초 및 post-COMMIT visibility를 보존한다.
+  빈/밀린 page는 coverage와 receipt/evaluation을 구분하며 inclusive deadline의 full-page tail을
+  완결로 오인하지 않는다. 미측정·실패·정상 종결은 명시적이고 종결 뒤 변경은 거부한다.
+- `entry/watcher.py`가 실제 trigger event/confirmation/timeframe을 intent facts로 운반한다.
+  선택 방식과 관계없는 `PassiveExecutionCandidate` → 최종 승인 직후 측정 birth → 기존 collector
+  → 조건이 같은 완료 표본 → 비용 비교의 경로를 연결했다. 옛 intent의 트리거를 추측하지 않는다.
+- AS는 체결량, wait는 잔량 가중이며 최초 decision mid로 정규화한다. wait는 최초 full-quantity
+  taker VWAP 대비 추가 가격/수수료만 잰다. fallback도 같은 최초 기준값과 영속 예산을 사용한다.
+  모델 버전·context digest·표본 수를 기존 주문의 `execution_cost_basis`에 기록한다.
+- `app/ticks.py`는 완료·미측정·오류 보고를 소비한다. 별도 주문 경로나 runtime 토글은 만들지 않았다.
+
+### 검수에서 실제 보완한 항목
+
+| 항목 | 재현 및 반영 |
+|---|---|
+| X7 전량 체결 종결 회귀 | 후속 빈 poll에서 FILLED가 EXPIRED로 바뀌던 롱/숏×분할 8개 반례 → 관련 23 passed. |
+| 미세 수량 반올림 | X7의 1e-9 snap이 관측 거래량보다 많이 채운 경우 MODEL 측정을 `passive_quantity_unmeasured`로 종결. X6도 깊이·전량·유한값을 확인. |
+| codec 값 변조 | 보존한 book과 불일치하는 양수 initial/fallback VWAP가 복원되던 2개 반례 → from_dict에서 X6 원입력 재검증. |
+| 수수료·지연의 impact 곱항 | bid99/ask101, VWAP102에서 LONG 비교403.01bps vs X6 405.02bps 불일치. SHORT도 반대 부호 오차. touch가 아닌 전체 VWAP에 비용 적용, 양방향 반례 통과. |
+| 늦은 호가와 tape 시각 혼동 | tape coverage20, book receipt30, deadline10의 경우 coverage를30으로 발명하지 않음. pure book 검증은 evaluation 시각, markout은 실제 coverage/지평으로 분리. |
+| SQLite 비정수 clock | INTEGER 열에 REAL1.5가 들어간 손상 반례 6개 → 모든 PIT clock에 typeof(integer) 검사. |
+| 비교 수량과 승인 수량 불일치 | capacity용 q2의 T200/M175로 maker를 고르지만 승인 q1은 T100/M125인 반례. entry service의 순수 risk preview 수량으로 경로를 계산하고 전체 risk를 재검한 뒤 저장. 수량 동일성 assert, effect 이전 callback·불법 resting 경로 재거부 3개 테스트 통과. |
+| collector 실제 기본 예산 | 기존15초와 요청8초에서 두 집단 슬롯 예약이 발동하지 않음. 17초로 보완 후 요청 7.1/8초 + DB 시간 조건에서 주문 우선·양쪽 전진·비중첩 cadence 검증. |
+| 평가불가 후보 제외 편향 | 7전량체결+7thin residual에서 7건만 반환(p=1)하는 반례를 1 failed로 재현. 시점상 알려진 성숙 후보의 latest-visible revision을 조회하고 결측 ID를 유지. 하나라도 필요 비용 미측정이면 비교 미측정과 원장 사유, 진입은 taker. 미래 완료/실패가 과거 pending을 지우지 않는 경계 포함. |
+
+### 실행 증거와 역할
+
+- pure Faraday + 독립 Pascal: 5개 소유 파일. 최초226 passed; codec 반례 채택. comparator는 lead가
+  수정했다. store Planck + 독립 Linnaeus: 소유2파일 **47 passed**, 숫자 clock 손상 발견을 채택했다.
+- collector Wegener: 기존 수집 lane에 별도 측정 cursor·공유 예산·첫 book 보존을 연결. 실제 기본
+  예산 문제를 safety reviewer Dewey가 추가 발견해 수정했고 최종 관련 **157 passed in5.72s**.
+- lead: producer/consumer/bootstrap/tick 연결, 수량/비용/시계 경계 반례와 통합.
+  `tests/auto_trade/{app,entry,execute,infra,learn}` 표적13파일 **543 passed in39.54s**.
+  이후 sized resolver 교정의 entry/service/passive lifecycle **149 passed in17.92s**,
+  q1/q2·effect 이전 확정·최종 risk 재검 반례 **3 passed**.
+  각 실행은 `-B -X utf8 -p no:cacheprovider -o addopts=''`와 OS TEMP의 고유 basetemp를 사용했다.
+- Beauvoir quant/QA: 수량 재배선 정적 해소, 실제 consumer 테스트 부족과 평가불가 제외 편향을
+  채택. Mill이 `run_once→prepare→저장 주문→MODEL spec` LONG/SHORT × q1/q2, real cohort와
+  final DENY/callback 예외의 실제 capture/effect/reservation 경계를 보강해 추가9건 및 관련
+  **139 passed in17.83s**. service/risk를 모킹하지 않고 과거 비용 입력만 주입했다.
+- cohort 수정 뒤 저장소·pure **98 passed in1.98s**, 추가 horizon/history/context 검증을 포함한
+  store/entry policy/entry pipeline **173 passed in13.31s**. all-history 동일 context에서 영구
+  미측정 한 건이 비교를 계속 미측정으로 남기는 제한은 명시하며 임의 망각 창을 만들지 않았다.
+- Dewey safety/PIT 최종 정적 재검수: 신규 S0/S1 후보0, 수량·예산·선택편향 수정 해소. 정적
+  검수를 독립 실행 검증으로 기록하지 않는다. 각 역할은 소유 파일을 동결하고 종료했다.
+- 로컬 Gemma4:12b에 계약과 실제 함수 발췌를 각각 전달했다. 계약 반례는 지평 이전 소비를
+  가정해 실제 PIT 필터와 충돌하므로 기각. 코드 답변은 구조 설명과 존재하지 않는 `REF_bps`를
+  포함해 유효 sign-off로 쓰지 않는다. 원문은 OS TEMP의 `crypto-s12-gemma-*-20260910.json`.
+- GPT Web 실제 [위젯 이미지 생성](https://chatgpt.com/c/6aa16e93-a218-83e8-9a85-4aefd900f103)
+  완료를 화면으로 확인했다. 촘촘한 표와 짧은 빈 상태 안내를 참고하며 글자 크기를 그대로
+  복제하지 않는다. Desk 수정/실화면 검수 증거는 기존 S16-d 세션에 누적한다.
+
+### GPT Web 후속 경합 반례 대조 (09-10)
+
+[실제 GPT Web 정적 계약 검수](https://chatgpt.com/c/6aa17b4d-75cc-83ee-b407-13477cf793a8)는
+seal 시각 기록과 seal COMMIT 사이 read-only 조회의 동일 cutoff 결과가 사후 바뀌는 반례를
+제시했다. lead는 실제 SQLite 연결 두 개와 지연 COMMIT으로 재현했다. 원본 revision COMMIT10,
+seal clock12, seal COMMIT14, cutoff13에서 read-only는 COMMIT 전에 미측정1, 뒤에 완료1이다.
+반면 운영의 writable `sample_cohort`는 SELECT 전에 `_seal_visibility`의 `BEGIN IMMEDIATE`를
+거쳐 COMMIT까지 대기하며 같은 cutoff에서 완료1을 반환했다. 원본 자료도10에 이미 COMMIT됐다.
+따라서 미래정보 유입/운영 비용 결정 오염이라는 판정은 이 반례로 입증되지 않았다. **채택한 제한:**
+동시 seal 중 read-only 결과는 보수적 미완결일 수 있고, 당시 실제 조회 결과까지 정확히 재현하려면
+당시 revision 집합의 witness가 필요하다. 현재 `visible_at`을 SQLite seal-COMMIT의 정확한 물리
+시각으로 표현하지 않는다. 후속 재생 계약에서 이 차이를 유지한다.
+원본 probe는 `%TEMP%/s12-seal-commit-review.py`, 실행 증거는
+`%TEMP%/s12-seal-commit-review-_j3entix/result.json`이다. 테스트용 SQLite 외에는 쓰지 않았으며
+source 수정 없이 실제 writable/read-only 경로의 차이를 확인했다.
+GPT Web에 실제 writable 함수 경로와 재현 결과를 다시 전달했다. 후속 판정은 추가 S0/S1
+미입증이며 처음 반례의 범위를 read-only 동일-cutoff 재현성 제한으로 좁혔다. 이 검수는 발췌한
+계약의 정적 검수이고 전체 코드 검수나 독립 테스트 실행을 대신하지 않는다.
+
+### 실제 재생 잔여
+
+실제 archive aggTrades/captured book을 existing loader/transport/driver로 연결하고 같은 시계·
+자본에서 maker/taker 재생을 실행해야 한다. 현재 아카이브에는 aggTrades 등록이 없으며 모델북
+기존 재생을 실제 maker 체결 증거로 바꿔 쓰지 않는다. S06·S10 잔여와 S11·S13~S18은 중앙 PLAN에
+유지한다. 이번 후속에서 운영 봇/collector 재기동·운영 데이터·`.env` 변경은 하지 않았다.
+
+
+## 14. 후속 통합 회귀 확정 (2026-09-10 00:52 KST)
+
+모든 작성자의 source/test 변경을 동결한 뒤 프로젝트 `.venv/Scripts/python.exe`로 실행했다.
+
+```powershell
+.\.venv\Scripts\python.exe -B -X utf8 -m pytest -o addopts='' -q -p no:cacheprovider tests/auto_trade tests/test_crypto_desk.py tests/test_daily_self_review.py tests/test_desk_route_contract.py tests/test_desk_direction_axes.py tests/test_desk_time_axis.py tests/test_desk_active_plans.py --basetemp "$env:TEMP\crypto-s12-integration-20260910-final\pytest"
+```
+
+**7462 passed, 1 skipped in 782.86s, exit0.** `PYTHONDONTWRITEBYTECODE=1` 및 고유 OS TEMP를
+사용했다. source/test/UI 671파일 SHA256을 실행 전후 비교해 변경·추가·삭제0을 확인했다.
+증거는 `%TEMP%/crypto-s12-integration-20260910-final/`의 `pytest.log`, `result.json`,
+`source-before.json`, `source-after.json`이다. 첫 시스템 Python 실행은 환경 선택 오류와 메모리
+압박을 확인해8%에서 중단했으며 통과 증거로 쓰지 않는다. 그 로그는 별도 초기 디렉터리에 보존했다.
+
+- safety invariant checker: PASS.
+- prompt drift audit: PASS.
+- `git diff --check`: PASS.
+- 운영 인터프리터 `.venv-win`에서 bootstrap·측정 store import: PASS(인스턴스 생성 없음).
+- GPT Web 발췌 계약 검수 및 실제 seal 경합 대조: §13. read-only 재현성 제한은 보존한다.
+- Desk 밀도·자정 fixture·실화면 증거: S16-d 세션 §9. 25화면 조합 error/overflow0,
+  상태60/60·차트56/56 및 해당197테스트가 이번 전체 회귀에도 포함된다.
+
+새 archive/실제 depth 재생은 미실행이다. 공개420KB archive schema/checksum 확인과 Locke의
+기존 loader/provider/transport seam 지도만 다음 소유 plan에 흡수했다. 현재 디스크 여유 약10GB로
+§15.5의 실제 재생 여유20GB 조건에 미달한다. **S12 전체 및 S01~S18 완료는 아니다.**

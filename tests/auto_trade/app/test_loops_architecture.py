@@ -3,11 +3,17 @@ from __future__ import annotations
 import asyncio
 import ast
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 from auto_trade.app.loops import CadencedLoop, LoopEscalation, LoopPolicy
-from auto_trade.app.types import DEFAULT_PASSIVE_TAPE_TIMEOUT_SECONDS
+from auto_trade.app.types import (
+    DEFAULT_PASSIVE_TAPE_INTERVAL_SECONDS, DEFAULT_PASSIVE_TAPE_TIMEOUT_SECONDS,
+)
+from auto_trade.app.worker_group import AppWorkerGroup
+from auto_trade.infra.config import RuntimeConfig, RuntimeMode
 from auto_trade.observe.sources.urllib_transport import DEFAULT_TIMEOUT_SECONDS
 
 
@@ -110,9 +116,59 @@ def test_noncritical_loop_never_escalates_on_persistent_failure() -> None:
     assert loop.health().consecutive_failures >= 8
 
 
-def test_passive_tape_tick_outlives_one_public_rest_timeout() -> None:
-    """The executor await must not time out before its first bounded GET can return."""
-    assert DEFAULT_PASSIVE_TAPE_TIMEOUT_SECONDS > DEFAULT_TIMEOUT_SECONDS
+def _configured_passive_tape_policy() -> LoopPolicy:
+    # Construct only the central loop wiring; no worker, executor, store or source
+    # is started. Production _build_loops resolves the same defaults here.
+    group = AppWorkerGroup(
+        ticks=Mock(), config=RuntimeConfig(mode=RuntimeMode.SHADOW, symbols=("BTCUSDT",)),
+        authority_store=Mock(),
+    )
+    return group._loops["passive_tape"]._policy
+
+
+def test_passive_tape_configured_budget_fits_order_and_measurement_plus_db_headroom() -> None:
+    policy = _configured_passive_tape_policy()
+    assert policy.timeout_seconds == DEFAULT_PASSIVE_TAPE_TIMEOUT_SECONDS
+    assert policy.timeout_seconds >= 2 * DEFAULT_TIMEOUT_SECONDS + 1.0
+    assert policy.interval_seconds == DEFAULT_PASSIVE_TAPE_INTERVAL_SECONDS == 10.0
+    assert policy.critical is True
+    assert policy.consecutive_failure_budget == 5
+
+
+def test_passive_tape_default_long_ticks_coalesce_without_overlap_or_lateness_failure(monkeypatch) -> None:
+    policy = _configured_passive_tape_policy()
+    elapsed = [0.0]
+    starts = []
+    duration = 2 * DEFAULT_TIMEOUT_SECONDS + 0.4
+    assert policy.interval_seconds < duration < policy.timeout_seconds
+    # Replace only loops.py's clock binding; asyncio's own real timeout clock is
+    # untouched. The bounded async body advances virtual work without sleeping.
+    monkeypatch.setattr("auto_trade.app.loops.time", SimpleNamespace(monotonic=lambda: elapsed[0]))
+
+    async def exercise():
+        stop = asyncio.Event()
+        active = 0
+
+        async def tick(context):
+            nonlocal active
+            assert active == 0
+            active += 1
+            starts.append(context.started_monotonic)
+            assert context.deadline_monotonic - context.started_monotonic == pytest.approx(policy.timeout_seconds)
+            elapsed[0] += duration
+            await asyncio.sleep(0)
+            active -= 1
+            if len(starts) == 3:
+                stop.set()
+
+        loop = CadencedLoop(policy=policy, tick=tick)
+        await asyncio.wait_for(loop.run(stop), timeout=1.0)
+        return loop.health()
+
+    health = asyncio.run(exercise())
+    assert starts == pytest.approx([0.0, duration, 2 * duration])
+    assert health.completed_ticks == 3 and health.failed_ticks == 0
+    assert health.consecutive_failures == 0
 
 
 def _imports(path: Path) -> tuple[str, ...]:

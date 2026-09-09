@@ -303,3 +303,49 @@ projection은 새 cumulative qty와 저장값의 양의 차이만 적용한다.
 **미확인(추정 금지 항목):** HEAD·회귀 결과 · 무기별 `max_wait_seconds` 실수치(L2 900s 외) · `worst_markout_bps` 실데이터 분포 · aggTrades `a` 연속성 라이브 증명(`01_flow_V3/07_execute/MAKER_WIRING_DESIGN.md:98`).
 
 END_OF_S12_PREMAP
+
+## 2026-09-10 — 공통 MODEL 측정 반영과 재생 입력 조사
+
+위 PREMAP은 착수 전 코드 지도다. 현재 `execute/passive_measurement.py`·
+`infra/passive_measurement_store.py`·`app/passive_tape.py`·`app/entry_execution.py`에 독립
+비용 측정 생산→raw revision→지식 시점 cohort→총비용 선택이 배선됐다. 전량 체결 뒤 고정
+deadline까지 markout을 수집하고, 첫 실제 완료 book 수신이 늦어도 tape coverage를 그 시각으로
+부풀리지 않는다. 승인 수량으로 경로를 비교하고 전체 risk를 재평가한다. 비용 bps 분모는 최초
+mid이며, MODEL 결과를 수익/edge 학습에 쓰지 않는다. 검증은 같은 날짜 S12 세션 §13에 기록한다.
+
+**검수 반영:** 완료된 측정만 뽑으면 7전량체결+7평가불가가 p=1로 바뀐다(실제 red 재현).
+동일 조건의 알려진 성숙 후보 전체를 조회하고, 미측정 후보를 함께 전달하는 계약으로 교체했다.
+수량·수신·COMMIT 가시성·평가 지평·단위 혼합도 교정했다. 미측정 값을 0으로 채우거나 임의
+기간을 지워 유리한 cohort를 선택하지 않는다. 현행 all-history 정책에서 영구 결측이 비교를
+미측정으로 남기는 한계는 별도 통계 정책 설계의 입력이다.
+
+**재생 조사 범위:** `replay/{dataset,loader,transport,universe,driver,experiment}.py`,
+`observe/{models,sources/binance_rest}.py`, `app/passive_tape.py`, 기존 소유 plan·세션 결과.
+`dataset.py:163` archive 목록에는 aggTrades가 등록되지 않았고 `loader.py:44`는 bookTicker를
+의도적으로 미적재한다. `transport.py:453`의 depth는 모델 주입 시에만 서빙된다.
+`driver.py:968` 레인 매핑에는 passive tape가 없고 `_deadline_coordinates`는 시나리오·인텐트·
+쿨오프 만료만 소유한다. 반면 universe의 단일 시계·공유 runtime과 기존 experiment A/B는
+재사용 가능하다. 새 독립 주문 엔진이나 봉으로 만든 가짜 tape를 추가할 이유는 없다.
+
+**공식 출처 확인(09-10, agent-reach Jina + web):**
+
+- [Binance 공개 아카이브](https://github.com/binance/binance-public-data#futures)는 USD-M
+  aggTrades의 7열(ID, 가격, 수량, first/last ID, 밀리초 시각, maker 방향)과 checksum을 설명한다.
+  아카이브 발행/수정 시각은 당시 네트워크 수신 시각의 증거가 아니다. 로컬 파일을 재생할 때
+  event-time 가정과 실제 capture receipt를 구분해야 한다.
+- [현행 시장 데이터 API](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data)
+  aggTrades는 fromId/startTime/endTime inclusive, 최대1000행, 조회 범위48시간을 명시한다.
+  기존24시간 복구 상한은 로컬의 더 좁은 모델 계약이며 자동 완화하지 않았다.
+- 같은 공식 문서는 aggTrades의 전체 q에 RPI 체결이 포함되며 `nq`를 RPI 제외 수량으로
+  설명하고, 일반 depth에는 RPI 주문이 보이지 않는다고 명시한다. 현재 `PublicAggregateTrade`
+  및 parser는 q 단일 계약이다. **후속 검증 필요:** nq와 archive 열의 실제 가용성, 0 nq 및
+  미제공 처리, raw 보존/모델 버전/소비자 호환. 문서 예시 자체는 nq>q로 모순돼 있으므로 예시
+  수치를 정상 fixture로 복사하지 않는다. 이 차이를 무시한 실제체결·수익 우위 주장은 불가하다.
+
+공개 일별 객체 `BNBUSDT-aggTrades-2020-02-10.zip`을 OS TEMP에 한정해 확인했다(420,221 bytes,
+SHA256 `565ff2968098d49202737de493cebd86327c64de6b71e8f307ab725a0fec64a7`, 공식 CHECKSUM 일치).
+헤더 없는 7열 29,604행, aggregate ID 1~29,604 연속, 시각 역행·비양수 가격/수량 0,
+maker 방향 true/false를 실제 파싱으로 검증했다. 이 2020년 객체는 현재 nq 가용성을 증명하지 않는다.
+새 runtime 수집이나 실제 재생은 실행하지 않았다. 다음 구현은 기존 로더·transport의 입력 계약 → captured book과
+시계/coverage 결속 → 현재 driver의 passive 레인/만료 → 기존 paired A/B 순서다. 수신 latency가
+없는 archive를 실제 지식시점 데이터로 포장하거나 모델북으로 actual-depth 등급을 채우지 않는다.

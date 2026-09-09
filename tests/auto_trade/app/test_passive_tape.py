@@ -9,6 +9,7 @@ coverage 는 그 지점에 정지) · CAS 경합 후퇴.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import logging
 import threading
@@ -17,10 +18,15 @@ from typing import Optional, Tuple
 import pytest
 
 from auto_trade.app.passive_tape import PassiveTapeCollector
+from auto_trade.app.types import DEFAULT_PASSIVE_TAPE_TIMEOUT_SECONDS
+from auto_trade.execute.passive_measurement import PassiveMeasurementSpec
 from auto_trade.execute.queue_model import PassiveTapeState
+from auto_trade.execute.shadow import ShadowBook, ShadowLevel
 from auto_trade.infra.effect_store import SqliteEffectStore
-from auto_trade.observe.models import PublicAggregateTrade
+from auto_trade.infra.passive_measurement_store import SqlitePassiveMeasurementStore
+from auto_trade.observe.models import BookLevel, OrderBookSnapshot, PublicAggregateTrade
 from auto_trade.observe.sources.binance_rest import AGG_TRADES_MAX_LIMIT
+from auto_trade.observe.sources.urllib_transport import DEFAULT_TIMEOUT_SECONDS
 from auto_trade.strategy.models import Side
 
 NOW = datetime(2026, 8, 5, 12, 0, tzinfo=timezone.utc)
@@ -396,3 +402,533 @@ def test_concurrent_collect_once_is_skipped_without_overlapping_source_calls(tmp
     worker.join(timeout=2.0)
     assert not worker.is_alive()
     assert first_result[0].pages_fetched == 1
+
+
+@pytest.fixture
+def measurement_lane(tmp_path):
+    """Every persistent component is explicitly rooted in pytest's temp directory."""
+    clock = [NOW]
+    effects = _store(tmp_path)
+    measurements = SqlitePassiveMeasurementStore(
+        tmp_path / "measurements.db", knowledge_clock=lambda: clock[0],
+    )
+    yield effects, measurements, clock
+    measurements.close()
+    effects.close()
+
+
+def _open_measurement(store, *, observation_id="measure-1", deadline_s=30, symbol="BTCUSDT"):
+    spec = PassiveMeasurementSpec(
+        observation_id=observation_id, symbol=symbol, side=Side.LONG,
+        requested_quantity=2.0, limit_price=100.0, accepted_at=NOW,
+        deadline=NOW + timedelta(seconds=deadline_s),
+        decision_book=ShadowBook(
+            bids=(ShadowLevel(100.0, 1.0),), asks=(ShadowLevel(102.0, 10.0),),
+            source_frame_id="decision-actual", as_of=NOW,
+        ),
+        context_key="test:model-context", taker_fee_rate=0.001,
+        maker_fee_rate=0.0002, latency_adverse_move_bps=0.0,
+    )
+    assert store.open(spec, available_at=NOW)
+    return spec
+
+
+def _depth(seconds, *, ask=104.0, quantity=10.0):
+    return OrderBookSnapshot(
+        last_update_id=123, bids=(BookLevel(100.0, 10.0),),
+        asks=(BookLevel(ask, quantity),), received_at=NOW + timedelta(seconds=seconds),
+    )
+
+
+class _DepthSource:
+    def __init__(self, *depths):
+        self.depths = list(depths)
+        self.calls = []
+
+    def depth(self, symbol, limit):
+        self.calls.append((symbol, limit))
+        assert self.depths, "unexpected extra depth request"
+        return self.depths.pop(0)
+
+
+def _measurement_collector(lane, source, **kwargs):
+    effects, measurements, clock = lane
+    return PassiveTapeCollector(
+        effect_store=effects, source=source, measurement_store=measurements,
+        knowledge_clock=lambda: clock[0], **kwargs,
+    )
+
+
+def test_taker_candidate_measurement_runs_without_working_effects(measurement_lane):
+    effects, measurements, clock = measurement_lane
+    spec = _open_measurement(measurements)
+    clock[0] = NOW + timedelta(seconds=31)
+    source = _FakeSource([[]])
+    depth = _DepthSource(_depth(32))
+
+    report = _measurement_collector(measurement_lane, source, book_source=depth).collect_once(clock[0])
+
+    row = measurements.read(spec.observation_id)
+    assert report.polled_orders == report.advanced == report.conflicts == 0
+    assert report.polled_measurements == report.measurement_completed == 1
+    assert row.status == "completed" and row.sample.filled_quantity == 0
+    assert row.sample.initial_taker_price == 102
+    assert row.sample.fallback_taker_price == 104
+    assert effects.working_passive_orders() == ()
+    assert effects.passive_tape_conflict_symbols() == frozenset()
+    assert source.calls == [("BTCUSDT", None, NOW)]
+
+
+def test_measurement_full_fill_keeps_raw_tape_through_original_markout_horizon(measurement_lane):
+    _, measurements, clock = measurement_lane
+    spec = _open_measurement(measurements)
+    source = _FakeSource([
+        [_agg(1, seconds=2, qty=3)],
+        [_agg(2, seconds=20, price=95, buyer_is_maker=False)],
+        [_agg(3, seconds=30, price=94), _agg(4, seconds=31, price=50)],
+    ])
+    collector = _measurement_collector(measurement_lane, source)
+    for tick in (10, 25):
+        clock[0] = NOW + timedelta(seconds=tick)
+        report = collector.collect_once(clock[0])
+        row = measurements.read(spec.observation_id)
+        assert report.measurement_completed == 0 and not row.state.closed
+        assert row.state.tape_state.filled_quantity == 2.0
+    clock[0] = NOW + timedelta(seconds=32)
+    report = collector.collect_once(clock[0])
+
+    row = measurements.read(spec.observation_id)
+    assert report.measurement_completed == 1
+    assert row.sample.worst_markout_bps == pytest.approx(-600)
+    assert row.state.spec.deadline == spec.deadline
+    assert source.calls[1:] == [("BTCUSDT", 2, None), ("BTCUSDT", 3, None)]
+    assert collector.collect_once(clock[0]).polled_measurements == 0
+
+
+def test_partial_measurement_uses_actual_depth_receipt_and_availability_not_tick(measurement_lane):
+    _, measurements, clock = measurement_lane
+    spec = _open_measurement(measurements)
+    clock[0] = NOW + timedelta(seconds=31)
+    received = NOW + timedelta(seconds=35)
+    aggregate = replace(_agg(1, seconds=20, qty=2), available_at=NOW + timedelta(seconds=36))
+    depth = _DepthSource(_depth(35, ask=106))
+    report = _measurement_collector(
+        measurement_lane, _FakeSource([[aggregate]]), book_source=depth,
+    ).collect_once(clock[0])
+
+    row = measurements.read(spec.observation_id)
+    assert report.measurement_errors == () and report.measurement_completed == 1
+    assert row.state.completion_book.as_of == received
+    assert row.sample.filled_quantity == 1.0 and row.sample.fallback_taker_price == 106
+    assert row.available_at >= aggregate.available_at
+    assert row.evaluation_at >= aggregate.available_at
+    assert row.as_of >= received
+
+
+def test_measurement_backlog_stages_first_depth_and_restarts_without_reselection(measurement_lane, tmp_path):
+    effects, measurements, clock = measurement_lane
+    spec = _open_measurement(measurements)
+    clock[0] = NOW + timedelta(seconds=31)
+    full = [replace(_agg(i, seconds=1 + i / 1000, qty=0.0001), available_at=clock[0])
+            for i in range(1, AGG_TRADES_MAX_LIMIT + 1)]
+    depth = _DepthSource(_depth(32, ask=104))
+    first = _measurement_collector(
+        measurement_lane, _FakeSource([full]), book_source=depth, max_pages_per_order=1,
+    ).collect_once(clock[0])
+    row = measurements.read(spec.observation_id)
+    assert first.measurement_deferred == 1 and row.status == "pending"
+    assert row.state.coverage_as_of == full[-1].event_time
+    assert row.completion_book.as_of == NOW + timedelta(seconds=32)
+    assert not row.state.closed
+
+    reopened = SqlitePassiveMeasurementStore(tmp_path / "measurements.db", knowledge_clock=lambda: clock[0])
+    try:
+        clock[0] = NOW + timedelta(seconds=40)
+        later_depth = _DepthSource(_depth(40, ask=108))
+        source = _FakeSource([[_agg(1001, seconds=20, qty=0.001)]])
+        report = PassiveTapeCollector(
+            effect_store=effects, measurement_store=reopened, source=source,
+            book_source=later_depth, knowledge_clock=lambda: clock[0],
+        ).collect_once(clock[0])
+        closed = reopened.read(spec.observation_id)
+        assert report.measurement_completed == 1 and report.measurement_errors == ()
+        assert source.calls == [("BTCUSDT", 1001, None)]
+        assert later_depth.calls == []
+        assert closed.sample.fallback_taker_price == 104
+        assert closed.state.completion_book.as_of == NOW + timedelta(seconds=32)
+    finally:
+        reopened.close()
+
+
+def test_measurement_full_page_at_inclusive_deadline_cannot_hide_tail_markout(measurement_lane):
+    _, measurements, clock = measurement_lane
+    spec = _open_measurement(measurements)
+    clock[0] = NOW + timedelta(seconds=31)
+    full = [_agg(i, seconds=30, qty=3 if i == 1 else 0.001)
+            for i in range(1, AGG_TRADES_MAX_LIMIT + 1)]
+    source = _FakeSource([full, [_agg(1001, seconds=30, price=90)]])
+    collector = _measurement_collector(
+        measurement_lane, source, book_source=_DepthSource(_depth(31)), max_pages_per_order=1,
+    )
+    first = collector.collect_once(clock[0])
+    assert first.measurement_completed == 0
+    assert measurements.read(spec.observation_id).status == "pending"
+    second = collector.collect_once(clock[0])
+    assert second.measurement_completed == 1
+    assert measurements.read(spec.observation_id).sample.worst_markout_bps == pytest.approx(-1000)
+
+
+def test_measurement_shared_budget_counts_depth_and_defers_tape_without_request(measurement_lane):
+    effects, measurements, clock = measurement_lane
+    _accept(effects, deadline_s=300)
+    spec = _open_measurement(measurements)
+    clock[0] = NOW + timedelta(seconds=31)
+    elapsed = [0.0]
+
+    class BudgetTape(_FakeSource):
+        def agg_trades(self, symbol, **kwargs):
+            page = super().agg_trades(symbol, **kwargs)
+            elapsed[0] += 6.0
+            return page
+
+    class BudgetDepth(_DepthSource):
+        def depth(self, symbol, limit):
+            book = super().depth(symbol, limit)
+            elapsed[0] += 6.0
+            return book
+
+    source = BudgetTape([[]])
+    depth = BudgetDepth(_depth(32))
+    report = _measurement_collector(
+        measurement_lane, source, book_source=depth,
+        request_timeout_seconds=10, monotonic=lambda: elapsed[0],
+    ).collect_once(clock[0], deadline_monotonic=20.0)
+    assert report.pages_fetched == report.measurement_books_fetched == 1
+    assert report.measurement_pages_fetched == 0 and report.measurement_deferred == 1
+    assert len(source.calls) == len(depth.calls) == 1
+    assert measurements.read(spec.observation_id).state.coverage_as_of == NOW
+
+
+def test_measurement_request_must_fit_whole_shared_timeout(measurement_lane):
+    _, measurements, clock = measurement_lane
+    _open_measurement(measurements)
+    clock[0] = NOW + timedelta(seconds=31)
+    source, depth = _FakeSource([]), _DepthSource(_depth(31))
+    report = _measurement_collector(
+        measurement_lane, source, book_source=depth,
+        request_timeout_seconds=10, monotonic=lambda: 0,
+    ).collect_once(clock[0], deadline_monotonic=9.99)
+    assert report.measurement_deferred == 1
+    assert source.calls == depth.calls == []
+
+
+def test_measurement_cursor_is_fair_when_earlier_completed_rows_disappear(measurement_lane):
+    _, measurements, clock = measurement_lane
+    for name in ("a", "b", "c"):
+        _open_measurement(measurements, observation_id=name)
+    clock[0] = NOW + timedelta(seconds=10)
+    elapsed = [0.0]
+
+    class BudgetSource(_FakeSource):
+        def agg_trades(self, symbol, **kwargs):
+            result = super().agg_trades(symbol, **kwargs)
+            elapsed[0] += 6
+            return result
+
+    collector = _measurement_collector(
+        measurement_lane, BudgetSource([[], [], []]),
+        monotonic=lambda: elapsed[0], request_timeout_seconds=10,
+    )
+    first = collector.collect_once(clock[0], deadline_monotonic=15)
+    assert first.measurement_advanced == 1 and first.measurement_deferred == 2
+    assert measurements.mark_unmeasured("a", 1, "test removed", available_at=clock[0])
+    elapsed[0] = 0
+    collector.collect_once(clock[0], deadline_monotonic=15)
+    assert measurements.read("b").version == 1
+    assert measurements.read("c").version == 0
+    elapsed[0] = 0
+    collector.collect_once(clock[0], deadline_monotonic=15)
+    assert measurements.read("c").version == 1
+
+
+def test_measurement_gap_freezes_only_measurement_and_records_failure(measurement_lane):
+    effects, measurements, clock = measurement_lane
+    spec = _open_measurement(measurements)
+    source = _FakeSource([[_agg(5, seconds=1)], [_agg(7, seconds=2)]])
+    collector = _measurement_collector(measurement_lane, source)
+    clock[0] = NOW + timedelta(seconds=5)
+    collector.collect_once(clock[0])
+    clock[0] = NOW + timedelta(seconds=10)
+    report = collector.collect_once(clock[0])
+    row = measurements.read(spec.observation_id)
+    assert report.measurement_unmeasured == 1 and "gap" in report.measurement_errors[0][1]
+    assert row.status == "unmeasured" and "gap" in row.reason
+    assert row.state.tape_state.last_aggregate_id == 5 and row.sample is None
+    assert effects.passive_tape_conflict_symbols() == frozenset()
+    assert report.conflicts == 0 and effects.working_passive_orders() == ()
+    assert collector.collect_once(clock[0]).polled_measurements == 0
+
+
+def test_measurement_24h_recovery_freezes_without_fetching_or_blocking_risk(measurement_lane):
+    effects, measurements, clock = measurement_lane
+    spec = _open_measurement(measurements)
+    clock[0] = NOW + timedelta(hours=24, seconds=1)
+    source = _FakeSource([])
+    report = _measurement_collector(measurement_lane, source).collect_once(clock[0])
+    row = measurements.read(spec.observation_id)
+    assert report.measurement_unmeasured == 1 and "24h" in row.reason
+    assert source.calls == [] and row.sample is None
+    assert effects.passive_tape_conflict_symbols() == frozenset()
+
+
+def test_measurement_cas_race_restarts_from_durable_cursor_without_duplicate_advance(measurement_lane):
+    _, measurements, clock = measurement_lane
+    spec = _open_measurement(measurements)
+    clock[0] = NOW + timedelta(seconds=10)
+    aggregate = _agg(1, seconds=2, qty=1)
+
+    class RacingSource(_FakeSource):
+        def agg_trades(self, symbol, **kwargs):
+            assert measurements.advance(
+                spec.observation_id, 0, (aggregate,), clock[0], available_at=clock[0],
+            )
+            return super().agg_trades(symbol, **kwargs)
+
+    report = _measurement_collector(measurement_lane, RacingSource([[aggregate]])).collect_once(clock[0])
+    assert report.measurement_cas_misses == 1 and report.measurement_advanced == 0
+    source = _FakeSource([[_agg(2, seconds=11, qty=1)]])
+    clock[0] = NOW + timedelta(seconds=15)
+    _measurement_collector(measurement_lane, source).collect_once(clock[0])
+    row = measurements.read(spec.observation_id)
+    assert source.calls == [("BTCUSDT", 2, None)]
+    assert row.state.tape_state.filled_quantity == 1 and row.version == 2
+    assert len(measurements.revisions(spec.observation_id)) == 3
+
+
+@pytest.mark.parametrize("received_seconds", [None, 29])
+def test_measurement_never_stamps_missing_or_predeadline_depth_as_current(measurement_lane, received_seconds):
+    _, measurements, clock = measurement_lane
+    spec = _open_measurement(measurements)
+    clock[0] = NOW + timedelta(seconds=31)
+    depth = _depth(29)
+    if received_seconds is None:
+        depth = replace(depth, received_at=None)
+    source = _FakeSource([])
+    report = _measurement_collector(
+        measurement_lane, source, book_source=_DepthSource(depth),
+    ).collect_once(clock[0])
+    row = measurements.read(spec.observation_id)
+    assert report.measurement_errors
+    assert row.sample is None and row.completion_book is None and source.calls == []
+    assert row.status == ("unmeasured" if received_seconds is None else "pending")
+
+
+def test_first_thin_completion_depth_is_permanently_unmeasured(measurement_lane):
+    _, measurements, clock = measurement_lane
+    spec = _open_measurement(measurements)
+    clock[0] = NOW + timedelta(seconds=31)
+    depths = _DepthSource(_depth(31, quantity=0.1), _depth(40, quantity=10))
+    collector = _measurement_collector(measurement_lane, _FakeSource([[]]), book_source=depths)
+    report = collector.collect_once(clock[0])
+    row = measurements.read(spec.observation_id)
+    assert report.measurement_unmeasured == 1 and row.status == "unmeasured"
+    assert row.state.unevaluable_reason == "residual_taker_unmeasured" and row.sample is None
+    collector.collect_once(NOW + timedelta(seconds=40))
+    assert len(depths.calls) == 1
+
+
+def test_measurement_original_deadline_survives_actual_order_cancellation(measurement_lane):
+    effects, measurements, clock = measurement_lane
+    spec = _open_measurement(measurements)
+    _accept(effects, queue=1)
+    assert not effects.cancel_passive_order(
+        COID, reason="invalidation", expected_version=0, requested_at=NOW + timedelta(seconds=5),
+    )
+    clock[0] = NOW + timedelta(seconds=10)
+    source = _FakeSource([[], [_agg(1, seconds=8, qty=3)]])
+    report = _measurement_collector(measurement_lane, source).collect_once(clock[0])
+    row = measurements.read(spec.observation_id)
+    assert report.terminals == 1 and effects.read_passive_order(COID).state.filled_quantity == 0
+    assert row.state.tape_state.filled_quantity == 2 and row.status == "pending"
+    assert row.state.spec.deadline == spec.deadline
+
+
+@pytest.mark.parametrize("get_seconds", [7.1, DEFAULT_TIMEOUT_SECONDS])
+@pytest.mark.parametrize("historical_budget", [False, True])
+def test_actual_default_budget_preserves_order_first_measurement_progress(
+    measurement_lane, monkeypatch, get_seconds, historical_budget,
+):
+    effects, measurements, clock = measurement_lane
+    for index in range(3):
+        _accept(effects, client_order_id=f"order-{index}", queue=1000)
+    spec = _open_measurement(measurements, symbol="ETHUSDT")
+    clock[0] = NOW + timedelta(seconds=10)
+    elapsed = [0.0]
+
+    class FullTimeoutSource(_FakeSource):
+        def agg_trades(self, symbol, **kwargs):
+            result = super().agg_trades(symbol, **kwargs)
+            elapsed[0] += get_seconds
+            return result
+
+    order_advance = effects.advance_passive_order
+    measurement_advance = measurements.advance
+
+    def timed_order_advance(*args, **kwargs):
+        result = order_advance(*args, **kwargs)
+        elapsed[0] += 0.2  # finite DB processing inside the same tick deadline
+        return result
+
+    def timed_measurement_advance(*args, **kwargs):
+        result = measurement_advance(*args, **kwargs)
+        elapsed[0] += 0.2
+        return result
+
+    monkeypatch.setattr(effects, "advance_passive_order", timed_order_advance)
+    monkeypatch.setattr(measurements, "advance", timed_measurement_advance)
+    source = FullTimeoutSource([[], [], [], []])
+    collector = _measurement_collector(
+        measurement_lane, source, monotonic=lambda: elapsed[0],
+    )
+    budget = 15.0 if historical_budget else DEFAULT_PASSIVE_TAPE_TIMEOUT_SECONDS
+    for expected_version in (1, 2):
+        elapsed[0] = 0
+        start = len(source.calls)
+        report = collector.collect_once(clock[0], deadline_monotonic=budget)
+        assert report.pages_fetched == 1
+        assert report.deadline_deferred == 2
+        assert elapsed[0] <= budget
+        if historical_budget:
+            # The former 15s lane cannot reserve two actual 8s request slots;
+            # after a 7.1s working GET even the first cost request is impossible.
+            assert report.measurement_pages_fetched == 0
+            assert report.measurement_deferred == 1
+            assert measurements.read(spec.observation_id).version == 0
+            assert [call[0] for call in source.calls[start:]] == ["BTCUSDT"]
+        else:
+            assert report.measurement_pages_fetched == 1
+            assert measurements.read(spec.observation_id).version == expected_version
+            assert [call[0] for call in source.calls[start:]] == ["BTCUSDT", "ETHUSDT"]
+    assert effects.read_passive_order("order-0").version == 1
+    assert effects.read_passive_order("order-1").version == 1
+    assert effects.read_passive_order("order-2").version == 0
+
+
+def test_complete_original_horizon_needs_no_tape_to_reach_later_depth(measurement_lane):
+    _, measurements, clock = measurement_lane
+    spec = _open_measurement(measurements)
+    clock[0] = NOW + timedelta(seconds=31)
+    first = _measurement_collector(measurement_lane, _FakeSource([[]])).collect_once(clock[0])
+    assert first.measurement_deferred == 1
+    assert measurements.read(spec.observation_id).state.unevaluable_reason == "completion_book_missing"
+    # Even a very late book must not restart an already completed tape window.
+    clock[0] = NOW + timedelta(hours=25)
+    late_depth = replace(_depth(32), received_at=clock[0])
+    source = _FakeSource([AssertionError("no tape after complete original cutoff")])
+    report = _measurement_collector(
+        measurement_lane, source, book_source=_DepthSource(late_depth),
+    ).collect_once(clock[0])
+    assert report.measurement_completed == 1 and report.measurement_errors == ()
+    assert source.calls == []
+    row = measurements.read(spec.observation_id)
+    assert row.state.completion_book.as_of == clock[0]
+    assert row.state.coverage_as_of == NOW + timedelta(seconds=31)
+    assert row.as_of == row.state.coverage_as_of
+
+
+@pytest.mark.parametrize("staged_backlog", [False, True])
+def test_later_completion_book_preserves_proven_tape_watermark(measurement_lane, staged_backlog):
+    _, measurements, clock = measurement_lane
+    spec = _open_measurement(measurements, deadline_s=10)
+    clock[0] = NOW + timedelta(seconds=30 if staged_backlog else 20)
+    if staged_backlog:
+        full = [_agg(i, seconds=i / 50, qty=0.001)
+                for i in range(1, AGG_TRADES_MAX_LIMIT + 1)]
+        _measurement_collector(
+            measurement_lane, _FakeSource([full]), book_source=_DepthSource(_depth(30)),
+            max_pages_per_order=1,
+        ).collect_once(clock[0])
+    else:
+        _measurement_collector(measurement_lane, _FakeSource([[]])).collect_once(clock[0])
+    before = measurements.read(spec.observation_id)
+    assert before.status == "pending" and before.coverage_complete is not staged_backlog
+    assert before.state.coverage_as_of == NOW + timedelta(seconds=20)
+
+    clock[0] = NOW + timedelta(seconds=30)
+    source = _FakeSource([AssertionError("tape horizon is already complete")])
+    report = _measurement_collector(
+        measurement_lane, source, book_source=_DepthSource(_depth(30)),
+    ).collect_once(clock[0])
+
+    row = measurements.read(spec.observation_id)
+    assert report.measurement_completed == 1 and report.measurement_errors == ()
+    assert row.status == "completed" and source.calls == []
+    assert row.state.spec.deadline == NOW + timedelta(seconds=10)
+    assert row.state.coverage_as_of == before.state.coverage_as_of
+    assert row.as_of == NOW + timedelta(seconds=20)
+    assert row.state.completion_book.as_of == NOW + timedelta(seconds=30)
+    assert row.evaluation_at >= row.state.completion_book.as_of
+    assert row.available_at >= row.state.completion_book.as_of
+
+
+def test_full_page_crossing_original_cutoff_closes_without_fetching_posthorizon_tail(measurement_lane):
+    _, measurements, clock = measurement_lane
+    spec = _open_measurement(measurements)
+    clock[0] = NOW + timedelta(seconds=40)
+    full = [_agg(i, seconds=1 + i / 25, qty=0.001) for i in range(1, AGG_TRADES_MAX_LIMIT + 1)]
+    source = _FakeSource([full, AssertionError("irrelevant posthorizon page")])
+    report = _measurement_collector(
+        measurement_lane, source, book_source=_DepthSource(_depth(40)),
+    ).collect_once(clock[0])
+    assert report.measurement_completed == 1 and report.measurement_errors == ()
+    assert report.measurement_pages_fetched == 1 and len(source.calls) == 1
+    assert measurements.read(spec.observation_id).status == "completed"
+
+
+def test_measurement_page_two_transport_failure_preserves_first_page_and_freezes_record(measurement_lane):
+    effects, measurements, clock = measurement_lane
+    spec = _open_measurement(measurements)
+    clock[0] = NOW + timedelta(seconds=10)
+    full = [_agg(i, seconds=1 + i / 1000, qty=0.0001) for i in range(1, AGG_TRADES_MAX_LIMIT + 1)]
+    report = _measurement_collector(
+        measurement_lane, _FakeSource([full, OSError("page two transport failed")]),
+    ).collect_once(clock[0])
+    row = measurements.read(spec.observation_id)
+    assert report.measurement_pages_fetched == report.measurement_advanced == 1
+    assert report.measurement_unmeasured == 1 and "page two" in report.measurement_errors[0][1]
+    assert row.status == "failed" and row.state.tape_state.last_aggregate_id == 1000
+    assert row.state.coverage_as_of == full[-1].event_time and row.sample is None
+    assert effects.passive_tape_conflict_symbols() == frozenset()
+
+
+def test_full_measurement_fill_does_not_bypass_later_cursor_integrity(measurement_lane):
+    effects, measurements, clock = measurement_lane
+    spec = _open_measurement(measurements)
+    clock[0] = NOW + timedelta(seconds=10)
+    source = _FakeSource([[_agg(1, seconds=2, qty=3)], [_agg(3, seconds=20, price=90)]])
+    collector = _measurement_collector(measurement_lane, source)
+    collector.collect_once(clock[0])
+    clock[0] = NOW + timedelta(seconds=25)
+    report = collector.collect_once(clock[0])
+    assert report.measurement_unmeasured == 1
+    row = measurements.read(spec.observation_id)
+    assert row.status == "unmeasured" and row.sample is None and "gap" in row.reason
+    assert effects.passive_tape_conflict_symbols() == frozenset()
+
+
+def test_measurement_error_cas_miss_cannot_overwrite_concurrent_completion(measurement_lane):
+    _, measurements, clock = measurement_lane
+    spec = _open_measurement(measurements)
+    clock[0] = NOW + timedelta(seconds=31)
+
+    class ConcurrentWinner(_FakeSource):
+        def agg_trades(self, symbol, **kwargs):
+            assert measurements.advance(
+                spec.observation_id, 0, (_agg(1, seconds=2, qty=3),), clock[0], available_at=clock[0],
+            )
+            raise ValueError("stale fetch integrity failure")
+
+    report = _measurement_collector(measurement_lane, ConcurrentWinner([])).collect_once(clock[0])
+    assert report.measurement_cas_misses == 1 and report.measurement_unmeasured == 0
+    row = measurements.read(spec.observation_id)
+    assert row.status == "completed" and row.version == 1 and row.sample.filled_quantity == 2

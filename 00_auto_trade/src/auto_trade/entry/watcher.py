@@ -353,7 +353,12 @@ def watch_leg(
         frame_id=snapshot.frame_id,
         observed_at=snapshot.captured_at,
         evidence_refs=assessment.evidence_refs,
-        facts=assessment.facts,
+        facts={
+            **assessment.facts,
+            "trigger_event": leg.trigger.event,
+            "trigger_confirmation": leg.trigger.confirmation,
+            "trigger_timeframe": leg.trigger.timeframe,
+        },
         # 트리거가 선언한 확정 위치를 intent 로 관통시킨다 — 진입 레인은 evaluator 를 다시
         # 부를 수 없으므로(그 순간의 스냅샷이 없다) 이 사실은 여기서만 실릴 수 있다.
         confirmed_beyond_band=assessment.confirmed_beyond_band,

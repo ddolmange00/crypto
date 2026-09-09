@@ -105,7 +105,7 @@ from auto_trade.infra.observation_snapshots import (
 from auto_trade.infra.ownership import SqliteOwnershipStore
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.infra.sqlite_conn import SqliteConnectionPool
-from auto_trade.learn.effective_n import passive_fill_statistics
+from auto_trade.infra.passive_measurement_store import SqlitePassiveMeasurementStore
 from auto_trade.learn.calibration import SqliteCalibrationStore
 from auto_trade.learn.excursion_stats import SqlitePositionExcursionStore
 from auto_trade.learn.exit_review import LedgerKillEpisodeReader, SqliteExitReviewStore
@@ -218,6 +218,7 @@ _SCAN_DISPOSITIONS_DB_FILENAME = "scan_dispositions.sqlite3"
 # against the decision journal it writes on the same tick.
 _RISK_DECISIONS_DB_FILENAME = "risk_decisions.sqlite3"
 _WATCH_DISPOSITIONS_DB_FILENAME = "watch_dispositions.sqlite3"
+_PASSIVE_MEASUREMENTS_DB_FILENAME = "passive_measurements.sqlite3"
 _CAPTURE_COMPLETENESS_DB_FILENAME = "capture_completeness.sqlite3"
 # Durable sent-once ledger for the Telegram alert layer — a tiny, dedicated file (alert keys only, no
 # credential) so the same fill/kill alert is announced once for the life of the fact, not re-flooded on
@@ -267,6 +268,7 @@ class AssembledRuntime:
     telegram_desk: Optional[TelegramCommandDesk] = None
     # Held only so ``close()`` can reach it: the scan lane consumes it through a closure.
     gex_observation_store: Optional[SqliteGexObservationStore] = None
+    passive_measurement_store: Optional[SqlitePassiveMeasurementStore] = None
 
     def close(self) -> None:
         """Close every pooled SQLite handle this runtime opened (infra/sqlite_conn).
@@ -295,6 +297,7 @@ class AssembledRuntime:
             self.watch_disposition_store,
             self.capture_manifest,
             self.gex_observation_store,
+            self.passive_measurement_store,
             # The LIVE kill authority owns no handle to close (it connects per call, by design —
             # ``infra/kill.py``), so it has no ``close``; the replay-only pooled variant does. Hence
             # the duck-typed skip rather than a type test.
@@ -954,6 +957,10 @@ def build_runtime(
         knowledge_clock=exchange_clock.now,
     )
     effect_store = fee_stores.effect_store
+    passive_measurement_store = SqlitePassiveMeasurementStore(
+        base / _PASSIVE_MEASUREMENTS_DB_FILENAME,
+        knowledge_clock=exchange_clock.now,
+    )
     # Post-commit fill observation (fail-soft): every recorded entry/add/reduce/protect-close
     # fill routes to the notifier. No-op when the notifier is inert.
     effect_store.set_fill_observer(notifier.on_fill)
@@ -1383,13 +1390,10 @@ def build_runtime(
         # 이원화 금지) + X7 취소크레딧 다이얼(0.0 = 보수 기본). S12 부터 이 **같은** 요율이
         # 총비용 비교의 maker 항으로도 들어간다(요율 원천은 하나 — ``app.fees``).
         maker_fee_rate=fee_stores.maker_fee_rate,
-        # S12: 총비용 비교의 maker 항 3종을 **원장에서** 읽는 소스. 표본이 유도된 하한
-        # (``minimum_passive_sample_count`` = ceil(log2(1/α)))에 못 미치면 ``None`` 이고,
-        # 그때 resolver 는 passive 를 고르지 않는다 — 데이터가 없으면 현행 taker 가 유지되고,
-        # 원장이 쌓이면 같은 배선이 자동으로 maker 를 연다(상수 주입 없음).
-        passive_statistics_source=lambda symbol, as_of: passive_fill_statistics(
-            effect_store.passive_entry_execution_samples(symbol, as_of=as_of)
-        ),
+        # S12: one cost-measurement plane for both selected styles, conditioned on
+        # symbol/side/trigger/horizon/model/fees. Economic fills stay in effect_store.
+        passive_measurement_store=passive_measurement_store,
+        knowledge_clock=exchange_clock.now,
         passive_cancellation_credit_ratio=float(
             config.numeric_tuning.get(
                 EXECUTION_PASSIVE_CANCELLATION_CREDIT_RATIO_KEY, 0.0
@@ -1649,7 +1653,9 @@ def build_runtime(
         # maker E tape collector lane: working passive 주문의 aggTrades tape 전진 (active-
         # maker-only — 평시 no-op). 같은 공개 REST source·같은 effect store 를 재사용한다.
         passive_tape_collector=PassiveTapeCollector(
-            effect_store=effect_store, source=source
+            effect_store=effect_store, source=source,
+            measurement_store=passive_measurement_store, book_source=source,
+            knowledge_clock=exchange_clock.now,
         ),
         # Live decision frame (2026-09-05, ``observe/live_frame``): the SAME stream-backed public
         # source the entry lane's band re-check and the manage lane's stop guard already read. The
@@ -1777,6 +1783,7 @@ def build_runtime(
         graduation_proposal_store=graduation_proposal_store,
         telegram_desk=telegram_desk if telegram_desk.configured else None,
         gex_observation_store=gex_observation_store,
+        passive_measurement_store=passive_measurement_store,
     )
 
 

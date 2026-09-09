@@ -62,14 +62,14 @@ DEFAULT_KILL_TIMEOUT_SECONDS: float = 8.0
 # 써야 한다: 레인 로그가 "manage 3.2s" 를 찍은 그 틱이 곧 phase 내역을 남긴 틱이어야 두 줄을
 # 짝지어 읽을 수 있다(임계가 갈라지면 내역 없는 WARN·WARN 없는 내역이 생긴다 — §3-J).
 SLOW_REDUCER_RUN_SECONDS: float = 2.0
-# maker E tape collector lane (dial key = ``execution.passive_poll_interval_seconds`` — 설계
-# SSOT §② 가 execution 패밀리로 명명). 10s = 설계 engineering default: active-maker-only 라
-# 평시(working maker 0) tick 은 sqlite 1회 조회의 no-op 이고, working 시 심볼당 분당 6회
-# ×weight20 은 코어 6심볼 전부 걸려도 720/min — 2,400/min 예산 내. Collector가 tick의
-# monotonic deadline을 받아 새 GET 시작을 제한하고 중첩 executor를 차단한다. 15s는 public
-# REST 단일 호출 상한(10s)보다 길어 첫 요청이 구조적으로 timeout에 선행한다.
+# Maker tape and independent MODEL measurements share one order-first collector.
+# 17s = two default 8s request-admission slots + 1s DB/dispatch headroom. The former
+# 15s budget could not reserve a measurement slot and starved it behind a 7.1s GET.
+# The 10s cadence stays unchanged: CadencedLoop coalesces a slow tick, while the
+# collector's lock prevents overlapping executor work. Transport retries/DB stalls
+# can still exhaust this ceiling; the existing critical-loop supervision owns that.
 DEFAULT_PASSIVE_TAPE_INTERVAL_SECONDS: float = 10.0
-DEFAULT_PASSIVE_TAPE_TIMEOUT_SECONDS: float = 15.0
+DEFAULT_PASSIVE_TAPE_TIMEOUT_SECONDS: float = 17.0
 DEFAULT_CALIBRATION_INTERVAL_SECONDS: float = 300.0
 DEFAULT_CALIBRATION_TIMEOUT_SECONDS: float = 60.0
 # M9-c exit-review lane (post-hoc trade self-critique): folds every closed, markout-mature position

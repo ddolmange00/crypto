@@ -247,8 +247,8 @@ def min_cost_recovery_reward_fraction(
 
 # ── S12: 진입 다리의 maker/taker 총비용 비교 ────────────────────────────────────────────
 #
-# 진입 다리 기본 비용은 결정 시점 mid 기준이다. 추가 wait 항은 limit 기준 상한 대용치라
-# 가격 이동이 중복될 수 있고 bps 분모도 다르다(아래 realized_wait_loss_bps 계약 참조).
+# 새 MODEL 표본은 모든 비용을 결정 mid로 정규화한다. legacy 표본만 limit 기준
+# wait 상한 대용치를 유지한다. 두 계약의 cohort는 생산/저장 소비자가 분리해야 한다.
 #
 #     E[cost_taker] = (반대편 터치 − mid) + 진입다리 수수료·지연 + book-walk 임팩트
 #     E[cost_maker] = p·[(limit − mid) + maker 수수료 + 역선택] + (1 − p)·[E[cost_taker] + 대기손실]
@@ -266,7 +266,13 @@ _BPS_PER_UNIT: float = 10_000.0
 
 @dataclass(frozen=True)
 class PassiveEntrySample:
-    """종결된 maker 진입 주문 **한 건**의 원장 사실 (추정의 원재료 — 모델 아님).
+    """진입 비용 표본 한 건. 실행 사실과 MODEL 대안을 혼동하지 않는 값 계약.
+
+    ``execute.passive_measurement`` 생산분은 실제 tape/book을 X7/X6로 평가한 **MODEL**
+    이며 주문·수익·edge calibration 표본이 아니다. context/model/provenance는 그 측정
+    spec과 durable census가 소유한다. 소비자는 같은 계약만 집계해야 한다.
+    새 세 필드가 모두 None이면 legacy: limit 기준 wait 상한 대용치를 명시 유지한다.
+    하나라도 선언되면 정규화 계약이며 누락 필드를 legacy 계산으로 대체하지 않는다.
 
     * ``requested_quantity`` / ``filled_quantity`` — 체결확률의 분모·분자(수량 가중).
       유한한 숫자이며 ``requested > 0``, ``0 <= filled <= requested`` 이어야 한다.
@@ -275,7 +281,7 @@ class PassiveEntrySample:
       ``execute.queue_model.advance_passive_fill`` 이 체결분에 대해서만 채운다(미체결은
       ``None``) → 역선택은 실제 체결량으로 가중한다. 양의 체결량마다 유한한 관측이 필요하다.
     * ``limit_price`` — 우리가 기다린 가격.
-    * ``fallback_taker_price`` — 그 주문이 만료 뒤 taker 로 채운 실제 체결가(없으면 ``None``).
+    * ``fallback_taker_price`` — legacy 체결가 또는 MODEL 잔량 X6 VWAP(없으면 ``None``).
       대기손실은 잔량 ``requested - filled`` 로 가중하며, 양의 잔량마다 유한한 관측이 필요하다.
       어느 주문이든 필요한 비용이 없거나 비유한이면 전체 통계는 미측정이다. 노출이 0 인
       비용 필드는 무시한다(전량체결의 wait · 전량미체결의 역선택).
@@ -288,6 +294,9 @@ class PassiveEntrySample:
     limit_price: float
     worst_markout_bps: Optional[float]
     fallback_taker_price: Optional[float]
+    decision_mid_price: Optional[float] = None
+    initial_taker_price: Optional[float] = None
+    taker_fee_rate: Optional[float] = None
 
     def __post_init__(self) -> None:
         for name in ("requested_quantity", "filled_quantity"):
@@ -309,8 +318,40 @@ class PassiveEntrySample:
             raise ValueError("filled_quantity must not exceed requested_quantity")
 
     @property
+    def cost_basis(self) -> str:
+        """Unit contract only; MODEL provenance/context live on the originating spec."""
+        return (
+            "legacy_limit_upper_proxy"
+            if all(value is None for value in (
+                self.decision_mid_price, self.initial_taker_price, self.taker_fee_rate
+            ))
+            else "decision_mid_incremental"
+        )
+
+    @property
+    def adverse_selection_bps(self) -> Optional[float]:
+        """Positive adverse cost; X7 limit-bps converted to decision-mid bps for MODEL."""
+        if self.filled_quantity == 0:
+            return None
+        markout = self.worst_markout_bps
+        if not _finite_sample_number(markout):
+            return None
+        adverse = max(0.0, -markout)
+        if self.cost_basis != "legacy_limit_upper_proxy":
+            if not all(_finite_sample_number(p, positive=True) for p in (
+                self.limit_price, self.decision_mid_price
+            )):
+                return None
+            adverse *= self.limit_price / self.decision_mid_price
+        return adverse if math.isfinite(adverse) else None
+
+    @property
     def realized_wait_loss_bps(self) -> Optional[float]:
-        """대기 뒤 taker 로 넘어갈 때 **실제로 더 낸** 가격 거리(bps, 불리 방향 양수).
+        """Additional taker cost in decision-mid bps, or explicit legacy upper proxy.
+
+        MODEL: max(0, sign*(fallback-initial) + fee*(fallback-initial))/mid*10000.
+        Both VWAPs already include X6 latency; charge no latency a second time.
+        The fallback book is captured at/after the deadline, so operational delay is included.
 
         정직 표기 — 이 값은 대기 중 가격 이탈분에 **폴백이 어차피 냈을 스프레드**를 포함한
         상한이다(결정 시점의 반대편 터치가 passive row 에 저장되지 않아 분리할 수 없다).
@@ -322,6 +363,20 @@ class PassiveEntrySample:
         if self.filled_quantity == self.requested_quantity:
             return None
         taker_price = self.fallback_taker_price
+        if self.cost_basis != "legacy_limit_upper_proxy":
+            if not all(_finite_sample_number(p, positive=True) for p in (
+                taker_price, self.initial_taker_price, self.decision_mid_price
+            )):
+                return None
+            if not _finite_sample_number(self.taker_fee_rate) or not 0 <= self.taker_fee_rate < 1:
+                return None
+            if not isinstance(self.side, Side):
+                return None
+            difference = taker_price - self.initial_taker_price
+            signed = difference if self.side is Side.LONG else -difference
+            loss = max(0.0, signed + self.taker_fee_rate * difference)
+            loss = loss / self.decision_mid_price * _BPS_PER_UNIT
+            return loss if math.isfinite(loss) else None
         for price in (self.limit_price, taker_price):
             if (
                 isinstance(price, bool)
@@ -336,6 +391,18 @@ class PassiveEntrySample:
             drift = self.limit_price - taker_price
         loss = max(0.0, drift) / self.limit_price * _BPS_PER_UNIT
         return loss if math.isfinite(loss) else None
+
+
+def _finite_sample_number(value: object, *, positive: bool = False) -> bool:
+    try:
+        return (
+            not isinstance(value, bool)
+            and isinstance(value, (int, float))
+            and math.isfinite(value)
+            and (not positive or value > 0)
+        )
+    except OverflowError:
+        return False
 
 
 @dataclass(frozen=True)
@@ -459,10 +526,14 @@ def compare_entry_execution_cost(
     )
     maker_touch = limit_price - mid if side is Side.LONG else mid - limit_price
     impact = 0.0 if taker_impact_quote is None else max(0.0, float(taker_impact_quote))
+    # X6 applies latency to the entire depth VWAP, then fees to that execution
+    # notional. Charging them only on touch omits (or overstates for SHORT) the
+    # impact cross-terms and can reverse a close maker/taker comparison.
+    taker_vwap = taker_price + impact if side is Side.LONG else taker_price - impact
     maker_rates = rates.as_maker_entry(maker_fee_leg_fraction)
     taker_cost_quote = (
         taker_touch
-        + entry_leg_cost_quote(side=side, entry_price=taker_price, rates=rates)
+        + entry_leg_cost_quote(side=side, entry_price=taker_vwap, rates=rates)
         + impact
     )
     maker_cost_quote = maker_touch + entry_leg_cost_quote(

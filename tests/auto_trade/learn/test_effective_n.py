@@ -230,6 +230,58 @@ def test_splitting_an_order_preserves_exposure_weighted_costs_and_selection():
     assert split_comparison.passive_is_cheaper == original_comparison.passive_is_cheaper
 
 
+@pytest.mark.parametrize("side,initial,fallback,expected_wait", [
+    (Side.LONG, 101.0, 103.0, 202.0),
+    (Side.SHORT, 99.0, 97.0, 198.0),
+    (Side.LONG, 101.0, 100.0, 0.0),
+    (Side.SHORT, 99.0, 100.0, 0.0),
+])
+def test_normalized_sample_adverse_and_incremental_wait_use_decision_mid(side, initial, fallback, expected_wait):
+    row = replace(_sample(0, requested=2, filled=1, limit=80, markout=-25, fallback=fallback),
+                  side=side, decision_mid_price=100, initial_taker_price=initial, taker_fee_rate=0.01)
+    assert row.adverse_selection_bps == pytest.approx(20)
+    assert row.realized_wait_loss_bps == pytest.approx(expected_wait)
+    stats = passive_fill_statistics((row,) * 8)
+    assert stats.adverse_selection_bps == pytest.approx(20)
+    assert stats.wait_loss_bps == pytest.approx(expected_wait)
+
+
+def test_normalized_quantities_preserve_weighting_after_split():
+    small = replace(_sample(0, requested=2, filled=1, limit=80, markout=-25, fallback=103),
+                    decision_mid_price=100, initial_taker_price=101, taker_fee_rate=0.01)
+    large = replace(small, requested_quantity=100, filled_quantity=75, worst_markout_bps=-50)
+    original = passive_fill_statistics((small,) * 7 + (large,))
+    split = passive_fill_statistics((small,) * 7 + (replace(large, requested_quantity=10, filled_quantity=7.5),) * 10)
+    for name in ("fill_probability", "adverse_selection_bps", "wait_loss_bps"):
+        assert getattr(original, name) == pytest.approx(getattr(split, name))
+    assert original.adverse_selection_bps == pytest.approx((7 * 20 + 75 * 40) / 82)
+
+
+@pytest.mark.parametrize("field", ["decision_mid_price", "initial_taker_price", "taker_fee_rate"])
+@pytest.mark.parametrize("value", [None, True, float("nan"), float("inf"), "1"])
+def test_incomplete_normalized_contract_never_silently_becomes_legacy(field, value):
+    row = replace(_sample(0, requested=2, fallback=103), decision_mid_price=100,
+                  initial_taker_price=101, taker_fee_rate=0.001)
+    row = replace(row, **{field: value})
+    assert row.cost_basis == "decision_mid_incremental"
+    assert passive_fill_statistics((row,) * 8) is None
+
+
+def test_normalized_zero_exposure_and_explicit_legacy_mixing():
+    row = replace(_sample(0), limit_price=80, worst_markout_bps=-25,
+                  decision_mid_price=100)
+    stats = passive_fill_statistics((row,) * 8)
+    assert stats.adverse_selection_bps == 20 and stats.wait_loss_bps == 0
+    assert passive_fill_statistics((row,) * 7 + (_sample(1),)) is None
+    zero = replace(row, filled_quantity=0, worst_markout_bps=None, limit_price=None,
+                   initial_taker_price=101, fallback_taker_price=101, taker_fee_rate=0.001)
+    stats = passive_fill_statistics((zero,) * 8)
+    assert stats.adverse_selection_bps == 0 and stats.wait_loss_bps == 0
+    legacy = _sample(0, filled=0, fallback=101)
+    assert legacy.cost_basis == "legacy_limit_upper_proxy"
+    assert legacy.realized_wait_loss_bps == 100
+
+
 @pytest.mark.parametrize("field", ["worst_markout_bps", "fallback_taker_price", "limit_price"])
 @pytest.mark.parametrize("missing", [None, float("nan"), float("inf"), -float("inf")])
 def test_one_missing_positive_exposure_cost_makes_the_cohort_unmeasured(field, missing):

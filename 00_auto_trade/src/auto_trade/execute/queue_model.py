@@ -243,7 +243,12 @@ def advance_passive_fill(
     previous_id = state.last_aggregate_id
     previous_time = state.last_event_time
     delta_filled = 0.0
-    outcome: Optional[PassiveOutcome] = None
+    # A completed fill remains terminal while later polls finish its measurement window.
+    # Reinitializing terminality on each batch turns an already-filled order into EXPIRED
+    # on an empty deadline poll, and makes its result depend on the page partition.
+    outcome: Optional[PassiveOutcome] = (
+        PassiveOutcome.FILLED if filled == requested_quantity else None
+    )
 
     for aggregate in aggregates:
         if not isinstance(aggregate, PublicAggregateTrade):

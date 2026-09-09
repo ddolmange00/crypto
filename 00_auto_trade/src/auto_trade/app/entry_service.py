@@ -8,7 +8,7 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum
-from typing import Optional, Protocol
+from typing import Callable, Optional, Protocol
 
 from auto_trade.entry.execution_policy import EntryExecutionPlan, EntryExecutionRoute
 from auto_trade.entry.models import EntryIntent
@@ -92,6 +92,7 @@ class EntryPreparationResult:
     decision: RiskDecision
     order: Optional[ApprovedOrder]
     effect: Optional[EffectOutcome]
+    execution_plan: Optional[EntryExecutionPlan] = None
 
 
 def _client_order_id(intent: EntryIntent) -> str:
@@ -253,6 +254,7 @@ class EntryPreparationService:
         # byte-identical. PASSIVE_THEN_TAKER 는 post-only LIMIT 주문 + resting 예산에 묶인
         # reservation TTL 로 승인된다(risk/engine 의 passive expiry 절 참조).
         execution_plan: Optional[EntryExecutionPlan] = None,
+        execution_plan_resolver: Optional[Callable[[float], EntryExecutionPlan]] = None,
         # E-4: 승인 시점 adverse top-of-book(LONG=best ask / SHORT=best bid). 이 서비스는
         # book 을 읽지 않으므로 순수 통로다 — ``None``(직접 구성·테스트·퇴화 호가)이면 06 이
         # E-1 밴드 far-edge 로 폴백해 종전과 byte-identical 이다.
@@ -290,11 +292,30 @@ class EntryPreparationService:
             limits,
             now,
             sizing_trace=sizing_trace,
-            execution_plan=execution_plan,
+            execution_plan=None if execution_plan_resolver is not None else execution_plan,
             sizing_reference=sizing_reference,
             geometry_policy=geometry_policy,
             allocation_binding=allocation_binding,
         )
+        if decision.allowed and execution_plan_resolver is not None:
+            if decision.approval is None:
+                raise RuntimeError("allowed sizing preview requires an approval")
+            quantity = decision.approval.quantity
+            execution_plan = execution_plan_resolver(quantity)
+            if not isinstance(execution_plan, EntryExecutionPlan):
+                raise TypeError("execution_plan_resolver must return EntryExecutionPlan")
+            # Both passes use identical risk inputs. Route affects resting-price
+            # eligibility and reservation TTL, not min-combine quantity. Re-run
+            # the full gate before any effect commit and enforce that contract.
+            sizing_trace = SizingTrace()
+            decision = evaluate_entry_intent(
+                intent, edge, feasibility, portfolio, bracket, limits, now,
+                sizing_trace=sizing_trace, execution_plan=execution_plan,
+                sizing_reference=sizing_reference, geometry_policy=geometry_policy,
+                allocation_binding=allocation_binding,
+            )
+            if decision.allowed and (decision.approval is None or decision.approval.quantity != quantity):
+                raise RuntimeError("execution route changed the quantity used for cost comparison")
         try:
             # Same tail 06 sized against — a verdict record whose ``arming_state`` was computed
             # against a different cost than the decision would be a lying audit trail. S03: 06 은
@@ -477,7 +498,7 @@ class EntryPreparationService:
             if outcome.acquired
             else EntryPreparationAction.REPLAY
         )
-        return EntryPreparationResult(result_action, decision, order, outcome)
+        return EntryPreparationResult(result_action, decision, order, outcome, execution_plan)
 
 
 __all__ = [

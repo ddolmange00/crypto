@@ -76,10 +76,12 @@ separate slice — this module fabricates no bracket values.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import math
-from dataclasses import dataclass
-from datetime import datetime, timedelta
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Callable, Optional, Protocol, Tuple
 
@@ -120,6 +122,10 @@ from auto_trade.execute.models import (
 )
 from auto_trade.execute.protection import plan_protection, protection_ack_event
 from auto_trade.execute.queue_model import open_passive_state
+from auto_trade.execute.passive_measurement import (
+    PASSIVE_MEASUREMENT_MODEL_VERSION,
+    PassiveMeasurementSpec,
+)
 from auto_trade.execute.shadow import (
     ShadowBook,
     ShadowLevel,
@@ -137,6 +143,8 @@ from auto_trade.infra.effect_store import (
     position_identity,
 )
 from auto_trade.infra.ownership import OwnerLease
+from auto_trade.infra.passive_measurement_store import SqlitePassiveMeasurementStore
+from auto_trade.learn.effective_n import passive_fill_statistics
 from auto_trade.learn.capture_completeness import SqliteCaptureCompletenessManifest
 from auto_trade.learn.excursion_stats import coefficient_evidence
 from auto_trade.infra.scenario_store import SqliteScenarioStore
@@ -173,7 +181,6 @@ from auto_trade.risk.economic_geometry import (
     sizing_risk_per_unit,
     solve_economic_geometry,
 )
-from auto_trade.scenario.feasibility import FeasibilityQuality
 from auto_trade.scenario.feasibility_builder import build_execution_feasibility
 from auto_trade.scenario.models import EntryExecutionPreference, LegRole
 from auto_trade.strategy.models import Side
@@ -438,6 +445,8 @@ class EntryExecutionPipeline:
         passive_statistics_source: Optional[
             Callable[[str, datetime], Optional[PassiveFillStatistics]]
         ] = None,
+        passive_measurement_store: Optional[SqlitePassiveMeasurementStore] = None,
+        knowledge_clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
         # X7 취소크레딧 비율(open_passive_state 입력) — 0.0 = 보수 기본(앞선 큐 전량 실존
         # 가정). 다이얼 = execution.passive_cancellation_credit_ratio.
         passive_cancellation_credit_ratio: float = 0.0,
@@ -524,6 +533,8 @@ class EntryExecutionPipeline:
         self._passive_min_spread_bps = passive_min_spread_bps
         self._maker_fee_rate = maker_fee_rate
         self._passive_statistics_source = passive_statistics_source
+        self._passive_measurement_store = passive_measurement_store
+        self._knowledge_clock = knowledge_clock
         self._passive_cancellation_credit_ratio = passive_cancellation_credit_ratio
         self._band_drift_max_holds = band_drift_max_holds
         # intent_id -> 연속 보류 횟수(BAND_DRIFTED + BUDGET_HELD 공유 — B6 F-3). PROCESS-LOCAL 이고
@@ -1089,36 +1100,6 @@ class EntryExecutionPipeline:
             expires_at=now + self._feasibility_ttl,
             provenance=("public-depth-live",),
         )
-        plan = resolve_entry_execution(
-            preference=intent.execution_preference,
-            side=intent.side,
-            entry_band=intent.entry_band,
-            bid_price=float(quote.bid_price),
-            ask_price=float(quote.ask_price),
-            now=now,
-            intent_expires_at=intent.expires_at,
-            min_spread_bps=self._passive_min_spread_bps,
-            max_wait_seconds=self._passive_max_wait_seconds,
-            # S03: post-only join 을 **이 트리거가 선언한 유효 영역**으로 클램프한다(위에서 이미
-            # 통과 판정을 받은 그 영역 객체 그대로). 구 resolver 는 밴드로 클램프했고 그것은
-            # reclaim 확정 intent 에서 거짓인 "mid in band" 가정이었다(DOC-LOCK).
-            region=region,
-            # S12: 하드 거절을 통과한 뒤의 판정은 **총비용 비교**다. 그래서 feasibility 를
-            # resolver 보다 먼저 만든다(위) — taker 쪽 임팩트(touch→VWAP book walk)가 그
-            # 산출물에만 있기 때문이다. 순수 계산이라 순서 이동은 거동 중립이다.
-            cost_inputs=self._entry_cost_inputs(
-                intent,
-                # 임팩트는 feasibility 가 **VALID** 일 때만 실측이다 — UNUSABLE/DEGRADED 의
-                # ``expected_impact_r`` 는 book 을 못 걸었다는 뜻의 0 이라, 그것을 0 임팩트로
-                # 읽으면 taker 를 실제보다 싸게 본다(= maker 에 불리 = 보수 방향).
-                (
-                    feasibility.expected_impact_r * feasibility.r_denominator_quote
-                    if feasibility.quality is FeasibilityQuality.VALID
-                    else None
-                ),
-                now,
-            ),
-        )
         bracket = self._bracket_port.current(intent.symbol, now)
 
         # S07 (R4 §2-c): **이 후보를 입장시킨 그 배분**을 intent 의 durable 스탬프에서 읽는다
@@ -1141,7 +1122,9 @@ class EntryExecutionPipeline:
             # be stamped as available earlier. The judgment itself is untouched — this clock only
             # labels the evidence row.
             book_received_at=feasibility_depth.received_at,
-            execution_plan=plan,
+            execution_plan_resolver=lambda quantity: self._sized_execution_plan(
+                intent, feasibility_depth, quantity, region, now
+            ),
             # E-4: 06 이 사이징할 좌표 = 지금 이 순간 우리가 실제로 지불할 호가. 위 영역
             # 게이트가 이미 검증한 바로 그 quote 에서 나오므로 새 I/O 도 새 시계도 없다.
             # ``None``(호가 퇴화)이면 06 은 E-1 밴드 far-edge 로 폴백한다 — 새 거부 클래스를
@@ -1176,6 +1159,14 @@ class EntryExecutionPipeline:
         order = result.order
         if order is None:
             raise RuntimeError("prepared decision must carry an approved order")
+        plan = result.execution_plan
+        if plan is None:
+            raise RuntimeError("prepared decision must carry its sized execution plan")
+
+        # Capture the same approved candidate before branching on maker/taker. This
+        # separate MODEL plane never records economic fills or authorizes execution.
+        if result.action is EntryPreparationAction.PREPARED:
+            self._open_passive_measurement(intent, order, plan, feasibility_depth, now)
 
         # claim owns the durable kill/version gate (it re-reads the AuthorityVersionStore
         # inside its own transaction). The context versions are advisory only; a DENIED
@@ -2488,6 +2479,56 @@ class EntryExecutionPipeline:
         self._scenario_store.mark_consumed(intent.intent_id)
         return EntryExecutionOutcome.PARTIALLY_FILLED
 
+    def _sized_execution_plan(
+        self, intent: EntryIntent, depth: OrderBookSnapshot, quantity: float, region, now: datetime,
+    ) -> EntryExecutionPlan:
+        """Price the route on the same sized candidate and book used by MODEL capture."""
+        book = self._shadow_book(intent.symbol, depth)
+        touch = book.asks[0].price if intent.side is Side.LONG else book.bids[0].price
+        raw_fill = simulate_aggressive_fill(
+            side=intent.side, requested_quantity=quantity, reference_price=touch,
+            book=book, accepted_at=book.as_of, taker_fee_rate=0,
+            latency_adverse_move_bps=0,
+        )
+        impact = (
+            abs(raw_fill.average_fill_price - touch)
+            if raw_fill.filled_quantity == quantity and raw_fill.unfilled_quantity == 0
+            else None
+        )
+        cost_inputs = self._entry_cost_inputs(intent, impact, now)
+        plan = resolve_entry_execution(
+            preference=intent.execution_preference,
+            side=intent.side,
+            entry_band=intent.entry_band,
+            bid_price=book.bids[0].price,
+            ask_price=book.asks[0].price,
+            now=now,
+            intent_expires_at=intent.expires_at,
+            min_spread_bps=self._passive_min_spread_bps,
+            max_wait_seconds=self._passive_max_wait_seconds,
+            # S03: post-only join 을 **이 트리거가 선언한 유효 영역**으로 클램프한다(위에서 이미
+            # 통과 판정을 받은 그 영역 객체 그대로). 구 resolver 는 밴드로 클램프했고 그것은
+            # reclaim 확정 intent 에서 거짓인 "mid in band" 가정이었다(DOC-LOCK).
+            region=region,
+            # Use the exact proposed order quantity, not the feasibility capacity proxy.
+            cost_inputs=cost_inputs,
+        )
+        if self._passive_measurement_store is not None and plan.passive_candidate is not None:
+            context_key = self._passive_measurement_context(intent)
+            sample_count = (
+                0 if cost_inputs is None or cost_inputs.statistics is None
+                else cost_inputs.statistics.sample_count
+            )
+            plan = replace(plan, reasons=plan.reasons + (
+                f"passive_cost_model=MODEL:{PASSIVE_MEASUREMENT_MODEL_VERSION}",
+                f"passive_cost_samples={sample_count}",
+                "passive_cost_context=" + (
+                    "unmeasured" if context_key is None
+                    else hashlib.sha256(context_key.encode("utf-8")).hexdigest()
+                ),
+            ))
+        return plan
+
     def _entry_cost_inputs(
         self,
         intent: EntryIntent,
@@ -2505,7 +2546,25 @@ class EntryExecutionPipeline:
         if intent.execution_preference is EntryExecutionPreference.AGGRESSIVE_REQUIRED:
             return None
         statistics: Optional[PassiveFillStatistics] = None
-        if self._passive_statistics_source is not None:
+        unmeasured_reason = None
+        if self._passive_measurement_store is not None:
+            try:
+                context = self._passive_measurement_context(intent)
+                if context is not None:
+                    cohort = self._passive_measurement_store.sample_cohort(context, now)
+                    if cohort.unmeasured_observation_ids:
+                        unmeasured_reason = (
+                            "passive_measurement_cohort_incomplete="
+                            + str(len(cohort.unmeasured_observation_ids))
+                        )
+                    else:
+                        statistics = passive_fill_statistics(cohort.samples)
+                else:
+                    unmeasured_reason = "passive_measurement_trigger_context_missing"
+            except Exception:
+                unmeasured_reason = "passive_measurement_source_unavailable"
+                logger.warning("passive MODEL cost sample unavailable for %s", intent.symbol, exc_info=True)
+        elif self._passive_statistics_source is not None:
             try:
                 statistics = self._passive_statistics_source(intent.symbol, now)
             except Exception:  # noqa: BLE001 — 추정 실패는 미측정이지 진입 실패가 아니다
@@ -2521,7 +2580,60 @@ class EntryExecutionPipeline:
             maker_fee_leg_fraction=self._maker_fee_rate,
             taker_impact_quote=taker_impact_quote,
             statistics=statistics,
+            unmeasured_reason=unmeasured_reason,
         )
+
+    def _passive_measurement_context(self, intent: EntryIntent) -> Optional[str]:
+        """Exact model/policy conditioning; legacy intents never guess their trigger."""
+        facts = intent.trigger_evidence.facts
+        trigger = tuple(facts.get(name) for name in (
+            "trigger_event", "trigger_confirmation", "trigger_timeframe"
+        ))
+        if not all(isinstance(value, str) and value.strip() for value in trigger):
+            return None
+        return json.dumps({
+            "model": PASSIVE_MEASUREMENT_MODEL_VERSION,
+            "symbol": intent.symbol, "side": intent.side.value,
+            "trigger": trigger, "beyond_band": intent.trigger_evidence.confirmed_beyond_band,
+            "horizon_seconds": self._passive_max_wait_seconds,
+            "taker_fee_rate": self._taker_fee_rate, "maker_fee_rate": self._maker_fee_rate,
+            "latency_bps": self._latency_adverse_move_bps,
+            "cancellation_credit_ratio": self._passive_cancellation_credit_ratio,
+            "minimum_spread_bps": self._passive_min_spread_bps,
+        }, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+    def _open_passive_measurement(
+        self, intent: EntryIntent, order: ApprovedOrder, plan: EntryExecutionPlan,
+        depth: OrderBookSnapshot, now: datetime,
+    ) -> None:
+        store = self._passive_measurement_store
+        candidate = plan.passive_candidate
+        if store is None or candidate is None:
+            return
+        try:
+            context = self._passive_measurement_context(intent)
+            if context is None:
+                raise ValueError("passive_measurement_trigger_context_missing")
+            book = self._shadow_book(intent.symbol, depth)
+            observed_at = self._knowledge_clock()
+            if observed_at.tzinfo is None or observed_at.utcoffset() is None:
+                raise ValueError("measurement knowledge clock must be timezone-aware")
+            accepted_at = max(now, book.as_of, observed_at)
+            store.open(PassiveMeasurementSpec(
+                observation_id=order.client_order_id,
+                symbol=intent.symbol, side=intent.side,
+                requested_quantity=order.quantity, limit_price=candidate.limit_price,
+                accepted_at=accepted_at,
+                deadline=accepted_at + timedelta(seconds=candidate.max_wait_seconds),
+                decision_book=book, context_key=context,
+                taker_fee_rate=self._taker_fee_rate, maker_fee_rate=self._maker_fee_rate,
+                latency_adverse_move_bps=self._latency_adverse_move_bps,
+                cancellation_credit_ratio=self._passive_cancellation_credit_ratio,
+            ), available_at=accepted_at)
+        except Exception:
+            # Never reconstruct the original book on a later resume: that would
+            # retroactively select evidence. A failed birth remains explicitly absent.
+            logger.warning("passive measurement birth unavailable: %s", order.client_order_id, exc_info=True)
 
     def _passive_wait_loss_reason(
         self,
@@ -2532,9 +2644,9 @@ class EntryExecutionPipeline:
         """원래 수락된 quote 예산과 실제 불리 가격 거리를 **같은 통화 단위**로 비교한다.
 
         예산은 comparator 의 결정 시점 mid 로 변환한 숫자를 acceptance row 에 저장한 값이다.
-        과거 limit 에 현재 호가·통계·수수료를 붙여 절감액/예산을 넓히지 않고, rounded census
-        문자열도 읽지 않는다. 재시작 후 같은 숫자가 같은 대기를 제한한다. 실현 불리 거리는
-        여전히 limit 기준 상한 대용치이며, quote 변환이 스프레드 중복까지 해소하는 것은 아니다.
+        예산을 현재 통계로 넓히지 않고 rounded census 문자열도 읽지 않는다. MODEL 배선에서는
+        원래 결정 호가의 X6 taker 가격·수수료를 고정 기준으로 추가 비용만 잰다. legacy 주입
+        경로만 limit 기준 상한 대용치를 유지한다.
 
         None(legacy/미측정/p=1)은 기존대로 이 예산 검사만 생략한다. 나머지 폴백 허가·위험·
         체결 게이트는 그대로 적용한다. 0 은 실제 유한 예산이며 양의 불리 이동을 허용하지 않는다.
@@ -2542,11 +2654,32 @@ class EntryExecutionPipeline:
         budget = row.wait_loss_budget_quote
         if budget is None:
             return None
-        realized_drift = (
-            taker_price - row.limit_price
-            if intent.side is Side.LONG
-            else row.limit_price - taker_price
-        )
+        if self._passive_measurement_store is not None:
+            try:
+                original = self._passive_measurement_store.read(row.client_order_id)
+            except Exception:
+                logger.warning("passive initial cost benchmark unavailable: %s", row.client_order_id, exc_info=True)
+                return "passive_initial_cost_benchmark_unavailable"
+            if original is None or original.state.initial_taker_price is None:
+                return "passive_initial_cost_benchmark_unavailable"
+            # Immutable decision-book benchmark, including original X6 latency.
+            # Current fallback price already includes its X6 latency too. Compare
+            # only additional price/fee cost; the original spread is not paid twice.
+            initial_price = original.state.initial_taker_price
+            initial_fee = original.state.spec.taker_fee_rate
+            price_delta = taker_price - initial_price
+            realized_drift = (
+                price_delta if intent.side is Side.LONG else -price_delta
+            ) + self._taker_fee_rate * taker_price - initial_fee * initial_price
+        else:
+            # Explicit compatibility for legacy records without a MODEL benchmark.
+            realized_drift = (
+                taker_price - row.limit_price
+                if intent.side is Side.LONG
+                else row.limit_price - taker_price
+            )
+        if not math.isfinite(realized_drift):
+            return "passive_initial_cost_benchmark_unavailable"
         if max(0.0, realized_drift) <= budget:
             return None
         logger.info(

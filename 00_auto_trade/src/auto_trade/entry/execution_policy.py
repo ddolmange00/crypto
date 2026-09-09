@@ -67,6 +67,23 @@ class EntryExecutionRoute(str, Enum):
 
 
 @dataclass(frozen=True)
+class PassiveExecutionCandidate:
+    """Eligible passive alternative retained even when current cost evidence selects taker.
+
+    This is measurement input only; it cannot authorize an order or change its route.
+    """
+
+    limit_price: float
+    max_wait_seconds: float
+
+    def __post_init__(self) -> None:
+        for name in ("limit_price", "max_wait_seconds"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f"passive candidate {name} must be finite and positive")
+
+
+@dataclass(frozen=True)
 class EntryExecutionPlan:
     """Resolver 의 산출 — 06 승인·07 집행이 소비하는 집행 계획.
 
@@ -84,6 +101,7 @@ class EntryExecutionPlan:
     #: 하한·post-only 교차)에서 끝난 계획은 비교 자체가 없었으므로 ``None`` 이다. 07 이 이 값을
     #: 승인 사실(``execution_order_facts.execution_cost_basis``)에 찍어 census 를 만든다.
     comparison: Optional[EntryExecutionCostComparison] = None
+    passive_candidate: Optional[PassiveExecutionCandidate] = None
 
     def __post_init__(self) -> None:
         if self.route is EntryExecutionRoute.TAKER:
@@ -103,9 +121,10 @@ class EntryExecutionPlan:
 def _taker(
     *reasons: str,
     comparison: Optional[EntryExecutionCostComparison] = None,
+    passive_candidate: Optional[PassiveExecutionCandidate] = None,
 ) -> EntryExecutionPlan:
     return EntryExecutionPlan(
-        EntryExecutionRoute.TAKER, None, None, tuple(reasons), comparison
+        EntryExecutionRoute.TAKER, None, None, tuple(reasons), comparison, passive_candidate
     )
 
 
@@ -126,6 +145,7 @@ class EntryExecutionCostInputs:
     maker_fee_leg_fraction: float
     taker_impact_quote: Optional[float]
     statistics: Optional[PassiveFillStatistics]
+    unmeasured_reason: Optional[str] = None
 
 
 def resolve_entry_execution(
@@ -203,10 +223,11 @@ def resolve_entry_execution(
         crossed = limit_price <= bid_price or limit_price < region_low
     if crossed:
         return _taker("post_only_would_cross")
+    candidate = PassiveExecutionCandidate(limit_price, float(max_wait_seconds))
     if cost_inputs is None:
         # 비교 입력이 주입되지 않았다 = 이 호출자는 비용을 재지 않는다. 발명값으로 비교를
         # 흉내내지 않고 현행(taker)을 유지한다.
-        return _taker("cost_inputs_unavailable")
+        return _taker("cost_inputs_unavailable", passive_candidate=candidate)
     comparison = compare_entry_execution_cost(
         side=side,
         bid_price=bid_price,
@@ -227,7 +248,9 @@ def resolve_entry_execution(
             "passive_terms_unmeasured"
             if comparison.expected_maker_cost_bps is None
             else "taker_cost_cheaper",
+            *((cost_inputs.unmeasured_reason,) if cost_inputs.unmeasured_reason else ()),
             comparison=comparison,
+            passive_candidate=candidate,
         )
     reason = (
         "passive_preferred_resolved"
@@ -240,6 +263,7 @@ def resolve_entry_execution(
         float(max_wait_seconds),
         (reason,),
         comparison,
+        candidate,
     )
 
 
@@ -313,6 +337,7 @@ __all__ = [
     "EntryExecutionPlan",
     "EntryExecutionRoute",
     "EntryRegionVerdict",
+    "PassiveExecutionCandidate",
     "entry_region_verdict",
     "resolve_entry_execution",
 ]

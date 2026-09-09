@@ -139,10 +139,12 @@ def passive_fill_statistics(
 
     * ``fill_probability`` — 수량 가중 체결률 ``Σfilled / Σrequested``. 비교식의 p 는 "이
       주문이 maker 로 채워질 기대 비중"이므로 건수 비율이 아니라 수량 비율이 그 정의다.
-    * ``adverse_selection_bps`` — ``Σ(filled * max(0, -markout)) / Σfilled`` (불리 = 양수).
+    * ``adverse_selection_bps`` — ``Σ(filled * sample.adverse_selection_bps) / Σfilled``.
     * ``wait_loss_bps`` — ``Σ(residual * wait) / Σresidual``, ``residual = requested - filled``.
       만료 뒤 taker 로 넘어갈 때 **실제로 더 낸** 가격 거리
-      (:attr:`PassiveEntrySample.realized_wait_loss_bps` — 정직 표기: 스프레드를 포함한 상한).
+      (:attr:`PassiveEntrySample.realized_wait_loss_bps` — MODEL 결정-mid 추가비용 또는
+      legacy limit 상한 대용치). 두 단위 계약을 혼합하면 미측정이며, context/model별
+      분리는 호출자가 담당한다. MODEL 비용은 수익/edge calibration에 쓰지 않는다.
 
     하한 미달 또는 양의 체결량·잔량 중 **하나라도** 필요한 비용 관측이 누락·비유한이면
     ``None`` (미측정) 이다. 노출이 0 인 비용 필드는 무시하고, 해당 항의 총노출이 0 일 때만
@@ -157,6 +159,8 @@ def passive_fill_statistics(
     floor = minimum_passive_sample_count(alpha)
     if len(rows) < floor:
         return None
+    if len({row.cost_basis for row in rows}) != 1:
+        return None
     residuals = tuple(row.requested_quantity - row.filled_quantity for row in rows)
     try:
         requested = math.fsum(row.requested_quantity for row in rows)
@@ -168,10 +172,10 @@ def passive_fill_statistics(
     waits = []
     for row, remaining in zip(rows, residuals):
         if row.filled_quantity > 0:
-            markout = row.worst_markout_bps
+            markout = row.adverse_selection_bps
             if markout is None or not math.isfinite(markout):
                 return None
-            markouts.append((row.filled_quantity / filled) * max(0.0, -markout))
+            markouts.append((row.filled_quantity / filled) * markout)
         if remaining > 0:
             wait = row.realized_wait_loss_bps
             if wait is None or not math.isfinite(wait):

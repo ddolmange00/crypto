@@ -255,11 +255,11 @@ defer: PROTECT-after-partial 수량 계약(08 TIGHTEN/배선 슬라이스 — pl
 - [x] 총비용 비교: 수량 체결률·체결량 가중 AS·잔량 가중 wait를 같은 경험식으로 조립. 비용 누락은 미측정. 7건은 신뢰도 보증이 아니다.
 - [x] PIT: 종결 tape coverage와 실제 지식/COMMIT 가시성, fallback 세 시계를 모두 확인. legacy 미측정 시각 소급 금지.
 - [x] 폴백: 결정 당시 한계를 영속하고 현재 가격으로 한계를 넓히지 않음. 거절 이유는 원장에 보존.
-- [ ] 초기 maker 표본 생성·poll 경계에 독립적인 markout·maker 재생/A·B. 전체 S12 완료 전에 처리.
+- [~] 초기 maker 표본 생성·poll 경계에 독립적인 markout 구현·배선. maker 재생/A·B는 잔여이며 전체 S12 완료 전에 처리.
 - 근거/검수/실행 결과: [S12 세션](../../pipeline/results/session_20260909_s12_total_cost_execution.md).
 
-다음 구현은 **진입 방식 선택과 비용 표본 생산을 분리하는 공통 계약**부터 잇는다. 현재
-`app/passive_tape.py:128`은 working 주문만 조회하고 `:365`는 전량 체결 시 폴링을 종료한다.
+09-09 후속 착수 시 **진입 방식 선택과 비용 표본 생산을 분리하는 공통 계약**을 선택했다. 당시
+`app/passive_tape.py:128`은 working 주문만 조회하고 `:365`는 전량 체결 시 폴링을 종료했다.
 `execute/queue_model.py`는 같은 배치의 후속 프린트까지 markout에 반영하므로 측정 완료 시각을
 체결 종결과 분리해야 한다. 결정 당시 book·수량·TTL → 고정 측정 지평의 tape/coverage →
 출처·실측/모델링 구분·지식/가시성 시각이 있는 표본 → 비용 통계/리플레이가 일반 경로다.
@@ -267,3 +267,33 @@ defer: PROTECT-after-partial 수량 계약(08 TIGHTEN/배선 슬라이스 — pl
 등록(`replay/dataset.py:163`)에는 aggTrades가 없으므로 필요한 tape의 생산·보존·재생 계약도
 함께 확인한다. 검증 기준은 동일 tape의 한 번/여러 번 poll 결과 일치, 체결 후 즉시 보호 유지,
 중복·재시작·누락 coverage·미래 tape 변조, maker 표본 0에서의 표본 생산, 같은 창 maker/taker A/B다.
+
+### S12 공통 측정 구현 순서 (09-09 후속)
+
+1. [x] X7 누적 상태의 전량 체결 종결을 후속 poll에서도 보존. 롱/숏 × 4분할 반례 수정 전 8 failed → 큐 모델 전체 23 passed. collector 연결 검증은 아래에서 이어간다.
+2. [x] 실제 공개 depth와 X7/X6를 재사용하는 `paper_queue_model_v1` 표본 계약. 같은 후보/승인 수량의 maker·taker 선택 양쪽에서 최초 book·taker 기준값·수수료·측정 지평·소스/정책 정체성을 고정한다. 주문·포지션·학습 수익 원장은 측정으로 만들지 않는다. strict depth/dust·정규화 비용·codec 검증 반영.
+3. [x] 선택과 독립적인 측정 생산·영속·collector 연결. fixed deadline까지 tape markout, 첫 실제 postdeadline book 영속. coverage와 receipt/evaluation을 분리해 deadline10/coverage20/book30도 coverage20으로 완료한다. raw evidence·중복·재시작·gap·COMMIT 가시성·inclusive full-page tail 검증. 기본 17초/요청8초에서 주문 우선·양쪽 전진 및 비중첩 cadence 검증 157 passed.
+4. [x] 소비: 같은 심볼/방향/트리거/지평/모델·요율 계약의 **알려진 성숙 후보 전체**로 비교한다. 미측정 후보를 빼고 완료 표본만 고르면 선택편향이 생기므로 `sample_cohort`가 결측 ID도 전달한다. 하나라도 필요한 비용이 없으면 비교 미측정·명시적 사유, 진입은 taker 경로. AS·wait 분모는 최초 mid, 최초 taker 대비 추가 비용만 집계. 승인 예정 q로 비교 후 최종 risk 재검·q 동일성, LONG/SHORT q1/q2 실 소비 경로 검증 139 passed. 저장소·pure 98 passed, 후속 cohort/store/entry 173 passed. 새 전체 회귀는 세션 결과에서 별도로 기록한다.
+5. [ ] 재생: 실제 aggTrades/captured book 입력 계약을 연결하고 동일 시계·공유자본의 maker/taker 비교를 실행. 봉에서 tape를 발명하거나 모델 표본을 실체결·성과 증거로 승격하지 않는다.
+
+### 다음 재생 계약 (09-10 조사)
+
+기존 `replay/{dataset,loader,transport,universe,driver,experiment}.py`를 확장한다. `aggTrades`의
+원시 ID·event/receipt·source를 보존하고, captured depth는 실제 수신 시각·심볼·출처·내용 digest에
+결속한다. tape만 있는 입력은 실제 depth가 있다고 표시하지 않는다. 기존 모델북 재생과 캡처 재생의
+데이터/체결 등급·run identity·비용 조건을 구분한다. 같은 가상시계·공유 account/reservation/kill을
+쓰는 현재 driver에 passive tape 및 만료 좌표를 연결하고 기존 A/B 하니스에서 검증한다.
+공식 API의 `nq`(RPI 제외 수량)와 기존 `q` 단일 계약의 차이는 다음 구현에서 먼저 검증한다.
+현재 `paper_queue_model_v1`을 숨은 유동성까지 재현하는 실체결 증거로 사용하지 않는다.
+연구/근거는 [research.md](research.md)의 09-10 후속 절을 따른다.
+
+Locke의 read-only 계약 지도(09-10)는 다음 패치의 출발점으로 채택했다. 새 구현 완료 증거는 아니다.
+`ArchiveSeries` daily 등록 → `_SERIES_VOCABULARY`/`_parse_csv`/`_sorted_rows` → 기존
+`LoadedDataset.provider(SeriesKey)` → `HistoricalTransport.fetch`를 확장한다. aggTrades는 큰 비봉
+자료이므로 기존 전량 materialize 경로의 사용량을 검증하고 partition 단위 경계를 유지해야 한다.
+captured depth는 archive 시리즈를 가장하지 않는 manifest 첨부 계약으로 symbol/source/receipt/digest를
+결속하며, transport 재조회 때 원래 receipt를 현재 시각으로 갱신하지 않는다. nq는 raw q와 별도로
+미제공/0/양수를 보존하고 parser/typed model/X7 소비까지 함께 설계한다. 회귀는 실제 headerless 첫 행,
+checksum 재검증, inclusive 1000행 tail, 미래 receipt 차단/재조회 시각 불변, nq 3상태/ID 연속성,
+tape-only·실제 depth·모델북 등급 구분을 검증한다. 정확한 과거 조회 재현에는 cutoff 외 당시 revision
+집합 증거가 필요하다는 read-only seal 제한도 재생의 증거 등급에 포함한다.

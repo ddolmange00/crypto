@@ -173,6 +173,10 @@ def test_a_production_reclaim_confirmation_marks_the_intent_beyond_band() -> Non
     assert result.intent is not None
     # 이 확정은 '닫힌 봉 종가가 밴드 밖' 이므로 집행 영역이 밴드가 아니라 그 바깥이어야 한다.
     assert result.intent.trigger_evidence.confirmed_beyond_band is True
+    facts = result.intent.trigger_evidence.facts
+    assert (facts["trigger_event"], facts["trigger_confirmation"], facts["trigger_timeframe"]) == (
+        leg.trigger.event, leg.trigger.confirmation, leg.trigger.timeframe,
+    )
 
 
 def _invalidation_registry():
