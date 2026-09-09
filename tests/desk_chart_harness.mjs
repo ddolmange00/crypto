@@ -190,7 +190,7 @@ function boot({ scriptMode }) {
       libSpy = makeLibSpy();
       sandbox.window.LightweightCharts = libSpy.lib;
       if (el.onload) el.onload();
-    } else if (el.onerror) {
+    } else if (scriptMode !== 'defer' && el.onerror) {
       el.onerror();
     }
   });
@@ -424,6 +424,50 @@ const DAILY = Array.from({ length: 12 }, (_, i) => ({
   check('④-4 도착 후 자동 재렌더(소비자 재배선)', spy.log.charts.length >= 1, `charts=${spy.log.charts.length}`);
   const daily = spy.log.charts.find(c => c.series.some(s => s.kind === 'Histogram'));
   check('④-5 재렌더가 실데이터를 실었다', daily?.series[0].data?.length === DAILY.length, `n=${daily?.series[0].data?.length}`);
+}
+
+/* TV's compact states must recover and ignore responses for a replaced view. */
+{
+  const h = boot({ scriptMode: 'fail' });
+  const box = h.doc.getElementById('tv-box');
+  h.sandbox.mountTv(null);
+  check('⑤-1 TV 심볼 없음 = 사유 표시·외부 요청 0', box.dataset.state === 'empty' && box.innerHTML.includes('식별자') && h.scripts.length === 0);
+  h.sandbox.mountTv('SAMPLE:A');
+  check('⑤-2 TV 요청 중 = loading 상태', box.dataset.state === 'loading');
+  await Promise.resolve(); await Promise.resolve();
+  check('⑤-3 TV 로드 실패 = 오류 상태·사유', box.dataset.state === 'error' && box.innerHTML.includes('차트 로드 실패'));
+  h.sandbox.mountTv('SAMPLE:A');
+  await Promise.resolve(); await Promise.resolve();
+  check('⑤-4 TV 실패 후 같은 심볼 재시도 가능', h.scripts.length === 2 && box.dataset.state === 'error');
+}
+{
+  const h = boot({ scriptMode: 'defer' });
+  const box = h.doc.getElementById('tv-box');
+  const mounted = [];
+  h.sandbox.mountTv('SAMPLE:A');
+  h.sandbox.mountTv('SAMPLE:A');
+  h.sandbox.mountTv('SAMPLE:B');
+  h.sandbox.TradingView = { widget: function (options) { mounted.push(options.symbol); } };
+  h.doc.head.children[0].onload();
+  await Promise.resolve(); await Promise.resolve();
+  check('⑤-5 TV 중복 요청 억제·이전 심볼 응답 무시', h.scripts.length === 1 && mounted.join() === 'SAMPLE:B');
+  check('⑤-6 TV 위젯 장착 = ready 상태', box.dataset.state === 'ready');
+  h.sandbox.mountTv('SAMPLE:B');
+  check('⑤-7 TV 같은 위젯 재장착 없음', mounted.length === 1);
+  h.sandbox.TradingView.widget = function () { throw new Error('widget failed'); };
+  h.sandbox.mountTv('SAMPLE:C');
+  check('⑤-8 TV 생성자 실패도 compact 오류', box.dataset.state === 'error' && box.innerHTML.includes('차트 로드 실패'));
+}
+{
+  const h = boot({ scriptMode: 'defer' });
+  h.sandbox.mountTv('SAMPLE:A');
+  const replacement = makeElement('div', 'tv-box', h.doc);
+  h.doc._byId.set('tv-box', replacement);
+  let mounted = 0;
+  h.sandbox.TradingView = { widget: function () { mounted++; } };
+  h.doc.head.children[0].onload();
+  await Promise.resolve(); await Promise.resolve();
+  check('⑤-9 TV 늦은 응답은 교체된 화면을 덮지 않음', mounted === 0 && replacement.innerHTML === '');
 }
 
 const total = notes.length + failures.length;

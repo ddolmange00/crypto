@@ -95,6 +95,8 @@ function renderPortfolioBoard(j) {
     ? `<div class="kv"><span class="k">롱</span><span class="v">${isNum(ex.long_r) ? Number(ex.long_r).toFixed(2) + 'R' : MISSING_DISPLAY}</span></div>` +
       `<div class="kv"><span class="k">숏</span><span class="v">${isNum(ex.short_r) ? Number(ex.short_r).toFixed(2) + 'R' : MISSING_DISPLAY}</span></div>` +
       `<div class="kv"><span class="k">합계(gross)</span><span class="v">${isNum(ex.gross_r) ? Number(ex.gross_r).toFixed(2) + 'R' : MISSING_DISPLAY}</span></div>` +
+      ([ex.long_r, ex.short_r, ex.gross_r].some(value => !isNum(value))
+        ? `<div class="line missing">${whyText(ex.reason, '노출 미산출')}</div>` : '') +
       `<div class="fnote">1R = 자본 ${unitRisk} = ${num(ex.unit_cash, 0)} USDT · 자본 ${num(ex.equity, 0)} · 청구 ${(ex.claims || []).length}건(${esc(ex.basis_kr || '')})</div>` +
       `<div class="fnote">고정 R 상한 없음 — 노출은 06 공동 배분(상관·자본·깊이)과 heat 가 정한다.</div>`
     : `<div class="line missing">${MISSING_DISPLAY} · ${esc(ex.reason || '노출 미확인')}</div>`;
@@ -113,9 +115,9 @@ async function loadPortfolio() {
     if (!j.available) { dataFail('portfolio-market', '포트폴리오', 'loadPortfolio'); return; }
     const ex = j.exposure || {}, positions = j.open_positions || [];
     $('portfolio-strip').innerHTML = cell('열린 포지션', countDisplay(positions.length, '건'), true) +
-      cell('롱 노출', isNum(ex.long_r) ? Number(ex.long_r).toFixed(2) + 'R' : whyText(ex.reason, '노출 미산출')) +
-      cell('숏 노출', isNum(ex.short_r) ? Number(ex.short_r).toFixed(2) + 'R' : whyText(ex.reason, '노출 미산출')) +
-      cell('총 노출', isNum(ex.gross_r) ? Number(ex.gross_r).toFixed(2) + 'R' : whyText(ex.reason, '노출 미산출'));
+      cell('롱 노출', isNum(ex.long_r) ? Number(ex.long_r).toFixed(2) + 'R' : whyText('아래 방향 노출에서 사유 확인')) +
+      cell('숏 노출', isNum(ex.short_r) ? Number(ex.short_r).toFixed(2) + 'R' : whyText('아래 방향 노출에서 사유 확인')) +
+      cell('총 노출', isNum(ex.gross_r) ? Number(ex.gross_r).toFixed(2) + 'R' : whyText('아래 방향 노출에서 사유 확인'));
     renderPortfolioBoard(j);
   } catch (e) { dataFail('portfolio-market', '포트폴리오', 'loadPortfolio'); }
 }

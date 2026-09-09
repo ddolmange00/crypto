@@ -58,7 +58,7 @@ async function loadTrade() {
       const provenance = `${p.mark_source ? ' · 마크: ' + p.mark_source : ''}${p.unrealized_basis ? ' · 미실현=표시합성' : ''}` +
         `${p.current_r_at ? ' · 진행 R 기준 ' + fmtDeskTime(p.current_r_at) : ''}${p.mae_r_basis ? ' · MAE 기준: ' + p.mae_r_basis : ''}`;
       const brief0 = (p.plan_brief || p.add_plan_note || provenance)
-        ? `<tr><td colspan="16" style="color:var(--tertiary);font-size:11px;padding-top:0">${esc(p.plan_brief || '')}${p.add_plan_note ? ' · ' + esc(p.add_plan_note) : ''}${esc(provenance)}</td></tr>` : '';
+        ? `<tr><td colspan="16" style="color:var(--tertiary);font-size:11px;padding-top:0"><div class="table-prose">${esc(p.plan_brief || '')}${p.add_plan_note ? ' · ' + esc(p.add_plan_note) : ''}${esc(provenance)}</div></td></tr>` : '';
       const lev = p.leverage != null ? num(p.leverage, 1) + 'x' : MISSING_DISPLAY;
       // MFE/MAE 는 한 칸에 최고/최악을 같이 — 둘 중 하나만 없어도 그쪽 사유만 그 자리에 남는다.
       const excursion = `${rCell(p.mfe_r, p.mfe_r_reason, '최고 도달 R 미확인', p.per_unit_risk)}` +

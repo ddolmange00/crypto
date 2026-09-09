@@ -467,11 +467,14 @@ td, th { line-height: 1.45; }
   --rail-w: 10.5rem;
   --sans: Pretendard, -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
   --mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  --desk-space-sm: .5rem;
+  --desk-space-md: .75rem;
 }
 body { font-size: 13px; line-height: 1.48; letter-spacing: -.008em; }
 button { transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease; }
 button:active { transform: none; }
 :focus-visible { outline-color: var(--primary); outline-offset: 2px; border-radius: 2px; }
+textarea:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 
 /* Product bar shared by the hub and every working screen. */
 .atlas-topbar {
@@ -580,7 +583,7 @@ button:active { transform: none; }
 .mode-banner .tag { color: var(--bad, var(--rise)); }
 .screen { scrollbar-color: var(--line-strong, var(--sep)) transparent; }
 .toolbar {
-  position: static; max-width: 88rem; margin: 0; padding: 1.45rem 1rem .7rem;
+  position: static; max-width: none; margin: 0; padding: 1rem 1rem .75rem;
   align-items: flex-start; background: var(--bg); border: 0; backdrop-filter: none;
 }
 .toolbar .page-heading { min-width: 0; }
@@ -590,7 +593,7 @@ button:active { transform: none; }
 .toolbar .meta { margin-top: .12rem; font-size: .7rem; line-height: 1.45; }
 
 .content {
-  width: calc(100% - 2rem); max-width: 88rem; margin: 0 1rem 3rem; padding: 0;
+  width: calc(100% - 2rem); max-width: none; margin: 0 1rem 2rem; padding: 0;
   border: 1px solid var(--sep); background: var(--bg); overflow: clip;
 }
 .surface-flow {
@@ -615,11 +618,11 @@ button:active { transform: none; }
 .surface-watch #watch-main > * { border-bottom-color: var(--sep); }
 .watch-command { display: grid; grid-template-columns: minmax(0, 7fr) minmax(20rem, 5fr); border-bottom: 1px solid var(--sep); }
 .watch-command > * + * { border-left: 1px solid var(--sep); }
-.watch-command .card { height: 100%; border-bottom: 0; }
+.watch-command .card { border-bottom: 0; }
 .watch-command #side-direction .line span:last-child {
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
-.watch-zone-map { min-height: 100%; padding: .58rem .7rem; background: linear-gradient(135deg, var(--surface-3), transparent 70%); }
+.watch-zone-map { padding: var(--desk-space-md); background: var(--surface-3); }
 .watch-zone-head { display: flex; align-items: flex-start; gap: .75rem; margin-bottom: .42rem; }
 .watch-zone-head h3 { margin: 0; font-size: .75rem; }
 .watch-zone-head .state { margin-left: auto; color: var(--primary); font: 650 .68rem/1.35 var(--mono); text-align: right; }
@@ -640,6 +643,8 @@ button:active { transform: none; }
 .watch-live-meta { margin-top: .35rem; color: var(--tertiary); font: .59rem/1.35 var(--mono); }
 .watch-chart-grid { display: grid; grid-template-columns: minmax(0, 8fr) minmax(18rem, 4fr); border-bottom: 1px solid var(--sep); }
 .watch-chart-grid > * + * { border-left: 1px solid var(--sep); }
+.watch-chart-main { min-width: 0; }
+.watch-chart-main > .watch-zone-split { border-top: 1px solid var(--sep); border-bottom: 0; }
 .watch-live-stack { min-width: 0; }
 .watch-live-stack > * { border-bottom: 1px solid var(--sep); }
 .watch-live-stack > *:last-child { border-bottom: 0; }
@@ -683,8 +688,8 @@ button:active { transform: none; }
   .watch-command > * + *, .watch-chart-grid > * + * { border-left: 0; border-top: 1px solid var(--sep); }
 }
 @media (max-width: 56rem) {
-  .watch-glance { grid-auto-rows: 4.1rem; }
-  .watch-glance .glance-axis { min-height: 0; height: 100%; overflow: hidden; }
+  .watch-glance { grid-auto-rows: minmax(4.1rem, auto); }
+  .watch-glance .glance-axis { min-height: 4.1rem; height: auto; }
   .surface-watch #side-dirpanel h3 .note,
   .surface-watch #side-dirpanel h3 .grow > span:first-child,
   .surface-watch #side-dirpanel h3 .grow > span:last-child,
@@ -722,18 +727,18 @@ button:active { transform: none; }
 .cols > .col, .duo > * { gap: 0; }
 .cols > .col + .col, .duo > * + * { border-left: 1px solid var(--sep); }
 .card, .card.t1, .card.t2, .card.t3 {
-  padding: .72rem .78rem; border: 0; border-bottom: 1px solid var(--sep);
+  padding: var(--desk-space-md); border: 0; border-bottom: 1px solid var(--sep);
   border-radius: 0; background: transparent; box-shadow: none;
 }
 .col > .card:last-child, .col > div:last-child > .card:last-child { border-bottom: 0; }
-.card h3 { margin-bottom: .5rem; color: var(--label); font-size: .75rem; font-weight: 650; letter-spacing: 0; }
-.card h3 .note { color: var(--tertiary); font-size: .65rem; }
-.card .line { padding: .32rem 0; font-size: .72rem; line-height: 1.55; }
+.card h3 { margin-bottom: var(--desk-space-sm); color: var(--label); font-size: .8125rem; font-weight: 650; letter-spacing: 0; }
+.card h3 .note { color: var(--tertiary); font-size: .75rem; }
+.card .line { padding: .25rem 0; font-size: .8125rem; line-height: 1.55; overflow-wrap: anywhere; }
 .lead .sect { grid-template-columns: 4.4rem minmax(0,1fr); gap: .8rem; padding: .55rem 0; }
 .lead .sl { color: var(--primary); font: 600 .66rem/1.5 var(--mono); }
 .lead .line { max-width: 76ch; font-size: .78rem; line-height: 1.65; }
 .kv { padding: .34rem 0; }
-.kv .k, .kv .v { font-size: .7rem; }
+.kv .k, .kv .v { min-width: 0; font-size: .8125rem; overflow-wrap: anywhere; }
 
 .cellgrid { gap: 1px; background: var(--sep); }
 .cellgrid .c { padding: .52rem .58rem; border-radius: 0; background: var(--surface); }
@@ -747,15 +752,19 @@ button:active { transform: none; }
 .btn.mini { padding: .23rem .5rem; background: transparent; font-size: .66rem; }
 .btn.mini.onx { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); }
 
-table { font-size: .68rem; }
-th { padding: .28rem .4rem; color: var(--tertiary); font: 550 .61rem/1.35 var(--mono); letter-spacing: .015em; }
+table { font-size: .75rem; }
+th { padding: .375rem .5rem; color: var(--tertiary); font: 550 .6875rem/1.4 var(--mono); letter-spacing: .015em; }
 td { padding: .34rem .4rem; }
 table.zb tr:nth-child(even) td { background: var(--surface-3); }
 tbody tr:hover td, table tr:hover td { background: var(--surface); }
 textarea { border-radius: 2px; background: var(--surface-3); font-size: .76rem; }
-.empty { padding: 2.2rem 1rem; }
-.empty h3 { font-size: .82rem; }
-.empty .hint { font-size: .7rem; }
+.empty { min-height: 3rem; padding: var(--desk-space-sm) var(--desk-space-md); text-align: left; font-size: .8125rem; overflow-wrap: anywhere; }
+.empty h3 { font-size: .8125rem; margin-bottom: .25rem; }
+.empty .hint { max-width: 72ch; margin: .5rem 0 0; font-size: .75rem; }
+.card > .empty { padding-inline: 0; }
+.empty > div { max-width: 72ch; }
+#tv-box { min-height: 3rem; }
+#tv-box[data-state="ready"] { height: 480px; }
 .axis { padding: .58rem .65rem; border-color: var(--sep); border-radius: 0; background: var(--surface); }
 .axis .vl { font-size: .84rem; }
 .meter, .tiltbar { border-radius: 0; }
@@ -811,8 +820,8 @@ textarea { border-radius: 2px; background: var(--surface-3); font-size: .76rem; 
 .time-audit { margin-top: .35rem; color: var(--tertiary); font: .58rem/1.45 var(--mono); }
 .time-audit > summary { cursor: pointer; }
 .time-audit .audit-body { margin-top: .25rem; padding-left: .5rem; border-left: 1px solid var(--sep); }
-td .why, .kv .why { display: inline-block; max-width: 24ch; overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+td .why, .kv .why { display: inline-block; max-width: 38ch;
+  white-space: normal; overflow-wrap: anywhere; vertical-align: bottom; }
 .sub { color: var(--tertiary); font: .61rem/1.3 var(--mono); }
 
 /* 비용 축 · 요약 4셀 — 카드 안의 미니 계기판(스트립과 같은 문법, 그리드만 다름).
@@ -826,27 +835,30 @@ td .why, .kv .why { display: inline-block; max-width: 24ch; overflow: hidden;
 @media (max-width: 36rem) { .metrics { grid-template-columns: minmax(0, 1fr); } }
 
 /* 깔때기 — 단계(행) × 창(오늘·전기간) 2열. 단위가 달라 단 사이 비율은 만들지 않는다. */
-.funnel { display: grid; grid-template-columns: minmax(0, 1fr) 4.6rem 4.6rem; }
+.funnel { display: grid; grid-template-columns: minmax(7rem, 1fr) repeat(2, minmax(11rem, 1fr)); overflow-x: auto; }
 .funnel > div { min-width: 0; padding: .28rem .4rem; border-bottom: 1px solid var(--sep); }
 .funnel > div:nth-last-child(-n+3) { border-bottom: 0; }
 .funnel .hd { color: var(--tertiary); font: 550 .61rem/1.35 var(--mono); letter-spacing: .015em; text-align: right; }
 .funnel .hd:first-child { text-align: left; }
-.funnel .st { color: var(--label); font-size: .68rem; line-height: 1.4; }
+.funnel .st { color: var(--label); font-size: .8125rem; line-height: 1.4; }
 .funnel .st i { display: block; color: var(--tertiary); font: .59rem/1.4 var(--sans); font-style: normal; }
-.funnel .n { color: var(--label); font: 620 .72rem/1.4 var(--mono); text-align: right;
+.funnel .n { color: var(--label); font: 620 .8125rem/1.4 var(--mono); text-align: right;
   font-variant-numeric: tabular-nums; }
+.funnel .n > i { display: block; margin-top: .125rem; color: var(--tertiary); font: .75rem/1.4 var(--sans); overflow-wrap: anywhere; }
 .funnel .n.dim { color: var(--tertiary); font-weight: 500; }
 .fnote { margin-top: .4rem; color: var(--tertiary); font: .59rem/1.5 var(--mono); }
 
 /* 넓은 표는 **자기 가로 스크롤**을 갖는다 — 열이 늘어도 옆 컬럼을 침범하지 않는다.
    (2026-09-03 포지션 11→16열·전략 10→14열 확장에서 실제로 우측 관제 열을 덮었다.)
    셀은 줄바꿈 금지로 스크롤 폭을 만들고, colspan 부가행(계획문)만 서술문이라 줄바꿈 유지. */
-.xscroll { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.xscroll { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; container-type: inline-size; }
 .xscroll th, .xscroll td { white-space: nowrap; }
 .xscroll td[colspan] { white-space: normal; }
 /* 합성 칸(두 값이 한 칸에 사는 MFE/MAE·보호선 거리)은 줄바꿈을 허용해 가로를 아낀다 —
    가로 스크롤 거리를 줄이는 쪽이 스크롤 없이 읽히는 열을 늘린다. */
 .xscroll td.stack { white-space: normal; min-width: 4.6rem; }
+.xscroll td.stack:has(.why) { min-width: 16rem; }
+.table-prose { max-width: min(72ch, calc(100cqi - 1rem)); white-space: normal; overflow-wrap: anywhere; }
 
 /* 사유 딥링크 — 경보 옆에서 그 사유가 사는 화면으로 바로 간다(해시 라우트) */
 a.chip { color: var(--primary); text-decoration: none; }
@@ -888,10 +900,49 @@ details.fold > summary .fx { margin-left: .4rem; color: var(--tertiary); font: .
 <style>
 .screen [data-area="priority"] { scroll-margin-top: 4rem; }
 .screen > .toolbar .meta { max-width: 52ch; }
+/* Content sets the height; the audit column no longer delays performance reading. */
+.surface-trade #view-ops > .ops-columns { grid-template-columns: minmax(0, 1fr) minmax(20rem, 24rem); }
+.ops-performance { min-width: 0; border-top: 1px solid var(--sep); }
+.ops-performance .cols { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#trade-right .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.screen .toolbar { flex-wrap: wrap; }
+.screen .toolbar .page-heading { flex: 1 1 26rem; }
+.screen .toolbar .meta, .screen .toolbar .btnrow { flex-wrap: wrap; }
+.screen .toolbar .meta { max-width: 100%; }
+.screen .card h3 { flex-wrap: wrap; }
+.screen .card h3 .note { min-width: 0; overflow-wrap: anywhere; }
+.screen .card h3 .grow { flex-wrap: wrap; }
+.screen select { min-width: 0; max-width: 100% !important; }
+.screen .card table { max-width: 100%; }
+#trade-right table, .ops-performance table { display: block; overflow-x: auto; }
+.screen .strip .why { max-width: 40ch; white-space: normal; }
+.screen .strip .v:has(.why) { white-space: normal; overflow: visible; }
+@media (max-width: 72rem) {
+  .ops-columns, .surface-trade #view-ops > .ops-columns { grid-template-columns: minmax(0, 1fr); }
+  .ops-columns > .col + .col { border-left: 0; border-top: 1px solid var(--sep); }
+}
+@media (max-width: 56rem) {
+  .ops-performance .cols { grid-template-columns: minmax(0, 1fr); }
+  .screen .toolbar .page-heading { flex-basis: calc(100% - 4rem); }
+}
 @media (max-width: 36rem) {
   button, a, summary { min-height: 44px; }
+  button, .btn, select, input { min-width: 44px; min-height: 44px; }
+  a.chip { display: inline-flex; align-items: center; }
   #hub-nav button, #rail-nav button { min-height: 44px; }
   .screen .content > [data-area="priority"]:first-of-type { margin-top: 0; }
+  .screen { font-size: .875rem; }
+  .screen :is(.card h3, .card .line, .kv .k, .kv .v, .empty, .empty h3,
+    .btn, .btn.mini, .tabs button, .brief-lenses button, table, th, .funnel .st, .funnel .n) { font-size: .875rem; }
+  .screen :is(.note, .why, .sub, .fnote, .empty .hint, .funnel .n > i) { font-size: .8125rem; }
+  .screen .toolbar .meta { gap: .5rem; }
+  .screen .card h3 .grow { margin-left: 0; }
+  .screen .kv:has(select) { flex-direction: column; align-items: stretch; }
+  .screen .kv:has(select) .v { width: 100%; }
+  .screen .kv select { width: 100%; }
+  .watch-glance .glance-axis :is(.hd, .vl) { font-size: .875rem; }
+  .watch-fold > summary { flex-wrap: wrap; font-size: .875rem; }
+  .watch-fold .fold-note { margin-left: 0; font-size: .8125rem; }
 }
 </style>
 </head><body>
@@ -901,7 +952,7 @@ details.fold > summary .fx { margin-left: .4rem; color: var(--tertiary); font: .
   <section id="hub"><header class="atlas-topbar"><button type="button" class="atlas-wordmark" onclick="go('hub')">atlas <span>crypto desk</span></button><span class="atlas-context">DESK</span><div class="atlas-top-status"><span class="atlas-mode">PAPER-SHADOW</span><span>PUBLIC READ · ORDER CAPABILITY 0</span></div><span class="atlas-clock" data-kst-clock></span></header><div class="hub-main"><div class="status" id="hub-status"><span style="color:var(--tertiary)">상태 확인 중…</span></div><div class="mark">Crypto<b>T</b>rader</div><div class="tag" id="hub-tag">운영 판단부터 학습 복기까지 같은 원장에서 읽는 paper-shadow 전용 데스크입니다.</div><nav id="hub-nav" aria-label="크립토 데스크 목적지"><button type="button" data-go="ops"><i>01</i><span class="tx"><b>운영</b><small>자산·보호·프로세스·포지션을 먼저 확인합니다.</small></span><em>→</em></button><button type="button" data-go="opportunity"><i>02</i><span class="tx"><b>기회</b><small>깔때기·시나리오·게이트와 그 결정 근거를 읽습니다.</small></span><em>→</em></button><button type="button" data-go="portfolio"><i>03</i><span class="tx"><b>포트폴리오</b><small>방향 노출 예산과 호가 원천을 관리합니다.</small></span><em>→</em></button><button type="button" data-go="research"><i>04</i><span class="tx"><b>연구</b><small>Replay Lab·홀드아웃·비용 스트레스를 비교합니다.</small></span><em>→</em></button><button type="button" data-go="learning"><i>05</i><span class="tx"><b>학습·관제</b><small>전략 귀속·졸업·복기·작업 원장을 검토합니다.</small></span><em>→</em></button></nav><div class="foot">1–5 바로가기 · ESC 데스크 인덱스</div></div></section>
   <div id="shell"><header class="atlas-topbar"><button type="button" class="atlas-wordmark" onclick="go('hub')">atlas <span>crypto desk</span></button><span class="atlas-context">DESK</span><div class="atlas-top-status" id="top-status"><span class="atlas-mode">PAPER-SHADOW</span><span>상태 확인 중…</span></div><span class="atlas-clock" data-kst-clock></span></header><aside class="rail" aria-label="주 메뉴"><div class="brand">workspace<b>Crypto Desk</b></div><nav id="rail-nav"><button data-go="ops">운영 <span class="kb">1</span></button><button data-go="opportunity">기회 <span class="kb">2</span></button><button data-go="portfolio">포트폴리오 <span class="kb">3</span></button><button data-go="research">연구 <span class="kb">4</span></button><button data-go="learning">학습·관제 <span class="kb">5</span></button></nav><div class="foot" id="rail-foot">상태 확인 중…</div></aside>
   <div class="workspace"><div class="mode-banner" id="mode-banner" role="status"></div>
-    <section class="screen" id="pg-ops" data-screen="ops"><div class="toolbar"><button class="btn mini" type="button" onclick="go('hub')">←</button><div class="page-heading"><h1>운영</h1><p class="lede">자산·보호·프로세스·포지션을 먼저 보고, 성과와 원장을 상세에서 검증합니다.</p></div><div class="meta"><button class="btn mini" id="autotrade-toggle" onclick="autotrade()">자동매매 —</button><button class="btn mini" onclick="ctl('bot','restart','봇을 재시작합니까?')">재시작</button><button class="btn mini" style="color:var(--rise)" onclick="killOp('manual','KILL: 전 포지션 청산 + 신규 진입 차단(관측은 계속). 실행합니까?')">KILL</button><button class="btn mini" onclick="killOp('clear','KILL 래치를 해제해 자동매매(진입)를 켭니까?')">매매 ON</button></div></div><div class="content page-surface surface-trade"><div class="surface-flow" aria-label="운영 판독 순서"><span><b>01</b> 자산·보호</span><span><b>02</b> 프로세스</span><span><b>03</b> 포지션</span><span><b>04</b> 원장·성과</span></div><div id="view-ops"><div class="strip" id="trade-strip" data-card="operating-state" data-area="priority" data-tier="D"></div><div class="cols"><div class="col" id="trade-left" data-card="positions-protection" data-area="priority" data-tier="D"><div class="empty"><h3>불러오는 중…</h3></div></div><div class="col" id="trade-right" data-card="operational-diagnostics" data-area="detail" data-tier="G"></div></div></div><div data-card="performance-curves" data-area="detail" data-tier="G" style="margin-top:18px"><div class="strip" id="perf-strip"></div><div class="tabs" id="perf-period"><button class="on" data-p="all">전체</button><button data-p="30">30일</button><button data-p="7">7일</button></div><div id="perf-charts"></div><div class="cols" style="margin-top:12px"><div class="col" id="perf-left"><div class="empty"><h3>불러오는 중…</h3></div></div><div class="col" id="perf-right"></div></div></div></div></section>
+    <section class="screen" id="pg-ops" data-screen="ops"><div class="toolbar"><button class="btn mini" type="button" onclick="go('hub')">←</button><div class="page-heading"><h1>운영</h1><p class="lede">자산·보호·프로세스·포지션을 먼저 보고, 성과와 원장을 상세에서 검증합니다.</p></div><div class="meta"><button class="btn mini" id="autotrade-toggle" onclick="autotrade()">자동매매 —</button><button class="btn mini" onclick="ctl('bot','restart','봇을 재시작합니까?')">재시작</button><button class="btn mini" style="color:var(--rise)" onclick="killOp('manual','KILL: 전 포지션 청산 + 신규 진입 차단(관측은 계속). 실행합니까?')">KILL</button><button class="btn mini" onclick="killOp('clear','KILL 래치를 해제해 자동매매(진입)를 켭니까?')">매매 ON</button></div></div><div class="content page-surface surface-trade"><div class="surface-flow" aria-label="운영 판독 순서"><span><b>01</b> 자산·보호</span><span><b>02</b> 프로세스</span><span><b>03</b> 포지션</span><span><b>04</b> 원장·성과</span></div><div id="view-ops"><div class="strip" id="trade-strip" data-card="operating-state" data-area="priority" data-tier="D"></div><div class="cols ops-columns"><div class="col"><div id="trade-left" data-card="positions-protection" data-area="priority" data-tier="D"><div class="empty"><h3>불러오는 중…</h3></div></div><div data-card="performance-curves" data-area="detail" data-tier="G" class="ops-performance"><div class="strip" id="perf-strip"></div><div class="tabs" id="perf-period"><button class="on" data-p="all">전체</button><button data-p="30">30일</button><button data-p="7">7일</button></div><div id="perf-charts"></div><div class="cols" style="margin-top:12px"><div class="col" id="perf-left"><div class="empty"><h3>불러오는 중…</h3></div></div><div class="col" id="perf-right"></div></div></div></div><div class="col" id="trade-right" data-card="operational-diagnostics" data-area="detail" data-tier="G"></div></div></div></div></section>
     <section class="screen" id="pg-opportunity" data-screen="opportunity"><div class="toolbar"><button class="btn mini" type="button" onclick="go('hub')">←</button><div class="page-heading"><h1>기회</h1><p class="lede">깔때기·활성 시나리오·게이트를 먼저 보고, 심볼 도면과 시장 맥락을 같은 결정 근거로 읽습니다.</p></div><div id="sym-tabs" class="btnrow" style="margin-left:8px"></div><div class="meta" id="watch-meta"></div></div><div class="content page-surface surface-watch"><div class="surface-flow" aria-label="기회 판독 순서"><span><b>01</b> 깔때기</span><span><b>02</b> 시나리오·게이트</span><span><b>03</b> 구조·레벨</span><span><b>04</b> 시장 맥락</span></div><div id="opportunity-decision"></div><div class="strip" id="watch-strip" data-card="symbol-glance" data-area="detail" data-tier="G"></div><div id="watch-desc"></div><div id="watch-main" data-card="symbol-chart-evidence" data-area="detail" data-tier="G"><div class="empty"><h3>불러오는 중…</h3></div></div><div data-card="decision-context" data-area="evidence" data-tier="C" style="margin-top:18px"><div class="brief-lenses" id="brief-lenses" role="tablist" aria-label="결정 맥락 보기"></div><div class="strip" id="brief-strip"></div><div class="cols"><div class="col" id="brief-left"><div class="empty"><h3>불러오는 중…</h3></div></div><div class="col" id="brief-right"></div></div></div><div class="meta" id="brief-meta"></div></div></section>
     <section class="screen" id="pg-portfolio" data-screen="portfolio"><div class="toolbar"><button class="btn mini" type="button" onclick="go('hub')">←</button><div class="page-heading"><h1>포트폴리오</h1><p class="lede">방향 노출 예산과 활성 예약, 호가 원천을 자산 전체의 한계로 읽습니다.</p></div><div class="meta">paper-shadow · R 예산</div></div><div class="content page-surface surface-trade"><div class="surface-flow" aria-label="포트폴리오 판독 순서"><span><b>01</b> 노출 예산</span><span><b>02</b> 점유·예약</span><span><b>03</b> 호가·깊이</span><span><b>04</b> 원천 건강도</span></div><div class="strip" id="portfolio-strip"></div><div id="portfolio-r4"></div><div id="portfolio-market"><div class="empty"><h3>불러오는 중…</h3></div></div></div></section>
     <section class="screen" id="pg-research" data-screen="research"><div class="toolbar"><button class="btn mini" type="button" onclick="go('hub')">←</button><div class="page-heading"><h1>연구</h1><p class="lede">같은 시점의 증거로 전략을 재생하고 성적표·홀드아웃·다이얼 변주를 비교합니다.</p></div><div class="meta" id="btest-meta">Replay Lab</div></div><div class="content page-surface surface-btest"><div class="surface-flow" aria-label="연구 순서"><span><b>01</b> 데이터·진행</span><span><b>02</b> 번들</span><span><b>03</b> 홀드아웃</span><span><b>04</b> 변주·비용</span></div><div class="strip" id="btest-strip" data-card="replay-progress" data-area="priority" data-tier="D"></div><div id="research-trials"></div><div class="cols half"><div class="col"><div class="card t1" data-card="natural-language-draft" data-area="detail" data-tier="G"><h3>자연어로 전략 초안</h3><textarea id="nl-strategy" placeholder="H1 상승추세에서 15분봉이 EMA20까지 눌렸다가 양봉으로 되돌리면 롱. 손절은 직전 저점 아래, 목표 1.5R."></textarea><div class="btnrow" style="margin-top:10px"><button class="btn primary" onclick="nlSubmit()">초안 큐에 저장</button><span id="nl-note"></span></div></div><div id="btest-left-extra"></div></div><div class="col" id="btest-right"></div></div><div class="cols half" style="margin-top:10px"><div class="col" id="btest-variation"></div><div class="col" id="btest-compare"></div></div></div></section>

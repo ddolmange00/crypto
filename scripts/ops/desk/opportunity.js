@@ -524,6 +524,7 @@ function buildWatchSkeleton() {
     </div>
     <div id="side-dirpanel"></div>
     <div class="watch-chart-grid">
+      <div class="watch-chart-main">
       <div class="card t1" style="border-bottom:0">
         <h3>실시간 관찰 차트 <span class="note" id="chart-note"></span>
           <span class="grow btnrow">
@@ -537,18 +538,21 @@ function buildWatchSkeleton() {
         <div style="font-size:11px;color:var(--tertiary);margin-top:6px" id="chart-legend"></div>
         <div style="font-size:11px;color:var(--warn);margin-top:4px" id="chart-fallback"></div>
       </div>
+      <div class="watch-zone-split">
+        <div class="card t2"><h3>모멘텀 RSI(14) <span class="note">진행봉 preview · 확정봉 병기</span></h3><div id="side-momentum"></div></div>
+        <div id="side-deriv"></div>
+      </div>
+      </div>
       <aside class="watch-live-stack">
         <div id="side-livepulse"></div>
         <div id="side-orderbook"></div>
-        <div class="card t2"><h3>모멘텀 RSI(14) <span class="note">진행봉 preview · 확정봉 병기</span></h3><div id="side-momentum"></div></div>
-        <div id="side-deriv"></div>
       </aside>
     </div>
     <div class="watch-zone-split">
       <div class="card t2"><h3>구조 구간 <span class="note">1h+ 확정봉 · 밴드/합류/근거시각</span></h3><div id="lv-structural"></div></div>
       <div class="card t3"><h3>단기·참조 구간 <span class="note">15m 이하 + 24h/라운드 · 구조 승격 아님</span></h3><div id="lv-micro"></div></div>
     </div>
-    <details class="watch-fold" id="tv-card"><summary>TradingView 사람 도구 <span class="fold-note">외부 검산 차트 · Desk 레벨 데이터 원천 아님</span></summary><div id="tv-box" style="height:480px"></div></details>
+    <details class="watch-fold" id="tv-card"><summary>TradingView 사람 도구 <span class="fold-note">외부 검산 차트 · Desk 레벨 데이터 원천 아님</span></summary><div id="tv-box" data-state="empty" role="status"></div></details>
     <details class="watch-fold"><summary>AI 근거 설명 <span class="fold-note">결정론적 관찰의 로컬 설명 · 매매와 무관</span></summary><div id="side-ai"></div></details>
     <details class="watch-fold"><summary>원천·시각·결측 감사 <span class="fold-note">현재값/진행봉/수신시각 분리</span></summary><div id="side-datahealth"></div></details>
     <details class="watch-fold"><summary>봇 마지막 저장본 <span class="fold-note">자동매매 정지 시 과거 감사 문맥 · 현재 레벨로 사용하지 않음</span></summary>
@@ -1029,32 +1033,50 @@ function fillWatch(j, silent) {
     || '<div class="line" style="color:var(--secondary)">기록 없음</div>');
 }
 function mountTv(tvSymbol) {
-  if (!tvSymbol) return;
+  const box = $('tv-box'); if (!box) return;
+  if (!tvSymbol) {
+    tvKey = '';
+    box.dataset.state = 'empty';
+    box.dataset.key = '';
+    box.innerHTML = emptyState('차트 대기', '이 심볼의 외부 차트 식별자를 아직 받지 못했습니다.', '');
+    return;
+  }
   const key = tvSymbol + ':' + curTf;
-  if (tvKey === key && window.TradingView) return;
+  if (box.dataset.key === key && ['loading', 'ready'].includes(box.dataset.state)) return;
+  tvKey = key;
+  box.dataset.key = key;
+  box.dataset.state = 'loading';
+  box.innerHTML = emptyState('차트 불러오는 중…', '외부 검산 도구에 연결하고 있습니다.', '');
+  const current = () => $('tv-box') === box && box.dataset.key === key;
+  const fail = () => {
+    if (!current()) return;
+    box.dataset.state = 'error';
+    box.innerHTML = emptyState('차트 로드 실패', '네트워크 연결 후 TV 도구를 다시 켜세요.', '');
+  };
   const make = () => {
-    tvKey = key;
-    const box = $('tv-box'); if (!box) return;
-    box.innerHTML = '';
-    new TradingView.widget({
-      container_id: 'tv-box', symbol: tvSymbol, interval: TV_INTERVAL[curTf] || '15',
-      theme: 'dark', style: '1', locale: 'kr', autosize: true,
-      hide_side_toolbar: false, allow_symbol_change: false, save_image: false,
-    });
+    if (!current()) return;
+    try {
+      box.dataset.state = 'ready';
+      box.innerHTML = '';
+      new TradingView.widget({
+        container_id: 'tv-box', symbol: tvSymbol, interval: TV_INTERVAL[curTf] || '15',
+        theme: 'dark', style: '1', locale: 'kr', autosize: true,
+        hide_side_toolbar: false, allow_symbol_change: false, save_image: false,
+      });
+    } catch (_) { fail(); }
   };
   if (window.TradingView) { make(); return; }
   if (!tvLoaded) {
     tvLoaded = new Promise((resolve, reject) => {
       const s = document.createElement('script');
       s.src = 'https://s3.tradingview.com/tv.js';
-      s.onload = resolve; s.onerror = reject;
+      const timeout = setTimeout(() => { s.remove(); reject(new Error('TV load timeout')); }, 15000);
+      s.onload = () => { clearTimeout(timeout); resolve(); };
+      s.onerror = () => { clearTimeout(timeout); s.remove(); reject(new Error('TV load failed')); };
       document.head.appendChild(s);
     });
   }
-  tvLoaded.then(make).catch(() => {
-    const box = $('tv-box');
-    if (box) box.innerHTML = emptyState('차트 로드 실패', '네트워크 연결 후 TV 도구를 다시 켜세요.', '');
-  });
+  tvLoaded.then(make).catch(() => { tvLoaded = null; fail(); });
 }
 
 

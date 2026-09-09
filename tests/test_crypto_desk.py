@@ -911,7 +911,10 @@ def test_atlas_desk_shell_and_responsive_contract_are_wired():
     for selector in ("atlas-topbar", "atlas-wordmark", "hub-main", "page-heading"):
         assert selector in ui
     assert "--rail-w: 10.5rem" in ui
-    assert "max-width: 88rem" in ui
+    # Wide monitors retain the reading gutter; a fixed page cap must not leave
+    # a second blank column outside the actual audit column.
+    assert "max-width: 88rem" not in ui
+    assert ".ops-columns { grid-template-columns: minmax(0, 1fr) minmax(20rem, 24rem); }" in ui
     assert "@media (max-width: 56rem)" in ui
     assert "border-radius: 0; background: transparent; box-shadow: none" in ui
     for title in ("운영", "기회", "포트폴리오", "연구", "학습·관제"):
@@ -2142,9 +2145,21 @@ def _seed_v3_stores(tmp_path, monkeypatch, *, realized=-100.0, fees=40.0, fundin
     컬럼의 부분집합이면 충분하다 — 나머지는 리더가 fail-soft 로 비운다.
     """
     import sqlite3 as _sqlite3
+    from dashboard import crypto_reader
+
+    class FixtureDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            # KST 정오: 00:01~00:30의 모든 오늘 행이 조회 시각보다 앞선다.
+            # seed와 두 소비자가 같은 시계를 써야 자정·날짜 경계에서 흔들리지 않는다.
+            fixed = cls(2026, 9, 3, 3, tzinfo=timezone.utc)
+            return fixed.astimezone(tz) if tz is not None else fixed.replace(tzinfo=None)
+
+    monkeypatch.setattr(_desk_data(), "datetime", FixtureDateTime)
+    monkeypatch.setattr(crypto_reader, "datetime", FixtureDateTime)
 
     kst = timezone(timedelta(hours=9))
-    now = datetime.now(timezone.utc)
+    now = FixtureDateTime.now(timezone.utc)
     day_start = now.astimezone(kst).replace(hour=0, minute=0, second=0, microsecond=0)
     today_iso = (day_start + timedelta(minutes=30)).astimezone(timezone.utc).isoformat()
     old_iso = (day_start - timedelta(days=3)).astimezone(timezone.utc).isoformat()
@@ -2627,7 +2642,7 @@ def test_funnel_all_time_window_has_a_long_cache_while_today_refreshes(
         return real_window(**kwargs)
 
     monkeypatch.setattr(daily_review, "decision_funnel_window", counted_window)
-    now = datetime.now(timezone.utc)
+    now = desk_data.datetime.now(timezone.utc)
     first = desk_data.funnel_summary(now)
     second = desk_data.funnel_summary(now + timedelta(seconds=5))
 

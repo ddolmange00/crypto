@@ -663,6 +663,16 @@ def test_producer_key_removal_reaches_response_and_missing_renderer(
     assert "1R 비율 미산출" in rendered
 
 
+def test_portfolio_partial_exposure_keeps_reason_below_compact_summary():
+    rendered = _render_portfolio({"exposure": {
+        "available": True, "long_r": None, "short_r": 0, "gross_r": None,
+        "reason": "원장 일부 손상 <sample>",
+    }})
+    assert "원장 일부 손상 &lt;sample&gt;" in rendered
+    assert "0.00R" in rendered
+    assert "— / 계측 없음" in rendered
+
+
 def test_r4_geometry_census_uses_only_instrumented_rows_and_preserves_missing(
     monkeypatch,
     tmp_path,
