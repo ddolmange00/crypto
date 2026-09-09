@@ -69,7 +69,7 @@ class LiquidationCascadeFact:
     coverage_start: Optional[datetime] = None
     coverage_end: Optional[datetime] = None
     last_received_at: Optional[datetime] = None
-    calculation_version: str = "liquidation_cascade_v2"
+    calculation_version: str = "liquidation_cascade_v3"
     source: str = "unwired"
     available_at: Optional[datetime] = None
 
@@ -134,6 +134,9 @@ def classify_liquidation_cascade(
         raise ValueError("captured_at must be timezone-aware")
     if read is None:
         return _abstain("no_feed(collector_unwired)")
+    if read.as_of > captured_at:
+        # Do not propagate metadata from a future read into this older frame.
+        return _abstain("feed_future(read_after_capture)")
     if not read.connected:
         return _abstain("feed_down(ws_disconnected)", read)
     if read.closed_minute_start is None:
@@ -141,9 +144,13 @@ def classify_liquidation_cascade(
         # reconnect / partial gap) — 3채널 REFUTE S1: blind must never read as measured-quiet.
         return _abstain("feed_gap(minute_unobserved)", read)
     partially_observed = (
-        read.coverage_start is not None
-        and read.coverage_start > read.closed_minute_start
+        read.reception_status is ReceptionStatus.CONNECTED
+        or (read.coverage_start is not None and read.coverage_start > read.closed_minute_start)
     )
+    # A partial sum lower-bounds volume, but not side dominance: omitted BUY
+    # liquidations can overturn a measured SELL majority (and its reversal test).
+    if partially_observed:
+        return _abstain("feed_gap(minute_partially_observed)", read)
     if read.reception_status is ReceptionStatus.NO_EVENT:
         return LiquidationCascadeFact(
             usable=True,
@@ -155,11 +162,6 @@ def classify_liquidation_cascade(
     long_notional = read.closed_long_liq_notional
     short_notional = read.closed_short_liq_notional
     total = long_notional + short_notional
-    # ``!forceOrder`` is server-throttled, so a reconnect-mid-minute bucket is a censored lower
-    # bound. Once that lower bound crosses the floor, missing earlier events cannot reverse the
-    # result; below the floor the minute stays unknown rather than being mislabeled quiet.
-    if partially_observed and total < CASCADE_NOTIONAL_FLOOR_USDT:
-        return _abstain("feed_gap(minute_partially_observed)", read)
     if not candles_1m:
         return _abstain("window_absent(m1)", read)
     atr = atr_15m

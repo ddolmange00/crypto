@@ -31,6 +31,21 @@ CLOSED_MINUTE = datetime(2026, 7, 27, 12, 4, tzinfo=timezone.utc)
 MINUTE_MS = int(CLOSED_MINUTE.timestamp() * 1000)
 
 
+@pytest.fixture
+def force_order_clock(monkeypatch):
+    from auto_trade.observe.sources import binance_ws
+
+    clock = [NOW]
+
+    class ReceiptClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock[0].astimezone(tz) if tz is not None else clock[0].replace(tzinfo=None)
+
+    monkeypatch.setattr(binance_ws, "datetime", ReceiptClock)
+    return clock
+
+
 # ── bucket fold ───────────────────────────────────────────────────────────────────────────────────
 
 
@@ -241,7 +256,7 @@ def test_a_non_btc_quiet_floor_says_it_is_uncalibrated() -> None:
     assert fact.reason == "below_notional_floor(uncalibrated_floor)"
 
 
-def test_collector_read_distinguishes_covered_and_uncovered_minutes() -> None:
+def test_collector_read_distinguishes_covered_and_uncovered_minutes(force_order_clock) -> None:
     # 3채널 REFUTE S1 lock (수제 픽스처 착시 방지 — 이 lock은 실제 producer 경로를 사용한다):
     # warmup / reconnect-mid-minute must ABSTAIN; a minute fully covered by the link is measured.
     from auto_trade.observe.sources.binance_ws import ForceOrderCollector
@@ -309,8 +324,8 @@ def test_collector_read_distinguishes_covered_and_uncovered_minutes() -> None:
     assert partial_fact.usable is False
     assert partial_fact.reason == "feed_gap(minute_partially_observed)"
 
-    # The same partial minute becomes an actionable censored LOWER BOUND once the events already
-    # seen cross the floor. Missing earlier events can only increase this total, never undo it.
+    # More observed volume cannot prove the dominant side: the missing segment
+    # could contain an even larger liquidation on the opposite side.
     message = _json.dumps(
         {
             "o": {
@@ -329,11 +344,11 @@ def test_collector_read_distinguishes_covered_and_uncovered_minutes() -> None:
     active = classify_liquidation_cascade(
         crossed, candles_1m=(_bar(),), atr_15m=1.0, captured_at=NOW
     )
-    assert active.usable is True and active.active is True
-    assert active.reason == "cascade_measured"
+    assert active.usable is False and active.active is False
+    assert active.reason == "feed_gap(minute_partially_observed)"
 
 
-def test_force_order_last_receipt_is_scoped_to_its_symbol() -> None:
+def test_force_order_last_receipt_is_scoped_to_its_symbol(force_order_clock) -> None:
     from auto_trade.observe.sources.binance_ws import ForceOrderCollector
 
     collector = ForceOrderCollector(("BTCUSDT", "ETHUSDT"))
@@ -359,6 +374,194 @@ def test_force_order_last_receipt_is_scoped_to_its_symbol() -> None:
     assert collector.read("ETHUSDT", NOW).last_received_at is None
 
 
+@pytest.mark.parametrize("connected_at", [
+    CLOSED_MINUTE + timedelta(minutes=1), NOW - timedelta(seconds=3),
+    NOW + timedelta(seconds=1), CLOSED_MINUTE + timedelta(minutes=1, microseconds=1),
+])
+def test_force_order_cold_start_has_no_closed_minute_coverage(connected_at):
+    from auto_trade.observe.sources.binance_ws import ForceOrderCollector
+
+    collector = ForceOrderCollector(("BTCUSDT",))
+    collector._covered_since_wall = connected_at.timestamp()
+    read = collector.read("BTCUSDT", NOW)
+    assert read.connected is (connected_at <= NOW)
+    assert read.closed_minute_start is None
+    assert read.coverage_start is read.coverage_end is None
+    assert read.closed_long_liq_notional == read.closed_short_liq_notional == 0.0
+    assert read.reception_status is not ReceptionStatus.NO_EVENT
+    assert not classify_liquidation_cascade(
+        read, candles_1m=(_bar(),), atr_15m=1.0, captured_at=NOW,
+    ).usable
+    later = NOW.replace(second=0) + timedelta(minutes=2)
+    recovered = collector.read("BTCUSDT", later)
+    assert recovered.reception_status is ReceptionStatus.NO_EVENT
+    assert recovered.coverage_end == later
+    assert recovered.coverage_start == later - timedelta(minutes=1)
+
+
+def test_force_order_coverage_intersection_and_recovery_boundaries():
+    from auto_trade.observe.sources.binance_ws import ForceOrderCollector
+
+    collector = ForceOrderCollector(("BTCUSDT",))
+    end = CLOSED_MINUTE + timedelta(minutes=1)
+    collector._covered_since_wall = (end - timedelta(microseconds=1)).timestamp()
+    partial = collector.read("BTCUSDT", NOW)
+    assert partial.coverage_start == end - timedelta(microseconds=1)
+    assert partial.coverage_end == end
+    assert partial.closed_minute_start is None
+    assert partial.reception_status is ReceptionStatus.CONNECTED
+    collector._covered_since_wall = CLOSED_MINUTE.timestamp()
+    assert collector.read("BTCUSDT", NOW).reception_status is ReceptionStatus.NO_EVENT
+    # Keep this new connection fixed while advancing only the query clock.
+    collector._covered_since_wall = (end + timedelta(seconds=10)).timestamp()
+    intermediate = collector.read("BTCUSDT", end + timedelta(minutes=1))
+    assert intermediate.reception_status is ReceptionStatus.CONNECTED
+    assert intermediate.closed_minute_start is None
+    assert intermediate.coverage_start == end + timedelta(seconds=10)
+    assert intermediate.coverage_end == end + timedelta(minutes=1)
+    assert collector.read("BTCUSDT", end + timedelta(minutes=2)).reception_status is ReceptionStatus.NO_EVENT
+
+
+def test_force_order_future_receipt_cannot_be_backdated_to_capture(force_order_clock):
+    import json
+    from auto_trade.observe.sources.binance_ws import ForceOrderCollector
+
+    collector = ForceOrderCollector(("BTCUSDT", "ETHUSDT"))
+    collector._covered_since_wall = CLOSED_MINUTE.timestamp() - 5
+    force_order_clock[0] = NOW + timedelta(seconds=1)
+    collector._ingest(json.dumps({"o": {
+        "s": "BTCUSDT", "S": "SELL", "l": "60", "ap": "100000", "T": MINUTE_MS + 5000,
+    }}))
+    before = collector.read("BTCUSDT", NOW)
+    assert before.closed_minute_start is None
+    assert before.closed_long_liq_notional == 0.0
+    assert before.last_received_at is None
+    assert before.coverage_start is before.coverage_end is None
+    assert before.reception_status is ReceptionStatus.MISSING
+    assert not classify_liquidation_cascade(
+        before, candles_1m=(_bar(),), atr_15m=1.0, captured_at=NOW,
+    ).usable
+    assert collector.read("ETHUSDT", NOW).reception_status is ReceptionStatus.NO_EVENT
+    # Inclusive receipt boundary: the same real event becomes usable once known.
+    after = collector.read("BTCUSDT", force_order_clock[0])
+    assert after.closed_long_liq_notional == 6_000_000.0
+    assert after.last_received_at == force_order_clock[0]
+    assert after.reception_status is ReceptionStatus.DELIVERED
+
+
+@pytest.mark.parametrize("quantity", [2, 60])
+def test_force_order_late_event_without_coverage_keeps_lower_bound(
+    force_order_clock, quantity,
+):
+    import json
+    from auto_trade.observe.sources.binance_ws import ForceOrderCollector
+
+    collector = ForceOrderCollector(("BTCUSDT",))
+    collector._covered_since_wall = (NOW - timedelta(seconds=3)).timestamp()
+    collector._ingest(json.dumps({"o": {
+        "s": "BTCUSDT", "S": "SELL", "l": str(quantity), "ap": "100000", "T": MINUTE_MS + 5000,
+    }}))
+    read = collector.read("BTCUSDT", NOW)
+    assert read.coverage_start is read.coverage_end is None
+    assert read.closed_minute_start == CLOSED_MINUTE
+    assert read.closed_long_liq_notional == quantity * 100000
+    assert read.reception_status is ReceptionStatus.CONNECTED
+    fact = classify_liquidation_cascade(
+        read, candles_1m=(_bar(),), atr_15m=1.0, captured_at=NOW,
+    )
+    assert not fact.usable and not fact.active
+    assert fact.reason == "feed_gap(minute_partially_observed)"
+
+
+def test_open_minute_receipt_does_not_hide_known_closed_minute(force_order_clock):
+    import json
+    from auto_trade.observe.sources.binance_ws import ForceOrderCollector
+
+    collector = ForceOrderCollector(("BTCUSDT",))
+    collector._covered_since_wall = CLOSED_MINUTE.timestamp() - 5
+    for receipt, event_ms in ((NOW, MINUTE_MS + 5000), (NOW + timedelta(seconds=1), MINUTE_MS + 65000)):
+        force_order_clock[0] = receipt
+        collector._ingest(json.dumps({"o": {
+            "s": "BTCUSDT", "S": "SELL", "l": "60", "ap": "100000", "T": event_ms,
+        }}))
+    read = collector.read("BTCUSDT", NOW)
+    assert read.closed_long_liq_notional == 6_000_000
+    assert read.last_received_at == NOW
+    assert read.reception_status is ReceptionStatus.DELIVERED
+
+
+@pytest.mark.parametrize("history_case", ["evicted", "late_missing_bucket"])
+def test_unretained_force_order_events_cannot_become_measured_quiet(force_order_clock, history_case):
+    import json
+    from auto_trade.observe.sources.binance_ws import ForceOrderCollector
+
+    collector = ForceOrderCollector(("BTCUSDT",))
+    collector._covered_since_wall = (CLOSED_MINUTE - timedelta(hours=1)).timestamp()
+    if history_case == "evicted":
+        minutes = [CLOSED_MINUTE + timedelta(minutes=i - 34) for i in range(35)]
+        cutoff = minutes[0] + timedelta(minutes=1)
+    else:
+        minutes = [CLOSED_MINUTE - timedelta(minutes=1), CLOSED_MINUTE + timedelta(minutes=1), CLOSED_MINUTE]
+        cutoff = NOW
+    for minute in minutes:
+        force_order_clock[0] = max(NOW, minute + timedelta(seconds=20))
+        collector._ingest(json.dumps({"o": {
+            "s": "BTCUSDT", "S": "SELL", "l": "60", "ap": "100000",
+            "T": int(minute.timestamp() * 1000) + 5000,
+        }}))
+    read = collector.read("BTCUSDT", cutoff)
+    if history_case == "evicted":
+        assert read.reception_status is ReceptionStatus.MISSING
+        assert read.closed_minute_start is None
+        assert not classify_liquidation_cascade(
+            read, candles_1m=(), atr_15m=None, captured_at=cutoff,
+        ).usable
+    else:
+        # A first late print inside retained history must actually be folded.
+        assert read.reception_status is ReceptionStatus.DELIVERED
+        assert read.closed_minute_start == CLOSED_MINUTE
+        assert read.closed_long_liq_notional == 6_000_000
+        assert classify_liquidation_cascade(
+            read, candles_1m=(_bar(),), atr_15m=1.0, captured_at=cutoff,
+        ).active
+
+
+def test_partial_dominance_is_not_proved_by_a_notional_lower_bound():
+    from dataclasses import replace
+
+    partial = replace(_read(), reception_status=ReceptionStatus.CONNECTED,
+                      coverage_start=CLOSED_MINUTE + timedelta(seconds=30))
+    missing_opposite_side = replace(_read(), closed_short_liq_notional=7_000_000.0)
+    assert not classify_liquidation_cascade(
+        partial, candles_1m=(_bar(close=99),), atr_15m=1.0, captured_at=NOW,
+    ).usable
+    # The unobserved opposite-side volume reverses which wick must retrace.
+    full = classify_liquidation_cascade(
+        missing_opposite_side, candles_1m=(_bar(close=99),), atr_15m=1.0, captured_at=NOW,
+    )
+    assert not full.active
+
+
+def test_cascade_rejects_future_read_before_quiet_shortcut():
+    from dataclasses import replace
+
+    future = replace(_read(long_liq=0.0), reception_status=ReceptionStatus.NO_EVENT)
+    fact = classify_liquidation_cascade(
+        future, candles_1m=(), atr_15m=None, captured_at=NOW - timedelta(seconds=1),
+    )
+    assert not fact.usable and not fact.active
+    assert fact.reason == "feed_future(read_after_capture)"
+    assert fact.coverage_start is fact.coverage_end is fact.last_received_at is fact.available_at is None
+
+
+@pytest.mark.parametrize("field", ["coverage_start", "coverage_end", "last_received_at"])
+def test_force_order_read_rejects_metadata_after_cutoff(field):
+    from dataclasses import replace
+
+    with pytest.raises(ValueError, match="cannot follow as_of"):
+        replace(_read(), **{field: NOW + timedelta(seconds=1)})
+
+
 def test_collector_ingest_filters_symbols_and_survives_malformed_frames() -> None:
     from auto_trade.observe.sources.binance_ws import ForceOrderCollector
 
@@ -371,19 +574,34 @@ def test_collector_ingest_filters_symbols_and_survives_malformed_frames() -> Non
     assert collector._buckets == {}
 
 
-def test_collector_restarts_after_stop() -> None:
+def test_collector_restarts_after_stop(monkeypatch) -> None:
     # grok S2 lock: a stopped collector must be restartable (a worker-group stop/start cycle must
-    # not leave the cascade permanently blind). No network: the loop dies instantly on a stopped
-    # event... so just assert the thread bookkeeping allows a fresh start.
+    # not leave the cascade permanently blind). Replace the loop before starting
+    # any thread so this lifecycle test cannot open a real websocket.
     from auto_trade.observe.sources.binance_ws import ForceOrderCollector
+    from threading import Event
 
     collector = ForceOrderCollector(("BTCUSDT",))
+    entered = Event()
+    observed = []
+
+    async def local_loop():
+        observed.append(collector._stop.is_set())
+        entered.set()
+
+    monkeypatch.setattr(collector, "_loop", local_loop)
     collector._stop.set()
     collector.stop()
-    assert not collector._stop.is_set() or True  # stop() on never-started is a no-op join
-    collector._thread = None
-    collector.start()
-    try:
-        assert collector._thread is not None and not collector._stop.is_set()
-    finally:
-        collector.stop()
+    assert collector._thread is None
+    threads = []
+    for _ in range(2):
+        entered.clear()
+        collector.start()
+        try:
+            threads.append(collector._thread)
+            assert entered.wait(2)
+        finally:
+            collector.stop()
+        assert collector._thread is None
+    assert threads[0] is not threads[1]
+    assert observed == [False, False]

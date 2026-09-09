@@ -75,6 +75,23 @@ def test_producer_mark_price_is_stored_under_canonical_mark_key() -> None:
     assert snapshot.fields[MARK_FIELD].value == pytest.approx(64000.0)
 
 
+def test_cold_force_order_reader_reports_coverage_gap_without_capture_exception(caplog):
+    from auto_trade.observe.sources.binance_ws import ForceOrderCollector
+
+    collector = ForceOrderCollector(("BTCUSDT",))
+    # BASE is a minute boundary: a connection born exactly now did not observe
+    # the preceding closed minute. The real producer must not raise and become
+    # indistinguishable from an unwired collector in capture's exception handler.
+    collector._covered_since_wall = BASE.timestamp()
+    snapshot = build_symbol_frame(
+        fake_source(), "BTCUSDT", clock=clock, fetch_limits=SCAN_FETCH_LIMITS,
+        force_order_reader=collector.read,
+    )
+    assert MarketOverlay.LIQUIDATION_CASCADE not in snapshot.market_conditions.overlays
+    assert "liquidation_cascade coverage=feed_gap(minute_unobserved)" in snapshot.market_conditions.evidence
+    assert "force-order read failed" not in caplog.text
+
+
 # ── O5 wiring contract: watermark-truncated closed H1, fixed window, fraction ──
 
 

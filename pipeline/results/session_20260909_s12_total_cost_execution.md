@@ -466,7 +466,7 @@ GPT Web에 실제 writable 함수 경로와 재현 결과를 다시 전달했다
 실제 archive aggTrades/captured book을 existing loader/transport/driver로 연결하고 같은 시계·
 자본에서 maker/taker 재생을 실행해야 한다. 현재 아카이브에는 aggTrades 등록이 없으며 모델북
 기존 재생을 실제 maker 체결 증거로 바꿔 쓰지 않는다. S06·S10 잔여와 S11·S13~S18은 중앙 PLAN에
-유지한다. 이번 후속에서 운영 봇/collector 재기동·운영 데이터·`.env` 변경은 하지 않았다.
+유지한다. §13 구현·검수 시점까지 운영 봇/collector 재기동·운영 데이터·`.env` 변경은 하지 않았다.
 
 
 ## 14. 후속 통합 회귀 확정 (2026-09-10 00:52 KST)
@@ -494,3 +494,47 @@ GPT Web에 실제 writable 함수 경로와 재현 결과를 다시 전달했다
 새 archive/실제 depth 재생은 미실행이다. 공개420KB archive schema/checksum 확인과 Locke의
 기존 loader/provider/transport seam 지도만 다음 소유 plan에 흡수했다. 현재 디스크 여유 약10GB로
 §15.5의 실제 재생 여유20GB 조건에 미달한다. **S12 전체 및 S01~S18 완료는 아니다.**
+
+## 15. 커밋·paper 반영 및 재기동 경계 보완 (09-10)
+
+UI `e40a3bee`, S12 `44e7c817`을 `feature/v2-rebuild`에 커밋하고 origin push했다. main merge는
+하지 않았다. 커밋 후에도 §14의671개 소스 hash와 일치했다. 기존 위임표 §15.5에 따라
+`ctl.ps1 bot restart --grace 40`을 실행했다. 이전 PID45136은 graceful 종료했고 실제 새 runtime
+PID38968의 단일 cwd+lock, 하트비트12초, kill_entries0/epoch42와 열린 포지션2건을 확인했다.
+BNB short1.5845108695652175 및 BTC short0.0539069744494384의 ID·수량·버전은 직전 read-only
+snapshot에 보존했다. 새 런은 두 포지션의 manage tick을 재개했다.
+
+첫 scan에서 `force-order coverage_end cannot precede coverage_start`가5심볼에 발생했다.
+`capture.py`는 예외를 잡아 관측을 계속했으므로 프로세스 정상만으로 이 결함을 닫지 않았다.
+`root-cause-trace`·`safe-probe`로 `binance_ws.py` producer→cascade→capture를 추적했다.
+현재 연결의 시작을 직전 닫힌 분의 시작으로 쓰면서 끝은 그 분 종료로 고정한 것이 원인이었다.
+
+- cold-start/분 경계/미래 receipt/late event 반례6개를 먼저 실패로 재현했다. coverage의 실제
+  교집합이 없으면 None이며, 시작을 소급하거나 끝을 늘리지 않는다. 실제 알려진 부분량은 보존하되
+  usable cascade로 승격하지 않는다.
+- **S0 채택·교정:** 과거 event의 실제 receipt가 cutoff 뒤인데 현재 bucket을 과거 `as_of`로
+  라벨링했다(6M 노출 재현). bounded 분별 receipt witness와 미래 epoch/receipt 거부로 교정했다.
+  다른 현재 분에 새 event가 왔다는 이유로 이미 알려진 직전 분을 숨기지 않는다.
+- **S1 채택·교정:** 관측 SELL6M이어도 누락 BUY7M이면 우세 방향과 반전 판단이 바뀐다. 부분합
+  하한은 방향 확정의 증거가 아니므로 부분 관측은 금액과 무관하게 명시적으로 abstain한다.
+- 퇴출된 과거 분과 유지 중인 빈 분의 첫 late print가 모두 `NO_EVENT`로 바뀌는2개 실패도 재현했다.
+  내부 빈 분은 시간순 삽입하여 실제량을 반영하고, 보관 밖 분은 bounded 폐기 경계로 MISSING이다.
+- `ForceOrderRead`의 시계 상한과 classifier의 future-read 거부를 NO_EVENT 지름길보다 먼저 적용한다.
+  새 계산 버전은 `force_order_closed_minute_v3`/`liquidation_cascade_v3`. 공개 WS의 throttle 때문에
+  관측량이 실제 총청산량·실제 우세 방향 전체를 증명한다는 주장은 하지 않는다.
+- 기존 테스트의 실시간 receipt를 고정 fixture로 교체했다. `or True` 무효 assertion과 실제 WS 접속
+  가능성도 제거하고, mocked async loop의 실제 thread 두 번 start/stop을 검증한다.
+
+소스2파일·테스트2파일의 검증: cascade/capture **61 passed in2.03s**, 전체 observe+bootstrap+scan
+**1103 passed in31.91s**. safety checker와 diff check PASS. 새 전체 회귀는 별도로 진행하며
+§14의7462개 결과를 이 후속 소스의 전체 회귀로 소급하지 않는다.
+
+Bohr safety 정적 재검수는 기존 finding 해소·새 CRITICAL/MAJOR0이다. Gibbs QA는 새 MAJOR0,
+엄격한 capture 경합과 동일 bucket 두 번 수신의 MINOR 검증 갭2개를 지적했다. 두 경우는 소스
+동결을 유지한 채 git44e7c817과 현재 함수를 OS TEMP에서 직접 대조해 추가 검증했다. 연결BASE+10/
+captureBASE+30에서 old는 read_failed+unwired, new는 명시적 coverage gap+read_failed0. 동일 분
+1M을 NOW−1,5M을 NOW+1에 받은 경우 old read(NOW)=6M, new=MISSING0, new read(NOW+1)=6M이다.
+이는 추가 단발 대조 증거이며 committed suite의 테스트 수에 합산하지 않는다. 증거 =
+`%TEMP%/s12-cascade-qa-probe-20260910.py` 및 동명 폴더 `result.json`.
+두 검수자는 테스트를 독립 실행하지 않았다. 로컬 모델은 현재 로드된 모델0, 가용 RAM약3.1GB로
+재기동하지 않았으며 모델-독립 검수 통과라고 기록하지 않는다. GPT Web 후속 계약 검수는 별도다.

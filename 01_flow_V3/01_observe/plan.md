@@ -566,3 +566,12 @@ rg -n '[A-Z0-9_]+_ENABLED' 00_auto_trade/src/auto_trade/observe
 
 검증: source TTL/negative-cache/concurrency, capture request shape, 신규·legacy DB migration,
 scan persistence, replay provenance를 관련 테스트로 잠근다.
+
+## 2026-09-10 재기동 경계 — forceOrder 지식 시점
+
+- [x] 현재 연결과 직전 닫힌 분의 coverage 교집합, 분별 receipt cutoff, future-read 거부,
+  부분 관측의 우세 방향 abstain, 유지 중인 빈 분의 late print 삽입, 보관 밖 과거 분의 MISSING을
+  source→cascade→capture 단일 경로에 반영했다. v3 계산 버전으로 구분한다.
+- [x] cold-start6red/보관 경계2red 재현 후 cascade+capture61passed, observe+bootstrap+scan1103passed.
+  실제 capture 경합과 동일 bucket 두 번 수신도 이전 커밋/현행 함수 대조로 확인했다.
+- 검수·재기동·최종 전체 회귀 근거는 [S12 통합 세션 §15](../../pipeline/results/session_20260909_s12_total_cost_execution.md)에 둔다.
