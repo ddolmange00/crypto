@@ -288,3 +288,17 @@ py_compile=OK node_check=6/6 chart_harness=47/47 diff_check=OK
 이 시계 수정으로 실제 replay나 backend 통합을 완료한 것은 아니다. 앞선 실제 화면 QA 60/60·차트 56/56 및 그 검증 한계는 유지하며 S12 partial은 그대로다. UI·테스트·보고서는 이 결과를 기록한 뒤 다시 동결한다. commit·staging 없음.
 
 독립 정적 검수 `aibrain_test_auditor` Herschel: 신규 finding 없음(PROVISIONAL). monkeypatch 원복, 임시 경로별 funnel 캐시, 하위 집계의 명시적 start/end 전달, 실시간 monotonic TTL 유지, 기존 의미 assertion 보존을 대조했다. 별도 테스트 실행은 하지 않았으며 수정 파일 없음.
+
+### 후속 Desk 반영 검증 (2026-09-10 01:26 KST)
+
+UI 커밋 `e40a3bee`와 통합 `44e7c817`은 feature branch에 push했다. 기존 Desk backend를 소유 확인된
+`--teardown`/`--ensure`로 갱신한 뒤 실제 GET5개(`/api/status`, `/api/trade`, `/api/overview`,
+`/api/funnel`, `/api/portfolio`)에서 HTTP200, 기존 `DEFAULT_MAX_GROSS_R`/`EvidenceStatus` 오류0을
+확인했다. paper runtime PID47544는 Desk 갱신 전후 동일하다.
+
+실제 응답으로 기회1440·운영1440·포트폴리오320을 렌더해 직접 검수했다. pageerror0, 각 화면의
+scrollWidth=clientWidth로 page 가로 overflow0이다. 기회·운영은 갱신된 원장 내용이 표시되고,
+320 포트폴리오는 세로 배치와 미생산 사유를 유지한다. 외부 chart CDN/non-GET은 차단했으므로
+외부 차트 장착 성공을 뜻하지 않는다. 기존25조합 fixture QA와 이 실제 backend QA를 구분한다.
+증거 = `%TEMP%/crypto-s12-boot-final-20260910/{desk-http-results.json,desk-live-browser.json,
+desk-live-opportunity-1440.png,desk-live-ops-1440.png,desk-live-portfolio-320.png}`.

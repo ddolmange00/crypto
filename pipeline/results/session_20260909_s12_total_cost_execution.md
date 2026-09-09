@@ -419,6 +419,9 @@ S06·S10·S12 구현의 인수·결함 교정·통합 회귀이며 세 슬라이
 
 - pure Faraday + 독립 Pascal: 5개 소유 파일. 최초226 passed; codec 반례 채택. comparator는 lead가
   수정했다. store Planck + 독립 Linnaeus: 소유2파일 **47 passed**, 숫자 clock 손상 발견을 채택했다.
+  최종 store+pure+collector snapshot은 담당자 실행 **133 passed in4.48s**다. Linnaeus의 마지막
+  정적 재검수는 비정수 clock 교정·완전 지평 ready_book·20/30 PIT 반례를 확인했고 추가 발견0이다.
+  Linnaeus는 테스트를 독립 실행하지 않았으므로47/133을 검수자 실행으로 계산하지 않는다.
 - collector Wegener: 기존 수집 lane에 별도 측정 cursor·공유 예산·첫 book 보존을 연결. 실제 기본
   예산 문제를 safety reviewer Dewey가 추가 발견해 수정했고 최종 관련 **157 passed in5.72s**.
 - lead: producer/consumer/bootstrap/tick 연결, 수량/비용/시계 경계 반례와 통합.
@@ -538,3 +541,52 @@ captureBASE+30에서 old는 read_failed+unwired, new는 명시적 coverage gap+r
 `%TEMP%/s12-cascade-qa-probe-20260910.py` 및 동명 폴더 `result.json`.
 두 검수자는 테스트를 독립 실행하지 않았다. 로컬 모델은 현재 로드된 모델0, 가용 RAM약3.1GB로
 재기동하지 않았으며 모델-독립 검수 통과라고 기록하지 않는다. GPT Web 후속 계약 검수는 별도다.
+
+### 최종 paper 재기동·Desk 반영·GPT Web 후속 (09-10 01:27 KST)
+
+관측 보완 `b521e76d`를 같은 feature branch에 커밋·origin push한 뒤, 승인된 `ctl.ps1 bot restart
+--grace 40`으로 PID38968을 graceful 종료했다. 01:18:17부터 새 실제 runtime PID47544가 단일
+cwd+lock을 소유한다. Desk 갱신 후에도 PID47544·kill_entries0/epoch42는 유지됐고 하트비트23초다.
+
+- 재기동 직전3포지션을 read-only snapshot으로 기록했다. 재기동 후3건 모두 manage tick을 재개했다.
+  BNB short1.5845108695652175/version10, BTC short0.0539069744494384/version2는 그대로 복구됐다.
+  SOL long88.22는 이후 보호 스톱으로 전량 청산됐다(`observed_at=16:21:00Z`,
+  `available_at=16:21:26.786100Z`, `close_reason=protective_stop`). 재시작 누락으로2건이 된 것이 아니다.
+- 직전 로그 offset부터 읽은 새 구간에 ERROR/Traceback/force-order read-failed/역전 coverage 오류0.
+  `.env` 및 `autotrade_enabled` 파일 SHA256은 전후 동일하다. 가동 중 원장의 정상 변경을
+  테스트에 의한 불변으로 주장하지 않는다. SQL은 URI `mode=ro`로만 조회했다.
+- Desk의 소유 확인된 구 PID16220을 `crypto_desk.py --teardown`으로 종료하고 `--ensure`로 갱신했다.
+  해당 경로는 Desk만 정리한다. `/api/status`, `/api/trade`, `/api/overview`, `/api/funnel`,
+  `/api/portfolio`는 모두 HTTP200이고 기존 `DEFAULT_MAX_GROSS_R`/`EvidenceStatus` NameError0이다.
+- 실제 backend GET으로 기회1440·운영1440·포트폴리오320 화면을 렌더하고 PNG를 직접 검수했다.
+  세 화면 pageerror0·page 가로 overflow0. 외부 chart CDN과 non-GET은 차단했으므로 외부 차트의
+  실제 장착 검증은 아니다. 기존 fixture25조합 검수와 구분되는 배포 후 검증이다.
+- GPT Web 후속 답변(2m12s)은 제공된 관측4파일 계약에서 새 S0/S1 반례 미입증이다.
+  [실제 대화](https://chatgpt.com/c/6aa17b4d-75cc-83ee-b407-13477cf793a8).
+  발췌 계약 정적 검수의 범위이며 전체 소스 검수·독립 테스트 실행을 뜻하지 않는다.
+
+증거는 `%TEMP%/crypto-s12-boot-final-20260910/`의 `pre-restart-state.json`,
+`post-restart-state.json`, `post-restart-log.txt`, `sol-fill-recovery.json`, `desk-http-results.json`,
+`desk-live-browser.json`, `desk-live-*.png`에 보존했다. 원본 로그·거래 원장·kill·설정은 되돌리지 않았다.
+
+## 16. 최종 통합 회귀 확정 (2026-09-10 01:27 KST)
+
+관측 보완 `b521e76d`까지 포함한 동결 소스를 운영 인터프리터 `.venv-win`에서 검증했다.
+
+```powershell
+.\.venv-win\Scripts\python.exe -B -X utf8 -m pytest -o addopts='' -q -p no:cacheprovider tests/auto_trade tests/test_crypto_desk.py tests/test_daily_self_review.py tests/test_desk_route_contract.py tests/test_desk_direction_axes.py tests/test_desk_time_axis.py tests/test_desk_active_plans.py --basetemp "$env:TEMP\crypto-s12-boot-final-20260910\pytest"
+```
+
+**7479 passed, 1 skipped in786.79s (13:06), exit0.** `PYTHONDONTWRITEBYTECODE=1`, 고유 OS TEMP를
+사용했다. source/test/UI671파일의 실행 전후 SHA256 변경·추가·삭제0이다. 증거 디렉터리의
+`pytest.log`, `result.json`, `source-before.json`, `source-after.json`이 실제 실행을 보존한다.
+이 결과가 §14의7462개 이후 추가된 관측 경계17개까지 포함하는 최신 통합 증거다.
+
+최종 추가 검사: `scripts/diagnostics/safety_invariant_check.py --paths`(관측2파일·pure/store),
+`scripts/diagnostics/prompt_drift_audit.py`, `git diff --check` 모두 PASS. Desk의 새 listener는
+127.0.0.1:9103/PID42800이며 runtime PID47544와 분리되어 있다.
+
+실제 archive/captured-depth 재생과 maker/taker A/B는 아직 미실행이다. 01:26 호스트 실측 RAM
+가용3,444,012KiB/전체32,811,500KiB(사용 약89.5%), C: 여유10,285,162,496bytes(약9.58GiB)로
+§15.5의 RAM≤50%·디스크 여유≥20GB 조건을 충족하지 못한다. 공개 archive29,604행 schema/checksum
+확인과 다음 입력 계약 정리는 이 실제 재생의 대체 증거가 아니다. S12 및 S01~S18은 진행 중이다.
