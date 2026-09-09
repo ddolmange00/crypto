@@ -18,6 +18,19 @@ def journal_server(monkeypatch):
     calls = []
 
     class Reader:
+        def trade_journal_page(self, *, page=0, page_size=10, as_of=None):
+            from datetime import datetime, timezone
+            calls.append((page, page_size, as_of))
+            if page > 0 and as_of is None:
+                raise ValueError("page requires as_of")
+            if as_of is not None and (as_of.tzinfo is None or as_of > datetime.now(timezone.utc)):
+                raise ValueError("invalid as_of")
+            if page_size < 1 or page_size > 100:
+                raise ValueError("invalid size")
+            return {"available": True, "closed_positions": [{"position_id": "p", "exit_reason": "protective_stop"}],
+                    "page": page, "page_size": page_size, "has_next": True,
+                    "as_of": as_of.isoformat() if as_of else "2026-09-09T00:00:00+00:00"}
+
         def position_journal(self, position_id):
             calls.append(position_id)
             if position_id == "broken":
@@ -87,3 +100,22 @@ def test_journal_labels_preserve_unknowns_missing_and_original_payload():
     assert decorated["events"][0]["action_label"] == "new_action"
     assert decorated["events"][0]["reason_label"] == "new_reason"
     assert "action_label" not in original["events"][0]
+
+
+def test_paged_journal_replays_exact_clock_and_decorates_rows(journal_server):
+    from datetime import datetime, timezone
+    base, calls = journal_server
+    status, payload = get(base, "/api/trade/journal?page=1&page_size=10&as_of=2026-09-09T00%3A00%3A00Z")
+    assert status == 200
+    assert calls == [(1, 10, datetime(2026, 9, 9, tzinfo=timezone.utc))]
+    assert payload["closed_positions"][0]["exit_reason_label"] == "보호 스톱 도달"
+    assert payload["has_next"] is True
+
+
+@pytest.mark.parametrize("query", ["page=-1", "page=1.5", "page=", "page=0&page=1",
+    "page=1", "page=0&page_size=0", "page=0&page_size=101", "page=0&as_of=bad",
+    "page=0&as_of=2026-09-09", "page=0&as_of=2999-01-01T00%3A00%3A00Z",
+    "page=0&position_id=p", "page=0&unexpected=x"])
+def test_invalid_page_contract_returns_400(journal_server, query):
+    status, payload = get(journal_server[0], "/api/trade/journal?"+query)
+    assert status == 400 and payload["available"] is False

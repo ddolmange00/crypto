@@ -381,6 +381,7 @@ function lwcSeriesDispose(id) {
 function paintSeriesChart(id, seriesList, opts = {}) {
   const box = $(id + '-lwc'), canvas = $(id);
   const useCanvas = () => {
+    lwcSeriesDispose(id);
     if (box) box.style.display = 'none';
     if (canvas) canvas.style.display = '';
     drawSeries(canvas, seriesList, opts);
@@ -485,7 +486,7 @@ function lwcSeriesTip(id, param) {
 }
 
 function chartCard(id, title, legend) {
-  return `<div class="card t1"><h3>${title} ${legend ? `<span class="note">${legend}</span>` : ''}</h3>
+  return `<div class="card t1 chart-card"><h3>${title} ${legend ? `<span class="note">${legend}</span>` : ''}</h3>
     <div class="chart-wrap"><div class="chart-lwc" id="${id}-lwc" style="width:100%;height:180px;display:none"></div>
     <canvas id="${id}" style="width:100%;height:180px"></canvas>
     <div class="chart-tip" id="${id}-tip"></div></div>${TV_ATTRIB}</div>`;
@@ -701,6 +702,8 @@ function drawSeries(canvas, seriesList, opts = {}) {
   canvas.onmouseleave = () => { if (tip) tip.classList.remove('on'); };
 }
 let perfChartsHost = null;   // 카드 4장을 심어 둔 #perf-charts — 같은 호스트면 다시 만들지 않는다
+let perfSeriesRequest = 0, perfPaintRequest = 0;
+const perfChartIds = ['ch-daily', 'ch-mtm', 'ch-growth', 'ch-uw'];
 function renderPerfCharts(s, rebuild) {
   const daily = sliceSeries(s.daily || [], perfPeriod, 'date');
   const mtm = sliceSeries(s.mtm_curve || [], perfPeriod, 'ts');
@@ -710,15 +713,19 @@ function renderPerfCharts(s, rebuild) {
   // 15초 폴링마다 호스트를 갈아끼우면 차트 4개가 매번 파괴·재생성되고 대표님 줌이 리셋된다.
   // 카드가 이미 살아 있으면 데이터만 다시 싣는다(기간 전환 등 재구성이 필요할 때만 rebuild).
   const host = $('perf-charts');
+  if (!host) return;
+  const paint = ++perfPaintRequest;
+  host.classList.add('performance-chart-grid');
   if (rebuild || perfChartsHost !== host || !host.querySelector('#ch-daily-lwc')) {
-    host.innerHTML = `<div class="cols half">
-    <div class="col">${chartCard('ch-daily', 'KST 달력일별 실현손익 (USDT)', '무거래일 포함 · 막대 · 빨강 이익 · 파랑 손실')}
-      ${chartCard('ch-growth', '성장 vs BTC (%)', '실선 내 성장 · 점선 BTC')}</div>
-    <div class="col">${chartCard('ch-mtm', '시가평가 자산 (%)', '실현+미실현 · 회색=실현만')}
-      ${chartCard('ch-uw', '언더워터 (고점 대비 %)', '')}</div></div>`;
+    perfChartIds.forEach(lwcSeriesDispose);
+    host.innerHTML = chartCard('ch-daily', 'KST 달력일별 실현손익 (USDT)', '무거래일 포함 · 막대 · 빨강 이익 · 파랑 손실') +
+      chartCard('ch-mtm', '시가평가 자산 (%)', '실현+미실현 · 회색=실현만') +
+      chartCard('ch-growth', '성장 vs BTC (%)', '실선 내 성장 · 점선 BTC') +
+      chartCard('ch-uw', '언더워터 (고점 대비 %)', '');
     perfChartsHost = host;
   }
   requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (paint !== perfPaintRequest || host !== $('perf-charts')) return;
     paintSeriesChart('ch-daily', [
       { data: daily.map(d => d.pnl), bars: true, name: '일 PnL' },
       { data: daily.map(d => d.cumulative), color: 'rgba(245,245,247,0.55)', width: 1.5, name: '누적' },
@@ -741,15 +748,25 @@ function renderPerfCharts(s, rebuild) {
 function perfChartsFail(reason) {
   // 실패를 빈 화면으로 위장하지 않는다(T2 검수) — 사유를 그 자리에 표기.
   perfChartsHost = null;   // 카드가 사라졌다 = 다음 성공 렌더는 호스트부터 다시 만든다
+  ++perfPaintRequest;
+  perfChartIds.forEach(lwcSeriesDispose);
+  lastPerfSeries = null;
+  window._perfExtraStrip = '';
+  paintPerfStrip();
   $('perf-charts').innerHTML =
     `<div class="empty">성과 시계열을 불러오지 못했습니다${reason ? ' — ' + esc(String(reason)) : ''}</div>`;
 }
 function paintPerfStrip() {
-  const extra = window._perfExtraStrip || '';
-  $('perf-strip').innerHTML = (window._perfBaseStrip || '') + extra;
+  const extra = (window._perfSecondaryStrip || '') + (window._perfExtraStrip || '');
+  const html = (window._perfBaseStrip || '') + (extra
+    ? `<details class="performance-metrics-details" data-fold="performance-secondary"><summary>승률·비용·자산곡선 지표</summary><div class="strip performance-secondary-strip">${extra}</div></details>` : '');
+  if (typeof setTradeHTML === 'function') setTradeHTML('perf-strip', html);
+  else setIfChanged('perf-strip', html);
 }
 function loadPerfCharts() {
-  fetch('/api/perf_series').then(r => r.json()).then(s => {
+  const request = ++perfSeriesRequest;
+  return fetch('/api/perf_series').then(r => { if (!r.ok) throw new Error('성과 시계열 조회 실패'); return r.json(); }).then(s => {
+    if (request !== perfSeriesRequest) return;
     if (!s.available) { perfChartsFail(s.reason); return; }
     lastPerfSeries = s;
     const k = s.kpi || {};
@@ -767,6 +784,6 @@ function loadPerfCharts() {
       `<div class="cell"><span class="k">원장 검증</span><span class="v sm">${badge}</span></div>`;
     paintPerfStrip();
     renderPerfCharts(s);
-  }).catch(err => perfChartsFail(err && err.message));
+  }).catch(err => { if (request === perfSeriesRequest) perfChartsFail(err && err.message); });
 }
 

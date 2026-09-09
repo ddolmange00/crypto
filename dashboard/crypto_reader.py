@@ -6092,6 +6092,13 @@ class CryptoReader:
         return trade_journal(_v3_runtime_db_path(), learning_path=_v3_learning_db_path(),
                              limit=limit, as_of=as_of)
 
+    def trade_journal_page(self, *, page: int = 0, page_size: int = 10,
+                           as_of: datetime | None = None) -> dict[str, Any]:
+        """Closed trades only; reuse returned as_of for stable previous/next pages."""
+        from dashboard.trade_journal import trade_journal_page
+        return trade_journal_page(_v3_runtime_db_path(), learning_path=_v3_learning_db_path(),
+                                  page=page, page_size=page_size, as_of=as_of)
+
     def position_journal(self, position_id: str, *, as_of: datetime | None = None) -> dict[str, Any]:
         """Original entry, causal execution/management events and separate review."""
         from dashboard.trade_journal import position_journal

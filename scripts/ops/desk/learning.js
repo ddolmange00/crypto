@@ -176,14 +176,20 @@ async function gradApply(i) {
   } catch (e) { alert('승인 요청 실패: ' + e); }
   loadGraduation();
 }
-async function loadLogs(level) {
+let selectedLogLevel = '', logRequest = 0;
+async function loadLogs(level = selectedLogLevel) {
+  selectedLogLevel = level;
+  const request = ++logRequest;
   const el = $('log-view'); if (!el) return;
-  el.textContent = '불러오는 중…';
+  if (!el.dataset.loaded) el.textContent = '불러오는 중…';
+  document.querySelectorAll('[data-log-level]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.logLevel===level)));
   try {
     const r = await fetch('/api/logs?name=runtime&lines=120' + (level ? '&level=' + level : ''));
     const j = await r.json();
+    if (request !== logRequest) return;
     el.textContent = (j.lines || []).join('\n') || '로그가 없습니다.';
-  } catch (e) { el.textContent = '로그 조회 실패 — ' + e; }
+    el.dataset.loaded = 'true';
+  } catch (e) { if(request === logRequest) el.textContent = '로그 조회 실패 — ' + e; }
 }
 
 

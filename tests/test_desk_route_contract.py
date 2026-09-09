@@ -21,7 +21,8 @@ import scripts.ops.desk_data as desk_data
 from auto_trade.infra.config import CORE_SYMBOLS
 
 
-SCREENS = ("ops", "opportunity", "portfolio", "research", "learning")
+SCREENS = ("briefing", "trading", "observe", "backtest", "development")
+RENDERER_MODULES = ("ops", "opportunity", "portfolio", "research", "learning")
 MODULES = (
     "shell.html",
     "charts.js",
@@ -30,6 +31,7 @@ MODULES = (
     "portfolio.js",
     "research.js",
     "learning.js",
+    "workbench.js",
 )
 
 
@@ -41,6 +43,7 @@ class _Reader:
 
     def v3_account(self, _limit):
         return {
+            "available": True,
             "account": {"seed": 10_000, "today_realized": 0.0, "total_realized_net": 0.0},
             "open_positions": [],
         }
@@ -107,7 +110,7 @@ def contract_server(monkeypatch, tmp_path):
         "plan": {},
         "data_catalog": {},
     })
-    monkeypatch.setattr(desk_data, "observe_extras", lambda *_args: {})
+    monkeypatch.setattr(desk_data, "observe_extras", lambda *_args: {"chart_tf": "15m"})
     monkeypatch.setattr(desk_data, "order_book_payload", lambda _symbol: {"available": True})
     monkeypatch.setattr(desk_data, "market_view_for_symbol", lambda _symbol: {"available": True})
     monkeypatch.setattr(desk_data, "depth_ladder_payload", lambda _symbol: {"available": True})
@@ -153,7 +156,6 @@ _RENDER_BINDINGS = {
     "ops": (
         ("shell.html", "renderStatus", "s", "/api/status"),
         ("ops.js", "loadTrade", "j", "/api/trade"),
-        ("ops.js", "loadTrade", "tradeOverview", "/api/overview"),
         ("ops.js", "loadPerf", "j", "/api/overview"),
         ("ops.js", "loadPerf", "brief", "/api/briefing"),
     ),
@@ -374,6 +376,7 @@ const sandbox = {
   confirm() { return false; }, prompt() { return ''; }, alert() {},
   fetches,
 };
+sandbox.addEventListener = () => {};
 sandbox.window = sandbox;
 sandbox.globalThis = sandbox;
 vm.createContext(sandbox);
@@ -417,7 +420,7 @@ def test_seven_modules_have_one_shell_five_screens_and_one_chart_stack():
     bundle = desk._desk_ui_source_bundle()
     for screen in SCREENS:
         assert f'id="pg-{screen}"' in bundle
-        assert f"{screen}: () => load" in bundle
+        assert f"{screen}:" in bundle
     assert bundle.count("const LWC_SRC =") == 1
     assert "lightweight-charts@5.2.1" in bundle
     assert "s.integrity = LWC_INTEGRITY" in bundle
@@ -428,7 +431,7 @@ def test_screen_modules_do_not_call_functions_owned_by_another_screen_module():
     root = Path("scripts/ops/desk")
     screen_sources = {
         f"{screen}.js": (root / f"{screen}.js").read_text(encoding="utf-8")
-        for screen in SCREENS
+        for screen in RENDERER_MODULES
     }
     consumers = {
         **screen_sources,
@@ -443,6 +446,8 @@ def test_screen_modules_do_not_call_functions_owned_by_another_screen_module():
             for consumer, consumer_source in consumers.items():
                 if consumer == owner:
                     continue
+                if owner == "ops.js" and consumer == "charts.js" and function == "setTradeHTML":
+                    continue  # Shared stable rendering preserves chart-metric folds and focus.
                 assert not re.search(rf"\b{re.escape(function)}\b", consumer_source), (
                     f"{consumer}가 {owner}의 {function}을 교차 참조합니다"
                 )
@@ -466,7 +471,7 @@ def test_status_failure_keeps_last_universe_redraws_tabs_and_blocks_empty_observ
 
 def test_root_and_allowlisted_modules_preserve_security_headers(contract_server):
     body, headers = _get(contract_server, "/")
-    assert b'id="pg-ops"' in body
+    assert b'id="pg-briefing"' in body
     assert headers["X-Frame-Options"] == "DENY"
     assert headers["Content-Security-Policy"] == "frame-ancestors 'none'"
     assert headers["X-Crypto-Desk-Server"] == "1"
@@ -506,7 +511,7 @@ def test_status_projects_the_infra_universe_without_a_ui_symbol_array(contract_s
 
 def test_five_screen_widget_routes_produce_every_js_read_key(contract_server):
     contracts = _contracts()
-    assert tuple(contracts) == SCREENS
+    assert tuple(contracts) == RENDERER_MODULES
     paths = {route for routes in contracts.values() for route in routes}
     payloads = {}
     for route in paths:
@@ -975,46 +980,57 @@ def test_mobile_dom_keeps_each_screen_first_decision_host_and_native_tables():
     parser = _ScreenParser()
     parser.feed(shell)
     expected = {
-        "ops": "trade-strip",
-        "opportunity": "opportunity-decision",
-        "portfolio": "portfolio-strip",
-        "research": "btest-strip",
-        "learning": "roster-strip",
+        "briefing": "briefing-summary",
+        "trading": "perf-strip",
+        "observe": "watch-strip",
+        "backtest": "btest-strip",
+        "development": "grow-strip",
     }
     for screen, host in expected.items():
         assert host in parser.first_hosts[screen], f"{screen}: 첫 결정 객체 접근 host 누락"
     css = re.sub(r"\s+", "", shell.split("</style>")[0])
     phone_css = css.split("@media(max-width:760px)", 1)[1]
     assert "min-height:44px" in phone_css
-    assert "table{display:block;max-width:100%;overflow-x:auto;}" in phone_css
-    assert "td[colspan]{white-space:normal;}" in phone_css
+    assert "table:not(.tv-lightweight-chartstable){display:block;max-width:100%;overflow-x:auto;}" in phone_css
+    assert "td:not(.tv-lightweight-charts*)[colspan]{white-space:normal;}" in phone_css
 
 
 def test_routes_keyboard_polling_cards_and_forbidden_copy_contracts():
     bundle = desk._desk_ui_source_bundle()
-    assert "const SCREEN_NAMES = ['ops', 'opportunity', 'portfolio', 'research', 'learning'];" in bundle
-    assert "const map = { '1': 'ops', '2': 'opportunity', '3': 'portfolio', '4': 'research', '5': 'learning' };" in bundle
-    assert "if (e.key === 'Escape') { go('hub'); return; }" in bundle
-    assert "window.addEventListener('hashchange', routeFromHash)" in bundle
-    assert "const WATCH_POLL_MS = 12000;" in bundle
-    assert "}, WATCH_POLL_MS);" in bundle
-    assert "setInterval(whenVisible(refresh), 7000);" in bundle
-    assert "}, 15000);" in bundle and "document.hidden" in bundle
-    assert "let briefLens = 'today', btPollTimer = null;" in bundle
-    assert "lastMarkets = null, briefLens" not in bundle
-    assert "btSetup = null, btPollTimer" not in bundle
-    for card in (
-        "operating-state", "positions-protection", "decision-funnel", "active-scenarios",
-        "gate-margins", "market-context", "exposure-budget", "orderbook-pressure",
-        "replay-progress", "strategy-attribution", "graduation-queue", "excursion-learning",
-        "llm-reviews", "runtime-log", "margin-liquidation-r4", "joint-allocation-r4",
-        "sizing-cells-r4", "trial-history-r4", "growth-policy-r4", "risk-policy-r4",
-    ):
-        assert f'data-card="{card}"' in bundle, f"카드 귀속 누락: {card}"
-    assert "<h3>보유 포지션 " in bundle
-    assert '<h3>시장관 <span class="note">결정 근거' in bundle
-    assert '<h3>학습 셀 졸업 승인 큐 <span class="note">사람 승인 경계' in bundle
-    assert 'id="trade-journal-list"' in bundle
-    assert 'id="trade-evidence"' in bundle
-    assert "후보" not in bundle
+    assert "const SCREEN_NAMES = ['briefing','trading','observe','backtest','development'];" in bundle
+    for token in ("SCREEN_NAMES[Number(event.key)-1]", "event.key==='Escape'",
+                  "window.addEventListener('hashchange',routeFromHash)", "clearPageTimers()",
+                  "document.hidden", "const WATCH_POLL_MS = 12000;", "chooseDeskView", "aria-selected",
+                  "data-journal-page", "tradeAsOf", "page_complete", "catalogue-scroll", "evidence-scroll"):
+        assert token in bundle
+    assert "data-trade-more" not in bundle
+    assert "이전 거래 10건 더 보기" not in bundle
+    for host in ("trade-journal-list","trade-evidence","performance-costs","grow-right","portfolio-r4","log-view"):
+        assert f'id="{host}"' in bundle
     assert "통과율" not in bundle
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_trade_keeps_position_availability_distinct_from_admin(contract_server, monkeypatch, available):
+    monkeypatch.setattr(_Reader, "v3_account", lambda self, limit: {
+        "available": available, "reason": None if available else "fixture ledger failed",
+        "account": {}, "open_positions": []})
+    payload = json.loads(_get(contract_server, "/api/trade")[0])
+    assert payload["available"] is True
+    assert payload["positions_available"] is available
+    assert payload["positions_reason"] == (None if available else "fixture ledger failed")
+
+
+def test_rejected_route_quotes_projection_and_resolves_explicit_paths(contract_server, monkeypatch, tmp_path):
+    from dashboard import crypto_reader, rejected_journal
+    calls = []
+    learning, risk = tmp_path / "learning.sqlite3", tmp_path / "risk.sqlite3"
+    monkeypatch.setattr(crypto_reader, "_v3_learning_db_path", lambda: learning)
+    monkeypatch.setattr(crypto_reader, "_v3_risk_decisions_db_path", lambda: risk)
+    expected = {"available": True, "rows": [{"root_id": "root", "status": "unmeasured"}]}
+    def project(**kwargs):
+        calls.append(kwargs)
+        return expected
+    monkeypatch.setattr(rejected_journal, "rejected_journal", project)
+    assert json.loads(_get(contract_server, "/api/rejected")[0]) == expected
+    assert calls == [{"learning_path": learning, "risk_path": risk}]

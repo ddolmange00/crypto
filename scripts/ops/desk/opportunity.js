@@ -3,7 +3,7 @@ let calOffset = 0, lastMarkets = null;
 function setBriefLens(lens) {
   const allowed = new Set(['today','macro','people','whales','flow']);
   briefLens = allowed.has(lens) ? lens : 'today';
-  const targetHash = `#opportunity:${briefLens}`;
+  const targetHash = `#observe:context:${briefLens}`;
   if (location.hash !== targetHash) { location.hash = targetHash; return; }
   loadBrief();
 }
@@ -261,7 +261,7 @@ async function loadBrief() {
       `<div class="tape-ob">${obCell}</div><span class="uni">${uni || `<span class="sub">${MISSING_DISPLAY}</span>`}</span></div>`;
   }).join('');
   const tapeCard = `<div class="card t2"><h3>코어 5 테이프 <span class="note">가격·24h · 호가 압력 ±10bp · 시장관 ${mvB.available ? esc(mvB.bias_kr) : MISSING_DISPLAY}</span>` +
-    `<a class="chip grow" href="#opportunity" style="margin-left:auto">시장관 →</a></h3>${tapeRows}` +
+    `<a class="chip grow" href="#observe:scenarios" style="margin-left:auto">시장관 →</a></h3>${tapeRows}` +
     `<div class="fnote">바 = 매수 vs 매도 명목(±10bp) · RS = BTC 대비 상대강도 순위(06 이 조건부 입력으로 소비)</div></div>`;
   const todayLeft = tapeCard + btcCard + cryptoCard + catalystCard + usCard + aiCard + cohortCard;
 
@@ -381,7 +381,7 @@ async function loadBrief() {
     setIfChanged('brief-left', todayLeft);
     setIfChanged('brief-right', todayRight);
   }
-  restoreFolds($('pg-opportunity'));
+  restoreFolds($('pg-observe'));
 }
 
 function renderOrderBookCard(j) {
@@ -433,6 +433,10 @@ function ladderHtml(lad) {
 function setTf(tf) { curTf = tf; loadWatch(); }
 let watchWarmPromise = null;
 let watchWarmStartedAt = 0;
+let watchWarmSymbol = null;
+let watchRequestGeneration = 0;
+let watchSelection = null;
+let watchPending = null;
 function warmWatchAtBoot() {
   if (!curSym) {
     watchWarmPromise = null;
@@ -440,6 +444,7 @@ function warmWatchAtBoot() {
   }
   if (!watchWarmPromise) {
     watchWarmStartedAt = Date.now();
+    watchWarmSymbol = curSym; // 예열은 이 심볼의 15m 요청이다(첫 심볼은 BTC가 아닐 수 있다).
     watchWarmPromise = fetch('/api/observe?symbol=' + encodeURIComponent(curSym) + '&tf=15m')
       .then(r => r.ok ? r.json() : null)
       .catch(() => null);
@@ -447,55 +452,87 @@ function warmWatchAtBoot() {
   return watchWarmPromise;
 }
 function loadWatch(keepSkeleton) {
-  if (!curSym) {
+  const request = updateWatch(keepSkeleton, false);
+  if (curSym && curPage === 'observe' && deskViews.observe === 'symbol' && !watchTimer) {
+    watchTimer = setInterval(() => {
+      if (curPage !== 'observe' || deskViews.observe !== 'symbol' || document.hidden) return;
+      updateWatch(true, true);
+    }, WATCH_POLL_MS);
+  }
+  return request;
+}
+function clearWatchSnapshot() {
+  lastWatch = null;
+  watchStaleSince = null;
+  setWatchStale(null);
+  for (const id of ['watch-strip', 'watch-desc', 'watch-meta']) setIfChanged(id, '');
+}
+async function updateWatch(keepSkeleton, silent) {
+  // 느린 동일 선택 요청은 다음 폴링이 추월하지 않는다. 선택 변경/수동 재조회는 즉시 새 세대다.
+  if (silent && watchPending && watchPending.symbol === curSym && watchPending.tf === curTf) return;
+  const generation = ++watchRequestGeneration, symbol = curSym, tf = curTf;
+  const isCurrent = () => generation === watchRequestGeneration && symbol === curSym && tf === curTf
+    && curPage === 'observe' && deskViews.observe === 'symbol';
+  // 유니버스 소실은 페이지와 무관한 동기 정리다. 네트워크/응답의 활성 화면 가드와 구분한다.
+  if (!symbol) {
+    watchPending = null;
     watchWarmPromise = null;
+    watchSelection = { symbol, tf };
+    clearWatchSnapshot();
     symTabs();
-    setIfChanged('watch-strip', '');
     setIfChanged('watch-main', emptyState('관찰 대기', `${MISSING_DISPLAY} · 서버 유니버스 미수신`, '7초 상태 갱신에서 다시 확인합니다.'));
     const meta = $('watch-meta'); if (meta) meta.innerHTML = whyText(null, '빈 심볼 관찰 요청 차단');
     return;
   }
-  // 렌더 실패가 아래 폴링 세팅(watchTimer)과 호출부 go() 의 setupPagePoll 까지 죽이지 않도록 격리한다.
+  if (!isCurrent()) { watchPending = null; return; }
+  const pending = { symbol, tf };
+  watchPending = pending;
+  let rendering = false;
   try {
+    const selectionChanged = !watchSelection || watchSelection.symbol !== symbol || watchSelection.tf !== tf;
+    if (selectionChanged) {
+      watchSelection = { symbol, tf };
+      clearWatchSnapshot();
+    }
     symTabs();
-    if (!keepSkeleton || !$('bot-chart')) buildWatchSkeleton();
+    if (selectionChanged || !keepSkeleton || !$('bot-chart')) buildWatchSkeleton();
     // 예열 재사용 조건과 Promise 를 한 식에 섞지 않는다 — 섞으면 warmed 가 boolean 이 되어
     // 아래 warmed.then 이 동기 TypeError 로 터진다(2026-09-03 실결함).
-    const warmFresh = curSym === 'BTCUSDT' && curTf === '15m'
+    const warmFresh = !silent && symbol === watchWarmSymbol && tf === '15m'
       && Date.now() - watchWarmStartedAt <= 15000;
     const warmed = warmFresh ? watchWarmPromise : null;
     if (!warmed) watchWarmPromise = null;
-    const fetchCurrent = () => fetch(`/api/observe?symbol=${curSym}&tf=${curTf}`).then(r => r.json());
-    const request = warmed
-      ? warmed.then(j => { watchWarmPromise = null; return j || fetchCurrent(); })
-      : fetchCurrent();
-    request.then(j => {
-      lastWatch = j; fillWatch(j, false);
-      if ($('tv-card') && $('tv-card').open) mountTv(j.tradingview);
-    }).catch((err) => {
-      // 렌더 예외를 네트워크 실패처럼 조용히 덮지 않는다 — 콘솔에 사유를 남기고 표기한다.
-      console.error('관찰 화면 조립 실패', err);
-      dataFail('watch-main', '관찰', 'loadWatch');
-    });
+    let j = warmed ? await warmed : null;
+    if (warmed && watchWarmPromise === warmed) watchWarmPromise = null;
+    if (!isCurrent()) return; // 만료된 예열 실패가 새 선택의 중복 요청까지 시작하지 않게 한다.
+    if (!j) {
+      const response = await fetch(`/api/observe?symbol=${encodeURIComponent(symbol)}&tf=${encodeURIComponent(tf)}`);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      j = await response.json();
+    }
+    if (!isCurrent()) return;
+    if (!j || j.symbol !== symbol || (j.chart_tf && j.chart_tf !== tf)) {
+      throw new Error('관측 응답의 심볼·시간봉이 선택과 다릅니다.');
+    }
+    rendering = true;
+    fillWatch(j, silent);
+    lastWatch = j;
+    rendering = false;
+    watchStaleSince = null; setWatchStale(null);
+    if (!silent && $('tv-card') && $('tv-card').open) mountTv(j.tradingview);
   } catch (err) {
-    console.error('관찰 화면 초기화 실패', err);
-    dataFail('watch-main', '관찰', 'loadWatch');
-  }
-  if (!watchTimer) {
-    watchTimer = setInterval(() => {
-      if (curPage !== 'opportunity' || document.hidden) return;
-      if (!curSym) {
-        setIfChanged('watch-main', emptyState('관찰 대기', `${MISSING_DISPLAY} · 서버 유니버스 미수신`, '7초 상태 갱신에서 다시 확인합니다.'));
-        return;
-      }
-      fetch(`/api/observe?symbol=${curSym}&tf=${curTf}`).then(r => r.json()).then(j => {
-        lastWatch = j; watchStaleSince = null; fillWatch(j, true); setWatchStale(null);
-      }).catch(() => {
-        // 폴링 실패를 침묵하면 마지막 성공 화면이 "현재"처럼 보인다(T2 검수) — STALE 배지.
-        if (!watchStaleSince) watchStaleSince = Date.now();
-        setWatchStale(watchStaleSince);
-      });
-    }, WATCH_POLL_MS);
+    if (!isCurrent()) return;
+    console.error('관찰 화면 조립 실패', err);
+    if (silent && lastWatch && !rendering) {
+      // 같은 선택의 마지막 성공 화면만 STALE로 유지한다.
+      if (!watchStaleSince) watchStaleSince = Date.now();
+      setWatchStale(watchStaleSince);
+    } else {
+      clearWatchSnapshot();
+      dataFail('watch-main', '관찰', 'loadWatch');
+    }
+  } finally {
+    if (watchPending === pending) watchPending = null;
   }
 }
 let watchStaleSince = null;
@@ -567,6 +604,7 @@ function buildWatchSkeleton() {
     showTv = tvCard.open;
     if (showTv && lastWatch) mountTv(lastWatch.tradingview);
   });
+  if (typeof configureWatchPanels === 'function') configureWatchPanels();
 }
 const watchAiState = new Map();      // symbol -> { payload, fetchedAt, lastChecked }; DOM 복원용
 const watchAiRequests = new Map();   // symbol -> Promise; 동일 심볼 중복 생성 방지
@@ -646,6 +684,8 @@ function flashSet(id, html) {
 /* 관찰 서브트리는 12초마다 재조립되지만, 모든 대입은 셀 공용
    setIfChanged 게이트를 통과해 동일 HTML의 재파싱·레이아웃을 피한다. */
 function fillWatch(j, silent) {
+  if (curPage !== 'observe' || deskViews.observe !== 'symbol' || j.symbol !== curSym
+      || (j.chart_tf && j.chart_tf !== curTf)) return;
   const live = j.live || {};
   const livePrice = Number(live.last);
   const livePriceOk = Number.isFinite(livePrice) && livePrice > 0;
@@ -900,8 +940,12 @@ function fillWatch(j, silent) {
     `${curTf === '15m' ? ' · <span style="color:rgba(235,235,245,.5)">┄ 15분 단기 구간</span>' : ''}` +
     ` · <span style="color:rgba(235,235,245,.45)">┄ 매물대(1시간 이상)</span>` +
     `${j.plan ? ' · <span style="color:#FF453A">┄ 대기손절</span> · <span style="color:#30D158">┄ 대기익절</span> (트리거 전 도면)' : ''}`);
-  requestAnimationFrame(() => requestAnimationFrame(() =>
-    paintWatchChart(j.candles || [], markers, liveStructure, j.plan, TF_MS[curTf], curTf === '15m')));
+  const chartSymbol = curSym, chartTf = curTf, chartHost = $('bot-chart');
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (lastWatch !== j || chartHost !== $('bot-chart') || chartSymbol !== curSym || chartTf !== curTf
+        || curPage !== 'observe' || deskViews.observe !== 'symbol') return;
+    paintWatchChart(j.candles || [], markers, liveStructure, j.plan, TF_MS[chartTf], chartTf === '15m');
+  }));
 
   const allRows = [...(lv.resistances || []), ...(lv.supports || []), ...(lv.nodes || [])];
   const liveZones = liveStructure.zones || {};

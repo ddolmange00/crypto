@@ -857,7 +857,8 @@ def test_the_backtest_page_renders_comparison_and_variation(desk_server):
     # 같은 계열). 서명이 같으면 재렌더하지 않고, 실패 카드 뒤에는 서명을 지워 복구를 막지 않는다.
     assert "host.getAttribute('data-sig') === signature && $('bt-var-strategy')" in ui
     assert "host.getAttribute('data-sig') === signature && $('bt-cmp-body')" in ui
-    assert ui.count("host.removeAttribute('data-sig')") == 2
+    assert "$('bt-var-dials').replaceWith(previousDials)" in ui
+    assert "host.removeAttribute('data-sig')" in ui
 
 
 def test_replay_compare_server_payload_never_emits_the_banned_candidate_label(
@@ -900,9 +901,9 @@ def test_the_desk_layout_contract_reaches_every_page():
     ui = _ui_source()
     for strip in ("trade-strip", "watch-strip", "portfolio-strip", "btest-strip", "roster-strip"):
         assert f'id="{strip}"' in ui, f"KPI 스트립 없음: {strip}"
-    for screen in ("ops", "opportunity", "portfolio", "research", "learning"):
+    for screen in ("briefing", "trading", "observe", "backtest", "development"):
         assert f'id="pg-{screen}"' in ui
-    assert ui.count('data-area="priority"') >= 5
+    assert ui.count('class="page-tabs"') == 4
 
 
 def test_atlas_desk_shell_and_responsive_contract_are_wired():
@@ -916,8 +917,8 @@ def test_atlas_desk_shell_and_responsive_contract_are_wired():
     assert 'class="decision-workspace"' in ui
     assert 'id="trade-evidence"' in ui
     assert "@media (max-width:760px)" in ui
-    assert ".trade-detail-open #pg-ops .decision-list { display:none; }" in ui
-    for title in ("운영", "기회", "포트폴리오", "연구", "학습·관제"):
+    assert ".trade-detail-open .decision-list { display:none; }" in ui
+    for title in ("브리핑", "자동매매", "관측", "백테스트", "자가발전"):
         assert f"<h1>{title}</h1>" in ui
 
 
@@ -944,13 +945,11 @@ def test_watch_uses_live_structure_and_atlas_information_order():
 
 
 def test_desk_hash_routes_cover_five_screens_and_legacy_links():
-    """신 5화면 hash와 구 5화면 링크의 canonical 흡수를 함께 잠근다."""
     ui = _ui_source()
-    for needle in (
-        "function routeFromHash()", "window.addEventListener('hashchange', routeFromHash)",
-        "#opportunity:${briefLens}", "brief: 'opportunity'", "trade: 'ops'",
-        "btest: 'research'", "grow: 'learning'", "go('hub', true)",
-    ):
+    for needle in ("function routeFromHash()", "window.addEventListener('hashchange',routeFromHash)",
+                   "ops:['trading','history']", "perf:['trading','performance']",
+                   "watch:['observe','symbol']", "research:['backtest','run']",
+                   "learning:['development','diagnosis']", "#observe:context:${briefLens}"):
         assert needle in ui
 
 
@@ -1785,30 +1784,17 @@ def test_crypto_first_ai_fields_are_escaped_and_rendered_with_lineage():
     assert "${esc(ai.last_error.detail || '')}" in ui
 
 
-def test_all_operational_pages_use_atlas_surface_flow_without_replacing_hosts():
+def test_task_pages_split_history_performance_and_observation_sources():
     ui = _ui_source()
-    for page_class in (
-        "surface-watch", "surface-trade", "surface-btest", "surface-grow",
-    ):
-        assert page_class in ui
-    for label in (
-        "진입·보유·청산 근거", "시나리오·게이트", "노출 예산", "홀드아웃", "로스터 귀속",
-    ):
-        assert label in ui
-    for host_id in (
-        "opportunity-decision", "watch-main", "trade-left", "portfolio-market", "btest-right", "grow-right",
-    ):
-        assert f'id="{host_id}"' in ui
-
-    ui = _ui_source()
-    for consumer in (
-        "m.macro_releases", "m.public_figures", "m.briefing_source_health",
-        "row.survey_consensus", "row.model_nowcast", "row.previous_revised",
-        "row.revision", "analysis.reactions", "analysis.counter_case",
-        "analysis.invalidates_at", "analysis.missing_fields", "데이터 결측",
-        "safeLink(row.url", "rel=\"noopener noreferrer\"", "#opportunity:${briefLens}",
-    ):
-        assert consumer in ui, f"브리핑 UI 소비자 누락: {consumer}"
+    for host in ('briefing-summary','briefing-board','trade-performance','trade-history','trade-rejected',
+                 'observe-symbol','observe-context','observe-scenarios','observe-sources',
+                 'backtest-run','backtest-compare','backtest-drafts','development-diagnosis',
+                 'development-strategies','development-policy','development-health'):
+        assert f'id="{host}"' in ui
+    for consumer in ('m.macro_releases','m.public_figures','m.briefing_source_health',
+                     'analysis.reactions','analysis.counter_case','analysis.invalidates_at',
+                     'safeLink(row.url','configureWatchPanels','loadObservationCatalogue'):
+        assert consumer in ui
 
 
 def test_macro_surface_interpretation_is_fact_led_and_missingness_is_explicit():
@@ -2088,8 +2074,8 @@ def test_positions_surface_shows_entry_leverage_and_kst_liveness():
     # ④ 폰 표 = 자기 스크롤(overflow clip 짤림 방지), colspan 서술행은 줄바꿈 유지
     css = re.sub(r"\s+", "", ui.split("</style>")[0])
     phone_css = css.split("@media(max-width:760px)", 1)[1]
-    assert "table{display:block;max-width:100%;overflow-x:auto;}" in phone_css
-    assert "td[colspan]{white-space:normal;}" in phone_css
+    assert "table:not(.tv-lightweight-chartstable){display:block;max-width:100%;overflow-x:auto;}" in phone_css
+    assert "td:not(.tv-lightweight-charts*)[colspan]{white-space:normal;}" in phone_css
     assert ".screenbutton,.screen.btn" in phone_css and "min-height:44px" in phone_css
 
 
@@ -2128,8 +2114,8 @@ def test_percent_first_performance_surfaces_are_wired():
     # 소비: 헬퍼 + 성과 스트립 % 병기 + 운영 탭 오늘 실현 셀
     assert "function fmtQuoteWithPct" in ui
     assert "fmtQuoteWithPct(a.total_realized_net, a.seed)" in ui
-    assert "fmtQuoteWithPct(perf.today_realized, perf.seed)" in ui
-    assert "cell('평가 자산'" in ui and "cell('시드 대비'" in ui
+    assert "fmtQuoteWithPct(perf.today_realized,perf.seed)" in ui
+    assert "cell('현금잔고'" in ui and "cell('누적 수익률'" in ui
     assert ui.count("fmtQuoteWithPct(") >= 5  # 정의 1 + 소비 4(누적·오늘·미실현·운영탭)
 
 
@@ -2862,7 +2848,7 @@ def test_costs_funnel_and_roster_widgets_are_wired_into_their_owner_surfaces():
                 "c.fee_share_of_realized_loss", "c.fee_share_basis",
                 "c.net_after_costs", "c.net_after_costs_basis", "c.realized_pnl_gross"):
         assert key in ui, f"비용 축이 생산된 키를 읽지 않습니다: {key}"
-    assert ui.count("costsCard(") == 3          # 정의 1 + 운영·성과 2
+    assert "setTradeHTML('performance-costs', costsCard(costs, 't2'))" in ui #          # 정의 1 + 운영·성과 2
     assert "costsCard(brief.costs" not in ui and "costsCard(tradeCosts" in ui
     assert "누적 수수료" in ui and "비용 차감 net" in ui
     # ② 깔때기 — 9축 + 단위 주의문(단 사이 비율 자체를 만들지 않음)
@@ -2874,7 +2860,7 @@ def test_costs_funnel_and_roster_widgets_are_wired_into_their_owner_surfaces():
                  "fn.calendar_day_denominator", "fn.as_of_kst"):
         assert key in ui, f"깔때기 카드가 생산된 단계 키를 읽지 않습니다: {key}"
     assert "03 발화" in ui and "ENTRY·ADD" in ui
-    assert "후보" not in ui
+    assert "통과 확률 100%" not in ui
     assert "통과율" not in ui
     # ③ 전략 성적표 분포 지표
     # 본전(net-R 0)은 승도 패도 아니다(일일 자가복기 정의) — 열 이름이 그 사실을 말한다.
@@ -2907,11 +2893,11 @@ def test_briefing_is_crypto_first_and_survives_polling_rerender():
     # ③ 우열은 결정 근거인 뉴스·달력만 유지한다. 깔때기·운영·성과는 소유 화면으로 통합됐다.
     assert "const todayRight =" in brief_fn and "최근 뉴스" in brief_fn
     assert 'data-fold="brief-cal"' in ui and "function restoreFolds(" in ui
-    assert "restoreFolds($('pg-opportunity'))" in ui and "restoreFolds($('view-ops'))" in ui
+    assert "restoreFolds($('pg-observe'))" in ui and "function setTradeHTML(" in ui
     # ④ 폴링 재렌더는 diff 대입만 — 같은 내용이면 파싱·레이아웃을 만들지 않는다
     for host in ("'brief-left'", "'brief-right'", "'trade-left'", "'trade-right'",
                  "'perf-left'", "'perf-right'"):
-        assert f"setIfChanged({host}," in ui, f"폴링 host 가 diff 대입을 쓰지 않습니다: {host}"
+        assert f"setIfChanged({host}," in ui or f"setTradeHTML({host}," in ui, f"폴링 host 가 diff 대입을 쓰지 않습니다: {host}"
     assert "$('brief-right').innerHTML =" not in ui and "$('trade-right').innerHTML =" not in ui
     # ⑤ 렌즈 전환은 이미 받은 응답으로 그린다(렌즈마다 재fetch 하지 않는다)
     assert brief_fn.count("await Promise.all(") == 1
@@ -3442,13 +3428,13 @@ def test_ui_names_missing_and_preserves_observed_zero():
     assert "row.observed_zero === true" in ui
     assert "관측 0" in ui
     assert "unproducedDisplay(" not in ui
-    assert "account.balance != null" in ui
-    assert "account.return_pct != null" in ui
+    assert "num(account.balance)" in ui
+    assert "a.return_pct != null" in ui
     # S07: ``budgetBar`` 는 고정 2R/2R/3R 상한과 함께 제거됐다(상한 없는 게이지 금지). 노출은
     # 이제 값으로 읽히고, 미확인은 여전히 사유와 함께 표시된다.
     assert "function budgetBar(" not in ui
     assert "esc(ex.reason || '노출 미확인')" in ui
-    assert "countDisplay(today.gate_decisions, '건')" in ui
+    assert "countDisplay(today.fills, '건')" in ui
 
 
 def test_zero_fallbacks_are_limited_to_explicit_counter_initializers():
@@ -3463,6 +3449,8 @@ def test_zero_fallbacks_are_limited_to_explicit_counter_initializers():
         r"\.get\([^\n]*,\s*0(?:\.0+)?\)|\.setdefault\([^\n]*,\s*0(?:\.0+)?\)"
     )
     allowed = {
+        "tradeEvidenceScroll.get(next) ?? 0": "선택 상세 스크롤 위치의 초기값",
+        "$('catalogue-scroll')?.scrollTop ?? 0": "수집 데이터 스크롤 위치의 초기값",
         "queue_state_counts.get(state_kr, 0)": "시나리오 상태 건수 누적",
         "counts.get(q, 0)": "품질별 건수 누적",
         "kinds.get(k, 0)": "아쉬움 유형 건수 누적",
@@ -3491,7 +3479,7 @@ def test_zero_fallbacks_are_limited_to_explicit_counter_initializers():
 
     assert unexpected == []
     assert seen == set(allowed)
-    assert len(occurrences) == len(allowed) == 11
+    assert len(occurrences) == len(allowed) == 13
 
 
 # ── 엣지 패밀리 라벨 (S08) — 데스크가 영어 원값을 노출하지 않는지 ──

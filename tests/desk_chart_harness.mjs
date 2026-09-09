@@ -57,6 +57,7 @@ function makeElement(tag, id, doc) {
     style: { display: '', width: '', height: '', cssText: '' },
     dataset: {},
     children: [],
+    contains(child) { return child === el || el.children.some(c => c.contains?.(child)); },
     innerHTML: '',
     textContent: '',
     isConnected: true,
@@ -82,7 +83,7 @@ function makeElement(tag, id, doc) {
     remove() { el.isConnected = false; },
     addEventListener() { },
     removeEventListener() { },
-    querySelector: () => null,
+    querySelector(selector) { return selector.startsWith('#') && el.innerHTML.includes(`id="${selector.slice(1)}"`) ? doc.getElementById(selector.slice(1)) : null; },
     querySelectorAll: () => [],
     closest: () => null,
     getAttribute: () => null,
@@ -179,6 +180,8 @@ const EPILOGUE = `
 ;globalThis.__setWatch = (v) => { lastWatch = v; };
 ;globalThis.__setPerf = (v) => { lastPerfSeries = v; };
 ;globalThis.__setPage = (v) => { curPage = v; };
+;globalThis.__seriesCount = () => lwcSeriesCharts.size;
+;globalThis.__setTradingView = v => { deskViews.trading = v; };
 `;
 
 function boot({ scriptMode }) {
@@ -196,6 +199,8 @@ function boot({ scriptMode }) {
   });
   const sandbox = {
     console: { log() { }, warn() { }, error() { }, debug() { } },
+    addEventListener() { },
+    removeEventListener() { },
     document: doc,
     location: { hash: '' },
     Date, Math, JSON, Object, Array, Number, String, Boolean, Map, Set, Promise, Error, isFinite, isNaN, parseFloat, parseInt,
@@ -468,6 +473,59 @@ const DAILY = Array.from({ length: 12 }, (_, i) => ({
   h.doc.head.children[0].onload();
   await Promise.resolve(); await Promise.resolve();
   check('⑤-9 TV 늦은 응답은 교체된 화면을 덮지 않음', mounted === 0 && replacement.innerHTML === '');
+}
+
+/* Four sibling cards share a grid; polling retains chart instances and the user's range. */
+{
+  const h = boot({scriptMode:'ok'}), spy = makeLibSpy();
+  h.sandbox.LightweightCharts = spy.lib;
+  const data = {daily:DAILY,
+    mtm_curve:DAILY.map(d=>({ts:d.date+'T00:00:00Z',equity_pct:d.cumulative,realized_pct:d.pnl})),
+    growth_curve:DAILY.map(d=>({date:d.date,growth_pct:d.cumulative})),
+    underwater:DAILY.map(d=>({date:d.date,drawdown_pct:-Math.abs(d.pnl)})),
+    growth_benchmark:DAILY.map(d=>({date:d.date,btc_cum_pct:2}))};
+  h.sandbox.renderPerfCharts(data);
+  const host=h.doc.getElementById('perf-charts'), first=[...spy.log.charts];
+  check('⑥-1 성과 격자 = 네 개 직접 카드·중첩 열 없음',host.classList.contains('performance-chart-grid') &&
+    (host.innerHTML.match(/class="card t1 chart-card"/g)||[]).length===4 && !/class="(?:cols|col)\b/.test(host.innerHTML));
+  check('⑥-2 4개 실데이터 차트 생성',first.length===4 && h.sandbox.__seriesCount()===4);
+  const mtm=first.find(c=>c.container.id==='ch-mtm-lwc');
+  check('⑥-3 시가·실현 수학 보존',mtm.series[0].data[3].value===DAILY[3].cumulative && mtm.series[1].data[3].value===DAILY[3].pnl);
+  const growth=first.find(c=>c.container.id==='ch-growth-lwc');
+  check('⑥-4 BTC 날짜 결합 보존',growth.series[1].data.every(p=>p.value===2));
+  h.sandbox.renderPerfCharts(data);
+  check('⑥-5 폴링 차트·줌 유지',spy.log.charts.length===4 && first.every(c=>!c.removed&&c.fitted===1));
+  h.sandbox.renderPerfCharts(data,true);
+  check('⑥-6 기간 변경 시 기존 네 차트 정리',first.every(c=>c.removed) && h.sandbox.__seriesCount()===4 && spy.log.charts.length===8);
+  h.sandbox.perfChartsFail('fixture failure');
+  check('⑥-7 실패 시 타이머·차트 잔존 없음',spy.log.charts.every(c=>c.removed) && h.sandbox.__seriesCount()===0 && /fixture failure/.test(host.innerHTML));
+  h.sandbox.renderPerfCharts(data);
+  check('⑥-8 실패 후 네 차트 복구',h.sandbox.__seriesCount()===4 && spy.log.charts.length===12);
+  h.sandbox.paintSeriesChart('ch-daily',[{data:[]}],{times:[]});
+  check('⑥-9 무데이터 폴백 시 숨은 차트 해제',h.sandbox.__seriesCount()===3 && spy.log.charts[8].removed);
+}
+{
+  const h=boot({scriptMode:'fail'}), requests=[];
+  h.sandbox.fetch=()=>new Promise(resolve=>requests.push(resolve));
+  const old=h.sandbox.loadPerfCharts(), latest=h.sandbox.loadPerfCharts();
+  requests[1]({ok:true,json:async()=>({available:false,reason:'new failure'})});
+  await latest;
+  requests[0]({ok:true,json:async()=>({available:true,daily:DAILY,kpi:{}})});
+  await old;
+  check('⑥-10 오래된 시계열 응답은 최신 오류를 덮지 않음',h.doc.getElementById('perf-charts').innerHTML.includes('new failure') && h.sandbox.__probe().lastPerfSeries===null);
+}
+
+{
+  for (const view of ['performance','history','rejected']) {
+    const h=boot({scriptMode:'fail'}), requests=[];
+    h.sandbox.fetch=url=>{requests.push(url);return new Promise(()=>{});};
+    h.sandbox.__setTradingView(view);
+    h.sandbox.loadOps();
+    check('⑦ '+view+' 필요한 API만 로드',view==='performance'
+      ? requests.includes('/api/perf_series')&&!requests.includes('/api/trade')
+      : view==='history' ? requests.includes('/api/trade')&&requests.some(u=>u.includes('page_size=10'))&&!requests.includes('/api/perf_series')
+      : requests.length===0,requests.join(', '));
+  }
 }
 
 const total = notes.length + failures.length;

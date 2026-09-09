@@ -520,3 +520,327 @@ def test_add_leg_may_differ_while_birth_identity_remains_bound(source):
     result = _detail(source)
     assert result["position"]["state"] == "open"
     assert not any(e["code"] == "fill_position_identity_unverified" for e in result["errors"])
+
+
+@pytest.fixture
+def page_source(tmp_path, monkeypatch):
+    """DDL-only fixtures: never bootstrap a runtime store or writable constructor."""
+    runtime, learning = tmp_path / "page-runtime.sqlite3", tmp_path / "page-learning.sqlite3"
+    with sqlite3.connect(runtime) as connection:
+        connection.executescript("""
+            CREATE TABLE execution_order_facts (
+                client_order_id TEXT PRIMARY KEY, scenario_id TEXT, leg_id TEXT,
+                symbol TEXT, position_side TEXT, strategy_id TEXT, style TEXT,
+                prepared_at TEXT, approved_at TEXT, source_intent_id TEXT);
+            CREATE TABLE shadow_account_fills (
+                event_id TEXT PRIMARY KEY, client_order_id TEXT, position_id TEXT,
+                action TEXT, side TEXT, quantity REAL, price REAL, observed_at TEXT,
+                available_at TEXT, visible_at REAL, close_reason TEXT,
+                base_net_pnl REAL, base_net_r REAL, net_pnl REAL, net_r REAL);
+            CREATE TABLE shadow_fill_economics_revisions_v1 (
+                revision_id TEXT PRIMARY KEY, event_id TEXT, available_at TEXT,
+                written_at TEXT, visible_at REAL, net_pnl REAL, net_r REAL);
+        """)
+    with sqlite3.connect(learning) as connection:
+        connection.execute("CREATE TABLE manage_decisions (position_id TEXT, observed_at TEXT, "
+                           "available_at TEXT, seq INTEGER)")
+    def forbidden(*args, **kwargs):
+        raise AssertionError("runtime/writable store constructors are forbidden in page reads")
+    for store in (SqliteEffectStore, SqliteScenarioStore, SqliteRiskDecisionStore, SqliteDecisionJournal):
+        monkeypatch.setattr(store, "__init__", forbidden)
+    from dashboard import crypto_reader
+    monkeypatch.setattr(crypto_reader, "_v3_runtime_db_path", lambda: runtime)
+    monkeypatch.setattr(crypto_reader, "_v3_learning_db_path", lambda: learning)
+    return runtime, learning, CryptoReader(tmp_path / "unused.json")
+
+
+def _page_fill(connection, number, event, action, quantity, at, *, available=None, visible=None):
+    scenario = f"scenario:with:colon:{number:04}"
+    pid = f"{scenario}:leg:BTCUSDT:long"
+    order = f"{number}:{event}"
+    available = at if available is None else available
+    visible = available.timestamp() if visible is None else visible
+    connection.execute("INSERT INTO execution_order_facts VALUES (?,?,?,?,?,?,?,?,?,?)",
+                       (order, scenario, "leg", "BTCUSDT", "long", "A1", "swing",
+                        _t().isoformat(), _t().isoformat(), None))
+    connection.execute("INSERT INTO shadow_account_fills VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (order, order, pid, action, "long" if action in ("entry", "add") else "short",
+                        quantity, 100, at.isoformat(), available.isoformat(), visible,
+                        "manage:thesis_changed", 0.5, 0.1, 999, 999))
+    return pid
+
+
+def _page_position(connection, number, close_at, *, closed=True):
+    pid = _page_fill(connection, number, "birth", "entry", 1, close_at - timedelta(seconds=1))
+    if closed:
+        _page_fill(connection, number, "exit", "reduce", 1, close_at)
+    return pid
+
+
+def _page_ids(result):
+    return [row["position_id"] for row in result["closed_positions"]]
+
+
+def test_closed_pages_reach_all_history_with_interleaved_open_ties_and_previous(page_source):
+    runtime, _, reader = page_source
+    expected = []
+    with sqlite3.connect(runtime) as connection:
+        # More open AND closed positions than the old 100-position ceiling.
+        # Reverse insertion deliberately disagrees with the equal-time ID order.
+        for number in reversed(range(149)):
+            at = _t(10 + number // 4)
+            _page_position(connection, number + 1000, at, closed=False)
+            if number < 137:
+                expected.append((at, _page_position(connection, number, at)))
+    expected = [pid for at, pid in sorted(expected, key=lambda r: (-projection._us(r[0]), r[1]))]
+    pages, actual = [], []
+    for page in range(14):
+        result = reader.trade_journal_page(page=page, page_size=10, as_of=_t(1000))
+        assert result["available"] and result["scan_complete"] and result["page_complete"]
+        assert not result["open_positions"] and not result["errors"] and not result["truncated"]
+        assert result["has_previous"] is (page > 0)
+        assert result["has_next"] is (page < 13)
+        assert result["total_closed"] == (137 if page == 13 else None)
+        assert len(result["trades"]) == (7 if page == 13 else 10)
+        assert all(row["state"] == "closed" for row in result["trades"])
+        assert result["trades"] == result["closed_positions"] == result["recent_closed"]
+        pages.append(_page_ids(result))
+        actual.extend(_page_ids(result))
+    assert actual == expected and len(set(actual)) == 137
+    for page in reversed(range(14)):
+        assert _page_ids(reader.trade_journal_page(page=page, as_of=_t(1000))) == pages[page]
+    beyond = reader.trade_journal_page(page=14, as_of=_t(1000))
+    assert _page_ids(beyond) == [] and beyond["has_next"] is False and beyond["total_closed"] == 137
+    assert beyond["page_complete"] and beyond["has_previous"]
+    assert len(reader.trade_journal(as_of=_t(1000))["trades"]) == 50
+
+
+@pytest.mark.parametrize("count", [0, 1, 10, 11, 20, 21])
+def test_closed_page_exact_borders_and_empty_history(page_source, count):
+    runtime, _, reader = page_source
+    with sqlite3.connect(runtime) as connection:
+        for number in range(count):
+            _page_position(connection, number, _t(10 + number))
+    for page in range(4):
+        result = reader.trade_journal_page(page=page, as_of=_t(100))
+        assert len(result["trades"]) == min(10, max(0, count - 10 * page))
+        assert result["has_next"] is (count > 10 * (page + 1))
+        assert result["total_closed"] == (None if result["has_next"] else count)
+        assert result["scan_complete"] and result["page_complete"]
+
+
+def test_closed_page_snapshot_is_frozen_including_late_receipts_and_economics(page_source):
+    runtime, _, reader = page_source
+    with sqlite3.connect(runtime) as connection:
+        for number in range(25):
+            _page_position(connection, number, _t(10 + number))
+        _page_position(connection, 99, _t(90), closed=False)
+    first = reader.trade_journal_page(as_of=_t(100))
+    cut = datetime.fromisoformat(first["as_of"])
+    second = reader.trade_journal_page(page=1, as_of=cut)
+    with sqlite3.connect(runtime) as connection:
+        _page_position(connection, 100, _t(102))
+        # Old observed event, but received and sealed one microsecond AFTER cut.
+        _page_fill(connection, 99, "late-exit", "reduce", 1, _t(90),
+                   available=cut + timedelta(microseconds=1))
+        connection.execute("INSERT INTO shadow_fill_economics_revisions_v1 VALUES (?,?,?,?,?,?,?)",
+                           ("late-revision", "24:exit", _t(90).isoformat(), cut.isoformat(),
+                            (cut + timedelta(microseconds=1)).timestamp(), 77, 1))
+    assert reader.trade_journal_page(as_of=cut) == first
+    assert reader.trade_journal_page(page=1, as_of=cut.astimezone(timezone(timedelta(hours=9)))) == second
+    fresh = reader.trade_journal_page(as_of=_t(103))
+    assert _page_ids(fresh) != _page_ids(first)
+    assert fresh["trades"][2]["realized_net_pnl"] == 77
+
+
+def test_closed_page_future_fills_do_not_consume_historical_fill_bound(page_source, monkeypatch):
+    runtime, _, reader = page_source
+    with sqlite3.connect(runtime) as connection:
+        _page_position(connection, 0, _t(10))
+        for number in range(4):
+            _page_fill(connection, 0, f"future-{number}", "add", 1, _t(101 + number))
+    monkeypatch.setattr(projection, "MAX_FILLS", 2)
+    result = reader.trade_journal_page(as_of=_t(100))
+    assert result["scan_complete"] and result["total_closed"] == 1 and len(result["trades"]) == 1
+
+
+def test_closed_page_future_observation_with_past_receipt_is_invalid_not_invisible(page_source):
+    runtime, _, reader = page_source
+    with sqlite3.connect(runtime) as connection:
+        _page_fill(connection, 0, "birth", "entry", 1, _t(1))
+        _page_fill(connection, 0, "broken-add", "add", 1, _t(100) + timedelta(microseconds=1),
+                   available=_t(99))
+        _page_fill(connection, 0, "exit", "reduce", 1, _t(3))
+    result = reader.trade_journal_page(as_of=_t(100))
+    assert result["trades"] == [] and not result["scan_complete"]
+    assert result["has_next"] is None and result["total_closed"] is None
+    assert any(e["code"] == "fill_unsealed_or_invalid_clock" for e in result["missing"])
+
+
+def test_closed_page_budget_is_checked_inside_fill_decoding(page_source, monkeypatch):
+    runtime, _, reader = page_source
+    with sqlite3.connect(runtime) as connection:
+        _page_fill(connection, 0, "birth", "entry", 1, _t(1))
+        for number in range(38):
+            _page_fill(connection, 0, f"add-{number}", "add", 1, _t(2 + number))
+        _page_fill(connection, 0, "exit", "reduce", 39, _t(90))
+    now, calls = [0.0], []
+    monkeypatch.setattr(projection.time, "monotonic", lambda: now[0])
+    facts = projection._facts
+    def slow_facts(*args):
+        calls.append(args[1]["event_id"])
+        now[0] += 0.75
+        return facts(*args)
+    monkeypatch.setattr(projection, "_facts", slow_facts)
+    result = reader.trade_journal_page(as_of=_t(100))
+    assert len(calls) == 3
+    assert result["code"] == "journal_scan_incomplete" and result["trades"] == []
+
+
+@pytest.mark.parametrize("initial,partial,final,expected", [
+    (1, 0.7, 0.29999999999999993, "closed"),
+    (87.94, 44.5506480234959, 43.389351976504095, "closed"),
+    (1, 0.7, 0.299, "open"), (1, 0.7, 0.31, "unknown"),
+])
+def test_closed_pages_reuse_terminal_float_arithmetic(page_source, initial, partial, final, expected):
+    runtime, _, reader = page_source
+    with sqlite3.connect(runtime) as connection:
+        _page_fill(connection, 0, "birth", "entry", initial, _t(1))
+        _page_fill(connection, 0, "partial", "reduce", partial, _t(2))
+        _page_fill(connection, 0, "final", "reduce", final, _t(3))
+    result = reader.trade_journal_page(as_of=_t(100))
+    assert len(result["trades"]) == (1 if expected == "closed" else 0)
+    assert result["scan_complete"] is (expected != "unknown")
+    if expected == "unknown":
+        assert result["has_next"] is None and result["total_closed"] is None
+        assert any(e["code"] == "fill_quantity_history_inconsistent" for e in result["errors"])
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"page": -1}, {"page": True}, {"page": 1.0}, {"page": "1"}, {"page": 2**63},
+    {"page_size": 0}, {"page_size": -1}, {"page_size": 101}, {"page_size": True},
+    {"page_size": "10"}, {"page_size": 1.5}, {"as_of": "invalid"},
+    {"as_of": datetime(2026, 8, 1)}, {"as_of": datetime(9999, 1, 1, tzinfo=timezone.utc)},
+])
+def test_closed_page_invalid_bounds_and_snapshots_raise_before_connect(page_source, monkeypatch, kwargs):
+    _, _, reader = page_source
+    def no_connect(*args, **kw):
+        raise AssertionError("invalid request reached SQLite")
+    monkeypatch.setattr(sqlite3, "connect", no_connect)
+    with pytest.raises(ValueError):
+        reader.trade_journal_page(**{"as_of": _t(100), **kwargs})
+
+
+def test_closed_page_requires_snapshot_after_first_and_returns_aware_first_snapshot(page_source):
+    _, _, reader = page_source
+    with pytest.raises(ValueError, match="as_of is required"):
+        reader.trade_journal_page(page=1)
+    cut = datetime.fromisoformat(reader.trade_journal_page()["as_of"])
+    assert cut.tzinfo == timezone.utc
+
+
+@pytest.mark.parametrize("fault", ["identity", "clock", "fills"])
+def test_closed_page_unverified_history_is_explicit_not_fake_last_page(page_source, monkeypatch, fault):
+    runtime, _, reader = page_source
+    with sqlite3.connect(runtime) as connection:
+        _page_position(connection, 0, _t(10))
+        if fault == "identity":
+            connection.execute("UPDATE execution_order_facts SET scenario_id='foreign' WHERE client_order_id='0:exit'")
+        elif fault == "clock":
+            connection.execute("UPDATE shadow_account_fills SET visible_at=NULL WHERE event_id='0:exit'")
+        else:
+            monkeypatch.setattr(projection, "MAX_FILLS", 1)
+    result = reader.trade_journal_page(as_of=_t(100))
+    assert result["code"] == "journal_scan_incomplete" and result["truncated"]
+    assert result["has_next"] is None and result["total_closed"] is None
+    assert not result["scan_complete"] and not result["page_complete"] and not result["trades"]
+    assert result["missing"] or result["errors"]
+
+
+def test_closed_page_sql_budget_interrupts_sort_without_claiming_empty(page_source, monkeypatch):
+    runtime, _, reader = page_source
+    with sqlite3.connect(runtime) as connection:
+        for number in range(400):
+            _page_position(connection, number, _t(10 + number))
+    monkeypatch.setattr(projection, "_PAGE_SQL_STEPS", 10000)
+    result = reader.trade_journal_page(as_of=_t(1000))
+    assert result["code"] == "journal_scan_incomplete" and result["truncated"]
+    assert not result["scan_complete"] and result["has_next"] is None and result["total_closed"] is None
+    assert result["errors"] and result["trades"] == []
+
+
+def test_closed_page_wall_budget_covers_python_and_returns_only_proven_prefix(page_source, monkeypatch):
+    runtime, _, reader = page_source
+    with sqlite3.connect(runtime) as connection:
+        for number in range(5):
+            _page_position(connection, number, _t(10 + number))
+    now = [0.0]
+    monkeypatch.setattr(projection.time, "monotonic", lambda: now[0])
+    original = projection._identity
+    def expire_after_second(*args):
+        result = original(*args)
+        if ":0003:" in result["position_id"]:
+            now[0] = projection._QUERY_SECONDS + 1
+        return result
+    monkeypatch.setattr(projection, "_identity", expire_after_second)
+    result = reader.trade_journal_page(as_of=_t(100))
+    assert len(result["trades"]) == 1 and ":0004:" in result["trades"][0]["position_id"]
+    assert not result["page_complete"] and not result["scan_complete"]
+    assert result["has_next"] is None and result["total_closed"] is None
+    assert result["code"] == "journal_scan_incomplete"
+
+
+def test_closed_page_full_rows_do_not_prove_next_when_following_history_is_invalid(page_source):
+    runtime, _, reader = page_source
+    with sqlite3.connect(runtime) as connection:
+        for number in range(11):
+            _page_position(connection, number, _t(10 + number))
+        connection.execute("UPDATE shadow_account_fills SET visible_at=NULL WHERE event_id='0:exit'")
+    result = reader.trade_journal_page(as_of=_t(100))
+    assert len(result["trades"]) == 10 and result["page_complete"]
+    assert not result["scan_complete"] and result["has_next"] is None
+    assert result["total_closed"] is None and result["code"] == "journal_scan_incomplete"
+
+
+def test_closed_page_learning_read_shares_request_wall_budget(page_source, monkeypatch):
+    runtime, _, reader = page_source
+    with sqlite3.connect(runtime) as connection:
+        _page_position(connection, 0, _t(10))
+    now, seen = [0.0], []
+    connect = sqlite3.connect
+    monkeypatch.setattr(projection.time, "monotonic", lambda: now[0])
+    def slow_learning_read(*args, **kwargs):
+        connection = connect(*args, **kwargs)
+        def tick(sql):
+            if "FROM manage_decisions" in sql:
+                seen.append(sql)
+                now[0] = projection._QUERY_SECONDS + 1
+        connection.set_trace_callback(tick)
+        return connection
+    monkeypatch.setattr(sqlite3, "connect", slow_learning_read)
+    result = reader.trade_journal_page(as_of=_t(100))
+    assert seen and not result["scan_complete"] and result["has_next"] is None
+    assert result["code"] == "journal_scan_incomplete" and result["trades"] == []
+
+
+def test_closed_page_is_read_only_and_missing_database_is_not_created(page_source, tmp_path, monkeypatch):
+    runtime, learning, reader = page_source
+    with sqlite3.connect(runtime) as connection:
+        _page_position(connection, 0, _t(10))
+    before = {p: (p.stat().st_mtime_ns, p.stat().st_size, hashlib.sha256(p.read_bytes()).hexdigest())
+              for p in (runtime, learning)}
+    connect = sqlite3.connect
+    reads = []
+    def read_only(path, *args, **kwargs):
+        assert kwargs.get("uri") and str(path).endswith("?mode=ro")
+        reads.append(path)
+        return connect(path, *args, **kwargs)
+    monkeypatch.setattr(sqlite3, "connect", read_only)
+    result = reader.trade_journal_page(as_of=_t(100))
+    assert result["scan_complete"] and len(result["trades"]) == 1 and len(reads) == 2
+    assert before == {p: (p.stat().st_mtime_ns, p.stat().st_size, hashlib.sha256(p.read_bytes()).hexdigest())
+                      for p in (runtime, learning)}
+    absent = tmp_path / "must-not-be-created.sqlite3"
+    result = projection.trade_journal_page(absent, as_of=_t(100))
+    assert not result["available"] and not absent.exists() and result["errors"]
+    assert result["has_next"] is None and result["total_closed"] is None

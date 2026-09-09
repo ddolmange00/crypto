@@ -136,17 +136,17 @@ a.chip:hover { border-color:var(--primary); }
 .tabs button:hover,.brief-lenses button:hover,.evidence-tabs button:hover { background:var(--surface-2); color:var(--label); }
 .tabs button.on,.brief-lenses button.on,.evidence-tabs button[aria-selected="true"] { background:var(--surface-2); color:var(--label); border-color:var(--line-strong); }
 .tab-panel { display:none; } .tab-panel.on { display:block; }
-table { width:100%; border-collapse:collapse; font-size:13px; font-variant-numeric:tabular-nums; }
-th { color:var(--secondary); background:var(--surface-3); text-align:left; font-size:13px; font-weight:550; padding:10px 12px; border-bottom:1px solid var(--sep); white-space:nowrap; }
-td { padding:11px 12px; border-bottom:1px solid var(--accent-line); line-height:1.6; vertical-align:top; }
-tr:last-child td { border-bottom:0; } tr:hover td { background:#24272b; }
-table.zb tr:nth-child(even) td { background:var(--surface-3); } table.zb tr:hover td { background:#24272b; }
+table:not(.tv-lightweight-charts table) { width:100%; border-collapse:collapse; font-size:13px; font-variant-numeric:tabular-nums; }
+th:not(.tv-lightweight-charts *) { color:var(--secondary); background:var(--surface-3); text-align:left; font-size:13px; font-weight:550; padding:10px 12px; border-bottom:1px solid var(--sep); white-space:nowrap; }
+td:not(.tv-lightweight-charts *) { padding:11px 12px; border-bottom:1px solid var(--accent-line); line-height:1.6; vertical-align:top; }
+tr:last-child td:not(.tv-lightweight-charts *) { border-bottom:0; } tr:hover td:not(.tv-lightweight-charts *) { background:#24272b; }
+table:not(.tv-lightweight-charts table).zb tr:nth-child(even) td:not(.tv-lightweight-charts *) { background:var(--surface-3); } table:not(.tv-lightweight-charts table).zb tr:hover td:not(.tv-lightweight-charts *) { background:#24272b; }
 .xscroll { max-width:100%; overflow-x:auto; container-type:inline-size; }
-.xscroll :is(td,th) { white-space:nowrap; } .xscroll td[colspan],.xscroll td.stack { white-space:normal; }
-.xscroll td.stack { min-width:100px; } .xscroll td.stack:has(.why) { min-width:240px; }
+.xscroll :is(td:not(.tv-lightweight-charts *),th:not(.tv-lightweight-charts *)) { white-space:nowrap; } .xscroll td:not(.tv-lightweight-charts *)[colspan],.xscroll td:not(.tv-lightweight-charts *).stack { white-space:normal; }
+.xscroll td:not(.tv-lightweight-charts *).stack { min-width:100px; } .xscroll td:not(.tv-lightweight-charts *).stack:has(.why) { min-width:240px; }
 .table-prose { max-width:min(72ch,calc(100cqi - 24px)); white-space:normal; overflow-wrap:anywhere; }
-.card>table,.card>div:not(.xscroll)>table { display:block; max-width:100%; overflow-x:auto; }
-td .why,.kv .why { display:inline-block; max-width:40ch; white-space:normal; }
+.card>table:not(.tv-lightweight-charts table),.card>div:not(.xscroll)>table:not(.tv-lightweight-charts table) { display:block; max-width:100%; overflow-x:auto; }
+td:not(.tv-lightweight-charts *) .why,.kv .why { display:inline-block; max-width:40ch; white-space:normal; }
 input,select,textarea { min-width:0; max-width:100%; border:1px solid var(--line-strong); border-radius:var(--radius); background:var(--surface-3); color:var(--label); padding:9px 12px; }
 input,select { min-height:36px; }
 select.btn { display:inline-block; padding-right:28px; font-weight:450; text-align:left; max-width:100% !important; }
@@ -173,12 +173,12 @@ pre.log { font:13px/1.7 var(--code); color:var(--secondary); max-height:300px; o
 .trade-evidence-panel:empty::before { content:'거래 판단 근거'; display:block; color:var(--label); font-size:18px; font-weight:650; }
 .trade-evidence-panel:empty::after { content:'거래 원장을 불러오는 중입니다.'; display:block; color:var(--tertiary); font-size:14px; margin-top:8px; }
 .journal-table { min-width:100%; }
-.journal-table th,.journal-table td { padding:11px 10px; }
+.journal-table th:not(.tv-lightweight-charts *),.journal-table td:not(.tv-lightweight-charts *) { padding:11px 10px; }
 .journal-table button[data-position-id] { display:block; min-width:180px; max-width:30ch; white-space:normal; min-height:34px; padding:4px 8px; margin:-4px 0; border:1px solid transparent; border-radius:4px; color:var(--label); font-weight:600; text-align:left; }
 .journal-table button[data-position-id] .evidence-meta { display:block; margin-top:3px; font-weight:400; }
 .journal-table button[data-position-id]::after { content:'›'; color:var(--tertiary); }
 .journal-table button[data-position-id]:hover { background:var(--surface-2); border-color:var(--line-strong); }
-.journal-table .trade-selected td,.journal-table tr[aria-selected="true"] td { background:var(--primary-soft); }
+.journal-table .trade-selected td:not(.tv-lightweight-charts *),.journal-table tr[aria-selected="true"] td:not(.tv-lightweight-charts *) { background:var(--primary-soft); }
 .journal-table .trade-selected button,.journal-table button.trade-selected,.journal-table button[aria-pressed="true"] { color:var(--primary); }
 .evidence-heading { display:flex; align-items:flex-start; justify-content:space-between; flex-wrap:wrap; gap:8px 12px; margin-bottom:12px; }
 .evidence-heading :is(h2,h3) { font-size:20px; margin:0; line-height:1.4; }
@@ -220,7 +220,7 @@ pre.log { font:13px/1.7 var(--code); color:var(--secondary); max-height:300px; o
 .ops-performance .cols { grid-template-columns:minmax(0,1fr); }
 #trade-right .metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
 #perf-charts .card h3 { font-size:16px; } #perf-charts .cols { margin-bottom:16px; }
-#trade-right table,.ops-performance table { display:block; max-width:100%; overflow-x:auto; }
+#trade-right table:not(.tv-lightweight-charts table),.ops-performance table:not(.tv-lightweight-charts table) { display:block; max-width:100%; overflow-x:auto; }
 
 /* Opportunity: evidence bands, market structure, and chart tools */
 #opportunity-decision,#watch-main,#portfolio-r4,#portfolio-market,#research-trials,#btest-left-extra,
@@ -414,8 +414,8 @@ pre.log { font:13px/1.7 var(--code); color:var(--secondary); max-height:300px; o
   .strip { grid-auto-columns:minmax(148px,1fr); } .strip .cell { padding:12px; }
   .watch-glance { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .watch-zone-list,.watch-pulse-grid { gap:10px; } .mv-grid { grid-template-columns:minmax(0,1fr); }
-  table { display:block; max-width:100%; overflow-x:auto; } th,td { white-space:nowrap; }
-  td[colspan] { white-space:normal; } .xscroll table { display:table; }
+  table:not(.tv-lightweight-charts table) { display:block; max-width:100%; overflow-x:auto; } th:not(.tv-lightweight-charts *),td:not(.tv-lightweight-charts *) { white-space:nowrap; }
+  td:not(.tv-lightweight-charts *)[colspan] { white-space:normal; } .xscroll table:not(.tv-lightweight-charts table) { display:table; }
   .screen button,.screen .btn,.tabs button,.brief-lenses button,.evidence-tabs button,
   .journal-table button[data-position-id],select,input,.atlas-wordmark { min-height:44px; min-width:44px; }
   .screen summary,a.chip { min-height:44px; }
@@ -440,8 +440,124 @@ pre.log { font:13px/1.7 var(--code); color:var(--secondary); max-height:300px; o
 }
 @media (forced-colors:active) {
   .rail nav button.on,.tabs button.on,.evidence-tabs button[aria-selected="true"] { border-color:Highlight; }
-  .journal-table .trade-selected td { border-block-color:Highlight; } :focus-visible { outline-color:Highlight; }
+  .journal-table .trade-selected td:not(.tv-lightweight-charts *) { border-block-color:Highlight; } :focus-visible { outline-color:Highlight; }
 }
+/* Workspaces use bounded lists and equal rows, rather than two growing columns. */
+:root { --rail-w:176px; --top-h:48px; --bg:#15181c; --surface:#1b1f24; --surface-2:#242a31; --surface-3:#181c21; --accent-line:#30353c; --radius:6px; }
+.atlas-wordmark { letter-spacing:.01em; } .nav-number { font-size:11px; color:var(--tertiary); margin-right:3px; }
+.toolbar { padding-block:18px 12px; } .toolbar .lede { max-width:none; }
+.page-tabs { display:flex; gap:24px; margin:0 20px 18px; border-bottom:1px solid var(--sep); overflow-x:auto; flex:none; }
+.page-tabs button { position:relative; flex:none; min-height:42px; padding:8px 1px 12px; font-size:14px; color:var(--secondary); border-bottom:2px solid transparent; }
+.page-tabs button[aria-selected=true] { color:var(--label); border-color:var(--primary); font-weight:650; }
+.desk-pane { min-width:0; } .desk-controls { position:relative; }
+.desk-controls summary { cursor:pointer; padding:8px 12px; border:1px solid var(--line-strong); border-radius:4px; }
+.desk-controls .btnrow { position:absolute; right:0; top:calc(100% + 5px); width:240px; padding:12px; background:var(--surface-2); border:1px solid var(--line-strong); z-index:30; box-shadow:0 8px 20px #0005; }
+.summary-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin-bottom:20px; border-block:1px solid var(--sep); }
+.summary-grid .cell { min-width:0; padding:16px 18px; border-right:1px solid var(--sep); }
+.summary-grid .cell:first-child { padding-left:0; }.summary-grid .cell:last-child { border-right:0; }
+.summary-grid .k { display:block; color:var(--tertiary); font-size:13px; margin-bottom:8px; }
+.summary-grid .v { font-size:22px; font-weight:600; font-variant-numeric:tabular-nums; }
+.briefing-board { display:grid; grid-template-columns:minmax(0,1.15fr) minmax(0,1fr); gap:18px; }
+.briefing-errors { grid-column:1/-1; }
+.desk-panel { min-width:0; border:1px solid var(--accent-line); border-radius:6px; background:var(--surface); overflow:hidden; }
+.desk-panel>header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:15px 18px; border-bottom:1px solid var(--sep); }
+.desk-panel h2 { font-size:16px; } .desk-panel>header a { font-size:12px; color:var(--secondary); }
+.desk-panel-body { padding:14px 18px; min-width:0; overflow-wrap:anywhere; }
+.desk-panel-body p { color:var(--secondary); margin-block:9px; line-height:1.65; }
+.briefing-board>.desk-panel { display:flex; flex-direction:column; height:340px; }
+.briefing-board .desk-panel-body { overflow:auto; flex:1; min-height:0; overscroll-behavior:contain; }
+.brief-market-verdict { margin-bottom:14px; } .brief-market-verdict h3 { font-size:21px; margin-block:6px; }
+.eyebrow { color:var(--tertiary); font-size:12px; }
+.agenda-row { display:grid; grid-template-columns:minmax(90px,.8fr) minmax(0,1fr) auto; gap:10px; align-items:center; padding:14px 0; border-bottom:1px solid var(--sep); }
+.agenda-row time { font-size:12px; color:var(--tertiary); }.agenda-row b { font-size:14px; font-weight:550; }
+.position-summary { display:block; padding:12px 0; border-bottom:1px solid var(--sep); }
+.position-summary>div { display:flex; justify-content:space-between; gap:10px; }.position-summary p,.position-summary small { font-size:13px; }
+.calm-empty { padding:22px 0; }.calm-empty h3 { font-size:17px; }.calm-empty a { font-size:13px; color:var(--primary); }
+.ai-interpretation h3 { font-size:17px; margin-top:10px; line-height:1.6; }
+#perf-strip { display:grid; grid-auto-flow:row; grid-auto-columns:auto; grid-template-columns:repeat(4,minmax(0,1fr)); overflow:visible; }
+#perf-strip .cell { min-width:0; padding:12px; border-bottom:1px solid var(--sep); }
+#perf-strip .v { font-size:18px; }.inline-heading { display:flex; justify-content:space-between; gap:16px; align-items:center; }
+.performance-metrics-details { grid-column:1/-1; min-width:0; border-top:1px solid var(--sep); }
+.performance-metrics-details>summary { cursor:pointer; padding:12px; color:var(--secondary); font-size:13px; }
+.performance-secondary-strip { display:grid; grid-auto-flow:row; grid-auto-columns:auto; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); overflow:visible; margin:0; }
+#trade-strip { grid-auto-flow:row; grid-auto-columns:auto; grid-template-columns:repeat(4,minmax(0,1fr)); overflow:visible; }
+#trade-strip .cell { min-width:0; padding:10px 12px; } #trade-strip .v { font-size:15px; }
+.inline-heading .tabs { margin:0; }
+.performance-chart-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; margin:16px 0; }
+.performance-chart-grid>.card { margin:0; height:320px; display:flex; flex-direction:column; }
+.performance-chart-grid h3 { min-height:44px; min-width:0; flex:none; align-items:flex-start; flex-direction:column; flex-wrap:nowrap; gap:2px; font-size:15px; }
+.performance-chart-grid h3 .note { max-width:100%; line-height:1.5; }
+.performance-chart-grid .chart-wrap { margin-top:auto; }.performance-chart-grid .chart-lwc { overflow:hidden; }
+.performance-review-grid,.backtest-draft-grid,.development-diagnosis-grid,.observation-context-grid,.rejected-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; align-items:start; }
+.performance-review-grid .card { max-height:480px; overflow:auto; }
+.recent-analysis-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin-bottom:18px; }
+.recent-analysis-card { min-width:0; padding:14px; border:1px solid var(--sep); border-radius:6px; }
+.diagnostic-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; margin-bottom:18px; }
+.diagnostic-grid>.card { margin:0; max-height:520px; overflow:auto; }
+.decision-workspace { grid-template-columns:minmax(0,.95fr) minmax(0,1.05fr); align-items:stretch; height:clamp(580px,calc(100dvh - 290px),840px); gap:16px; }
+.decision-list { min-height:0; overflow:hidden; gap:12px; }
+#trade-left { max-height:190px; flex:none; overflow:auto; overscroll-behavior:contain; }
+#trade-left .card { padding:10px 12px; } #trade-left .card h3 { font-size:15px; margin-bottom:5px; }
+#trade-journal-list { min-height:0; flex:1; display:flex; }
+#trade-journal-list>.card { display:flex; flex-direction:column; min-height:0; width:100%; padding:12px; }
+#trade-journal-list .xscroll { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; }
+.journal-pagination { display:flex; justify-content:space-between; align-items:center; gap:8px; flex:none; padding-top:12px; border-top:1px solid var(--sep); }
+.journal-pagination button { min-width:42px; min-height:36px; }
+.journal-table th { position:sticky; top:0; z-index:1; }.journal-table td { padding:7px 8px; }
+.journal-table button[data-position-id] { min-width:130px; font-size:13px; }.journal-table .evidence-meta { font-size:11px; margin-top:2px; }
+.trade-evidence-panel { display:flex; flex-direction:column; min-height:0; height:100%; overflow:hidden; padding:16px; background:var(--surface); }
+.trade-evidence-panel>.evidence-heading { margin-bottom:8px; }.evidence-heading h3 { font-size:18px; }
+.trade-evidence-panel>.evidence-summary { padding:8px 0; margin-bottom:6px; line-height:1.6; }
+.trade-evidence-panel>.evidence-meta { margin-top:4px; font-size:12px; }
+.trade-evidence-panel>.evidence-source { margin-top:6px; font-size:11px; max-height:58px; overflow:auto; }
+.trade-evidence-panel>.evidence-tabs { flex:none; margin-top:12px; margin-bottom:8px; }
+.evidence-scroll { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable; padding-right:8px; }
+.evidence-scroll h4 { margin-block:12px 6px; font-size:14px; }.evidence-scroll section { margin:0; }
+.evidence-scroll .evidence-summary { margin-bottom:10px; padding:8px 0; }
+.evidence-scroll .evidence-grid { margin-block:10px; gap:6px 12px; }
+.evidence-scroll .evidence-timeline>li { padding-bottom:12px; }.evidence-scroll .evidence-event p { margin-top:4px; font-size:13px; line-height:1.6; }
+.evidence-scroll .evidence-raw { margin-top:8px; padding-top:4px; }.evidence-scroll .evidence-raw>summary { padding:5px 0; }
+.symbol-lenses { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:16px; }.symbol-lenses [aria-pressed=true] { color:var(--primary); border-color:var(--primary); }
+.symbol-pane { min-width:0; }.symbol-pane>.watch-chart-grid { margin-top:16px; }
+.catalogue-scroll { max-height:540px; overflow:auto; padding:12px 18px; overscroll-behavior:contain; }
+.catalogue-branch { margin-block:4px; border-bottom:1px solid var(--sep); }.catalogue-branch summary { cursor:pointer; padding:9px 0; font-size:13px; }
+.catalogue-branch>div { margin-left:16px; border-left:1px solid var(--sep); padding-left:14px; }
+.catalogue-value { display:grid; grid-template-columns:minmax(120px,.6fr) minmax(0,1.4fr); gap:12px; padding:7px 0; font-size:13px; overflow-wrap:anywhere; }
+.catalogue-value span { color:var(--tertiary); }.catalogue-value b { font-weight:450; }
+.bounded-table { max-height:440px; overflow:auto; }.rejected-grid .desk-panel:last-child { grid-column:1/-1; }
+@media(min-width:1700px) { .briefing-board>.desk-panel { height:380px; } }
+@media(max-width:1100px) { .decision-workspace { grid-template-columns:minmax(0,1fr) minmax(0,1.1fr); } .journal-table button[data-position-id] { min-width:100px; } }
+@media(max-width:960px) {
+ .briefing-board,.performance-review-grid,.development-diagnosis-grid,.observation-context-grid,.backtest-draft-grid,.diagnostic-grid,.rejected-grid { grid-template-columns:minmax(0,1fr); }
+ .briefing-board>.desk-panel { height:auto; max-height:420px; }.briefing-board .desk-panel-body { max-height:340px; }
+ .recent-analysis-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } #perf-strip { grid-template-columns:repeat(3,minmax(0,1fr)); }
+}
+@media(max-width:760px) {
+ .page-tabs { margin-inline:12px; gap:20px; }.page-tabs button { min-height:44px; }
+ .summary-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }.summary-grid .cell { padding:12px; }.summary-grid .cell:first-child { padding-left:12px; }.summary-grid .v { font-size:18px; }
+ .performance-chart-grid { grid-template-columns:minmax(0,1fr); }.performance-chart-grid>.card { height:330px; }
+ .decision-workspace { display:block; height:clamp(540px,calc(100dvh - 230px),760px); }.decision-list { height:100%; }
+ .trade-evidence-panel { display:none; height:100%; }.trade-detail-open .trade-evidence-panel { display:flex; }.trade-detail-open .decision-list { display:none; }
+ #trade-left { max-height:170px; }.evidence-back { display:inline-flex; align-self:flex-start; flex:none; margin-bottom:8px; }
+ .trade-evidence-panel { padding:12px; }.trade-evidence-panel .evidence-source { max-height:46px; }.trade-evidence-panel .evidence-heading h3 { font-size:17px; }
+ .evidence-tabs button { min-height:40px; padding-inline:9px; }.journal-pagination button { min-height:44px; }
+ .recent-analysis-grid { grid-template-columns:minmax(0,1fr); } #perf-strip { grid-template-columns:repeat(2,minmax(0,1fr)); }
+ #trade-strip { grid-template-columns:repeat(2,minmax(0,1fr)); } #trade-strip .cell { padding:8px; }
+ .agenda-row { grid-template-columns:minmax(0,1fr) auto; }.agenda-row time { grid-column:1/-1; }
+ .inline-heading { flex-wrap:wrap; }.catalogue-value { grid-template-columns:minmax(80px,.7fr) minmax(0,1.3fr); }
+ .catalogue-scroll { padding:8px 12px; }.catalogue-branch>div { margin-left:6px; padding-left:8px; }.nav-number { display:none; }
+}
+
+.rejected-grid {display:grid;grid-template-columns:minmax(0,2fr) minmax(260px,1fr);gap:18px;align-items:start}
+.rejected-grid>.desk-panel>.desk-panel-body {max-height:620px;overflow:auto}
+.rejected-root {padding:14px 0;border-bottom:1px solid var(--sep)}
+.rejected-root>summary {display:flex;justify-content:space-between;gap:12px;cursor:pointer}
+.rejected-root>summary small {display:block;color:var(--tertiary);font-size:12px;margin-top:4px}
+.rejected-root>p {font-size:13px;color:var(--secondary);margin-top:8px}
+.rejected-outcome {padding-top:16px}.rejected-outcome+.rejected-outcome {margin-top:16px;border-top:1px solid var(--sep)}
+.rejected-results {margin-top:14px}.rejected-outcome .cellgrid {grid-template-columns:repeat(2,minmax(0,1fr))}
+[data-log-level][aria-pressed="true"] {background:var(--primary-soft);color:var(--primary)}
+@media(max-width:900px){.rejected-grid {grid-template-columns:minmax(0,1fr)}}
 </style>
 </head>
 <body>
@@ -461,7 +577,7 @@ pre.log { font:13px/1.7 var(--code); color:var(--secondary); max-height:300px; o
 <div id="app">
   <section id="hub">
 <header class="atlas-topbar">
-<button type="button" class="atlas-wordmark" onclick="go('hub')">atlas <span>crypto desk</span>
+<button type="button" class="atlas-wordmark" onclick="go('briefing')">atlas <span>crypto desk</span>
 </button>
 <span class="atlas-context">CryptoTrader</span>
 <div class="atlas-top-status">
@@ -477,54 +593,13 @@ pre.log { font:13px/1.7 var(--code); color:var(--secondary); max-height:300px; o
 </div>
 <div class="mark">CryptoTrader</div>
 <div class="tag" id="hub-tag">거래를 선택하고, 진입부터 청산까지 어떤 근거로 판단했는지 확인합니다.</div>
-<nav id="hub-nav" aria-label="크립토 데스크 목적지">
-<button type="button" data-go="ops">
-<i>01</i>
-<span class="tx">
-<b>운영</b>
-<small>보유 거래와 진입·청산의 판단 근거를 확인합니다.</small>
-</span>
-<em>→</em>
-</button>
-<button type="button" data-go="opportunity">
-<i>02</i>
-<span class="tx">
-<b>기회</b>
-<small>깔때기·시나리오·게이트와 그 결정 근거를 읽습니다.</small>
-</span>
-<em>→</em>
-</button>
-<button type="button" data-go="portfolio">
-<i>03</i>
-<span class="tx">
-<b>포트폴리오</b>
-<small>방향 노출 예산과 호가 원천을 관리합니다.</small>
-</span>
-<em>→</em>
-</button>
-<button type="button" data-go="research">
-<i>04</i>
-<span class="tx">
-<b>연구</b>
-<small>Replay Lab·홀드아웃·비용 스트레스를 비교합니다.</small>
-</span>
-<em>→</em>
-</button>
-<button type="button" data-go="learning">
-<i>05</i>
-<span class="tx">
-<b>학습·관제</b>
-<small>전략 귀속·졸업·복기·작업 원장을 검토합니다.</small>
-</span>
-<em>→</em>
-</button>
-</nav>
+<nav id="hub-nav" aria-label="크립토 데스크 목적지"><button type="button" data-go="briefing"><i>01</i><span class="tx"><b>브리핑</b><small>시장 · 포지션 · 오늘의 매매</small></span><em>→</em></button><button type="button" data-go="trading"><i>02</i><span class="tx"><b>자동매매</b><small>성과 · 거래내역 · 거절 기회</small></span><em>→</em></button><button type="button" data-go="observe"><i>03</i><span class="tx"><b>관측</b><small>차트 · 지표 · 수집 데이터</small></span><em>→</em></button><button type="button" data-go="backtest"><i>04</i><span class="tx"><b>백테스트</b><small>기간 · 전략 · 비교</small></span><em>→</em></button><button type="button" data-go="development"><i>05</i><span class="tx"><b>자가발전</b><small>진단 · 조건 · 개선 근거</small></span><em>→</em></button></nav>
 <div class="foot">1–5 바로가기 · ESC 데스크 인덱스</div>
 </div>
 </section>
   <div id="shell">
 <header class="atlas-topbar">
-<button type="button" class="atlas-wordmark" onclick="go('hub')">atlas <span>crypto desk</span>
+<button type="button" class="atlas-wordmark" onclick="go('briefing')">atlas <span>crypto desk</span>
 </button>
 <span class="atlas-context">CryptoTrader</span>
 <div class="atlas-top-status" id="top-status">
@@ -537,283 +612,32 @@ pre.log { font:13px/1.7 var(--code); color:var(--secondary); max-height:300px; o
 <aside class="rail" aria-label="주 메뉴">
 <div class="brand">워크스페이스<b>CryptoTrader</b>
 </div>
-<nav id="rail-nav">
-<button type="button" data-go="ops">
-<svg class="nav-icon" viewBox="0 0 22 22" aria-hidden="true">
-<rect x="3" y="3" width="6" height="6" rx="1"/>
-<rect x="13" y="3" width="6" height="6" rx="1"/>
-<rect x="3" y="13" width="6" height="6" rx="1"/>
-<rect x="13" y="13" width="6" height="6" rx="1"/>
-</svg>운영 <span class="kb">1</span>
-</button>
-<button type="button" data-go="opportunity">
-<svg class="nav-icon" viewBox="0 0 22 22" aria-hidden="true">
-<path d="M3 16l5-6 4 3 7-9M14 4h5v5"/>
-</svg>기회 <span class="kb">2</span>
-</button>
-<button type="button" data-go="portfolio">
-<svg class="nav-icon" viewBox="0 0 22 22" aria-hidden="true">
-<rect x="3" y="7" width="16" height="12" rx="2"/>
-<path d="M8 7V4h6v3M3 12h16M9 12v3h4v-3"/>
-</svg>포트폴리오 <span class="kb">3</span>
-</button>
-<button type="button" data-go="research">
-<svg class="nav-icon" viewBox="0 0 22 22" aria-hidden="true">
-<circle cx="9" cy="9" r="6"/>
-<path d="M14 14l6 6M6 10l2-3 3 4 2-3"/>
-</svg>연구 <span class="kb">4</span>
-</button>
-<button type="button" data-go="learning">
-<svg class="nav-icon" viewBox="0 0 22 22" aria-hidden="true">
-<path d="M3 4h6l2 2 2-2h6v14h-6l-2 2-2-2H3zM11 6v14M6 8h2M6 12h2M14 8h2M14 12h2"/>
-</svg>학습·관제 <span class="kb">5</span>
-</button>
-</nav>
+<nav id="rail-nav"><button type="button" data-go="briefing"><span class="nav-number">01</span>브리핑<span class="kb">1</span></button><button type="button" data-go="trading"><span class="nav-number">02</span>자동매매<span class="kb">2</span></button><button type="button" data-go="observe"><span class="nav-number">03</span>관측<span class="kb">3</span></button><button type="button" data-go="backtest"><span class="nav-number">04</span>백테스트<span class="kb">4</span></button><button type="button" data-go="development"><span class="nav-number">05</span>자가발전<span class="kb">5</span></button></nav>
 <div class="foot" id="rail-foot">상태 확인 중…</div>
 </aside>
   <main class="workspace">
 <div class="mode-banner" id="mode-banner" role="status">
 </div>
-    <section class="screen" id="pg-ops" data-screen="ops">
-<div class="toolbar">
-<button class="btn mini" type="button" onclick="go('hub')" aria-label="데스크 홈으로">←</button>
-<div class="page-heading">
-<h1>운영</h1>
-<p class="lede">거래를 선택해 진입 이유, 보유 중 판단, 청산 근거를 한 흐름으로 확인합니다.</p>
-</div>
-<div class="meta">
+<section class="screen" id="pg-briefing" data-screen="briefing">
+      <div class="toolbar"><div class="page-heading"><h1>브리핑</h1><p class="lede">시장 변화와 주요 일정, 보유 포지션과 오늘의 매매를 한눈에 확인합니다.</p></div><div class="meta"><span id="briefing-asof">KST 기준</span></div></div>
+
+      <div class="content page-surface"><div id="briefing-summary" class="summary-grid"></div><div id="briefing-board" class="briefing-board"></div></div></section><section class="screen" id="pg-trading" data-screen="trading">
+      <div class="toolbar"><div class="page-heading"><h1>자동매매</h1><p class="lede">성과를 평가하고, 거래별 판단을 추적하고, 거절한 기회를 돌아봅니다.</p></div><div class="meta"><details class="desk-controls"><summary>봇 제어</summary><div class="btnrow">
 <button class="btn mini" id="autotrade-toggle" onclick="autotrade()">자동매매 —</button>
 <button class="btn mini" onclick="ctl('bot','restart','봇을 재시작합니까?')">재시작</button>
-<button class="btn mini danger" style="color:var(--rise)" onclick="killOp('manual','KILL: 전 포지션 청산 + 신규 진입 차단(관측은 계속). 실행합니까?')">KILL</button>
-<button class="btn mini" onclick="killOp('clear','KILL 래치를 해제해 자동매매(진입)를 켭니까?')">매매 ON</button>
-</div>
-</div>
-<div class="content page-surface surface-trade">
-<div class="surface-flow" aria-label="운영 판독 순서">
-<span>거래 선택</span>
-<span>진입·보유·청산 근거</span>
-<span>성과·운영 상태</span>
-</div>
-<div id="view-ops">
-<div class="strip" id="trade-strip" data-card="operating-state" data-area="priority" data-tier="D">
-</div>
-<div class="decision-workspace">
-  <div class="decision-list">
-    <div id="trade-left" data-card="positions-protection" data-area="priority" data-tier="D">
-<div class="empty">
-<h3>불러오는 중…</h3>
-</div>
-</div>
-    <div id="trade-journal-list">
-</div>
-  </div>
-  <section id="trade-evidence" class="trade-evidence-panel" aria-label="거래 판단 근거">
-</section>
-</div>
-<div class="ops-secondary">
-  <div data-card="performance-curves" data-area="detail" data-tier="G" class="ops-performance">
-    <div class="section-heading">
-<h2>성과와 청산 복기</h2>
-<p>기간별 성과와 비용, 최근 청산을 확인합니다.</p>
-</div>
-    <div class="strip" id="perf-strip">
-</div>
-    <div class="tabs" id="perf-period">
-<button class="on" data-p="all">전체</button>
-<button data-p="30">30일</button>
-<button data-p="7">7일</button>
-</div>
-    <div id="perf-charts">
-</div>
-    <div class="cols" style="margin-top:12px">
-<div class="col" id="perf-left">
-<div class="empty">
-<h3>불러오는 중…</h3>
-</div>
-</div>
-<div class="col" id="perf-right">
-</div>
-</div>
-  </div>
-  <div class="col" id="trade-right" data-card="operational-diagnostics" data-area="detail" data-tier="G">
-</div>
-</div>
-</div>
-</div>
-</section>
-    <section class="screen" id="pg-opportunity" data-screen="opportunity">
-<div class="toolbar">
-<button class="btn mini" type="button" onclick="go('hub')" aria-label="데스크 홈으로">←</button>
-<div class="page-heading">
-<h1>기회</h1>
-<p class="lede">어떤 기회를 기다리는지, 무엇이 진입을 허용하거나 막았는지 확인합니다.</p>
-</div>
-<div id="sym-tabs" class="btnrow" style="margin-left:8px">
-</div>
-<div class="meta" id="watch-meta">
-</div>
-</div>
-<div class="content page-surface surface-watch">
-<div class="surface-flow" aria-label="기회 판독 순서">
-<span>깔때기</span>
-<span>시나리오·게이트</span>
-<span>구조·레벨</span>
-<span>시장 맥락</span>
-</div>
-<div id="opportunity-decision">
-</div>
-<div class="strip" id="watch-strip" data-card="symbol-glance" data-area="detail" data-tier="G">
-</div>
-<div id="watch-desc">
-</div>
-<div id="watch-main" data-card="symbol-chart-evidence" data-area="detail" data-tier="G">
-<div class="empty">
-<h3>불러오는 중…</h3>
-</div>
-</div>
-<div data-card="decision-context" data-area="evidence" data-tier="C" style="margin-top:18px">
-<div class="brief-lenses" id="brief-lenses" role="tablist" aria-label="결정 맥락 보기">
-</div>
-<div class="strip" id="brief-strip">
-</div>
-<div class="cols">
-<div class="col" id="brief-left">
-<div class="empty">
-<h3>불러오는 중…</h3>
-</div>
-</div>
-<div class="col" id="brief-right">
-</div>
-</div>
-</div>
-<div class="meta" id="brief-meta">
-</div>
-</div>
-</section>
-    <section class="screen" id="pg-portfolio" data-screen="portfolio">
-<div class="toolbar">
-<button class="btn mini" type="button" onclick="go('hub')" aria-label="데스크 홈으로">←</button>
-<div class="page-heading">
-<h1>포트폴리오</h1>
-<p class="lede">자본과 방향별 노출, 활성 예약, 호가 깊이를 함께 확인합니다.</p>
-</div>
-<div class="meta">paper-shadow · R 예산</div>
-</div>
-<div class="content page-surface surface-trade">
-<div class="surface-flow" aria-label="포트폴리오 판독 순서">
-<span>노출 예산</span>
-<span>점유·예약</span>
-<span>호가·깊이</span>
-<span>원천 건강도</span>
-</div>
-<div class="strip" id="portfolio-strip">
-</div>
-<div id="portfolio-r4">
-</div>
-<div id="portfolio-market">
-<div class="empty">
-<h3>불러오는 중…</h3>
-</div>
-</div>
-</div>
-</section>
-    <section class="screen" id="pg-research" data-screen="research">
-<div class="toolbar">
-<button class="btn mini" type="button" onclick="go('hub')" aria-label="데스크 홈으로">←</button>
-<div class="page-heading">
-<h1>연구</h1>
-<p class="lede">같은 시점의 증거로 전략을 재생하고, 홀드아웃과 비용을 포함해 결과를 비교합니다.</p>
-</div>
-<div class="meta" id="btest-meta">Replay Lab</div>
-</div>
-<div class="content page-surface surface-btest">
-<div class="surface-flow" aria-label="연구 순서">
-<span>데이터·진행</span>
-<span>번들</span>
-<span>홀드아웃</span>
-<span>변주·비용</span>
-</div>
-<div class="strip" id="btest-strip" data-card="replay-progress" data-area="priority" data-tier="D">
-</div>
-<div id="research-trials">
-</div>
-<div class="cols half">
-<div class="col">
-<div class="card t1" data-card="natural-language-draft" data-area="detail" data-tier="G">
-<h3>자연어로 전략 초안</h3>
-<label class="field-label" for="nl-strategy">진입 조건과 손절·목표를 적어주세요</label>
-<textarea id="nl-strategy" placeholder="H1 상승추세에서 15분봉이 EMA20까지 눌렸다가 양봉으로 되돌리면 롱. 손절은 직전 저점 아래, 목표 1.5R.">
-</textarea>
-<div class="btnrow" style="margin-top:10px">
-<button class="btn primary" onclick="nlSubmit()">초안 큐에 저장</button>
-<span id="nl-note">
-</span>
-</div>
-</div>
-<div id="btest-left-extra">
-</div>
-</div>
-<div class="col" id="btest-right">
-</div>
-</div>
-<div class="cols half" style="margin-top:10px">
-<div class="col" id="btest-variation">
-</div>
-<div class="col" id="btest-compare">
-</div>
-</div>
-</div>
-</section>
-    <section class="screen" id="pg-learning" data-screen="learning">
-<div class="toolbar">
-<button class="btn mini" type="button" onclick="go('hub')" aria-label="데스크 홈으로">←</button>
-<div class="page-heading">
-<h1>학습·관제</h1>
-<p class="lede">전략별 성과와 청산 복기를 원장으로 확인하고, 학습 제안을 검토합니다.</p>
-</div>
-<div class="meta">표시·제안 전용 · 봇 매매 미소비</div>
-</div>
-<div class="content page-surface surface-grow">
-<div class="surface-flow" aria-label="학습 관제 순서">
-<span>로스터 귀속</span>
-<span>졸업</span>
-<span>excursion</span>
-<span>복기·로그</span>
-</div>
-<div class="strip" id="roster-strip" data-card="strategy-attribution" data-area="priority" data-tier="D">
-</div>
-<div id="learning-r4">
-</div>
-<div id="roster-body">
-</div>
-<div class="card t2" data-card="graduation-queue" data-area="priority" data-tier="D">
-<h3>학습 셀 졸업 승인 큐 <span class="note">사람 승인 경계</span>
-</h3>
-<div id="grad-body">
-<div class="line">불러오는 중…</div>
-</div>
-</div>
-<div id="learning-trade">
-</div>
-<div class="strip" id="grow-strip">
-</div>
-<div class="cols">
-<div class="col" id="grow-left" data-card="rule-insights" data-area="detail" data-tier="G">
-</div>
-<div class="col" id="grow-right" data-card="llm-reviews" data-area="detail" data-tier="G">
-</div>
-</div>
-<div class="card t2" data-card="runtime-log" data-area="detail" data-tier="G">
-<h3>실시간 로그</h3>
-<div class="btnrow">
-<button class="btn mini" type="button" onclick="loadLogs('')">전체</button>
-<button class="btn mini" type="button" onclick="loadLogs('WARNING')">경고+</button>
-<button class="btn mini" type="button" onclick="loadLogs('ERROR')">오류만</button>
-</div>
-<pre class="log" id="log-view">불러오는 중…</pre>
-</div>
-</div>
-</section>
+<button class="btn mini danger" onclick="killOp('manual','KILL: 전 포지션 청산 + 신규 진입 차단(관측은 계속). 실행합니까?')">KILL</button>
+<button class="btn mini" onclick="killOp('clear','KILL 래치를 해제해 자동매매(진입)를 켭니까?')">매매 ON</button></div></details></div></div>
+      <nav class="page-tabs" role="tablist" aria-label="자동매매 보기"><button type="button" role="tab" id="nav-trading-performance" aria-controls="trade-performance" aria-selected="false" data-desk-page="trading" data-desk-view="performance">성과·복기</button><button type="button" role="tab" id="nav-trading-history" aria-controls="trade-history" aria-selected="false" data-desk-page="trading" data-desk-view="history">거래내역</button><button type="button" role="tab" id="nav-trading-rejected" aria-controls="trade-rejected" aria-selected="false" data-desk-page="trading" data-desk-view="rejected">거절 기회</button></nav>
+      <div class="content page-surface"><section id="trade-performance" class="desk-pane" hidden><div id="perf-strip" class="strip"></div><div class="section-heading inline-heading"><div><h2>성과·복기</h2><p>누적 성과와 거래 비용, 최근 종결 거래의 사후 평가</p></div><div class="tabs" id="perf-period"><button class="on" data-p="all">전체</button><button data-p="30">30일</button><button data-p="7">7일</button></div></div><div id="perf-charts" class=""></div><div id="trade-recent-analysis" class=""></div><div class="performance-review-grid"><div id="perf-left" class="col"></div><div id="perf-right" class="col"></div></div><div id="performance-costs" class=""></div></section><section id="trade-history" class="desk-pane" hidden><div id="trade-strip" class="strip"></div><div class="decision-workspace"><div class="decision-list"><div id="trade-left" class=""></div><div id="trade-journal-list" class=""></div></div><section id="trade-evidence" class="trade-evidence-panel" aria-label="거래 판단 근거"></section></div></section><section id="trade-rejected" class="desk-pane" hidden><div id="rejected-board" class=""></div></section></div></section><section class="screen" id="pg-observe" data-screen="observe">
+      <div class="toolbar"><div class="page-heading"><h1>관측</h1><p class="lede">심볼의 가격 구조에서 수급·거시 환경까지, 수집한 증거와 해석을 연결합니다.</p></div><div class="meta"><div id="sym-tabs" class="btnrow"></div><span id="watch-meta"></span></div></div>
+      <nav class="page-tabs" role="tablist" aria-label="관측 보기"><button type="button" role="tab" id="nav-observe-symbol" aria-controls="observe-symbol" aria-selected="false" data-desk-page="observe" data-desk-view="symbol">차트·심볼</button><button type="button" role="tab" id="nav-observe-context" aria-controls="observe-context" aria-selected="false" data-desk-page="observe" data-desk-view="context">거시·시장 흐름</button><button type="button" role="tab" id="nav-observe-scenarios" aria-controls="observe-scenarios" aria-selected="false" data-desk-page="observe" data-desk-view="scenarios">진입 시나리오</button><button type="button" role="tab" id="nav-observe-sources" aria-controls="observe-sources" aria-selected="false" data-desk-page="observe" data-desk-view="sources">수집 데이터</button></nav>
+      <div class="content page-surface"><section id="observe-symbol" class="desk-pane" hidden><div id="watch-strip" class="strip"></div><div id="watch-desc" class=""></div><div id="watch-main" class=""></div></section><section id="observe-context" class="desk-pane" hidden><div id="brief-lenses" class="brief-lenses" role="tablist" aria-label="시장 데이터 분류"></div><div id="brief-strip" class="strip"></div><div class="observation-context-grid"><div id="brief-left" class="col"></div><div id="brief-right" class="col"></div></div><div id="brief-meta" class="meta"></div></section><section id="observe-scenarios" class="desk-pane" hidden><div id="opportunity-decision" class=""></div></section><section id="observe-sources" class="desk-pane" hidden><div id="observe-inventory" class=""></div><div id="portfolio-strip" class="strip"></div><div id="portfolio-market" class=""></div></section></div></section><section class="screen" id="pg-backtest" data-screen="backtest">
+      <div class="toolbar"><div class="page-heading"><h1>백테스트</h1><p class="lede">기간과 전략을 고르고, 같은 조건의 결과를 비교합니다.</p></div><div class="meta"><span id="btest-meta">Replay Lab</span></div></div>
+      <nav class="page-tabs" role="tablist" aria-label="백테스트 보기"><button type="button" role="tab" id="nav-backtest-run" aria-controls="backtest-run" aria-selected="false" data-desk-page="backtest" data-desk-view="run">실행·결과</button><button type="button" role="tab" id="nav-backtest-compare" aria-controls="backtest-compare" aria-selected="false" data-desk-page="backtest" data-desk-view="compare">비교·변수</button><button type="button" role="tab" id="nav-backtest-drafts" aria-controls="backtest-drafts" aria-selected="false" data-desk-page="backtest" data-desk-view="drafts">전략 설계</button></nav>
+      <div class="content page-surface"><div id="btest-strip" class="strip"></div><section id="backtest-run" class="desk-pane" hidden><div id="btest-right" class=""></div></section><section id="backtest-compare" class="desk-pane" hidden><div id="research-trials" class=""></div><div class="backtest-draft-grid"><div id="btest-variation" class=""></div><div id="btest-compare" class=""></div></div></section><section id="backtest-drafts" class="desk-pane" hidden><div class="backtest-draft-grid"><div class="card"><h3>전략 초안</h3><label class="field-label" for="nl-strategy">진입 조건, 무효화와 목표를 적어주세요</label><textarea id="nl-strategy" placeholder="예: H1 상승추세에서 지지 구간 회복을 확인한 뒤 진입. 손절은 구조 무효화, 목표는 다음 저항 구간."></textarea><div class="btnrow"><button class="btn primary" onclick="nlSubmit()">초안 큐에 저장</button><span id="nl-note"></span></div></div><div id="btest-left-extra" class=""></div></div></section></div></section><section class="screen" id="pg-development" data-screen="development">
+      <div class="toolbar"><div class="page-heading"><h1>자가발전</h1><p class="lede">통계에서 문제를 찾고, 조정할 조건과 검증 근거를 확인합니다.</p></div><div class="meta"></div></div>
+      <nav class="page-tabs" role="tablist" aria-label="자가발전 보기"><button type="button" role="tab" id="nav-development-diagnosis" aria-controls="development-diagnosis" aria-selected="false" data-desk-page="development" data-desk-view="diagnosis">문제·개선 제안</button><button type="button" role="tab" id="nav-development-strategies" aria-controls="development-strategies" aria-selected="false" data-desk-page="development" data-desk-view="strategies">전략별 통계</button><button type="button" role="tab" id="nav-development-policy" aria-controls="development-policy" aria-selected="false" data-desk-page="development" data-desk-view="policy">조건·학습 정책</button><button type="button" role="tab" id="nav-development-health" aria-controls="development-health" aria-selected="false" data-desk-page="development" data-desk-view="health">실행 상태</button></nav>
+      <div class="content page-surface"><section id="development-diagnosis" class="desk-pane" hidden><div id="development-summary" class=""></div><div id="grow-strip" class="strip"></div><div class="development-diagnosis-grid"><div id="grow-left" class="col"></div><div id="grow-right" class="col"></div></div></section><section id="development-strategies" class="desk-pane" hidden><div id="roster-strip" class="strip"></div><div id="roster-body" class=""></div><div id="learning-trade" class=""></div></section><section id="development-policy" class="desk-pane" hidden><div id="learning-r4" class=""></div><div id="portfolio-r4" class=""></div><div class="card"><h3>학습 셀 제안</h3><div id="grad-body" class=""></div></div></section><section id="development-health" class="desk-pane" hidden><div id="trade-right" class="diagnostic-grid"></div><div class="card"><h3>실행 로그</h3><div class="btnrow"><button class="btn mini" data-log-level="" aria-pressed="true" onclick="loadLogs('')">전체</button><button class="btn mini" data-log-level="WARNING" aria-pressed="false" onclick="loadLogs('WARNING')">경고+</button><button class="btn mini" data-log-level="ERROR" aria-pressed="false" onclick="loadLogs('ERROR')">오류만</button></div><pre class="log" id="log-view">조회 대기</pre></div></section></div></section>
   </main>
 </div>
 </div>
@@ -919,14 +743,14 @@ function setIfChanged(id, html) {
   if (el.innerHTML !== html) el.innerHTML = html;
 }
 function refreshVisibleWatchFromChart() {
-  if (curPage === 'opportunity' && lastWatch && typeof fillWatch === 'function') {
+  if (curPage === 'observe' && lastWatch && typeof fillWatch === 'function') {
     fillWatch(lastWatch, true);
   }
 }
 function symTabs() {
   const host = $('sym-tabs'); if (!host) return;
   host.innerHTML = SYMS.length
-    ? SYMS.map(s => `<button class="btn mini ${s === curSym ? 'onx' : ''}" onclick="curSym='${s}';loadWatch()">${s.replace('USDT', '')}</button>`).join('')
+    ? SYMS.map(s => `<button class="btn mini ${s === curSym ? 'onx' : ''}" onclick="curSym='${s}';loadObservationDesk()">${s.replace('USDT', '')}</button>`).join('')
     : `<span class="why missing">${MISSING_DISPLAY} · 서버 유니버스 미수신</span>`;
 }
 
@@ -1064,85 +888,70 @@ function funnelCard(fn, opts) {
     `결측 표시: <span class="missing">${MISSING_DISPLAY}</span></div></div>`;
 }
 
-/* ── routing: 신 5화면 + legacy hash 흡수 ── */
-const SCREEN_NAMES = ['ops', 'opportunity', 'portfolio', 'research', 'learning'];
-const LOADERS = {
-  ops: () => loadOps(), opportunity: () => loadOpportunity(), portfolio: () => loadPortfolio(),
-  research: () => loadResearch(), learning: () => loadLearning(),
+/* Routes follow the user's tasks; subviews own their content and timers. */
+const SCREEN_NAMES = ['briefing','trading','observe','backtest','development'];
+const deskViews = {trading:'performance',observe:'symbol',backtest:'run',development:'diagnosis'};
+const DESK_VIEWS = {
+  trading:{performance:'trade-performance',history:'trade-history',rejected:'trade-rejected'},
+  observe:{symbol:'observe-symbol',context:'observe-context',scenarios:'observe-scenarios',sources:'observe-sources'},
+  backtest:{run:'backtest-run',compare:'backtest-compare',drafts:'backtest-drafts'},
+  development:{diagnosis:'development-diagnosis',strategies:'development-strategies',policy:'development-policy',health:'development-health'}
 };
-function routeHashFor(name) {
-  if (name === 'opportunity') return `#opportunity:${briefLens}`;
-  return '#' + name;
+const LOADERS = {briefing:()=>loadBriefingDesk(),trading:()=>deskViews.trading==='rejected'?loadRejectedTrades():loadOps(),observe:()=>loadObservationDesk(),backtest:()=>loadResearch(),development:()=>loadDevelopmentDesk()};
+function activeTradingView() { return deskViews.trading; }
+function routeHashFor(name) { return '#'+name+(deskViews[name]?':'+deskViews[name]:''); }
+function chooseDeskView(page, view) {
+  if (!DESK_VIEWS[page]?.[view]) return;
+  deskViews[page]=view;
+  go(page);
 }
-function go(name, fromHash = false) {
-  if (!fromHash) {
-    const targetHash = routeHashFor(name);
-    if (location.hash !== targetHash) { location.hash = targetHash; return; }
+function paintDeskViews(page) {
+  for (const [key,id] of Object.entries(DESK_VIEWS[page] || {})) {
+    const active=deskViews[page]===key, panel=$(id), button=$('nav-'+page+'-'+key);
+    panel.hidden=!active; panel.setAttribute('role','tabpanel'); panel.setAttribute('aria-labelledby',button.id);
+    button.setAttribute('aria-selected',String(active)); button.tabIndex=active?0:-1;
   }
-  curPage = name;
-  clearPageTimers();
-  const hub = $('hub'); const shell = $('shell');
-  document.querySelectorAll('#shell .screen').forEach(s => s.classList.remove('on'));
-  if (name === 'hub') {
-    hub.classList.add('on'); shell.classList.remove('on'); setupPagePoll(); return;
-  }
-  hub.classList.remove('on'); shell.classList.add('on');
-  const el = $('pg-' + name); if (el) el.classList.add('on');
-  document.querySelectorAll('#rail-nav button').forEach(b => {
-    b.classList.toggle('on', b.getAttribute('data-go') === name);
-  });
-  if (LOADERS[name]) LOADERS[name]();
-  setupPagePoll();
+}
+function go(name, fromHash=false) {
+  if (!SCREEN_NAMES.includes(name)) name='briefing';
+  if (!fromHash && location.hash!==routeHashFor(name)) { location.hash=routeHashFor(name); return; }
+  curPage=name; clearPageTimers();
+  $('hub').classList.remove('on'); $('shell').classList.add('on');
+  document.querySelectorAll('#shell .screen').forEach(el=>el.classList.toggle('on',el.id==='pg-'+name));
+  document.querySelectorAll('#rail-nav button').forEach(b=>{const active=b.dataset.go===name;b.classList.toggle('on',active);if(active)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
+  paintDeskViews(name); LOADERS[name](); setupPagePoll();
 }
 function routeFromHash() {
-  const parts = (location.hash || '').slice(1).split(':');
-  let dest = parts[0];
-  const legacy = { brief: 'opportunity', watch: 'opportunity', trade: 'ops', perf: 'ops', btest: 'research', grow: 'learning' };
-  if (legacy[dest]) {
-    const old = dest; dest = legacy[dest];
-    if (old === 'brief' && ['today','macro','people','whales','flow'].includes(parts[1])) briefLens = parts[1];
-    history.replaceState(null, '', routeHashFor(dest));
-  }
-  if (dest === 'opportunity') {
-    briefLens = ['today','macro','people','whales','flow'].includes(parts[1]) ? parts[1] : briefLens;
-    const canonical = routeHashFor('opportunity');
-    if (location.hash !== canonical) history.replaceState(null, '', canonical);
-  }
-  if (SCREEN_NAMES.includes(dest)) { go(dest, true); return; }
-  if (location.hash !== '#hub') history.replaceState(null, '', '#hub');
-  go('hub', true);
+  let [name,view,lens]=(location.hash||'').slice(1).split(':');
+  const aliases={ops:['trading','history'],trade:['trading','history'],perf:['trading','performance'],opportunity:['observe','scenarios'],watch:['observe','symbol'],brief:['briefing'],portfolio:['observe','sources'],research:['backtest','run'],btest:['backtest','run'],learning:['development','diagnosis'],grow:['development','diagnosis']};
+  if(aliases[name]) [name,view]=aliases[name];
+  if(!SCREEN_NAMES.includes(name)) name='briefing';
+  if(DESK_VIEWS[name]?.[view]) deskViews[name]=view;
+  if(name==='observe' && view==='context' && ['today','macro','people','whales','flow'].includes(lens)) briefLens=lens;
+  const canonical=routeHashFor(name)+(name==='observe'&&deskViews.observe==='context'?':'+briefLens:'');
+  if(location.hash!==canonical) history.replaceState(null,'',canonical);
+  go(name,true);
 }
-if (window.addEventListener) window.addEventListener('hashchange', routeFromHash);
-function bindNav(root) {
-  if (!root) return;
-  root.addEventListener('click', (e) => {
-    const b = e.target.closest('button[data-go]'); if (b) go(b.getAttribute('data-go'));
-  });
-}
-bindNav($('hub-nav')); bindNav($('rail-nav'));
-
-document.addEventListener('keydown', (e) => {
-  const tag = e.target && e.target.tagName;
-  if (tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT' || e.target.isContentEditable || e.altKey || e.ctrlKey || e.metaKey) return;
-  if (e.key === 'Escape') { go('hub'); return; }
-  const map = { '1': 'ops', '2': 'opportunity', '3': 'portfolio', '4': 'research', '5': 'learning' };
-  if (map[e.key]) go(map[e.key]);
+window.addEventListener('hashchange',routeFromHash);
+document.addEventListener('click',event=>{
+  const view=event.target.closest('[data-desk-view]');
+  if(view) chooseDeskView(view.dataset.deskPage,view.dataset.deskView);
+  const nav=event.target.closest('[data-go]'); if(nav) go(nav.dataset.go);
 });
-
-/* 페이지 전용 타이머의 단일 소유 헬퍼 — 페이지를 떠나면 그 페이지 폴링은 여기서 끊는다.
-   (관찰 12초·백테 진행 폴링이 화면을 떠난 뒤에도 계속 돌아 서버 fetch 를 유발하던 누수 봉합) */
-function clearPageTimers() {
-  if (watchTimer) { clearInterval(watchTimer); watchTimer = null; }
-  if (btPollTimer) { clearInterval(btPollTimer); btPollTimer = null; }
-}
+document.addEventListener('keydown',event=>{
+  if(event.target.matches('[data-desk-view]')&&['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) {
+    event.preventDefault();const page=event.target.dataset.deskPage, keys=Object.keys(DESK_VIEWS[page]),i=keys.indexOf(deskViews[page]);
+    const next=event.key==='Home'?0:event.key==='End'?keys.length-1:(i+(event.key==='ArrowRight'?1:-1)+keys.length)%keys.length;
+    chooseDeskView(page,keys[next]);$('nav-'+page+'-'+keys[next]).focus();return;
+  }
+  if(['INPUT','TEXTAREA','SELECT'].includes(event.target.tagName)||event.target.isContentEditable||event.altKey||event.ctrlKey||event.metaKey) return;
+  if(event.key==='Escape') { if(document.body.classList.contains('trade-detail-open')) document.querySelector('[data-trade-back]')?.click();else go('briefing');return; }
+  if(/^[1-5]$/.test(event.key)) go(SCREEN_NAMES[Number(event.key)-1]);
+});
+function clearPageTimers() { if(watchTimer){clearInterval(watchTimer);watchTimer=null;} if(btPollTimer){clearInterval(btPollTimer);btPollTimer=null;} }
 function setupPagePoll() {
   clearInterval(pagePoll);
-  pagePoll = setInterval(() => {
-    if (document.hidden || curPage === 'hub') return;
-    refresh();
-    if (curPage === 'opportunity') return; // symbol observation owns the same 15s cadence
-    if (LOADERS[curPage]) LOADERS[curPage]();
-  }, 15000);
+  pagePoll=setInterval(()=>{if(document.hidden)return;refresh();if(curPage==='observe'&&deskViews.observe==='symbol')return;LOADERS[curPage]?.();},15000);
 }
 
 /* ── boot ── */
@@ -1184,7 +993,7 @@ function renderStatus(s) {
   // status 실패는 마지막 성공 유니버스를 지우지 않는다. 7초 refresh에서도
   // 탭을 다시 그려 서버 유니버스 변경과 초기 복구를 반영한다.
   symTabs();
-  if (!hadSymbol && curSym && curPage === 'opportunity' && typeof loadWatch === 'function') loadWatch();
+  if (!hadSymbol && curSym && curPage === 'observe' && typeof loadWatch === 'function') loadWatch();
   const foot = $('rail-foot');
   const ban = $('mode-banner');
   const hubSt = $('hub-status');
@@ -1253,7 +1062,7 @@ function renderStatus(s) {
     ban.className = 'mode-banner on';
     ban.innerHTML = parts.join(' ') +
       `<span class="acts">
-        <button class="btn mini" onclick="go('ops')">자동매매</button>
+        <button class="btn mini" onclick="go('trading')">자동매매</button>
         ${s.kill_active ? `<button class="btn mini" onclick="killOp('clear','수동 KILL 래치를 해제합니까?')">KILL 해제</button>` : ''}
       </span>`;
   } else {
@@ -1306,7 +1115,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
   tickKstClock();
   refresh();
-  if (curPage === 'opportunity') loadWatch(true);
+  if (curPage === 'observe') loadWatch(true);
 });
 
 async function ctl(target, action, msg) {
@@ -1317,7 +1126,7 @@ async function ctl(target, action, msg) {
     const j = await r.json();
     toast(j.error ? '실패 — ' + j.error : '완료');
   } catch (e) { toast('실패 — ' + e); }
-  setTimeout(refresh, 1500); setTimeout(() => { if (curPage === 'ops') loadOps(); }, 1600);
+  setTimeout(refresh, 1500); setTimeout(() => { if (curPage === 'trading') loadOps(); }, 1600);
 }
 async function autotrade() {
   // 토글은 봇 수명주기의 SSOT — 켜면 앱을 꺼도 봇이 살고, 끄면 그 자리에서 정지한다(앱 종료는 봇 무관 — 2026-09-03 계약).
@@ -1334,7 +1143,7 @@ async function autotrade() {
     const j = await r.json();
     toast(j.error ? '실패 — ' + j.error : (j.enabled ? '자동매매 ON' : '자동매매 OFF'));
   } catch (e) { toast('실패 — ' + e); }
-  setTimeout(refresh, 1500); setTimeout(() => { if (curPage === 'ops') loadOps(); }, 1600);
+  setTimeout(refresh, 1500); setTimeout(() => { if (curPage === 'trading') loadOps(); }, 1600);
 }
 async function killOp(op, msg) {
   if (!confirm(msg)) return;
@@ -1372,5 +1181,6 @@ function dataFail(bodyId, what, reloadFn, reason) {
 <script src="/desk/portfolio.js"></script>
 <script src="/desk/research.js"></script>
 <script src="/desk/learning.js"></script>
+<script src="/desk/workbench.js"></script>
 <script>boot();</script>
 </body></html>

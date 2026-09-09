@@ -22,7 +22,36 @@ MAX_DECISIONS = 200
 MAX_CONTEXTS = 20
 _TIMEOUT = 0.5
 _QUERY_SECONDS = 2.0
+_PAGE_BATCH_SIZE = 64
+_PAGE_SQL_STEPS = 5_000_000
+# Only an honestly future receipt is invisible. Keep every malformed clock for
+# validation, even when one of its timestamps is beyond the requested cut.
+_PAGE_FILL_PREDICATE = (
+    "NOT COALESCE(journal_clock_us(observed_at)<=journal_clock_us(available_at) "
+    "AND journal_clock_us(available_at)<=journal_clock_us(visible_at) "
+    "AND journal_clock_us(visible_at)>?, 0)"
+)
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+class _PageIncomplete(Exception):
+    pass
+
+
+class _PageBudget:
+    """One wall/SQLite VM budget shared by every connection in a page read."""
+
+    def __init__(self):
+        self.deadline = time.monotonic() + _QUERY_SECONDS
+        self.steps = _PAGE_SQL_STEPS
+
+    def check(self):
+        if self.steps <= 0 or time.monotonic() >= self.deadline:
+            raise _PageIncomplete("journal_scan_budget_exceeded")
+
+    def progress(self):
+        self.steps -= 10000
+        return int(self.steps <= 0 or time.monotonic() >= self.deadline)
 
 
 def _cut(value: datetime | None) -> datetime:
@@ -68,19 +97,23 @@ def _object(value: Any) -> dict:
 
 
 @contextmanager
-def _connect(path: Path):
+def _connect(path: Path, *, budget: _PageBudget | None = None):
     # Missing files cannot be created. No PRAGMA that changes persistent state.
+    if budget is not None:
+        budget.check()
     connection = sqlite3.connect(
-        f"{Path(path).resolve().as_uri()}?mode=ro", uri=True, timeout=_TIMEOUT,
+        f"{Path(path).resolve().as_uri()}?mode=ro", uri=True,
+        timeout=min(_TIMEOUT, max(0, budget.deadline - time.monotonic())) if budget else _TIMEOUT,
         isolation_level=None,
     )
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA query_only=ON")
-    connection.create_function("journal_clock_us", 1, _clock, deterministic=True)
-    deadline = time.monotonic() + _QUERY_SECONDS
-    connection.set_progress_handler(lambda: int(time.monotonic() > deadline), 10000)
-    connection.execute("BEGIN")
     try:
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA query_only=ON")
+        connection.create_function("journal_clock_us", 1, _clock, deterministic=True)
+        deadline = time.monotonic() + _QUERY_SECONDS
+        connection.set_progress_handler(
+            budget.progress if budget else lambda: int(time.monotonic() > deadline), 10000)
+        connection.execute("BEGIN")
         yield connection
     finally:
         connection.close()
@@ -143,11 +176,19 @@ def _fills(connection, position_id: str, cut: datetime, out: dict) -> list[dict]
         "ORDER BY rowid LIMIT ?",
         (position_id, MAX_FILLS + 1),
     ).fetchall()
+    return _decode_fills(connection, rows, cut, out)
+
+
+def _decode_fills(connection, rows, cut: datetime, out: dict,
+                  *, budget: _PageBudget | None = None) -> list[dict]:
+    """Shared identity/PIT/economics validation for single and batched reads."""
     if len(rows) > MAX_FILLS:
         out["truncated"] = True
         _problem(out, "shadow_account_fills", "fill_limit_exceeded")
     result = []
     for raw in rows[:MAX_FILLS]:
+        if budget is not None:
+            budget.check()
         row = dict(raw)
         if not _visible_fill(row, cut):
             clocks = [_instant(row.get(k)) for k in ("observed_at", "available_at", "visible_at")]
@@ -163,6 +204,8 @@ def _fills(connection, position_id: str, cut: datetime, out: dict) -> list[dict]
             _problem(out, "shadow_account_fills", "invalid_fill", error=True)
             continue
         row["facts"] = _facts(connection, row, cut, out)
+        if budget is not None:
+            budget.check()
         # The head economics can include future funding corrections. Use base or
         # the latest revision visible at this cut, exactly as effect_store does.
         row["net_r"] = row.get("base_net_r")
@@ -180,6 +223,8 @@ def _fills(connection, position_id: str, cut: datetime, out: dict) -> list[dict]
         result.append(row)
     birth = next((r["facts"] for r in result if r["action"] == "entry" and r["facts"]), None)
     for row in result:
+        if budget is not None:
+            budget.check()
         if row["action"] == "entry":
             continue
         if birth is None or any(row["facts"].get(k) != birth.get(k)
@@ -260,6 +305,10 @@ _MISSING_TEXT = {
     "invalid_position_id": "거래 식별자가 올바르지 않습니다.",
     "trade_journal_read_failed": "거래 원장을 읽지 못했습니다. 상세 오류를 확인하십시오.",
     "no_visible_trades": "조회 시점에 확인 가능한 거래가 없습니다.",
+    "no_closed_trades_on_page": "이 페이지에 확인 가능한 청산 거래가 없습니다.",
+    "journal_scan_incomplete": "청산 이력 조회를 끝내지 못했습니다. 마지막 페이지 여부는 미확인입니다.",
+    "journal_scan_budget_exceeded": "조회 시간 또는 작업량 상한에 도달했습니다. 다시 조회하십시오.",
+    "closed_history_unverified": "체결 이력을 검증하지 못해 청산 거래의 페이지 경계를 확정할 수 없습니다.",
     "fill_unsealed_or_invalid_clock": "체결 기록의 저장 시각을 검증할 수 없습니다.",
     "fill_limit_exceeded": "체결 조회 상한에 도달해 전체 잔여 수량을 확정할 수 없습니다.",
     "fill_quantity_history_inconsistent": "체결 수량 이력이 원장의 부분·전량 청산 규칙과 일치하지 않습니다.",
@@ -337,13 +386,14 @@ def _public(out: dict) -> dict:
     return out
 
 
-def _list_manage(path: Path | None, position_id: str, cut: datetime, out: dict) -> tuple[list[dict], int | None]:
+def _list_manage(path: Path | None, position_id: str, cut: datetime, out: dict,
+                 *, budget: _PageBudget | None = None) -> tuple[list[dict], int | None]:
     """One decoded latest reason plus bounded SQL count; no context/candle reads."""
     if path is None:
         return [], None
     try:
         from auto_trade.infra.decision_journal import SqliteDecisionJournal, DecisionJournalCorruption
-        with _connect(path) as connection:
+        with _connect(path, budget=budget) as connection:
             rows = connection.execute(
                 "SELECT * FROM manage_decisions WHERE position_id=? AND journal_clock_us(observed_at)<=? "
                 "AND journal_clock_us(available_at)<=? ORDER BY journal_clock_us(observed_at) DESC,seq DESC LIMIT ?",
@@ -744,4 +794,124 @@ def trade_journal(runtime_path: Path, *, learning_path: Path | None = None,
         _problem(out, "runtime", str(exc), error=True)
     out["closed_positions"] = out["recent_closed"]
     out["closed_limit"], out["closed_truncated"] = bound, out["truncated"]
+    return _public(out)
+
+
+def _page_fill_rows(connection, positions, cut: datetime, budget: _PageBudget) -> dict:
+    """Batch scan: the archive has no position_id index; avoid one scan per ID.
+
+    Future receipts must not consume the per-position fill bound at an old cut.
+    Invalid/unsealed clocks remain candidates for the shared validator.
+    """
+    result = {row["position_id"]: [] for row in positions}
+    marks = ",".join("?" for _ in result)
+    rows = connection.execute(
+        f"SELECT * FROM shadow_account_fills WHERE position_id IN ({marks}) "
+        f"AND {_PAGE_FILL_PREDICATE} ORDER BY rowid", (*result, _us(cut)),
+    )
+    for row in rows:
+        budget.check()
+        group = result[row["position_id"]]
+        if len(group) <= MAX_FILLS:
+            group.append(row)
+    return result
+
+
+def trade_journal_page(runtime_path: Path, *, learning_path: Path | None = None,
+                       page: int = 0, page_size: int = 10,
+                       as_of: datetime | None = None) -> dict:
+    """A replacement page of proven closed trades at a frozen aware UTC cut.
+
+    Order matches trade_journal: latest visible observed_at descending, then
+    position_id ascending (binary). Fill arithmetic retains insertion order.
+    Reuse returned as_of for every page; page>0 requires it. Invalid inputs raise
+    ValueError for the route's HTTP 400. No 100-position history window applies.
+
+    scan_complete means the page AND its next-page witness were determined, not
+    that all history was scanned. has_next=None means unknown, never last page.
+    total_closed is only populated upon exhaustion of fully verified history.
+    A partial page is the proven prefix; unverified positions stop pagination
+    instead of silently moving the page borders. No persistent state is written.
+    """
+    if type(page) is not int or page < 0:
+        raise ValueError("page must be a nonnegative integer")
+    if type(page_size) is not int or not 1 <= page_size <= MAX_POSITIONS:
+        raise ValueError(f"page_size must be an integer between 1 and {MAX_POSITIONS}")
+    if page * page_size > 2**63 - 1:
+        raise ValueError("page offset exceeds supported integer range")
+    if page > 0 and as_of is None:
+        raise ValueError("as_of is required for page > 0; reuse the first page snapshot")
+    now = _cut(None)
+    cut = now if as_of is None else _cut(as_of)
+    if cut > now:
+        raise ValueError("as_of must not be in the future")
+    out = _base(cut)
+    out.update(trades=[], open_positions=[], page=page, page_size=page_size,
+               has_previous=page > 0, has_next=None, scan_complete=False,
+               page_complete=False, total_closed=None, scanned_positions=0)
+    budget = _PageBudget()
+    offset, closed = page * page_size, 0
+    try:
+        with _connect(runtime_path, budget=budget) as connection:
+            # Stream candidate IDs in one statement, without a history LIMIT or
+            # repeated OFFSET sorts. SQLite sorting and all follow-up work share
+            # the same deadline/VM bound. Only one bounded batch is held in Python.
+            candidates = connection.execute(
+                "SELECT position_id, MAX(journal_clock_us(observed_at)) AS last_at "
+                f"FROM shadow_account_fills WHERE {_PAGE_FILL_PREDICATE} "
+                "GROUP BY position_id ORDER BY last_at DESC, position_id COLLATE BINARY ASC",
+                (_us(cut),),
+            )
+            out["available"] = True
+            while not out["scan_complete"]:
+                budget.check()
+                positions = candidates.fetchmany(_PAGE_BATCH_SIZE)
+                if not positions:
+                    out.update(scan_complete=True, page_complete=True,
+                               has_next=False, total_closed=closed)
+                    break
+                rows = _page_fill_rows(connection, positions, cut, budget)
+                for candidate in positions:
+                    budget.check()
+                    pid = candidate["position_id"]
+                    child = _base(cut)
+                    fills = _decode_fills(connection, rows.pop(pid), cut, child, budget=budget)
+                    trade = _identity(pid, fills, child)
+                    out["scanned_positions"] += 1
+                    budget.check()
+                    if trade["status"] == "unknown":
+                        for key in ("missing", "errors"):
+                            out[key].extend({**item, "position_id": pid} for item in child[key])
+                        raise _PageIncomplete("closed_history_unverified")
+                    if trade["status"] != "closed":
+                        continue
+                    closed += 1
+                    if closed <= offset:
+                        continue
+                    if closed > offset + page_size:
+                        out.update(has_next=True, scan_complete=True, page_complete=True)
+                        break
+                    first = next((r for r in fills if r["action"] == "entry"), None)
+                    original = _public_entry(_original(connection, first, cut, child))
+                    budget.check()
+                    latest, count = _list_manage(learning_path, pid, cut, child, budget=budget)
+                    budget.check()
+                    trade = _public_position(trade, original, latest, event_count=(
+                        len(fills) + count if count is not None and not child["truncated"] else None))
+                    if count is None or child["truncated"]:
+                        trade["event_count"] = None
+                    trade["missing"], trade["errors"] = child["missing"], child["errors"]
+                    out["trades"].append(trade)
+                    out["truncated"] |= child["truncated"]
+                    out["page_complete"] = len(out["trades"]) == page_size
+            out["reason"] = None if out["trades"] else "no_closed_trades_on_page"
+    except _PageIncomplete as exc:
+        out["reason"] = "journal_scan_incomplete"
+        _problem(out, "pagination", str(exc))
+    except (sqlite3.Error, OSError, ValueError, TypeError, KeyError) as exc:
+        out["reason"] = "journal_scan_incomplete"
+        _problem(out, "runtime", str(exc), error=True)
+    out["truncated"] |= not out["scan_complete"]
+    out["closed_positions"] = out["recent_closed"] = out["trades"]
+    out["closed_limit"], out["closed_truncated"] = page_size, not out["scan_complete"]
     return _public(out)

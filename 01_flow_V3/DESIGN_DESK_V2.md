@@ -1,14 +1,14 @@
 ---
 type: design
-status: draft
-updated: 2026-09-08
+status: active
+updated: 2026-09-10
 tags: [crypto, v2-rebuild, desk, s16]
 ---
 
-# Desk v2 (S16) — 정보구조 설계 (코드 착수 전 설계본)
+# Desk v2 (S16) — 정보구조와 구현 계약
 
 > 권위: [DESIGN_V2_REBUILD.md](DESIGN_V2_REBUILD.md) §9(5화면)·§11 S16 행·§15(판정 반영)·§15.4(R4 리스크 수학).
-> 본 문서는 **설계만** 한다 — UI 코드·서버 변경·프로세스 기동은 포함하지 않는다.
+> 현행 화면 계약은 **§10**이다. §0~9는 설계·이전 구현 이력이며, 화면명·배치는 §10이 대체한다.
 > 현 코드 주장은 전부 `file:line` 로 근거를 단다. 근거 없는 값은 `미확인` 으로 남긴다.
 > 경로 약칭: `D/` = `scripts/ops/`, `P/` = `00_auto_trade/src/auto_trade/`, `T/` = `tests/`.
 
@@ -324,3 +324,44 @@ backend 렌더를 구분한다. 운영 파일에 테스트 데이터를 넣지 �
 실제50거래/114이벤트로 검수한 뒤 최근 거래10건씩 더 보기·이전 기록 펼침·최근12이벤트 기본 표시로
 조정했다. 체결 원장의 float 종결 규칙과 조회를 일치시키고, 심볼/방향 꼬리 대신 고유 ID 앞부분을
 표시한다. 최종 배포 증거는 [09-10 통합 결과](../pipeline/results/session_20260910_decision_evidence_desk.md)다.
+
+
+## 10. 09-10 재요청 — 과업별 다섯 화면과 고정 작업 영역
+
+대표님이 제공한 긴 타임라인·누적 더보기·불균일한 성과 카드 스크린샷을 계기로 정보구조를 다시 구성한다.
+상위 문제는 한 페이지에 서로 다른 과업을 쌓아 선택과 읽는 위치를 잃는 것이다. 기존 공통 원장과
+생산자→조회→렌더 경로를 재사용하며, 화면은 아래 계약으로 교체한다. 기존 §9의 하단 성과 배치와
+10건 더보기·최근12이벤트 절단은 폐기한다.
+
+| 주 화면 | 하위 과업 | 실제 조회·표시 |
+|---|---|---|
+| 브리핑 | 시장 상황·주요 이벤트·보유 포지션·오늘 성과 | `/api/trade`, `/api/markets`, `/api/briefing`, `/api/overview`; 현금잔고와 평가자산을 혼동하지 않음, 계좌 실패는 포지션0이 아님 |
+| 자동매매 | 성과·복기 / 거래내역 / 거절 사후 결과 | 4개 성과 차트 동일 높이, 최근 종결 분석; 10행 좌우 페이지+선택 상세; `/api/rejected`의 실제 risk root와 저장된 counterfactual 결과 |
+| 관측 | 차트·심볼 / 거시·시장 흐름 / 진입 시나리오 / 수집 데이터 | 가격·수급 / 지지·저항 / 지표·방향 / LLM·판단 원본; 수집 데이터는 현재 심볼 응답 전체 필드 탐색 |
+| 백테스트 | 기간·전략 실행 / 비교·변주 / 자연어 초안 | 실제 dataset 날짜 범위의 UTC 시작·종료일을 driver까지 전달; 선택 기간을 run/trial 정체성에 결속 |
+| 자가발전 | 문제 진단 / 전략 통계 / 학습·배분 / 실행 상태 | 기존 insights·LLM복기·전략 통계·정책 근거; 로그 필터·읽는 맥락 유지 |
+
+- 공통 셸 `scripts/ops/desk/shell.html`, 과업 조합 `workbench.js`, 기존 기능별 모듈을 소비한다.
+  canonical hash는 `briefing`, `trading:performance|history|rejected`,
+  `observe:symbol|context|scenarios|sources`, `backtest:run|compare|drafts`,
+  `development:diagnosis|strategies|policy|health`. 구 해시는 해당 새 과업으로 정규화한다.
+- 거래내역은 좌측 목록 / 우측 상세를 고정 높이 안에 둔다. 상세의 당시 결정·판단/체결·사후복기는
+  독립 탭이며 원문·펼친 HOLD를 포함한 전체 내용을 박스 내부에서 스크롤한다. 선택을 바꾸면 이전
+  거래의 접힘/스크롤을 지우고, 같은 거래 폴링은 읽던 위치와 초점을 보존한다.
+- 페이지는 기존 목록에 붙이지 않고 교체한다. 첫 응답 `as_of`를 다음/이전 요청에 그대로 재사용한다.
+  `has_next=null` 또는 incomplete는 마지막 페이지로 해석하지 않는다. 전체 수는 완전히 탐색했을 때만 표시한다.
+- `trade_journal_page(page=0,page_size=10,as_of=None)`는 all-history 순서 커서를 RO 트랜잭션에서
+  조회한다. position identity·PIT·실제 float 종결 규칙 유지, 2초/VM 예산, lookahead로 다음 페이지를 증명한다.
+- 거절 결과는 `risk_decisions.row_digest`와 `counterfactual_outcomes_v1`의 root/source digest·시각을
+  대조한다. 즉시 체결 비용/기간 추적·전체 거래/증분을 구분하고 수익 합계나 적중률을 새로 추정하지 않는다.
+- 날짜 검증은 영구 trial/holdout 기록 이전이다. 기간을 바꿔도 dataset holdout 봉인은 바뀌지 않으며,
+  전체 기간 생략과 명시적 전체 기간은 같은 실행이다. UI에서 입력한 날짜·전략·변주는 폴링에 유지한다.
+- 심볼/TF 전환과 폴링은 요청 세대를 검증한다. 이전 심볼 응답·실패를 현재 화면으로 적용하지 않는다.
+- 성과 차트의 내부 스크롤 원인 중 하나인 전역 table/td CSS가 Lightweight Charts 내부 table에
+  적용되던 경로를 차단한다. 사용자 거래 표의 스크롤은 유지한다.
+
+같은 GPT Web 대화에 새로운 5화면·10행 페이지·44:56 작업 영역·고정 상세·예시 표시·절제된 재질을
+구체적으로 요청했다. 새 이미지 **SOLUSDT 자동매매 거래 복기 대시보드** 생성·직접 열람을 확인했다.
+이미지의 레이아웃만 참고하고 가상 숫자·심볼은 데이터로 사용하지 않는다.
+
+검증·실제 배포 근거: [과업형 Desk 재구성 세션](../pipeline/results/session_20260910_task_workbench.md).

@@ -1,5 +1,55 @@
 /* ══ 백테스트 ══ */
 let btSetup = null;
+let btLoadSequence = 0, btRunPending = false;
+const btDatesByDataset = new Map();
+let btFormDataset = '';
+function btView() { return typeof deskViews === 'undefined' ? 'run' : (deskViews.backtest || 'run'); }
+function btActive(view) { return curPage === 'backtest' && !document.hidden && (!view || btView() === view); }
+function btStopPolling() {
+  if (btPollTimer) { clearInterval(btPollTimer); btPollTimer = null; }
+}
+function btRememberDates() {
+  if (btFormDataset && $('bt-start-date') && $('bt-end-date')) {
+    btDatesByDataset.set(btFormDataset, [$('bt-start-date').value, $('bt-end-date').value]);
+  }
+}
+function btDatasetChanged() {
+  btRememberDates();
+  btFormDataset = $('bt-dataset')?.value || '';
+  const ds = (btSetup?.datasets || []).find(d => d.id === btFormDataset);
+  const dates = btDatesByDataset.get(btFormDataset) || [ds?.start || '', ds?.end || ''];
+  ['bt-start-date', 'bt-end-date'].forEach((id, i) => {
+    const input = $(id); if (!input) return;
+    input.min = ds?.start || ''; input.max = ds?.end || '';
+    input.value = dates[i]; input.disabled = !ds;
+  });
+  btValidateRun();
+}
+function btValidateRun() {
+  const ds = (btSetup?.datasets || []).find(d => d.id === $('bt-dataset')?.value);
+  const start = $('bt-start-date'), end = $('bt-end-date');
+  const bundle = $('bt-bundle')?.value || '';
+  const strategy = $('bt-strategy');
+  if (strategy) strategy.disabled = !!bundle;
+  let error = '';
+  if (!ds) error = '사용할 데이터셋을 선택해 주세요.';
+  else if (ds.missing > 0) error = '필수 파일 누락 여부를 확인해야 하는 데이터셋입니다. 실행기가 완전성을 검증합니다.';
+  // Missing optional archive files are allowed by the existing runner.
+  let invalid = !ds;
+  if (bundle && !(btSetup?.bundles || []).some(b => b.valid && b.file === bundle)) {
+    error = '선택한 번들을 사용할 수 없습니다. 다시 선택해 주세요.'; invalid = true;
+  } else if (!bundle && strategy?.value && !(btSetup?.strategies || []).some(s => s.id === strategy.value)) {
+    error = '선택한 전략을 사용할 수 없습니다. 다시 선택해 주세요.'; invalid = true;
+  }
+  if (ds && (!start?.value || !end?.value)) { error = '시작일과 종료일을 모두 입력해 주세요.'; invalid = true; }
+  else if (ds && (start.value < ds.start || end.value > ds.end || start.value > end.value || !start.validity.valid || !end.validity.valid)) {
+    error = `UTC ${ds.start} ~ ${ds.end} 안에서 시작일 ≤ 종료일로 선택해 주세요.`; invalid = true;
+  }
+  const note = $('bt-date-error'); if (note) note.textContent = error;
+  const button = $('bt-run-button');
+  if (button) button.disabled = invalid || btRunPending || btSetup?.run?.status === 'running';
+  return !invalid;
+}
 async function genBundle(draftId, btn) {
   if (btn) { btn.disabled = true; btn.textContent = '생성 중…'; }
   toast('번들 생성 중 — 로컬 AI(최대 1~2분)…');
@@ -14,13 +64,19 @@ async function genBundle(draftId, btn) {
 }
 function btProgressNote(st) {
   const fmtDur = (s) => s == null ? MISSING_DISPLAY : (s >= 3600 ? Math.floor(s / 3600) + '시간 ' + Math.round((s % 3600) / 60) + '분' : s >= 60 ? Math.round(s / 60) + '분' : s + '초');
-  if (st.progress_pct == null || !isNum(st.total_ticks)) return esc(st.reason || `진행 상황 ${MISSING_DISPLAY}`);
+  if (st.progress_pct == null || !isNum(st.total_ticks)) return st.reason || `진행 상황 ${MISSING_DISPLAY}`;
   return `${st.progress_pct}% — ${countDisplay(st.ticks_done)} / ${countDisplay(st.total_ticks)}틱 · 경과 ${fmtDur(st.elapsed_seconds)} · 예상 잔여 ${fmtDur(st.eta_seconds)}`;
 }
 async function loadBtest() {
+  if (!btActive()) { btStopPolling(); return; }
+  const view = btView(), sequence = ++btLoadSequence;
+  if (view !== 'run') btStopPolling();
   try {
-    const [rs, rd] = await Promise.all([fetch('/api/replay/setup'), fetch('/api/bundle_drafts')]);
-    const setup = await rs.json(); const j = await rd.json();
+    const [setup, j] = await Promise.all([
+      fetch('/api/replay/setup').then(r => { if (!r.ok) throw new Error('설정 조회 실패'); return r.json(); }),
+      view === 'drafts' ? fetch('/api/bundle_drafts').then(r => { if (!r.ok) throw new Error('초안 조회 실패'); return r.json(); }) : Promise.resolve({drafts: []}),
+    ]);
+    if (!btActive(view) || sequence !== btLoadSequence) return;
     btSetup = setup;
     const drafts = j.drafts || [];
     const run = setup.run || {};
@@ -34,31 +90,39 @@ async function loadBtest() {
         : (run.status === 'error' ? '<span class="f">실패</span>' : (run.status === 'done' ? '완료' : '대기')), true) +
       cell('데이터셋', (setup.datasets || []).length + '개') +
       cell('전략', strategies.length + '종') +
-      cell('번들', `${validBundles}개${(setup.bundles || []).length > validBundles ? ` <span class="f">(깨짐 ${(setup.bundles || []).length - validBundles})</span>` : ''}`) +
-      cell('초안 큐', drafts.filter(d => d.text).length + '건');
-    const stratOptions = ['<option value="">— 전략 세트 훑어보기 (재생 자체는 전 무기) —</option>']
-      .concat(strategies.map(s => `<option value="${esc(s.id)}">${esc(s.name)} · ${esc(s.style)} · ${esc(s.sides)}</option>`)).join('');
-    const extra = $('btest-left-extra');
-    if (extra) extra.innerHTML = `
-      <div class="card t2"><h3>전략 세트 인식 <span class="note">무기 = 전략+시나리오+관리 한 세트 · 해설 = 실코드 논지</span></h3>
-        <select id="bt-strat" class="btn" style="width:100%;text-align:left" onchange="btShowStrat()">${stratOptions}</select>
-        <div id="bt-strat-detail" style="margin-top:8px"></div></div>
-      <div class="card t3"><h3>자연어 초안 큐 <span class="note">초안 → 번들 생성(로컬 AI · WEAPON_FORMAT §4 검증) → 백테스트 '번들' 드롭다운</span></h3>
-        ${(() => {
-          const gen = new Map(drafts.filter(d => d.type === 'bundle_generated').map(d => [d.draft_id, d]));
-          const rows = drafts.filter(d => d.text);
-          return rows.slice(0, 4).map(d => {
-            const g = gen.get(d.draft_id);
-            const draftId = Number(d.draft_id);
-            const canGenerate = Number.isSafeInteger(draftId) && draftId >= 0;
-            return `<div class="line" style="display:flex;gap:8px;align-items:baseline">
-              <b style="flex:none">#${esc(d.draft_id)}</b>
-              <span style="flex:1;color:var(--secondary);font-size:12px">${esc((d.text || '').slice(0, 80))}</span>
-              ${g ? `<span class="chip good" title="${esc(g.file || '')}">번들 ${esc(g.bundle_id || '')}</span>`
-                  : (canGenerate ? `<button class="btn mini" type="button" onclick="genBundle(${draftId}, this)">번들 생성</button>` : '<span class="chip bad">초안 ID 오류</span>')}
-            </div>`;
-          }).join('') || '<div class="line" style="color:var(--secondary)">비어 있음</div>';
-        })()}</div>`;
+      cell('번들', `${validBundles}개${(setup.bundles || []).length > validBundles ? ` <span class="f">(깨짐 ${(setup.bundles || []).length - validBundles})</span>` : ''}`);
+    if (view === 'compare') { btRenderVariationForm(strategies); await btLoadEntries(); return; }
+    if (view === 'drafts') {
+      const stratOptions = ['<option value="">— 전략 세트 훑어보기 (재생 자체는 전 무기) —</option>']
+        .concat(strategies.map(s => `<option value="${esc(s.id)}">${esc(s.name)} · ${esc(s.style)} · ${esc(s.sides)}</option>`)).join('');
+      const extra = $('btest-left-extra');
+      const draftSignature = JSON.stringify([strategies, drafts]);
+      if (extra?.getAttribute('data-sig') === draftSignature && $('bt-strat')) return;
+      const selectedStrat = $('bt-strat')?.value || '';
+      if (extra) extra.innerHTML = `
+        <div class="card t2"><h3>전략 세트 인식 <span class="note">무기 = 전략+시나리오+관리 한 세트 · 해설 = 실코드 논지</span></h3>
+          <select id="bt-strat" class="btn" style="width:100%;text-align:left" onchange="btShowStrat()">${stratOptions}</select>
+          <div id="bt-strat-detail" style="margin-top:8px"></div></div>
+        <div class="card t3"><h3>자연어 초안 큐 <span class="note">초안 → 번들 생성(로컬 AI · WEAPON_FORMAT §4 검증) → 백테스트 '번들' 드롭다운</span></h3>
+          ${(() => {
+            const gen = new Map(drafts.filter(d => d.type === 'bundle_generated').map(d => [d.draft_id, d]));
+            const rows = drafts.filter(d => d.text);
+            return rows.slice(0, 4).map(d => {
+              const g = gen.get(d.draft_id);
+              const draftId = Number(d.draft_id);
+              const canGenerate = Number.isSafeInteger(draftId) && draftId >= 0;
+              return `<div class="line" style="display:flex;gap:8px;align-items:baseline">
+                <b style="flex:none">#${esc(d.draft_id)}</b>
+                <span style="flex:1;color:var(--secondary);font-size:12px">${esc((d.text || '').slice(0, 80))}</span>
+                ${g ? `<span class="chip good" title="${esc(g.file || '')}">번들 ${esc(g.bundle_id || '')}</span>`
+                    : (canGenerate ? `<button class="btn mini" type="button" onclick="genBundle(${draftId}, this)">번들 생성</button>` : '<span class="chip bad">초안 ID 오류</span>')}
+              </div>`;
+            }).join('') || '<div class="line" style="color:var(--secondary)">비어 있음</div>';
+          })()}</div>`;
+      if (extra) extra.setAttribute('data-sig', draftSignature);
+      if ($('bt-strat')) { $('bt-strat').value = selectedStrat; btShowStrat(); }
+      return;
+    }
 
     /* 우측: 실행 콘솔 + 결과 */
     const ds = setup.datasets || [];
@@ -76,37 +140,68 @@ async function loadBtest() {
       : run.status === 'error'
         ? `<div class="line"><span class="chip bad">실패</span> <span style="color:var(--secondary)">${esc(run.error || '')}</span></div>`
         : '';
-    $('btest-right').innerHTML = `
-      <div class="card t1"><h3>백테스트 실행 <span class="note">봇 실코드 재생 · 격리 저장소 · 체결 등급 표기</span></h3>
-        ${ds.length ? `
-          <div class="kv"><span class="k">데이터셋</span><span class="v" style="flex:1;text-align:right"><select id="bt-dataset" class="btn" style="max-width:320px">${dsOptions}</select></span></div>
-          <div class="kv"><span class="k">전략</span><span class="v" style="flex:1;text-align:right"><select id="bt-strategy" class="btn" style="max-width:320px">
-            <option value="">전 무기 (${(setup.strategies || []).length}종 동시 — 실전 조합)</option>
-            ${(setup.strategies || []).map(s => `<option value="${esc(s.id)}">${esc(s.name)} · ${esc(s.style)}</option>`).join('')}
-          </select></span></div>
-          <div class="kv"><span class="k">번들</span><span class="v" style="flex:1;text-align:right"><select id="bt-bundle" class="btn" style="max-width:320px">
-            <option value="">없음 (관리 매뉴얼 없이 — 순수 전략)</option>
-            ${(setup.bundles || []).map(b => {
-              const overrideLabel = b.overrides ? ` · 파라미터 변주 ${b.overrides}개` : '';
-              return b.valid
-                ? `<option value="${esc(b.file)}">${esc(b.bundle_id)} — ${esc(b.strategy_id)} · 스텝 ${esc(b.steps)}${esc(overrideLabel)}</option>`
-                : `<option value="" disabled>⚠ ${esc(b.file)}: ${esc(b.error)}</option>`;
-            }).join('')}
-          </select></span></div>
-          <div class="line" style="color:var(--tertiary);font-size:11.5px">번들 = 전략+관리매뉴얼 세트(data/replay/bundles/*.json — 양식은 WEAPON_FORMAT §4). 번들을 고르면 전략 선택은 무시됩니다.</div>
-          <div class="btnrow" style="margin-top:10px">
-            <button class="btn primary" ${run.status === 'running' ? 'disabled style="opacity:.5"' : ''} onclick="btRun()">백테스트 실행</button>
-            <span style="color:var(--tertiary);font-size:12px">${esc(setup.note || '')}</span>
-          </div>` : '<div class="line" style="color:var(--secondary)">데이터셋이 없습니다 — 아카이브 다운로드가 먼저입니다.</div>'}
-        ${runBox}</div>
-      <div id="bt-result">${run.status === 'done' ? btRenderReport(run.report) : ''}</div>`;
-    btRenderVariationForm(strategies);
-    btLoadEntries();
+    const right = $('btest-right');
+    const signature = JSON.stringify([ds, strategies, setup.bundles, setup.note]);
+    if (right.getAttribute('data-sig') !== signature || !$('bt-run-state')) {
+      btRememberDates();
+      const selected = ['bt-dataset', 'bt-strategy', 'bt-bundle'].map(id => $(id)?.value);
+      const focused = document.activeElement?.id;
+      right.innerHTML = `
+        <div class="card t1"><h3>백테스트 실행 <span class="note">봇 실코드 재생 · 격리 저장소 · 체결 등급 표기</span></h3>
+          ${ds.length ? `
+            <div class="kv"><label class="k" for="bt-dataset">데이터셋</label><span class="v" style="flex:1;text-align:right"><select id="bt-dataset" class="btn" style="max-width:100%" onchange="btDatasetChanged()">${dsOptions}</select></span></div>
+            <div class="kv"><label class="k" for="bt-start-date">시작일 · UTC</label><input id="bt-start-date" type="date" required class="btn" aria-describedby="bt-date-help bt-date-error" oninput="btRememberDates();btValidateRun()"></div>
+            <div class="kv"><label class="k" for="bt-end-date">종료일 · UTC</label><input id="bt-end-date" type="date" required class="btn" aria-describedby="bt-date-help bt-date-error" oninput="btRememberDates();btValidateRun()"></div>
+            <p id="bt-date-help" class="fnote">봉 마감 날짜 기준 UTC 시작일 00:00부터 종료일 23:59:59.999까지 포함합니다. 마지막 봉은 다음 날 00:00에 판정합니다. 이전 봉은 지표 계산에만 사용하며, 저장된 관측을 추가하거나 변경하지 않습니다.</p>
+            <div id="bt-date-error" class="fnote" role="status" aria-live="polite"></div>
+            <div class="kv"><label class="k" for="bt-strategy">전략</label><span class="v" style="flex:1;text-align:right"><select id="bt-strategy" class="btn" style="max-width:100%" onchange="btValidateRun()">
+              <option value="">전 무기 (${(setup.strategies || []).length}종 동시 — 실전 조합)</option>
+              ${(setup.strategies || []).map(s => `<option value="${esc(s.id)}">${esc(s.name)} · ${esc(s.style)}</option>`).join('')}
+            </select></span></div>
+            <div class="kv"><label class="k" for="bt-bundle">번들</label><span class="v" style="flex:1;text-align:right"><select id="bt-bundle" class="btn" style="max-width:100%" onchange="btValidateRun()">
+              <option value="">없음 (관리 매뉴얼 없이 — 순수 전략)</option>
+              ${(setup.bundles || []).map(b => {
+                const overrideLabel = b.overrides ? ` · 파라미터 변주 ${b.overrides}개` : '';
+                return b.valid
+                  ? `<option value="${esc(b.file)}">${esc(b.bundle_id)} — ${esc(b.strategy_id)} · 스텝 ${esc(b.steps)}${esc(overrideLabel)}</option>`
+                  : `<option value="" disabled>⚠ ${esc(b.file)}: ${esc(b.error)}</option>`;
+              }).join('')}
+            </select></span></div>
+            <div class="fnote">번들을 고르면 번들에 저장된 전략·파라미터·관리 매뉴얼로 실행합니다.</div>
+            <div class="btnrow" style="margin-top:10px">
+              <button id="bt-run-button" type="button" class="btn primary" onclick="btRun()">백테스트 실행</button>
+              <span style="color:var(--tertiary);font-size:12px">${esc(setup.note || '')}</span>
+            </div>` : '<div class="line" style="color:var(--secondary)">데이터셋이 없습니다 — 아카이브 다운로드가 먼저입니다.</div>'}
+          <div id="bt-run-state" role="status" aria-live="polite"></div></div>
+        <div id="bt-result"></div>`;
+      right.setAttribute('data-sig', signature);
+      ['bt-dataset', 'bt-strategy', 'bt-bundle'].forEach((id, i) => {
+        if (selected[i] !== undefined && $(id)) {
+          if (selected[i] && !Array.from($(id).options).some(o => o.value === selected[i])) {
+            $(id).add(new Option('이전 선택 사용 불가 — 다시 선택해 주세요', selected[i]));
+          }
+          $(id).value = selected[i];
+        }
+      });
+      btFormDataset = '';
+      btDatasetChanged();
+      if (focused && $(focused)) $(focused).focus({preventScroll: true});
+    }
+    $('bt-run-state').innerHTML = runBox;
+    const resultSignature = JSON.stringify(run.report || null);
+    if ($('bt-result').getAttribute('data-sig') !== resultSignature) {
+      $('bt-result').innerHTML = run.report ? btRenderReport(run.report) : '';
+      $('bt-result').setAttribute('data-sig', resultSignature);
+    }
+    btValidateRun();
+    if (run.status !== 'running') btStopPolling();
     if (run.status === 'running' && !btPollTimer) {
       btPollTimer = setInterval(async () => {
+        if (!btActive('run')) { btStopPolling(); return; }
         try {
           const st = await (await fetch('/api/replay/status')).json();
-          if (st.status !== 'running') { clearInterval(btPollTimer); btPollTimer = null; if (curPage === 'research') loadBtest(); return; }
+          if (!btActive('run')) { btStopPolling(); return; }
+          if (st.status !== 'running') { btStopPolling(); loadBtest(); return; }
           const bar = document.getElementById('bt-bar');
           const note = document.getElementById('bt-progress-note');
           if (bar && st.progress_pct != null) bar.style.width = st.progress_pct + '%';
@@ -119,7 +214,9 @@ async function loadBtest() {
       }, 5000);
     }
   } catch (e) {
-    $('btest-right').innerHTML = emptyState('백테스트 화면을 읽지 못함', String(e), '');
+    if (!btActive(view) || sequence !== btLoadSequence) return;
+    // Keep editable fields and selections intact during a transient polling failure.
+    $('btest-meta').textContent = '조회 실패 — ' + String(e);
   }
 }
 function btShowStrat() {
@@ -134,17 +231,21 @@ function btShowStrat() {
     : '<div class="line" style="color:var(--secondary)">해설 없음</div>';
 }
 async function btRun() {
+  if (!btActive('run') || btRunPending || !btValidateRun()) return;
   const dataset = $('bt-dataset') ? $('bt-dataset').value : '';
   if (!dataset) return;
   const bundle = $('bt-bundle') ? $('bt-bundle').value : '';
   const strategy = bundle ? '' : ($('bt-strategy') ? $('bt-strategy').value : '');
+  const start_date = $('bt-start-date').value, end_date = $('bt-end-date').value;
   const scope = bundle ? `번들 ${bundle}` : (strategy ? `전략 ${strategy}` : '전 무기');
-  if (!confirm(`백테스트를 실행합니까? (${scope} — 봇 실코드 재생, 실거래·알림 0. 이 컴퓨터에서 돕니다)`)) return;
+  if (!confirm(`UTC ${start_date} ~ ${end_date} 백테스트를 실행합니까? (${scope} — 이 컴퓨터에서 실행)`)) return;
+  btRunPending = true; btValidateRun();
   try {
-    const r = await fetch('/api/replay/run', { method: 'POST', headers: H, body: JSON.stringify({ dataset, strategy, bundle }) });
+    const r = await fetch('/api/replay/run', { method: 'POST', headers: H, body: JSON.stringify({ dataset, strategy, bundle, start_date, end_date }) });
     const j = await r.json();
     toast(j.error ? '실패 — ' + j.error : '재생 시작');
   } catch (e) { toast('실패 — ' + e); }
+  finally { btRunPending = false; btValidateRun(); }
   setTimeout(loadBtest, 800);
 }
 function btRenderReport(rep) {
@@ -153,6 +254,10 @@ function btRenderReport(rep) {
   // 데이터셋 3필드는 리포트에서 ``rep.dataset`` 아래에 산다(driver.ReplayReport.as_document) —
   // 최상위로 읽던 기존 코드는 digest·창을 **항상 빈칸**으로 렌더했다(조용한 빈 화면, 선행 결함).
   const ds = rep.dataset || {};
+  const utcTime = value => {
+    const at = value ? new Date(value) : null;
+    return at && Number.isFinite(at.getTime()) ? at.toISOString().slice(0, 19).replace('T', ' ') : MISSING_DISPLAY;
+  };
   // 이 성적이 어떤 관리 권한으로 나왔는가. 키가 없는 옛 리포트(판 1)는 격자와 함께 채점된 것이므로
   // '매뉴얼 전용'으로 읽히면 안 된다 — 부재를 명시한다.
   const mode = rep.manage_mode === 'playbook_only' ? '매뉴얼 전용(격자 재량 억제)'
@@ -175,7 +280,7 @@ function btRenderReport(rep) {
     : MISSING_DISPLAY;
   return `<div class="card t1"><h3>백테스트 결과 <span class="note">run ${rep.run_id || ''} · 데이터 digest ${(ds.digest || '').slice(0, 12)} · 체결 등급 ${fi.execution || ''} · 관리 ${mode}</span></h3>
     <div class="strip" style="padding:4px 0 10px">
-      ${cell('창', `${fmtDeskTime(ds.window_start, {dateOnly:true})} ~ ${fmtDeskTime(ds.window_end, {dateOnly:true})}`)}
+      ${cell('재생 시각 · UTC', `${utcTime(ds.window_start)} ~ ${utcTime(ds.window_end)}`)}
       ${cell('청산 체결(부분 포함)', countDisplay(e.closes, '건'), true)}
       ${cell('승률(포지션)', winRate, true)}
       ${cell('실현손익', fmtQuote(e.realized_pnl))}
@@ -264,15 +369,22 @@ function btRenderVariationForm(strategies) {
   const signature = (strategies || []).map(s => s.id).join(',');
   if (host.getAttribute('data-sig') === signature && $('bt-var-strategy')) return;
   host.setAttribute('data-sig', signature);
+  const previousStrategy = $('bt-var-strategy')?.value;
+  const previousDials = $('bt-var-dials');
   const opts = ['<option value="">— 전략 선택 —</option>']
     .concat((strategies || []).map(s => `<option value="${esc(s.id)}">${esc(s.name)} · ${esc(s.style)}</option>`)).join('');
   host.innerHTML = `
     <div class="card t1"><h3>파라미터 변주 <span class="note">다이얼만 바꾼 번들 — 같은 전략의 다른 판</span></h3>
-      <select id="bt-var-strategy" class="btn" style="width:100%;text-align:left" onchange="btLoadDials()">${opts}</select>
+      <select id="bt-var-strategy" aria-label="변주 전략" class="btn" style="width:100%;text-align:left" onchange="btLoadDials()">${opts}</select>
       <div id="bt-var-dials" style="margin-top:8px"><div class="line" style="color:var(--secondary)">전략을 고르면 그 전략이 실제로 읽는 다이얼과 현재값이 여기 나옵니다.</div></div>
     </div>`;
+  if (previousDials && (strategies || []).some(s => s.id === previousStrategy)) {
+    $('bt-var-strategy').value = previousStrategy;
+    $('bt-var-dials').replaceWith(previousDials);
+  }
 }
 async function btLoadDials() {
+  if (!btActive('compare')) return;
   const sel = $('bt-var-strategy'), host = $('bt-var-dials');
   if (!sel || !host) return;
   const sid = sel.value;
@@ -280,6 +392,7 @@ async function btLoadDials() {
   host.innerHTML = '<div class="line" style="color:var(--secondary)">다이얼 조회 중…</div>';
   try {
     const j = await (await fetch('/api/replay/dials?strategy=' + encodeURIComponent(sid))).json();
+    if (!btActive('compare') || $('bt-var-strategy')?.value !== sid) return;
     if (!j.available) { host.innerHTML = `<div class="line" style="color:var(--secondary)">${esc(j.reason || '조회 실패')}</div>`; return; }
     const rows = (j.dials || []).map(d => `
       <div class="kv"><span class="k" style="font-family:var(--mono);font-size:11px">${esc(d.key)}</span>
@@ -322,16 +435,25 @@ async function btSaveVariation(btn) {
 }
 
 /* ── 성적표 비교 (U2) — 완료된 두 성적(격리 런 / 배치 행)을 나란히 + 차이 열 ────────── */
-let btEntries = [];
+let btEntries = [], btEntriesSequence = 0;
+function btEntriesError(reason) {
+  if (!btActive('compare')) return;
+  const host = $('btest-compare'); if (!host) return;
+  host.removeAttribute('data-sig');
+  if ($('bt-entries-note')) $('bt-entries-note').textContent = '조회 실패 — ' + reason;
+  else host.innerHTML = `<div class="card t1"><h3>성적표 비교</h3><div class="line">조회 실패 — ${esc(reason)}</div></div>`;
+}
 async function btLoadEntries() {
+  if (!btActive('compare')) return;
+  const sequence = ++btEntriesSequence;
   const host = $('btest-compare'); if (!host) return;
   try {
     const j = await (await fetch('/api/replay/entries')).json();
+    if (!btActive('compare') || sequence !== btEntriesSequence) return;
     if (!j.available) {
       // 실패 카드를 그린 뒤에는 서명을 지운다 — 안 그러면 다음 성공 응답이 같은 목록일 때
       // 조기 반환에 걸려 실패 화면이 영구히 남는다(조용한 거짓 상태).
-      host.removeAttribute('data-sig');
-      host.innerHTML = `<div class="card t1"><h3>성적표 비교</h3><div class="line" style="color:var(--secondary)">${esc(j.reason || '조회 실패')}</div></div>`;
+      btEntriesError(j.reason || '조회 실패');
       return;
     }
     btEntries = j.entries || [];
@@ -339,6 +461,8 @@ async function btLoadEntries() {
     const signature = btEntries.map(e => e.id).join(',');
     if (host.getAttribute('data-sig') === signature && $('bt-cmp-body')) return;
     host.setAttribute('data-sig', signature);
+    const previousA = $('bt-cmp-a')?.value, previousB = $('bt-cmp-b')?.value;
+    const previousBody = $('bt-cmp-body');
     const opts = (sel) => btEntries.map((e, i) =>
       `<option value="${esc(e.id)}" ${i === sel ? 'selected' : ''}>${esc(e.source_kr)} · ${esc(e.label)}</option>`).join('');
     host.innerHTML = `
@@ -348,19 +472,25 @@ async function btLoadEntries() {
           : `<div class="kv"><span class="k">A</span><span class="v" style="flex:1;text-align:right"><select id="bt-cmp-a" class="btn" style="max-width:340px">${opts(1)}</select></span></div>
              <div class="kv"><span class="k">B</span><span class="v" style="flex:1;text-align:right"><select id="bt-cmp-b" class="btn" style="max-width:340px">${opts(0)}</select></span></div>
              <div class="btnrow" style="margin-top:10px"><button class="btn primary" onclick="btCompare()">비교</button></div>`}
+        <div id="bt-entries-note" class="fnote" role="status"></div>
         <div id="bt-cmp-body" style="margin-top:10px"></div></div>`;
+    const has = id => btEntries.some(e => e.id === id);
+    if (has(previousA) && $('bt-cmp-a')) $('bt-cmp-a').value = previousA;
+    if (has(previousB) && $('bt-cmp-b')) $('bt-cmp-b').value = previousB;
+    if (has(previousA) && has(previousB) && previousBody) $('bt-cmp-body').replaceWith(previousBody);
   } catch (e) {
-    host.removeAttribute('data-sig');
-    host.innerHTML = `<div class="card t1"><h3>성적표 비교</h3><div class="line" style="color:var(--secondary)">조회 실패 — ${esc(String(e))}</div></div>`;
+    if (sequence === btEntriesSequence) btEntriesError(String(e));
   }
 }
 async function btCompare() {
+  if (!btActive('compare')) return;
   const a = $('bt-cmp-a') ? $('bt-cmp-a').value : '', b = $('bt-cmp-b') ? $('bt-cmp-b').value : '';
   const body = $('bt-cmp-body'); if (!body) return;
   if (!a || !b || a === b) { body.innerHTML = '<div class="line" style="color:var(--secondary)">서로 다른 두 성적을 고르세요.</div>'; return; }
   body.innerHTML = '<div class="line" style="color:var(--secondary)">비교 중…</div>';
   try {
     const j = await (await fetch(`/api/replay/compare?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`)).json();
+    if (!btActive('compare') || $('bt-cmp-a')?.value !== a || $('bt-cmp-b')?.value !== b || $('bt-cmp-body') !== body) return;
     if (!j.available) { body.innerHTML = `<div class="line" style="color:var(--secondary)">${esc(j.reason || '비교 실패')}</div>`; return; }
     const fmt = (v, digits, unit) => v == null ? `<span class="missing">${MISSING_DISPLAY}</span>`
       : Number(v).toFixed(digits) + (unit ? ' ' + esc(unit) : '');
@@ -420,11 +550,17 @@ function renderTrials(trials) {
 }
 
 async function loadTrials() {
+  if (!btActive('compare')) return;
   const host = $('research-trials'); if (!host) return;
   try {
     const trials = await (await fetch('/api/trials')).json();
+    if (!btActive('compare')) return;
     renderTrials(trials);
   } catch (e) { dataFail('research-trials', 'trial 이력', 'loadTrials'); }
 }
 
-function loadResearch() { loadBtest(); loadTrials(); }
+function loadBacktest() {
+  if (!btActive()) { btStopPolling(); return; }
+  return Promise.all([loadBtest(), btView() === 'compare' ? loadTrials() : Promise.resolve()]);
+}
+function loadResearch() { return loadBacktest(); }

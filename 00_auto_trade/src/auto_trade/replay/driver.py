@@ -65,7 +65,7 @@ import logging
 import math
 import time
 from dataclasses import asdict, dataclass, field, replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, Mapping, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
@@ -105,7 +105,9 @@ from auto_trade.observe.sources.base import TransportResponse
 from auto_trade.replay.book_model import MODELED_GRADE, ModeledBook
 from auto_trade.replay.bundle import StrategyBundle
 from auto_trade.replay.clock import VirtualClock
-from auto_trade.replay.dataset import FUNDING_RATE, KLINES, MARK_PRICE_KLINES, METRICS
+from auto_trade.replay.dataset import (
+    FUNDING_RATE, KLINES, MANIFEST_FILENAME, MARK_PRICE_KLINES, METRICS, DatasetManifest,
+)
 from auto_trade.replay.loader import LoadedDataset
 from auto_trade.replay.transport import (
     HistoricalDatasetGap,
@@ -114,6 +116,7 @@ from auto_trade.replay.transport import (
 from auto_trade.replay.universe import (
     DatasetRef,
     ReplayUniverse,
+    dataset_directories,
     load_universe,
     manifest_refs,
     universe_data_identity,
@@ -589,6 +592,45 @@ class ReplayReport:
 
 
 # ── 진입점 ────────────────────────────────────────────────────────────────────────
+def validate_replay_dates(
+    start_date: Optional[str],
+    end_date: Optional[str],
+    *,
+    dataset_start: str,
+    dataset_end: str,
+) -> Tuple[str, str]:
+    """Resolve inclusive UTC candle-close dates; None alone means dataset extent.
+
+    Strict YYYY-MM-DD, real calendar dates, and containment are required. This
+    pure boundary validator is shared with the Desk before it starts a worker.
+    Actual shared bars are checked again by run_replay, before creating a store.
+    """
+    def parse(value: str, name: str) -> date:
+        try:
+            if not isinstance(value, str) or len(value) != 10:
+                raise ValueError
+            parsed = date.fromisoformat(value)
+            if parsed.isoformat() != value:
+                raise ValueError
+            return parsed
+        except ValueError as exc:
+            raise ReplayRefused(f"{name} must be a valid YYYY-MM-DD UTC date") from exc
+
+    first = parse(dataset_start, "dataset_start")
+    last = parse(dataset_end, "dataset_end")
+    start = first if start_date is None else parse(start_date, "start_date")
+    end = last if end_date is None else parse(end_date, "end_date")
+    if first > last:
+        raise ReplayRefused("datasets have no common UTC date window")
+    if start > end:
+        raise ReplayRefused("start_date must not be after end_date")
+    if not first <= start <= end <= last:
+        raise ReplayRefused(
+            f"replay dates must be within dataset UTC dates {first} through {last}"
+        )
+    return start.isoformat(), end.isoformat()
+
+
 def run_replay(
     dataset_dirs: str | Path | Sequence[str | Path],
     *,
@@ -608,6 +650,8 @@ def run_replay(
     holdout_reason: str = "",
     final_holdout: bool = False,
     allocation_policy: Optional[object] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
 ) -> ReplayReport:
     """데이터셋 창을 종단 재생하고 :class:`ReplayReport` 를 돌려준다.
 
@@ -632,6 +676,11 @@ def run_replay(
       창(1h 264봉 = 11일 — observe/capture.py:88)을 채운 뒤부터 판정을 시작할 수 있다.
       그렇게 하지 않으면 런의 앞부분은 "요구 창 미달"이 확정된 스캔을 반복할 뿐이다.
     * ``max_ticks`` — warmup 이후 앞 N 개만 도는 스모크용 절단.
+    * ``start_date`` / ``end_date`` — optional YYYY-MM-DD UTC **봉 마감 날짜**.
+      양 끝 날짜를 포함한다: closeTime >= 시작일 00:00 UTC, closeTime < 종료일
+      다음 날 00:00 UTC. 마지막 봉의 판정 시각은 closeTime+1ms(다음 날 자정)다.
+      날짜 절단 → warmup_ticks → max_ticks 순서이며, 기존 과거 봉은 PIT 지표
+      계산에 그대로 남는다. 생략한 끝은 공통 데이터셋 범위, 빈 문자열은 오류다.
 
     **관리 권한은 런 파라미터다** (``manage_mode`` — 기본 :data:`DEFAULT_REPLAY_MANAGE_MODE` =
     LATTICE, 대표님 (b) 2026-09-03): 기본 런은 라이브 런타임과 동일한 08 격자 전권으로 채점된다
@@ -662,7 +711,7 @@ def run_replay(
 
     ``trial_ledger``/``campaign_id``/``holdout_reason``/``final_holdout`` = 연구 계보 결속(S05).
     원장을 주면 **데이터를 로드하기 전에** 이 런의 정체(데이터 내용 정체 + config digest +
-    런타임 소스 digest + 번들)가 trial 로 기록된다 — 그 자체는 몇 번이든 일어난다(스윕의 19
+    런타임 소스 digest + 번들 + 정규화한 UTC 날짜 창)가 trial 로 기록된다 — 그 자체는 몇 번이든 일어난다(스윕의 19
     런 = 19 trial, 다중 시험 보정의 분모).
 
     ``final_holdout=True`` 인 런만 **최종 홀드아웃을 연다**: 데이터 정체당 1 회이고, 그 뒤 그
@@ -673,6 +722,10 @@ def run_replay(
 
     리포트의 ``window_start``/``window_end`` 가 실제로 돈 구간을 말한다.
     """
+    if start_date is not None or end_date is not None:
+        # Reject malformed input before loading archives or recording a trial.
+        validate_replay_dates(start_date, end_date,
+                              dataset_start="0001-01-01", dataset_end="9999-12-31")
     _refuse_invalid_parameter_overrides(bundle)
     if not isinstance(manage_mode, ManageMode):
         raise ReplayMisconfigured("manage_mode must be a ManageMode")
@@ -688,7 +741,17 @@ def run_replay(
     # 심볼 열은 manifest 만으로 정해진다 — 유니버스 로드는 같은 심볼 집합을 정렬해 돌려주므로
     # (``ReplayUniverse.symbols``) 기본 config 는 종전과 **같은 값**이고, 이 순서를 앞당기는
     # 이유는 계보 게이트가 로드 **전에** config digest 를 필요로 하기 때문이다.
-    refs = manifest_refs(dataset_dirs)
+    directories = dataset_directories(dataset_dirs)
+    # Dates are metadata: validate the common manifest extent BEFORE committing a
+    # trial/holdout, without opening archive series. Reuse the manifest schema's
+    # integrity checks; omitted bounds and explicit full bounds normalize equally.
+    manifests = tuple(DatasetManifest.read(path / MANIFEST_FILENAME) for path in directories)
+    selected_start, selected_end = validate_replay_dates(
+        start_date, end_date,
+        dataset_start=max(manifest.start_date for manifest in manifests).isoformat(),
+        dataset_end=min(manifest.end_date for manifest in manifests).isoformat(),
+    )
+    refs = manifest_refs(directories)
     config = _normalized_symbol_order(
         config
         or RuntimeConfig(
@@ -707,10 +770,12 @@ def run_replay(
         refs=refs,
         config_digest=config.digest,
         runtime_source_digest=runtime_source_digest,
+        start_date=selected_start,
+        end_date=selected_end,
         bundle=bundle,
         final_holdout=final_holdout,
     )
-    universe = load_universe(dataset_dirs)
+    universe = load_universe(directories)
     for loaded in universe.datasets:
         _refuse_incomplete_dataset(loaded)
 
@@ -730,6 +795,14 @@ def run_replay(
     bars = universe.bar_close_times(step_interval)
     if not bars:
         raise ReplayRefused(f"dataset carries no {step_interval} bars to replay")
+    start_ms = int(datetime.fromisoformat(selected_start).replace(
+        tzinfo=timezone.utc).timestamp()) * 1000
+    # Adding milliseconds (not a calendar day) also handles 9999-12-31.
+    end_ms = int(datetime.fromisoformat(selected_end).replace(
+        tzinfo=timezone.utc).timestamp()) * 1000 + 86_400_000
+    bars = tuple(boundary for boundary in bars if start_ms <= boundary < end_ms)
+    if not bars:
+        raise ReplayRefused("selected UTC dates contain no shared bars to replay")
     if warmup_ticks < 0:
         raise ReplayRefused("warmup_ticks must be >= 0")
     if warmup_ticks:
@@ -780,6 +853,8 @@ def run_replay(
         markout_horizon_bars=markout_horizon_bars,
         markout_wait_deadline_seconds=markout_wait_deadline_seconds,
         allocation_policy_id=_allocation_policy_id(allocation_policy),
+        window_start_ms=boundaries[0],
+        window_end_ms=boundaries[-1],
     )
     base_path = Path(runs_root) / run_id
     if base_path.exists() and any(base_path.iterdir()):
@@ -1090,6 +1165,8 @@ def _bind_trial_lineage(
     refs: Sequence[DatasetRef],
     config_digest: str,
     runtime_source_digest: str,
+    start_date: str,
+    end_date: str,
     bundle: Optional[StrategyBundle] = None,
     final_holdout: bool = False,
 ) -> None:
@@ -1107,9 +1184,13 @@ def _bind_trial_lineage(
     행과 열람이 **한 트랜잭션**이어야 한다 — 따로 쓰면 모드 라벨만 남기고 열람을 소모하지 않는
     런이 생기고, 봉인은 연구 행만 세므로 같은 창이 그 뒤에도 승인된다(R4 검수 S1).
 
-    trial_id 는 (캠페인·데이터 정체·config·code·**번들**) 의 내용 해시다. 번들을 넣는 이유는
+    trial_id 는 (캠페인·데이터 정체·config·code·번들·정규화한 UTC 날짜 창) 의 내용 해시다. 번들을 넣는 이유는
     스윕이다: 같은 데이터·설정·코드에서 전략만 바꿔 도는 19 런이 번들 없이는 **한 trial 로
     합쳐져** 계보가 1 행이 된다(같은 입력의 재실행만 멱등이어야 한다).
+
+    날짜는 manifest 공통 범위로 정규화하고 검증한 뒤 받는다. 다른 날짜는 다른 trial이고,
+    생략과 명시적 전체 범위는 같은 trial이다. 날짜를 data_digest/holdout data_identity에는
+    넣지 않는다: 봉인은 기존처럼 데이터셋 전체를 소모하며 날짜 변경으로 다시 열 수 없다.
 
     **연구가 이미 읽은 창은 홀드아웃이 될 수 없다** (2026-09-08 R2 검수 S1): 열람은 그
     정체성이 **연구 모드** trial 행에 나타나면 거절된다(``holdout_already_used_in_research``).
@@ -1147,6 +1228,8 @@ def _bind_trial_lineage(
                 "code": source_key,
                 "bundle": "" if bundle is None else bundle.digest,
                 "mode": mode,
+                "start_date": start_date,
+                "end_date": end_date,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -1660,6 +1743,8 @@ def _run_id(
     markout_horizon_bars: int = DEFAULT_MARKOUT_HORIZON_BARS,
     markout_wait_deadline_seconds: float = DEFAULT_MARKOUT_WAIT_DEADLINE_SECONDS,
     allocation_policy_id: str = "",
+    window_start_ms: Optional[int] = None,
+    window_end_ms: Optional[int] = None,
 ) -> str:
     payload = json.dumps(
         {
@@ -1677,6 +1762,9 @@ def _run_id(
             # 런 중 상태가 만들므로 시작 전에는 셀 수 없다 — identity 는 입력만으로 정해져야
             # 하므로 여기 들어가지 않는다(리포트 ``time_axis`` 가 실제 실행 수를 싣는다).
             "ticks": tick_count,
+            # Equal-length selections in one immutable dataset are different runs.
+            "window_start_ms": window_start_ms,
+            "window_end_ms": window_end_ms,
             # 모델 파라미터가 바뀌면 체결가가 바뀐다 = 다른 런이다. id 에 넣지 않으면 두 성적표가
             # 같은 run_id 아래 같은 store 를 다투게 된다(재현성 축의 구멍).
             "book_model": None if book_model is None else dict(book_model.parameters()),
@@ -1732,6 +1820,7 @@ def _coordinate(instant: datetime) -> int:
 
 
 __all__ = [
+    "validate_replay_dates",
     "ABSENT_FIDELITY_GRADE",
     "BUNDLE_EFFECT_FORCED_STATE",
     "BUNDLE_EFFECT_NONE",

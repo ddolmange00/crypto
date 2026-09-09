@@ -6,7 +6,7 @@
 `dashboard/app.py`)는 **2026-08-17 삭제 완료**다(U-i). 마지막 미이관 표면이던 LLM 복기 2면은
 `/api/llm/reviews` 로 이관됐다.
 
-* GET  ``/``            — Desk v2 셸(운영/기회/포트폴리오/연구/학습·관제).
+* GET  ``/``            — Desk v2 셸(브리핑/자동매매/관측/백테스트/자가발전).
 * GET  ``/desk/*.js``   — 고정 allowlist의 Desk v2 화면·차트 모듈.
 * GET  ``/api/status``  — 봇(프로세스 프로브)·kill·포지션 요약.
 * GET  ``/api/trade`` · ``/api/overview`` · ``/api/briefing`` · ``/api/funnel`` — 앱 자체 데이터면.
@@ -1177,7 +1177,7 @@ def _replay_bundles() -> list[dict]:
     return out
 
 
-def _replay_worker(dataset_id: str, strategy_id=None, bundle_file=None) -> None:
+def _replay_worker(dataset_id: str, strategy_id=None, bundle_file=None, *, start_date=None, end_date=None) -> None:
     import importlib
     src = str(PROJECT_ROOT / "00_auto_trade" / "src")
     if src not in sys.path:   # desk 는 reader 만 쓰면 V3 트리를 안 올린다 — replay 는 필요
@@ -1202,7 +1202,8 @@ def _replay_worker(dataset_id: str, strategy_id=None, bundle_file=None) -> None:
             )
         # step=5m — 15m 기본은 짧은 레그 대기(900~4500s) 전략을 관측 0회로 전멸시킨다(2026-08-02 병목 실측)
         report = driver.run_replay(
-            _REPLAY_DATASETS_ROOT / dataset_id, bundle=bundle, step_interval="5m"
+            _REPLAY_DATASETS_ROOT / dataset_id, bundle=bundle, step_interval="5m",
+            start_date=start_date, end_date=end_date,
         )
         payload = report.as_document()
         # 헤지펀드급 지표(R1-7) 병합 — 실패해도 기본 리포트는 살리고 사유를 정직 표기
@@ -1225,30 +1226,42 @@ def _replay_worker(dataset_id: str, strategy_id=None, bundle_file=None) -> None:
                               "dataset": dataset_id})
 
 
-def _replay_start(dataset_id: str, strategy_id=None, bundle_file=None) -> dict:
-    ids = {d["id"] for d in _replay_datasets()}
-    if dataset_id not in ids:
+def _replay_start(dataset_id: str, strategy_id=None, bundle_file=None, *, start_date=None, end_date=None) -> dict:
+    datasets = {d["id"]: d for d in _replay_datasets()}
+    if dataset_id not in datasets:
         return {"error": f"unknown dataset: {dataset_id}"}
     if bundle_file and not (_REPLAY_BUNDLES_ROOT / Path(bundle_file).name).is_file():
         return {"error": f"unknown bundle file: {bundle_file}"}
+    src = str(PROJECT_ROOT / "00_auto_trade" / "src")
+    if src not in sys.path:
+        sys.path.insert(0, src)
+    from auto_trade.replay.driver import ReplayRefused, validate_replay_dates
+    meta = datasets[dataset_id]
+    try:
+        start_date, end_date = validate_replay_dates(start_date, end_date,
+            dataset_start=meta.get("start"), dataset_end=meta.get("end"))
+    except ReplayRefused as exc:
+        return {"error": str(exc)}
     with _REPLAY_RUN_LOCK:
         if _REPLAY_STATE.get("status") == "running":
             return {"error": "이미 백테스트가 실행 중입니다(동시 1런)."}
         _REPLAY_STATE.clear()
         total_ticks = None
         try:
-            meta = next(d for d in _replay_datasets() if d["id"] == dataset_id)
             from datetime import date as _date
-            span_days = (_date.fromisoformat(meta["end"]) - _date.fromisoformat(meta["start"])).days + 1
+            span_days = (_date.fromisoformat(end_date) - _date.fromisoformat(start_date)).days + 1
             total_ticks = span_days * 86400 // 300  # step=5m 기본 (run_replay 기본과 다르면 표시만 어긋남)
         except Exception:
             pass
         _REPLAY_STATE.update({"status": "running", "dataset": dataset_id,
                               "strategy": strategy_id, "bundle": bundle_file,
+                              "start_date": start_date, "end_date": end_date,
                               "started_epoch": time.time(), "total_ticks": total_ticks})
     threading.Thread(target=_replay_worker, args=(dataset_id, strategy_id, bundle_file),
+                     kwargs={"start_date": start_date, "end_date": end_date},
                      daemon=True, name="replay-run").start()
-    return {"started": dataset_id, "strategy": strategy_id, "bundle": bundle_file}
+    return {"started": dataset_id, "strategy": strategy_id, "bundle": bundle_file,
+            "start_date": start_date, "end_date": end_date}
 
 
 _DRAFTS_PATH = PROJECT_ROOT / "data" / "replay" / "bundle_drafts.jsonl"
@@ -1530,6 +1543,7 @@ _DESK_ASSETS = {
         "portfolio.js",
         "research.js",
         "learning.js",
+        "workbench.js",
     )
 }
 
@@ -1834,7 +1848,26 @@ class DeskHandler(BaseHTTPRequestHandler):
             return
         if urllib.parse.urlparse(self.path).path == "/api/trade/journal":
             from scripts.ops import desk_data
-            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query, keep_blank_values=True)
+            if "page" in query or "page_size" in query:
+                try:
+                    if set(query) - {"page", "page_size", "as_of"} or any(len(v) != 1 for v in query.values()):
+                        raise ValueError("페이지 조회 인자가 올바르지 않습니다.")
+                    page_text, size_text = query.get("page", ["0"])[0], query.get("page_size", ["10"])[0]
+                    if not page_text.isascii() or not page_text.isdecimal() or not size_text.isascii() or not size_text.isdecimal():
+                        raise ValueError("page와 page_size는 정수여야 합니다.")
+                    cutoff = datetime.fromisoformat(query["as_of"][0].replace("Z", "+00:00")) if "as_of" in query else None
+                    payload = desk_data.trade_journal_labels(_reader().trade_journal_page(
+                        page=int(page_text), page_size=int(size_text), as_of=cutoff))
+                except ValueError as exc:
+                    self._json(400, {"available": False, "reason": str(exc)})
+                    return
+                except Exception:
+                    logging.getLogger(__name__).exception("paged trade journal read failed")
+                    self._json(500, {"available": False, "reason": "거래 목록 원장을 읽지 못했습니다."})
+                    return
+                self._json(200, payload)
+                return
             identities = query.get("position_id", [])
             if (len(identities) != 1 or not identities[0].strip()
                     or len(identities[0]) > 200
@@ -1848,6 +1881,12 @@ class DeskHandler(BaseHTTPRequestHandler):
                 payload = {"available": False, "position_id": identities[0],
                            "reason": "거래 근거 원장을 읽지 못했습니다."}
             self._json(200, payload)
+            return
+        if self.path == "/api/rejected":
+            from dashboard.crypto_reader import _v3_learning_db_path, _v3_risk_decisions_db_path
+            from dashboard.rejected_journal import rejected_journal
+            self._json(200, _section("rejected_journal", lambda: rejected_journal(
+                learning_path=_v3_learning_db_path(), risk_path=_v3_risk_decisions_db_path())))
             return
         if self.path == "/api/trade":
             # 자동매매 페이지 — 구 대시보드 계기판의 핵심 내용을 앱이 직접 소유(대시보드 은퇴).
@@ -1908,6 +1947,8 @@ class DeskHandler(BaseHTTPRequestHandler):
             seed = acct.get("seed")
             self._json(200, {
                 "available": True,
+                "positions_available": account.get("available") is True,
+                "positions_reason": account.get("reason") if account.get("available") is not True else None,
                 # 운영 탭 성과 셀 (대표님 2026-09-03 "% 중심") — 핸들러가 이미 쥔 v3_account 인용.
                 "performance": {
                     "seed": seed,
@@ -2072,6 +2113,7 @@ class DeskHandler(BaseHTTPRequestHandler):
                     str(payload.get("dataset", "")),
                     strategy_id=str(payload.get("strategy", "") or "") or None,
                     bundle_file=str(payload.get("bundle", "") or "") or None,
+                    start_date=payload.get("start_date"), end_date=payload.get("end_date"),
                 ))
                 return
         except subprocess.TimeoutExpired:
