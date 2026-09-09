@@ -37,10 +37,11 @@ tags: [crypto, flow_v3, plan, checklist, rebuild, aggressive, selectivity]
 
 ### 09-09 추가 실행 지시
 
-- [~] 09-10 대표님 추가: DantaRang 쇼츠 원문을 검증해 전략/매매 스타일의 일반 계약으로 흡수하고,
+- [x] 09-10 대표님 추가: DantaRang 쇼츠10편 원문을 검증해 전략/매매 스타일의 일반 계약에 대조하고,
   진입·관리·청산 당시 근거의 기록/조회/표시를 연결한다. GPT Web 이미지·설계 아이디어를 적극 활용해
   Desk5화면을 전면 개편한다. **소스 구현·엔진7298passed/1skip·RO3반례·브라우저25조합 검증 반영**,
-  배포 실화면 확인을 마무리한다. 기존 S12·후속 슬라이스 범위는 유지한다. 디스크 약222GiB 확보.
+  **Desk/복기287통과·후속UI127통과·배포된5화면10조합 및 최종운영2폭 확인 완료**.
+  기존 S12·후속 슬라이스 범위는 유지한다. 디스크 약222GiB 확보.
   [화면 계약](DESIGN_DESK_V2.md#9-09-10-사용자-지시--거래-근거-중심-전면-개편)
   · [원천 intake](../pipeline/material_intake/dantarang_shorts.md)
   · [검증 결과](../pipeline/results/session_20260910_decision_evidence_desk.md).

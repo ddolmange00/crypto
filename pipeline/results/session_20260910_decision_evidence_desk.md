@@ -128,3 +128,11 @@ non-GET·외부 chart CDN은 차단했으므로 이번 검증은 외부 차트�
 더 보기·이전 기록 접근, 기존 포커스·모바일25조합을 재검증했다(pageerror0/overflow0).
 관련127tests passed in25.23s. 기존287회귀에 겹치는 수치이므로 더하지 않는다.
 최종 브라우저 fixture 증거 `%TEMP%/desk-journal-20260910-final3`.
+
+밀도 보완 `55e06d39`도 origin에 push하고 Desk만 두 번째 갱신했다. 최종 실제 Desk PID36932
+(launcher2308), 봇 PID19632는 유지했다. 실제 GET에서10→20 더 보기·선택 상세를 확인하고 운영
+1440/375를 재검수했다(pageerror0/overflow0). 데스크톱 운영 전체 높이는17,433→6,936px로 줄었고
+보존된 이전 기록은 펼쳐 읽을 수 있다. 초기10조합 결과는 `live-ui-before-density.json`, 최종2폭은
+`live-ui.json`/`live-ops-*.png`에 보존했다. 실제 PNG를 직접 확인했다.
+02:46 KST 최종 RO 확인: 보유0, kill_entries0/epoch43, 설정 hash 동일, 신규 로그 ERROR/Traceback0,
+archive0(새 intent 아직 없음). 테스트 수·백필·실거래 성과·외부 차트 검증을 과장하지 않는다.
