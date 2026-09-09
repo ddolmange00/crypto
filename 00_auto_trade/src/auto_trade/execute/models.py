@@ -311,6 +311,11 @@ class ApprovedOrder:
     #: as "nothing to compare" rather than as "verified".
     allocation_version: str = ""
     distribution_digest: str = ""
+    #: S12 관측 전용: 이 주문의 경로를 정한 총비용 비교의 항별 근거(``EntryExecutionCost
+    #: Comparison.basis`` 를 이어붙인 문자열). **payload digest 에 들어가지 않는다** — 같은
+    #: 승인을 재생해도 그때의 북은 다른 값이라, digest 재료로 쓰면 재현이 불가능해진다.
+    #: ``""`` = 비교가 없었던 주문(하드 거절로 끝난 taker · 관리/청산 주문 · 레거시).
+    execution_cost_basis: str = ""
 
     def __post_init__(self) -> None:
         for name in (
@@ -580,6 +585,7 @@ def _build_risk_increasing_order(
     limit_price: Optional[float],
     post_only: bool,
     execution_route: EntryExecutionRoute = EntryExecutionRoute.TAKER,
+    execution_cost_basis: str = "",
 ) -> ApprovedOrder:
     """Shared assembler for a risk-increasing (ENTRY / ADD) order from its RiskApproval.
 
@@ -697,6 +703,8 @@ def _build_risk_increasing_order(
         execution_route=execution_route,
         allocation_version=approval.allocation_version,
         distribution_digest=approval.distribution_digest,
+        # S12: 관측 전용이라 위 ``core``(digest 재료)에는 **없다**.
+        execution_cost_basis=execution_cost_basis,
     )
 
 
@@ -711,6 +719,7 @@ def build_approved_order(
     limit_price: Optional[float] = None,
     post_only: bool = False,
     execution_route: EntryExecutionRoute = EntryExecutionRoute.TAKER,
+    execution_cost_basis: str = "",
 ) -> ApprovedOrder:
     return _build_risk_increasing_order(
         intent_id=intent.intent_id,
@@ -729,6 +738,7 @@ def build_approved_order(
         limit_price=limit_price,
         post_only=post_only,
         execution_route=execution_route,
+        execution_cost_basis=execution_cost_basis,
     )
 
 

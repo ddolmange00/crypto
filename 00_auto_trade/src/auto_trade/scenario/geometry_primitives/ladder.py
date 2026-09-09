@@ -277,6 +277,9 @@ def ladder_legs_and_allocation(
     confidence = opinion_confidence(opinion)
     leg1_frac, add_frac = ladder_split(confidence, config)
     graded_leg1 = dataclasses.replace(leg1, allocation_frac=leg1_frac)
+    # S12 집행 성격: ADD 는 이번 슬라이스에서도 항상 taker 다(설계 §① — ADD 는 fresh MARKET
+    # 재승인 계약). 기본값 ``AGGRESSIVE_REQUIRED`` 를 그대로 두고 06/07 은 ENTRY 에서만
+    # passive 를 조립한다(``app/entry_service`` 의 ``action is OrderAction.ENTRY`` 조건).
     add_leg = LegSpec(
         leg_id="add1",
         role=LegRole.ADD,

@@ -105,6 +105,7 @@ from auto_trade.infra.observation_snapshots import (
 from auto_trade.infra.ownership import SqliteOwnershipStore
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.infra.sqlite_conn import SqliteConnectionPool
+from auto_trade.learn.effective_n import passive_fill_statistics
 from auto_trade.learn.calibration import SqliteCalibrationStore
 from auto_trade.learn.excursion_stats import SqlitePositionExcursionStore
 from auto_trade.learn.exit_review import LedgerKillEpisodeReader, SqliteExitReviewStore
@@ -1379,8 +1380,16 @@ def build_runtime(
             )
         ),
         # maker E: passive delta fill 의 명시 수수료(단일 resolve — fee_stores 와 동일 원천,
-        # 이원화 금지) + X7 취소크레딧 다이얼(0.0 = 보수 기본).
+        # 이원화 금지) + X7 취소크레딧 다이얼(0.0 = 보수 기본). S12 부터 이 **같은** 요율이
+        # 총비용 비교의 maker 항으로도 들어간다(요율 원천은 하나 — ``app.fees``).
         maker_fee_rate=fee_stores.maker_fee_rate,
+        # S12: 총비용 비교의 maker 항 3종을 **원장에서** 읽는 소스. 표본이 유도된 하한
+        # (``minimum_passive_sample_count`` = ceil(log2(1/α)))에 못 미치면 ``None`` 이고,
+        # 그때 resolver 는 passive 를 고르지 않는다 — 데이터가 없으면 현행 taker 가 유지되고,
+        # 원장이 쌓이면 같은 배선이 자동으로 maker 를 연다(상수 주입 없음).
+        passive_statistics_source=lambda symbol, as_of: passive_fill_statistics(
+            effect_store.passive_entry_execution_samples(symbol, as_of=as_of)
+        ),
         passive_cancellation_credit_ratio=float(
             config.numeric_tuning.get(
                 EXECUTION_PASSIVE_CANCELLATION_CREDIT_RATIO_KEY, 0.0
@@ -1567,8 +1576,8 @@ def build_runtime(
         exposure_unit_r_fraction=max(limits.style_base_r.values()),
         # The joint-allocation policy. ``allocation.conditional_tilt_r`` scales the bias/RS tilt on
         # a candidate's mu and defaults to 0.0 — the mechanism is wired and tested, but the
-        # coefficient is UNMEASURED and inventing one would put a hardcoded intuition on the sizing
-        # path (0-A). S10 is the slice that measures it.
+        # coefficient remains UNMEASURED in R units. S10's offline RS/lead-lag study is
+        # INCONCLUSIVE; neither its IC nor a return-unit slope is an allocation coefficient.
         # S07 policy axis. ``None`` = the live joint allocation. The Replay Lab injects a policy
         # object here to run the A/B (``replay/driver.run_replay(allocation_policy=...)``) — the
         # ONLY way a different allocation rule can reach this gate, so a policy comparison is

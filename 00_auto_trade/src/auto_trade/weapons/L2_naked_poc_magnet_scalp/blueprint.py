@@ -7,6 +7,7 @@ import json
 
 from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
+from auto_trade.scenario.models import EntryExecutionPreference
 from auto_trade.scenario.models import AllocationPlan, InvalidationSpec, LegRole, LegSpec, PayoffPlan, PriceBand, ScenarioCandidate, TargetSpec, ThesisPlan, TriggerSpec
 from auto_trade.scenario.models import ThesisKind
 from auto_trade.strategy.models import AnchorKind, Side
@@ -92,6 +93,12 @@ class NakedPocMagnetScalpBlueprint(ScenarioBlueprint):
                 band=entry,
                 trigger=TriggerSpec("npoc_reversal_entry_window", "mark_remains_inside_closed_reversal_body", 900, "15m"),
                 allocation_frac=0.90, on_fail="cancel_leg",
+                # S12: mark-inside-band 트리거 = "가격이 이 밴드로 와야 유효" — 논지가 밴드 안에서
+                # 살아 있는 동안 유효하므로 지연이 곧 기회 소실이 아니다. 그래서 경로를 **총비용
+                # 비교**에 맡긴다(ADAPTIVE). 실제 maker 선택은 05 resolver 가 그 tick 의 스프레드·
+                # 임팩트·잔여 TTL·원장 실측 체결확률로 판정하고, 측정이 없으면 taker 다
+                # (무조건 maker-first 아님).
+                execution_preference=EntryExecutionPreference.ADAPTIVE,
             ),),
             invalidation=InvalidationSpec(
                 anchor_id=invalidation_anchor.anchor_id, boundary=boundary,

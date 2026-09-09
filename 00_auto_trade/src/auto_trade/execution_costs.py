@@ -44,7 +44,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Tuple
 
 from auto_trade.strategy.models import Side
 
@@ -57,11 +57,16 @@ class RoundTripCostRates:
     * ``latency_leg_fraction`` — 다리당 지연 슬리피지. 섀도우가 **양 다리 모두**에 청구한다.
     * ``entry_latency_realized`` — 진입 지연이 이미 좌표(체결가)에 실현됐는가. 계획 시점은
       ``False``(양 다리 λ), 체결 후 재검은 ``True``(청산 다리 λ 만).
+    * ``entry_fee_leg_fraction`` — **진입 다리만의** 수수료 요율(S12 경로 인지 축).
+      ``None`` = 진입도 ``fee_leg_fraction``(taker) = 종전과 byte-identical. maker 로 안착한
+      진입은 이 자리에 maker 요율이 들어온다. **청산 다리는 언제나** ``fee_leg_fraction``
+      이다 — 보호 STOP/TP 는 시장가 taker 이므로 경로가 갈리지 않는다.
     """
 
     fee_leg_fraction: float
     latency_leg_fraction: float
     entry_latency_realized: bool = False
+    entry_fee_leg_fraction: Optional[float] = None
 
     def __post_init__(self) -> None:
         for name in ("fee_leg_fraction", "latency_leg_fraction"):
@@ -71,6 +76,13 @@ class RoundTripCostRates:
                 raise ValueError(f"{name} must be finite and within [0, 1)")
         if not isinstance(self.entry_latency_realized, bool):
             raise ValueError("entry_latency_realized must be a bool")
+        entry_fee = self.entry_fee_leg_fraction
+        if entry_fee is not None and (
+            isinstance(entry_fee, bool)
+            or not math.isfinite(entry_fee)
+            or not 0 <= entry_fee < 1
+        ):
+            raise ValueError("entry_fee_leg_fraction must be finite and within [0, 1)")
 
     @classmethod
     def from_round_trip(
@@ -79,6 +91,7 @@ class RoundTripCostRates:
         round_trip_fee_fraction: float,
         latency_leg_fraction: float,
         entry_latency_realized: bool = False,
+        entry_fee_leg_fraction: Optional[float] = None,
     ) -> "RoundTripCostRates":
         """왕복 수수료(양 다리 합)와 다리당 지연에서 조립한다 — 소비자가 쥔 형태 그대로.
 
@@ -95,6 +108,32 @@ class RoundTripCostRates:
             fee_leg_fraction=round_trip_fee_fraction / 2.0,
             latency_leg_fraction=latency_leg_fraction,
             entry_latency_realized=entry_latency_realized,
+            entry_fee_leg_fraction=entry_fee_leg_fraction,
+        )
+
+    def as_maker_entry(self, maker_fee_leg_fraction: float) -> "RoundTripCostRates":
+        """같은 거래를 **maker 로 안착한 진입**의 요율로 다시 읽는다 (S12).
+
+        두 가지가 동시에 바뀐다: 진입 수수료가 maker 요율이 되고, 진입 지연 λ 가 사라진다
+        (``entry_latency_realized=True``) — resting 지정가는 **선언된 가격에서만** 체결되므로
+        "결정→집행 사이의 불리한 mid 이동"이라는 λ 의 정의가 성립하지 않는다(섀도우도 maker
+        체결에는 λ 를 청구하지 않는다: ``app/entry_execution._record_passive_delta`` 는 전량
+        ``limit_price`` 로 기록한다). 청산 다리는 손대지 않는다.
+        """
+        return RoundTripCostRates(
+            fee_leg_fraction=self.fee_leg_fraction,
+            latency_leg_fraction=self.latency_leg_fraction,
+            entry_latency_realized=True,
+            entry_fee_leg_fraction=maker_fee_leg_fraction,
+        )
+
+    @property
+    def entry_fee_leg_rate(self) -> float:
+        """진입 다리가 실제로 무는 수수료 요율 (미선언이면 청산과 같은 taker 요율)."""
+        return (
+            self.fee_leg_fraction
+            if self.entry_fee_leg_fraction is None
+            else self.entry_fee_leg_fraction
         )
 
     @property
@@ -105,12 +144,12 @@ class RoundTripCostRates:
     @property
     def entry_multiplier(self) -> float:
         """진입 다리의 현금 배수 — LONG 은 지불측(> 1), SHORT 은 수취측(< 1)에서 쓴다."""
-        return (1.0 + self.fee_leg_fraction) * (1.0 + self.entry_latency_leg_fraction)
+        return (1.0 + self.entry_fee_leg_rate) * (1.0 + self.entry_latency_leg_fraction)
 
     @property
     def entry_credit_multiplier(self) -> float:
         """SHORT 진입(매도)이 실제로 받는 배수."""
-        return (1.0 - self.fee_leg_fraction) * (1.0 - self.entry_latency_leg_fraction)
+        return (1.0 - self.entry_fee_leg_rate) * (1.0 - self.entry_latency_leg_fraction)
 
     @property
     def exit_multiplier(self) -> float:
@@ -206,8 +245,273 @@ def min_cost_recovery_reward_fraction(
     return 1.0 - rates.entry_credit_multiplier / rates.exit_multiplier
 
 
+# ── S12: 진입 다리의 maker/taker 총비용 비교 ────────────────────────────────────────────
+#
+# 진입 다리 기본 비용은 결정 시점 mid 기준이다. 추가 wait 항은 limit 기준 상한 대용치라
+# 가격 이동이 중복될 수 있고 bps 분모도 다르다(아래 realized_wait_loss_bps 계약 참조).
+#
+#     E[cost_taker] = (반대편 터치 − mid) + 진입다리 수수료·지연 + book-walk 임팩트
+#     E[cost_maker] = p·[(limit − mid) + maker 수수료 + 역선택] + (1 − p)·[E[cost_taker] + 대기손실]
+#
+# 정리하면 passive 는 ``p·(절감 − 역선택) > (1 − p)·대기손실`` 일 때만 싸다.
+#
+# **미측정 항의 방향은 언제나 maker 에 불리하다**(설계 요구): maker 쪽 세 항(체결확률 p ·
+# 역선택 · 대기손실)은 원장 실측이 없으면 통째로 ``None`` 이고, 그때 이 비교는 판정을 내지
+# 않는다(``passive_is_cheaper=False``) — 데이터가 없으면 현행 taker 가 유지되고, 표본이
+# 쌓이면 같은 코드가 자동으로 maker 를 연다. taker 쪽 임팩트가 없으면 0 으로 두는데 그것도
+# 같은 방향이다(taker 를 싸게 보이게 = maker 에 불리).
+
+_BPS_PER_UNIT: float = 10_000.0
+
+
+@dataclass(frozen=True)
+class PassiveEntrySample:
+    """종결된 maker 진입 주문 **한 건**의 원장 사실 (추정의 원재료 — 모델 아님).
+
+    * ``requested_quantity`` / ``filled_quantity`` — 체결확률의 분모·분자(수량 가중).
+      유한한 숫자이며 ``requested > 0``, ``0 <= filled <= requested`` 이어야 한다.
+      위반하면 생성 시 ``ValueError`` 이며, 초과체결·음수·비유한 수량을 clamp 하지 않는다.
+    * ``worst_markout_bps`` — 체결 이후 관측된 worst-adverse markout(부호: 음수 = 불리).
+      ``execute.queue_model.advance_passive_fill`` 이 체결분에 대해서만 채운다(미체결은
+      ``None``) → 역선택은 실제 체결량으로 가중한다. 양의 체결량마다 유한한 관측이 필요하다.
+    * ``limit_price`` — 우리가 기다린 가격.
+    * ``fallback_taker_price`` — 그 주문이 만료 뒤 taker 로 채운 실제 체결가(없으면 ``None``).
+      대기손실은 잔량 ``requested - filled`` 로 가중하며, 양의 잔량마다 유한한 관측이 필요하다.
+      어느 주문이든 필요한 비용이 없거나 비유한이면 전체 통계는 미측정이다. 노출이 0 인
+      비용 필드는 무시한다(전량체결의 wait · 전량미체결의 역선택).
+    """
+
+    client_order_id: str
+    side: Side
+    requested_quantity: float
+    filled_quantity: float
+    limit_price: float
+    worst_markout_bps: Optional[float]
+    fallback_taker_price: Optional[float]
+
+    def __post_init__(self) -> None:
+        for name in ("requested_quantity", "filled_quantity"):
+            value = getattr(self, name)
+            try:
+                valid = (
+                    not isinstance(value, bool)
+                    and isinstance(value, (int, float))
+                    and math.isfinite(value)
+                    and value >= 0
+                )
+            except OverflowError:
+                valid = False
+            if not valid:
+                raise ValueError(f"{name} must be finite and non-negative")
+        if self.requested_quantity <= 0:
+            raise ValueError("requested_quantity must be positive")
+        if self.filled_quantity > self.requested_quantity:
+            raise ValueError("filled_quantity must not exceed requested_quantity")
+
+    @property
+    def realized_wait_loss_bps(self) -> Optional[float]:
+        """대기 뒤 taker 로 넘어갈 때 **실제로 더 낸** 가격 거리(bps, 불리 방향 양수).
+
+        정직 표기 — 이 값은 대기 중 가격 이탈분에 **폴백이 어차피 냈을 스프레드**를 포함한
+        상한이다(결정 시점의 반대편 터치가 passive row 에 저장되지 않아 분리할 수 없다).
+        비교식의 taker 항에 더하면 touch-to-limit 가격 이동이 중복될 수 있고, 이 값의 bps
+        분모는 limit 인 반면 진입 다리 비교의 분모는 결정 시점 mid 이다. 따라서 정확히 같은
+        기준의 추가 shortfall 이 아니라 maker 에 불리한 방향의 **상한 대용치**로 사용한다.
+        잔량이 0 이거나 가격·계산 결과가 유효하지 않으면 ``None`` 이다.
+        """
+        if self.filled_quantity == self.requested_quantity:
+            return None
+        taker_price = self.fallback_taker_price
+        for price in (self.limit_price, taker_price):
+            if (
+                isinstance(price, bool)
+                or not isinstance(price, (int, float))
+                or not math.isfinite(price)
+                or price <= 0
+            ):
+                return None
+        if self.side is Side.LONG:
+            drift = taker_price - self.limit_price
+        else:
+            drift = self.limit_price - taker_price
+        loss = max(0.0, drift) / self.limit_price * _BPS_PER_UNIT
+        return loss if math.isfinite(loss) else None
+
+
+@dataclass(frozen=True)
+class PassiveFillStatistics:
+    """원장의 maker 항 3종에 대한 경험적 점추정 + 종결 주문 건수.
+
+    p = 총체결량/총요청량, 역선택 = 체결량 가중 평균, wait = 잔량 가중 평균이다.
+    생산자 ``learn.effective_n.passive_fill_statistics`` 는 모든 양의 노출에 필요한 비용을
+    요구하며, 누락·비유한 관측을 0 으로 채우지 않는다. 노출이 전혀 없는 항만 비교식에서
+    곱해지는 비중이 0 이므로 0 으로 표현한다(관측된 무비용이라는 뜻이 아니다).
+
+    ``sample_count`` 는 유효 독립 표본 수가 아니다. 기존 최소 건수
+    ``ceil(log2(1/alpha))`` 는 운영상 하한만 유지한 것으로, 종속 주문·부분체결·실수 비용에
+    alpha 신뢰도나 독립성을 확립하지 못한다. 이 객체의 존재도 신뢰구간·통계적 보장을 뜻하지
+    않는다. 생산자는 하한 미달이면 ``None`` 을 반환한다.
+
+    비교식 경계 의미(T = taker 비용, M = 체결 시 maker 기본 비용):
+    * p=0: 기대비용은 T+wait 이며 AS 는 무관하다. maker 가 엄격히 싸질 수 없고 wait=0 만 동률.
+    * p=1: 기대비용은 M+AS 이며 wait 는 무관하다. wait 예산 ``None`` 은 잔량 제약이 없다는
+      뜻이며 maker 가 싸다는 보장은 아니다.
+    * p<1: ``net_edge = p*(T-M-AS)`` 에서 wait 예산은 ``max(0, net_edge/(1-p))``.
+      net_edge<0 이면 wait=0 에도 maker 가 비싸다. net_edge=0 이면 wait=0 만 동률이다.
+      예산 0 은 maker 선택 승인이 아니다. 판정에는 기대비용 비교가 필요하다.
+    * 엄격한 이득은 ``passive_is_cheaper`` (<), 동률 포함은 ``passive_is_not_worse`` (<=).
+      resolver 는 동률에서만 PASSIVE_PREFERRED 를 허용하고 ADAPTIVE 는 taker 를 유지한다.
+      동률은 계산된 float 의 정확 비교이며 허용오차는 없다. 점추정의 반올림 때문에 수학적으로
+      같은 비용이 계산 결과에서는 동률이 아닐 수 있다.
+    """
+
+    fill_probability: float
+    adverse_selection_bps: float
+    wait_loss_bps: float
+    sample_count: int
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.fill_probability) or not 0 <= self.fill_probability <= 1:
+            raise ValueError("fill_probability must be in [0, 1]")
+        for name in ("adverse_selection_bps", "wait_loss_bps"):
+            value = getattr(self, name)
+            if not math.isfinite(value) or value < 0:
+                raise ValueError(f"{name} must be finite and non-negative")
+        if self.sample_count <= 0:
+            raise ValueError("sample_count must be positive")
+
+
+@dataclass(frozen=True)
+class EntryExecutionCostComparison:
+    """비교의 **전 항**과 판정 — durable census 가 이 값들로 재현된다."""
+
+    taker_cost_bps: float
+    maker_filled_cost_bps: float
+    #: taker − maker(체결 시). 스프레드 포획 + 수수료 delta + 임팩트 + 지연.
+    saving_bps: float
+    #: 미측정 항이 있으면 ``None``.
+    expected_maker_cost_bps: Optional[float]
+    passive_is_cheaper: bool
+    #: 이 비교가 여전히 passive 를 지지하는 **대기손실 한계**(bps). 미측정이면 ``None``.
+    wait_loss_budget_bps: Optional[float]
+    unmeasured_terms: Tuple[str, ...]
+    #: 수락 시 고정할 단위수량당 quote 가격 거리 = budget_bps * 결정 시점 mid / 10_000.
+    #: None = 미측정 또는 p=1(유한한 잔량 예산 없음). 이후 호가·통계로 재계산하지 않는다.
+    wait_loss_budget_quote: Optional[float] = None
+
+    @property
+    def passive_is_not_worse(self) -> bool:
+        """동률 허용 판정 — ``PASSIVE_PREFERRED`` 선언만 이 완화를 쓴다(설계 §④ tie-break)."""
+        return (
+            self.expected_maker_cost_bps is not None
+            and self.expected_maker_cost_bps <= self.taker_cost_bps
+        )
+
+    @property
+    def basis(self) -> Tuple[str, ...]:
+        """census 용 항별 문자열 — 미측정은 값이 아니라 ``unmeasured`` 로 남는다."""
+        rows = [
+            f"taker_cost_bps={self.taker_cost_bps:.4f}",
+            f"maker_filled_cost_bps={self.maker_filled_cost_bps:.4f}",
+            f"saving_bps={self.saving_bps:.4f}",
+            (
+                "expected_maker_cost_bps=unmeasured"
+                if self.expected_maker_cost_bps is None
+                else f"expected_maker_cost_bps={self.expected_maker_cost_bps:.4f}"
+            ),
+            (
+                "wait_loss_budget_bps=unmeasured"
+                if self.wait_loss_budget_bps is None
+                else f"wait_loss_budget_bps={self.wait_loss_budget_bps:.4f}"
+            ),
+        ]
+        rows.extend(f"unmeasured:{name}" for name in self.unmeasured_terms)
+        return tuple(rows)
+
+
+def compare_entry_execution_cost(
+    *,
+    side: Side,
+    bid_price: float,
+    ask_price: float,
+    limit_price: float,
+    rates: RoundTripCostRates,
+    maker_fee_leg_fraction: float,
+    taker_impact_quote: Optional[float],
+    statistics: Optional[PassiveFillStatistics],
+) -> EntryExecutionCostComparison:
+    """진입 다리의 maker vs taker **총비용**을 결정 시점 mid 기준으로 비교한다 (pure).
+
+    ``rates`` 는 06/04 가 읽는 그 값 계약이고 진입 다리 요율만 경로별로 갈린다
+    (:meth:`RoundTripCostRates.as_maker_entry`) — 두 층이 다른 산술로 같은 거래를 재는
+    이원화가 구조적으로 불가능하다.
+
+    ``taker_impact_quote`` = 04 feasibility 의 book-walk(touch→VWAP) 거리(quote). ``None``
+    이면 임팩트 **미측정**이고 0 으로 둔다 — taker 를 싸게 보이게 하므로 maker 에 불리한
+    쪽(요구된 보수 방향)이다.
+    """
+    mid = (bid_price + ask_price) / 2.0
+    if not math.isfinite(mid) or mid <= 0:
+        raise ValueError("mid price must be finite and positive")
+    taker_price = ask_price if side is Side.LONG else bid_price
+    taker_touch = (
+        taker_price - mid if side is Side.LONG else mid - taker_price
+    )
+    maker_touch = limit_price - mid if side is Side.LONG else mid - limit_price
+    impact = 0.0 if taker_impact_quote is None else max(0.0, float(taker_impact_quote))
+    maker_rates = rates.as_maker_entry(maker_fee_leg_fraction)
+    taker_cost_quote = (
+        taker_touch
+        + entry_leg_cost_quote(side=side, entry_price=taker_price, rates=rates)
+        + impact
+    )
+    maker_cost_quote = maker_touch + entry_leg_cost_quote(
+        side=side, entry_price=limit_price, rates=maker_rates
+    )
+    taker_cost_bps = taker_cost_quote / mid * _BPS_PER_UNIT
+    maker_cost_bps = maker_cost_quote / mid * _BPS_PER_UNIT
+    saving_bps = taker_cost_bps - maker_cost_bps
+
+    unmeasured: Tuple[str, ...] = ()
+    if taker_impact_quote is None:
+        unmeasured += ("taker_impact_quote",)
+    if statistics is None:
+        return EntryExecutionCostComparison(
+            taker_cost_bps=taker_cost_bps,
+            maker_filled_cost_bps=maker_cost_bps,
+            saving_bps=saving_bps,
+            expected_maker_cost_bps=None,
+            passive_is_cheaper=False,
+            wait_loss_budget_bps=None,
+            unmeasured_terms=unmeasured
+            + ("fill_probability", "adverse_selection_bps", "wait_loss_bps"),
+        )
+    p = statistics.fill_probability
+    expected = p * (
+        maker_cost_bps + statistics.adverse_selection_bps
+    ) + (1.0 - p) * (taker_cost_bps + statistics.wait_loss_bps)
+    net_edge = p * (saving_bps - statistics.adverse_selection_bps)
+    # 무차별 한계: 이 이상 기다려서 잃으면 passive 를 고른 전제가 자기 산술로 반증된다.
+    # p == 1 이면 폴백 자체가 관측된 적이 없다는 뜻이므로 한계는 없다(``None``).
+    budget = None if p >= 1.0 else max(0.0, net_edge / (1.0 - p))
+    return EntryExecutionCostComparison(
+        taker_cost_bps=taker_cost_bps,
+        maker_filled_cost_bps=maker_cost_bps,
+        saving_bps=saving_bps,
+        expected_maker_cost_bps=expected,
+        passive_is_cheaper=expected < taker_cost_bps,
+        wait_loss_budget_bps=budget,
+        unmeasured_terms=unmeasured,
+        wait_loss_budget_quote=None if budget is None else budget * (mid / _BPS_PER_UNIT),
+    )
+
+
 __all__ = [
+    "EntryExecutionCostComparison",
+    "PassiveEntrySample",
+    "PassiveFillStatistics",
     "RoundTripCostRates",
+    "compare_entry_execution_cost",
     "entry_leg_cost_quote",
     "exit_leg_cost_quote",
     "min_cost_recovery_reward_fraction",

@@ -8,6 +8,7 @@ import json
 from auto_trade.observe.models import MarketRegime
 from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
+from auto_trade.scenario.models import EntryExecutionPreference
 from auto_trade.scenario.models import AllocationPlan, InvalidationSpec, LegRole, LegSpec, PayoffPlan, PriceBand, ScenarioCandidate, TargetSpec, ThesisPlan, TriggerSpec
 from auto_trade.scenario.models import ThesisKind
 from auto_trade.strategy.models import AnchorKind, Side
@@ -119,7 +120,16 @@ class Scalp3mMeanReversionBlueprint(ScenarioBlueprint):
                 ),
                 allocation_frac=0.65,
                 on_fail="cancel_all_legs",
+                # S12: mark-inside-band 트리거 = "가격이 이 밴드로 와야 유효" — 논지가 밴드 안에서
+                # 살아 있는 동안 유효하므로 지연이 곧 기회 소실이 아니다. 그래서 경로를 **총비용
+                # 비교**에 맡긴다(ADAPTIVE). 실제 maker 선택은 05 resolver 가 그 tick 의 스프레드·
+                # 임팩트·잔여 TTL·원장 실측 체결확률로 판정하고, 측정이 없으면 taker 다
+                # (무조건 maker-first 아님).
+                execution_preference=EntryExecutionPreference.ADAPTIVE,
             ),
+            # S12 집행 성격: closed-bar 확정(reclaim/돌파)이 트리거다 — 확정 순간 시장은 이미 밴드
+            # 밖이고 논지는 그 순간부터 소멸하므로 대기가 곧 기회 소실이다. 그래서 총비용 비교에
+            # 넘기지 않고 ``AGGRESSIVE_REQUIRED``(기본값) 을 유지한다 = resolver 첫 분기에서 taker.
             LegSpec(
                 leg_id="leg2",
                 role=LegRole.LEG2,

@@ -19,6 +19,7 @@ from auto_trade.entry.idempotency import build_entry_intent
 from auto_trade.entry.lifecycle import EntryEvent, EntryEventType, reduce_leg
 from auto_trade.execute.lifecycle import ExecutionStatus
 from auto_trade.execute.queue_model import PassiveTapeState
+from auto_trade.execution_costs import PassiveFillStatistics
 from auto_trade.infra.effect_store import EffectState, SqliteEffectStore
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.risk.models import ReservationState
@@ -865,6 +866,7 @@ def test_passive_accept_idempotent_replay_survives_later_setup_terminal(tmp_path
         accepted_at=row.accepted_at,
         deadline=row.deadline,
         book_frame_id=row.book_frame_id,
+        wait_loss_budget_quote=row.wait_loss_budget_quote,
         state=PassiveTapeState(
             effective_queue_remaining=row.queue_ahead_quantity,
             filled_quantity=0.0,
@@ -934,3 +936,247 @@ def test_terminal_cas_before_taker_fallback_cannot_add_residual_exposure(tmp_pat
     assert projection.cumulative_filled_quantity == 0.0
     assert harness.effect_store.outbox_state(harness.client_order_id) is EffectState.DENIED
     assert _reservation_state(harness.path, _reservation_id(harness)) == "released"
+
+
+# ── S12: 대기 후 재승인 — 폴백 전 총비용 재비교 ─────────────────────────────────────────
+
+
+def _wait_loss_sensitive_statistics():
+    """대기의 무차별 한계가 실현 이탈보다 **좁은** 측정 상태.
+
+    accept 시점 한계 = ``p(절감 − 역선택)/(1 − p)`` = 0.5(24.0085 − 20)/0.5 ≈ 4.0bps 이고
+    측정된 대기손실 1.0bps 가 그보다 작아 passive 가 선택된다. 폴백 시점의 실현 이탈은
+    limit 99.9 -> taker ≈ 100.11 로 ≈ 21bps 라 그 한계를 넘는다.
+    """
+    return PassiveFillStatistics(
+        fill_probability=0.5,
+        adverse_selection_bps=20.0,
+        wait_loss_bps=1.0,
+        sample_count=12,
+    )
+
+
+def test_realized_wait_loss_beyond_the_comparison_budget_refuses_the_fallback(tmp_path):
+    harness = _accept(tmp_path, passive_statistics=_wait_loss_sensitive_statistics())
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id,
+        state=_tape(0.0, cursor=5, seconds=30.0, queue=3.0),
+        coverage_as_of=NOW + timedelta(seconds=125),
+        expected_version=0,
+        terminal_reason="expired",
+    )
+
+    report = harness.pipeline.run_once(NOW + timedelta(seconds=130))
+
+    # 폴백은 거절되고 잔여는 방면된다(같은 만료 조건에서 폴백이 성립하는 경우 =
+    # ``test_expired_zero_fill_falls_back_to_taker_and_fills``). 노출 0, 보호 무장 0.
+    assert report.claim_denied == 1 and report.filled == 0
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection.cumulative_filled_quantity == 0.0
+    assert dict(projection.active_protection_quantities) == {}
+    assert _reservation_state(harness.path, _reservation_id(harness)) == "released"
+
+
+def test_the_route_decision_basis_is_durable_on_the_order_facts(tmp_path):
+    # census: 어느 경로로 갔는지 **그리고 왜**가 주문 사실에 남는다(항별 수치 + 미측정 표기).
+    harness = _accept(tmp_path)
+    with sqlite3.connect(harness.path) as connection:
+        row = connection.execute(
+            "SELECT execution_cost_basis FROM execution_order_facts "
+            "WHERE client_order_id = ?",
+            (harness.client_order_id,),
+        ).fetchone()
+    assert row is not None and row[0]
+    parts = row[0].split(",")
+    # 사유 라벨이 먼저, 그 뒤에 비교의 항별 수치가 온다.
+    assert parts[0] == "passive_preferred_resolved"
+    basis = dict(item.split("=", 1) for item in parts if "=" in item)
+    assert float(basis["taker_cost_bps"]) > float(basis["maker_filled_cost_bps"])
+    assert float(basis["expected_maker_cost_bps"]) < float(basis["taker_cost_bps"])
+    assert float(basis["saving_bps"]) > 0.0
+
+
+@pytest.mark.parametrize("side_name", ["long", "short"])
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("maker_filled", [0.0, 0.4])
+def test_acceptance_budget_survives_market_drift_new_statistics_and_restart(
+    tmp_path, monkeypatch, side_name, restart, maker_filled
+):
+    from auto_trade.entry.idempotency import expected_entry_intent_payload_digest
+    from auto_trade.strategy.models import Side
+    from tests.auto_trade.app.test_entry_execution import (
+        _deep_book, _drift_book, _edge, _short_fill_book, _short_intent,
+    )
+
+    side = Side(side_name)
+    intent = _passive_intent() if side is Side.LONG else replace(
+        _short_intent(), execution_preference=EntryExecutionPreference.PASSIVE_PREFERRED,
+    )
+    intent = replace(intent, payload_digest=expected_entry_intent_payload_digest(intent))
+    moved_at = NOW + timedelta(seconds=128)
+    moved_book = (
+        _drift_book(100.85, moved_at) if side is Side.LONG
+        else _short_fill_book(99.15, moved_at)
+    )
+    harness = _build(
+        tmp_path, intent=intent, edge=_edge(side=side),
+        depth_books=[_deep_book(), _deep_book(), moved_book],
+    )
+    assert harness.pipeline.run_once(NOW).resting == 1
+    accepted = harness.effect_store.read_passive_order(harness.client_order_id)
+    original_budget = accepted.wait_loss_budget_quote
+    assert original_budget is not None and 0 < original_budget < 0.95
+    # Observational, rounded strings are not an authorization source.
+    with sqlite3.connect(harness.path) as connection:
+        connection.execute(
+            "UPDATE execution_order_facts SET execution_cost_basis = ? WHERE client_order_id = ?",
+            ("wait_loss_budget_bps=999999,wait_loss_budget_quote=999999", harness.client_order_id),
+        )
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id,
+        state=_tape(maker_filled, cursor=5, seconds=30.0),
+        coverage_as_of=NOW + timedelta(seconds=125),
+        expected_version=0, terminal_reason="expired",
+    )
+    if restart:
+        harness = _build(
+            tmp_path, intent=intent, edge=_edge(side=side), seed_intent=False,
+            depth_books=[moved_book],
+        )
+    reads = []
+
+    def new_statistics(*args):
+        reads.append(args)
+        return PassiveFillStatistics(0.999, 0.0, 0.0, 100)
+
+    monkeypatch.setattr(harness.pipeline, "_passive_statistics_source", new_statistics)
+    check_budget = harness.pipeline._passive_wait_loss_reason
+    checked = []
+
+    def check_after_protection(*args, **kwargs):
+        projection = harness.effect_store.read_projection(harness.client_order_id)
+        if maker_filled:
+            assert projection.protected_quantity == pytest.approx(maker_filled)
+        checked.append(True)
+        return check_budget(*args, **kwargs)
+
+    monkeypatch.setattr(harness.pipeline, "_passive_wait_loss_reason", check_after_protection)
+    report = harness.pipeline.run_once(NOW + timedelta(seconds=130))
+    assert report.intent_errors == () and report.filled == 0
+    assert checked == [True] and reads == []
+    assert (report.partially_filled if maker_filled else report.claim_denied) == 1
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection.cumulative_filled_quantity == pytest.approx(maker_filled)
+    assert projection.protected_quantity == pytest.approx(maker_filled)
+    row = harness.effect_store.read_passive_order(harness.client_order_id)
+    assert row.wait_loss_budget_quote == original_budget
+    assert _reservation_state(harness.path, _reservation_id(harness)) == (
+        "consumed" if maker_filled else "released"
+    )
+    reason = "passive_wait_loss_exceeded_budget"
+    with sqlite3.connect(harness.path) as connection:
+        assert connection.execute(
+            "SELECT reason FROM effect_outbox WHERE client_order_id = ?",
+            (harness.client_order_id,),
+        ).fetchone()[0] == reason
+        assert connection.execute(
+            "SELECT COUNT(*) FROM shadow_account_fills WHERE client_order_id = ? "
+            "AND liquidity_role = 'taker'", (harness.client_order_id,),
+        ).fetchone()[0] == 0
+    if not maker_filled:
+        assert harness.effect_store.read_binding_telemetry()[-1].reasons == (reason,)
+    assert not harness.scenario_store.read_ready_intents()
+    again = harness.pipeline.run_once(NOW + timedelta(seconds=135))
+    assert again.intent_errors == () and again.filled == 0
+
+
+@pytest.mark.parametrize("missing", ["legacy", "p1"])
+def test_nullable_acceptance_budget_does_not_invent_a_restart_limit(tmp_path, missing):
+    from tests.auto_trade.app.test_entry_execution import _MEASURED_PASSIVE_STATISTICS
+
+    statistics = _MEASURED_PASSIVE_STATISTICS
+    if missing == "p1":
+        statistics = replace(statistics, fill_probability=1.0)
+    harness = _accept(tmp_path, passive_statistics=statistics)
+    if missing == "legacy":
+        with sqlite3.connect(harness.path) as connection:
+            connection.execute(
+                "UPDATE passive_order_projections SET wait_loss_budget_quote = NULL "
+                "WHERE client_order_id = ?", (harness.client_order_id,),
+            )
+    assert harness.effect_store.read_passive_order(harness.client_order_id).wait_loss_budget_quote is None
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id, state=_tape(0.0, cursor=5, seconds=30.0),
+        coverage_as_of=NOW + timedelta(seconds=125), expected_version=0,
+        terminal_reason="expired",
+    )
+    reborn = _build(
+        tmp_path, intent=_passive_intent(), seed_intent=False,
+        passive_statistics=_wait_loss_sensitive_statistics(),
+    )
+    report = reborn.pipeline.run_once(NOW + timedelta(seconds=130))
+    assert report.intent_errors == () and report.filled == 1
+    assert reborn.effect_store.read_passive_order(harness.client_order_id).wait_loss_budget_quote is None
+
+
+def test_review_exact_drift_case_uses_original_quote_budget_without_fresh_statistics(tmp_path):
+    from auto_trade.execution_costs import compare_entry_execution_cost
+    from tests.auto_trade.app.test_entry_execution import _MEASURED_PASSIVE_STATISTICS
+
+    harness = _accept(tmp_path)
+    row = harness.effect_store.read_passive_order(harness.client_order_id)
+    taker_price = 101.11011
+    widened = compare_entry_execution_cost(
+        side=harness.intent.side, bid_price=100.9, ask_price=101.1,
+        limit_price=row.limit_price, rates=harness.pipeline._limits.cost_rates,
+        maker_fee_leg_fraction=harness.pipeline._maker_fee_rate,
+        taker_impact_quote=taker_price - 101.1,
+        statistics=_MEASURED_PASSIVE_STATISTICS,
+    )
+    realized_bps = (taker_price - row.limit_price) / row.limit_price * 10000.0
+    assert row.wait_loss_budget_quote == pytest.approx(88.034002 * 100.0 / 10000.0)
+    assert widened.wait_loss_budget_bps == pytest.approx(487.364378, rel=1e-8)
+    assert realized_bps == pytest.approx(121.132132, rel=1e-8)
+    assert realized_bps < widened.wait_loss_budget_bps  # The former moving-budget test admitted it.
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id, state=_tape(0.0, cursor=5, seconds=30.0),
+        coverage_as_of=NOW + timedelta(seconds=125), expected_version=0,
+        terminal_reason="expired",
+    )
+    calls = []
+
+    def newly_expired_cohort_is_unmeasured(*args):
+        calls.append(args)
+        return None  # Current expired order has no fallback observation yet.
+
+    harness.pipeline._passive_statistics_source = newly_expired_cohort_is_unmeasured
+    terminal = harness.effect_store.read_passive_order(harness.client_order_id)
+    assert harness.pipeline._passive_wait_loss_reason(
+        harness.intent, terminal, taker_price,
+    ) == "passive_wait_loss_exceeded_budget"
+    assert calls == []
+
+
+@pytest.mark.parametrize("side_name", ["long", "short"])
+@pytest.mark.parametrize(
+    "budget,drift,denied",
+    [(0.0, 0.0, False), (0.0, 0.01, True), (0.25, 0.25, False),
+     (0.25, 0.26, True), (0.25, -0.5, False), (None, 2.0, False)],
+)
+def test_fixed_quote_budget_direction_zero_equality_and_missing_semantics(
+    tmp_path, side_name, budget, drift, denied
+):
+    from auto_trade.strategy.models import Side
+    from tests.auto_trade.app.test_entry_execution import _short_intent
+
+    harness = _accept(tmp_path)
+    side = Side(side_name)
+    intent = harness.intent if side is Side.LONG else _short_intent()
+    row = replace(
+        harness.effect_store.read_passive_order(harness.client_order_id),
+        side=side, limit_price=100.0, wait_loss_budget_quote=budget,
+    )
+    taker_price = row.limit_price + (drift if side is Side.LONG else -drift)
+    assert harness.pipeline._passive_wait_loss_reason(intent, row, taker_price) == (
+        "passive_wait_loss_exceeded_budget" if denied else None
+    )

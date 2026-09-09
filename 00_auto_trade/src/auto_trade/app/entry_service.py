@@ -389,6 +389,23 @@ class EntryPreparationService:
                 if passive
                 else EntryExecutionRoute.TAKER
             ),
+            # S12 census (§3-O 소비자 배선): 이 주문이 왜 이 경로인가를 주문 사실에 찍는다 —
+            # resolver 사유(하드 거절 라벨 또는 비교 결과) + 비교가 실제로 돌았다면 그 항별
+            # 수치·미측정 표기. taker 로 간 비교도 남아야 "언제 maker 가 졌나"를 셀 수 있고,
+            # 하드 거절 사유도 남아야 "왜 비교조차 안 했나"를 셀 수 있다. ``None`` plan(ADD
+            # 레인·관리 주문)은 빈 문자열 = 저장 NULL.
+            execution_cost_basis=(
+                ""
+                if execution_plan is None
+                else ",".join(
+                    tuple(execution_plan.reasons)
+                    + (
+                        ()
+                        if execution_plan.comparison is None
+                        else execution_plan.comparison.basis
+                    )
+                )
+            ),
         )
         try:
             outcome = self._effect_store.prepare(order, reservation)

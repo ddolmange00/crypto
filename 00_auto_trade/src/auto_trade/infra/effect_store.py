@@ -14,6 +14,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
+from auto_trade.execution_costs import PassiveEntrySample
 from auto_trade.execute.approval import (
     ApprovalConflict,
     ApprovalContext,
@@ -200,6 +201,8 @@ class PassiveOrderRow:
     conflict_target_aggregate_id: int | None = None
     cancel_requested_at: datetime | None = None
     cancel_reason: str | None = None
+    #: Immutable acceptance budget in quote price distance per unit. Legacy/unmeasured/p=1 = None.
+    wait_loss_budget_quote: float | None = None
 
 
 #: Effect-outbox states that PROVE an order was actually CLAIMED at the venue (as opposed to merely
@@ -1204,7 +1207,8 @@ class SqliteEffectStore:
                     reference_price REAL,
                     feasibility_digest TEXT,
                     allocation_version TEXT,
-                    distribution_digest TEXT
+                    distribution_digest TEXT,
+                    execution_cost_basis TEXT
                 );
                 CREATE TABLE IF NOT EXISTS post_risk_dispositions (
                     semantic_digest TEXT PRIMARY KEY,
@@ -1286,6 +1290,14 @@ class SqliteEffectStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_shadow_fills_unsealed
                     ON shadow_account_fills (visible_at) WHERE visible_at IS NULL;
+                -- S12: ``passive_entry_execution_samples`` 가 종결 maker 주문마다 같은
+                -- client_order_id 의 taker 폴백 체결을 찾는다. 이 인덱스가 없으면 그 조인이
+                -- 행마다 전체 체결 원장을 훑어 P x F 가 되고, 그것을 **진입 tick 마다** 한다
+                -- (원장은 계속 자란다 = 시간이 갈수록 느려지는 결정 경로). ``client_order_id``
+                -- 는 최초 CREATE TABLE 부터 있던 컬럼이라 마이그레이션 순서 의존이 없다
+                -- (close_reason 인덱스가 부팅사고를 낸 그 함정과 다르다).
+                CREATE INDEX IF NOT EXISTS idx_shadow_fills_client_order
+                    ON shadow_account_fills (client_order_id, liquidity_role, observed_at);
                 CREATE TABLE IF NOT EXISTS binding_telemetry (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     cell_key TEXT NOT NULL,
@@ -1430,6 +1442,8 @@ class SqliteEffectStore:
                     coverage_as_of TEXT NOT NULL,
                     working INTEGER NOT NULL,
                     terminal_reason TEXT,
+                    terminal_available_at TEXT,
+                    terminal_visible_at REAL,
                     version INTEGER NOT NULL,
                     coverage_state TEXT NOT NULL DEFAULT 'ok',
                     conflict_kind TEXT,
@@ -1437,7 +1451,8 @@ class SqliteEffectStore:
                     conflict_observed_aggregate_id INTEGER,
                     conflict_target_aggregate_id INTEGER,
                     cancel_requested_at TEXT,
-                    cancel_reason TEXT
+                    cancel_reason TEXT,
+                    wait_loss_budget_quote REAL
                 );
                 -- Operator requests are immutable commands. Runtime lanes apply them only while
                 -- holding the normal effect-outbox fence; the outcome is committed with the
@@ -1582,6 +1597,9 @@ class SqliteEffectStore:
                     ("conflict_target_aggregate_id", "INTEGER"),
                     ("cancel_requested_at", "TEXT"),
                     ("cancel_reason", "TEXT"),
+                    ("terminal_available_at", "TEXT"),
+                    ("terminal_visible_at", "REAL"),
+                    ("wait_loss_budget_quote", "REAL"),
                 ):
                     if column not in passive_columns:
                         connection.execute(
@@ -1678,6 +1696,13 @@ class SqliteEffectStore:
                     # the reader reports as "no binding recorded", never as "verified".
                     ("allocation_version", "TEXT"),
                     ("distribution_digest", "TEXT"),
+                    # S12: 이 주문이 maker/taker 중 어느 쪽으로 갔는지 **그리고 왜**(항별 수치와
+                    # 미측정 표기). 05 총비용 비교의 산출을 그대로 찍어 census 가 "어떤 시장
+                    # 상태에서 어느 경로가 이겼나"를 SQL 로 셀 수 있게 한다. 관측 전용이라 어떤
+                    # digest 에도 들어가지 않고(=저장 digest 전부 byte-identical) 재현 비교에도
+                    # 쓰이지 않는다 — 같은 주문을 재생해도 그때의 북은 다른 값이기 때문이다.
+                    # 레거시/비교 없이 끝난 주문(하드 거절·관리 주문)은 NULL 로 남는다.
+                    ("execution_cost_basis", "TEXT"),
                 ):
                     if name not in fact_columns:
                         connection.execute(
@@ -2213,11 +2238,13 @@ class SqliteEffectStore:
         deadline: datetime,
         book_frame_id: str,
         state: "PassiveTapeState",
+        wait_loss_budget_quote: float | None = None,
     ) -> bool:
         """Resting maker 진입의 durable accept — 멱등(같은 payload 재시도 = no-op False).
 
         같은 ``client_order_id`` 에 **다른** payload 는 crash-replay 분기라 ValueError
-        (outbox 의 payload_digest 충돌 계약과 같은 도리). 최초 삽입만 True."""
+        (outbox 의 payload_digest 충돌 계약과 같은 도리). 숫자형 wait 예산도 수락 payload 의
+        일부이며, None(legacy/미측정/p=1)을 0 이나 현재 통계로 백필하지 않는다. 최초 삽입만 True."""
         client_order_id = client_order_id.strip()
         if not client_order_id:
             raise ValueError("client_order_id must be non-empty")
@@ -2227,6 +2254,13 @@ class SqliteEffectStore:
             raise ValueError("requested_quantity must be finite and positive")
         if not math.isfinite(limit_price) or limit_price <= 0:
             raise ValueError("limit_price must be finite and positive")
+        if wait_loss_budget_quote is not None and (
+            isinstance(wait_loss_budget_quote, bool)
+            or not isinstance(wait_loss_budget_quote, (int, float))
+            or not math.isfinite(wait_loss_budget_quote)
+            or wait_loss_budget_quote < 0
+        ):
+            raise ValueError("wait_loss_budget_quote must be finite and non-negative")
         for name, value in (("accepted_at", accepted_at), ("deadline", deadline)):
             if value.tzinfo is None or value.utcoffset() is None:
                 raise ValueError(f"{name} must be timezone-aware")
@@ -2256,6 +2290,7 @@ class SqliteEffectStore:
             1,
             None,
             0,
+            wait_loss_budget_quote,
         )
         connection = self._connect()
         try:
@@ -2273,6 +2308,7 @@ class SqliteEffectStore:
                     and existing["accepted_at"] == values[5]
                     and existing["deadline"] == values[6]
                     and existing["book_frame_id"] == values[7]
+                    and existing["wait_loss_budget_quote"] == wait_loss_budget_quote
                 )
                 connection.execute("COMMIT")
                 if not same:
@@ -2294,8 +2330,8 @@ class SqliteEffectStore:
                     queue_ahead_quantity, effective_queue_remaining,
                     cumulative_filled_quantity, worst_markout_bps,
                     last_aggregate_id, last_event_time, coverage_as_of,
-                    working, terminal_reason, version
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    working, terminal_reason, version, wait_loss_budget_quote
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 values,
             )
@@ -2350,6 +2386,11 @@ class SqliteEffectStore:
                 else datetime.fromisoformat(row["cancel_requested_at"])
             ),
             cancel_reason=row["cancel_reason"],
+            wait_loss_budget_quote=(
+                None
+                if "wait_loss_budget_quote" not in row.keys() or row["wait_loss_budget_quote"] is None
+                else float(row["wait_loss_budget_quote"])
+            ),
         )
 
     def read_passive_order(self, client_order_id: str) -> "PassiveOrderRow | None":
@@ -2361,6 +2402,102 @@ class SqliteEffectStore:
         if row is None:
             return None
         return self._passive_row(row)
+
+    def passive_entry_execution_samples(
+        self, symbol: str, *, as_of: datetime
+    ) -> tuple[PassiveEntrySample, ...]:
+        """종결된 maker 진입 주문의 **원장 사실**(S12 총비용 비교의 유일한 maker 항 원천).
+
+        한 행 = 종결(``working=0``)된 passive 주문 하나. 체결분은 그 행 자신이 갖고 있고
+        (``cumulative_filled_quantity`` · ``worst_markout_bps``), 만료 뒤 taker 로 넘어간
+        폴백 체결가는 **같은 client_order_id 의 taker 체결**에서 온다(폴백은 새 주문을 만들지
+        않는다 — 같은 logical plan). 그 둘의 조인이 곧 "기다려서 얼마를 아꼈고 얼마를 잃었나"다.
+
+        🔴 PIT: 결정 입력이므로 지식 시계를 **양쪽 다** 자른다 — passive 행은
+        ``coverage_as_of <= as_of``와 종결 상태를 기록한 ``terminal_available_at <= as_of``를
+        함께 확인한다. 과거 tape를 늦게 받은 사실을 coverage 시각으로 소급하지 않는다.
+        폴백 체결은 ``observed_at``과 ``available_at`` 모두 잘라낸다. 알려진 종결 기록시각이
+        없는 legacy 행·복구 중인 행·불완전 tape를 포기한 행은 비용 표본으로 사용하지 않는다.
+
+        추정·평균·하한은 여기 없다(순수 소비자 = ``learn.effective_n.passive_fill_statistics``).
+        """
+        normalized = symbol.strip().upper()
+        if not normalized:
+            raise ValueError("symbol must be non-empty")
+        if as_of.tzinfo is None or as_of.utcoffset() is None:
+            raise ValueError("as_of must be timezone-aware")
+        cut = as_of.astimezone(timezone.utc).isoformat()
+
+        def utc_instant(value: str | None) -> str | None:
+            # Fill writers may preserve an aware non-UTC offset. SQLite text order is not
+            # instant order; julianday also rounds sub-millisecond boundaries. Preserve exact
+            # Python datetime precision and leave unknown/naive knowledge unavailable.
+            if value is None:
+                return None
+            try:
+                instant = datetime.fromisoformat(value)
+            except (TypeError, ValueError):
+                return None
+            if instant.tzinfo is None or instant.utcoffset() is None:
+                return None
+            return instant.astimezone(timezone.utc).isoformat()
+
+        with self._connect() as connection:
+            connection.create_function("passive_utc_instant", 1, utc_instant, deterministic=True)
+            self._seal_effect_transition_visibility(connection)
+            rows = connection.execute(
+                """
+                SELECT p.client_order_id AS client_order_id,
+                       p.side AS side,
+                       p.requested_quantity AS requested_quantity,
+                       p.cumulative_filled_quantity AS filled_quantity,
+                       p.limit_price AS limit_price,
+                       p.worst_markout_bps AS worst_markout_bps,
+                       (
+                           SELECT f.price FROM shadow_account_fills f
+                           WHERE f.client_order_id = p.client_order_id
+                             AND f.liquidity_role = 'taker'
+                             AND passive_utc_instant(f.available_at) <= ?
+                             AND passive_utc_instant(f.observed_at) <= ?
+                             AND f.visible_at IS NOT NULL AND f.visible_at <= ?
+                           ORDER BY passive_utc_instant(f.observed_at) ASC, f.event_id ASC
+                           LIMIT 1
+                       ) AS fallback_taker_price
+                FROM passive_order_projections p
+                WHERE p.symbol = ? AND p.working = 0 AND p.coverage_state = 'ok'
+                  AND passive_utc_instant(p.coverage_as_of) <= ?
+                  AND passive_utc_instant(p.terminal_available_at) <= ?
+                  AND p.terminal_visible_at IS NOT NULL AND p.terminal_visible_at <= ?
+                ORDER BY p.accepted_at ASC, p.client_order_id ASC
+                """,
+                (cut, cut, as_of.timestamp(), normalized, cut, cut, as_of.timestamp()),
+            ).fetchall()
+        return tuple(
+            PassiveEntrySample(
+                client_order_id=row["client_order_id"],
+                side=Side(row["side"]),
+                requested_quantity=float(row["requested_quantity"]),
+                filled_quantity=float(row["filled_quantity"]),
+                limit_price=float(row["limit_price"]),
+                worst_markout_bps=(
+                    None
+                    if row["worst_markout_bps"] is None
+                    else float(row["worst_markout_bps"])
+                ),
+                fallback_taker_price=(
+                    None
+                    if row["fallback_taker_price"] is None
+                    else float(row["fallback_taker_price"])
+                ),
+            )
+            for row in rows
+        )
+
+    def _passive_terminal_knowledge_at(self) -> str:
+        instant = self._knowledge_clock()
+        if instant.tzinfo is None or instant.utcoffset() is None:
+            raise ValueError("knowledge_clock must return a timezone-aware datetime")
+        return instant.astimezone(timezone.utc).isoformat()
 
     def working_passive_orders(self) -> tuple["PassiveOrderRow", ...]:
         """collector 의 전진 대상 전수 — working=1 인 passive 주문 행 (accept 순서 안정 정렬)."""
@@ -3202,7 +3339,8 @@ class SqliteEffectStore:
                     conflict_expected_aggregate_id = NULL,
                     conflict_observed_aggregate_id = NULL,
                     conflict_target_aggregate_id = NULL,
-                    working = ?, terminal_reason = ?, version = ?
+                    working = ?, terminal_reason = ?, terminal_available_at = ?,
+                    terminal_visible_at = NULL, version = ?
                 WHERE client_order_id = ? AND version = ? AND coverage_state = ?
                 """,
                 (
@@ -3212,6 +3350,8 @@ class SqliteEffectStore:
                         if authority_rejected
                         else row["proof_terminal_reason"]
                     ),
+                    self._passive_terminal_knowledge_at()
+                    if terminal_recovery or authority_rejected else None,
                     next_version, row["client_order_id"], int(row["version"]),
                     expected_recovering,
                 ),
@@ -3241,6 +3381,7 @@ class SqliteEffectStore:
                 ),
             )
             connection.execute("COMMIT")
+            self._seal_after_commit(connection, "finalize_passive_conflict_recovery")
             return True
         except Exception:
             if connection.in_transaction:
@@ -3741,6 +3882,8 @@ class SqliteEffectStore:
                     coverage_as_of = ?,
                     working = ?,
                     terminal_reason = ?,
+                    terminal_available_at = ?,
+                    terminal_visible_at = NULL,
                     version = version + 1
                 WHERE client_order_id = ? AND version = ?
                 """,
@@ -3757,11 +3900,14 @@ class SqliteEffectStore:
                     coverage_as_of.astimezone(timezone.utc).isoformat(),
                     0 if terminal_reason is not None else 1,
                     terminal_reason,
+                    self._passive_terminal_knowledge_at() if terminal_reason is not None else None,
                     client_order_id.strip(),
                     expected_version,
                 ),
             ).rowcount
             connection.execute("COMMIT")
+            if updated and terminal_reason is not None:
+                self._seal_after_commit(connection, "advance_passive_order")
             return updated == 1
         except Exception:
             if connection.in_transaction:
@@ -3835,16 +3981,20 @@ class SqliteEffectStore:
                 UPDATE passive_order_projections SET
                     working = 0,
                     terminal_reason = ?,
+                    terminal_available_at = ?,
                     version = version + 1
                 WHERE client_order_id = ? AND version = ? AND working = 1
                 """,
                 (
                     f"canceled:{latched_reason}",
+                    self._passive_terminal_knowledge_at(),
                     client_order_id.strip(),
                     expected_version,
                 ),
             ).rowcount
             connection.execute("COMMIT")
+            if updated:
+                self._seal_after_commit(connection, "cancel_passive_order")
             return updated == 1
         except Exception:
             if connection.in_transaction:
@@ -5718,43 +5868,71 @@ class SqliteEffectStore:
         """
         if self._read_only:
             return
-        visible_at = self._knowledge_clock()
-        if visible_at.tzinfo is None or visible_at.utcoffset() is None:
-            raise ValueError("knowledge_clock must return a timezone-aware datetime")
-        connection.execute(
-            "UPDATE effect_transitions_v1 "
-            "SET visible_at = MAX(?, available_at, written_at) WHERE visible_at IS NULL",
-            (visible_at.timestamp(),),
-        )
-        fill_rows = connection.execute(
-            "SELECT event_id, available_at FROM shadow_account_fills WHERE visible_at IS NULL"
-        ).fetchall()
-        for row in fill_rows:
-            source_available = (
-                visible_at
-                if row["available_at"] is None
-                else datetime.fromisoformat(row["available_at"])
-            )
+        # Acquire the write fence BEFORE reading the clock. A sealer that timestamps before
+        # waiting for another writer can otherwise backdate that writer's later COMMIT.
+        if connection.in_transaction:
+            raise RuntimeError("visibility sealing requires a committed source transaction")
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            visible_at = self._knowledge_clock()
+            if visible_at.tzinfo is None or visible_at.utcoffset() is None:
+                raise ValueError("knowledge_clock must return a timezone-aware datetime")
             connection.execute(
-                "UPDATE shadow_account_fills SET visible_at = ? WHERE event_id = ?",
-                (max(visible_at, source_available).timestamp(), row["event_id"]),
+                "UPDATE effect_transitions_v1 "
+                "SET visible_at = MAX(?, available_at, written_at) WHERE visible_at IS NULL",
+                (visible_at.timestamp(),),
             )
-        revision_rows = connection.execute(
-            "SELECT revision_id, available_at, written_at "
-            "FROM shadow_fill_economics_revisions_v1 WHERE visible_at IS NULL"
-        ).fetchall()
-        for row in revision_rows:
-            source_available = datetime.fromisoformat(row["available_at"])
-            source_written = datetime.fromisoformat(row["written_at"])
-            connection.execute(
-                "UPDATE shadow_fill_economics_revisions_v1 SET visible_at = ? "
-                "WHERE revision_id = ?",
-                (
-                    max(visible_at, source_available, source_written).timestamp(),
-                    row["revision_id"],
-                ),
-            )
-        connection.commit()
+            fill_rows = connection.execute(
+                "SELECT event_id, available_at FROM shadow_account_fills WHERE visible_at IS NULL"
+            ).fetchall()
+            for row in fill_rows:
+                source_available = (
+                    visible_at
+                    if row["available_at"] is None
+                    else datetime.fromisoformat(row["available_at"])
+                )
+                connection.execute(
+                    "UPDATE shadow_account_fills SET visible_at = ? WHERE event_id = ?",
+                    (max(visible_at, source_available).timestamp(), row["event_id"]),
+                )
+            revision_rows = connection.execute(
+                "SELECT revision_id, available_at, written_at "
+                "FROM shadow_fill_economics_revisions_v1 WHERE visible_at IS NULL"
+            ).fetchall()
+            for row in revision_rows:
+                source_available = datetime.fromisoformat(row["available_at"])
+                source_written = datetime.fromisoformat(row["written_at"])
+                connection.execute(
+                    "UPDATE shadow_fill_economics_revisions_v1 SET visible_at = ? "
+                    "WHERE revision_id = ?",
+                    (
+                        max(visible_at, source_available, source_written).timestamp(),
+                        row["revision_id"],
+                    ),
+                )
+            # A terminal tape watermark is an event boundary, not proof that its state was
+            # visible before the source transaction committed. Match the existing fill/transition
+            # post-commit seal; legacy rows without a recorded knowledge time stay unknown.
+            terminal_rows = connection.execute(
+                "SELECT client_order_id, terminal_available_at, coverage_as_of "
+                "FROM passive_order_projections WHERE working = 0 AND coverage_state = 'ok' "
+                "AND terminal_available_at IS NOT NULL AND terminal_visible_at IS NULL"
+            ).fetchall()
+            for row in terminal_rows:
+                connection.execute(
+                    "UPDATE passive_order_projections SET terminal_visible_at = ? "
+                    "WHERE client_order_id = ? AND terminal_visible_at IS NULL",
+                    (
+                        max(visible_at, datetime.fromisoformat(row["terminal_available_at"]),
+                            datetime.fromisoformat(row["coverage_as_of"])).timestamp(),
+                        row["client_order_id"],
+                    ),
+                )
+            connection.commit()
+        except Exception:
+            if connection.in_transaction:
+                connection.rollback()
+            raise
 
     @property
     def capture_source_path(self) -> str:
@@ -10642,6 +10820,8 @@ class SqliteEffectStore:
         allocation_values = (
             order.allocation_version or None,
             order.distribution_digest or None,
+            # S12 census: 05 총비용 비교의 항별 근거(빈 문자열 = 비교가 없었던 주문 -> NULL).
+            order.execution_cost_basis or None,
         )
         existing = connection.execute(
             "SELECT * FROM execution_order_facts WHERE client_order_id = ?",
@@ -10663,8 +10843,8 @@ class SqliteEffectStore:
                     planned_add_leg_id, source_decision_id, source_intent_id,
                     source_intent_digest, source_approval_id, source_reservation_id,
                     approved_at, prepared_at, reference_price, feasibility_digest,
-                    allocation_version, distribution_digest
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    allocation_version, distribution_digest, execution_cost_basis
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 values
                 + (planned_add_leg_id,)

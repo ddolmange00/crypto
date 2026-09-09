@@ -1,7 +1,7 @@
 ---
 type: design
 status: active
-updated: 2026-07-16
+updated: 2026-09-09
 component: 07_execute
 tags: [crypto, flow_v3, goal, execute, shadow, exactly_once]
 authority: final-form Goal
@@ -114,6 +114,62 @@ order query, trade/fill query를 이용해 terminal proof가 생길 때까지 �
 - risk-increasing fill delta가 생길 때마다 보호수량을 최신 exchange/shadow position과 맞춘다.
 - `protected_qty < open_qty` 동안 같은 symbol의 신규 risk increase와 add를 차단한다.
 - late fill, cancel/fill race, reconnect replay도 같은 규칙을 적용한다.
+
+### 3.6 집행 경로 선택 = 총비용 비교 (S12, 2026-09-09)
+
+maker/taker 는 **선언이 아니라 계산**으로 갈린다. 04 는 leg 단위로 성격만 선언하고
+(`LegSpec.execution_preference`), 05 의 순수 resolver 가 그 tick 의 좌표로 판정한다.
+
+**1단계 — 하드 거절(비용으로 뒤집히지 않는다).** `AGGRESSIVE_REQUIRED` 선언 · 호가 퇴화 ·
+잔여 intent TTL ≤ passive 대기 예산 · 스프레드 하한 미달 · post-only join 이 반대편 교차.
+어느 하나라도 참이면 즉시 taker다. **무조건 maker-first 는 이 순서로 구조상 불가능하다.**
+
+**2단계 — 총비용 비교**(`execution_costs.compare_entry_execution_cost`, 벤치마크 = 결정
+시점 mid):
+
+```text
+E[cost_taker] = (반대편 터치 − mid) + 진입다리 수수료·지연 + book-walk 임팩트
+E[cost_maker] = p·[(limit − mid) + maker 수수료 + 역선택]
+              + (1 − p)·[E[cost_taker] + 대기손실]
+passive  ⟺  p·(절감 − 역선택) > (1 − p)·대기손실
+```
+
+`RoundTripCostRates` 가 **진입 다리 요율만** 경로 인지형이다(청산 다리는 언제나 taker —
+보호 STOP/TP 는 시장가). 그래서 04 목표 하한과 06 승인이 읽는 값 계약이 갈라지지 않는다.
+
+**경험적 비용 추정과 미측정.** maker 항은 원장
+(`learn.effective_n.passive_fill_statistics` ← `SqliteEffectStore.passive_entry_execution_samples`)
+에서만 읽는다. p는 수량 체결률, AS는 체결량 가중, wait는 잔량 가중이다. 양의 노출에서 필요한
+비용 하나라도 누락되면 `None`이다. 기존 최소 7건은 운영상 하한이며 독립성·오류확률·추정 정밀도를
+보증하지 않는다. 비교 불가 시 taker 유지가 maker의 통계적 열위를 뜻하지 않는다.
+
+표본은 tape coverage·종결 지식시각·종결 COMMIT 가시성을 함께 확인한다. fallback 체결도
+observed/available/visible 시각을 모두 확인한다. UTC 변환 후 정확한 시각으로 비교하고,
+가시성은 쓰기 잠금을 얻은 뒤 시계를 읽어 봉인한다. legacy 미측정 시각은 소급하지 않는다.
+
+**06 승인은 여전히 taker 요율로 가격을 매긴다**(의도된 보수): PASSIVE_THEN_TAKER 승인은
+"만료 시 잔여를 taker 로 채울 권한"을 포함하므로, 승인 시점에 maker 요율로 손익분기를 낮추면
+폴백으로 끝난 거래가 갚지 못할 목표를 통과시킨다.
+
+**대기 후 재검증.** resting 중 re-join은 없고 폴백은 1회다. 최초 비교의 무차별 한계
+(`p(절감 − 역선택)/(1 − p)`)를 결정 시점 mid로 quote 가격 거리로 환산해 acceptance에 영속한다.
+재시작·호가 이동·새 통계가 이 예산을 넓히지 않는다. 실제 불리 가격 거리가 한계를 넘으면 기존
+정산 경로로 잔여를 놓고 `passive_wait_loss_exceeded_budget`을 원장에 남긴다. 기존 체결분의 보호는
+유지한다. legacy/미측정/p=1의 `None`은 이 예산 검사만 생략하며 다른 허가·위험 검사를 면제하지 않는다.
+
+**S12 잔여:** 초기 maker 표본 생성 경로가 없어 taker만 반복되는 순환을 해소해야 한다.
+현재 worst markout은 전량 체결 후 수집이 종료돼 poll 배치에 종속된다. 체결 종료와 측정 완료를
+분리한 표본 생산 계약·maker 재생/A/B가 끝나기 전 S12 전체 완료로 판단하지 않는다. wait도 최초
+taker 기준값이 없는 legacy에서는 스프레드를 포함한 상한 대용치이며 정확한 대기 손실은 아니다.
+
+**census.** 경로를 정한 항별 근거는 `execution_order_facts.execution_cost_basis` 에 관측
+전용으로 남는다(어떤 digest 에도 들어가지 않는다 — 같은 승인을 재생해도 그때의 북은 다르다).
+taker 로 간 비교도 함께 남아 "언제 maker 가 졌나"를 셀 수 있다.
+
+**선언 표(2026-09-09).** mark-inside-band 트리거 9종(BM2·BM3·L1·L2·L4 leg1·RF1·RF3·RF4·RF6)
+= `ADAPTIVE`. closed-reclaim/돌파 10종 + 모든 ADD rung = `AGGRESSIVE_REQUIRED`(확정 순간
+시장이 이미 밴드 밖이라 대기가 곧 기회 소실). 분기 축은 트리거 semantics 이고 strategy_id 도
+전역 플래그도 아니다.
 
 ## 4. Shadow 체결 현실성
 

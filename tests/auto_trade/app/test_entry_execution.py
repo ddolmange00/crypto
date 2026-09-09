@@ -21,6 +21,7 @@ from auto_trade.app.entry_service import EntryPreparationService, _client_order_
 from auto_trade.entry.idempotency import build_entry_intent
 from auto_trade.entry.idempotency import expected_entry_intent_payload_digest
 from auto_trade.entry.lifecycle import EntryEvent, EntryEventType, LegState, reduce_leg
+from auto_trade.execution_costs import PassiveFillStatistics
 from auto_trade.execute.lifecycle import ExecutionStatus
 from auto_trade.infra.effect_store import (
     EffectState,
@@ -64,6 +65,15 @@ _LATENCY_ADVERSE_MOVE_BPS = 1.0
 #: 원장과 같은 함수로 만들고, 그 방언(``scenario:leg:symbol:side``)을 리터럴로 잠근다.
 _ENTRY_POSITION_ID = position_identity("scenario-1", "leg1", "BTCUSDT", "long")
 assert _ENTRY_POSITION_ID == "scenario-1:leg1:BTCUSDT:long"
+#: S12: "원장이 이미 이만큼 측정했다"는 상태. 픽스처 호가(99.9/100.1)·요율에서 총비용 비교가
+#: passive 를 고르는 지점이며, 어떤 값도 프로덕션 기본값이 아니다(프로덕션은 이 세 수를 원장
+#: 에서만 얻는다). 표본 수는 유도된 하한(ceil(log2(1/α)) = 7)을 넘긴다.
+_MEASURED_PASSIVE_STATISTICS = PassiveFillStatistics(
+    fill_probability=0.8,
+    adverse_selection_bps=2.0,
+    wait_loss_bps=5.0,
+    sample_count=12,
+)
 
 
 # ── fakes ──
@@ -521,6 +531,14 @@ def _build(
     # made, so the live binding EQUALS the intent's own stamp and the re-check finds no drift.
     # A test that wants drift publishes a different one (see ``_reallocation_verdict``).
     allocation_binding_reader=None,
+    # S12: 05 resolver 의 총비용 비교가 읽는 maker 항(원장 실측). 프로덕션은 effect store 의
+    # 종결 passive 주문에서 이 값을 만들고(``passive_entry_execution_samples`` ->
+    # ``passive_fill_statistics``), 표본이 유도된 하한 미만이면 ``None`` = 미측정 = taker 다.
+    # 이 하니스의 store 는 매번 새로 만들어져 표본이 0 이므로, **경로 기계**(수명주기·부분체결·
+    # fallback)를 검증하는 테스트는 "이미 측정된 상태"를 명시 주입한다 — 판정 자체의 계약은
+    # ``tests/auto_trade/entry/test_execution_policy.py`` 가 잠근다.
+    # ``None`` 을 넘기면 소스 미주입 = 미측정 = taker(=AGGRESSIVE_REQUIRED 기본 로스터와 동일).
+    passive_statistics=_MEASURED_PASSIVE_STATISTICS,
 ):
     path = tmp_path / "entry-exec.sqlite3"
     intent = _intent() if intent is None else intent
@@ -570,6 +588,11 @@ def _build(
         ),
         taker_fee_rate=_TAKER_FEE_RATE,
         latency_adverse_move_bps=_LATENCY_ADVERSE_MOVE_BPS,
+        passive_statistics_source=(
+            None
+            if passive_statistics is None
+            else (lambda symbol, as_of: passive_statistics)
+        ),
         **(
             {}
             if passive_max_wait_seconds is None

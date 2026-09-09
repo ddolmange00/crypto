@@ -1,0 +1,381 @@
+# S12 — 총비용 기반 maker/taker 배선 (V2 rebuild 슬라이스 12)
+
+- 일시: 2026-09-09 (KST) · 브랜치 `feature/v2-rebuild` · 착수 HEAD `6990bde8`(clean)
+- 계약: `01_flow_V3/DESIGN_V2_REBUILD.md` §7 집행(S12)·§11 S12 행 · 사전 지도 =
+  `01_flow_V3/07_execute/research.md` "2026-09-08 — S12 사전 지도"
+- 커밋 없음(지시). 봇·`./ctl`·`data/auto_trade_runtime/**`·`config/runtime_tuning.json`·`.env` 무접촉.
+- 동시 작업자 경계 준수: `P/replay/**`·`P/levels/**`·`P/observe/builder.py`(S06) ·
+  `P/learn/paired_block.py`(S10) 는 **읽기만** 했다 — 작업트리에서 그 파일들이 M 으로 보이는 것은
+  타 작업자의 편집이며 이 슬라이스의 diff 가 아니다.
+
+---
+
+## (1) 비용 모델 축·주입 지점
+
+**경로 인지형 요율 (`P/execution_costs.py`).** `RoundTripCostRates` 에 진입 다리 전용 축
+`entry_fee_leg_fraction: Optional[float] = None` 을 추가했다. `None` = 진입도 `fee_leg_fraction`
+(taker) = **기존 전 소비자 byte-identical**. 청산 다리는 손대지 않았다(보호 STOP/TP 는 시장가
+taker 라 경로가 갈리지 않는다). 진입 배수 두 개(`entry_multiplier`·`entry_credit_multiplier`)만
+새 `entry_fee_leg_rate` 를 읽는다.
+
+`RoundTripCostRates.as_maker_entry(maker_fee)` = 같은 거래를 maker 진입으로 다시 읽는 변환.
+수수료가 maker 로 바뀌는 것에 더해 **진입 lambda 가 0** 이 된다(`entry_latency_realized=True`) —
+resting 지정가는 선언된 가격에서만 체결되므로 "결정→집행 사이 불리한 mid 이동"이라는 lambda 의
+정의가 성립하지 않고, 섀도우도 maker 체결을 전량 `limit_price` 로 기록한다
+(`app/entry_execution._record_passive_delta`).
+
+**maker 요율의 주입 경로(이원화 0).** `app/fees.resolve_maker_fee` → `FeeInjectedStores.maker_fee_rate`
+→ `app/bootstrap` → `EntryExecutionPipeline(maker_fee_rate=...)` → 총비용 비교. 이 인자는 이미
+존재했고(슬라이스 C 의 passive delta 수수료), S12 는 **같은 값**을 판정에도 쓴다 — 새 요율 상수·
+새 env·새 다이얼 0.
+
+**06 승인의 요율은 taker 로 남겼다(의도적 보수 — 리터럴 지시와의 차이를 여기 명시한다).**
+사전 지도가 지목한 `bootstrap.py` 의 `round_trip_fee_fraction = fee_stores.taker_fee_rate * 2.0`
+는 그대로다. 이유: `PASSIVE_THEN_TAKER` 승인은 "만료 시 잔여를 taker 로 채울 권한"까지 포함한
+승인이므로(계약 13), 승인 시점에 손익분기를 maker 요율로 낮추면 **폴백으로 끝난 거래가 갚지 못할
+목표**를 통과시킨다. 청산 다리는 어차피 taker 이므로 왕복 합에서 바뀔 수 있는 것은 진입 다리뿐이고,
+그 진입 다리의 경로는 승인 시점에 확정되지 않는다. 04 소비자
+(`scenario/geometry_primitives/structural_target.cost_rates`)와 06(`risk/models.RiskLimits.cost_rates`)
+은 같은 값 계약을 계속 공유한다(둘 다 `entry_fee_leg_fraction` 미선언 = taker) — 이원화 0.
+maker 요율을 `RiskLimits` 에 **넣지 않은** 것도 같은 이유다: 소비자 없는 필드는 배선이 아니라
+장식이다(§3-O).
+
+## (2) maker 항 추정기 · 표본 하한 유도 · 현 원장 표본 수(실측)
+
+**원재료 판독 (`P/infra/effect_store.py`).**
+`SqliteEffectStore.passive_entry_execution_samples(symbol, *, as_of) -> tuple[PassiveEntrySample, ...]`.
+종결(`working=0`) passive 주문 한 건 = 한 표본이며, 그 행이 체결분(`cumulative_filled_quantity`·
+`worst_markout_bps`)을 갖고, 만료 뒤 폴백 taker 체결가는 **같은 client_order_id 의 taker 체결**에서
+조인한다(폴백은 새 주문을 만들지 않는다). PIT 컷 2중: passive 행 `coverage_as_of <= as_of`,
+폴백 체결 `available_at IS NOT NULL AND available_at <= as_of`(NULL 제외 = 보수).
+조인 비용 가드로 `idx_shadow_fills_client_order (client_order_id, liquidity_role, observed_at)` 추가
+— 없으면 종결 주문마다 전체 체결 원장을 훑어 진입 tick 이 원장 크기에 비례해 느려진다.
+
+**추정 (`P/learn/effective_n.py`, 순수).**
+`passive_fill_statistics(samples, *, alpha=DEFAULT_ALPHA) -> PassiveFillStatistics | None`
+
+- `fill_probability` = 수량 가중 `sum(filled) / sum(requested)` — 비교식의 p 정의가 "maker 로
+  채워질 기대 비중"이므로 건수 비율이 아니라 수량 비율이 그 정의다.
+- `adverse_selection_bps` = 체결 주문의 `max(0, -worst_markout_bps)` 평균. **`worst_markout_bps` 는
+  생산만 되고 소비자가 0 이던 값이고 여기가 그 첫 소비자다**(§3-O 배선 완결).
+- `wait_loss_bps` = 폴백 taker 체결가와 limit 의 불리 거리 평균. *정직 표기: 폴백이 어차피 냈을
+  스프레드를 포함한 **상한**이다(결정 시점 반대편 터치가 passive 행에 없어 분리 불가). 상한 =
+  maker 에 불리 = 요구된 보수 방향.*
+
+**표본 하한 = `minimum_passive_sample_count(alpha) = ceil(log2(1/alpha))`** — 상수 선택이 아니라
+이항 해상도에서 유도했고, `learn.paired_block.minimum_sign_resolution_days` 와 **같은 유도**라
+그 함수를 그대로 부른다(하한을 두 벌 쓰지 않는다). 귀무(체결 여부가 동전) 하에서 n 건이 전부 같은
+결과일 확률 `0.5^n <= alpha`. alpha = 0.0125(단계당 오류예산) → **7 건**.
+
+**fail-closed 3중**: 표본 < 하한 · 체결이 있는데 markout 관측 0 · 미체결이 있는데 폴백 관측 0 →
+어느 하나라도 참이면 `None`(= 미측정 = taker). 값을 지어내 채우는 경로 없음.
+
+**현 원장 실측(2026-09-09, `data/auto_trade_runtime/runtime.sqlite3` 사본에 read-only 조회):**
+
+| 표 | 건수 |
+|---|---|
+| `passive_order_projections` 전체 / 종결 | **0 / 0** |
+| `worst_markout_bps IS NOT NULL` | **0** |
+| `shadow_account_fills` 전체 / taker / maker | 143 / 143 / **0** |
+| `execution_order_facts` | 510 |
+
+→ **현재 maker 항은 전량 미측정이고, 따라서 오늘 배선된 총비용 비교는 라이브에서 전부 taker 를
+낸다.** 계약대로의 거동이며, 그 결과인 부트스트랩 공백은 (10) 에 적었다.
+
+## (3) resolver 결정 표 · durable 근거 필드
+
+`P/entry/execution_policy.py` — 5분기 표 → **하드 거절 6 + 총비용 비교**.
+
+| # | 단계 | 조건 | 결과 | `comparison` |
+|---|---|---|---|---|
+| 1 | 하드 | `AGGRESSIVE_REQUIRED` | TAKER `aggressive_required` | `None` |
+| 2 | 하드 | 호가 비유한/비양수/교차 | TAKER `quote_unusable` | `None` |
+| 3 | 하드 | passive 예산 비정상 | TAKER `passive_wait_unconfigured` | `None` |
+| 4 | 하드 | 잔여 intent TTL <= 대기 예산 | TAKER `ttl_shorter_than_passive_wait` | `None` |
+| 5 | 하드 | 스프레드 < 하한 | TAKER `spread_below_passive_floor` | `None` |
+| 6 | 하드 | post-only join 이 반대편 교차 | TAKER `post_only_would_cross` | `None` |
+| 7 | 비교 | 비용 입력 미주입 | TAKER `cost_inputs_unavailable` | `None` |
+| 8 | 비교 | maker 항 미측정 | TAKER `passive_terms_unmeasured` | 값 있음(미측정 표기) |
+| 9 | 비교 | `E[cost_maker] >= E[cost_taker]` | TAKER `taker_cost_cheaper` | 값 있음 |
+| 10 | 비교 | `E[cost_maker] < E[cost_taker]` (`PASSIVE_PREFERRED` 는 `<=`) | PASSIVE_THEN_TAKER | 값 있음 |
+
+**무조건 maker-first 는 1번 분기가 구조적으로 막는다.** 하드 거절은 비용으로 뒤집히지 않고, 그
+경우 비교는 **수행되지 않는다**(테스트가 `comparison is None` 으로 잠금). 소멸 속도 축은 4번
+(잔여 TTL)과 무기 선언이지 strategy_id 가 아니다.
+
+비교식(`execution_costs.compare_entry_execution_cost`, 벤치마크 = 결정 시점 mid):
+
+```
+E[cost_taker] = (반대편 터치 - mid) + 진입다리 수수료·지연 + book-walk 임팩트
+E[cost_maker] = p*[(limit - mid) + maker 수수료 + 역선택] + (1 - p)*[E[cost_taker] + 대기손실]
+passive  <=>  p*(절감 - 역선택) > (1 - p)*대기손실
+```
+
+미측정 항의 방향은 언제나 maker 에 불리하다: maker 3항이 없으면 판정 자체를 내지 않고(taker),
+taker 임팩트가 없으면 0 으로 둔다(taker 를 싸게 보이게).
+
+**durable 근거** = `execution_order_facts.execution_cost_basis`(신규 컬럼, additive migration).
+resolver 사유 라벨 + 비교 항별 수치 + `unmeasured:<항>` 표기를 이어 붙인다. **어떤 digest 에도
+들어가지 않는다**(관측 전용 — 같은 승인을 재생해도 그때의 북은 다른 값이라 digest 재료가 되면
+재현이 깨진다). `ApprovedOrder.execution_cost_basis` 도 payload digest 필드 밖이라 **저장된
+digest 전부 byte-identical**. taker 로 간 비교도 남으므로 "언제 maker 가 졌나"를 SQL 로 셀 수 있다.
+
+## (4) 무기 선언 표
+
+분기 축은 **트리거 커널**(`mark_inside_band_evaluator` vs `new_closed_reclaim_evaluator`)이다 —
+패밀리도 strategy_id 도 아니다(사전 지도 §2: family 로 나누면 오분류).
+
+**ADAPTIVE 9 (mark-inside-band leg1 — 논지가 밴드 안에서 살아 있는 동안 유효, 대기가 곧 기회
+소실이 아님):** BM2_vol_contraction_scalp · BM3_day5m_transition_day · L1_fvg_reclaim_day ·
+L2_naked_poc_magnet_scalp · L4_scalp3m_mr_scalp(leg1) · RF1_band_fade_scalp · RF3_crowd_fade_scalp ·
+RF4_funding_fade_scalp · RF6_lsr_flat_funding_scalp.
+(실검증: `grep -rn "execution_preference=EntryExecutionPreference.ADAPTIVE" weapons/*/blueprint.py`
+= 9 파일 9 선언. 각 무기 evaluator 가 `mark_inside_band_evaluator` 임을 파일 단위로 재확인.)
+
+**AGGRESSIVE_REQUIRED 10 유지 + 사유 주석(closed-bar 확정 = 확정 순간 시장이 이미 밴드 밖이라
+대기가 곧 기회 소실):** A_pullback_swing · A5_htf_day_pullback · A6_breakdown_short_swing ·
+BM1_momentum_burst_scalp · L3_trendline_bounce_day · R_gex_reversal_scalp(각 blueprint) ·
+B_breakout_day · C1_topping_reversal_swing · C2_bear_continuation_swing · S_sweep_reversal_swing
+(공용 프리미티브 `scenario/geometry_primitives/{single_leg,pattern_retest}.py` 가 leg 를 만든다).
+추가로 L4 leg2(closed reclaim)와 모든 ADD rung(`geometry_primitives/ladder.py` — ADD 는 설계 §①
+대로 항상 taker)에도 사유 주석을 남겼다.
+
+**digest 영향(정직 표기):** `execution_preference` 는 leg payload · scenario digest v4 ·
+intent digest 재료다(`entry/idempotency.py` · `infra/scenario_store.py`). 따라서 이 9 무기의
+**시나리오/intent digest 는 바뀐다** = "선언이 바뀌면 다른 거래"라는 기존 계약 그대로다. 회귀
+테스트는 리터럴 digest 를 박아 두지 않고 계약(선언이 다르면 digest 가 다르다)만 잠그므로 갱신이
+필요한 테스트는 없었다 — `tests/auto_trade/entry/test_models_idempotency.py`·
+`tests/auto_trade/strategy/test_promoted_parameters.py` 무수정 green((8)).
+
+## (5) 테스트 (a)~(g)
+
+| 요구 | 테스트 | 파일 |
+|---|---|---|
+| (a) maker 절감 < 대기 손실 → taker | `test_wait_loss_above_saving_routes_taker` | `T/entry/test_execution_policy.py` |
+| (b) 스프레드 넓고 TTL 충분·측정 우호 → passive | `test_wide_spread_with_favourable_measurements_routes_passive` | 〃 |
+| (c) 요율 delta 0 → passive 선택 안 됨 | `test_zero_fee_delta_removes_the_passive_choice` | 〃 |
+| (d) 미측정 → taker 유지 | `test_cost_inputs_absent_routes_taker` · `test_unmeasured_maker_terms_route_taker_and_say_so` | 〃 |
+| (e) 같은 트리거·다른 strategy_id → 같은 결정 | `test_resolver_signature_carries_no_strategy_identity`(판정 입력에 전략 식별자 부재를 API 로 잠금) + 기존 `test_adaptive_and_passive_preferred_share_the_policy_table` | 〃 |
+| (f) 수명주기 23건 무수정 green | 기존 23 테스트 전부 무편집 — 파일에 S12 테스트 2건만 **추가**(25 passed). 증거: `git diff --numstat` = **59 insertions, 0 deletions** | `T/app/test_passive_entry_lifecycle.py` |
+| (g) 보호 무장 지연 0 | 보호 경로 무수정 + `test_realized_wait_loss_beyond_the_comparison_budget_refuses_the_fallback`(거절 시 노출 0·활성 보호 0·예약 released) | 〃 |
+
+(c) 는 **같은 운용점에서 요율만 바꿔** 판정이 뒤집히는 형태로 잠갔다: 스프레드 2bps·p 0.6·역선택
+3bps·대기손실 4bps 에서 delta 3bps 면 passive, delta 0 이면 taker. 스프레드 포획만으로는 못 넘는
+지점을 골라 "수수료 축이 판정에 실제로 들어간다"를 증명한다.
+
+추가: 하드 거절 6종이 비교보다 앞선다는 잠금(`test_hard_refusals_precede_the_cost_comparison`),
+동률 tie-break 계약(`test_declaration_only_breaks_the_exact_tie`), 임팩트 실측이 taker 를 비싸게
+만든다(`test_measured_impact_makes_the_taker_leg_more_expensive`), census durable
+(`test_the_route_decision_basis_is_durable_on_the_order_facts`), 추정기 7건
+(`T/learn/test_effective_n.py` — 하한 유도·하한 미달 None·체결/미체결 코호트·markout 부재 None·
+유리 markout 은 0·SHORT 방향), 원장 판독 3건(`T/infra/test_passive_order_projection.py` — 조인·
+PIT 컷·working 행 제외).
+
+**하니스 변경 1건(정직 표기):** `T/app/test_entry_execution.py` 의 `_build` 에
+`passive_statistics=` 인자를 추가하고 기본값으로 "이미 측정된 상태"를 명시 주입했다. 이 하니스의
+store 는 매 테스트 새로 만들어져 표본이 0 이므로, 주입 없이는 **경로 기계**(수명주기·부분체결·
+fallback)를 검증하는 23 테스트가 전부 "미측정 → taker" 로 갈려 검증 대상 자체가 사라진다. 판정
+계약 자체는 `T/entry/test_execution_policy.py` 가 따로 잠근다.
+
+## (6) A/B 결과 (재생 한계 명시)
+
+**A/B 러너를 두 팔로 돌리지 않았다.** 사전 지도 §3 의 MISSING 이 이번 슬라이스에서 실측으로
+재확인됐기 때문이다:
+
+- 리플레이 아카이브에 aggTrades 시리즈가 없고(`P/replay/dataset.py`), 호가는 상수 모델북이다
+  (`P/replay/book_model.py` — 스프레드 1bp 고정). maker 체결을 재생할 tape 자체가 없다.
+- 그래서 리플레이의 `passive_order_projections` 는 구조적으로 0 이고, maker 항은 항상 미측정이며,
+  B 팔(총비용)의 판정은 **전량 taker** 다 = A 팔(현행)과 거래 경로가 동일하다. 같은 창의 일별
+  로그수익 차는 정의상 0 이고, 그것은 "정책 우열"이 아니라 "재생 불가"의 그림자다. paired_block
+  판정을 내면 그 0 을 통계로 포장하게 되므로 내지 않았다.
+
+대신 **단일 팔 리플레이로 비교 판정 분포**를 산출했다(성과 주장 없음).
+
+- 데이터셋 `data/replay/datasets/ETHUSDT_2026-08-02_2026-08-31_02afe139a22d` · step 5m ·
+  warmup 6048 ticks · max 1500 ticks · runs-root = scratchpad(`%TEMP%`) · run_id
+  `replay-93dff92391bf145c` · **`funnel.scan_errors = 0`**(고장이 아니라 측정).
+- 진입 주문 14건 = B_breakout_day 2(AGGRESSIVE 선언 → 비교 없음) · L1 8 · RF3 4(둘 다 ADAPTIVE).
+- ADAPTIVE 12건 중 **7건이 총비용 비교에 도달**(`execution_cost_basis` 기록), 5건은 그 전에 하드
+  거절로 끝났다.
+- **passive 로 갈린 비율 = 0/7 = 0%.** 7건 전부 사유가 같다:
+  `expected_maker_cost_bps=unmeasured` + `unmeasured:fill_probability` ·
+  `unmeasured:adverse_selection_bps` · `unmeasured:wait_loss_bps` — 즉 원장에 종결 passive 표본이
+  0 이라 maker 항이 미측정. `passive_order_projections` 행 수 = 0.
+- 기록된 비교 좌표(모델북이라 두 값만 나온다): `taker_cost_bps ~ 6.50` vs
+  `maker_filled_cost_bps ~ 1.50`(절감 ~5.0bps = 상수 1bp 스프레드의 절반 + 수수료 delta 3bps +
+  lambda 1bp). **이 절감 수치는 모델북의 산물이지 실시장 스프레드가 아니다 — 성과 근거로 쓰지 않는다.**
+- 절차 주의: 이 런은 census 문자열에 resolver 사유 라벨을 앞에 붙이기 **전** 코드로 돌았다.
+  라우팅 로직은 그 뒤 변경이 없고(문자열 조립만 바뀜), 따라서 위 분포는 현재 코드의 분포와 같다.
+
+## (7) 변경 파일
+
+**소스(11):**
+
+- `00_auto_trade/src/auto_trade/execution_costs.py` — 진입 다리 maker/taker 축 · `PassiveEntrySample` ·
+  `PassiveFillStatistics` · `EntryExecutionCostComparison` · `compare_entry_execution_cost`
+- `00_auto_trade/src/auto_trade/entry/execution_policy.py` — resolver 재설계 ·
+  `EntryExecutionCostInputs` · `EntryExecutionPlan.comparison`
+- `00_auto_trade/src/auto_trade/learn/effective_n.py` — `minimum_passive_sample_count` ·
+  `passive_fill_statistics`
+- `00_auto_trade/src/auto_trade/infra/effect_store.py` — `passive_entry_execution_samples` ·
+  `execution_order_facts.execution_cost_basis`(+마이그레이션) · `idx_shadow_fills_client_order`
+- `00_auto_trade/src/auto_trade/execute/models.py` — `ApprovedOrder.execution_cost_basis`(digest 밖)
+- `00_auto_trade/src/auto_trade/app/entry_execution.py` — 비용 입력 조립 · feasibility 를 resolver
+  앞으로(순수 계산이라 거동 중립) · 폴백 전 총비용 재비교
+- `00_auto_trade/src/auto_trade/app/entry_service.py` — 경로 근거를 주문 사실에 기록
+- `00_auto_trade/src/auto_trade/app/bootstrap.py` — 원장 기반 통계 소스 주입(최소 줄)
+- `00_auto_trade/src/auto_trade/scenario/geometry_primitives/{single_leg,pattern_retest,ladder}.py`
+  — 사유 주석만(코드 무변경)
+
+**무기(15 파일, 전부 순수 추가 — `git diff --numstat` 삭제 0):** ADAPTIVE 선언 9(BM2·BM3·L1·L2·
+L4·RF1·RF3·RF4·RF6) · 사유 주석 전용 6(A·A5·A6·BM1·L3·R). L4 leg2 주석은 L4 파일 안이다.
+식별자·다이얼 키 동결 — 바뀐 것은 `execution_preference` 선언 한 줄과 주석뿐이다.
+
+**테스트(5):** `T/entry/test_execution_policy.py` · `T/app/test_entry_execution.py`(하니스 인자) ·
+`T/app/test_passive_entry_lifecycle.py`(추가만) · `T/learn/test_effective_n.py` ·
+`T/infra/test_passive_order_projection.py`
+
+**문서(2):** `01_flow_V3/07_execute/Goal.md` §3.6 신설 · 본 세션결과.
+
+**신규 파일 0 · TODO/placeholder 0 · env 토글 0 · 전역 플래그 0 · 신규 다이얼 0**
+(`P/infra/config.py`·`config/runtime_tuning.example.json` 무수정 — 기존 4 키
+`execution.{taker_fee_rate, maker_fee_rate, latency_adverse_move_bps, passive_*}` 재사용).
+
+## (8) 검증 (요약행 인용)
+
+- 지정 스위트(지시문 명령 그대로): `900 passed in 41.38s`
+- 지정 스위트 + 신규 테스트 파일 2종(`learn/test_effective_n.py` ·
+  `infra/test_passive_order_projection.py`): `928 passed in 54.76s`
+- 전체 `tests/auto_trade`: `6894 passed, 1 skipped in 911.96s (0:15:11)` — 최종 코드로 한 번 더
+  독립 재실행: `6894 passed, 1 skipped in 880.17s (0:14:40)`(동일 통과 수, flake 0)
+  (참고: 작업트리에 S06·S10 의 동시 편집·신규 테스트가 함께 있으므로 이 총계는 이 슬라이스
+  단독 수가 아니다. 이 슬라이스가 더한 테스트는 (5) 의 목록이다.)
+- 구간 확인(최종 코드 기준): `tests/auto_trade/app` `1040 passed in 377.32s (0:06:17)` ·
+  `tests/auto_trade/infra tests/auto_trade/learn` `1156 passed, 1 skipped in 84.90s (0:01:24)`
+- `python scripts/diagnostics/safety_invariant_check.py` → `safety invariant check: PASS`
+- `python scripts/diagnostics/prompt_drift_audit.py` → `prompt drift audit: PASS`
+
+## (9) A+ 5개 자기채점
+
+| # | 기준 | 판정 |
+|---|---|---|
+| 1 | 같은 창 A/B `paired_block` 판정 제출 | **미달** — 두 팔 실험을 돌리지 않았다. 근거(리플레이가 maker 체결을 재생 못 함)를 (6) 에 명시하고 대안(단일 팔 판정 분포 0/7)으로 대체했다. 성과 주장 0. |
+| 2 | 경로 차이는 선언 + `confirmed_beyond_band` 로만, 전역 플래그·strategy_id 분기 0 | **충족** — resolver 시그니처에 전략 식별자 부재(테스트 잠금), 신규 env·플래그 0, 선언은 `weapons/<id>/blueprint.py` 뿐. |
+| 3 | 비용 대칭 반례 3건(a·b·c) | **충족** — 3건 모두 단위 테스트. |
+| 4 | 부분체결·TTL 반례 보존 + 보호 무장 지연 0 | **충족** — 수명주기 23건 무수정 green, 보호 경로 무수정. |
+| 5 | 정직성 잠금(발명 상수 금지) | **충족** — maker 3항은 원장에서만 오고 미측정이면 `None`, 하한은 alpha 에서 유도, `unmeasured:<항>` 이 durable 로 남는다. 새 상수 0. |
+
+## (10) 미해결
+
+1. **maker 레인 부트스트랩 공백(가장 중요).** 현 원장의 종결 passive 주문 = 0 이고, 통계가 없으면
+   passive 가 선택되지 않으므로 **표본이 스스로 생기지 않는다**(닫힌 고리). 필요한 것은 기능
+   철회가 아니라 **구현**이다: 과거 taker 진입 각각에 대해 "같은 순간 같은 편 터치에 걸었다면
+   tape 가 우리를 채웠는가"를 X7 큐 모델로 사후 재생하는 **반사실 체결 census**. 이 호스트에서
+   실현 가능한 근거 = passive tape collector 가 이미 REST `/fapi/v1/aggTrades` 를 쓴다
+   (`app/passive_tape.py`; WS 는 이 호스트에서 aggTrade 프레임 0 — memory 실측). 비용 = 그
+   엔드포인트의 weight 예산(현재는 working maker 가 있을 때만 폴링). **S12 범위 밖이라 별도
+   슬라이스로 올린다.**
+2. **`wait_loss_bps` 는 상한이다.** 결정 시점의 반대편 터치가 passive 행에 저장되지 않아 "대기 중
+   이탈"과 "폴백이 어차피 냈을 스프레드"를 분리할 수 없다. 분리하려면 accept 시 그 터치를 행에
+   남기면 된다(1 컬럼). 현재는 maker 에 불리한 방향이라 안전하지만 보수 편향의 크기는 **미측정**.
+3. **통계 조건화 축이 심볼뿐이다.** 트리거 종류(`confirmed_beyond_band`)별 조건화는 passive 행에
+   그 축이 없어 못 했다. 소멸 속도는 선언·TTL 게이트가 이미 나누므로 판정은 성립하지만, 체결확률이
+   트리거별로 다르다면 지금 추정은 그 평균이다(미측정).
+4. **폴백 대기손실 게이트의 발화율 미측정.** `passive_wait_loss_exceeded_budget` 은 통계가 있을
+   때만 발화하고(fail-open — 진입을 없애는 게이트라 그 방향으로 뒀다) 현재 통계가 0 이라 라이브
+   발화율은 0 이다. 표본이 쌓인 뒤 과차단 여부를 `effect_outbox.reason` census 로 재봐야 한다.
+5. **모델-독립 검수 미수행.** 이 슬라이스는 `self-reviewed, no cross-model` 이다(codex/grok 미호출).
+   review_priority 영역(entry·risk·execute)이 바뀌었으므로 교차 검수를 권고한다.
+
+
+## (11) Codex 인수·GPT Web 검수 및 교정 (2026-09-09)
+
+원 작성자의 (0)~(10)은 당시 기록이다. 위의 `self-reviewed, no cross-model`, 비용 추정·PIT·
+폴백 설명 중 이 절과 충돌하는 내용은 아래 교정이 대체한다. 원 구현 32개 tracked 파일과 세션
+기록을 인수했으며 기존 변경을 버리지 않았다.
+
+### 실행 계약과 역할
+
+목적은 S12를 완료로 가정하는 것이 아니라 미검수 구현의 실제 오류를 재현·보완하는 것이다.
+`execution_costs` → `entry/execution_policy` → `entry_service` → `entry_execution` →
+`effect_store`의 단일 경로를 유지한다. 검증은 순수 함수와 임시 SQLite/리플레이 경로만 사용했다.
+
+- Popper(researcher): dirty 소유와 코드·테스트·원 세션의 실행 연결을 매핑.
+- Socrates(code-reviewer): 원장 시점·COMMIT·동시 작성·폴백·보호 경로 REFUTE.
+- Dalton(worker): 경험 통계와 최초 폴백 예산·거절 사유 보완. lead가 코드와 검증 결과를 재대조.
+- lead(Codex): 시점 반례와 공유 가시성 봉인 경쟁을 실제 실패로 재현하고 보완, 통합/검증/보드 반영.
+- [GPT Web 실제 검수](https://chatgpt.com/c/6aa14f3a-7300-83e9-a91e-2b793db490d2): 제공된 비용식과
+  표본 정의를 검수, 7m18s 응답. API 브리지의 native `chatgpt-web/*` 모델 호출은 런타임에서 거절돼
+  로그인된 웹 화면을 사용했다. Codex/GPT Web은 동일 계열이므로 모델 독립 검수로 과장하지 않는다.
+- 로컬 Gemma4:12b: 이미 로딩된 모델로 시점 계약/실제 함수 발췌를 검토했다. 첫 기존 CLI 호출은
+  빈 응답으로 유효 검수가 아니었다. `reasoning_effort=none` 호출은 계약 내 반례 없다고 답했고,
+  코드 응답은 주로 구조 설명이라 포괄적 sign-off로 사용하지 않았다. 외부 credential 전송 없음.
+
+### 확인·반영한 결함
+
+| 항목 | 재현과 반영 |
+|---|---|
+| S0 시간대 문자열 비교 | 같은 순간 KST 조회가 미래 terminal/fallback을 포함하고 UTC−7은 알려진 표본을 누락. UTC instant 정규화로 교정. 마이크로초 정밀도 유지. |
+| S0 늦게 수신한 과거 tape | coverage는 3분, 실제 종결 기록은 10분인데 5분 조회에 포함. `terminal_available_at`을 별도로 저장. |
+| S0 COMMIT 전 지식·미봉인 fill | terminal과 fallback 모두 실제 `visible_at` cutoff가 필요. nullable `terminal_visible_at` + 기존 post-commit sealer 재사용, readonly 미봉인 제외·crash 후 늦은 시각 봉인·legacy 소급 금지. |
+| S0 다른 writer의 늦은 COMMIT | writer B가 잠금을 쥐고 있을 때 A가 11초를 읽고 기다림 → B 12초 COMMIT → A가 B를 11초로 봉인. 두 SQLite 연결/Event 반례가 실제 실패. 공유 sealer가 `BEGIN IMMEDIATE` 획득 **후** 시각을 읽고 하나의 트랜잭션으로 봉인하도록 교정, 실패 시 rollback. |
+| S1 가중치 불일치 | p만 수량 가중이고 AS/wait는 주문 단순평균. AS는 체결량, wait는 잔량 가중으로 교정. 주문 분할·합산 항등식 검사. |
+| S1 누락 비용의 부분 제외 | 하나의 valid 값만 있어도 나머지 누락 행을 건너뜀. 양의 노출의 비용이 하나라도 누락·비유한이면 통계 전체 `None`. 수량 clamp도 제거. |
+| S1 최초 예산 확대·자기 표본 오염 | 현재 호가·통계로 과거 limit의 예산을 다시 계산하면 이탈이 커질수록 한계가 커지고, 방금 만료된 자기 주문의 wait 누락이 검사 자체를 해제. 최초 비교를 quote 가격 거리로 환산해 acceptance에 영속하고 그대로 소비. |
+| S2 거절 이유 소실 | 비용 거절이 `None`이 되어 `passive_expired` 등으로 덮임. 기존 terminal 정산에 구체적 거절 사유를 전달. |
+| 통계적 확신 표현 | 최소 7건은 경험 점추정의 운영상 하한이다. 부호검정 alpha·독립성·비용 추정 정밀도 보증이라는 설명을 제거. |
+
+GPT Web 반례를 코드에서 재검증했다: T=10/M=0, 큰 주문 q188/f94/AS20 + 작은 6개 q2/f1/AS0은
+기대비용 **6.429 → 14.4bps**로 maker 선택이 뒤집힌다. 같은 수량에서 큰 주문 wait0, 작은 6개
+wait30은 **17.857 → 5.9bps**다. 기존 상한 대용치를 유지하면서 가중치만 교정한 결과다.
+
+### 이번 세션의 실행 증거
+
+- 최초 교차 스위트 **110 passed in 9.93s**.
+- UTC/KST/UTC−7 반례: 수정 전 **2 failed, 1 passed**, 실제 미래 표본 반환 확인.
+- 늦은 terminal/offset fill 반례: 수정 전 **2 failed, 1 passed**.
+- writer 경쟁 반례: 수정 전 **1 failed**(11.5초 조회가 12초 COMMIT 표본 반환).
+- 공유 봉인 교정 후 `tests/auto_trade/infra/test_passive_order_projection.py` +
+  `tests/auto_trade/infra/test_effect_store.py`: **120 passed in 9.51s**.
+- passive conflict/기존 생애 경로: **56 passed in 8.30s**(예산 보완 전 시점 검증).
+- 통계·최초 예산·거절 사유 최종 표적 회귀: 생애/원장/통계/집행 정책/진입 실행 **262 passed in
+  18.96s**. worker가 해당 소스·테스트 9파일의 실행 전후 hash 동일성을 확인했고 lead가 변경을
+  읽었다. 작성자 외 Socrates의 최종 재검수에서는 이 수정 범위의 새 결함이 발견되지 않았다
+  (`PROVISIONAL`; 아래 markout 문제는 잔여 S1이며 전체 S12 완료 판정이 아니다).
+- 안전 정적 검사와 prompt drift 검사: 각각 **PASS**. 전체 회귀 결과는 아래 후속 검증 기록이 소유한다.
+
+### 아직 완료하지 않은 계약
+
+초기 maker 표본 0 → taker만 선택 → 표본 0의 순환, maker 재생/A·B, 최초 taker 기준값을 저장하지
+않은 wait 상한 대용치, trigger 조건화는 남아 있다. 추가 S1: 전량 체결 후 collector가 종료되어
+같은 tape의 markout이 poll 배치 경계에 따라 0/−100bps로 갈린다(기존 `test_passive_fill.py`의
+동일 배치 반례와 실제 collector 종료 경로). 체결 종료와 고정된 측정 완료를 분리한 공통 표본
+생산 계약 및 분할 불변성 검증이 필요하다. 이 때문에 **S12 전체는 진행 중**이며 maker 경로의
+성과·부트스트랩 완료·운영 반영을 주장하지 않는다. 본 교정에서 실계좌·주문/서명 경로는 없다.
+
+## (12) 최종 통합 검증 및 현재 커서 (2026-09-09)
+
+최종 작성자를 모두 종료하고 S06·S10·S12 통합 트리를 고정해 실행했다.
+
+```powershell
+& '.\.venv-win\Scripts\python.exe' -B -X utf8 -u -m pytest -o addopts='' -q -p no:cacheprovider --basetemp "$env:TEMP\crypto-v2-full-20260909" tests/auto_trade tests/test_crypto_desk.py tests/test_daily_self_review.py
+```
+
+**7194 passed, 1 skipped in 629.60s (0:10:29), exit 0.** 구현·테스트 645파일의 실행 전후
+SHA256을 비교해 변경·추가·삭제 모두 0을 확인했다. 파일별 hash 지도의 canonical digest는
+`4f44436e5721ef14363a8c6cc3af349a4413cddab89d15b321f221b7acfb7a6f`다.
+원 로그와 지도는 `%TEMP%/crypto-v2-handoff-review-20260909/`의 `full-pytest.log`,
+`full-source-before.json`, `full-source-after.json`, `full-source-comparison.json`에 있다.
+
+후속 `git diff --check`에서 테스트 파일 EOF 빈 줄 1개를 발견해 제거했다. Python AST 동일성을
+확인했고 최종 `test_passive_order_projection.py`를 재실행해 **34 passed in 4.44s**를 얻었다.
+실행 코드의 행동 변경은 없다.
+
+- `python -B scripts/diagnostics/safety_invariant_check.py --paths 00_auto_trade/src/auto_trade --skip-env-keys`: **PASS**.
+- `python -B scripts/diagnostics/prompt_drift_audit.py`: **PASS**.
+- 전체 검증 동안 봇/collector를 시작하거나 재기동하지 않았으며 실행 원장·운영 설정을 변경하지 않았다.
+
+PHASE·CHECKLIST·중앙 PLAN·소유 layer plan을 같은 증거로 동기화했다. 현재 완료 단위는 기존
+S06·S10·S12 구현의 인수·결함 교정·통합 회귀이며 세 슬라이스 전체 완료가 아니다. 다음 구현
+커서는 `07_execute/plan.md`의 S12 공통 표본 생산/측정 완료 계약이다. S10의 미측정 R 단위
+계수와 S06의 나머지 가속은 각 소유 plan에 유지한다.

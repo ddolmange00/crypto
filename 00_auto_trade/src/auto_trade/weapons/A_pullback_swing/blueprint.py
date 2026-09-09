@@ -161,6 +161,9 @@ class PullbackSwingBlueprint(ScenarioBlueprint):
         # structural_invalidation 14 — 타이머가 실제 논제 검증을 388:1로 앞질러 죽였다.
         expires_at = None
 
+        # S12 집행 성격: closed-bar 확정(reclaim/돌파)이 트리거다 — 확정 순간 시장은 이미 밴드
+        # 밖이고 논지는 그 순간부터 소멸하므로 대기가 곧 기회 소실이다. 그래서 총비용 비교에
+        # 넘기지 않고 ``AGGRESSIVE_REQUIRED``(기본값) 을 유지한다 = resolver 첫 분기에서 taker.
         leg = LegSpec(
             leg_id="leg1",
             role=LegRole.LEG1,

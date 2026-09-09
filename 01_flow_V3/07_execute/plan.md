@@ -248,3 +248,22 @@ defer: PROTECT-after-partial 수량 계약(08 TIGHTEN/배선 슬라이스 — pl
 - same-bar 모호성 = stop-first(보수) 확정. gap-through = through price 체결(보수) 확정.
 - **(검수 확정 2026-07-17) TP 체결가 = trigger clamp**: 양 렌즈 수렴 — TP 갭/아웃라이어 프린트의 through 체결은 유리 편향(net-R 상향 → 졸업 게이트 낙관 오염). stop=through(불리=보수) 유지, **TP=trigger 고정**(windfall 선취 금지 — 실측에서 나타나면 보너스이지 시뮬이 미리 계상 금지). §X4b "gap-through=보수" 문구는 stop 한정으로 정정.
 - **X9 배선 필수 계약(latent lock)**: ①ProtectivePositionSnapshot = durable positions fold와 동일 트랜잭션 유도(수량 이중 진실원 — 동시 reduce 시 청산 소실 방지) ②MARK_PRICE 실트리거는 mark 스트림 배선 슬라이스에서(첫 틱 REJECTED terminal 잔존 — 현 생산자 0이라 무해) ③부분보호(08 TIGHTEN) 도입 시 protected=max(active) 집계 재설계(sum 아님 — 과소집계 phantom debt 방지).
+
+
+## V2 rebuild S12 인수 계약 (2026-09-09)
+
+- [x] 총비용 비교: 수량 체결률·체결량 가중 AS·잔량 가중 wait를 같은 경험식으로 조립. 비용 누락은 미측정. 7건은 신뢰도 보증이 아니다.
+- [x] PIT: 종결 tape coverage와 실제 지식/COMMIT 가시성, fallback 세 시계를 모두 확인. legacy 미측정 시각 소급 금지.
+- [x] 폴백: 결정 당시 한계를 영속하고 현재 가격으로 한계를 넓히지 않음. 거절 이유는 원장에 보존.
+- [ ] 초기 maker 표본 생성·poll 경계에 독립적인 markout·maker 재생/A·B. 전체 S12 완료 전에 처리.
+- 근거/검수/실행 결과: [S12 세션](../../pipeline/results/session_20260909_s12_total_cost_execution.md).
+
+다음 구현은 **진입 방식 선택과 비용 표본 생산을 분리하는 공통 계약**부터 잇는다. 현재
+`app/passive_tape.py:128`은 working 주문만 조회하고 `:365`는 전량 체결 시 폴링을 종료한다.
+`execute/queue_model.py`는 같은 배치의 후속 프린트까지 markout에 반영하므로 측정 완료 시각을
+체결 종결과 분리해야 한다. 결정 당시 book·수량·TTL → 고정 측정 지평의 tape/coverage →
+출처·실측/모델링 구분·지식/가시성 시각이 있는 표본 → 비용 통계/리플레이가 일반 경로다.
+기존 `learn/counterfactual.py:1`의 학습 전용 평면은 그 소비자 경계를 유지한다. 현재 archive
+등록(`replay/dataset.py:163`)에는 aggTrades가 없으므로 필요한 tape의 생산·보존·재생 계약도
+함께 확인한다. 검증 기준은 동일 tape의 한 번/여러 번 poll 결과 일치, 체결 후 즉시 보호 유지,
+중복·재시작·누락 coverage·미래 tape 변조, maker 표본 0에서의 표본 생산, 같은 창 maker/taker A/B다.

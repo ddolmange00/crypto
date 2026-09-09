@@ -20,6 +20,7 @@ from auto_trade.scenario.geometry_primitives.structural_target import (
     target_reward_fraction,
 )
 from auto_trade.scenario.models import (
+    EntryExecutionPreference,
     AllocationPlan,
     InvalidationSpec,
     LegRole,
@@ -155,6 +156,12 @@ class BandFadeReversionBlueprint(ScenarioBlueprint):
                 ),
                 allocation_frac=1.0,
                 on_fail="cancel_all_legs",
+                # S12: mark-inside-band 트리거 = "가격이 이 밴드로 와야 유효" — 논지가 밴드 안에서
+                # 살아 있는 동안 유효하므로 지연이 곧 기회 소실이 아니다. 그래서 경로를 **총비용
+                # 비교**에 맡긴다(ADAPTIVE). 실제 maker 선택은 05 resolver 가 그 tick 의 스프레드·
+                # 임팩트·잔여 TTL·원장 실측 체결확률로 판정하고, 측정이 없으면 taker 다
+                # (무조건 maker-first 아님).
+                execution_preference=EntryExecutionPreference.ADAPTIVE,
             ),
         )
         claim = "a closed-bar band-edge rejection fades back into the range toward its mean or nearest structure"

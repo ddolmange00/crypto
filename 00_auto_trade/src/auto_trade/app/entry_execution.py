@@ -81,7 +81,7 @@ import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum
-from typing import Optional, Protocol, Tuple
+from typing import Callable, Optional, Protocol, Tuple
 
 from auto_trade.app.entry_service import (
     EntryPreparationAction,
@@ -94,10 +94,14 @@ from auto_trade.app.ports import PortfolioSnapshotPort
 from auto_trade.entry.execution_policy import (
     DEFAULT_PASSIVE_MAX_WAIT_SECONDS,
     DEFAULT_PASSIVE_MIN_SPREAD_BPS,
+    EntryExecutionCostInputs,
     EntryExecutionPlan,
     EntryExecutionRoute,
     entry_region_verdict,
     resolve_entry_execution,
+)
+from auto_trade.execution_costs import (
+    PassiveFillStatistics,
 )
 from auto_trade.entry.lifecycle import EntryEventType, LegState
 from auto_trade.entry.models import EntryIntent, target_near_edge
@@ -169,8 +173,9 @@ from auto_trade.risk.economic_geometry import (
     sizing_risk_per_unit,
     solve_economic_geometry,
 )
+from auto_trade.scenario.feasibility import FeasibilityQuality
 from auto_trade.scenario.feasibility_builder import build_execution_feasibility
-from auto_trade.scenario.models import LegRole
+from auto_trade.scenario.models import EntryExecutionPreference, LegRole
 from auto_trade.strategy.models import Side
 
 logger = logging.getLogger(__name__)
@@ -425,6 +430,14 @@ class EntryExecutionPipeline:
         # 한다. 기본값은 fees.py 의 문서화된 VIP0 maker 요율(consumer-side default 규약) —
         # bootstrap 은 config-resolve 값으로 덮는다.
         maker_fee_rate: float = 0.0002,
+        # S12: 총비용 비교의 maker 항(체결확률·역선택·대기손실)을 **원장에서** 읽어 오는
+        # 소스. ``(symbol, now) -> PassiveFillStatistics | None`` 이고 ``None`` 은 표본
+        # 미달(=미측정)이라 그 tick 의 판정은 taker 다. 주입식인 이유는 resolver 를 순수하게
+        # 유지하기 위해서다 — 이 파이프라인이 I/O 를 하고 resolver 는 값만 받는다.
+        # ``None`` 소스 = 비교 입력 없음 = 현행 taker(=로스터 기본값과 byte-identical).
+        passive_statistics_source: Optional[
+            Callable[[str, datetime], Optional[PassiveFillStatistics]]
+        ] = None,
         # X7 취소크레딧 비율(open_passive_state 입력) — 0.0 = 보수 기본(앞선 큐 전량 실존
         # 가정). 다이얼 = execution.passive_cancellation_credit_ratio.
         passive_cancellation_credit_ratio: float = 0.0,
@@ -510,6 +523,7 @@ class EntryExecutionPipeline:
         self._passive_max_wait_seconds = passive_max_wait_seconds
         self._passive_min_spread_bps = passive_min_spread_bps
         self._maker_fee_rate = maker_fee_rate
+        self._passive_statistics_source = passive_statistics_source
         self._passive_cancellation_credit_ratio = passive_cancellation_credit_ratio
         self._band_drift_max_holds = band_drift_max_holds
         # intent_id -> 연속 보류 횟수(BAND_DRIFTED + BUDGET_HELD 공유 — B6 F-3). PROCESS-LOCAL 이고
@@ -1041,30 +1055,15 @@ class EntryExecutionPipeline:
                 region.low, region.high,
             )
             return EntryExecutionOutcome.BAND_DRIFTED, None
-        # maker E — 05 resolver: 04 선언(execution_preference)을 freshest quote·잔여 TTL 로
-        # 집행 계획으로 해석한다(pure, 전략 ID 무관). AGGRESSIVE_REQUIRED(로스터 전체 기본)
-        # 는 무조건 TAKER 라 이 호출은 기존 경로에 어떤 분기도 더하지 않는다.
-        # DOC-LOCK (§3-J latent coupling, S2): resolver 의 join 클램프는 "mid in band" 를
-        # 전제로 밴드를 벗어나지 않는 post-only 가격을 만든다 — 그 보장은 이제 위 게이트의
-        # inside-band 영역에서만 성립하고, reclaim 확정 intent 에서는 성립하지 않는다. 현재
-        # 로스터 전 무기가 AGGRESSIVE_REQUIRED 라 passive 경로 자체가 도달 불가능하므로
-        # 라이브 무해하나, passive 를 켜기 전에 resolver 의 클램프를 reclaim 영역에 맞춰
-        # 재유도해야 한다(그 전에 켜면 밴드 밖 post-only join 이 생긴다).
-        plan = resolve_entry_execution(
-            preference=intent.execution_preference,
-            side=intent.side,
-            entry_band=intent.entry_band,
-            bid_price=float(quote.bid_price),
-            ask_price=float(quote.ask_price),
-            now=now,
-            intent_expires_at=intent.expires_at,
-            min_spread_bps=self._passive_min_spread_bps,
-            max_wait_seconds=self._passive_max_wait_seconds,
-            # S03: post-only join 을 **이 트리거가 선언한 유효 영역**으로 클램프한다(위에서 이미
-            # 통과 판정을 받은 그 영역 객체 그대로). 구 resolver 는 밴드로 클램프했고 그것은
-            # reclaim 확정 intent 에서 거짓인 "mid in band" 가정이었다(DOC-LOCK).
-            region=region,
-        )
+        # maker E — 05 resolver: 04 선언(execution_preference)을 freshest quote·잔여 TTL·
+        # **총비용 비교**로 집행 계획으로 해석한다(pure, 전략 ID 무관). AGGRESSIVE_REQUIRED
+        # 는 무조건 TAKER 라 그 선언을 유지한 무기(돌파·closed-reclaim 계열)의 경로는
+        # 종전과 byte-identical 이다.
+        # DOC-LOCK (§3-J latent coupling, S2) 해소: resolver 의 join 클램프가 전제하던 "mid in
+        # band" 는 S03 에서 호출자 주입 ``region`` 으로 교체됐고, S12 가 mark-inside-band 무기
+        # 9종을 ADAPTIVE 로 켰다 — 즉 passive 경로는 이제 **도달 가능**하다. 그 경로가 안전한
+        # 이유는 클램프가 밴드가 아니라 이 트리거가 선언한 유효 영역을 쓰기 때문이고, 06 이
+        # 같은 영역으로 resting 가격을 재검하기 때문이다(``risk/engine`` resting_region).
         # Sizing (06) reads the book at decision time; the fill (X6) re-reads it at
         # execution time (``_fill_entry``). Keeping the two snapshots distinct is both
         # realistic (the book moves between decide and execute) and what makes an
@@ -1089,6 +1088,36 @@ class EntryExecutionPipeline:
             as_of=now,
             expires_at=now + self._feasibility_ttl,
             provenance=("public-depth-live",),
+        )
+        plan = resolve_entry_execution(
+            preference=intent.execution_preference,
+            side=intent.side,
+            entry_band=intent.entry_band,
+            bid_price=float(quote.bid_price),
+            ask_price=float(quote.ask_price),
+            now=now,
+            intent_expires_at=intent.expires_at,
+            min_spread_bps=self._passive_min_spread_bps,
+            max_wait_seconds=self._passive_max_wait_seconds,
+            # S03: post-only join 을 **이 트리거가 선언한 유효 영역**으로 클램프한다(위에서 이미
+            # 통과 판정을 받은 그 영역 객체 그대로). 구 resolver 는 밴드로 클램프했고 그것은
+            # reclaim 확정 intent 에서 거짓인 "mid in band" 가정이었다(DOC-LOCK).
+            region=region,
+            # S12: 하드 거절을 통과한 뒤의 판정은 **총비용 비교**다. 그래서 feasibility 를
+            # resolver 보다 먼저 만든다(위) — taker 쪽 임팩트(touch→VWAP book walk)가 그
+            # 산출물에만 있기 때문이다. 순수 계산이라 순서 이동은 거동 중립이다.
+            cost_inputs=self._entry_cost_inputs(
+                intent,
+                # 임팩트는 feasibility 가 **VALID** 일 때만 실측이다 — UNUSABLE/DEGRADED 의
+                # ``expected_impact_r`` 는 book 을 못 걸었다는 뜻의 0 이라, 그것을 0 임팩트로
+                # 읽으면 taker 를 실제보다 싸게 본다(= maker 에 불리 = 보수 방향).
+                (
+                    feasibility.expected_impact_r * feasibility.r_denominator_quote
+                    if feasibility.quality is FeasibilityQuality.VALID
+                    else None
+                ),
+                now,
+            ),
         )
         bracket = self._bracket_port.current(intent.symbol, now)
 
@@ -1938,6 +1967,9 @@ class EntryExecutionPipeline:
                 deadline=deadline,
                 book_frame_id=book.source_frame_id,
                 state=state,
+                wait_loss_budget_quote=(
+                    None if plan.comparison is None else plan.comparison.wait_loss_budget_quote
+                ),
             )
         except EntrySetupTerminalConflict as conflict:
             reason = self._effect_store.resume_entry_or_abandon(
@@ -2456,6 +2488,73 @@ class EntryExecutionPipeline:
         self._scenario_store.mark_consumed(intent.intent_id)
         return EntryExecutionOutcome.PARTIALLY_FILLED
 
+    def _entry_cost_inputs(
+        self,
+        intent: EntryIntent,
+        taker_impact_quote: Optional[float],
+        now: datetime,
+    ) -> Optional[EntryExecutionCostInputs]:
+        """총비용 비교의 측정 입력 조립 — I/O 는 여기, 판정은 순수 resolver (S12).
+
+        ``AGGRESSIVE_REQUIRED`` 선언에는 아무것도 조립하지 않는다: resolver 의 첫 분기가
+        무조건 taker 라 비교가 소비되지 않고, 원장 조회를 그만큼 아낀다(로스터 10/19).
+
+        ``taker_impact_quote`` 는 호출자가 잰다(``None`` = 미측정). 통계 소스가 없거나 예외를
+        내면 **미측정**으로 낸다(조용한 폴백 아님 — 미측정은 taker 로 귀결된다).
+        """
+        if intent.execution_preference is EntryExecutionPreference.AGGRESSIVE_REQUIRED:
+            return None
+        statistics: Optional[PassiveFillStatistics] = None
+        if self._passive_statistics_source is not None:
+            try:
+                statistics = self._passive_statistics_source(intent.symbol, now)
+            except Exception:  # noqa: BLE001 — 추정 실패는 미측정이지 진입 실패가 아니다
+                logger.warning(
+                    "passive fill statistics unavailable for %s — cost comparison stays "
+                    "unmeasured (taker)",
+                    intent.symbol,
+                    exc_info=True,
+                )
+                statistics = None
+        return EntryExecutionCostInputs(
+            rates=self._limits.cost_rates,
+            maker_fee_leg_fraction=self._maker_fee_rate,
+            taker_impact_quote=taker_impact_quote,
+            statistics=statistics,
+        )
+
+    def _passive_wait_loss_reason(
+        self,
+        intent: EntryIntent,
+        row: PassiveOrderRow,
+        taker_price: float,
+    ) -> Optional[str]:
+        """원래 수락된 quote 예산과 실제 불리 가격 거리를 **같은 통화 단위**로 비교한다.
+
+        예산은 comparator 의 결정 시점 mid 로 변환한 숫자를 acceptance row 에 저장한 값이다.
+        과거 limit 에 현재 호가·통계·수수료를 붙여 절감액/예산을 넓히지 않고, rounded census
+        문자열도 읽지 않는다. 재시작 후 같은 숫자가 같은 대기를 제한한다. 실현 불리 거리는
+        여전히 limit 기준 상한 대용치이며, quote 변환이 스프레드 중복까지 해소하는 것은 아니다.
+
+        None(legacy/미측정/p=1)은 기존대로 이 예산 검사만 생략한다. 나머지 폴백 허가·위험·
+        체결 게이트는 그대로 적용한다. 0 은 실제 유한 예산이며 양의 불리 이동을 허용하지 않는다.
+        """
+        budget = row.wait_loss_budget_quote
+        if budget is None:
+            return None
+        realized_drift = (
+            taker_price - row.limit_price
+            if intent.side is Side.LONG
+            else row.limit_price - taker_price
+        )
+        if max(0.0, realized_drift) <= budget:
+            return None
+        logger.info(
+            "passive wait loss %.10g quote exceeded acceptance budget %.10g quote (%s)",
+            realized_drift, budget, row.client_order_id,
+        )
+        return "passive_wait_loss_exceeded_budget"
+
     def _attempt_taker_fallback(
         self,
         intent: EntryIntent,
@@ -2468,8 +2567,10 @@ class EntryExecutionPipeline:
 
         fresh 재검증 게이트 전수(설계 §③ Taker fallback): intent 미만료 → 라이브 authority/
         reservation → 무효화 미발화 → X6 fill-time 게이트 4종(fee floor·stop 관통·band·
-        drift — ``_fill_time_gate_reason`` 공유 SSOT). 하나라도 거부면 None(호출자가 방면/
-        정산). 1회 제한은 구조로 강제된다 — fallback 기록 후 projection 누적이 tape 누적을
+        drift — ``_fill_time_gate_reason`` 공유 SSOT) → **S12 수락 예산 비교**
+        (``_passive_wait_loss_reason``). 체결/비용 거절은 정확한 사유로 기존 terminal 정산을
+        호출한다. 그 앞 허가가 없으면 None(호출자가 방면/정산). 1회 제한은 구조로 강제된다 —
+        fallback 기록 후 projection 누적이 tape 누적을
         앞서므로 재진입 조건(cum == tape)이 다시는 참이 되지 않는다."""
         client_order_id = projection.client_order_id
         if now > intent.expires_at:
@@ -2517,12 +2618,20 @@ class EntryExecutionPipeline:
             ),
             order_requested_quantity=projection.requested_quantity,
         )
+        if gate_reason is None:
+            gate_reason = self._passive_wait_loss_reason(
+                intent, row, fill.average_fill_price
+            )
         if gate_reason is not None:
             logger.info(
                 "passive fallback refused (%s) %s %s — residual released",
                 gate_reason, intent.symbol, client_order_id,
             )
-            return None
+            # A concrete refusal must not fall through to the generic passive_expired reason.
+            # refused_reason disables fallback re-entry in this existing settlement path.
+            return self._settle_terminal_passive(
+                intent, projection, row, lease, now, refused_reason=gate_reason
+            )
         maker_quantity = projection.cumulative_filled_quantity
         cumulative = maker_quantity + fill.filled_quantity
         maker_average = projection.average_fill_price

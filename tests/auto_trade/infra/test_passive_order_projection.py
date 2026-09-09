@@ -8,6 +8,7 @@ row ↔ PassiveTapeState 무손실 왕복(crash-restart 동일 cursor 전진) ·
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -18,10 +19,12 @@ from auto_trade.strategy.models import Side
 
 NOW = datetime(2026, 8, 5, 12, 0, tzinfo=timezone.utc)
 COID = "entry-mkr-1"
+#: S12 조인 테스트가 원장 행을 직접 넣을 때 쓰는 store 경로(테스트별로 세팅).
+_DB = None
 
 
 def _store(tmp_path) -> SqliteEffectStore:
-    return SqliteEffectStore(tmp_path / "effects.db")
+    return SqliteEffectStore(tmp_path / "effects.db", knowledge_clock=lambda: NOW)
 
 
 def _fresh_state(queue: float = 5.0) -> PassiveTapeState:
@@ -297,3 +300,269 @@ def test_coverage_conflict_needs_a_working_row(tmp_path):
         COID, detail="late", expected_version=1
     ) is False
     assert store.passive_tape_conflict_symbols() == frozenset()
+
+
+# ── S12: 총비용 비교의 maker 항 원재료 판독 ────────────────────────────────────────────
+
+
+def _terminate(store, coid: str, *, filled: float, markout, as_of):
+    assert store.advance_passive_order(
+        coid,
+        state=PassiveTapeState(
+            effective_queue_remaining=0.0,
+            filled_quantity=filled,
+            worst_markout_bps=markout,
+            last_aggregate_id=7,
+            last_event_time=as_of,
+        ),
+        coverage_as_of=as_of,
+        expected_version=0,
+        terminal_reason="expired",
+    )
+
+
+def _insert_taker_fill(store, coid: str, *, price: float, available_at):
+    # 폴백 taker 체결의 원장 행. 이 테스트가 잠그는 것은 **조인과 PIT 컷**이므로 회계 축은
+    # 최소값으로 두고, 체결 경제의 계약은 test_effect_store / 수명주기 테스트가 소유한다.
+    del store  # 행을 직접 넣는다 — store 는 조인 판독만 담당한다.
+    with sqlite3.connect(_DB) as connection:
+        connection.execute(
+            "INSERT INTO shadow_account_fills ("
+            "event_id, client_order_id, position_id, action, side, quantity, price, "
+            "realized_pnl, fee_quote, initial_risk_cash, allocated_entry_fee_quote, "
+            "observed_at, available_at, liquidity_role) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, ?, 'taker')",
+            (
+                f"evt-{coid}",
+                coid,
+                "pos-1",
+                "entry",
+                "long",
+                1.0,
+                price,
+                available_at.isoformat(),
+                available_at.isoformat(),
+            ),
+        )
+        connection.commit()
+
+
+def test_terminal_passive_rows_are_read_as_cost_comparison_samples(tmp_path):
+    global _DB
+    _DB = tmp_path / "effects.db"
+    store = _store(tmp_path)
+    assert _accept(store, client_order_id="a", requested_quantity=2.0) is True
+    assert _accept(store, client_order_id="b", requested_quantity=2.0) is True
+    _terminate(store, "a", filled=2.0, markout=-6.0, as_of=NOW + timedelta(minutes=1))
+    _terminate(store, "b", filled=0.0, markout=None, as_of=NOW + timedelta(minutes=1))
+    _insert_taker_fill(store, "b", price=100.2, available_at=NOW + timedelta(minutes=2))
+
+    samples = store.passive_entry_execution_samples(
+        "BTCUSDT", as_of=NOW + timedelta(minutes=5)
+    )
+
+    assert [sample.client_order_id for sample in samples] == ["a", "b"]
+    assert samples[0].filled_quantity == pytest.approx(2.0)
+    assert samples[0].worst_markout_bps == pytest.approx(-6.0)
+    assert samples[0].fallback_taker_price is None
+    assert samples[1].filled_quantity == 0.0
+    assert samples[1].fallback_taker_price == pytest.approx(100.2)
+    assert samples[1].realized_wait_loss_bps == pytest.approx(20.0)
+
+
+@pytest.mark.parametrize("offset_hours", [0, 9, -7])
+def test_samples_are_point_in_time_bounded(tmp_path, offset_hours):
+    global _DB
+    _DB = tmp_path / "effects.db"
+    store = _store(tmp_path)
+    assert _accept(store, client_order_id="a") is True
+    _terminate(store, "a", filled=0.0, markout=None, as_of=NOW + timedelta(minutes=3))
+    _insert_taker_fill(store, "a", price=100.2, available_at=NOW + timedelta(minutes=4))
+    zone = timezone(timedelta(hours=offset_hours))
+
+    # coverage 가 아직 as_of 를 넘지 않은 시점에는 그 행이 존재하지 않는다.
+    assert store.passive_entry_execution_samples("BTCUSDT", as_of=NOW.astimezone(zone)) == ()
+    # 폴백 체결이 아직 알려지기 전에는 대기손실도 알 수 없다(추정 금지).
+    early = store.passive_entry_execution_samples(
+        "BTCUSDT", as_of=(NOW + timedelta(minutes=3)).astimezone(zone)
+    )
+    assert len(early) == 1 and early[0].fallback_taker_price is None
+    late = store.passive_entry_execution_samples(
+        "BTCUSDT", as_of=(NOW + timedelta(minutes=5)).astimezone(zone)
+    )
+    assert late[0].fallback_taker_price == pytest.approx(100.2)
+
+
+def test_working_rows_are_not_samples(tmp_path):
+    global _DB
+    _DB = tmp_path / "effects.db"
+    store = _store(tmp_path)
+    assert _accept(store, client_order_id="a") is True
+    assert store.passive_entry_execution_samples(
+        "BTCUSDT", as_of=NOW + timedelta(minutes=5)
+    ) == ()
+
+
+def test_delayed_terminal_write_cannot_backdate_sample_knowledge(tmp_path):
+    learned_at = NOW + timedelta(minutes=10)
+    store = SqliteEffectStore(tmp_path / "effects.db", knowledge_clock=lambda: learned_at)
+    _accept(store)
+    _terminate(store, COID, filled=2.0, markout=-2.0, as_of=NOW + timedelta(minutes=3))
+    assert store.passive_entry_execution_samples(
+        "BTCUSDT", as_of=NOW + timedelta(minutes=5)
+    ) == ()
+    assert len(store.passive_entry_execution_samples("BTCUSDT", as_of=learned_at)) == 1
+
+
+@pytest.mark.parametrize("offset_hours", [9, -7])
+def test_fallback_fill_offset_and_microsecond_knowledge_are_respected(tmp_path, offset_hours):
+    global _DB
+    _DB = tmp_path / "effects.db"
+    store = _store(tmp_path)
+    _accept(store)
+    cutoff = NOW + timedelta(minutes=3)
+    _terminate(store, COID, filled=0.0, markout=None, as_of=cutoff)
+    visible_at = (cutoff + timedelta(microseconds=1)).astimezone(
+        timezone(timedelta(hours=offset_hours))
+    )
+    _insert_taker_fill(store, COID, price=100.2, available_at=visible_at)
+    assert store.passive_entry_execution_samples(
+        "BTCUSDT", as_of=cutoff
+    )[0].fallback_taker_price is None
+    assert store.passive_entry_execution_samples(
+        "BTCUSDT", as_of=visible_at
+    )[0].fallback_taker_price == 100.2
+
+
+def test_terminal_knowledge_survives_restart_and_legacy_is_not_backfilled(tmp_path):
+    path = tmp_path / "effects.db"
+    learned_at = NOW + timedelta(minutes=10)
+    store = SqliteEffectStore(path, knowledge_clock=lambda: learned_at)
+    _accept(store)
+    _terminate(store, COID, filled=2.0, markout=-2.0, as_of=NOW)
+    restarted = SqliteEffectStore(path, knowledge_clock=lambda: learned_at + timedelta(days=1))
+    assert len(restarted.passive_entry_execution_samples("BTCUSDT", as_of=learned_at)) == 1
+    with sqlite3.connect(path) as connection:
+        connection.execute("ALTER TABLE passive_order_projections DROP COLUMN terminal_available_at")
+    migrated = SqliteEffectStore(path, knowledge_clock=lambda: learned_at)
+    assert migrated.read_passive_order(COID).state.filled_quantity == 2.0
+    assert migrated.passive_entry_execution_samples(
+        "BTCUSDT", as_of=learned_at + timedelta(days=2)
+    ) == ()  # Legacy terminal knowledge is unknown; migration does not invent it.
+
+
+def test_cancel_knowledge_is_recorded_when_terminal_not_when_requested(tmp_path):
+    learned_at = NOW + timedelta(minutes=10)
+    store = SqliteEffectStore(tmp_path / "effects.db", knowledge_clock=lambda: learned_at)
+    _accept(store)
+    assert store.cancel_passive_order(COID, reason="done", expected_version=0, requested_at=NOW)
+    assert store.passive_entry_execution_samples("BTCUSDT", as_of=NOW) == ()
+    assert len(store.passive_entry_execution_samples("BTCUSDT", as_of=learned_at)) == 1
+
+
+@pytest.mark.parametrize("state", ["recovering:cmd", "resolved:abandon:cmd"])
+def test_unresolved_or_abandoned_tape_is_not_measured_cost_evidence(tmp_path, state):
+    store = _store(tmp_path)
+    _accept(store)
+    _terminate(store, COID, filled=2.0, markout=-2.0, as_of=NOW)
+    with sqlite3.connect(tmp_path / "effects.db") as connection:
+        connection.execute("UPDATE passive_order_projections SET coverage_state = ?", (state,))
+    assert store.passive_entry_execution_samples("BTCUSDT", as_of=NOW) == ()
+
+
+@pytest.mark.parametrize("terminal_path", ["advance", "cancel"])
+def test_terminal_sample_uses_the_clock_after_source_commit(tmp_path, monkeypatch, terminal_path):
+    clock = [NOW]
+    store = SqliteEffectStore(tmp_path / "effects.db", knowledge_clock=lambda: clock[0])
+    _accept(store)
+    seal = store._seal_after_commit
+
+    def delayed_seal(connection, context):
+        assert not connection.in_transaction
+        clock[0] = NOW + timedelta(minutes=10)
+        seal(connection, context)
+
+    monkeypatch.setattr(store, "_seal_after_commit", delayed_seal)
+    if terminal_path == "advance":
+        _terminate(store, COID, filled=2.0, markout=-2.0, as_of=NOW)
+    else:
+        assert store.cancel_passive_order(COID, reason="done", expected_version=0, requested_at=NOW)
+    assert store.passive_entry_execution_samples(
+        "BTCUSDT", as_of=NOW + timedelta(minutes=5)
+    ) == ()
+    assert len(store.passive_entry_execution_samples("BTCUSDT", as_of=clock[0])) == 1
+
+
+@pytest.mark.parametrize("visibility_minutes", [None, 10, 2])
+def test_read_only_cost_sample_obeys_fallback_commit_visibility(tmp_path, visibility_minutes):
+    global _DB
+    _DB = tmp_path / "effects.db"
+    store = _store(tmp_path)
+    _accept(store)
+    _terminate(store, COID, filled=0.0, markout=None, as_of=NOW)
+    _insert_taker_fill(store, COID, price=100.2, available_at=NOW + timedelta(minutes=1))
+    with sqlite3.connect(_DB) as connection:
+        connection.execute(
+            "UPDATE shadow_account_fills SET visible_at = ?",
+            (None if visibility_minutes is None else
+             (NOW + timedelta(minutes=visibility_minutes)).timestamp(),),
+        )
+    reader = SqliteEffectStore(_DB, read_only=True, initialize=False)
+    sample = reader.passive_entry_execution_samples("BTCUSDT", as_of=NOW + timedelta(minutes=5))[0]
+    assert sample.fallback_taker_price == (100.2 if visibility_minutes == 2 else None)
+
+
+def test_unsealed_terminal_after_crash_is_not_backdated_by_recovery(tmp_path, monkeypatch):
+    path = tmp_path / "effects.db"
+    store = _store(tmp_path)
+    _accept(store)
+    monkeypatch.setattr(store, "_seal_after_commit", lambda *_: None)
+    _terminate(store, COID, filled=2.0, markout=-2.0, as_of=NOW)
+    reader = SqliteEffectStore(path, read_only=True, initialize=False)
+    later = NOW + timedelta(minutes=10)
+    assert reader.passive_entry_execution_samples("BTCUSDT", as_of=later) == ()
+    recovered = SqliteEffectStore(path, knowledge_clock=lambda: later)
+    assert recovered.passive_entry_execution_samples("BTCUSDT", as_of=NOW) == ()
+    assert len(recovered.passive_entry_execution_samples("BTCUSDT", as_of=later)) == 1
+
+
+def test_visibility_clock_follows_a_competing_writer_commit(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    path = tmp_path / "effects.db"
+    clock = [NOW + timedelta(seconds=11)]
+    store = SqliteEffectStore(path, knowledge_clock=lambda: clock[0])
+    _accept(store)
+    attempted_write = Event()
+    writer = sqlite3.connect(path, isolation_level=None)
+    sealer = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+    sealer.row_factory = sqlite3.Row
+    sealer.set_trace_callback(
+        lambda sql: attempted_write.set()
+        if sql.startswith(("BEGIN IMMEDIATE", "UPDATE effect_transitions_v1")) else None
+    )
+    writer.execute("BEGIN IMMEDIATE")
+    writer.execute(
+        "UPDATE passive_order_projections SET working=0, terminal_reason='filled', "
+        "cumulative_filled_quantity=2, worst_markout_bps=-2, coverage_as_of=?, "
+        "terminal_available_at=?, terminal_visible_at=NULL",
+        ((NOW + timedelta(seconds=9)).isoformat(), (NOW + timedelta(seconds=10)).isoformat()),
+    )
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(store._seal_effect_transition_visibility, sealer)
+            try:
+                assert attempted_write.wait(5), "sealer did not reach the held write lock"
+                clock[0] = NOW + timedelta(seconds=12)
+            finally:
+                writer.commit()
+            future.result(timeout=10)
+        reader = SqliteEffectStore(path, read_only=True, initialize=False)
+        assert reader.passive_entry_execution_samples(
+            "BTCUSDT", as_of=NOW + timedelta(seconds=11.5)
+        ) == ()
+        assert len(reader.passive_entry_execution_samples("BTCUSDT", as_of=clock[0])) == 1
+    finally:
+        writer.close()
+        sealer.close()
