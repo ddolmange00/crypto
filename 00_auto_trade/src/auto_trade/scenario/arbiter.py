@@ -74,6 +74,15 @@ class OpportunityCandidate:
         ):
             raise ValueError("capacity_claim_fraction must be in [0, 1]")
 
+    @property
+    def execution_cost_tail_r(self) -> float:
+        """The same approval-R cost for both ranking and admission."""
+        return (
+            self.feasibility.conservative_cost_tail_r
+            if self.risk_per_unit_quote is None
+            else self.feasibility.cost_tail_r_for(self.risk_per_unit_quote)
+        )
+
 
 @dataclass(frozen=True)
 class ArbitrationDecision:
@@ -91,13 +100,8 @@ class OpportunityArbiter:
             capacity = min(capacity, candidate.edge.capacity_notional)
         # S03: 비용을 **06 이 나눌 그 자**로 환산해 랭킹한다(후보가 자를 실어 왔을 때). 두 층이
         # 다른 R 단위로 같은 tail 을 읽으면 04 의 순위와 06 의 판정이 갈라진다.
-        cost_tail_r = (
-            candidate.feasibility.conservative_cost_tail_r
-            if candidate.risk_per_unit_quote is None
-            else candidate.feasibility.cost_tail_r_for(candidate.risk_per_unit_quote)
-        )
         return (
-            -candidate.edge.net_lcb_after_execution_cost(cost_tail_r),
+            -candidate.edge.net_lcb_after_execution_cost(candidate.execution_cost_tail_r),
             -candidate.edge.net_r_mean,
             -capacity,
             candidate.scenario_id,
@@ -162,7 +166,7 @@ class OpportunityArbiter:
                 and (
                     not candidate.edge.graduated
                     or candidate.edge.economically_selectable(
-                        candidate.feasibility.conservative_cost_tail_r
+                        candidate.execution_cost_tail_r
                     )
                 )
             ):

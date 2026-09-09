@@ -34,6 +34,11 @@ MODULES = (
 
 
 class _Reader:
+    def trade_journal(self, *, limit=50, as_of=None):
+        return {"schema_version": 1, "available": True, "as_of": None,
+                "open_positions": [], "closed_positions": [], "closed_limit": limit,
+                "closed_truncated": False, "missing": [], "sources": []}
+
     def v3_account(self, _limit):
         return {
             "account": {"seed": 10_000, "today_realized": 0.0, "total_realized_net": 0.0},
@@ -978,10 +983,11 @@ def test_mobile_dom_keeps_each_screen_first_decision_host_and_native_tables():
     }
     for screen, host in expected.items():
         assert host in parser.first_hosts[screen], f"{screen}: 첫 결정 객체 접근 host 누락"
-    phone_css = shell.split("@media (max-width: 36rem)")[-1]
-    assert "min-height: 44px" in phone_css
-    assert "table { display: block; overflow-x: auto" in shell
-    assert "td[colspan]" in shell
+    css = re.sub(r"\s+", "", shell.split("</style>")[0])
+    phone_css = css.split("@media(max-width:760px)", 1)[1]
+    assert "min-height:44px" in phone_css
+    assert "table{display:block;max-width:100%;overflow-x:auto;}" in phone_css
+    assert "td[colspan]{white-space:normal;}" in phone_css
 
 
 def test_routes_keyboard_polling_cards_and_forbidden_copy_contracts():
@@ -1005,9 +1011,10 @@ def test_routes_keyboard_polling_cards_and_forbidden_copy_contracts():
         "sizing-cells-r4", "trial-history-r4", "growth-policy-r4", "risk-policy-r4",
     ):
         assert f'data-card="{card}"' in bundle, f"카드 귀속 누락: {card}"
-    assert "<h3>지금 내 자리 " in bundle
+    assert "<h3>보유 포지션 " in bundle
     assert '<h3>시장관 <span class="note">결정 근거' in bundle
     assert '<h3>학습 셀 졸업 승인 큐 <span class="note">사람 승인 경계' in bundle
-    assert bundle.count("<h3>") == 100
+    assert 'id="trade-journal-list"' in bundle
+    assert 'id="trade-evidence"' in bundle
     assert "후보" not in bundle
     assert "통과율" not in bundle

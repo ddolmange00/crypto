@@ -253,6 +253,41 @@ DECISION_VERDICT_KR = {
 }
 
 
+def trade_journal_labels(payload: dict) -> dict:
+    """Decorate the read-only journal without changing evidence or causal links."""
+    def reason_label(value):
+        if not isinstance(value, str):
+            return value
+        direct = {"protective_stop": "보호 스톱 도달", "take_profit": "보호 목표 도달",
+                  "kill_flatten": "KILL에 따른 전량 청산"}
+        if value in direct:
+            return direct[value]
+        if value.startswith(("manage:", "playbook:")):
+            code = value.split(":", 1)[1]
+            return SITUATION_KR.get(code, code)
+        return DECISION_VERDICT_KR.get(value, SITUATION_KR.get(value, value))
+
+    def summary(row):
+        return {**row, "exit_reason_label": reason_label(row.get("exit_reason")),
+                "latest_manage_reason_label": reason_label(row.get("latest_manage_reason"))}
+
+    out = dict(payload)
+    for key in ("open_positions", "closed_positions"):
+        if isinstance(out.get(key), list):
+            out[key] = [summary(row) for row in out[key]]
+    if isinstance(out.get("position"), dict):
+        out["position"] = summary(out["position"])
+    if isinstance(out.get("events"), list):
+        out["events"] = [
+            {**row, "action_label": ACTION_KR.get(row.get("action"),
+                      _FILL_ACTION_KR.get(row.get("action"), row.get("action"))),
+             "situation_label": SITUATION_KR.get(row.get("situation"), row.get("situation")),
+             "reason_label": reason_label(row.get("reason"))}
+            for row in out["events"]
+        ]
+    return out
+
+
 def _reason_kr(code):
     """06 사유·사이징 결과 코드 → 한글(두 사전을 순서대로 조회, 겹침 0).
 

@@ -906,17 +906,17 @@ def test_the_desk_layout_contract_reaches_every_page():
 
 
 def test_atlas_desk_shell_and_responsive_contract_are_wired():
-    """Atlas 시안의 핵심은 색이 아니라 상단바·레일·단일 평면·56rem 전환이다."""
+    """공통 앱 프레임과 거래 선택→근거 패널, 모바일 전환을 보존한다."""
     ui = _ui_source()
     for selector in ("atlas-topbar", "atlas-wordmark", "hub-main", "page-heading"):
         assert selector in ui
-    assert "--rail-w: 10.5rem" in ui
     # Wide monitors retain the reading gutter; a fixed page cap must not leave
     # a second blank column outside the actual audit column.
     assert "max-width: 88rem" not in ui
-    assert ".ops-columns { grid-template-columns: minmax(0, 1fr) minmax(20rem, 24rem); }" in ui
-    assert "@media (max-width: 56rem)" in ui
-    assert "border-radius: 0; background: transparent; box-shadow: none" in ui
+    assert 'class="decision-workspace"' in ui
+    assert 'id="trade-evidence"' in ui
+    assert "@media (max-width:760px)" in ui
+    assert ".trade-detail-open #pg-ops .decision-list { display:none; }" in ui
     for title in ("운영", "기회", "포트폴리오", "연구", "학습·관제"):
         assert f"<h1>{title}</h1>" in ui
 
@@ -1792,7 +1792,7 @@ def test_all_operational_pages_use_atlas_surface_flow_without_replacing_hosts():
     ):
         assert page_class in ui
     for label in (
-        "자산·보호", "시나리오·게이트", "노출 예산", "홀드아웃", "로스터 귀속",
+        "진입·보유·청산 근거", "시나리오·게이트", "노출 예산", "홀드아웃", "로스터 귀속",
     ):
         assert label in ui
     for host_id in (
@@ -2086,8 +2086,11 @@ def test_positions_surface_shows_entry_leverage_and_kst_liveness():
     # ③ 공용 시간 포맷터는 KST 를 표기한다 (무TZ = 원장 규약상 UTC 로 해석)
     assert "' KST'" in ui.replace('`', "'") or "KST`" in ui
     # ④ 폰 표 = 자기 스크롤(overflow clip 짤림 방지), colspan 서술행은 줄바꿈 유지
-    assert "table { display: block; overflow-x: auto" in ui and "td[colspan]" in ui
-    assert "button, a, summary { min-height: 44px; }" in ui
+    css = re.sub(r"\s+", "", ui.split("</style>")[0])
+    phone_css = css.split("@media(max-width:760px)", 1)[1]
+    assert "table{display:block;max-width:100%;overflow-x:auto;}" in phone_css
+    assert "td[colspan]{white-space:normal;}" in phone_css
+    assert ".screenbutton,.screen.btn" in phone_css and "min-height:44px" in phone_css
 
 
 def test_extract_bot_alive_falls_back_to_lock_probe_when_enumeration_unavailable():
@@ -3063,8 +3066,9 @@ def test_portfolio_board_and_opportunity_order_book_are_wired_for_desktop_and_ph
         "j.excursion_census || {}", "j.order_book || {}", "j.market_view",
         "mv.ranks", "ex.gross_r", "sp.silent", "ob.bid_share_pct",
         "xc.coefficient_rows",
-        '.obi-bar i.bid { background: var(--rise); } .obi-bar i.ask { background: var(--fall); }',
-        "@media (prefers-reduced-motion: reduce) { .obi-bar i { transition: none; } }",
+        '.obi-bar .bid { background:var(--rise); } .obi-bar .ask { background:var(--fall); }',
+        "@media (prefers-reduced-motion:reduce)",
+        "transition:none !important",
     ):
         assert needle in ui, f"시장관/호가북 UI 배선 누락: {needle}"
     # S07: 고정 R 상한이 폐기돼 노출 게이지(``budgetBar`` · ``.budget-bar`` · role="meter")도 함께
@@ -3135,9 +3139,9 @@ def test_opportunity_tape_and_ladder_keep_ops_journal_in_its_owner_screen():
         "const tapeCard = ", "코어 5 테이프", "tradeNow.market_view", "(tradeNow || {}).order_books",
         "관리 판정 저널", "j.decisions",
         "function ladderHtml(lad)", "ladderHtml(j.depth_ladder || {})", 'role="table" aria-label="호가 사다리',
-        ".ladder .lrow.wall .n::after", "lwcWatch.candle.update(b);", "lwcWatch.bars = bars;",
-        '<meta name="theme-color" content="#0B0C10">', "touch-action: manipulation;",
-        "h1, h2, h3 { text-wrap: balance; }", "min-height: 2.75rem;",
+        ".ladder .wall .n::after", "lwcWatch.candle.update(b);", "lwcWatch.bars = bars;",
+        '<meta name="theme-color"', "touch-action:manipulation;",
+        "text-wrap:balance;", "min-height:44px;",
     ):
         assert needle in ui, f"브리핑 테이프/피드·호가 사다리·터치 타깃 배선 누락: {needle}"
     assert "const feedCard = " not in ui and "봇 결정 피드" not in ui

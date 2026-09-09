@@ -40,7 +40,12 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Callable, Mapping, Optional, Tuple
+
+from auto_trade.entry.idempotency import (
+    build_entry_intent,
+    expected_entry_intent_payload_digest,
+)
 
 from auto_trade.entry.lifecycle import (
     EntryEvent,
@@ -703,6 +708,130 @@ def _require_aware(value: datetime, name: str) -> None:
         raise ValueError(f"{name} must be timezone-aware")
 
 
+_EVIDENCE_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def _evidence_time_us(value: datetime, name: str) -> int:
+    if not isinstance(value, datetime):
+        raise ValueError(f"{name} must be a timezone-aware datetime")
+    _require_aware(value, name)
+    delta = value.astimezone(timezone.utc) - _EVIDENCE_EPOCH
+    return (delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds
+
+
+def _entry_evidence_pair(candidate_json: str, intent_json: str) -> tuple[ScenarioCandidate, EntryIntent]:
+    """Validate carried source identity using the existing intent producer contract.
+
+    candidate.input_digest is an upstream input identity, NOT a hash of candidate_json.
+    Preserve that raw JSON separately; never substitute the lossy geometry dedup digest.
+    """
+    candidate = deserialize_candidate(candidate_json)
+    intent = deserialize_intent(intent_json)
+    if expected_entry_intent_payload_digest(intent) != intent.payload_digest:
+        raise ValueError("entry evidence payload digest conflict")
+    leg = next((item for item in candidate.legs if item.leg_id == intent.leg_id), None)
+    if leg is None:
+        raise ValueError("entry evidence candidate/intent leg identity mismatch")
+    expected = build_entry_intent(
+        candidate, leg, intent.trigger_evidence,
+        decision_id=intent.decision_id, cell_key=intent.cell_key,
+    )
+    if serialize_intent(expected) != intent_json:
+        raise ValueError("entry evidence candidate/intent payload digest conflict")
+    if intent.created_at < candidate.created_at:
+        raise ValueError("entry evidence intent precedes candidate creation")
+    return candidate, intent
+
+
+def _entry_evidence_record(row: Mapping[str, object]) -> dict[str, object]:
+    """Validate a source snapshot, including unsealed rows used by seal recovery."""
+    try:
+        result = dict(row)
+        if type(result["schema_version"]) is not int or result["schema_version"] != 1:
+            raise ValueError("unsupported entry evidence schema_version")
+        candidate, intent = _entry_evidence_pair(result["candidate_json"], result["intent_json"])
+        for key, expected in (
+            ("intent_id", intent.intent_id), ("decision_id", intent.decision_id),
+            ("scenario_id", candidate.scenario_id),
+            ("intent_payload_digest", intent.payload_digest),
+            ("scenario_digest", candidate.input_digest),
+        ):
+            if result[key] != expected:
+                raise ValueError(f"entry evidence {key} mismatch")
+        recorded = result["recorded_at_us"]
+        if type(recorded) is not int:
+            raise ValueError("entry evidence recorded_at_us must be INTEGER")
+        _EVIDENCE_EPOCH + timedelta(microseconds=recorded)
+        source_time = max(
+            _evidence_time_us(candidate.created_at, "candidate.created_at"),
+            _evidence_time_us(intent.created_at, "intent.created_at"),
+            _evidence_time_us(intent.trigger_evidence.observed_at, "trigger.observed_at"),
+        )
+        if recorded < source_time:
+            raise ValueError("entry evidence recorded clock precedes source timestamps")
+        visible = result["visible_at_us"]
+        if visible is not None:
+            if type(visible) is not int:
+                raise ValueError("entry evidence visible_at_us must be INTEGER")
+            _EVIDENCE_EPOCH + timedelta(microseconds=visible)
+            if visible < recorded:
+                raise ValueError("entry evidence visible clock precedes recorded clock")
+        return result
+    except (KeyError, TypeError, AttributeError, OverflowError) as exc:
+        raise ValueError(f"invalid entry evidence: {exc}") from exc
+
+
+def validate_entry_evidence(
+    row: Mapping[str, object], *, as_of: datetime,
+) -> dict[str, object]:
+    """Return a validated schema-v1 row, or raise ValueError explaining invisibility.
+
+    Neither carried source time nor pre-commit recorded_at grants historical visibility.
+    Only the subsequent one-time seal does. This validates stored contracts, not the
+    truth of market facts or cryptographic integrity of every candidate JSON field.
+    """
+    cutoff = _evidence_time_us(as_of, "as_of")
+    result = _entry_evidence_record(row)
+    if result["visible_at_us"] is None:
+        raise ValueError("entry evidence is unsealed")
+    if result["visible_at_us"] > cutoff:
+        raise ValueError("entry evidence is not yet visible at as_of")
+    return result
+
+
+def read_entry_evidence(
+    path: str | Path, intent_id: str, *, as_of: datetime,
+) -> Optional[dict[str, object]]:
+    """Read without constructing a store, migrations, seal recovery, or legacy backfill.
+
+    None means absent OR unverifiable. Projections needing that distinction should query
+    the raw row read-only and call validate_entry_evidence; never silently verify fallback.
+    Database/IO failures propagate; a missing database or legacy table simply has no record.
+    """
+    _evidence_time_us(as_of, "as_of")
+    source = Path(path)
+    if not source.is_file():
+        return None
+    connection = sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)
+    connection.row_factory = sqlite3.Row
+    try:
+        if connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='entry_evidence'"
+        ).fetchone() is None:
+            return None
+        row = connection.execute(
+            "SELECT * FROM entry_evidence WHERE intent_id = ?", (intent_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            return validate_entry_evidence(row, as_of=as_of)
+        except ValueError:
+            return None
+    finally:
+        connection.close()
+
+
 class LegRevisionMismatch(ValueError):
     """CAS 무결성 위반 — per-row 격리로 삼키지 않고 read 전체를 죽이는 유일한 read 오류.
 
@@ -731,8 +860,11 @@ def _stored_leg_from_row(leg_id: str, runtime_json: str, revision: int) -> Store
 class SqliteScenarioStore:
     """Durable scenario/leg state with monotonic +1 revision CAS and a TTL reaper."""
 
-    def __init__(self, path: str | Path) -> None:
+    def __init__(
+        self, path: str | Path, *, knowledge_clock: Optional[Callable[[], datetime]] = None,
+    ) -> None:
         self._path = str(path)
+        self._knowledge_clock = knowledge_clock if knowledge_clock is not None else lambda: datetime.now(timezone.utc)
         self._pool = SqliteConnectionPool(self._path, timeout=10, name="scenario_store")
         self._initialize()
 
@@ -784,6 +916,40 @@ class SqliteScenarioStore:
                     distribution_digest TEXT,
                     allocated_r REAL
                 );
+                -- Independent retention: no foreign key/cascade to the reapable source tables.
+                CREATE TABLE IF NOT EXISTS entry_evidence (
+                    intent_id TEXT PRIMARY KEY NOT NULL,
+                    decision_id TEXT NOT NULL,
+                    scenario_id TEXT NOT NULL,
+                    intent_payload_digest TEXT NOT NULL,
+                    scenario_digest TEXT NOT NULL,
+                    candidate_json TEXT NOT NULL,
+                    intent_json TEXT NOT NULL,
+                    recorded_at_us INTEGER NOT NULL CHECK(typeof(recorded_at_us) = 'integer'),
+                    visible_at_us INTEGER CHECK(visible_at_us IS NULL OR
+                        (typeof(visible_at_us) = 'integer' AND visible_at_us >= recorded_at_us)),
+                    schema_version INTEGER NOT NULL DEFAULT 1 CHECK(schema_version = 1)
+                );
+                CREATE TRIGGER IF NOT EXISTS entry_evidence_no_replace
+                BEFORE INSERT ON entry_evidence
+                WHEN EXISTS(SELECT 1 FROM entry_evidence WHERE intent_id = NEW.intent_id)
+                BEGIN SELECT RAISE(ABORT, 'entry evidence immutable identity'); END;
+                CREATE TRIGGER IF NOT EXISTS entry_evidence_no_delete
+                BEFORE DELETE ON entry_evidence
+                BEGIN SELECT RAISE(ABORT, 'entry evidence is permanent'); END;
+                CREATE TRIGGER IF NOT EXISTS entry_evidence_seal_only
+                BEFORE UPDATE ON entry_evidence
+                WHEN OLD.visible_at_us IS NOT NULL OR NEW.visible_at_us IS NULL
+                    OR NEW.intent_id IS NOT OLD.intent_id
+                    OR NEW.decision_id IS NOT OLD.decision_id
+                    OR NEW.scenario_id IS NOT OLD.scenario_id
+                    OR NEW.intent_payload_digest IS NOT OLD.intent_payload_digest
+                    OR NEW.scenario_digest IS NOT OLD.scenario_digest
+                    OR NEW.candidate_json IS NOT OLD.candidate_json
+                    OR NEW.intent_json IS NOT OLD.intent_json
+                    OR NEW.recorded_at_us IS NOT OLD.recorded_at_us
+                    OR NEW.schema_version IS NOT OLD.schema_version
+                BEGIN SELECT RAISE(ABORT, 'entry evidence permits only its first seal'); END;
                 -- Reap-path index: ``reap_expired`` filters ``WHERE expires_at <= now`` every
                 -- watch tick. Without this, that filter is a full table scan; with the unbounded
                 -- accumulation of no-clock-expiry (sentinel) scenarios the scan grew large enough
@@ -1331,8 +1497,8 @@ class SqliteScenarioStore:
         lost CAS writes nothing (the crash between CAS-commit and consumption that
         watch.py flagged can no longer drop an emitted intent). ``INSERT OR IGNORE`` on
         the ``intent_id`` PK keeps the write idempotent under at-least-once replay: a
-        conflicting row is tolerated **only when its payload_digest matches** the emitting
-        intent. A same-``intent_id`` row carrying a *different* payload_digest is a
+        conflicting row is tolerated **only when its validated payload matches** the emitting
+        intent. A same-``intent_id`` row carrying different facts is a
         crash-replay divergence (the outbox already holds a different payload for this
         logical key), so the write raises and the transaction rolls back — including the
         CAS — restoring the "a landed CAS means *this* payload was recorded" contract.
@@ -1355,6 +1521,7 @@ class SqliteScenarioStore:
         ):
             raise ValueError("intent does not belong to the advancing leg")
         connection = self._connect()
+        seal_intent_id = None
         try:
             connection.execute("BEGIN IMMEDIATE")
             updated = connection.execute(
@@ -1372,6 +1539,21 @@ class SqliteScenarioStore:
                 ),
             ).rowcount
             if updated == 1 and intent is not None:
+                intent_json = serialize_intent(intent)
+                source_row = connection.execute(
+                    "SELECT candidate_json FROM scenarios WHERE scenario_id = ?", (scenario_id,)
+                ).fetchone()
+                if source_row is None:
+                    raise ValueError("entry evidence source candidate is missing")
+                candidate_json = source_row["candidate_json"]
+                candidate, _ = _entry_evidence_pair(candidate_json, intent_json)
+                archived = connection.execute(
+                    "SELECT * FROM entry_evidence WHERE intent_id = ?", (intent.intent_id,)
+                ).fetchone()
+                if archived is not None:
+                    _entry_evidence_record(archived)
+                    if archived["candidate_json"] != candidate_json or archived["intent_json"] != intent_json:
+                        raise ValueError("entry evidence immutable same-ID payload digest conflict")
                 inserted = connection.execute(
                     """
                     INSERT OR IGNORE INTO intents (
@@ -1381,7 +1563,7 @@ class SqliteScenarioStore:
                     """,
                     (
                         intent.intent_id,
-                        serialize_intent(intent),
+                        intent_json,
                         INTENT_READY,
                         intent.created_at.isoformat(),
                         None if allocation is None else (allocation.allocation_version or None),
@@ -1394,22 +1576,93 @@ class SqliteScenarioStore:
                         "SELECT intent_json FROM intents WHERE intent_id = ?",
                         (intent.intent_id,),
                     ).fetchone()
-                    existing_digest = deserialize_intent(
-                        existing_row["intent_json"]
-                    ).payload_digest
-                    if existing_digest != intent.payload_digest:
+                    existing = deserialize_intent(existing_row["intent_json"])
+                    if (expected_entry_intent_payload_digest(existing) != existing.payload_digest
+                            or serialize_intent(existing) != intent_json):
                         raise ValueError(
                             "intent outbox payload digest conflict for intent_id="
-                            f"{intent.intent_id}: stored={existing_digest} "
+                            f"{intent.intent_id}: stored={existing.payload_digest} "
                             f"emitting={intent.payload_digest}"
                         )
+                    # Legacy outbox replay must never manufacture an original entry record.
+                elif archived is None:
+                    recorded_at_us = _evidence_time_us(self._knowledge_clock(), "knowledge_clock")
+                    if recorded_at_us < _evidence_time_us(runtime.last_occurred_at, "runtime.last_occurred_at"):
+                        raise ValueError("entry evidence recorded clock precedes source leg event")
+                    record = {
+                        "intent_id": intent.intent_id, "decision_id": intent.decision_id,
+                        "scenario_id": scenario_id, "intent_payload_digest": intent.payload_digest,
+                        "scenario_digest": candidate.input_digest, "candidate_json": candidate_json,
+                        "intent_json": intent_json, "recorded_at_us": recorded_at_us,
+                        "visible_at_us": None, "schema_version": 1,
+                    }
+                    _entry_evidence_record(record)
+                    connection.execute(
+                        """INSERT INTO entry_evidence (
+                            intent_id, decision_id, scenario_id, intent_payload_digest,
+                            scenario_digest, candidate_json, intent_json, recorded_at_us,
+                            visible_at_us, schema_version
+                        ) VALUES (:intent_id, :decision_id, :scenario_id, :intent_payload_digest,
+                            :scenario_digest, :candidate_json, :intent_json, :recorded_at_us,
+                            :visible_at_us, :schema_version)""", record,
+                    )
+                    seal_intent_id = intent.intent_id
             connection.execute("COMMIT")
-            return updated == 1
         except Exception:
             # Only roll back a transaction that actually began. When ``BEGIN IMMEDIATE`` itself
             # failed (SQLITE_BUSY — another writer held the lock past ``timeout``), no transaction
             # is active, and an unconditional ROLLBACK raises "cannot rollback - no transaction is
             # active", masking the real "database is locked" cause the caller needs to see.
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+        # This is deliberately outside the source transaction's failure handler. A failed
+        # visibility seal cannot turn a durable CAS success into a false failure/retry signal.
+        if seal_intent_id is not None:
+            try:
+                self.seal_entry_evidence(seal_intent_id)
+            except Exception:
+                try:
+                    _LOG.warning(
+                        "entry evidence seal failed after source COMMIT for intent_id=%s; "
+                        "CAS succeeded; evidence remains unsealed unless the seal commit landed",
+                        seal_intent_id, exc_info=True,
+                    )
+                except Exception:
+                    # A broken logging handler must not misreport a durable source CAS.
+                    # The NULL seal remains the persistent indicator requiring recovery.
+                    pass
+        return updated == 1
+
+    def seal_entry_evidence(self, intent_id: str) -> bool:
+        """Seal an existing snapshot at present knowledge time; never create/backdate one.
+
+        Recovery calls this explicitly after a failed/crashed post-source-commit seal.
+        A sealed row is immutable, including on replay. Missing legacy evidence returns False.
+        """
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM entry_evidence WHERE intent_id = ?", (intent_id,)
+            ).fetchone()
+            if row is None:
+                connection.execute("COMMIT")
+                return False
+            record = _entry_evidence_record(row)
+            if record["visible_at_us"] is None:
+                visible = _evidence_time_us(self._knowledge_clock(), "knowledge_clock")
+                if visible < record["recorded_at_us"]:
+                    raise ValueError("entry evidence seal clock precedes recorded/source time")
+                connection.execute(
+                    "UPDATE entry_evidence SET visible_at_us = ? "
+                    "WHERE intent_id = ? AND visible_at_us IS NULL", (visible, intent_id),
+                )
+            connection.execute("COMMIT")
+            return True
+        except Exception:
             if connection.in_transaction:
                 connection.execute("ROLLBACK")
             raise
@@ -2100,4 +2353,6 @@ __all__ = [
     "serialize_candidate",
     "serialize_intent",
     "serialize_runtime",
+    "read_entry_evidence",
+    "validate_entry_evidence",
 ]

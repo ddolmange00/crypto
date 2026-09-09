@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import socket
 import sqlite3
@@ -834,6 +835,7 @@ def _overview() -> dict:
     for row in raw_exits:
         verdict = verdicts.get(row.get("position_id")) or {}
         exits.append({
+            "position_id": row.get("position_id"),
             "symbol": row.get("symbol"),
             # 결측/미지 side 를 '숏'으로 추정 표시하지 않는다 (codex T2 S2 — 거울 계약).
             "side": {"long": "롱", "short": "숏"}.get(
@@ -1830,6 +1832,23 @@ class DeskHandler(BaseHTTPRequestHandler):
                 ).isoformat(),
             })
             return
+        if urllib.parse.urlparse(self.path).path == "/api/trade/journal":
+            from scripts.ops import desk_data
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            identities = query.get("position_id", [])
+            if (len(identities) != 1 or not identities[0].strip()
+                    or len(identities[0]) > 200
+                    or any(ord(char) < 32 for char in identities[0])):
+                self._json(400, {"available": False, "reason": "position_id가 필요합니다."})
+                return
+            try:
+                payload = desk_data.trade_journal_labels(_reader().position_journal(identities[0]))
+            except Exception:
+                logging.getLogger(__name__).exception("position journal read failed")
+                payload = {"available": False, "position_id": identities[0],
+                           "reason": "거래 근거 원장을 읽지 못했습니다."}
+            self._json(200, payload)
+            return
         if self.path == "/api/trade":
             # 자동매매 페이지 — 구 대시보드 계기판의 핵심 내용을 앱이 직접 소유(대시보드 은퇴).
             import desk_data
@@ -1847,6 +1866,7 @@ class DeskHandler(BaseHTTPRequestHandler):
                     row.get("add_plan") if isinstance(row.get("add_plan"), dict) else {}
                 )
                 positions.append({
+                    "position_id": row.get("position_id"),
                     "symbol": row.get("symbol"),
                     "direction": row.get("direction") or row.get("side"),
                     # 진행 R 3종 + SL/TP 까지의 거리 — 리더가 생산하는데 이 화이트리스트가
@@ -1902,6 +1922,7 @@ class DeskHandler(BaseHTTPRequestHandler):
                 },
                 "recurrence": admin.get("recurrence"),
                 "open_positions": positions,
+                "trade_journal": _section("trade_journal", lambda: desk_data.trade_journal_labels(_reader().trade_journal(limit=50))),
                 # 03 발화→04 물질화→05 대기→06 평가→07 체결→종결의 공통 9축(오늘·전기간).
                 # 축마다 단위가 다르므로 단 사이 비율은 계산하지 않는다.
                 "funnel": _funnel(),

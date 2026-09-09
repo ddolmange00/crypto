@@ -330,7 +330,8 @@ class _ScenarioEdgeSpy:
         expires_at,
         capacity_notional,
     ):
-        return _edge(scenario_id=scenario_id)
+        return _edge(scenario_id=scenario_id, strategy_id=cell_key.strategy_id,
+                     regime=cell_key.regime, side=cell_key.side, style=cell_key.style)
 
 
 @dataclass
@@ -370,13 +371,14 @@ def _second_leg1_intent():
         _scenario(),
         scenario_id="scenario-2",
         input_digest="scenario-2-digest",
+        strategy_id="strategy-2",
     )
     return build_entry_intent(
         scenario,
         scenario.legs[0],
         _evidence(),
         decision_id="decision-2",
-        cell_key=_cell_key(),
+        cell_key=replace(_cell_key(), strategy_id=scenario.strategy_id),
     )
 
 
@@ -555,7 +557,14 @@ def _build(
     if seed_intent and not seed_via_scenario:
         _seed_ready_intent(path, intent, allocation)
     elif seed_intent:
-        _seed_scenario_handoff(real_scenario_store, _scenario(), intent, allocation)
+        candidate = _scenario()
+        # The source leg must carry the passive/aggressive preference that produced this
+        # intent; the durable handoff now verifies the candidate/intent birth pair.
+        candidate = replace(candidate, legs=tuple(
+            replace(leg, execution_preference=intent.execution_preference)
+            if leg.leg_id == intent.leg_id else leg for leg in candidate.legs
+        ))
+        _seed_scenario_handoff(real_scenario_store, candidate, intent, allocation)
 
     # Prime the durable authority to the versions the approval will carry so claim's
     # durable re-read clears (unless the test explicitly trips the kill).

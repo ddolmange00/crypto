@@ -430,6 +430,25 @@ def test_the_arbiter_ranks_cost_in_the_r_the_approval_will_divide_by():
         _candidate("bad", risk_per_unit_quote=0.0)
 
 
+@pytest.mark.parametrize(("denominator", "gross", "selected"), [(20.0, 0.3, True), (5.0, 0.6, False), (10.0, 0.6, True), (None, 0.6, True)])
+@pytest.mark.parametrize("side", [Side.LONG, Side.SHORT])
+def test_graduated_admission_uses_the_same_cost_unit_as_ranking(denominator, gross, selected, side):
+    """quote4 costs .2R at stop distance20, .8R at distance5; raw .4R is not universal."""
+    candidate = OpportunityCandidate(
+        scenario_id="units", symbol="BTCUSDT", side=side, thesis_key="t",
+        correlation_cluster="c", liquidity_pool="p", provisional_risk_cash=10,
+        capacity_claim_fraction=0.1, risk_per_unit_quote=denominator,
+        edge=_edge("units", side=side, net_lcb=gross-0.1, net_mean=0.55,
+                   gross_r_lcb=gross, cost_r_tail=0.1, funding_r=0.0),
+        feasibility=_feasibility("units", spread_r=0.4, impact_tail_r=0.0,
+            adverse_selection_r=0.0, gap_through_r=0.0, r_denominator_quote=10.0),
+    )
+    decision = OpportunityArbiter().decide([candidate], now=NOW,
+        heat_budget=_budget(100, {"c":100}))
+    assert bool(decision.selected_scenario_ids) is selected
+    assert (OpportunityArbiter._rank(candidate)[0] < 0) is selected
+
+
 # ── S07: the correlation coupling on the sequential budget deduction (R4 §2-c) ──────────
 
 

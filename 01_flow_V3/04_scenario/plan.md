@@ -221,3 +221,16 @@ CalibrationStore/CellKey = 09 E5c에서 구현·05→09→06 생산경로 배선
 - [x] `manage/zone_facts.py`가 LONG/SHORT 대칭·결측/malformed abstain으로 두 좌표를 사실화하며,
   주문·broker import는 없다.
 - [x] 검증·적대검수 증거: [`session_20260726_tp_sl_judgment_zone_and_cost_floor.md`](../../pipeline/results/session_20260726_tp_sl_judgment_zone_and_cost_floor.md).
+
+## 2026-09-10 — 거래 근거 보존·비용 단위 일관성
+
+- [x] DantaRang 원천10편의 추세/자리/무효화/계획 분할을 기존 공통 계약에 대조했다. 별도 채널 전용
+  전략을 만들지 않는다. `scenario_store.apply_leg_event`의 새 intent CAS에서 원래 후보·트리거
+  스냅샷을 불변 보존하고, 정리·재시작 뒤 Desk 거래 ID로 조회한다. 기존 과거 원본의 사후 백필은 없다.
+- [x] 조사에서 `OpportunityArbiter._rank`는 승인 R로 비용을 환산하지만 graduated 선택 판정은
+  생산 R를 그대로 쓰는 불일치를 확인했다. 같은 비용 환산 메서드를 두 소비자가 사용하도록 수정한다.
+  반례: 비용 quote4 / 승인 R20 = 0.2R인데 생산 R10의 0.4R로 판정하면 gross LCB0.3의 부호가 뒤집힌다.
+  반대 방향과 동일 분모·분모 미기록도 검증한다. 위험 예산·시나리오 조건·주문 경로는 기존 계약이다.
+  검증 = `test_edge_arbiter.py`, `test_arbiter_universe.py`, `test_opportunity_gate.py` + 작성자 외 검수.
+  공통 환산 적용 후80통과, 최종 엔진 전체7298통과/1skip.
+  [보존·조회·실측 통합 증거](../../pipeline/results/session_20260910_decision_evidence_desk.md).

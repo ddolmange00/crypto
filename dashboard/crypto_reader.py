@@ -6086,6 +6086,18 @@ class CryptoReader:
         out.update(data)
         return out
 
+    def trade_journal(self, *, limit: int = 50, as_of: datetime | None = None) -> dict[str, Any]:
+        """Position-grouped immutable fill history; partial exits remain open."""
+        from dashboard.trade_journal import trade_journal
+        return trade_journal(_v3_runtime_db_path(), learning_path=_v3_learning_db_path(),
+                             limit=limit, as_of=as_of)
+
+    def position_journal(self, position_id: str, *, as_of: datetime | None = None) -> dict[str, Any]:
+        """Original entry, causal execution/management events and separate review."""
+        from dashboard.trade_journal import position_journal
+        return position_journal(_v3_runtime_db_path(), _v3_learning_db_path(),
+                                _v3_risk_decisions_db_path(), position_id, as_of=as_of)
+
     def risk_decisions_summary(self, recent_limit: int = 12) -> dict[str, Any]:
         """06 리스크 판정(risk_decisions.sqlite3) 표면화 — 사이징 인과의 거울(표시 전용).
 
