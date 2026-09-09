@@ -3,7 +3,11 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from auto_trade.levels.config import LevelConfig
-from auto_trade.levels.profile import build_volume_profile
+from auto_trade.levels.profile import (
+    _HISTOGRAM_CACHE_SIZE,
+    _range_overlap_histogram,
+    build_volume_profile,
+)
 from auto_trade.observe.models import CandleBar
 
 
@@ -132,3 +136,46 @@ def test_config_rejects_float_profile_bins_and_minimum_candles() -> None:
     # bool is not an acceptable integer either (True == 1 slips past a naive range check).
     with pytest.raises(ValueError):
         LevelConfig(profile_bins=True)
+
+
+# ── S06 확정봉 히스토그램 메모 ────────────────────────────────────────────────────
+def test_the_histogram_memo_returns_what_a_fresh_computation_returns():
+    """메모 경로와 원함수(``__wrapped__``)가 같은 값을 준다 — 그것이 채택의 유일한 근거다.
+
+    한 봉의 한 필드만 바꾼 창은 **다른 키**여야 한다: 키가 봉 튜플 내용이므로 "경계가 같으면
+    내용도 같다"는 가정이 없다. 이 두 축이 라이브 경로의 byte-identity 를 지탱한다.
+    """
+    candles = _bimodal()
+    bins = 120
+    _range_overlap_histogram.cache_clear()
+
+    memoized = _range_overlap_histogram(candles, bins)
+    again = _range_overlap_histogram(candles, bins)
+    fresh = _range_overlap_histogram.__wrapped__(candles, bins)
+
+    assert memoized == fresh == again
+    info = _range_overlap_histogram.cache_info()
+    assert info.hits == 1 and info.misses == 1  # 두 번째 호출이 실제로 캐시를 탔다
+
+    # 내용이 한 필드만 달라도 캐시는 그 창을 재사용하지 않는다.
+    nudged = candles[:-1] + (
+        CandleBar(
+            open_time=candles[-1].open_time,
+            close_time=candles[-1].close_time,
+            open=candles[-1].open,
+            high=candles[-1].high + 0.25,
+            low=candles[-1].low,
+            close=candles[-1].close,
+            volume=candles[-1].volume,
+        ),
+    )
+    assert _range_overlap_histogram(nudged, bins) == (
+        _range_overlap_histogram.__wrapped__(nudged, bins)
+    )
+    assert _range_overlap_histogram(nudged, bins) != memoized
+
+
+def test_the_histogram_memo_is_bounded():
+    """라이브는 며칠을 돈다 — 창이 미끄러질 때마다 죽은 창을 영구 보관하지 않는다."""
+    assert _range_overlap_histogram.cache_info().maxsize == _HISTOGRAM_CACHE_SIZE
+    assert 0 < _HISTOGRAM_CACHE_SIZE <= 1024

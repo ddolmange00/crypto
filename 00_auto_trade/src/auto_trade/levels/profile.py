@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
 from typing import List, Optional, Sequence, Tuple
 
 from auto_trade.levels.config import LevelConfig
@@ -59,9 +60,34 @@ class VolumeProfile:
     structure_abstained: bool = False
 
 
+#: 확정봉 히스토그램 메모의 크기 (S06). 한 틱의 작업 집합 = 심볼당 (구조 TF 6) + (naked POC 의
+#: 완결 UTC 세션 ~11) ≈ 17 이므로, 라이브 6 심볼이면 ~102 다. 256 은 그 두 배 남짓 = **직전 틱의
+#: 창까지 살아 있어 적중하고**, 그 이상은 붙들지 않는다. 포화 시 실측 비용 = **+8.5MB**
+#: (2026-09-09, ETH 30일 5m 300틱: tracemalloc peak 67.4→75.9MB, 적중 4,523/5,117 = 88%).
+#: 무한 캐시는 라이브에서 창이 미끄러질 때마다 죽은 창을 영구 보관한다.
+_HISTOGRAM_CACHE_SIZE = 256
+
+
+@lru_cache(maxsize=_HISTOGRAM_CACHE_SIZE)
 def _range_overlap_histogram(
-    candles: Sequence[CandleBar], bins: int
+    candles: Tuple[CandleBar, ...], bins: int
 ) -> Optional[Tuple[Tuple[float, ...], float, float]]:
+    """(히스토그램, price_min, bin_size) — **확정봉 창의 순수 함수**(S06 메모 대상).
+
+    메모가 안전한 이유는 이 함수가 인자 밖의 어떤 상태도 읽지 않고 불변값만 돌려주기
+    때문이다: 같은 봉 창·같은 bin 수 = 같은 결과. 키는 봉 튜플 **자체**(내용 동등성)이므로
+    "같은 경계면 같은 내용일 것"이라는 가정이 없다 — 한 필드라도 다르면 다른 키다. 그래서
+    라이브 경로의 결과도 정의상 byte-identical 이고, 바뀌는 것은 **재계산 여부**뿐이다.
+
+    5m 스텝 리플레이에서 H1(269봉)·H4(155봉) 구조 창과 naked POC 의 완결 세션은 대부분의
+    틱에서 그대로다 — 그 틱들이 지금까지 창 전체를 다시 배분해 왔다(2026-09-09 실측:
+    5,117 호출 tottime 119.8s + builtin 자식 ~120s = 런의 약 29%).
+
+    **계약 검사는 하나도 건너뛰지 않는다**: 유일한 호출자 :func:`build_volume_profile` 이
+    ``validate_closed_candles`` 를 이 호출 **앞에서** 매번 돌린다(적중해도 미확정 봉은 여전히
+    거절된다). 메모가 줄이는 것은 산술뿐이다. 리스트를 넘기면 조용히 통과하는 대신
+    ``TypeError`` 로 크게 실패한다(해시 불가) — 새 호출자는 그 자리에서 드러난다.
+    """
     price_min = min(candle.low for candle in candles)
     price_max = max(candle.high for candle in candles)
     if price_max <= price_min:

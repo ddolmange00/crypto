@@ -41,7 +41,70 @@ component: 11_replay
 
 시사점(S06 계약 입력, 결정 아님): ①틱당 비용의 약 2/3 가 프레임 조립+레벨북 재계산 — 확정봉 캐시·증분 레벨북(변경된 봉만 갱신)이 1차 가속 후보 ②`close_store` 25s 는 런당 고정비 — 배치 런에서 store 체크포인트 전략 검토 ③30일 5m = 8,640틱 × 267ms ≈ 38분(멀티심볼이면 심볼 수 배) — S04 멀티심볼 설계 시 심볼별 프레임 조립을 공유 시계에서 병렬화할지 결정 필요. 동일 입력·경로·결과 digest 보존이 가속의 완료 조건(§11 S06).
 
+> ⚠️ **위 표의 수치는 읽을 때 주의**(2026-09-09 S06 실측 정정): 이 프로파일은 `cumtime` 을 인용했는데,
+> 리플레이는 스캔을 스레드풀에서 돌리고 **하나의 `cProfile.Profile` 이 여러 스레드의 이벤트를 함께 받으므로
+> cumtime 이 스레드 간 겹침으로 부풀어 있다**. 같은 프로파일에서 `build_volume_profile`(271.5s) +
+> `build_naked_poc_facts`(179.6s) 의 합이 그 유일한 호출자 `build_level_book`(315.8s)을 넘고,
+> `sqlite3.Connection.close` 는 cumtime 577.7s 인데 tottime 은 0.94s 다 — 둘 다 논리적으로 불가능하다.
+> **따라서 `267 ms/tick`·`close_store 25s` 는 배분 증거가 아니다.** 아래 S06 baseline 은 같은 이유로
+> **tottime(자기 시간, 가산적)** 과 **런 전체의 프로세스 CPU 시간**만 인용한다.
+
 ---
+
+## 2026-09-09 — S06 baseline (S05 후, lead, cProfile tottime 기준)
+
+**측정 조건**: `ETHUSDT_2026-08-02_2026-08-31_02afe139a22d`, step 5m, warmup 6048, `max_ticks=240`,
+runs_root = `%TEMP%` 격리(저장소 무오염), `cProfile` 기본 타이머 + `tracemalloc`.
+**실제 틱 = 300**(계획 240 + 마감 좌표 60). `run_id=replay-67fa9f29f2a5ebfa`,
+`report.json` sha256 `9e7a3532041dd1c43bd44a835c96732cfa70da86873b5aa054d1ec61f30ab22d`.
+
+| 항목 | 값 |
+|---|---|
+| 프로파일 tottime 합 | **830.3s** → 300 틱 = **2.77 s/tick** (단일 심볼, 프로파일러 오버헤드 포함) |
+| RAM(tracemalloc peak) | **67.38 MB** |
+| 런당 고정비 — `close_store` | **0.002s**(벽시계 직접 계측). 구 "25s" 는 위 cumtime 오염 |
+| 런당 고정비 — 데이터셋 파싱 | `replay/loader.py:_parse_kline_csv` tottime 9.5s(735 파티션) |
+
+| 함수 (tottime 상위) | 호출 | tottime(s) | 비중 |
+|---|---|---|---|
+| `P/levels/profile.py:62:_range_overlap_histogram` | 5,117 | 119.8 | 14.4% |
+| `~:0:<method 'append' of 'list' objects>` | 25,689,591 | 79.2 | 9.5% |
+| `~:0:<built-in method builtins.max>` | 20,572,046 | 77.3 | 9.3% |
+| `P/observe/indicators.py:67:wilder_adx` | 15,102 | 70.8 | 8.5% |
+| `~:0:<built-in method builtins.min>` | 10,415,751 | 39.7 | 4.8% |
+| `P/observe/indicators.py:327:hurst_exponent` | 336 | 36.2 | 4.4% |
+| `LIB/json/encoder.py:205:iterencode` | 119,229 | 28.6 | 3.4% |
+| `~:0:<built-in method builtins.abs>` | 8,585,126 | 20.3 | 2.4% |
+| `~:0:<method 'isoformat' of 'datetime.datetime'>` | 1,016,631 | 16.4 | 2.0% |
+| `~:0:<method 'timestamp' of 'datetime.datetime'>` | 2,332,027 | 16.0 | 1.9% |
+
+**모듈별 tottime**: builtin 343.2(41.3%) · `levels/profile.py` 136.4(16.4%) · `observe/indicators.py`
+134.0(16.1%) · stdlib 52.9(6.4%) · `observe/models.py` 26.9(3.2%) · `observe/sources/binance_rest.py`
+24.1(2.9%) · `levels/naked_poc.py` 13.4 · `replay/loader.py` 9.5 · `replay/transport.py` 7.6 ·
+`observe/builder.py` 5.5 · `observe/conditions.py` 5.4.
+
+**배분(읽는 법)**: builtin 상위 3종(`max`/`min`/`append`)의 호출 수 비(2:1:1)와 위치는
+`_range_overlap_histogram` 의 내부 루프와 일치한다 — 즉 **VPVR 히스토그램 배분이 자기 시간 119.8s +
+builtin 자식 약 120s = 런의 약 29%** 로 단일 최대 비용이다. 2위는 `classify_market_conditions` 가
+매 틱 부르는 `wilder_adx`(50 회/틱) + `hurst_exponent` = 약 13%.
+
+**3심볼 baseline**(같은 날, BTC+ETH+SOL 5년 교집합 창, step 5m, warmup 6048, `max_ticks=120` → 실제
+159 틱, **프로파일러 없음** — cProfile 을 걸면 5년 시리즈 색인 때문에 첫 틱을 넘지 못한다):
+프로세스 CPU **2,054.4s**(벽시계 2,208.2s) · RAM peak **1,647.8MB** · `close_store` 0.015s ·
+`run_id=replay-c262354f42813c3a`. **지배적 런당 고정비는 첫 틱의 심볼별 시리즈 색인**이다
+(`transport._closed_bars` 최초 접근 — 1m 만 심볼당 260만 행). `close_store` 는 고정비가 아니다.
+
+**S06 채택 결과(2026-09-09)**: `levels/profile.py:_range_overlap_histogram` 에 내용-키
+`lru_cache(256)` — 계약 창 2종에서 **run_id·report sha256 동일(byte-identical)** 이면서 프로세스 CPU
+1심볼 **763.3→581.8s(−23.8%)** · 3심볼 **2,054.4→1,826.9s(−11.1%)**, RAM +8.5MB/+7.2MB, 적중률 88%.
+기각 3건(측정 근거): 확정봉 프레임 메모 0.4%·RAM +7.6MB · klines 몸통 캐시 0.8% · `close_store` 무존재.
+상세 = `pipeline/results/session_20260909_s06_replay_acceleration.md`.
+
+**S06 쓰기 집합 밖의 남은 1순위(다음 슬라이스 몫)**: `observe/indicators.py:wilder_adx` — 창이 그대로인
+틱에서도 15,102 회 재계산(70.8s, 8.5%) + `hurst_exponent`(36.2s, 4.4%) = 런의 약 13%. 둘 다 확정봉
+창의 순수 함수이고 `warmed_wilder_adx`(`indicators.py:165-171`)가 이미 튜플 접미를 만들어 넘기므로,
+이번과 **똑같은 내용-키 메모가 그 자리에 그대로 들어간다**. 두 번째는 위 시리즈 색인의 디스크 캐시화
+(`replay/loader.py`) — 배치 스윕은 그 고정비를 런 수만큼 반복해서 낸다.
 
 ## 2026-09-08 — S04 사전 지도: 다중 심볼·공유 자본 리플레이 (opus researcher, 읽기 전용 · `P/`=`00_auto_trade/src/auto_trade/`)
 

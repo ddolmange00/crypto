@@ -42,6 +42,7 @@ from auto_trade.manage.playbook import (
 from auto_trade.replay.book_model import ModeledBook
 from auto_trade.replay import driver as replay_driver
 from auto_trade.replay import driver as driver_module
+from auto_trade.levels import profile as levels_profile_module
 from auto_trade.replay import loader as loader_module
 from auto_trade.replay.bundle import StrategyBundle
 from auto_trade.replay.clock import VirtualClock
@@ -3279,3 +3280,81 @@ def test_the_experiment_runner_reads_only_keys_this_report_actually_produces(tmp
 
     with pytest.raises(experiment_module.ExperimentRefused, match="does not carry"):
         experiment_module.report_value(document, ("dataset", "no_such_key"))
+
+
+# ── S06 가속: on/off 동일성 · ≥3심볼 결정론 ───────────────────────────────────────
+#: S06 가속 = 확정봉 히스토그램 메모 하나. 끄는 손잡이는 프로덕션에 없다 — 순수 함수의
+#: 원본(``__wrapped__``)으로 되돌려 **같은 소스 트리에서** on/off 를 재는 것이 유일한 방법이고,
+#: 그래야 두 런의 ``runtime_source_digest`` 가 같아 run_id·report sha 를 바이트로 비교할 수 있다.
+_S06_MEMO = (levels_profile_module, "_range_overlap_histogram")
+
+
+def test_the_s06_histogram_memo_cannot_change_a_traded_run(tmp_path, monkeypatch) -> None:
+    """가속 on/off 가 같은 입력에서 **run_id·report·체결 원장까지 동일**하다 (S06 채택 조건).
+
+    창은 생애 하니스다 — 진입·부분청산·완전청산·성숙 복기가 전부 든 창이라야 "동일하다"가
+    증거가 된다(후보 0·체결 0 창의 동일성은 아무것도 말하지 않는다). 캐시가 실제로 적중했다는
+    것도 함께 잠근다: 적중 0 이면 이 테스트는 같은 코드를 두 번 돌린 것에 불과하다.
+    """
+    dataset = build_scripted_dataset(tmp_path, lifecycle=True)
+    module, name = _S06_MEMO
+    getattr(module, name).cache_clear()
+
+    warm, warm_dir = _run_lifecycle(tmp_path, dataset=dataset, runs="runs-cached")
+
+    assert getattr(module, name).cache_info().hits > 0  # 가드 도달성: 메모가 실제로 적중했다
+    assert warm.funnel.entry_fills > 0 and warm.funnel.closing_fills > 0
+
+    monkeypatch.setattr(module, name, getattr(module, name).__wrapped__)
+    cold, cold_dir = _run_lifecycle(tmp_path, dataset=dataset, runs="runs-uncached")
+
+    assert warm.run_id == cold.run_id
+    assert warm.to_json() == cold.to_json()
+    assert _lifecycle_fills(warm_dir) == _lifecycle_fills(cold_dir)
+    for table in ("manage_decisions", "exit_reviews", "position_excursions"):
+        warm_rows = _lifecycle_rows(warm_dir, table)
+        assert warm_rows, f"cache parity must exercise {table}"
+        assert warm_rows == _lifecycle_rows(cold_dir, table)
+    assert (warm_dir / REPORT_FILENAME).read_bytes() == (
+        cold_dir / REPORT_FILENAME
+    ).read_bytes()
+
+
+_THIRD_SYMBOL = "SOLUSDT"
+
+
+def test_three_datasets_replay_byte_identically_in_either_order(tmp_path) -> None:
+    """≥3심볼 유니버스도 나열 순서와 무관하게 **같은 run_id · byte-동일 리포트**다 (S04 유지).
+
+    2심볼 잠금(:func:`test_the_symbol_enumeration_order_cannot_change_the_run`)이 통과해도
+    3심볼에서 깨질 수 있다: 심볼 수가 늘면 스캔 스레드풀의 인터리브와 공유 예약 원장의 경합
+    순서가 달라지기 때문이다. S06 의 확정봉 메모는 **심볼별 창을 한 사전에 섞어 담으므로**,
+    이 축이 그대로인지가 가속의 필수 조건이다.
+    """
+    btc = build_dataset(tmp_path / "btc", exchange_info=True)
+    eth = build_dataset(tmp_path / "eth", symbol=_PEER_SYMBOL, exchange_info=True)
+    sol = build_dataset(tmp_path / "sol", symbol=_THIRD_SYMBOL, exchange_info=True)
+    symbols = (SYMBOL, _PEER_SYMBOL, _THIRD_SYMBOL)
+
+    forward = run_replay(
+        (btc, eth, sol),
+        config=RuntimeConfig(mode=RuntimeMode.SHADOW, symbols=symbols),
+        runs_root=tmp_path / "runs-forward",
+        max_ticks=2,
+    )
+    reversed_run = run_replay(
+        (sol, eth, btc),
+        config=RuntimeConfig(
+            mode=RuntimeMode.SHADOW, symbols=tuple(reversed(symbols))
+        ),
+        runs_root=tmp_path / "runs-reversed",
+        max_ticks=2,
+    )
+
+    assert forward.run_id == reversed_run.run_id
+    assert forward.to_json() == reversed_run.to_json()
+    assert forward.symbols == symbols
+    observations = SqliteObservationSnapshotStore(
+        tmp_path / "runs-forward" / forward.run_id / "observation_snapshots.sqlite3"
+    ).latest_all()
+    assert sorted(row.symbol for row in observations) == sorted(symbols)

@@ -184,3 +184,10 @@ code_target: 00_auto_trade/src/auto_trade/replay/
   (`desk_data.generate_bundle_from_draft` + `POST /api/bundle_generate`, 3겹 fail-closed 검증).
   2026-08-17 추가: **수치 변주는 LLM 을 태우지 않는 결정론 경로**로 분리
   (`desk_data.save_parameter_variation` + `POST /api/replay/variation` — 검증은 같은 함수 재사용).
+
+
+## V2 rebuild S06 인수 (2026-09-09)
+
+- [x] 확정봉 히스토그램 캐시의 체결·관리·복기·excursion 전 행 동일성 보강, 실재생 2 passed.
+- [ ] ADX/Hurst·초기 색인·배치 병렬화 후보의 전후 측정. 기존 메모 가속과 분리된 잔여다.
+- 근거: [S06 세션](../../pipeline/results/session_20260909_s06_replay_acceleration.md).
